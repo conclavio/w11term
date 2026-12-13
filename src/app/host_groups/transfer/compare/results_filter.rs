@@ -4,6 +4,8 @@ use super::*;
 pub enum Show {
     All,
     Different,
+    Matched,
+    Mismatch,
     Changes,
     Unavailable,
 }
@@ -13,6 +15,7 @@ impl Show {
         match self {
             Self::All | Self::Unavailable => true,
             Self::Different => report.pair.is_some(),
+            Self::Matched | Self::Mismatch => report.verify.expected().is_some(),
             Self::Changes => report.history.is_some(),
         }
     }
@@ -20,6 +23,8 @@ impl Show {
     fn includes(self, report: &Report, row: usize) -> bool {
         match self {
             Self::All => true,
+            Self::Matched => report.matches_expected(row) == Some(true),
+            Self::Mismatch => report.matches_expected(row) == Some(false),
             Self::Different => report.pair.is_some_and(|[first, _]| {
                 report.rows[row].is_ok() && report.rows[row] != report.rows[first]
             }),
@@ -37,6 +42,8 @@ impl Show {
         match self {
             Self::All => "All hosts",
             Self::Different => "Different from reference",
+            Self::Matched => "Matches expected",
+            Self::Mismatch => "Digest mismatch",
             Self::Changes => "Changed since first check",
             Self::Unavailable => "Unavailable",
         }
@@ -75,16 +82,23 @@ impl Report {
         revision: u64,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
-        let choices = [Show::All, Show::Different, Show::Changes, Show::Unavailable]
-            .into_iter()
-            .filter(|show| show.available(self))
-            .map(|show| {
-                let count = (0..self.rows.len())
-                    .filter(|row| show.includes(self, *row))
-                    .count();
-                (show, format!("{} ({count})", show.label()))
-            })
-            .collect();
+        let choices = [
+            Show::All,
+            Show::Matched,
+            Show::Mismatch,
+            Show::Different,
+            Show::Changes,
+            Show::Unavailable,
+        ]
+        .into_iter()
+        .filter(|show| show.available(self))
+        .map(|show| {
+            let count = (0..self.rows.len())
+                .filter(|row| show.includes(self, *row))
+                .count();
+            (show, format!("{} ({count})", show.label()))
+        })
+        .collect();
         let menu = View::component::<ResultsMenu>(MenuInput {
             id,
             revision,

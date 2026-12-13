@@ -41,6 +41,9 @@ function Get-FixtureDigest([string]$Path) {
 }
 $stable = Get-FixtureDigest $east
 $other = Get-FixtureDigest $west
+$env:W11TERM_SFTP_PICKER_SMOKE_DIR = $State
+$approved = Join-Path $State 'approved build.bin'
+[IO.File]::Copy($east, $approved)
 $launch = @('--profiles',('"' + $profiles + '"'),'--profile','East','--tab','West',
     '--tab','North','--tab','Missing','--tab','Oversized','--cols','120','--rows','38')
 $app = Start-Process -FilePath $Gui -ArgumentList $launch -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
@@ -75,20 +78,64 @@ try {
         $labels.Contains("Unavailable$dot$($targets['Missing'])") -and
         $labels.Contains('SHA-256 byte limit') -and !(Find-Element 'View differences' $button)
     }
+    Set-Field 'Expected SHA-256' 'invalid'
+    $null = Wait-Until 'explain incomplete digest' {
+        Find-Element 'Enter 64 hexadecimal digits to check the expected SHA-256.'
+    }
+    Set-Field 'Expected SHA-256' $other.ToUpperInvariant()
+    $null = Wait-Until 'match uppercase expected SHA-256 against captured hashes' {
+        Find-Element "1 match expected$($dot)2 different$($dot)2 unavailable"
+    }
+    Invoke-NativeMenuAction 'Show comparison results' 'Matches expected (1)'
+    $null = Wait-Until 'only matching hosts are shown' {
+        $labels = (Get-NativeTextLabels) -join ' | '
+        $labels.Contains("SHA-256  $other") -and !$labels.Contains("SHA-256  $stable")
+    }
+    Click "Choose local file$ellipsis"
+    $dialog = Wait-OwnedDialog 'Choose a local file to compare'
+    $null = Wait-Until 'select approved build' { [FixtureDialog]::SetFilename($dialog, $approved, '') }
+    $null = Wait-Until 'accept local file' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'verify local build against the same captures' {
+        $labels = (Get-NativeTextLabels) -join ' | '
+        (Find-Element "2 match expected$($dot)1 different$($dot)2 unavailable") -and
+        $labels.Contains('approved build.bin') -and $labels.Contains("SHA-256  $stable") -and
+        !$labels.Contains("SHA-256  $other")
+    }
+    Invoke-NativeMenuAction 'Show comparison results' 'Digest mismatch (1)'
+    $null = Wait-Until 'one mismatch and no missing files' {
+        $labels = (Get-NativeTextLabels) -join ' | '
+        $labels.Contains("SHA-256  $other") -and !$labels.Contains("SHA-256  $stable") -and
+        !$labels.Contains("Unavailable$dot$($targets['Missing'])")
+    }
+    Click "Choose local file$ellipsis"
+    $dialog = Wait-OwnedDialog 'Choose a local file to compare'
+    $null = Wait-Until 'cancel the picker' { [FixtureDialog]::ClickButton($dialog, 2) }
+    $null = Wait-Until 'cancel keeps the comparison and the selected filter' {
+        (Find-Element "Choose local file$ellipsis" $button) -and
+        (Find-Element "2 match expected$($dot)1 different$($dot)2 unavailable")
+    }
     Invoke-NativeMenuAction 'Show comparison results' 'Different from reference (1)'
     $null = Wait-Until 'one outlying binary' {
         $labels = (Get-NativeTextLabels) -join ' | '
         $labels.Contains("SHA-256  $other") -and !$labels.Contains("SHA-256  $stable")
     }
     [IO.File]::Copy($east, $west, $true)
+    [IO.File]::WriteAllText($approved, 'changed after verification')
     Click 'Compare again'
     $null = Wait-Until 'same SHA-256 with a distinct original digest on West' {
         $labels = (Get-NativeTextLabels) -join ' | '
-        (Find-Element "3 readable files match$($dot)2 unavailable") -and
+        (Find-Element "3 match expected$($dot)0 different$($dot)2 unavailable") -and
         $labels.Contains("Version 1$dot$($targets['West'])$($dot)300000 bytes$($dot)Changed since first check") -and
         $labels.Contains("First check  $other") -and $labels.Contains("SHA-256  $stable") -and
         !(Find-Element "View change on $($targets['West'])" $button)
     }
+    Set-Field 'Expected SHA-256' $other
+    $null = Wait-Until 'identical files can all be the wrong build' {
+        (Find-Element "0 match expected$($dot)3 different$($dot)2 unavailable") -and
+        !((Get-NativeTextLabels) -join ' | ').Contains('approved build.bin')
+    }
+    Set-Field 'Expected SHA-256' ''
+    $null = Wait-Until 'clear expectation' { Find-Element "3 readable files match$($dot)2 unavailable" }
     Click 'Back to host group'
 } catch {
     $message = $_.Exception.Message + [Environment]::NewLine + $_.ScriptStackTrace

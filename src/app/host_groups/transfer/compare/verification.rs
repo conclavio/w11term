@@ -1,0 +1,245 @@
+use super::*;
+use w11term::sftp::{local_sha256, normalize_sha256};
+
+pub enum Action {
+    Edit(String),
+    Pick,
+    Cancel,
+    Loaded(Arc<()>, Result<Option<(String, String)>, String>),
+}
+
+#[derive(Default)]
+pub(super) struct Verification {
+    entry: String,
+    normalized: Option<String>,
+    origin: Option<String>,
+    error: Option<String>,
+    pending: Option<(Arc<()>, InFlight)>,
+}
+
+impl Verification {
+    pub(super) fn pending(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    pub(super) fn expected(&self) -> Option<&str> {
+        self.normalized.as_deref()
+    }
+
+    fn set(&mut self, text: String, origin: Option<String>) {
+        self.normalized = normalize_sha256(&text).ok();
+        self.entry = text;
+        self.origin = origin;
+        self.error = None;
+    }
+
+    fn hint(&self) -> Option<String> {
+        if self.pending() {
+            return Some("Choosing and hashing a local file…".into());
+        }
+        if let Some(error) = &self.error {
+            return Some(error.clone());
+        }
+        if self.expected().is_none() && !self.entry.trim().is_empty() {
+            return Some("Enter 64 hexadecimal digits to check the expected SHA-256.".into());
+        }
+        self.origin
+            .as_ref()
+            .map(|path| format!("Captured SHA-256 from {}", approval_text_preview(path, 180)))
+    }
+
+    pub(super) fn view(
+        &self,
+        send: impl Fn(super::Action) -> Message + Copy + 'static,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> View {
+        let verify = move |event| send(super::Action::Verify(event));
+        let pending = self.pending();
+        StackPanel::new().spacing(4.0).children((
+            Grid::new()
+                .column_spacing(8.0)
+                .columns([GridLength::Auto, GridLength::STAR, GridLength::Auto])
+                .children((
+                    TextBlock::new()
+                        .vertical_alignment(VerticalAlignment::Center)
+                        .text("Expected SHA-256"),
+                    TextBox::new()
+                        .grid_column(1)
+                        .min_width(0.0)
+                        .automation_name("Expected SHA-256")
+                        .placeholder_text("Optional digest")
+                        .is_enabled(!pending)
+                        .text(&self.entry)
+                        .on_text_changed(ctx.callback(move |text| verify(Action::Edit(text)))),
+                    Button::new()
+                        .grid_column(2)
+                        .on_click(ctx.callback(move |_| {
+                            verify(if pending {
+                                Action::Cancel
+                            } else {
+                                Action::Pick
+                            })
+                        }))
+                        .content(if pending {
+                            "Cancel local check"
+                        } else {
+                            "Choose local file…"
+                        }),
+                )),
+            self.hint().map_or_else(View::empty, context_label),
+        ))
+    }
+
+    fn load(
+        &mut self,
+        id: TabId,
+        revision: u64,
+        owner: Option<usize>,
+        ctx: &ComponentContext<TerminalApp>,
+    ) {
+        let Some(owner) = owner else {
+            self.error = Some("The window is unavailable.".into());
+            return;
+        };
+        let token = Arc::new(());
+        let cancel = TransferCancel::default();
+        self.error = None;
+        self.pending = Some((token.clone(), InFlight(cancel.clone())));
+        let done = move |result| {
+            message(
+                id,
+                revision,
+                super::Action::Verify(Action::Loaded(token.clone(), result)),
+            )
+        };
+        let rejected = done(Err("The local file reader is unavailable.".into()));
+        ctx.spawn_background_with_rejection(
+            move |stop| {
+                let read = || -> anyhow::Result<Option<(String, String)>> {
+                    if stop.is_cancelled() || cancel.is_cancelled() {
+                        return Ok(None);
+                    }
+                    let Some(selected) =
+                        file_picker::pick(owner, file_picker::Purpose::CompareLocalFile)?
+                    else {
+                        return Ok(None);
+                    };
+                    if stop.is_cancelled() || cancel.is_cancelled() {
+                        return Ok(None);
+                    }
+                    let digest = local_sha256(&selected.path, &cancel)?;
+                    Ok(Some((digest, selected.path.display().to_string())))
+                };
+                done(read().map_err(|error| format!("Could not check the local file · {error:#}")))
+            },
+            rejected,
+        );
+    }
+
+    fn loaded(&mut self, token: Arc<()>, result: Result<Option<(String, String)>, String>) {
+        if !self
+            .pending
+            .as_ref()
+            .is_some_and(|(current, _)| Arc::ptr_eq(current, &token))
+        {
+            return;
+        }
+        self.pending = None;
+        match result {
+            Ok(Some((digest, path))) => self.set(digest, Some(path)),
+            Ok(None) => {}
+            Err(error) => self.error = Some(error),
+        }
+    }
+}
+
+impl Report {
+    pub(super) fn verify_action(
+        &mut self,
+        id: TabId,
+        revision: u64,
+        action: Action,
+        owner: Option<usize>,
+        ctx: &ComponentContext<TerminalApp>,
+    ) {
+        let state = &mut self.verify;
+        match action {
+            Action::Edit(text) if !state.pending() && text != state.entry => state.set(text, None),
+            Action::Pick if !state.pending() => state.load(id, revision, owner, ctx),
+            Action::Cancel => state.pending = None,
+            Action::Loaded(token, result) => state.loaded(token, result),
+            _ => return,
+        }
+        if !self.show.available(self) {
+            self.show = Show::All;
+        }
+    }
+
+    pub(super) fn matches_expected(&self, row: usize) -> Option<bool> {
+        Some(self.snapshot(row)?.digest()? == self.verify.expected()?)
+    }
+
+    pub(super) fn verified_summary(&self) -> Option<String> {
+        self.verify.expected()?;
+        let mut matched = 0;
+        let mut different = 0;
+        for row in 0..self.rows.len() {
+            match self.matches_expected(row) {
+                Some(true) => matched += 1,
+                Some(false) => different += 1,
+                None => {}
+            }
+        }
+        let unavailable = self.rows.len() - matched - different;
+        Some(format!(
+            "{matched} match expected · {different} different · {unavailable} unavailable"
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn identical_builds_can_all_differ_from_the_expected_digest() {
+        let file = Snapshot::Hash {
+            digest: "a".repeat(64).into(),
+            bytes: 24,
+        };
+        let mut report =
+            Report::from_reads(vec![Ok(file.clone()), Err("missing".into()), Ok(file)]);
+        report.verify.set("b".repeat(64), None);
+        assert_eq!(
+            report.summary(),
+            "0 match expected · 2 different · 1 unavailable"
+        );
+        report.show = Show::Mismatch;
+        assert!(report.visible(0));
+        assert!(!report.visible(1));
+        report.verify.set(format!(" {} ", "A".repeat(64)), None);
+        assert_eq!(
+            report.summary(),
+            "2 match expected · 0 different · 1 unavailable"
+        );
+        assert!(!report.visible(0));
+        report.verify.set("invalid".into(), None);
+        assert!(!Show::Mismatch.available(&report));
+        assert!(report.verify.hint().is_some());
+        assert_eq!(report.summary(), "2 readable files match · 1 unavailable");
+    }
+
+    #[test]
+    fn stale_and_cancelled_local_selections_leave_the_expectation_intact() {
+        let mut verify = Verification::default();
+        verify.set("a".repeat(64), None);
+        let ticket = Arc::new(());
+        verify.pending = Some((ticket.clone(), InFlight(TransferCancel::default())));
+        verify.loaded(Arc::new(()), Ok(Some(("b".repeat(64), "stale.bin".into()))));
+        assert!(verify.pending());
+        verify.loaded(ticket, Ok(None));
+        assert!(!verify.pending());
+        assert_eq!(verify.entry, "a".repeat(64));
+        assert!(verify.origin.is_none());
+    }
+}

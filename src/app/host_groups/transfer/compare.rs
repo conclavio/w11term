@@ -1,6 +1,7 @@
 use super::*;
 mod capture;
 mod results_filter;
+mod verification;
 use capture::{Mode, Reader, Snapshot, read_group};
 use results_filter::Show;
 use std::collections::BTreeMap;
@@ -34,6 +35,7 @@ pub enum Action {
     Inspect([usize; 2]),
     InspectChange(usize),
     Show(Show),
+    Verify(verification::Action),
     Back,
     Cancel,
     Finished(Result<Report, String>),
@@ -62,6 +64,7 @@ pub struct Report {
     pair: Option<[usize; 2]>,
     history: Option<History>,
     show: Show,
+    verify: Box<verification::Verification>,
 }
 
 type Baseline = Arc<[Option<Snapshot>]>;
@@ -119,6 +122,7 @@ impl Report {
             pair,
             history: None,
             show: Show::All,
+            verify: Box::default(),
         }
     }
 
@@ -243,6 +247,9 @@ impl Report {
     }
 
     fn summary(&self) -> String {
+        if let Some(summary) = self.verified_summary() {
+            return summary;
+        }
         let count = self.rows.iter().filter(|row| row.is_ok()).count();
         let missing = self.rows.len() - count;
         let versions = self.versions.len();
@@ -281,6 +288,10 @@ impl PageState {
         let reading = self.reading.is_some();
         let report = self.report.as_ref().filter(|_| !reading);
         let review = !reading && report.is_none();
+        let verify = report
+            .filter(|_| mode == Mode::Sha256)
+            .map(|report| &report.verify);
+        let picking = verify.is_some_and(|state| state.pending());
         let description = match report {
             _ if reading => context_label(format!("Reading from {count} hosts…")),
             None if !path.is_empty() && !valid_path(&path) => {
@@ -342,6 +353,11 @@ impl PageState {
                 let row = if let Some(report) = report
                     && let Some(digest) = report.snapshot(index).and_then(Snapshot::digest)
                 {
+                    match report.matches_expected(index) {
+                        Some(true) => label.push_str(" · Matches expected"),
+                        Some(false) => label.push_str(" · Digest mismatch"),
+                        None => {}
+                    }
                     let mut details = format!("{label}\nSHA-256  {digest}");
                     if change == Some(Change::Changed)
                         && let Some(first) = report
@@ -385,6 +401,7 @@ impl PageState {
                         .font_size(24.0)
                         .text("Compare file across SSH hosts"),
                     editor,
+                    verify.map_or_else(View::empty, |state| state.view(send, ctx)),
                     description,
                     self.notice.as_ref().map_or_else(View::empty, context_label),
                     selectors,
@@ -399,7 +416,7 @@ impl PageState {
                             } else {
                                 Button::new()
                                     .style(ButtonStyle::Accent)
-                                    .is_enabled(valid_path(&path))
+                                    .is_enabled(valid_path(&path) && !picking)
                                     .on_click(
                                         ctx.callback(move |_| {
                                             send(Action::Read(path.clone(), mode))
@@ -459,9 +476,14 @@ impl TerminalApp {
         action: Action,
         ctx: &ComponentContext<Self>,
     ) {
-        if !matches!(action, Action::Finished(_)) && self.tabs.active_id() != Some(id) {
+        if !matches!(
+            action,
+            Action::Finished(_) | Action::Verify(verification::Action::Loaded(..))
+        ) && self.tabs.active_id() != Some(id)
+        {
             return;
         }
+        let owner = self.keyboard.hwnd().map(|hwnd| hwnd.0 as usize);
         let Some(page) = self.host_group_by_id_mut(id) else {
             return;
         };
@@ -489,12 +511,18 @@ impl TerminalApp {
                 view.reading = None;
                 match result {
                     Ok(mut report) => {
-                        if let Some(previous) = &view.report {
+                        if let Some(previous) = &mut view.report {
+                            report.verify = std::mem::take(&mut previous.verify);
                             report.restore_selection(previous);
                         }
                         view.report = Some(report);
                     }
                     Err(error) => view.notice = Some(error),
+                }
+            }
+            Action::Verify(event) if view.reading.is_none() && view.mode == Mode::Sha256 => {
+                if let Some(report) = &mut view.report {
+                    report.verify_action(id, revision, event, owner, ctx);
                 }
             }
             Action::Show(show) if view.reading.is_none() => {
@@ -546,6 +574,10 @@ impl TerminalApp {
             }
             Action::Read(path, mode)
                 if view.reading.is_none()
+                    && !view
+                        .report
+                        .as_ref()
+                        .is_some_and(|report| report.verify.pending())
                     && view.mode == mode
                     && view.path == path
                     && valid_path(&path) =>
