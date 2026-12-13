@@ -154,3 +154,45 @@ fn rejects_inconsistent_evidence_and_conflicting_options_before_writing() {
         .is_null()
     );
 }
+
+#[test]
+fn live_file_checks_validate_criteria_and_local_inputs_before_connecting() {
+    let temp = tempfile::tempdir().unwrap();
+    fs::write(temp.path().join("taken"), "retained").unwrap();
+    for (extra, expected) in [
+        ("--local-file absent --expected-sha256 bad", "SHA-256"),
+        ("--require-unchanged", "Unknown live check option"),
+        ("--path", "--path requires a value"),
+        ("--output-file taken", "already exists"),
+        (
+            "--require-address dev@east:22 --require-address dev@east:22",
+            "repeated",
+        ),
+        ("--tab 9", "repeated"),
+    ] {
+        let result = Command::new(env!("CARGO_BIN_EXE_w11term-cli"))
+            .current_dir(temp.path())
+            .env_remove("LOCALAPPDATA")
+            .args([
+                "--pid",
+                "99999999",
+                "check-live-ssh-group-files",
+                "--window",
+                "1",
+                "--tab",
+                "3",
+                "--path",
+                "/app",
+            ])
+            .args(extra.split_whitespace())
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(1), "{result:?}");
+        let error: Value = serde_json::from_slice(&result.stderr).unwrap();
+        assert!(
+            error["error"].as_str().unwrap().contains(expected),
+            "{error}"
+        );
+    }
+    assert_eq!(fs::read(temp.path().join("taken")).unwrap(), b"retained");
+}

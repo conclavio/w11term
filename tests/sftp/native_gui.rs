@@ -4544,8 +4544,8 @@ async fn native_ssh_host_group_compares_binary_versions() {
         let trace = fs::read_to_string(root.path().join("transfer-trace")).unwrap();
         let reads = match name {
             "Missing" | "Oversized" => 0,
-            "North" => 3,
-            _ => 4,
+            "North" => 4,
+            _ => 7,
         };
         assert_eq!(
             trace.matches("OPEN /build.bin").count(),

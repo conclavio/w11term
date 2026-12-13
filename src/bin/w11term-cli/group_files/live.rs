@@ -1,10 +1,18 @@
 use super::*;
 use w11term::{
-    control::Request,
+    control::{self, Reply, Request},
     sftp::{DEFAULT_TIMEOUT, valid_deployment_timeout},
 };
 
 pub(crate) const SNAPSHOT: &str = "ssh-group-file-snapshot";
+pub(crate) const CHECK: &str = "check-live-ssh-group-files";
+pub(crate) const CHECK_HELP: &str = concat!(
+    "w11term-cli [--pid PID] check-live-ssh-group-files --window ID --tab ID --path /absolute/file ",
+    "[--timeout SECONDS] [--expected-sha256 DIGEST | --local-file PATH] ",
+    "[--require-address USER@HOST:PORT]... [--output-file PATH]\n",
+    "Check every shown, checked host over SFTP. Without a digest or local file, require agreement.\n",
+    "Exit 0 for a complete match, 2 for a difference, 1 for invalid or incomplete evidence."
+);
 pub(crate) const HELP: &str = concat!(
     "w11term-cli [--pid PID] ssh-group-file-snapshot --window ID --tab ID --path /absolute/file ",
     "[--timeout SECONDS] [--output-file PATH]\n",
@@ -55,9 +63,124 @@ pub(crate) fn parse(mut args: impl Iterator<Item = String>) -> Result<Request> {
     })
 }
 
+fn read_snapshot(request: &Request, reply: Reply) -> Result<Report> {
+    let Request::SshGroupFileSnapshot {
+        window_id,
+        tab_id,
+        path,
+        ..
+    } = request
+    else {
+        bail!("Expected an SSH group file request");
+    };
+    ensure!(
+        reply.ok,
+        "{}",
+        reply
+            .error
+            .as_deref()
+            .unwrap_or("SSH group file capture failed")
+    );
+    let result = reply.result.context("Missing SSH group file result")?;
+    ensure!(
+        result["window_id"] == window_id.get() && result["tab_id"] == tab_id.get(),
+        "The snapshot is from a different window or tab"
+    );
+    let snapshot = &result["snapshot"];
+    ensure!(
+        snapshot["mode"] == "sha256" && snapshot["remote_path"] == *path,
+        "The snapshot does not match the requested file"
+    );
+    Report::parse(&serde_json::to_vec(snapshot)?)
+}
+
+async fn check_live(pid: Option<&str>, flags: &[String]) -> Result<ExitCode> {
+    let pid = pid
+        .map(str::parse::<std::num::NonZeroU32>)
+        .transpose()
+        .context("Invalid process ID")?
+        .map(std::num::NonZeroU32::get);
+    let mut capture = Vec::new();
+    let mut criteria = Vec::new();
+    for pair in flags.chunks(2) {
+        let group = match pair[0].as_str() {
+            "--window" | "--tab" | "--path" | "--timeout" => &mut capture,
+            "--expected-sha256" | "--local-file" | "--require-address" | "--output-file" => {
+                &mut criteria
+            }
+            _ => bail!("Unknown live check option {}. {CHECK_HELP}", pair[0]),
+        };
+        ensure!(
+            pair.len() == 2 && !pair[1].starts_with("--") && !pair[1].is_empty(),
+            "{} requires a value. {CHECK_HELP}",
+            pair[0]
+        );
+        group.extend_from_slice(pair);
+    }
+    let request = parse(capture.into_iter())?;
+    let mut options = Options::parse(&criteria)?;
+    if let Request::SshGroupFileSnapshot { path, .. } = &request {
+        options.remote = Some(path);
+    }
+    // Capture the local expectation before starting any remote work. The local
+    // build path, digest and verdict destination never go through the pipe.
+    let expected = expectation(&options, None)?;
+    if let Some(path) = options.output {
+        ensure!(
+            !path::Path::new(path).try_exists()?,
+            "The verdict file already exists"
+        );
+    }
+    let report = read_snapshot(&request, control::call(pid, &request).await?)?;
+    write_verdict(report, options, expected, &mut std::io::stdout().lock())
+}
+
+pub(crate) async fn run_check(pid: Option<&str>, flags: &[String]) -> ExitCode {
+    if flags == ["--help"] || flags == ["-h"] {
+        println!("{CHECK_HELP}");
+        return ExitCode::SUCCESS;
+    }
+    match check_live(pid, flags).await {
+        Ok(exit) => exit,
+        Err(error) => {
+            eprintln!("{}", json!(Reply::from_result(Err(error))));
+            ExitCode::FAILURE
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejects_misdirected_and_incomplete_live_snapshots() {
+        let request = parse(
+            "--window 1 --tab 3 --path /srv/app"
+                .split_whitespace()
+                .map(String::from),
+        )
+        .unwrap();
+        for (window, tab, path, mode, expected) in [
+            (2, 3, "/srv/app", "sha256", "window or tab"),
+            (1, 4, "/srv/app", "sha256", "window or tab"),
+            (1, 3, "/other", "sha256", "requested file"),
+            (1, 3, "/srv/app", "text", "requested file"),
+            (
+                1,
+                3,
+                "/srv/app",
+                "sha256",
+                "Invalid SSH group file comparison",
+            ),
+        ] {
+            let reply = Reply::from_result(Ok(json!({
+                "window_id": window, "tab_id": tab, "snapshot": {"remote_path":path, "mode":mode},
+            })));
+            let error = read_snapshot(&request, reply).err().unwrap();
+            assert!(error.to_string().contains(expected), "{error}");
+        }
+    }
 
     #[test]
     fn snapshot_pins_window_tab_and_validates_the_file_before_pipe_discovery() {

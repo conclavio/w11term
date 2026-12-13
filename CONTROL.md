@@ -1542,6 +1542,18 @@ Without `--output-file`, `result.snapshot` contains the same SHA-256 report as *
 
 Direct pipe clients send `{"verb":"ssh-group-file-snapshot","window_id":1,"tab_id":9,"path":"/opt/app"}`. Optional fields are `timeout_seconds` and an absolute local `output_file`.
 
+### Check a live file across an SSH group
+
+`check-live-ssh-group-files` collects the snapshot through the control pipe and checks it in memory. Provide `--local-file PATH` to hash a Windows build once before capture, or `--expected-sha256 HEX` to supply its digest. With neither flag, every selected host must have the same file.
+
+```powershell
+w11term-cli --pid 12345 check-live-ssh-group-files --window 1 --tab 9 --path /opt/app --local-file .\build\app --require-address ops@east:22 --require-address ops@west:22
+```
+
+`--require-address` checks coverage after capture. Each specified address must be present. The check includes all checked, shown hosts, including additional hosts. The timeout and transfer limits match `ssh-group-file-snapshot`.
+
+The CLI writes a JSON verdict to stdout or a new `--output-file PATH`. A successful check exits 0. A confirmed difference exits 2 even if coverage is incomplete. Incomplete evidence without a confirmed difference exits 1, as do invalid options and capture errors. Check `complete`, `missing_addresses` and the per-host results before treating a failed rollout as fully inventoried. A saved verdict is separate from a snapshot that can be checked again.
+
 ### Check a saved SFTP folder comparison
 
 Export a folder comparison with **Save comparison as JSON…** in Files or capture one with [`compare-sftp-folders`](#capture-a-live-sftp-folder-comparison). Run a check against that file from Windows PowerShell or another shell. The command reads the captured report offline.

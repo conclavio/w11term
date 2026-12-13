@@ -79,7 +79,15 @@ pub(super) fn check(args: &[String], stdout: &mut dyn Write) -> Result<ExitCode>
     let (input, args) = args.split_first().context(HELP)?;
     let options = Options::parse(args)?;
     let report = Report::open(&path::absolute(input)?)?;
-    let (expected, source) = if let Some(file) = options.local {
+    let expectation = expectation(&options, report.expected_sha256.as_deref())?;
+    write_verdict(report, options, expectation, stdout)
+}
+
+fn expectation(
+    options: &Options<'_>,
+    recorded: Option<&str>,
+) -> Result<(Option<String>, &'static str)> {
+    Ok(if let Some(file) = options.local {
         (
             Some(local_sha256(
                 &path::absolute(file)?,
@@ -87,13 +95,21 @@ pub(super) fn check(args: &[String], stdout: &mut dyn Write) -> Result<ExitCode>
             )?),
             "local_file",
         )
-    } else if let Some(digest) = options.digest {
-        (Some(digest), "argument")
-    } else if let Some(digest) = report.expected_sha256.clone() {
-        (Some(digest), "report")
+    } else if let Some(digest) = &options.digest {
+        (Some(digest.clone()), "argument")
+    } else if let Some(digest) = recorded {
+        (Some(digest.to_owned()), "report")
     } else {
         (None, "host_agreement")
-    };
+    })
+}
+
+fn write_verdict(
+    report: Report,
+    options: Options<'_>,
+    (expected, source): (Option<String>, &'static str),
+    stdout: &mut dyn Write,
+) -> Result<ExitCode> {
     let present: BTreeSet<_> = report
         .hosts
         .iter()

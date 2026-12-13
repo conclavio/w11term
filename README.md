@@ -534,6 +534,8 @@ From the results dropdown, choose **Save full report as JSON…** to record ever
 
 Capture the same SHA-256 report from a running window with `ssh-group-file-snapshot`. It reads the checked, shown hosts even when another tab is active. [Capture options and limits](CONTROL.md#capture-one-file-across-an-ssh-group)
 
+For a one-step check, run `w11term-cli --pid 12345 check-live-ssh-group-files --window 1 --tab 9 --path /opt/app --local-file .\build\app`. It returns the same verdict and exit codes without creating a snapshot on disk. Both the local build and its file path stay on the client.
+
 Check the saved JSON offline with `w11term-cli check-ssh-group-files`. For example, a deployment job can require two specific hosts and compare every captured file with a Windows build.
 
 ```powershell

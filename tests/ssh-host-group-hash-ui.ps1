@@ -172,6 +172,12 @@ try {
     $scope = @('--window', "$($owner.window_id)", '--tab', "$($owner.groups[0].tab_id)")
     $capture = @('ssh-group-file-snapshot') + $scope + @('--path', '/build.bin', '--timeout', '15')
     $full = (Control $capture).snapshot
+    $check = @('check-live-ssh-group-files') + $scope + @('--path', '/build.bin', '--timeout', '15')
+    $partial = & $Cli --pid $app.Id @check | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 1 -or $partial.status -ne 'inconclusive' -or $partial.complete -ne $false -or
+        $partial.hosts.Count -ne 5 -or $partial.versions -ne 1) {
+        throw 'Unavailable hosts let a partial deployment pass'
+    }
     if ($full.counts.hosts -ne 5 -or $full.counts.unavailable -ne 2 -or
         $full.counts.readable -ne 3 -or $full.counts.versions -ne 1 -or $full.expected_sha256) {
         throw 'The live capture dropped unavailable hosts or reused an earlier expectation'
@@ -200,6 +206,21 @@ try {
     $duplicate = & $Cli --pid $app.Id @save | ConvertFrom-Json
     if ($LASTEXITCODE -ne 1 -or $duplicate.ok -or [IO.File]::ReadAllText($destination) -cne $raw) {
         throw 'The capture must reject existing output before reading remote files'
+    }
+    $match = & $Cli --pid $app.Id @check --local-file $east --require-address "test@127.0.0.1:$($config.West.port)" | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or $match.status -ne 'passed' -or !$match.complete -or
+        $match.expectation_source -ne 'local_file' -or $match.hosts.Count -ne 2 -or
+        $match.expected_sha256 -cne $stable -or $match.required_path -ne '/build.bin') {
+        throw 'The live build verification did not check both expected binaries'
+    }
+    $verdictFile = Join-Path $State 'live verdict.json'
+    $receipt = & $Cli --pid $app.Id @check --expected-sha256 $other --output-file $verdictFile | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 2 -or !$receipt.ok -or $receipt.result.path -ne $verdictFile) {
+        throw 'A confirmed mismatch should save its verdict and exit 2'
+    }
+    $verdict = [IO.File]::ReadAllText($verdictFile) | ConvertFrom-Json
+    if (!$verdict.complete -or $verdict.status -ne 'failed' -or $verdict.hosts[0].matches_expected -ne $false) {
+        throw 'Host agreement masked the wrong deployed build'
     }
     $after = ((Control @('list-windows')).windows | Where-Object window_id -eq $owner.window_id).active_tab_title
     $roster = (Control (@('get-ssh-group-roster') + $scope)).roster

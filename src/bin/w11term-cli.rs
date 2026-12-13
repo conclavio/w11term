@@ -668,6 +668,7 @@ async fn main() -> ExitCode {
         println!("{}", deployment_evidence::COMPARE_HELP);
         println!("{}", sftp_folder_check::HELP);
         println!("{}", group_files::live::HELP);
+        println!("{}", group_files::live::CHECK_HELP);
         println!("{}", group_files::HELP);
         println!("{}", sftp_folder_check::SAVE_POLICY_HELP);
         println!("{}", triage::COMPARE_HELP);
@@ -805,6 +806,16 @@ async fn main() -> ExitCode {
     {
         println!("{}", group_files::live::HELP);
         return ExitCode::SUCCESS;
+    }
+    let live_files = match args.as_slice() {
+        [flag, pid, verb, flags @ ..] if flag == "--pid" && verb == group_files::live::CHECK => {
+            Some((Some(pid.as_str()), flags))
+        }
+        [verb, flags @ ..] if verb == group_files::live::CHECK => Some((None, flags)),
+        _ => None,
+    };
+    if let Some((pid, flags)) = live_files {
+        return group_files::live::run_check(pid, flags).await;
     }
     let live_group = match args.as_slice() {
         [flag, pid, verb, flags @ ..] if flag == "--pid" => {
