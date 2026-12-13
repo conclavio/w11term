@@ -1,0 +1,208 @@
+use super::*;
+
+pub enum Edit {
+    Toggle,
+    Find(String),
+    Replacement(String),
+    Apply,
+    Undo,
+}
+
+#[derive(Default)]
+pub(super) struct Editor {
+    find: Zeroizing<String>,
+    replacement: Zeroizing<String>,
+    undo: Option<Zeroizing<String>>,
+}
+
+impl PageState {
+    pub(super) fn redaction_pending(&self) -> bool {
+        self.redaction
+            .as_ref()
+            .is_some_and(|editor| !editor.find.is_empty() || !editor.replacement.is_empty())
+    }
+
+    pub(super) fn redact(&mut self, edit: Edit) {
+        self.review = None;
+        if matches!(edit, Edit::Toggle) {
+            self.redaction = self.redaction.is_none().then(Editor::default);
+        } else if let Some(editor) = &mut self.redaction {
+            editor.update(&mut self.evidence, edit);
+        }
+    }
+}
+
+impl Editor {
+    fn replacement(&self) -> &str {
+        if self.replacement.is_empty() {
+            "[redacted]"
+        } else {
+            &self.replacement
+        }
+    }
+
+    fn matches(&self, text: &str) -> Result<usize, &'static str> {
+        if self.find.is_empty() {
+            return Err(
+                "Enter exact text to replace throughout this preview. Matching is case-sensitive.",
+            );
+        }
+        if text.len() > openrouter::MAX_INPUT {
+            return Err("Shorten the preview to 16 KiB before redacting.");
+        }
+        let count = text.matches(self.find.as_str()).count();
+        if count == 0 {
+            return Err("No exact matches. Check capitalization or cancel redaction.");
+        }
+        let replacement = self.replacement();
+        if replacement == self.find.as_str() {
+            return Err("Choose a different replacement.");
+        }
+        // Check the result before allocating. A short needle can occur thousands of times.
+        let retained = text.len() - self.find.len() * count;
+        if replacement.len() > (openrouter::MAX_INPUT - retained) / count {
+            return Err("This would exceed 16 KiB. Use a shorter replacement.");
+        }
+        Ok(count)
+    }
+
+    pub(super) fn clear_undo(&mut self) {
+        self.undo = None;
+    }
+
+    fn update(&mut self, text: &mut String, edit: Edit) {
+        match edit {
+            Edit::Find(value) => self.find = Zeroizing::new(value),
+            Edit::Replacement(value) => self.replacement = Zeroizing::new(value),
+            Edit::Apply if self.matches(text).is_ok() => {
+                let edited = text.replace(self.find.as_str(), self.replacement());
+                *self = Self {
+                    undo: Some(Zeroizing::new(std::mem::replace(text, edited))),
+                    ..Self::default()
+                };
+            }
+            Edit::Undo => {
+                if let Some(mut previous) = self.undo.take() {
+                    *text = std::mem::take(&mut previous);
+                }
+            }
+            _ => (),
+        }
+    }
+
+    pub(super) fn view(
+        &self,
+        id: TabId,
+        ctx: &ViewContext<TerminalApp>,
+        text: &str,
+        idle: bool,
+    ) -> KeyedView {
+        let matches = self.matches(text);
+        let hint = match matches {
+            Ok(1) => "1 exact match. Replace it or cancel redaction to review.".to_owned(),
+            Ok(count) => {
+                format!("{count} exact matches. Replace all or cancel redaction to review.")
+            }
+            Err(reason) => reason.into(),
+        };
+        let input = |label: &str, value: &str, change: fn(String) -> Edit| {
+            TextBox::new()
+                .automation_name(label)
+                .placeholder_text(label)
+                .text(value)
+                .is_enabled(idle)
+                .on_text_changed(ctx.callback(move |s| message(Action::Redact(id, change(s)))))
+        };
+        KeyedView::new(
+            "local-redaction",
+            StackPanel::new().spacing(6.0).children((
+                Grid::new()
+                    .columns([GridLength::STAR, GridLength::STAR])
+                    .column_spacing(8.0)
+                    .children((
+                        input("Text to redact", &self.find, Edit::Find),
+                        input(
+                            "Replace with (default [redacted])",
+                            &self.replacement,
+                            Edit::Replacement,
+                        )
+                        .grid_column(1),
+                    )),
+                TextBlock::new()
+                    .text(hint)
+                    .text_wrapping(TextWrapping::Wrap),
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(8.0)
+                    .children((
+                        Button::new()
+                            .is_enabled(idle && matches.is_ok())
+                            .on_click(
+                                ctx.callback(move |_| message(Action::Redact(id, Edit::Apply))),
+                            )
+                            .content("Replace all"),
+                        Button::new()
+                            .is_enabled(idle && self.undo.is_some())
+                            .on_click(
+                                ctx.callback(move |_| message(Action::Redact(id, Edit::Undo))),
+                            )
+                            .content("Undo redaction"),
+                    )),
+            )),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exact_redaction_preserves_case_newlines_and_literal_syntax_and_can_be_undone_once() {
+        let mut editor = Editor::default();
+        let mut text = String::from("雪.*\r雪.* test Test");
+        editor.update(&mut text, Edit::Find("雪.*".into()));
+        assert_eq!(editor.matches(&text), Ok(2));
+        editor.update(&mut text, Edit::Apply);
+        assert_eq!(text, "[redacted]\r[redacted] test Test");
+        editor.update(&mut text, Edit::Find("test".into()));
+        editor.update(&mut text, Edit::Replacement("$1".into()));
+        editor.update(&mut text, Edit::Apply);
+        assert_eq!(text, "[redacted]\r[redacted] $1 Test");
+        editor.update(&mut text, Edit::Undo);
+        editor.update(&mut text, Edit::Undo);
+        assert_eq!(text, "[redacted]\r[redacted] test Test");
+    }
+
+    #[test]
+    fn invalid_edits_leave_preview_unchanged_and_the_limit_counts_utf8_bytes() {
+        let mut editor = Editor::default();
+        let mut text = "x".repeat(openrouter::MAX_INPUT / 2);
+        for (find, replace) in [("", ""), ("X", ""), ("x", "x"), ("x", "雪")] {
+            editor.update(&mut text, Edit::Find(find.into()));
+            editor.update(&mut text, Edit::Replacement(replace.into()));
+            assert!(editor.matches(&text).is_err());
+            editor.update(&mut text, Edit::Apply);
+            assert!(editor.undo.is_none());
+        }
+        editor.update(&mut text, Edit::Replacement("é".into()));
+        editor.update(&mut text, Edit::Apply);
+        assert_eq!(text, "é".repeat(openrouter::MAX_INPUT / 2));
+        editor.clear_undo();
+        editor.update(&mut text, Edit::Undo);
+        assert_eq!(text.len(), openrouter::MAX_INPUT);
+    }
+
+    #[test]
+    fn pending_edits_block_review_and_closing_discards_the_fields() {
+        let mut page = PageState::default();
+        page.set_evidence(Ok("path".into()));
+        page.redact(Edit::Toggle);
+        page.redact(Edit::Find("path".into()));
+        assert!(page.redaction_pending());
+        page.redact(Edit::Toggle);
+        assert!(!page.redaction_pending());
+        page.redact(Edit::Apply);
+        assert_eq!(page.evidence, "path");
+    }
+}

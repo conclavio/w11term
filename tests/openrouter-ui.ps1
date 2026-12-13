@@ -186,7 +186,29 @@ function Review-SyscallComparison {
     Confirm-NoRequest 5
     $edited = $seed.Replace("`r`n", "`r").Replace("`n", "`r").Replace('/tmp/review-data', '[resource hidden]')
     if ($edited -ceq $seed) { throw 'The syscall preview omitted its normalized resource before redaction' }
-    Set-Field $preview $edited
+    Click 'Review OpenRouter request'
+    $null = Wait-Until 'the initial syscall draft is approved' { Find-Element 'Send reviewed request' $button }
+    Click ('Redact text' + [char]0x2026)
+    Set-Field 'Text to redact' '/tmp/review-data'
+    $null = Wait-Until 'pending redaction invalidates approval and blocks review' {
+        $review = Find-Element 'Review OpenRouter request' $button
+        $review -and !$review.Current.IsEnabled -and !(Find-Element 'Send reviewed request' $button)
+    }
+    Click 'Replace all'
+    $null = Wait-Until 'redaction uses a local placeholder by default' {
+        (Find-Element $preview $edit).GetCurrentPattern($value).Current.Value -ceq $seed.Replace('/tmp/review-data', '[redacted]')
+    }
+    Click 'Undo redaction'
+    $null = Wait-Until 'undo restores the unapproved evidence' {
+        (Find-Element $preview $edit).GetCurrentPattern($value).Current.Value -ceq $seed -and !(Get-ReviewedInput)
+    }
+    Set-Field 'Text to redact' '/tmp/review-data'
+    Set-Field 'Replace with (default [redacted])' '[resource hidden]'
+    Click 'Replace all'
+    $null = Wait-Until 'all resource occurrences have been replaced' {
+        (Find-Element $preview $edit).GetCurrentPattern($value).Current.Value -ceq $edited
+    }
+    Confirm-NoRequest 5
     Click 'Review OpenRouter request'
     $null = Wait-Until 'the revised syscall evidence is ready to send' { Find-Element 'Send reviewed request' $button }
     Confirm-NoRequest 5

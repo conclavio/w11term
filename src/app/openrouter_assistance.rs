@@ -11,6 +11,8 @@ use w11term::{
 };
 use zeroize::Zeroizing;
 
+mod redaction;
+
 pub(super) const LABEL: &str = "OpenRouter assistance";
 pub(super) const EXPLAIN: &str = "Explain selected text with OpenRouter";
 pub(super) const EXPLAIN_VIEWPORT: &str = "Explain visible pane with OpenRouter";
@@ -28,6 +30,7 @@ pub enum Action {
     SaveSettings(TabId),
     Catalog(TabId),
     Edit(TabId, String),
+    Redact(TabId, redaction::Edit),
     Review(TabId),
     Send(TabId),
     Cancel(TabId),
@@ -132,6 +135,7 @@ pub(super) struct PageState {
     key: Zeroizing<String>,
     saved_key: bool,
     evidence: String,
+    redaction: Option<redaction::Editor>,
     review: Option<Review>,
     reply: Option<Reply>,
     pending: Option<Pending>,
@@ -260,6 +264,7 @@ impl TerminalApp {
             _ => None,
         };
         page.evidence.clear();
+        page.redaction = None;
         let capture = matches!(evidence, Evidence::Viewport(_) | Evidence::Selection(_));
         let load_settings = !page.loaded;
         if !capture && !load_settings {
@@ -372,6 +377,7 @@ impl TerminalApp {
             | Action::SaveSettings(id)
             | Action::Catalog(id)
             | Action::Edit(id, _)
+            | Action::Redact(id, _)
             | Action::Review(id)
             | Action::Send(id)
             | Action::Cancel(id)
@@ -542,9 +548,14 @@ impl PageState {
             }
             Action::Edit(_, evidence) if self.evidence != evidence => {
                 self.review = None;
+                if let Some(editor) = &mut self.redaction {
+                    editor.clear_undo();
+                }
                 self.evidence = evidence;
             }
-            Action::Review(_) => {
+            Action::Redact(_, edit) => self.redact(edit),
+            Action::Review(_) if !self.redaction_pending() => {
+                self.redaction = None;
                 self.status = None;
                 self.review = None;
                 let result = Review::prepare(
@@ -714,15 +725,34 @@ impl PageState {
                     .text(&self.evidence)
                     .on_text_changed(ctx.callback(move |text| message(Action::Edit(id, text)))),
             ),
-            KeyedView::new(
-                "review",
-                button(
-                    "Review OpenRouter request",
-                    idle && !self.evidence.trim().is_empty(),
-                    Action::Review,
-                ),
-            ),
         ]);
+        if let Some(editor) = &self.redaction {
+            fields.push(editor.view(id, ctx, &self.evidence, idle));
+        }
+        let pending = self.redaction_pending();
+        let redact = if pending {
+            "Cancel redaction"
+        } else if self.redaction.is_some() {
+            "Done redacting"
+        } else {
+            "Redact text…"
+        };
+        fields.push(KeyedView::new(
+            "review",
+            StackPanel::new()
+                .orientation(Orientation::Horizontal)
+                .spacing(8.0)
+                .children((
+                    button(
+                        "Review OpenRouter request",
+                        idle && !pending && !self.evidence.trim().is_empty(),
+                        Action::Review,
+                    ),
+                    button(redact, idle, |id| {
+                        Action::Redact(id, redaction::Edit::Toggle)
+                    }),
+                )),
+        ));
         if self.syscall_source.is_some() {
             fields.insert(
                 1,
