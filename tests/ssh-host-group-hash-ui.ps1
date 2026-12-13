@@ -136,7 +136,16 @@ try {
     }
     Set-Field 'Expected SHA-256' ''
     $null = Wait-Until 'clear expectation' { Find-Element "3 readable files match$($dot)2 unavailable" }
-    Click 'Back to host group'
+    Set-Field 'Expected SHA-256' $other
+    Invoke-NativeMenuAction 'Show comparison results' 'Digest mismatch (3)'
+    Click 'Select only these 3 hosts'
+    foreach ($name in @('East', 'West', 'North')) {
+        $null = Wait-CheckBox $targets[$name] On
+    }
+    $null = Wait-CheckBox $targets['Missing'] Off
+    $null = Wait-CheckBox $targets['Oversized'] Off
+    Click 'Restore draft'
+    foreach ($target in $targets.Values) { $null = Wait-CheckBox $target On }
 } catch {
     $message = $_.Exception.Message + [Environment]::NewLine + $_.ScriptStackTrace
     try { $message += [Environment]::NewLine + ((Get-NativeTextLabels) -join ' | ') } catch {}

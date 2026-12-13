@@ -1,5 +1,6 @@
 use super::*;
 mod capture;
+mod follow_up;
 mod results_filter;
 mod verification;
 use capture::{Mode, Reader, Snapshot, read_group};
@@ -35,6 +36,7 @@ pub enum Action {
     Inspect([usize; 2]),
     InspectChange(usize),
     Show(Show),
+    UseHosts(BTreeSet<u64>),
     Verify(verification::Action),
     Back,
     Cancel,
@@ -431,6 +433,7 @@ impl PageState {
                             Button::new()
                                 .on_click(ctx.callback(move |_| send(Action::Back)))
                                 .content("Back to host group"),
+                            self.follow_up(send, ctx),
                         )),
                 )),
                 ScrollViewer::new().grid_row(1).content(
@@ -495,6 +498,7 @@ impl TerminalApp {
         }
         match action {
             Action::Back => page.transfer.view = None,
+            Action::UseHosts(offered) => self.use_file_result_hosts(id, offered),
             Action::Mode(mode) if view.reading.is_none() && view.report.is_none() => {
                 view.mode = mode;
                 view.notice = None;
@@ -530,6 +534,7 @@ impl TerminalApp {
                     && show.available(report)
                 {
                     report.show = show;
+                    view.notice = None;
                 }
             }
             Action::Select { side, row } if view.reading.is_none() => {

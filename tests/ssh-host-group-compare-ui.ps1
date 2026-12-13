@@ -66,6 +66,7 @@ try {
         $null = Control @('wait-for-text','--pane',"$($session.id)",'--timeout','15','ready')
     }
     Run-Palette 'SSH host group'
+    Set-Field 'Group command' 'keep this draft'
     Click 'Select shown'
     foreach ($target in $targets.Values) { $null = Wait-CheckBox $target On }
     Set-Field 'Host filter' 'Audit'
@@ -142,6 +143,10 @@ try {
         (Find-Element "Unavailable$dot$($targets['Audit Stale'])$($dot)SSH connection changed") -and
         !(Find-Element "Version 1$dot$($targets['Audit North'])$($dot)12 bytes")
     }
+    Click 'Select only these 2 hosts'
+    $null = Wait-Until 'a reconnected pane prevents a partial selection' {
+        Find-Element 'A filtered SSH connection changed or is unavailable. The roster selection was kept.'
+    }
     Click 'Compare again'
     $null = Wait-Until 'refresh includes hidden hosts and retains the results filter' {
         (Find-Element "4 readable files match$($dot)1 unavailable") -and
@@ -206,8 +211,24 @@ try {
         [IO.File]::Delete($gate)
         foreach ($reader in $traces.Values) { $reader.Dispose() }
     }
-    Click 'Back to host group'
-    $null = Wait-CheckBox $targets['Audit East'] On
+    Click 'Select only these 2 hosts'
+    $null = Wait-CheckBox $targets['Audit West'] On
+    $null = Wait-CheckBox $targets['Audit Missing'] On
+    foreach ($name in @('Audit East', 'Audit North', 'Audit Stale')) {
+        $null = Wait-CheckBox $targets[$name] Off
+    }
+    $null = Wait-Until 'the command draft stays in place' {
+        $field = Find-Element 'Group command' $edit
+        $field -and $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq 'keep this draft'
+    }
+    Set-Field 'Host filter' ''
+    $null = Wait-CheckBox $targets['Witness'] Off
+    Click 'Restore draft'
+    $null = Wait-Until 'restore the original filter and previously hidden check' {
+        Find-Element '1 selected host is hidden by the filter.'
+    }
+    Set-Field 'Host filter' ''
+    foreach ($target in $targets.Values) { $null = Wait-CheckBox $target On }
 } catch {
     $message = $_.Exception.Message + [Environment]::NewLine + $_.ScriptStackTrace
     try { $message += [Environment]::NewLine + ((Get-NativeTextLabels) -join ' | ') } catch {}
