@@ -336,10 +336,11 @@ $screen = & $ctl --pid 12345 get-text --pane $pane | ConvertFrom-Json
 if ($screen.result.text -notmatch 'fps=') { throw 'HUD missing' }
 
 & $ctl --pid 12345 find-text --pane $pane 'connection reset'
+& $ctl --pid 12345 find-text --pane $pane --whole-word 'error'
 $found = & $ctl --pid 12345 find-text --all-panes 'connection reset' | ConvertFrom-Json
 $found.result.panes | Where-Object { !$_.error -and $_.count -gt 0 }
 & $ctl --pid 12345 find-text --all-panes --regex --match-case 'ERROR\s+[0-9]+'
-$hits = & $ctl --pid 12345 find-text --pane $pane --regex --occurrence 2 'task-[0-9]+' | ConvertFrom-Json
+$hits = & $ctl --pid 12345 find-text --pane $pane --regex --whole-word --occurrence 2 'task-[0-9]+' | ConvertFrom-Json
 $hits.result.panes[0].occurrence.match
 
 & $ctl --pid 12345 screenshot --pane $pane .\frame.png
@@ -1286,6 +1287,8 @@ Direct pipe clients use these JSON requests.
 ## Waiting, geometry, tabs, and events
 
 `find-text` searches each selected pane’s retained scrollback and visible screen once. Use `--pane ID` for one pane or `--all-panes` for every pane in the process, across all its windows. The default is a case-insensitive Unicode literal. Use `--regex` for Rust regex syntax and `--match-case` to select case-sensitive matching. Both modes join soft wraps and stop at hard line breaks. Patterns can be up to 4,096 UTF-8 bytes. Use `--` before a pattern beginning with two hyphens. An alternate-screen pane searches its current screen.
+
+Add `--whole-word` (JSON `"whole_word": true`) to exclude matches next to a Unicode word character. For example, `error` matches `error: denied` and skips `errors` and `error_count`. This works with literal text, regular expressions and `--match-case`. Counts and occurrence numbers include only the matches that pass the filter.
 
 The JSON `panes` array is sorted by pane ID. Each row includes `pane`, `tab_id`, `window_id`, `count`, `truncated`, and `first`. A match includes a plain-text `excerpt`, a stable buffer `row` and a zero-based cell `column`. An empty result has a count of zero and `first: null`. A count of 10,000 with `truncated: true` means there are additional matches. The coordinates describe the buffer at search time and can go stale after output, resize or reconnection.
 

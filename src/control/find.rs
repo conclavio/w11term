@@ -1,5 +1,5 @@
 use super::*;
-use crate::search::PaneSearchQuery;
+use crate::search::{PaneSearchQuery, SearchOptions};
 use tokio::{task::JoinSet, time::Instant};
 
 const PARALLEL_PANES: usize = 4;
@@ -11,8 +11,7 @@ impl Registry {
         pattern: String,
         pane: Option<u64>,
         all_panes: bool,
-        regex: bool,
-        match_case: bool,
+        options: SearchOptions,
         occurrence: Option<usize>,
     ) -> Result<Value> {
         ensure!(
@@ -25,7 +24,7 @@ impl Registry {
             "search text exceeds {} UTF-8 bytes",
             crate::search::MAX_QUERY_BYTES
         );
-        let mut query = PaneSearchQuery::new(pattern, match_case, regex)
+        let mut query = PaneSearchQuery::with_options(pattern, options)
             .map_err(|error| anyhow::anyhow!("invalid regular expression: {error}"))?;
         if let Some(number) = occurrence {
             query = query.with_occurrence(number).map_err(anyhow::Error::msg)?;
@@ -53,7 +52,7 @@ impl Registry {
                 };
                 workers.spawn(async move {
                     let result =
-                        search_pane(&target, query, regex, occurrence, pane_deadline).await;
+                        search_pane(&target, query, options.regex, occurrence, pane_deadline).await;
                     (window_id, target, result)
                 });
             }

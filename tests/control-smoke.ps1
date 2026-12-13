@@ -137,7 +137,7 @@ try {
     $sensitive = Invoke-Control @('find-text', '--pane', '1', '--match-case', 'SEARCH-ARCHIVE')
     $both = Invoke-Control @('find-text', '--pane', '1', '--regex', '--match-case', 'search-archive\s+this SSH line')
     if ($sensitive.panes[0].count -ne 0 -or $both.panes[0].count -ne 1) { throw 'find-text case mode failed' }
-    $numbered = Invoke-Control @('find-text','--all-panes','--occurrence','2','--regex','task-[0-9]+')
+    $numbered = Invoke-Control @('find-text','--all-panes','--occurrence','2','--regex','--whole-word','task-[0-9]+')
     $originHit = $numbered.panes | Where-Object pane -eq 1
     $second = $originHit.occurrence
     if ($originHit.count -ne 2 -or $originHit.first.excerpt -cnotmatch 'first task-71' -or
@@ -148,6 +148,11 @@ try {
     }
     $literal = Invoke-Control @('find-text','--pane','1','--occurrence','2','task-')
     if ($literal.panes[0].occurrence.match -cne 'TASK-') { throw 'Literal hit lost the original spelling' }
+    $partial = Invoke-Control @('find-text','--pane','1','--whole-word','task-')
+    $exact = Invoke-Control @('find-text','--pane','1','--match-case','--whole-word','TASK-84')
+    if ($partial.panes[0].count -ne 0 -or $exact.panes[0].count -ne 1) {
+        throw 'Whole-word search should skip partial task identifiers and find the complete ID'
+    }
     $badRegex = & $ctl --pid $terminal.Id find-text --all-panes --regex '[' | ConvertFrom-Json
     if ($LASTEXITCODE -ne 1 -or $badRegex.ok -or $badRegex.error -notmatch 'invalid regular expression') {
         throw 'find-text invalid regex should fail with JSON'

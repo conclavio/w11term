@@ -104,6 +104,7 @@ async fn scrollback_search_reports_every_window_and_distinguishes_an_unavailable
         occurrence: None,
         regex: false,
         match_case: false,
+        whole_word: false,
     };
     let result = registry
         .execute(request(None, true), capture.clone())
@@ -179,7 +180,7 @@ async fn scrollback_regex_is_case_configurable_and_reports_incomplete_results() 
         )
         .await
         .unwrap();
-    let find = |pattern: &str, regex, match_case| {
+    let find = |pattern: &str, regex, match_case, whole_word| {
         registry.execute(
             Request::FindText {
                 pane: Some(1),
@@ -188,11 +189,12 @@ async fn scrollback_regex_is_case_configurable_and_reports_incomplete_results() 
                 occurrence: None,
                 regex,
                 match_case,
+                whole_word,
             },
             capture.clone(),
         )
     };
-    let insensitive = find(r"App-\d+", true, false).await.unwrap();
+    let insensitive = find(r"App-\d+", true, false, false).await.unwrap();
     assert_eq!(insensitive["panes"][0]["count"], 2);
     assert_eq!(insensitive["panes"][0]["incomplete"], true);
     assert!(insensitive["panes"][0].get("occurrence").is_none());
@@ -212,6 +214,7 @@ async fn scrollback_regex_is_case_configurable_and_reports_incomplete_results() 
                     occurrence: Some(number),
                     regex: true,
                     match_case: false,
+                    whole_word: true,
                 },
                 capture.clone(),
             )
@@ -234,13 +237,21 @@ async fn scrollback_regex_is_case_configurable_and_reports_incomplete_results() 
             assert!(row.get("occurrence").unwrap().is_null());
         }
     }
-    let sensitive = find(r"App-\d+", true, true).await.unwrap();
+    for (pattern, regex) in [("App-7", false), (r"App-\d", true)] {
+        let substring = find(pattern, regex, false, false).await.unwrap();
+        assert_eq!(substring["panes"][0]["count"], 2);
+        let words = find(pattern, regex, false, true).await.unwrap();
+        assert_eq!(words["panes"][0]["count"], 0);
+    }
+    let exact = find("APP-78", false, false, true).await.unwrap();
+    assert_eq!(exact["panes"][0]["count"], 1);
+    let sensitive = find(r"App-\d+", true, true, false).await.unwrap();
     assert_eq!(sensitive["panes"][0]["count"], 1);
     assert_eq!(sensitive["panes"][0]["first"]["excerpt"], "App-78");
-    let literal = find("APP-78", false, true).await.unwrap();
+    let literal = find("APP-78", false, true, false).await.unwrap();
     assert_eq!(literal["panes"][0]["count"], 0);
     assert!(literal["panes"][0].get("incomplete").is_none());
-    let invalid = find("[", true, false).await.unwrap_err();
+    let invalid = find("[", true, false, false).await.unwrap_err();
     assert!(invalid.to_string().contains("invalid regular expression"));
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

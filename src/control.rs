@@ -1182,6 +1182,8 @@ pub enum Request {
         regex: bool,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         match_case: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        whole_word: bool,
     },
     ComparePaneText(PaneTextComparison),
     SaveText {
@@ -3556,8 +3558,14 @@ impl Registry {
                 occurrence,
                 regex,
                 match_case,
+                whole_word,
             } => {
-                self.find_text(pattern, pane, all_panes, regex, match_case, occurrence)
+                let options = crate::search::SearchOptions {
+                    sensitive: match_case,
+                    regex,
+                    whole_word,
+                };
+                self.find_text(pattern, pane, all_panes, options, occurrence)
                     .await
             }
             Request::ListCommands { pane, status } => self.list_commands(pane, status).await,
