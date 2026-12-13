@@ -742,8 +742,7 @@ function Wait-Focus([int]$Pane) {
     }
 }
 function Open-PanePicker([string]$Query) {
-    Invoke-Button (Wait-Until 'tab menu' { Find-Element 'Tab menu' })
-    Invoke-Button (Wait-Until 'Find pane menu item' { Find-Element ('Find pane' + [char]0x2026 + '    Ctrl+Shift+P') })
+    Invoke-TabMenuAction ('Find pane' + [char]0x2026 + '    Ctrl+Shift+P')
     Wait-PickerEditor 'Find pane' "the tab menu item for '$Query'"
 }
 function Open-PickerQuery([string]$Query) {
