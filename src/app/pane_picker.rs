@@ -35,7 +35,8 @@ pub enum CommandAction {
     EditProfile,
     MatchingProfiles,
     Browse,
-    FocusMatch(u64),
+    FocusPaneMatch(u64),
+    FocusTabMatch(TabId),
     CopyProfileAddress,
 }
 
@@ -481,7 +482,8 @@ impl Mode {
                         )
                 )
             ),
-            CommandAction::FocusMatch(_) => self == Self::Commands(Search::Tabs),
+            CommandAction::FocusPaneMatch(_) => self == Self::Commands(Search::Tabs),
+            CommandAction::FocusTabMatch(_) => self == Self::Commands(Search::Windows),
             CommandAction::EditProfile | CommandAction::CopyProfileAddress => {
                 matches!(
                     self,
@@ -2309,7 +2311,24 @@ impl TerminalApp {
             return;
         }
         let commands = self.picker_command_rows(picker.mode, &picker.query);
-        if let CommandAction::FocusMatch(pane) = action {
+        if let CommandAction::FocusTabMatch(group) = action {
+            let command_palette::CommandId::FocusWindow(window) = id else {
+                return;
+            };
+            // A background tab can be renamed, moved, or replaced while the
+            // same window row remains highlighted. Never substitute a new hit.
+            if picker.commands.match_offer(picker.selected) == Some((&id, action))
+                && commands.window_matches.get(&window) == Some(&group)
+            {
+                self.close_picker(ctx);
+                self.request_window_tab(window, group, ctx);
+            } else {
+                self.refresh_open_commands();
+                self.focus_picker_input(0, ctx);
+            }
+            return;
+        }
+        if let CommandAction::FocusPaneMatch(pane) = action {
             let command_palette::CommandId::FocusTab(window, group) = id else {
                 return;
             };
@@ -2845,10 +2864,8 @@ impl TerminalApp {
         }
         let action = picker
             .commands
-            .split_offer(picker.selected)
-            .map_or(CommandAction::Run, |(_, pane)| {
-                CommandAction::FocusMatch(pane)
-            });
+            .match_offer(picker.selected)
+            .map_or(CommandAction::Run, |(_, action)| action);
         self.accept_picker(action, ctx);
     }
 

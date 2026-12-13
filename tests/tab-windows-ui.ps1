@@ -3310,7 +3310,27 @@ try {
             throw 'Window activation switched to or changed the background SSH tab'
         }
 
+        Use-Window $origin
+        $null = [TabFixtureWindows]::ShowWindowAsync($destination, 7)
+        $null = Wait-Until 'minimize again for the direct tab jump' { [TabFixtureWindows]::IsIconic($destination) }
+        Open-WindowSearch $origin $backgroundQuery $backgroundMatch
+        Invoke-Button (Wait-Until 'jump straight to the hidden SSH tab from window search' {
+            Find-Here $origin 'Focus matching tab'
+        })
+        Expect-Focus $destination $ssh.id 'The direct action restored the remembered split on the matched tab'
+        $resumed = (Control @('list')).sessions | Where-Object id -eq $ssh.id
+        if ($resumed.tab_id -ne $background.tab_id -or $resumed.connection_generation -ne $background.connection_generation) {
+            throw 'Direct navigation replaced the SSH session'
+        }
+        $localResult = "Window ${newOwner}${separator}Production Fleet    Tab 2${separator}Destination PowerShell${separator}Active${separator}Cockpit tools${separator}Current"
+        Open-WindowSearch $destination 'Tab 2 ^destination' $localResult
+        Invoke-Button (Wait-Until 'jump to the matching local PowerShell tab' {
+            Find-Here $destination 'Focus matching tab'
+        })
+        Expect-Focus $destination $helper.id 'The same-window jump selected the existing PowerShell tab'
+
         Open-WindowSearch $origin ('Window {0} ^production\ fleet$ !minimized' -f $newOwner) $restoredResult
+        if (Find-Here $origin 'Focus matching tab') { throw 'A window-only match offered a tab jump' }
         $null = Control @('close-pane','--pane',"$($helper.id)")
         $null = Wait-Until 'the open window picker shows the new active tab' {
             Find-Here $origin "Window ${newOwner}${separator}Production Fleet    Cockpit tools"

@@ -2425,6 +2425,7 @@ mod tests {
             let results = search(q);
             assert_eq!(results.rows.len(), 1, "{q}");
             assert!(results.window_matches.is_empty());
+            assert!(results.match_offer(0).is_none(), "{q}");
             assert_eq!(results.rows[0].chord, "Minimized · Windows PowerShell");
         }
         for q in [
@@ -2437,6 +2438,13 @@ mod tests {
             let results = search(q);
             assert_eq!(results.rows.len(), 1, "{q}");
             assert_eq!(results.window_matches.get(&2), Some(&17));
+            assert!(matches!(
+                results.match_offer(0),
+                Some((
+                    command_palette::CommandId::FocusWindow(2),
+                    pane_picker::CommandAction::FocusTabMatch(17)
+                ))
+            ));
             assert!(results.rows[0].chord.contains("Tab 1 · "));
             assert!(
                 results.rows[0]
@@ -2445,6 +2453,10 @@ mod tests {
             );
         }
         assert_eq!(search("color:blue").window_matches.get(&2), Some(&42));
+        assert!(matches!(
+            search("color:blue").match_offer(0),
+            Some((_, pane_picker::CommandAction::FocusTabMatch(42)))
+        ));
         assert_eq!(
             search("Tab 3 color:blue").rows[0].chord,
             "Minimized · Tab 3 · Blue · conclav.io · Active · Windows PowerShell"

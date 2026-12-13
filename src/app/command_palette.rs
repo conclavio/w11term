@@ -511,6 +511,21 @@ impl CommandResults {
         (row.enabled && panes.changes_focus).then_some((&row.id, panes.preview))
     }
 
+    pub(super) fn match_offer(
+        &self,
+        index: usize,
+    ) -> Option<(&CommandId, pane_picker::CommandAction)> {
+        use pane_picker::CommandAction;
+        let row = self.rows.get(index).filter(|row| row.enabled)?;
+        if let CommandId::FocusWindow(window) = row.id {
+            let tab = *self.window_matches.get(&window)?;
+            Some((&row.id, CommandAction::FocusTabMatch(tab)))
+        } else {
+            self.split_offer(index)
+                .map(|(id, pane)| (id, CommandAction::FocusPaneMatch(pane)))
+        }
+    }
+
     fn window(
         mut rows: Vec<Row>,
         query: &str,
@@ -2494,7 +2509,7 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
                 "'fleet matches a literal substring. 'build' matches a whole word.",
                 r"^production matches the start of a name. ^window\ 2$ matches the window number.",
                 "!logs excludes a term. fleet | admin matches either term.",
-                "Try Window 2 Tab 3, is:unread or color:blue. F4 previews the matching tab. Enter keeps the active tab.",
+                "Try Tab 3, is:unread or color:blue. F4 previews the match. Ctrl+Enter jumps to it. Enter keeps the active tab.",
             ],
         ),
         Search::ClosedPanes => (
@@ -3055,17 +3070,20 @@ pub(super) fn view(
     } else {
         View::empty()
     };
-    let focus_match = if let Some((tab, pane)) = commands.split_offer(selected) {
-        let tab = tab.clone();
-        title_tools::button("Focus matching pane")
+    let focus_match = if let Some((id, action)) = commands.match_offer(selected) {
+        let id = id.clone();
+        let label = if mode == Search::Windows {
+            "Focus matching tab"
+        } else {
+            "Focus matching pane"
+        };
+        title_tools::button(label)
             .grid_column(3)
             .height(32.0)
             .width(32.0)
-            .on_click(ctx.callback(move |_| {
-                Message::PaletteChoose(tab.clone(), pane_picker::CommandAction::FocusMatch(pane))
-            }))
+            .on_click(ctx.callback(move |_| Message::PaletteChoose(id.clone(), action)))
             .content(FontIcon::new().glyph("\u{e72a}"))
-            .tooltip_with(title_tools::below("Focus matching pane · Ctrl+Enter"))
+            .tooltip_with(title_tools::below(format!("{label} · Ctrl+Enter")))
     } else {
         View::empty()
     };
