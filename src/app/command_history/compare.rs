@@ -10,6 +10,11 @@ const IDENTICAL: &str = "No output changes.";
 pub enum Request {
     SetReference(OutputCapture),
     ClearReference(OutputCapture),
+    Earlier {
+        selected: CommandLink,
+        expected: u64,
+        successful: bool,
+    },
     Show {
         reference: OutputCapture,
         selected: OutputCapture,
@@ -17,6 +22,53 @@ pub enum Request {
     Back(Arc<()>),
     Review(Arc<()>),
     Save(Arc<()>),
+}
+
+pub(super) fn earlier_menu(
+    pane: u64,
+    selected: CommandLink,
+    previous: Option<u64>,
+    successful: Option<u64>,
+    sender: LocalSender<Message>,
+) -> View {
+    let choices = [
+        ("Previous run", previous, false),
+        ("Previous successful run", successful, true),
+    ];
+    title_tools::button("Compare earlier runs")
+        .width(32.0)
+        .height(32.0)
+        .content(
+            FontIcon::new()
+                .glyph("\u{e81c}")
+                .tooltip_with(title_tools::below(
+                    "Compare with an earlier run of this command in the same pane and directory",
+                )),
+        )
+        .menu(Menu::new(
+            choices.map(|(label, id, _)| {
+                if id.is_some() {
+                    MenuItem::item(label, label)
+                } else {
+                    MenuItem::disabled(label, label)
+                }
+            }),
+            sender.callback(move |choice: String| {
+                let Some((_, Some(expected), successful)) =
+                    choices.into_iter().find(|(label, _, _)| *label == choice)
+                else {
+                    return Message::ControlIdle;
+                };
+                Message::History(Action::InPane(
+                    pane,
+                    HistoryAction::Compare(Request::Earlier {
+                        selected,
+                        expected,
+                        successful,
+                    }),
+                ))
+            }),
+        ))
 }
 
 pub(super) struct Panel {
@@ -86,6 +138,29 @@ impl TerminalApp {
             Request::ClearReference(capture) if self.history_reference == Some(capture) => {
                 self.history_reference = None;
             }
+            Request::Earlier {
+                selected: link,
+                expected,
+                successful,
+            } if history.shows_command(pane, link) => {
+                let Some(frame) = self.history_frame(pane) else {
+                    return;
+                };
+                let Some(previous) = frame
+                    .previous_command_run(link, successful)
+                    .filter(|entry| entry.id == expected && entry.output.is_ok())
+                else {
+                    return;
+                };
+                let reference = OutputCapture {
+                    pane,
+                    link: CommandLink {
+                        generation: link.generation,
+                        id: previous.id,
+                    },
+                };
+                self.start_history_comparison(page, reference, OutputCapture { pane, link }, ctx);
+            }
             Request::Show {
                 reference,
                 selected: capture,
@@ -94,46 +169,7 @@ impl TerminalApp {
                 && history.comparison.is_none()
                 && self.history_reference == Some(reference) =>
             {
-                let Some(before) = self.capture_output(reference) else {
-                    return;
-                };
-                let Some(after) = self.capture_output(capture) else {
-                    return;
-                };
-                let request = Arc::new(());
-                let panel = Panel {
-                    request: Arc::clone(&request),
-                    reference,
-                    selected: capture,
-                    before: self.capture_heading(reference, &before),
-                    after: self.capture_heading(capture, &after),
-                    result: None,
-                };
-                let Page::CommandHistory(history) = &mut self.tabs.get_mut(page).unwrap().page
-                else {
-                    return;
-                };
-                history.comparison = Some(panel);
-                let ready = move |result| {
-                    Message::History(Action::ComparisonReady {
-                        page,
-                        request: Arc::clone(&request),
-                        result,
-                    })
-                };
-                let rejected = ready(Err("Could not start the output comparison."));
-                ctx.spawn_background_with_rejection(
-                    move |cancel| {
-                        if cancel.is_cancelled() {
-                            return ready(Err("Output comparison cancelled."));
-                        }
-                        ready(Ok(text_diff::Difference::build(
-                            before.output.as_ref().unwrap(),
-                            after.output.as_ref().unwrap(),
-                        )))
-                    },
-                    rejected,
-                );
+                self.start_history_comparison(page, reference, capture, ctx);
             }
             Request::Back(request) => {
                 if let Some(history) = self.current_history_comparison(page, &request) {
@@ -169,6 +205,54 @@ impl TerminalApp {
             Request::Save(request) => self.save_history_comparison(page, &request, ctx),
             _ => {}
         }
+    }
+
+    fn start_history_comparison(
+        &mut self,
+        page: TabId,
+        reference: OutputCapture,
+        capture: OutputCapture,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let Some(before) = self.capture_output(reference) else {
+            return;
+        };
+        let Some(after) = self.capture_output(capture) else {
+            return;
+        };
+        let request = Arc::new(());
+        let panel = Panel {
+            request: Arc::clone(&request),
+            reference,
+            selected: capture,
+            before: self.capture_heading(reference, &before),
+            after: self.capture_heading(capture, &after),
+            result: None,
+        };
+        let Page::CommandHistory(history) = &mut self.tabs.get_mut(page).unwrap().page else {
+            return;
+        };
+        history.comparison = Some(panel);
+        let ready = move |result| {
+            Message::History(Action::ComparisonReady {
+                page,
+                request: Arc::clone(&request),
+                result,
+            })
+        };
+        let rejected = ready(Err("Could not start the output comparison."));
+        ctx.spawn_background_with_rejection(
+            move |cancel| {
+                if cancel.is_cancelled() {
+                    return ready(Err("Output comparison cancelled."));
+                }
+                ready(Ok(text_diff::Difference::build(
+                    before.output.as_ref().unwrap(),
+                    after.output.as_ref().unwrap(),
+                )))
+            },
+            rejected,
+        );
     }
 
     fn current_history_comparison(

@@ -2334,6 +2334,8 @@ Choose **Explain output with OpenRouter…** to review the selected command’s 
 
 Choose **Save output as text…** to write the selected command’s captured output to a UTF-8 file. It uses the same plain text as **Copy output**, including blank lines, and remains available for a read-only source pane.
 
+When a command has an earlier capture, choose **Compare earlier runs** on the Output toolbar. **Previous run** compares with the most recent earlier invocation. **Previous successful run** uses the last earlier exit code of zero. Both choices use the exact command line and reported folder from the same pane and connection. If neither run reported a folder, w11term matches on the command line alone. The search ignores history filters and sort order. Missing output disables that choice. Returning to history keeps your selection and any pinned reference.
+
 To compare two captures in the same window, select the first and choose **Use output as reference**. Select a second capture in any pane’s history and choose **Compare with reference**. The view shows both exit statuses and the changed lines with their original line numbers. Choose **Save full differences…** to export all changed lines while both captures are retained.
 
 **Review command differences with OpenRouter…** prepares the two exit statuses and changed lines for local review. Each side has its own space in the preview, with original line numbers and notices for shortened or omitted content. The draft leaves out unchanged lines and identifying headers. When sections are too large to align, it skips lines present on both sides, including moved lines and changes in repeat counts. Review the text before sending. Choose **Back to command differences** to inspect the same comparison again.

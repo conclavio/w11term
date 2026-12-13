@@ -52,8 +52,8 @@ try {
     Run-Palette ('Find command history' + $ellipsis)
     Wait-PickerEditor 'Search commands across panes' 'the window history search'
     $field = Find-Element 'Search commands across panes' $edit
-    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('RESULT')
-    Press-Key 0x78 # Include retained output so both matches have excerpts
+    Press-Key 0x78 # Include retained output when the output-only filter is cleared
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('out:RESULT')
     $catalog = ([IO.File]::ReadAllText($profiles) | ConvertFrom-Json).profiles
     $beforePeer = $catalog.'History before'
     $afterPeer = $catalog.'History after'
@@ -70,7 +70,7 @@ try {
     $raw = [IO.File]::ReadAllText($historyPath)
     $historyReport = $raw | ConvertFrom-Json
     $recent, $earlier = $historyReport.commands
-    if ($historyReport.schema_version -ne 1 -or $historyReport.query -cne 'RESULT' -or !$historyReport.include_output -or
+    if ($historyReport.schema_version -ne 1 -or $historyReport.query -cne 'out:RESULT' -or !$historyReport.include_output -or !$historyReport.output_only -or
         $historyReport.order -cne 'newest' -or $historyReport.commands.Count -ne 2 -or
         $recent.pane.id -ne $after -or $recent.pane.profile -cne 'History after' -or $recent.id -ne $afterCommand -or
         $earlier.pane.id -ne $before -or $earlier.pane.profile -cne 'History before' -or $earlier.id -ne $beforeCommand -or
@@ -142,6 +142,18 @@ try {
         $field = Find-Element 'Search command history' $edit
         $field -and $field.GetCurrentPattern($valuePattern).Current.Value -ceq 'CHECK result' -and
             (Find-Element "Selected, check result${dot}exit 0" $button)
+    }
+    foreach ($choice in 'Previous run','Previous successful run') {
+        $prior = if ($choice -eq 'Previous run') { 'flaky' } else { 'healthy' }
+        Invoke-NativeMenuAction 'Compare earlier runs' $choice
+        Wait-ForHistoryText "$choice compares the selected capture to $prior" {
+            (Find-Element 'Command output differences') -and (Find-Element $selectedHeading) -and
+                (Find-Element "Removed line 1$dot$prior") -and (Find-Element $added)
+        }
+        Click 'Back to command history'
+        Wait-ForHistoryText 'comparing earlier runs kept the other host pinned' {
+            (Find-Element $referenceHeading) -and (Find-Element "Selected, check result${dot}exit 0" $button)
+        }
     }
     $null = Control @('close-pane','--pane',"$before")
     $null = Wait-Until 'closing the source invalidates its reference' { Find-Element 'The reference capture is no longer retained.' }

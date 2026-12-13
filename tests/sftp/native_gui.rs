@@ -2755,10 +2755,19 @@ async fn native_history_compares_and_exports_two_shell_captures() {
         let (Source::Ssh(ssh), root, _, task) = fixture_server(false).await else {
             unreachable!()
         };
+        let earlier = if label == "History after" {
+            concat!(
+                "\x1b]133;A\x07$ \x1b]133;B\x07check result\r\n\x1b]133;C\x07healthy\r\n\x1b]133;D;0\x07",
+                "\x1b]133;A\x07$ \x1b]133;B\x07check result\r\n\x1b]133;C\x07flaky\r\n\x1b]133;D;3\x07",
+                "\x1b]133;A\x07$ \x1b]133;B\x07check another\r\n\x1b]133;C\x07unrelated\r\n\x1b]133;D;0\x07",
+            )
+        } else {
+            ""
+        };
         fs::write(
             root.path().join("copy-history.vt"),
             format!(
-                "\x1b]133;A\x07$ \x1b]133;B\x07check result\r\n\x1b]133;C\x07unchanged\r\n{output}\r\n\x1b]133;D;{exit}\x07capture-ready\r\n"
+                "{earlier}\x1b]133;A\x07$ \x1b]133;B\x07check result\r\n\x1b]133;C\x07unchanged\r\n{output}\r\n\x1b]133;D;{exit}\x07capture-ready\r\n"
             ),
         )
         .unwrap();

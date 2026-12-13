@@ -721,6 +721,28 @@ impl Snapshot {
             .find(|command| command.id == link.id)
     }
 
+    /// Resolve an earlier run by the original command and directory reports,
+    /// independent of any display truncation, history filters or sort order.
+    pub fn previous_command_run(
+        &self,
+        selected: crate::events::CommandLink,
+        successful: bool,
+    ) -> Option<&Arc<wezterm_term::CompletedCommand>> {
+        let current = self.command_for_link(selected)?;
+        let command = current
+            .command
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())?;
+        // Resolve the run before checking output availability. An unavailable
+        // previous capture must never silently advance to an older baseline.
+        self.command_history.iter().rev().find(|entry| {
+            entry.id < current.id
+                && (!successful || entry.exit_code == Some(0))
+                && entry.reported_directory == current.reported_directory
+                && entry.command.as_deref() == Some(command)
+        })
+    }
+
     /// Summarize the newest completed command and identify its retained history entry.
     pub fn latest_command_output_preview(&self) -> Option<(crate::events::CommandLink, String)> {
         let command = self.command_history.back()?;

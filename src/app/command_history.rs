@@ -46,6 +46,10 @@ impl HistoryPage {
 enum MenuKind {
     Logs,
     Shell,
+    Earlier {
+        previous: Option<u64>,
+        successful: Option<u64>,
+    },
 }
 
 const SHELL_MENU: &str = "Open shell in command directory";
@@ -94,6 +98,13 @@ impl Component for CommandMenuButton {
             link,
             sender,
         } = input.clone();
+        if let MenuKind::Earlier {
+            previous,
+            successful,
+        } = kind
+        {
+            return compare::earlier_menu(pane, link, previous, successful, sender);
+        }
         if kind == MenuKind::Shell {
             return title_tools::button(SHELL_MENU)
                 .width(32.0)
@@ -1565,6 +1576,35 @@ impl TerminalApp {
                 })
             });
         let comparison = self.history_reference_view(pane, generation, selected, ctx);
+        let earlier =
+            selected
+                .filter(|entry| entry.output.is_ok())
+                .map_or_else(View::empty, |entry| {
+                    let link = CommandLink {
+                        generation,
+                        id: entry.id,
+                    };
+                    let baseline = |success| {
+                        frame
+                            .previous_command_run(link, success)
+                            .filter(|entry| entry.output.is_ok())
+                            .map(|entry| entry.id)
+                    };
+                    let previous = baseline(false);
+                    let successful = baseline(true);
+                    if previous.is_none() && successful.is_none() {
+                        return View::empty();
+                    }
+                    View::component::<CommandMenuButton>(CommandMenu {
+                        kind: MenuKind::Earlier {
+                            previous,
+                            successful,
+                        },
+                        pane,
+                        link,
+                        sender: ctx.sender(),
+                    })
+                });
         let save = match (&page.save, single_line_target) {
             (Some(draft), Some(target)) if draft.target == target => saved_commands::name_form(
                 &draft.name,
@@ -1638,6 +1678,7 @@ impl TerminalApp {
                         .map(|entry| (generation, entry.id)),
                     HistoryAction::ExplainOutput,
                 ),
+                earlier,
             ));
         Grid::new()
             .margin(16.0)
@@ -1822,6 +1863,64 @@ mod tests {
             page.selected = selection;
             assert!(!page.shows_command(4, offered));
         }
+    }
+
+    #[test]
+    fn earlier_runs_require_the_same_connection_full_command_and_directory_report() {
+        let (tx, _) = tokio::sync::mpsc::unbounded_channel();
+        let terminal = w11term::terminal::create(TerminalSize::default(), tx);
+        let mut frame = Snapshot::capture(&terminal, None, 1, 0, String::new(), 0);
+        let entry = |id, command: &str, directory: Option<&str>, exit_code| {
+            Arc::new(CompletedCommand {
+                id,
+                start_token: None,
+                finished_at: Instant::now(),
+                timing: Default::default(),
+                command: Some(command.to_owned()),
+                reported_directory: directory.map(Arc::from),
+                output: if id == 2 {
+                    Err("lost")
+                } else {
+                    Ok(String::new())
+                },
+                exit_code,
+            })
+        };
+        let cwd = Some("file://host/src");
+        frame.command_history = Arc::new(VecDeque::from([
+            entry(1, "test", cwd, Some(0)),
+            entry(2, "test", cwd, None),
+            entry(3, "TEST", cwd, Some(0)),
+            entry(4, "test", Some("file://host/other"), Some(0)),
+            entry(5, "test", None, Some(0)),
+            entry(6, "test ", cwd, Some(0)),
+            entry(7, "test", cwd, Some(3)),
+            entry(8, "test", cwd, Some(0)),
+        ]));
+        let current = CommandLink {
+            generation: frame.connection_generation,
+            id: 7,
+        };
+        let prior = frame.previous_command_run(current, false).unwrap();
+        assert_eq!(prior.id, 2);
+        assert!(prior.output.is_err());
+        assert_eq!(frame.previous_command_run(current, true).unwrap().id, 1);
+        assert!(
+            frame
+                .previous_command_run(
+                    CommandLink {
+                        generation: current.generation + 1,
+                        ..current
+                    },
+                    false
+                )
+                .is_none()
+        );
+        assert!(
+            frame
+                .previous_command_run(CommandLink { id: 1, ..current }, false)
+                .is_none()
+        );
     }
 
     #[test]
