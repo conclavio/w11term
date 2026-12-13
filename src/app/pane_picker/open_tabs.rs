@@ -43,7 +43,7 @@ impl TerminalApp {
         picker.mode = Mode::Commands(Search::Windows);
         picker.query = scope.query;
         picker.palette_search_help = scope.help;
-        picker._login_timer = None;
+        picker._scope_timer = None;
         self.load_navigation_rows(Some(CommandId::FocusWindow(scope.window)), ctx);
         true
     }

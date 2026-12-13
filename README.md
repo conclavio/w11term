@@ -150,6 +150,8 @@ In **Find pane** or **Move pane**, search by a folder reported by an SSH, PowerS
 
 Start a **Find pane** or **Move pane** search with `ssh:here` to show only panes sharing the current SSH login, including those in other tabs and windows. A second login to the same host stays separate. Try `ssh:here logs` or `ssh:here Window 2`. The list updates as shells join or leave the connection. To search for the literal text instead, use `'ssh:here`.
 
+Start **Find pane**, **Move pane** or **Find tab** with `cwd:here` to find shells working in the same folder across windows. Try `cwd:here logs` or `cwd:here Window 2`. Both shells must report their current folder. SSH matches require the same user, host and port, even across separate logins. Use `ssh:here cwd:here` to limit results to one login. WSL matches stay within the same distribution. Local Windows paths ignore case, while Linux paths preserve it. Results follow folder changes while the search is open. Use `'cwd:here` to search for those words literally.
+
 Use `is:watched` to list panes waiting for a matching line, output, silence or command completion. The picker shows each one-shot watch and updates as watches fire or are canceled. Try `is:watched quiet`, `is:watched Tab 2` or `ssh:here is:watched`. To search for the literal text, use `'is:watched`.
 
 Start **Find pane** or **Move pane** with `has:status` to see live program reports across windows. Use `is:waiting` for requests for input, `is:working` for running jobs, `is:paused` for paused progress, `is:error` for errors or `is:done` for completed work. Try `is:waiting approval`, `is:error Tab 2` or `ssh:here is:working`. Results follow the status shown for each pane and update while the picker is open. These filters use reported states, so an ordinary shell prompt or a pane named “Error” does not count. Start with an apostrophe to search for a literal filter name.
@@ -254,7 +256,7 @@ While testing an SSH profile, the tab tooltip, **Ctrl+Tab** and **Find tab** sho
 
 When a draft has matching SSH panes, choose **2 open** (or the count shown) or press **F4** to preview them across windows. The username, host and port must match exactly. Press **Escape** to restore the tab search or **Enter** to focus a pane. Pressing **Enter** on the draft itself still opens the editor.
 
-To pick a particular split, click the pane count beside a **Find tab** result or press **F4**. The preview starts on the pane whose name, profile, SSH address or folder matched your query. A tab title match starts on the last active pane. You can still browse the other panes in that tab. Enter focuses the chosen pane. Escape or the back arrow restores your tab search and selection. If you started with `ssh:here`, the pane search starts with the same filter. Remove it to include other panes in that tab.
+To pick a particular split, click the pane count beside a **Find tab** result or press **F4**. The preview starts on the pane whose name, profile, SSH address or folder matched your query. A tab title match starts on the last active pane. You can still browse the other panes in that tab. Enter focuses the chosen pane. Escape or the back arrow restores your tab search and selection. The pane search keeps any `ssh:here` and `cwd:here` filters. Remove them to include other panes in that tab.
 
 For a direct jump from **Find tab**, press **Ctrl+Enter** or choose **Focus matching pane** beside the search field. The arrow appears when the match is in a different split from the one you last used. Plain Enter still returns to the last active split.
 

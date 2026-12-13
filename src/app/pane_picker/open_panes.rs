@@ -181,15 +181,18 @@ impl TerminalApp {
             }
             _ => return,
         };
-        let login = PaneQuery::on_current_login(picker.mode, &picker.query).is_some();
+        let (scope, _) = Here::parse(picker.mode, &picker.query);
         let picker = self.picker.as_mut().unwrap();
         picker.open_panes = Some(Scope {
             parent,
             query: std::mem::take(&mut picker.query),
             help: std::mem::take(&mut picker.palette_search_help),
         });
-        if login {
+        if scope.login {
             picker.query.push_str("ssh:here ");
+        }
+        if scope.folder {
+            picker.query.push_str("cwd:here ");
         }
         picker.commands = CommandResults::default();
         picker.selected = 0;
@@ -229,12 +232,12 @@ impl TerminalApp {
             ),
         };
         let mode = Mode::Commands(search);
-        let timer = self.watch_picker_login(mode, &scope.query, ctx);
+        let timer = self.watch_picker_scope(mode, &scope.query, ctx);
         let commands = self.picker_command_rows(mode, &scope.query);
         let picker = self.picker.as_mut().unwrap();
         picker.mode = mode;
         picker.preview = None;
-        picker._login_timer = timer;
+        picker._scope_timer = timer;
         picker.matches.clear();
         picker.query = scope.query;
         picker.palette_search_help = scope.help;

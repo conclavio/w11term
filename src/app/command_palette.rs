@@ -188,7 +188,10 @@ impl Search {
                 "No matching armed SSH output alerts"
             }
             Self::GroupRuns(_) | Self::WindowGroupRuns(_) => "No matching group runs",
-            Self::Tabs if pane_picker::current_login_terms(query).is_some() => {
+            Self::Tabs if pane_picker::Here::tabs(query).folder => {
+                "No matching tabs in the current folder"
+            }
+            Self::Tabs if pane_picker::Here::tabs(query).login => {
                 "No matching tabs on the current SSH connection"
             }
             Self::Tabs => "No matching tabs",
@@ -778,7 +781,7 @@ fn search_tabs(
                 continue;
             }
             // Preserve the real strip position. Even a direct title match
-            // needs a pane on this login when the user requested ssh:here.
+            // needs a pane satisfying the login or current-folder filter.
             let panes = connections.get(&(window, tab.group));
             if require_connection && panes.is_none() {
                 continue;
@@ -856,7 +859,7 @@ fn search_tabs(
             if let Some(panes) = panes
                 && let Some(first) = panes.first()
             {
-                // ssh:here may exclude the most recently focused pane.
+                // A scope filter may exclude the most recently focused pane.
                 let &(preview, [_, _, address], _, copyable) = preview
                     .and_then(|id| panes.iter().find(|pane| pane.0 == id))
                     .unwrap_or(first);
@@ -985,7 +988,7 @@ impl TerminalApp {
     pub(super) fn tab_search_rows(
         &self,
         query: &str,
-        members: Option<&std::collections::BTreeSet<u64>>,
+        filter: &pane_picker::PaneFilter,
     ) -> CommandResults {
         let follow_titles = self
             .appearance
@@ -1016,7 +1019,7 @@ impl TerminalApp {
                 continue;
             }
             for pane in panes {
-                if members.is_some_and(|ids| !ids.contains(&pane.pane())) {
+                if !filter.includes(pane) {
                     continue;
                 }
                 let (group, details, copyable) = pane.tab_connection();
@@ -1040,7 +1043,7 @@ impl TerminalApp {
                 .chain(self.sibling_tab_search_entries())
                 .filter(|entry| scope.is_none_or(|window| entry.window == window)),
             &connections,
-            members.is_some(),
+            filter.active(),
         )
     }
 
@@ -2289,7 +2292,7 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
                 "'cockpit matches a literal substring. 'tools' matches a whole word.",
                 r"Tab 2 selects exactly the second position. Tab\ 2 searches for the phrase.",
                 "!logs excludes a term. tools | build matches either term.",
-                "Use ssh:here or Window 2 to narrow the search. F4 previews panes. Ctrl+Enter focuses the match.",
+                "Use cwd:here for this folder, ssh:here for this login or Window 2. F4 previews panes. Ctrl+Enter focuses the match.",
             ],
         ),
         Search::Windows => (

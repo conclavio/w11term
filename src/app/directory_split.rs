@@ -53,7 +53,11 @@ pub(super) enum Directory {
 /// copying credentials or storing a stale path in the window registry.
 #[derive(PartialEq, Eq)]
 pub(super) enum DirectorySource {
-    Ssh(String),
+    Ssh {
+        user: String,
+        host: String,
+        port: u16,
+    },
     Local,
     Wsl(String),
 }
@@ -61,7 +65,11 @@ pub(super) enum DirectorySource {
 impl DirectorySource {
     pub(super) fn from_source(source: &Source) -> Option<Self> {
         match source {
-            Source::Ssh(ssh) => Some(Self::Ssh(ssh.host.clone())),
+            Source::Ssh(ssh) => Some(Self::Ssh {
+                user: ssh.user.clone(),
+                host: ssh.host.to_ascii_lowercase(),
+                port: ssh.port,
+            }),
             Source::Local(shell) => Some(
                 shell
                     .wsl_distribution()
@@ -73,7 +81,9 @@ impl DirectorySource {
 
     pub(super) fn decode(&self, report: &str) -> Option<Directory> {
         match self {
-            Self::Ssh(host) => file_drawer::shell_directory(Some(report), host).map(Directory::Ssh),
+            Self::Ssh { host, .. } => {
+                file_drawer::shell_directory(Some(report), host).map(Directory::Ssh)
+            }
             Self::Local => reported_local_directory(Some(report)).map(Directory::Local),
             Self::Wsl(distribution) => {
                 reported_wsl_directory(Some(report), distribution).map(Directory::Wsl)

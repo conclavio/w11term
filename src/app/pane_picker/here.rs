@@ -1,0 +1,276 @@
+//! Leading filters shared by Find pane, Move pane and Find tab.
+use super::*;
+use directory_split::{Directory, DirectorySource};
+use w11term::events::Events;
+
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::app) struct Here {
+    pub(in crate::app) login: bool,
+    pub(in crate::app) folder: bool,
+}
+
+impl Here {
+    pub(in crate::app) fn tabs(text: &str) -> Self {
+        Self::parse(Mode::Commands(Search::Tabs), text).0
+    }
+
+    pub(super) fn parse(mode: Mode, mut text: &str) -> (Self, &str) {
+        let mut scope = Self::default();
+        if matches!(
+            mode,
+            Mode::Focus | Mode::Destination { .. } | Mode::Commands(Search::Tabs)
+        ) {
+            loop {
+                let start = text.trim_start();
+                let (first, rest) = start.split_once(char::is_whitespace).unwrap_or((start, ""));
+                if !scope.login && first.eq_ignore_ascii_case("ssh:here") {
+                    scope.login = true;
+                } else if !scope.folder && first.eq_ignore_ascii_case("cwd:here") {
+                    scope.folder = true;
+                } else {
+                    break;
+                }
+                text = rest.trim_start();
+            }
+        }
+        (scope, text)
+    }
+
+    pub(super) fn active(self) -> bool {
+        self.login || self.folder
+    }
+
+    pub(super) fn filter(self, app: &TerminalApp) -> Option<PaneFilter> {
+        let mut filter = PaneFilter::default();
+        if self.active() {
+            let Page::Terminal(live) = &app.tabs.active()?.page else {
+                return None;
+            };
+            if self.login {
+                let link = live.session.ssh_connection()?;
+                filter.login = Some(link.transport_changes().borrow().clone());
+            }
+            if self.folder {
+                let source = DirectorySource::from_source(&live.source)?;
+                let frame = live.session.frames.load();
+                let path = source.decode(current_report(&frame, &live.session.events)?)?;
+                filter.folder = Some(Folder { source, path });
+            }
+        }
+        Some(filter)
+    }
+}
+
+// A reconnect can leave the previous shell's last frame on screen.
+fn current_report<'a>(frame: &'a Snapshot, events: &Events) -> Option<&'a Arc<str>> {
+    let report = frame.reported_directory.as_ref()?;
+    (events.shell_generation() == Some(frame.connection_generation)).then_some(report)
+}
+
+struct Folder {
+    source: DirectorySource,
+    path: Directory,
+}
+
+impl Folder {
+    fn matches(&self, source: &DirectorySource, report: &str) -> bool {
+        let same_source = match (&self.source, source) {
+            (DirectorySource::Wsl(a), DirectorySource::Wsl(b)) => a.eq_ignore_ascii_case(b),
+            _ => self.source == *source,
+        };
+        if !same_source {
+            return false;
+        }
+        // Compare decoded paths before any UI redaction or truncation. Never
+        // resolve a shell-provided path on the client or start a WSL process.
+        match (&self.path, source.decode(report)) {
+            (Directory::Local(a), Some(Directory::Local(b))) => {
+                use std::os::windows::ffi::OsStrExt;
+                use windows::Win32::Globalization::{CSTR_EQUAL, CompareStringOrdinal};
+                let left: Vec<_> = a.as_os_str().encode_wide().collect();
+                let right: Vec<_> = b.as_os_str().encode_wide().collect();
+                unsafe { CompareStringOrdinal(&left, &right, true) == CSTR_EQUAL }
+            }
+            (Directory::Ssh(a), Some(Directory::Ssh(b)))
+            | (Directory::Wsl(a), Some(Directory::Wsl(b))) => {
+                a.trim_end_matches('/') == b.trim_end_matches('/')
+            }
+            _ => false,
+        }
+    }
+}
+
+#[derive(Default)]
+pub(in crate::app) struct PaneFilter {
+    login: Option<Arc<w11term::ssh::SshTransport>>,
+    folder: Option<Folder>,
+}
+
+impl PaneFilter {
+    pub(in crate::app) fn active(&self) -> bool {
+        self.login.is_some() || self.folder.is_some()
+    }
+
+    pub(in crate::app) fn includes(&self, entry: &SearchPane) -> bool {
+        if self
+            .login
+            .as_ref()
+            .is_some_and(|login| !login.pane_ids.contains(&entry.pane()))
+        {
+            return false;
+        }
+        self.folder.as_ref().is_none_or(|folder| {
+            let frame = entry.source.frames.load();
+            entry.directory_source.as_ref().is_some_and(|source| {
+                current_report(&frame, &entry.events)
+                    .is_some_and(|report| folder.matches(source, report))
+            })
+        })
+    }
+}
+
+impl TerminalApp {
+    pub(super) fn watch_picker_scope(
+        &self,
+        mode: Mode,
+        query: &str,
+        ctx: &ComponentContext<Self>,
+    ) -> Option<crate::ui_timer::RetryTimer> {
+        let (scope, _) = Here::parse(mode, query);
+        if !scope.active() {
+            return None;
+        }
+        let Page::Terminal(tab) = &self.tabs.active()?.page else {
+            return None;
+        };
+        if scope.login && !matches!(tab.source, Source::Ssh(_)) {
+            return None;
+        }
+        // Subscribe before sampling. Hidden panes can change connection or
+        // folder without redrawing the active terminal. Only watch reports
+        // while the folder filter is open, independent of terminal output rate.
+        let connection = scope.login.then(|| tab.session.ssh_connection_changes());
+        let members = connection
+            .as_ref()
+            .and_then(|_| tab.session.ssh_connection())
+            .map(|link| link.transport_changes());
+        let mut folders = Vec::new();
+        if scope.folder {
+            let local = self.pane_search_entries();
+            let siblings = self.sibling_pane_search_entries();
+            for pane in local
+                .iter()
+                .chain(siblings.iter().flat_map(|w| w.entries.iter()))
+            {
+                if pane.directory_source.is_some() {
+                    let frames = pane.source.frames.clone();
+                    let frame = frames.load();
+                    let report = current_report(&frame, &pane.events).cloned();
+                    folders.push((frames, pane.events.clone(), report));
+                }
+            }
+        }
+        let sender = ctx.sender();
+        const INTERVAL: u32 = 250;
+        crate::ui_timer::RetryTimer::with_next_delay(INTERVAL, move || {
+            if connection
+                .as_ref()
+                .is_some_and(|watch| matches!(watch.has_changed(), Ok(true)))
+                || members
+                    .as_ref()
+                    .is_some_and(|watch| matches!(watch.has_changed(), Ok(true)))
+                || folders.iter().any(|(frames, events, report)| {
+                    current_report(&frames.load(), events) != report.as_ref()
+                })
+            {
+                sender.send(Message::WindowSearchChanged);
+            }
+            INTERVAL
+        })
+        .ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn folder_filter_combines_with_login_and_preserves_position_status_and_literal_queries() {
+        let both = Here {
+            login: true,
+            folder: true,
+        };
+        for mode in [
+            Mode::Focus,
+            Mode::Destination { source: 1 },
+            Mode::Commands(Search::Tabs),
+        ] {
+            for text in ["CWD:here ssh:here Tab 2", " ssh:here  cwd:HERE Tab 2"] {
+                assert_eq!(Here::parse(mode, text), (both, "Tab 2"));
+            }
+            for literal in ["'cwd:here", "logs cwd:here", "cwd:hereafter", "cwd:here:2"] {
+                assert_eq!(Here::parse(mode, literal), (Here::default(), literal));
+            }
+        }
+        for mode in [
+            Mode::HostRoster(2),
+            Mode::Commands(Search::Windows),
+            Mode::Text,
+        ] {
+            assert!(!Here::parse(mode, "cwd:here").0.active());
+        }
+        assert!(PaneQuery::uses_activity(
+            Mode::Focus,
+            "cwd:here is:watched is:working"
+        ));
+    }
+
+    fn folder(source: DirectorySource, report: &str) -> Folder {
+        let path = source.decode(report).unwrap();
+        Folder { source, path }
+    }
+
+    #[test]
+    fn remote_folders_require_the_same_user_host_port_and_exact_decoded_path() {
+        let ssh = |user: &str, host: &str, port| DirectorySource::Ssh {
+            user: user.to_owned(),
+            host: host.to_owned(),
+            port,
+        };
+        let here = folder(ssh("a", "srv", 2222), "file://srv/repo/Build%20Logs");
+        let same = "file:///repo/Build Logs/";
+        assert!(here.matches(&here.source, same));
+        for path in [
+            "file:///repo/build%20logs",
+            "file:///repo/Build Logs/child",
+            "file://other/repo/Build Logs",
+            "file:///repo%2FBuild Logs",
+        ] {
+            assert!(!here.matches(&here.source, path));
+        }
+        for source in [
+            ssh("A", "srv", 2222),
+            ssh("a", "srv", 22),
+            ssh("a", "other", 2222),
+            DirectorySource::Wsl("srv".into()),
+        ] {
+            assert!(!here.matches(&source, same));
+        }
+    }
+
+    #[test]
+    fn windows_folders_compare_without_case_while_wsl_keeps_distribution_and_linux_case() {
+        let local = folder(DirectorySource::Local, "file:///C:/Users/Zo%C3%AB/src");
+        assert!(local.matches(&DirectorySource::Local, "file:///c:/users/ZO%C3%8B/Src/"));
+        let ubuntu = DirectorySource::Wsl("ubuntu".into());
+        assert!(!local.matches(&ubuntu, "file:///C:/Users/Zo%C3%AB/src"));
+        let wsl = folder(
+            DirectorySource::Wsl("Ubuntu".into()),
+            "file://wsl.localhost/ubuntu/src",
+        );
+        assert!(wsl.matches(&ubuntu, "file:///src/"));
+        assert!(!wsl.matches(&ubuntu, "file:///Src"));
+        assert!(!wsl.matches(&DirectorySource::Wsl("Debian".into()), "file:///src"));
+    }
+}

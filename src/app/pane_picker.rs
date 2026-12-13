@@ -7,6 +7,8 @@ use w11term::events::{OutputTrigger, PaneWatches};
 use w11term::terminal::{BookmarkEntry, BookmarkScreen, FrameStore, Snapshot};
 mod compare;
 pub use compare::Pair;
+mod here;
+pub(super) use here::{Here, PaneFilter};
 mod open_panes;
 mod open_tabs;
 mod recent_addresses;
@@ -547,15 +549,6 @@ struct PaneSearchLayout {
     page_size: usize,
 }
 
-/// Reserve only the leading, unescaped word so literal titles still work.
-pub(super) fn current_login_terms(text: &str) -> Option<&str> {
-    let text = text.trim_start();
-    let (first, rest) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
-    first
-        .eq_ignore_ascii_case("ssh:here")
-        .then(|| rest.trim_start())
-}
-
 impl PaneQuery {
     fn watch_terms(mode: Mode, text: &str) -> Option<&str> {
         if !matches!(mode, Mode::Focus | Mode::Destination { .. }) {
@@ -568,18 +561,8 @@ impl PaneQuery {
             .then(|| rest.trim_start())
     }
 
-    fn on_current_login(mode: Mode, text: &str) -> Option<&str> {
-        if !matches!(
-            mode,
-            Mode::Focus | Mode::Destination { .. } | Mode::Commands(Search::Tabs)
-        ) {
-            return None;
-        }
-        current_login_terms(text)
-    }
-
     fn uses_activity(mode: Mode, text: &str) -> bool {
-        let text = Self::on_current_login(mode, text).unwrap_or(text);
+        let (_, text) = Here::parse(mode, text);
         StatusFilter::parse(mode, Self::watch_terms(mode, text).unwrap_or(text)).is_some()
     }
 
@@ -646,7 +629,7 @@ pub(super) struct Picker {
     fuzzy_search: bool,
     running_output: Option<running_commands::OutputPreview>,
     running_interrupt: running_interrupt::State,
-    _login_timer: Option<crate::ui_timer::RetryTimer>,
+    _scope_timer: Option<crate::ui_timer::RetryTimer>,
     _running_timer: Option<crate::ui_timer::RetryTimer>,
 }
 
@@ -1063,13 +1046,13 @@ impl Picker {
             (
                 "destination pane",
                 "Destination pane search syntax",
-                "Try ssh:here for this login, ssh:all for connections, ssh:offline for ended sessions, is:watched for alerts or is:waiting for input.",
+                "Try cwd:here for this folder, ssh:here for this login, ssh:offline for ended sessions, is:watched for alerts or is:waiting for input.",
             )
         } else {
             (
                 "pane",
                 "Pane search syntax",
-                "Try ssh:here for this login, ssh:all for connections, ssh:offline for ended sessions, is:watched for alerts or is:waiting for input.",
+                "Try cwd:here for this folder, ssh:here for this login, ssh:offline for ended sessions, is:watched for alerts or is:waiting for input.",
             )
         };
         let help_button = command_palette::search_help_button(
@@ -1167,7 +1150,9 @@ impl Picker {
                     "No matching SSH hosts in this roster"
                 } else if let Some(scope) = scope {
                     scope.empty_label()
-                } else if PaneQuery::on_current_login(self.mode, &self.query).is_some() {
+                } else if Here::parse(self.mode, &self.query).0.folder {
+                    "No matching panes in the current folder"
+                } else if Here::parse(self.mode, &self.query).0.login {
                     "No matching panes on the current SSH connection"
                 } else {
                     "No matching panes"
@@ -1362,64 +1347,9 @@ impl TerminalApp {
         self.local_pane_search_entries(Mode::Focus)
     }
 
-    fn picker_login(&self) -> Option<Arc<w11term::ssh::SshTransport>> {
-        let Page::Terminal(tab) = &self.tabs.active()?.page else {
-            return None;
-        };
-        let link = tab.session.ssh_connection()?;
-        Some(link.transport_changes().borrow().clone())
-    }
-
-    fn watch_picker_login(
-        &self,
-        mode: Mode,
-        query: &str,
-        ctx: &ComponentContext<Self>,
-    ) -> Option<crate::ui_timer::RetryTimer> {
-        PaneQuery::on_current_login(mode, query)?;
-        let Page::Terminal(tab) = &self.tabs.active()?.page else {
-            return None;
-        };
-        if !matches!(tab.source, Source::Ssh(_)) {
-            return None;
-        }
-
-        // Subscribe before sampling, including when this pane is reconnecting.
-        // Hidden panes can change membership without redrawing the current pane.
-        let connection = tab.session.ssh_connection_changes();
-        let members = tab
-            .session
-            .ssh_connection()
-            .map(|link| link.transport_changes());
-        let sender = ctx.sender();
-        const INTERVAL: u32 = 250;
-        crate::ui_timer::RetryTimer::with_next_delay(INTERVAL, move || {
-            if matches!(connection.has_changed(), Ok(true))
-                || members
-                    .as_ref()
-                    .is_some_and(|watch| matches!(watch.has_changed(), Ok(true)))
-            {
-                sender.send(Message::WindowSearchChanged);
-            }
-            INTERVAL
-        })
-        .ok()
-    }
-
     fn picker_choices(&self, mode: Mode, query: &str) -> Vec<Choice> {
-        if let Some(rest) = PaneQuery::on_current_login(mode, query) {
-            let Some(login) = self.picker_login() else {
-                return vec![];
-            };
-            let mut choices = self.pane_choices_for_query(mode, rest);
-            choices.retain(|row| login.pane_ids.contains(&row.pane));
-            return choices;
-        }
-        self.pane_choices_for_query(mode, query)
-    }
-
-    fn pane_choices_for_query(&self, mode: Mode, query: &str) -> Vec<Choice> {
-        let Some(query) = PaneQuery::new(mode, query) else {
+        let (scope, terms) = Here::parse(mode, query);
+        let (Some(query), Some(filter)) = (PaneQuery::new(mode, terms), scope.filter(self)) else {
             return Vec::new();
         };
         if matches!(mode, Mode::HostRoster(_)) {
@@ -1437,6 +1367,7 @@ impl TerminalApp {
             choices.extend(
                 self.local_pane_search_entries(mode)
                     .iter()
+                    .filter(|entry| filter.includes(entry))
                     .map(|entry| entry.row(None, self.window_name.as_ref(), &query)),
             );
         }
@@ -1450,6 +1381,7 @@ impl TerminalApp {
                 choices.extend(
                     entries
                         .iter()
+                        .filter(|entry| filter.includes(entry))
                         .map(|entry| entry.row(Some(window), name.as_ref(), &query)),
                 );
             }
@@ -1545,8 +1477,8 @@ impl TerminalApp {
         {
             Some(SearchScope::Tabs) => {
                 let picker = self.picker.as_ref().unwrap();
-                let timer = self.watch_picker_login(picker.mode, &picker.query, ctx);
-                self.picker.as_mut().unwrap()._login_timer = timer;
+                let timer = self.watch_picker_scope(picker.mode, &picker.query, ctx);
+                self.picker.as_mut().unwrap()._scope_timer = timer;
                 self.refresh_open_commands();
             }
             Some(SearchScope::Panes) => self.refresh_window_pane_search(ctx),
@@ -1576,11 +1508,11 @@ impl TerminalApp {
         else {
             return;
         };
-        let timer = self.watch_picker_login(picker.mode, &picker.query, ctx);
+        let timer = self.watch_picker_scope(picker.mode, &picker.query, ctx);
         let matches =
             self.filtered_pane_choices(picker.mode, &picker.query, picker.open_panes.as_ref());
         let picker = self.picker.as_mut().unwrap();
-        picker._login_timer = timer;
+        picker._scope_timer = timer;
         picker.replace_matches(matches);
         if let Some(id) = preview
             && let Some(index) = picker.matches.iter().position(|choice| choice.pane == id)
@@ -1989,14 +1921,12 @@ impl TerminalApp {
             .is_some_and(|picker| picker.mode == mode && picker.fuzzy_search);
         let rows = match mode {
             Mode::Commands(Search::Tabs) => {
-                return match current_login_terms(query) {
-                    Some(rest) => self
-                        .picker_login()
-                        .map_or_else(CommandResults::default, |login| {
-                            self.tab_search_rows(rest, Some(&login.pane_ids))
-                        }),
-                    None => self.tab_search_rows(query, None),
-                };
+                let (scope, terms) = Here::parse(mode, query);
+                return scope
+                    .filter(self)
+                    .map_or_else(CommandResults::default, |filter| {
+                        self.tab_search_rows(terms, &filter)
+                    });
             }
             Mode::Commands(command_palette::Search::Windows) => self.window_search_rows(query),
             Mode::Commands(command_palette::Search::ClosedTabs) => self.closed_tab_rows(query),
@@ -2606,7 +2536,7 @@ impl TerminalApp {
             fuzzy_search: false,
             running_output: None,
             running_interrupt: Default::default(),
-            _login_timer: None,
+            _scope_timer: None,
             _running_timer: running_timer,
         });
         if let Some(previous) = previous {
@@ -2677,11 +2607,11 @@ impl TerminalApp {
             self.search_window_history(None, ctx);
             return;
         }
-        let timer = self.watch_picker_login(picker.mode, &query, ctx);
+        let timer = self.watch_picker_scope(picker.mode, &query, ctx);
         if picker.mode.has_commands() {
             let rows = self.picker_command_rows(picker.mode, &query);
             let picker = self.picker.as_mut().unwrap();
-            picker._login_timer = timer;
+            picker._scope_timer = timer;
             picker.commands = rows;
             picker.query = query;
             picker.selected = 0;
@@ -2690,7 +2620,7 @@ impl TerminalApp {
         }
         let matches = self.filtered_pane_choices(picker.mode, &query, picker.open_panes.as_ref());
         if let Some(picker) = &mut self.picker {
-            picker._login_timer = timer;
+            picker._scope_timer = timer;
             picker.query = query;
             picker.matches = matches;
             picker.selected = 0;
@@ -2910,7 +2840,7 @@ impl TerminalApp {
         // Background panes can reconnect or change folders while the picker is open.
         if self.picker.as_ref().is_some_and(|picker| {
             picker.open_panes.is_some()
-                || PaneQuery::on_current_login(picker.mode, &picker.query).is_some()
+                || Here::parse(picker.mode, &picker.query).0.active()
                 || PaneQuery::watch_terms(picker.mode, &picker.query).is_some()
                 || PaneQuery::uses_activity(picker.mode, &picker.query)
                 || picker
@@ -2965,7 +2895,7 @@ impl TerminalApp {
             }
             picker.selected = index;
             picker.mode = Mode::Placement { source, target };
-            picker._login_timer = None;
+            picker._scope_timer = None;
             picker.preview = None;
             self.keyboard.set_picker_placement();
             self.focus_picker_input(0, ctx);
@@ -3145,7 +3075,10 @@ mod tests {
 
     #[test]
     fn current_ssh_login_is_an_explicit_leading_pane_search_scope() {
-        let scope = PaneQuery::on_current_login;
+        let scope = |mode, query| {
+            let (scope, terms) = Here::parse(mode, query);
+            scope.login.then_some(terms)
+        };
         assert_eq!(scope(Mode::Focus, "  SSH:Here "), Some(""));
         assert_eq!(
             scope(Mode::Commands(Search::Tabs), " SSH:HERE Window 2 /srv"),

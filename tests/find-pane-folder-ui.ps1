@@ -1,6 +1,9 @@
 param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+$keymap.shortcuts.find_tab = 'F13'
+$keymap.shortcuts.move_pane_to_existing_tab = 'F14'
+[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, ($keymap | ConvertTo-Json))
 $env:W11TERM_TEST_COPY_FILE = Join-Path $State 'picker-address.txt'
 $catalog = [IO.File]::ReadAllText($profiles) | ConvertFrom-Json
 $folder = Join-Path $State 'Picker Work'
@@ -82,7 +85,61 @@ try {
     Wait-Focus $local
     Pick-Folder 'test@127.0.0.1 ^/srv/ Work$' "/srv/Pilot's Work" $ssh
     Pick-Folder 'ssh:here /srv/Pilot' "/srv/Pilot's Work" $ssh
+    $peer = (Control @('open','--profile','palette-ssh')).pane
+    Wait-Text $peer 'ready'
+    Wait-Focus $ssh
+    $value = [System.Windows.Automation.ValuePattern]::Pattern
+    Open-PickerQuery 'cwd:here'
+    $field = Wait-PickerEditor 'Find pane' 'same-folder search'
+    $null = Wait-Until 'only the reporting SSH pane is in this folder' {
+        $rows = @(Get-PickerRows)
+        $rows.Count -eq 1 -and $rows[0] -match 'Tab 1 / pane 1'
+    }
+    $null = Control @('send-text','--pane',"$peer",'--no-paste','report-current')
+    Wait-Text $peer 'current-reported'
+    $null = Wait-Until 'another login joins the same folder without retyping' {
+        $rows = @(Get-PickerRows)
+        $rows.Count -eq 2 -and ($rows -join ' ') -match 'Tab 3 / pane 1'
+    }
+    $field.GetCurrentPattern($value).SetValue('cwd:here ssh:here')
+    $null = Wait-Until 'combining filters excludes the separate login' {
+        $rows = @(Get-PickerRows)
+        $rows.Count -eq 1 -and $rows[0] -match 'Tab 1 / pane 1'
+    }
+    Press-Key 27
+    Wait-Focus $ssh
+    Press-Key 0x7d
+    $field = Wait-PickerEditor 'Find destination pane' 'move to a tab in the same folder'
+    $field.GetCurrentPattern($value).SetValue('cwd:here')
+    $null = Wait-Until 'move excludes the source tab and unrelated PowerShell' {
+        $rows = @(Get-PickerRows)
+        $rows.Count -eq 1 -and $rows[0] -match 'Tab 3 / pane 1'
+    }
+    Press-Key 27
+    Wait-Focus $ssh
+    Press-Key 0x7c
+    $field = Wait-PickerEditor 'Search tabs' 'tab lookup by folder'
+    $field.GetCurrentPattern($value).SetValue('cwd:here Tab 3')
+    $null = Wait-Until 'same-folder tab keeps its strip number' { Find-Element 'palette-ssh    Tab 3' $button }
+    Press-Key 0x73
+    $field = Wait-PickerEditor 'Find pane' 'F4 preserves the folder filter'
+    $null = Wait-Until 'drill down to the other login' {
+        $field.GetCurrentPattern($value).Current.Value.Trim() -ceq 'cwd:here' -and
+            @(Get-PickerRows).Count -eq 1 -and (Get-PickerRows) -match 'Tab 3 / pane 1'
+    }
+    Press-Key 27
+    $field = Wait-PickerEditor 'Search tabs' 'restore the folder search'
+    $null = Control @('send-text','--pane',"$peer",'--no-paste','report-foreign')
+    Wait-Text $peer 'foreign-reported'
+    $null = Wait-Until 'the invalidated report drops out of the restored tab query' {
+        $field.GetCurrentPattern($value).Current.Value -ceq 'cwd:here Tab 3' -and
+            (Find-Element 'No matching tabs in the current folder')
+    }
+    Press-Key 27
+    Wait-Focus $ssh
+    $null = Control @('close-pane','--pane',"$peer")
     Pick-Folder 'PowerShell Picker\ Work$' '\Picker Work' $local
+    Pick-Folder 'cwd:here Picker\ Work$' '\Picker Work' $local
     Open-PickerQuery '/srv/Pilot'
     $null = Wait-Until 'one SSH folder before its report changes' { @(Get-PickerRows).Count -eq 1 }
     Report 'nested-host' 'nested-host-seen'
