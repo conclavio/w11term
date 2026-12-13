@@ -1133,6 +1133,8 @@ To keep a remote directory for another session, open it in the SFTP drawer and c
 
 From a connected SSH profile, choose **Find SFTP bookmark…** in the command palette to search those folders. Try `^/srv/ bldout !archive` to find a folder such as `build-output` under `/srv` and exclude archive paths. The search uses local bookmarks. Enter opens the selected folder in SFTP, including when the drawer is closed. Press **F1** for syntax help or **Esc** to return to the current pane.
 
+In **Find SFTP bookmark…** or **Find visited SFTP folder…**, press **Shift+Enter** for a new shell tab in the selected folder, **Alt+Right** to split right or **Alt+Down** to split below. These actions require a direct SSH shell and reuse its authenticated connection. They leave the SFTP listing and browsing history alone. The server must allow SSH exec and expose the same folder in the shell.
+
 On a direct SSH shell, **Open shell here** opens a right-hand split in the directory displayed by the SFTP drawer. You can browse to a folder or reopen a bookmark even when the running shell does not report its working directory. The new shell reuses the authenticated SSH connection, and the original pane keeps its running program and file selection. The server must allow SSH exec and expose the selected path to the shell.
 
 For other layouts, choose **More folder actions → Shell in this folder** and select **New tab**, **Split right** or **Split below**. Each uses the current login and the folder shown in the drawer. When the login matches a saved profile, **Save Windows shortcut…** in the same submenu creates a `.lnk` for that folder. Opening the link starts a fresh SSH login.

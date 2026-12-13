@@ -42,6 +42,7 @@ pub enum PickerStage {
     Profiles,
     WindowsOrTabs,
     SearchSyntax,
+    SftpFolders,
     RecentSftpFiles,
     RecentSftpLogs,
     Commands,
@@ -329,6 +330,7 @@ pub enum Shortcut {
     PickerSearchHelp,
     PickerPinAction,
     PickerFollowLog,
+    PickerFolderShell(Option<Axis>),
     PickerReopenSeparately,
     PickerForgetClosedItem,
     PickerCancel,
@@ -1933,6 +1935,7 @@ impl State {
                         | PickerStage::Profiles
                         | PickerStage::WindowsOrTabs
                         | PickerStage::SearchSyntax
+                        | PickerStage::SftpFolders
                         | PickerStage::RecentSftpFiles
                         | PickerStage::RecentSftpLogs
                         | PickerStage::PaneSearch
@@ -1943,6 +1946,15 @@ impl State {
                         | PickerStage::FuzzyCommands,
                         0x70,
                     ) if modifiers().is_empty() => Shortcut::PickerSearchHelp,
+                    (PickerStage::SftpFolders, 0x0d) if modifiers() == KeyModifiers::SHIFT => {
+                        Shortcut::PickerFolderShell(None)
+                    }
+                    (PickerStage::SftpFolders, 0x27) if modifiers() == KeyModifiers::ALT => {
+                        Shortcut::PickerFolderShell(Some(Axis::Columns))
+                    }
+                    (PickerStage::SftpFolders, 0x28) if modifiers() == KeyModifiers::ALT => {
+                        Shortcut::PickerFolderShell(Some(Axis::Rows))
+                    }
                     (PickerStage::RecentSftpLogs, 0x0d) if modifiers() == KeyModifiers::SHIFT => {
                         Shortcut::PickerFollowLog
                     }
@@ -2007,6 +2019,7 @@ impl State {
                         | PickerStage::Profiles
                         | PickerStage::WindowsOrTabs
                         | PickerStage::SearchSyntax
+                        | PickerStage::SftpFolders
                         | PickerStage::RecentSftpFiles
                         | PickerStage::RecentSftpLogs
                         | PickerStage::Commands
@@ -2028,6 +2041,7 @@ impl State {
                         | PickerStage::Profiles
                         | PickerStage::WindowsOrTabs
                         | PickerStage::SearchSyntax
+                        | PickerStage::SftpFolders
                         | PickerStage::RecentSftpFiles
                         | PickerStage::RecentSftpLogs
                         | PickerStage::Commands
@@ -2045,6 +2059,7 @@ impl State {
                         | PickerStage::Profiles
                         | PickerStage::WindowsOrTabs
                         | PickerStage::SearchSyntax
+                        | PickerStage::SftpFolders
                         | PickerStage::RecentSftpFiles
                         | PickerStage::RecentSftpLogs
                         | PickerStage::Commands
@@ -2062,6 +2077,7 @@ impl State {
                         | PickerStage::Profiles
                         | PickerStage::WindowsOrTabs
                         | PickerStage::SearchSyntax
+                        | PickerStage::SftpFolders
                         | PickerStage::RecentSftpFiles
                         | PickerStage::RecentSftpLogs
                         | PickerStage::Commands
@@ -3283,6 +3299,32 @@ mod tests {
     fn file_picker_ctrl_enter_pins_once_and_plain_enter_still_opens() {
         assert_picker_ctrl_enter(PickerStage::RecentSftpFiles, Shortcut::PickerPinAction);
         assert_picker_ctrl_enter(PickerStage::RecentSftpLogs, Shortcut::PickerPinAction);
+    }
+
+    #[test]
+    fn folder_search_opens_one_shell_and_keeps_plain_enter_for_sftp() {
+        assert_picker_modified_enter(
+            PickerStage::SftpFolders,
+            VK_SHIFT.0,
+            Shortcut::PickerFolderShell(None),
+        );
+        let _keys = preserve_keyboard_state();
+        for (key, scan, axis) in [(0x27, 0x4d, Axis::Columns), (0x28, 0x50, Axis::Rows)] {
+            let actions = std::rc::Rc::new(RefCell::new(Vec::new()));
+            let seen = actions.clone();
+            let mut state = State {
+                picker: Some(PickerStage::SftpFolders),
+                ..State::new(move |s| seen.borrow_mut().push(s))
+            };
+            let mut keys = [0; 256];
+            keys[VK_MENU.0 as usize] = 0x80;
+            unsafe { SetKeyboardState(&keys).unwrap() };
+            assert!(state.handle(&find_key(WM_SYSKEYDOWN, key, scan, false)));
+            state.picker = None;
+            assert!(state.handle(&find_key(WM_SYSKEYDOWN, key, scan, true)));
+            assert!(state.handle(&find_key(WM_SYSKEYUP, key, scan, false)));
+            assert_eq!(*actions.borrow(), [Shortcut::PickerFolderShell(Some(axis))]);
+        }
     }
 
     #[test]

@@ -8363,6 +8363,35 @@ async fn native_sftp_opens_a_shell_in_the_bookmarked_directory_on_the_original_t
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "opens bookmarked and visited SFTP folders on one SSH login without changing the listing"]
+async fn native_sftp_picker_shells_preserve_the_drawer_and_recheck_bookmarks() {
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (Source::Ssh(ssh), remote, channels, server) =
+        fixture_counting_accepts(false, 1, accepted.clone()).await
+    else {
+        unreachable!()
+    };
+    let target = remote.path().join("Pilot's Work");
+    fs::create_dir(&target).unwrap();
+    fs::write(target.join("listing.txt"), []).unwrap();
+    let exec = remote.path().join("workspace-exec.bin");
+    fs::write(&exec, []).unwrap();
+    let state = tempfile::tempdir().unwrap();
+    drive_mixed_gui("sftp-picker-shells-ui.ps1", &ssh, state.path());
+    let expected = w11term::workspace::SshStartup::new(&ssh, "/Pilot's Work".into(), String::new())
+        .unwrap()
+        .exec_request();
+    assert_eq!(fs::read_to_string(exec).unwrap(), expected.repeat(3));
+    assert_eq!(accepted.load(Ordering::Relaxed), 1);
+    assert_eq!(
+        channels.load(Ordering::Relaxed),
+        5,
+        "four shells and one SFTP subsystem"
+    );
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "opens a listed SFTP folder in a tab, both split directions and a Windows shortcut"]
 async fn native_sftp_folder_shell_menu_reuses_the_live_login_until_shortcut_launch() {
     let accepted = Arc::new(AtomicUsize::new(0));

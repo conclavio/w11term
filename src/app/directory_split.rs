@@ -441,6 +441,29 @@ impl TerminalApp {
         }
     }
 
+    pub(super) fn open_sftp_picker_shell(
+        &mut self,
+        origin: clipboard_paste::Origin,
+        source: &file_drawer::folder_picker::FolderSource,
+        path: &str,
+        destination: Destination,
+        ctx: &ComponentContext<Self>,
+    ) -> anyhow::Result<()> {
+        let id = self
+            .move_source()
+            .context("The source pane is unavailable.")?;
+        self.check_sftp_shell_folder(origin, source, path)?;
+        let target = SharedSshOrigin {
+            pane: origin.pane,
+            generation: origin.connection,
+        };
+        let child =
+            self.shared_ssh_child(id, target, Some(SshShellDirectory::Path(path.into())))?;
+        self.close_picker(ctx);
+        self.insert_child(id, child, destination, ctx);
+        Ok(())
+    }
+
     fn shared_ssh_child(
         &self,
         id: TabId,

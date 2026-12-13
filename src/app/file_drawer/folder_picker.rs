@@ -256,6 +256,30 @@ impl TerminalApp {
         Ok(Folders::new(source, paths))
     }
 
+    pub(in crate::app) fn check_sftp_shell_folder(
+        &self,
+        origin: clipboard_paste::Origin,
+        source: &FolderSource,
+        path: &str,
+    ) -> Result<()> {
+        ensure!(
+            matches!(source, FolderSource::Bookmark(_) | FolderSource::Visited)
+                && w11term::profiles::bookmark_directory(path) == Some(path),
+            "Choose an absolute SFTP folder."
+        );
+        // The picker caches search rows. Re-read the exact bookmark for the
+        // authenticated peer or the visited list for this connection.
+        let folders = self.sftp_picker_folders(origin, source.scope())?;
+        ensure!(
+            folders
+                .paths
+                .iter()
+                .any(|(folder, kind)| folder == path && kind == source),
+            "This folder is no longer in the list. Reopen the search."
+        );
+        Ok(())
+    }
+
     pub(in crate::app) fn toggle_sftp_file_pin(
         &self,
         origin: clipboard_paste::Origin,

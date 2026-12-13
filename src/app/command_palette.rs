@@ -2514,8 +2514,8 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
                     "bldout matches build-output by letters in the folder name.",
                     "'build matches a literal substring. 'logs' matches a whole word.",
                     "^/srv/ limits matches to paths under /srv. logs$ matches a path ending in logs.",
-                    "!archive excludes a term. logs | work matches either term.",
-                    r"Use \ to escape a space or operator. Enter opens the folder in SFTP.",
+                    r"!archive excludes a term. logs | work matches either. Use \ to escape a space or operator.",
+                    "Enter opens SFTP. In a direct SSH shell, Shift+Enter opens a tab. Alt+Right or Alt+Down splits.",
                 ],
             )
         }
@@ -2703,12 +2703,7 @@ pub(super) fn page_layout<'a>(
         192.0
     } else if matches!(
         mode,
-        Search::ClosedTabs
-            | Search::ClosedPanes
-            | Search::SftpFolders(
-                _,
-                SftpFolderScope::RecentFiles | SftpFolderScope::RecentLogs
-            )
+        Search::ClosedTabs | Search::ClosedPanes | Search::SftpFolders(..)
     ) && !results.rows.is_empty()
     {
         196.0
@@ -3489,7 +3484,40 @@ pub(super) fn view(
                 .on_click(picker.file_pin_callback(ctx, row.id.clone()))
                 .content(format!("{label}  Ctrl+Enter"))
         });
-        if source.scope() == SftpFolderScope::RecentLogs {
+        if matches!(source, FolderSource::Bookmark(_) | FolderSource::Visited)
+            && app.shared_ssh_origin().is_some()
+        {
+            use directory_split::Destination;
+            let shell = |label, destination| {
+                let id = row.id.clone();
+                title_tools::button(label).on_click(ctx.callback(move |_| {
+                    Message::PaletteChoose(
+                        id.clone(),
+                        pane_picker::CommandAction::FolderShell(destination),
+                    )
+                }))
+            };
+            StackPanel::new()
+                .orientation(Orientation::Horizontal)
+                .spacing(4.0)
+                .children((
+                    shell("Open folder in new shell tab", Destination::Tab)
+                        .width(172.0)
+                        .content("Shell tab  Shift+Enter")
+                        .tooltip_with(title_tools::below(
+                            "Open a shell on this connection (Shift+Enter)",
+                        )),
+                    shell(
+                        "Open folder in right split",
+                        Destination::Split(Axis::Columns),
+                    )
+                    .content(FontIcon::new().glyph("\u{e72a}"))
+                    .tooltip_with(title_tools::below("Split right (Alt+Right)")),
+                    shell("Open folder in lower split", Destination::Split(Axis::Rows))
+                        .content(FontIcon::new().glyph("\u{e74b}"))
+                        .tooltip_with(title_tools::below("Split below (Alt+Down)")),
+                ))
+        } else if source.scope() == SftpFolderScope::RecentLogs {
             let id = row.id.clone();
             let follow = Button::new()
                 .automation_name("Open and follow log")

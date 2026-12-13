@@ -29,6 +29,7 @@ pub(super) const FIND_TEXT_LABEL: &str = "Find in all panes…";
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum CommandAction {
     Run,
+    FolderShell(directory_split::Destination),
     FollowLog,
     EditProfile,
     MatchingProfiles,
@@ -447,6 +448,13 @@ impl Mode {
     fn supports_action(self, action: CommandAction) -> bool {
         match action {
             CommandAction::Run => true,
+            CommandAction::FolderShell(_) => matches!(
+                self,
+                Self::Commands(Search::SftpFolders(
+                    _,
+                    SftpFolderScope::Bookmarks | SftpFolderScope::Visited
+                ))
+            ),
             CommandAction::FollowLog => matches!(
                 self,
                 Self::Commands(Search::SftpFolders(_, SftpFolderScope::RecentLogs))
@@ -2239,6 +2247,29 @@ impl TerminalApp {
             return;
         }
         if let Some(row) = commands.rows.iter().find(|row| row.id == id && row.enabled) {
+            if let CommandAction::FolderShell(destination) = action {
+                let command_palette::CommandId::OpenSftpFolder(origin, source, path) = &row.id
+                else {
+                    return;
+                };
+                if picker
+                    .commands
+                    .rows
+                    .get(picker.selected)
+                    .is_none_or(|selected| selected.id != id)
+                {
+                    return;
+                }
+                if let Err(error) =
+                    self.open_sftp_picker_shell(*origin, source, path, destination, ctx)
+                    && let Some(picker) = &mut self.picker
+                {
+                    picker.sftp_folders = Some(Err(format!("{error:#}")));
+                    self.refresh_open_commands();
+                    self.focus_picker_input(0, ctx);
+                }
+                return;
+            }
             if action == CommandAction::MatchingProfiles {
                 self.browse_recent_profiles(id, ctx);
                 return;
@@ -2552,6 +2583,10 @@ impl TerminalApp {
             Mode::Commands(Search::SftpFolders(_, SftpFolderScope::RecentLogs)) => {
                 PickerStage::RecentSftpLogs
             }
+            Mode::Commands(Search::SftpFolders(
+                _,
+                SftpFolderScope::Bookmarks | SftpFolderScope::Visited,
+            )) => PickerStage::SftpFolders,
             Mode::Focus => PickerStage::PaneSearch,
             Mode::Destination { .. } | Mode::HostRoster(_) => PickerStage::PaneDestination,
             Mode::Commands(Search::ClosedTabs | Search::ClosedPanes) => PickerStage::ClosedHistory,
