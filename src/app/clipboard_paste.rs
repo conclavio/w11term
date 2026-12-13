@@ -176,7 +176,7 @@ impl TerminalApp {
         .then_some(tab)
     }
 
-    fn paste_window_is_foreground(&self) -> bool {
+    pub(super) fn paste_window_is_foreground(&self) -> bool {
         use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor, GetForegroundWindow};
         self.keyboard.hwnd().is_some_and(|hwnd| unsafe {
             let foreground = GetForegroundWindow();

@@ -9910,7 +9910,7 @@ impl Component for TerminalApp {
                     page.view(id, targets, context)
                 }
                 Page::NewProfile(draft) => self.profile_form(id, draft, context),
-                Page::OpenRouter(page) => page.view(id, context),
+                Page::OpenRouter(page) => page.view(id, context, self),
                 Page::QuickConnect(draft) => quick_connect::view(self, id, draft, context),
             }
         } else if self.incoming.is_some() || self.outgoing.is_some() {

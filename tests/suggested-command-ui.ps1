@@ -1,0 +1,81 @@
+param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
+      [Parameter(Mandatory)][string]$State)
+. (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+. (Join-Path $PSScriptRoot 'support/analysis.ps1')
+$edit = [System.Windows.Automation.ControlType]::Edit
+$value = [System.Windows.Automation.ValuePattern]::Pattern
+$env:W11TERM_OPENROUTER_FIXTURE_PORT = [IO.File]::ReadAllText((Join-Path $State 'port'))
+$env:W11TERM_TEST_COPY_FILE = Join-Path $State 'clipboard-write'
+$peer = [IO.File]::ReadAllText((Join-Path $State 'peer'))
+$wire = Join-Path $peer 'keyboard-input.bin'
+$providerKey = 'sk-or-v1-w11term-fixture'
+function Check-EmptyInput {
+    if ([IO.File]::ReadAllBytes($wire).Length -or (Test-Path -LiteralPath $env:W11TERM_TEST_COPY_FILE)) {
+        throw 'A suggestion wrote to the clipboard or SSH before approval'
+    }
+}
+
+$app = Start-Process -FilePath $Gui -ArgumentList @('--profiles', ('"' + $profiles + '"'), '--profile', 'palette-ssh', '--cols', '120', '--rows', '32') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
+try {
+    $window = Wait-AnalysisWindow
+    $ssh = (Sessions | Where-Object label -eq 'palette-ssh').id
+    Wait-Text $ssh 'check-one$'
+    $neighbor = (Control @('open','--profile','Palette PowerShell')).pane
+    Wait-Text $neighbor 'PS '
+    Wait-Focus $ssh
+    Press-Key 0x76
+    $command = 'Explain last command output with OpenRouter'
+    Set-Field 'Search commands' $command
+    Invoke-PaletteResult $command
+    Set-MaskedKey
+    Click 'Save OpenRouter key'
+    $null = Wait-Until 'provider key saved' { Find-Element 'OpenRouter API key saved' }
+    Set-Field 'OpenRouter model ID' 'fixture/model'
+    Click 'Review OpenRouter request'
+    Click 'Send reviewed request'
+    $null = Wait-Until 'only a single shell line gets a review action' {
+        $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+        $name = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty,'Review command')
+        $root.FindAll([System.Windows.Automation.TreeScope]::Descendants,$name) |
+            Where-Object { $_.Current.ControlType -eq $button } |
+            Measure-Object | Where-Object Count -eq 1
+    }
+    Set-Field 'Ask a follow-up' 'lifetime of the task?'
+    Click 'Review follow-up'
+    $null = Wait-Until 'follow-up awaits review' { Find-Element 'Send reviewed request' $button }
+    Click 'Review command'
+    $null = Wait-Until 'target identifies the SSH pane and port' {
+        $labels = Get-NativeTextLabels
+        ($labels -like "Pane $ssh *127.0.0.1:*") -and
+            (Find-Element 'Suggested SSH command' $edit).GetCurrentPattern($value).Current.Value -ceq 'uptime'
+    }
+    Set-Field 'Suggested SSH command' 'discarded'
+    Click 'Cancel'
+    $null = Wait-Until 'cancellation keeps the original question without approval' {
+        !(Find-Element 'Send reviewed request' $button) -and
+            (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -ceq 'lifetime of the task?'
+    }
+    Check-EmptyInput
+    Click 'Review command'
+    $null = Wait-Until 'first prompt reviewed again' { Find-Element 'Insert without Enter' $button }
+    [IO.File]::Delete((Join-Path $peer 'hold-shell-output'))
+    Wait-Text $ssh 'check-two$'
+    $reason = 'The original SSH pane or prompt changed. Cancel and review again at a fresh shell prompt.'
+    $insert = Find-Element 'Insert without Enter' $button
+    if ($insert -and $insert.Current.IsEnabled) { Invoke-Button $insert }
+    $null = Wait-Until 'the previous approval cannot follow a new prompt' { Find-Element $reason }
+    if (Find-Element 'Cancel' $button) { Click 'Cancel' }
+    Check-EmptyInput
+    Click 'Review command'
+    Set-Field 'Suggested SSH command' 'whoami'
+    Click 'Insert without Enter'
+    $null = Wait-Until 'only the edited command arrived at the source SSH pane' {
+        [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($wire)) -ceq "$([char]27)[200~whoami$([char]27)[201~"
+    }
+    Wait-Focus $ssh
+    if ((Control @('get-text','--pane',"$neighbor")).text.Contains('whoami') -or (Test-Path -LiteralPath $env:W11TERM_TEST_COPY_FILE)) {
+        throw 'Input leaked to the neighboring pane or clipboard'
+    }
+} finally {
+    Close-FixtureApp $app
+}

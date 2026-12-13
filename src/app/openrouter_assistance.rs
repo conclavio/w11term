@@ -14,6 +14,7 @@ use zeroize::Zeroizing;
 
 mod library;
 mod redaction;
+mod suggestion;
 mod webui;
 
 pub(super) const LABEL: &str = "OpenRouter assistance";
@@ -33,6 +34,7 @@ pub enum Section {
 }
 
 pub enum Action {
+    Suggestion(TabId, suggestion::Action),
     OpenSaved,
     Library(TabId, library::Action),
     WebUi(TabId, webui::Action),
@@ -71,6 +73,7 @@ pub enum Action {
 }
 
 pub enum Outcome {
+    Inserted(suggestion::Target),
     WebUi(webui::Change),
     Library(library::Change),
     Prepared {
@@ -207,6 +210,7 @@ struct Turn {
 struct Formatted {
     view: View,
     snippets: Vec<Arc<str>>,
+    commands: Vec<Arc<str>>,
 }
 
 impl Turn {
@@ -233,35 +237,54 @@ impl Turn {
             ])
     }
 
-    fn answer(&self, id: TabId, ctx: &ViewContext<TerminalApp>) -> View {
+    fn answer(&self, id: TabId, ctx: &ViewContext<TerminalApp>, ssh: bool) -> View {
         self.formatted
             .get_or_init(|| {
                 let mut snippets = Vec::new();
-                let view =
-                    file_drawer::markdown::Document::response(&self.reply.text, &mut |code| {
+                let mut commands = Vec::new();
+                let view = file_drawer::markdown::Document::response(
+                    &self.reply.text,
+                    &mut |code, lang| {
                         let snippet = Arc::<str>::from(code);
                         snippets.push(snippet.clone());
                         let label = format!("Copy code block {}", snippets.len());
+                        let review = if ssh && suggestion::eligible(lang, code) {
+                            commands.push(snippet.clone());
+                            suggestion::button(id, ctx, snippet.clone())
+                        } else {
+                            View::empty()
+                        };
                         Some(
-                            title_tools::button(&label)
-                                .on_click(ctx.callback(move |_| {
-                                    message(Action::CopyCode(id, snippet.clone()))
-                                }))
-                                .content(
-                                    FontIcon::new()
-                                        .glyph("\u{e8c8}")
-                                        .tooltip_with(title_tools::below("Copy code")),
-                                ),
+                            StackPanel::new()
+                                .orientation(Orientation::Horizontal)
+                                .spacing(4.0)
+                                .children((
+                                    review,
+                                    title_tools::button(&label)
+                                        .on_click(ctx.callback(move |_| {
+                                            message(Action::CopyCode(id, snippet.clone()))
+                                        }))
+                                        .content(
+                                            FontIcon::new()
+                                                .glyph("\u{e8c8}")
+                                                .tooltip_with(title_tools::below("Copy code")),
+                                        ),
+                                )),
                         )
-                    })
-                    .unwrap_or_else(|| {
-                        TextBlock::new()
-                            .text(&self.reply.text)
-                            .is_text_selection_enabled(true)
-                            .text_wrapping(TextWrapping::Wrap)
-                            .into()
-                    });
-                Formatted { view, snippets }
+                    },
+                )
+                .unwrap_or_else(|| {
+                    TextBlock::new()
+                        .text(&self.reply.text)
+                        .is_text_selection_enabled(true)
+                        .text_wrapping(TextWrapping::Wrap)
+                        .into()
+                });
+                Formatted {
+                    view,
+                    snippets,
+                    commands,
+                }
             })
             .view
             .clone()
@@ -279,6 +302,7 @@ struct Analysis {
 
 #[derive(Default)]
 pub(super) struct PageState {
+    suggestion: Option<suggestion::Draft>,
     web: Option<Box<webui::Panel>>,
     expanded: std::collections::BTreeSet<Section>,
     library: library::Panel,
@@ -478,6 +502,7 @@ impl TerminalApp {
         else {
             return;
         };
+        page.suggestion = None;
         page.web = None;
         if matches!(evidence, Evidence::Saved) {
             if page.loaded {
@@ -570,7 +595,12 @@ impl TerminalApp {
     }
 
     pub(super) fn openrouter_action(&mut self, action: Action, ctx: &ComponentContext<Self>) {
+        if let Action::Suggestion(id, action) = action {
+            self.suggestion_action(id, action, ctx);
+            return;
+        }
         let id = match &action {
+            Action::Suggestion(..) => unreachable!(),
             Action::OpenSaved => {
                 self.show_openrouter(Task::Draft, Evidence::Saved, ctx);
                 return;
@@ -605,6 +635,7 @@ impl TerminalApp {
                     p.pending.is_none()
                         && matches!(p.library, library::Panel::Closed)
                         && p.web.is_none()
+                        && p.suggestion.is_none()
                         && !p.turns.is_empty()
                         && p.attachment.is_none()
                         && p.pane == Some((*pane, *generation))
@@ -730,6 +761,17 @@ impl TerminalApp {
         };
         match action {
             Action::Ready(_, ticket, result) => {
+                let inserted = match &result {
+                    Ok(Outcome::Inserted(target))
+                        if page
+                            .pending
+                            .as_ref()
+                            .is_some_and(|p| Arc::ptr_eq(&p.ticket, &ticket)) =>
+                    {
+                        Some(*target)
+                    }
+                    _ => None,
+                };
                 page.finish(ticket, result);
                 if page.pending.is_none() && matches!(page.library, library::Panel::Opening) {
                     if page.loaded {
@@ -738,7 +780,11 @@ impl TerminalApp {
                         page.library = library::Panel::Closed;
                     }
                 }
+                if let Some(target) = inserted {
+                    self.show_inserted_command(id, target, ctx);
+                }
             }
+            _ if page.suggestion.is_some() => (),
             Action::WebUi(_, action) => page.web_action(id, action, ctx),
             _ if page.web.is_some() => (),
             Action::Library(_, change) if page.pending.is_none() => {
@@ -802,6 +848,7 @@ impl PageState {
     }
 
     fn archive(&mut self) {
+        self.suggestion = None;
         self.expanded.clear();
         self.detach();
         for turn in &mut self.turns {
@@ -892,6 +939,7 @@ impl PageState {
         }
         self.status = None;
         match result {
+            Ok(Outcome::Inserted(_)) => self.status = Some("Inserted into the original SSH prompt without Enter. Run it there, then attach the result here.".into()),
             Ok(Outcome::Library(change)) => self.finish_library(change),
             Ok(Outcome::WebUi(change)) => self.finish_web(change),
             Ok(Outcome::Prepared {
@@ -1427,6 +1475,7 @@ impl PageState {
         &self,
         id: TabId,
         ctx: &ViewContext<TerminalApp>,
+        ssh: bool,
         idle: bool,
         fields: &mut Vec<KeyedView>,
     ) {
@@ -1483,7 +1532,7 @@ impl PageState {
                                         Section::Attachment(i),
                                         ctx,
                                     )),
-                                    turn.answer(id, ctx),
+                                    turn.answer(id, ctx, ssh),
                                     Button::new()
                                         .style(ButtonStyle::Subtle)
                                         .is_enabled(idle)
@@ -1533,7 +1582,7 @@ impl PageState {
                     |model| format!("Response from {}", display_safe(model)),
                 ),
             ));
-            let response = turn.answer(id, ctx);
+            let response = turn.answer(id, ctx, ssh);
             fields.push(KeyedView::new(
                 "reply",
                 Border::new()
@@ -1737,7 +1786,15 @@ impl PageState {
         }
     }
 
-    pub(super) fn view(&self, id: TabId, ctx: &ViewContext<TerminalApp>) -> View {
+    pub(super) fn view(
+        &self,
+        id: TabId,
+        ctx: &ViewContext<TerminalApp>,
+        app: &TerminalApp,
+    ) -> View {
+        if let Some(draft) = &self.suggestion {
+            return draft.view(id, ctx, app);
+        }
         if let Some(web) = &self.web {
             return web.view(id, self, ctx);
         }
@@ -1782,7 +1839,13 @@ impl PageState {
         self.history_fields(id, ctx, idle, &mut fields);
         self.settings_fields(id, ctx, idle, &mut fields);
         fields.push(line("purpose", task.purpose()));
-        self.answer_fields(id, ctx, idle, &mut fields);
+        self.answer_fields(
+            id,
+            ctx,
+            app.suggestion_source(self.pane).is_some(),
+            idle,
+            &mut fields,
+        );
         self.evidence_fields(id, ctx, idle, &mut fields);
         self.question_fields(id, ctx, idle, &mut fields);
         if self.source_tab.is_some() {

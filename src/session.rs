@@ -1576,6 +1576,22 @@ async fn run(
                     }
                     Some(Command::ClipboardPaste(request, reply)) => {
                         use clipboard::Decision;
+                        if let ClipboardPaste::InsertReviewed { prompt, text } = &request {
+                            // Never fall back to an inferred prompt. Validate in the
+                            // input queue, after any edits or transport changes.
+                            if !group_shell || player.read().unwrap().rustmush
+                                || reply.is_closed()
+                                || connection_generation != prompt.connection
+                                || prompts.current().is_some()
+                                || !ClipboardPaste::reviewable_line(text)
+                                || events.shell_prompt() != Some(ShellPrompt::Ready(*prompt))
+                                || !terminal.at_shell_input_start()
+                                || !events.claim_shell_prompt(*prompt)
+                            {
+                                let _ = reply.send(Err("The original SSH prompt changed or is busy. No command was inserted.".into()));
+                                continue;
+                            }
+                        }
                         if let ClipboardPaste::InsertHistory { connection, command, text } = &request {
                             if !events.idle_shell(*connection)
                                 || prompts.current().is_some()

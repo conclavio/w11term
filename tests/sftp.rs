@@ -413,7 +413,10 @@ impl server::Handler for Peer {
                 [cols, rows, width, height],
             ));
         }
-        if cfg!(feature = "ui-smoke") && self.root.join("keyboard-input.bin").exists() {
+        if cfg!(feature = "ui-smoke")
+            && self.root.join("keyboard-input.bin").exists()
+            && !self.root.join("quiet-resize").exists()
+        {
             session.data(
                 channel,
                 format!("\r\nssh-grid-{cols}x{rows}\r\n").into_bytes(),

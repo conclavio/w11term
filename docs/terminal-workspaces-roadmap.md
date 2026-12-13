@@ -375,7 +375,7 @@ The native Open WebUI reader is available under **Model settings** and **Saved a
 
 Use the [Open WebUI chat API](https://docs.openwebui.com/reference/api/chats/) for listing, search and branch-aware history. Follow the selected message back to its parents, then show that path in chronological order. Keep provider choice separate from transcript storage. Changing the server or branch invalidates any pending approval. Avoid claiming OpenRouter routing guarantees for another service.
 
-Treat [Open Terminal](https://docs.openwebui.com/features/open-terminal/) as a separate capability. A practical first step is a suggested check with **Review command** and a named target. Let the operator edit and approve one command, then choose whether to attach its completed output. Keep SSH credentials, control-pipe access and automatic execution out of the model. Test cancellation, stale connection IDs, misleading terminal text and accidental changes of target with a loopback provider.
+**Implemented** — For a conversation linked to a direct SSH pane, **Review command** opens a single suggested shell line for editing. The operator confirms the exact destination and inserts it at the original OSC 133 prompt without Enter. After running the check, they can attach and review the completed output. The loopback test covers cancellation, replacing the prompt during review, and exact delivery beside a second pane. Keep [Open Terminal](https://docs.openwebui.com/features/open-terminal/) server tools separate. The model has no SSH credentials, control pipe or execution access.
 
 ## SSH shell setup
 

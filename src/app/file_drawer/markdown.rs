@@ -38,7 +38,7 @@ impl Preview {
 
 pub struct Document(Vec<Node>);
 
-type CodeTool<'a> = dyn FnMut(&str) -> Option<View> + 'a;
+type CodeTool<'a> = dyn FnMut(&str, Option<&str>) -> Option<View> + 'a;
 
 enum Node {
     Group(Tag<'static>, Vec<Node>),
@@ -115,7 +115,7 @@ impl Document {
         let blocks = if self.0.is_empty() {
             vec![TextBlock::new().text("Empty file").into()]
         } else {
-            render_blocks(&self.0, &mut |_| None)
+            render_blocks(&self.0, &mut |_, _| None)
         };
         ScrollViewer::new()
             .automation_name("Rendered Markdown")
@@ -212,7 +212,7 @@ fn code_block(kind: &CodeBlockKind<'_>, nodes: &[Node], tool: &mut CodeTool<'_>)
     let text = plain(nodes);
     let code = text.trim_end_matches(['\r', '\n']);
     if !code.trim().is_empty()
-        && let Some(action) = tool(code)
+        && let Some(action) = tool(code, language)
     {
         blocks.push(
             Grid::new()
@@ -451,14 +451,21 @@ mod tests {
             "~~~\n  \n~~~\n",
         );
         assert!(
-            Document::response(source, &mut |code| {
-                snippets.push(code.to_owned());
+            Document::response(source, &mut |code, lang| {
+                snippets.push((code.to_owned(), lang.map(str::to_owned)));
                 Some(View::empty())
             })
             .is_some()
         );
-        assert_eq!(snippets, ["first\n  second", "nested", "last"]);
-        assert!(Document::response("plain response", &mut |_| panic!()).is_none());
+        assert_eq!(
+            snippets,
+            [
+                ("first\n  second".into(), Some("bash".into())),
+                ("nested".into(), None),
+                ("last".into(), Some("text".into()))
+            ]
+        );
+        assert!(Document::response("plain response", &mut |_, _| panic!()).is_none());
     }
 
     #[test]

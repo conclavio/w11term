@@ -327,7 +327,7 @@ impl Reader {
             let view = item.rendered.get_or_init(|| {
                 if !item.user
                     && let Some(view) =
-                        file_drawer::markdown::Document::response(&item.text, &mut |_| None)
+                        file_drawer::markdown::Document::response(&item.text, &mut |_, _| None)
                 {
                     return view;
                 }

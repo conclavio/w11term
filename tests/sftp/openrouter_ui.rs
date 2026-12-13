@@ -1,4 +1,6 @@
 use super::{Source, drive_mixed_gui, fixture_connections};
+#[path = "suggested_command.rs"]
+mod suggested_command;
 #[path = "webui.rs"]
 mod webui;
 use serde_json::{Value, json};
