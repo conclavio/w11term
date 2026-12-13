@@ -194,7 +194,7 @@ fn serve(listener: TcpListener, directory: &Path) {
     listener.set_nonblocking(true).unwrap();
     let deadline = std::time::Instant::now() + Duration::from_secs(90);
     let answer = "## Result\n\n**Exit status**\n\n| PID | RSS |\n|---|---|\n| 22 | 3 MiB |\n\n~~~text\nprobe failed\n~~~\n\n~~~bash\nfirst\n  second\n~~~";
-    for index in 0..17 {
+    for index in 0..18 {
         let mut client = loop {
             match listener.accept() {
                 Ok((client, _)) => break client,
@@ -368,7 +368,23 @@ fn serve(listener: TcpListener, directory: &Path) {
                     messages[2],
                     json!({"role":"user","content":"Why did this retry fail?"})
                 );
-                if index >= 14 {
+                if index == 17 {
+                    assert_eq!(messages.len(), 5);
+                    assert_eq!(messages[3], json!({"role":"assistant","content":answer}));
+                    assert_eq!(
+                        messages[4],
+                        json!({"role":"user","content":"Investigate another cause"})
+                    );
+                    for omitted in [
+                        "Which checks are read-only?",
+                        "follow-up answered",
+                        "attachment reviewed",
+                        "saved results summarized",
+                        "Additional quoted terminal evidence",
+                    ] {
+                        assert!(!request.to_string().contains(omitted));
+                    }
+                } else if index >= 14 {
                     assert_eq!(
                         messages.len(),
                         match index {
@@ -491,6 +507,10 @@ fn serve(listener: TcpListener, directory: &Path) {
             13 => (
                 "200 OK",
                 json!({"choices":[{"message":{"content":answer}}]}),
+            ),
+            17 => (
+                "200 OK",
+                json!({"choices":[{"message":{"content":"alternative reviewed"}}]}),
             ),
             16 => (
                 "200 OK",

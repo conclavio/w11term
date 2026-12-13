@@ -4545,6 +4545,8 @@ To share a new result, run your check in the original terminal, return to the an
 
 **Recent analyses** keeps the eight most recent completed conversations in this tab’s memory. **Clear recent analyses** clears that list. Closing the tab discards the current conversation and the list.
 
+To explore a different explanation, expand **Earlier replies** and choose **Branch from here** under an answer. The branch keeps the original input and every exchange through that answer, including attachments on those exchanges. It keeps your unsent question and requires a fresh review. Finish or remove any pending attachment first. The complete conversation moves to **Recent analyses**. Use **Save analysis…** on either path to keep a copy after closing the tab.
+
 **Save analysis…** creates a named copy that survives closing the tab and restarting w11term. The copy contains the reviewed input, questions, approved attachments and replies, including any command lines you chose to send. It excludes unsent drafts, redaction undo data, connection identifiers, API credentials and send approvals. Treat visible text as sensitive even after masking. Saving is optional and never automatic.
 
 Open **More → OpenRouter → Saved OpenRouter analyses**, or choose **Saved analyses** in the tab. Filter by title, question or model using command palette syntax. Opening a copy replaces the current draft. You can read it offline. Continuing uses your current model and privacy settings and requires a fresh review. Saved copies have no live terminal attached. Save under a new name to keep later replies.

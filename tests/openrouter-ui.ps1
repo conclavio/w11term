@@ -872,6 +872,33 @@ try {
     }
     Click 'Back to analysis'
     $null = Wait-Until 'the open conversation survived deletion' { Find-Element 'saved results summarized' }
+    Set-Field 'Ask a follow-up' 'Investigate another cause'
+    Click 'Review follow-up'
+    $null = Wait-Until 'full conversation is ready to send' { Find-Element 'Send reviewed request' $button }
+    Set-NativeExpansion 'Instructions to the model' $true
+    Set-NativeExpansion 'Instructions to the model' $false
+    Set-NativeExpansion 'Original input' $true
+    Set-NativeExpansion 'Earlier replies' $true
+    Click 'Branch from reply 1'
+    $null = Wait-Until 'the branch keeps the question and discards later replies and approval' {
+        (Find-Element 'Branched from reply 1. The original is in Recent analyses.') -and
+            (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -ceq 'Investigate another cause' -and
+            !(Find-Element 'Send reviewed request' $button) -and !(Find-Element 'saved results summarized') -and
+            !(Find-Element 'Attached command output') -and !(Find-Element 'Attach latest command output' $button)
+    }
+    Click 'Review follow-up'
+    Confirm-NoRequest 17
+    Click 'Send reviewed request'
+    $null = Wait-Until 'the shorter history reached the fixture' { Find-Element 'alternative reviewed' }
+    Click 'Recent analyses'
+    $original = Wait-Until 'the four-reply original remains available' {
+        $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+        $buttons = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ControlTypeProperty, $button)
+        $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $buttons) |
+            Where-Object { $_.Current.Name -like '*Why did this retry fail*4 replies' } | Select-Object -First 1
+    }
+    Invoke-Button $original
+    $null = Wait-Until 'the entire original reopens' { Find-Element 'saved results summarized' }
     Click 'Model settings'
     Click 'Remove OpenRouter key'
     $null = Wait-Until 'saved key is removed' { Find-Element 'Saved OpenRouter API key removed' }

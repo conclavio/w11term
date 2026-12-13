@@ -23,6 +23,14 @@ pub(super) const EXPLAIN_LAST: &str = "Explain last command output with OpenRout
 pub type CommandTarget = (clipboard_paste::Origin, u64);
 pub(super) const DRAFT: &str = "Draft a Bash command with OpenRouter";
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Section {
+    Input,
+    Earlier,
+    Attachment(usize),
+    Instructions,
+}
+
 pub enum Action {
     OpenSaved,
     Library(TabId, library::Action),
@@ -36,6 +44,8 @@ pub enum Action {
     Restart(TabId),
     History(TabId),
     Resume(TabId, u64),
+    Branch(TabId, u64, usize),
+    Expand(TabId, u64, Section, bool),
     ClearHistory(TabId),
     Settings(TabId),
     Key(TabId, String),
@@ -197,11 +207,11 @@ struct Formatted {
 }
 
 impl Turn {
-    fn attachment_view(&self) -> View {
+    fn attachment_view(&self, expander: Expander) -> View {
         let Some(output) = &self.attachment else {
             return View::empty();
         };
-        Expander::new()
+        expander
             .horizontal_alignment(HorizontalAlignment::Stretch)
             .slots([
                 SlotView::new(
@@ -266,6 +276,7 @@ struct Analysis {
 
 #[derive(Default)]
 pub(super) struct PageState {
+    expanded: std::collections::BTreeSet<Section>,
     library: library::Panel,
     pane: Option<(u64, u64)>,
     attachment: Option<String>,
@@ -675,6 +686,8 @@ impl TerminalApp {
             | Action::Settings(id)
             | Action::History(id)
             | Action::Resume(id, _)
+            | Action::Branch(id, ..)
+            | Action::Expand(id, ..)
             | Action::ClearHistory(id)
             | Action::Key(id, _)
             | Action::SaveKey(id)
@@ -695,7 +708,11 @@ impl TerminalApp {
         };
         if matches!(
             action,
-            Action::Send(_) | Action::Library(..) | Action::CopyCode(..) | Action::Copy(_)
+            Action::Send(_)
+                | Action::Library(..)
+                | Action::CopyCode(..)
+                | Action::Copy(_)
+                | Action::Branch(..)
         ) && self.tabs.active_id() != Some(id)
         {
             return;
@@ -718,6 +735,13 @@ impl TerminalApp {
                 page.library_action(id, change, ctx)
             }
             _ if !matches!(page.library, library::Panel::Closed) => (),
+            Action::Expand(_, sequence, section, open) if sequence == page.sequence => {
+                if open {
+                    page.expanded.insert(section);
+                } else {
+                    page.expanded.remove(&section);
+                }
+            }
             Action::CopyCode(_, code) => {
                 // A queued click from an archived/replaced reply cannot write
                 // to the clipboard, even if its text happens to match.
@@ -768,6 +792,7 @@ impl PageState {
     }
 
     fn archive(&mut self) {
+        self.expanded.clear();
         self.detach();
         for turn in &mut self.turns {
             turn.formatted.take();
@@ -788,6 +813,33 @@ impl PageState {
             },
         );
         self.recent.truncate(8);
+    }
+
+    fn branch(&mut self, sequence: u64, keep: usize) {
+        if self.sequence != sequence || !(1..self.turns.len()).contains(&keep) {
+            return;
+        }
+        if self.attachment.is_some() {
+            self.status = Some("Finish or remove the attached output before branching.".into());
+            return;
+        }
+        // Each path needs its own views and callback identities. Keep the
+        // unsent question, but never carry approval across a context change.
+        let prefix = self.turns[..keep]
+            .iter()
+            .map(|turn| Turn {
+                question: turn.question.clone(),
+                reply: turn.reply.clone(),
+                attachment: turn.attachment.clone(),
+                formatted: Default::default(),
+            })
+            .collect();
+        self.archive();
+        self.turns = prefix;
+        self.show_history = false;
+        self.status = Some(format!(
+            "Branched from reply {keep}. The original is in Recent analyses."
+        ));
     }
 
     fn set_evidence(&mut self, evidence: Result<String, &'static str>) {
@@ -964,6 +1016,7 @@ impl PageState {
                 self.recent.clear();
                 self.show_history = false;
             }
+            Action::Branch(_, sequence, keep) => self.branch(sequence, keep),
             Action::Resume(_, entry) if self.show_history => {
                 let Some(index) = self.recent.iter().position(|item| item.id == entry) else {
                     return;
@@ -1346,6 +1399,15 @@ impl PageState {
         }
     }
 
+    fn expander(&self, id: TabId, section: Section, ctx: &ViewContext<TerminalApp>) -> Expander {
+        let sequence = self.sequence;
+        Expander::new()
+            .is_expanded(self.expanded.contains(&section))
+            .on_is_expanded_changed(
+                ctx.callback(move |open| message(Action::Expand(id, sequence, section, open))),
+            )
+    }
+
     fn answer_fields(
         &self,
         id: TabId,
@@ -1361,7 +1423,8 @@ impl PageState {
             } = turn;
             fields.push(KeyedView::new(
                 "original",
-                Expander::new()
+                self.expander(id, Section::Input, ctx)
+                    .automation_name("Original input")
                     .horizontal_alignment(HorizontalAlignment::Stretch)
                     .slots([
                         SlotView::new(
@@ -1382,11 +1445,13 @@ impl PageState {
                     ]),
             ));
             if self.turns.len() > 1 {
+                let sequence = self.sequence;
                 let earlier =
                     self.turns[..self.turns.len() - 1]
                         .iter()
                         .enumerate()
                         .map(|(i, turn)| {
+                            let keep = i + 1;
                             KeyedView::new(
                                 i,
                                 StackPanel::new().spacing(6.0).children((
@@ -1398,14 +1463,27 @@ impl PageState {
                                         })
                                         .font_weight(FontWeight::SEMI_BOLD)
                                         .text_wrapping(TextWrapping::Wrap),
-                                    turn.attachment_view(),
+                                    turn.attachment_view(self.expander(
+                                        id,
+                                        Section::Attachment(i),
+                                        ctx,
+                                    )),
                                     turn.answer(id, ctx),
+                                    Button::new()
+                                        .style(ButtonStyle::Subtle)
+                                        .is_enabled(idle)
+                                        .automation_name(format!("Branch from reply {keep}"))
+                                        .on_click(ctx.callback(move |_| {
+                                            message(Action::Branch(id, sequence, keep))
+                                        }))
+                                        .content("Branch from here"),
                                 )),
                             )
                         });
                 fields.push(KeyedView::new(
                     "prior",
-                    Expander::new()
+                    self.expander(id, Section::Earlier, ctx)
+                        .automation_name("Earlier replies")
                         .horizontal_alignment(HorizontalAlignment::Stretch)
                         .slots([
                             SlotView::new(
@@ -1423,7 +1501,14 @@ impl PageState {
                 fields.push(line("asked", display_safe(question)));
             }
             if turn.attachment.is_some() {
-                fields.push(KeyedView::new("attached", turn.attachment_view()));
+                fields.push(KeyedView::new(
+                    "attached",
+                    turn.attachment_view(self.expander(
+                        id,
+                        Section::Attachment(self.turns.len() - 1),
+                        ctx,
+                    )),
+                ));
             }
 
             fields.push(line(
@@ -1581,7 +1666,8 @@ impl PageState {
                 ),
                 KeyedView::new(
                     "instructions",
-                    Expander::new()
+                    self.expander(id, Section::Instructions, ctx)
+                        .automation_name("Instructions to the model")
                         .horizontal_alignment(HorizontalAlignment::Stretch)
                         .slots([
                             SlotView::new(
@@ -1824,6 +1910,47 @@ fn triage_preview(report: &TriageReport, selected: Option<usize>) -> String {
         }
     }
     text
+}
+
+#[cfg(test)]
+mod conversation_tests {
+    use super::*;
+
+    #[test]
+    fn branching_preserves_the_full_path_and_rejects_stale_or_ambiguous_actions() {
+        let mut page = PageState::default();
+        page.question.push_str("new angle");
+        page.pane = Some((10, 20));
+        for i in 1..=3 {
+            page.turns.push(Turn {
+                question: format!("question {i}"),
+                attachment: Some(format!("result {i}")),
+                reply: Reply {
+                    text: format!("answer {i}"),
+                    model: None,
+                    truncated: false,
+                    usage: None,
+                },
+                formatted: Default::default(),
+            });
+        }
+        page.attachment = Some("in progress".into());
+        page.branch(0, 2);
+        assert_eq!(page.attachment.as_deref(), Some("in progress"));
+        page.detach();
+        page.branch(0, 0);
+        page.branch(0, 3);
+        assert!(page.recent.is_empty());
+        page.branch(0, 2);
+        page.branch(0, 1);
+        assert_eq!(page.question, "new angle");
+        assert_eq!(page.turns.len(), 2);
+        assert_eq!(page.turns[1].attachment.as_deref(), Some("result 2"));
+        assert_eq!(page.recent.len(), 1);
+        assert_eq!(page.recent[0].turns[2].reply.text, "answer 3");
+        assert_eq!(page.pane, Some((10, 20)));
+        assert_eq!(page.recent[0].pane, page.pane);
+    }
 }
 
 #[cfg(test)]
