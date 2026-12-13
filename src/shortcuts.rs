@@ -84,6 +84,13 @@ pub enum Action {
     FindClosedTab,
     FindClosedPane,
     FindCommandHistory,
+    ToggleBookmark,
+    PreviousBookmark,
+    NextBookmark,
+    PreviousFailedCommand,
+    NextFailedCommand,
+    FindBookmark,
+    FindWindowBookmarks,
     Find,
     FindNext,
     FindPrevious,
@@ -512,6 +519,55 @@ pub const BINDINGS: &[Binding] = &[
         0,
         Mods::NONE,
     ),
+    Binding::new(
+        ToggleBookmark,
+        "toggle_scrollback_bookmark",
+        "Toggle scrollback bookmark",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
+        PreviousBookmark,
+        "previous_bookmark",
+        "Previous bookmark",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
+        NextBookmark,
+        "next_bookmark",
+        "Next bookmark",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
+        PreviousFailedCommand,
+        "previous_failed_command",
+        "Previous failed command",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
+        NextFailedCommand,
+        "next_failed_command",
+        "Next failed command",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
+        FindBookmark,
+        "find_scrollback_bookmark",
+        "Find scrollback bookmark",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
+        FindWindowBookmarks,
+        "find_window_bookmarks",
+        "Find bookmarks across panes",
+        0,
+        Mods::NONE,
+    ),
     Binding::new(Find, "find", "Find in scrollback", 0x46, CTRL_SHIFT),
     Binding::new(FindNext, "find_next", "Find next", 0x72, Mods::NONE),
     Binding::new(
@@ -673,6 +729,12 @@ impl Action {
                 | CopyMode
                 | SelectAll
                 | ClearScrollback
+                | ToggleBookmark
+                | PreviousBookmark
+                | NextBookmark
+                | PreviousFailedCommand
+                | NextFailedCommand
+                | FindBookmark
         )
     }
 }
@@ -982,6 +1044,38 @@ mod tests {
         assert_eq!(map.resolve(0x41, CTRL_SHIFT, true, false), None);
         assert_eq!(map.resolve(0x79, Mods::NONE, true, false), Some(SelectAll));
         assert_eq!(map.resolve(0x79, Mods::NONE, false, false), None);
+    }
+
+    #[test]
+    fn marks_and_failed_command_shortcuts_are_opt_in_and_scoped_to_their_view() {
+        for action in [
+            ToggleBookmark,
+            PreviousBookmark,
+            NextBookmark,
+            PreviousFailedCommand,
+            NextFailedCommand,
+            FindBookmark,
+            FindWindowBookmarks,
+        ] {
+            let mut keys = Shortcuts::default();
+            assert_eq!(keys.get(action.binding()), None);
+            let chord: Chord = "F2".parse().unwrap();
+            keys.set(action, Some(chord)).unwrap();
+            let map = keys.keymap().unwrap();
+            assert_eq!(
+                map.resolve(chord.key, chord.mods, true, false),
+                Some(action)
+            );
+            let outside_terminal = (action == FindWindowBookmarks).then_some(action);
+            assert_eq!(
+                map.resolve(chord.key, chord.mods, false, false),
+                outside_terminal
+            );
+            assert_eq!(
+                map.resolve_in_find(chord.key, chord.mods, false),
+                outside_terminal
+            );
+        }
     }
 
     #[test]

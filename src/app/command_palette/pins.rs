@@ -98,11 +98,19 @@ impl Row {
             CommandId::PaneImage(_, text_export::ImageDestination::Clipboard) => "copy_pane_image",
             CommandId::PaneImage(_, text_export::ImageDestination::File) => "save_pane_image",
             CommandId::ClearScrollback(_) => "clear_scrollback",
-            CommandId::ScrollFailedCommand(_, true) => "previous_failed_command",
-            CommandId::ScrollFailedCommand(_, false) => "next_failed_command",
-            CommandId::ToggleScrollbackBookmark(_) => "toggle_scrollback_bookmark",
-            CommandId::ScrollToBookmark(_, true) => "previous_bookmark",
-            CommandId::ScrollToBookmark(_, false) => "next_bookmark",
+            CommandId::ScrollMark(_, MarkAction::Toggle) => KeyAction::ToggleBookmark.binding().id,
+            CommandId::ScrollMark(_, MarkAction::Bookmark(true)) => {
+                KeyAction::PreviousBookmark.binding().id
+            }
+            CommandId::ScrollMark(_, MarkAction::Bookmark(false)) => {
+                KeyAction::NextBookmark.binding().id
+            }
+            CommandId::ScrollMark(_, MarkAction::Failed(true)) => {
+                KeyAction::PreviousFailedCommand.binding().id
+            }
+            CommandId::ScrollMark(_, MarkAction::Failed(false)) => {
+                KeyAction::NextFailedCommand.binding().id
+            }
             CommandId::FindScrollbackBookmark(BookmarkScope::Window) => "find_window_bookmarks",
             CommandId::FindScrollbackBookmark(BookmarkScope::Pane(..)) => {
                 "find_scrollback_bookmark"

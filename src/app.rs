@@ -1,5 +1,5 @@
 use crate::{
-    input::{KeyboardBridge, PickerStage, SearchField, Shortcut},
+    input::{KeyboardBridge, MarkAction, PickerStage, SearchField, Shortcut},
     renderer::{Metrics, PADDING, Renderer, STATUS_HEIGHT},
 };
 use anyhow::Context as _;
@@ -1741,9 +1741,7 @@ pub enum Message {
     Export(text_export::Action),
     Recording(recordings::Action),
     ClearScrollback(u64),
-    ScrollFailedCommand(Option<clipboard_paste::Origin>, bool),
-    ToggleScrollbackBookmark(Option<clipboard_paste::Origin>),
-    ScrollToBookmark(Option<clipboard_paste::Origin>, bool),
+    ScrollMark(Option<clipboard_paste::Origin>, MarkAction),
     PaneColorScheme(u64, ColorScheme),
     TabTitle(tab_title::Action),
     Attention(attention::Action),
@@ -6693,44 +6691,16 @@ impl Component for TerminalApp {
                 self.recording_action(action, context);
                 self.refresh_open_commands();
             }
-            Message::ScrollFailedCommand(origin, older) => {
+            Message::ScrollMark(origin, action) => {
                 if origin.is_some()
                     && origin == self.paste_origin()
                     && let Some(AppTab {
                         page: Page::Terminal(tab),
                         ..
                     }) = self.tabs.active()
-                    && let Some((view, row)) =
-                        tab.session.frames.load().adjacent_failed_command(older)
+                    && let Some(command) = action.command(&tab.session.frames.load())
                 {
-                    let _ = tab.session.input.send(view.scroll_to(Some(row)));
-                }
-            }
-            Message::ToggleScrollbackBookmark(origin) => {
-                if origin.is_some()
-                    && origin == self.paste_origin()
-                    && let Some(AppTab {
-                        page: Page::Terminal(tab),
-                        ..
-                    }) = self.tabs.active()
-                    && let Some(target) = tab.session.frames.load().bookmark_target()
-                {
-                    let _ = tab
-                        .session
-                        .input
-                        .send(Command::ToggleScrollbackBookmark(target));
-                }
-            }
-            Message::ScrollToBookmark(origin, older) => {
-                if origin.is_some()
-                    && origin == self.paste_origin()
-                    && let Some(AppTab {
-                        page: Page::Terminal(tab),
-                        ..
-                    }) = self.tabs.active()
-                    && let Some(target) = tab.session.frames.load().adjacent_bookmark(older)
-                {
-                    let _ = tab.session.input.send(Command::ScrollViewport(target));
+                    let _ = tab.session.input.send(command);
                 }
             }
             Message::ClearScrollback(pane) => {
@@ -8305,6 +8275,28 @@ impl Component for TerminalApp {
                 Shortcut::FindClosedTab => self.open_closed_tab_search(context),
                 Shortcut::FindClosedPane => self.open_closed_pane_search(context),
                 Shortcut::FindCommandHistory => self.open_window_command_history(context),
+                Shortcut::FindWindowBookmarks | Shortcut::FindBookmark => {
+                    if self.can_open_window_dialog() && self.picker.is_none() {
+                        if shortcut == Shortcut::FindWindowBookmarks {
+                            self.open_bookmark_search(
+                                command_palette::BookmarkScope::Window,
+                                context,
+                            );
+                        } else if let Some(origin) = self.paste_origin()
+                            && let Some(Page::Terminal(live)) =
+                                self.tabs.active().map(|tab| &tab.page)
+                            && let Some(screen) = live.session.frames.load().bookmark_screen()
+                        {
+                            self.open_bookmark_search(
+                                command_palette::BookmarkScope::Pane(origin, screen),
+                                context,
+                            );
+                        }
+                    }
+                    if self.picker.is_none() {
+                        self.keyboard.set_picker(None);
+                    }
+                }
                 Shortcut::FindAllPanes => self.open_text_picker(context),
                 Shortcut::MovePaneToExistingTab => self.open_move_picker(context),
                 Shortcut::PickerPlace(side) => {
@@ -8319,7 +8311,7 @@ impl Component for TerminalApp {
                 }
                 Shortcut::SelectAll => self.select_all(self.paste_origin(), context),
                 // Keyboard input uses the worker receiving the keydown. Menus carry its pane ID.
-                Shortcut::ClearScrollback => {}
+                Shortcut::ClearScrollback | Shortcut::ScrollMark(_) => {}
                 Shortcut::CopyKey(key) => self.copy_key(key, context),
                 Shortcut::KeyboardHints => self.open_hints(),
                 Shortcut::HintKey(key) => self.hint_key(key, context),

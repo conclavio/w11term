@@ -155,7 +155,11 @@ impl TerminalApp {
                     return None;
                 }
                 let frame = live.session.frames.load();
-                if frame.scrollback_bookmarks.is_empty() {
+                // A toggle key can be queued on the focused worker before
+                // its first mark appears in the published snapshot. Queue
+                // the read behind that key even if this frame looks empty.
+                if frame.scrollback_bookmarks.is_empty() && self.tabs.active_id() != Some(entry.id)
+                {
                     return None;
                 }
                 let target = Target {

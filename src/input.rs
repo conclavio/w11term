@@ -227,6 +227,27 @@ pub enum TabSidebarWidth {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MarkAction {
+    Toggle,
+    Bookmark(bool),
+    Failed(bool),
+}
+
+impl MarkAction {
+    pub fn command(self, frame: &w11term::terminal::Snapshot) -> Option<Command> {
+        match self {
+            Self::Toggle => frame
+                .bookmark_target()
+                .map(Command::ToggleScrollbackBookmark),
+            Self::Bookmark(older) => frame.adjacent_bookmark(older).map(Command::ScrollViewport),
+            Self::Failed(older) => frame
+                .adjacent_failed_command(older)
+                .map(|(view, row)| view.scroll_to(Some(row))),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shortcut {
     Fullscreen,
     FocusMode,
@@ -289,6 +310,9 @@ pub enum Shortcut {
     PasteRaw,
     ClearSelection,
     ClearScrollback,
+    ScrollMark(MarkAction),
+    FindBookmark,
+    FindWindowBookmarks,
     Zoom(i32),
     ResetZoom,
     CommitTab,
@@ -2490,6 +2514,8 @@ impl State {
                             | Shortcut::FindClosedTab
                             | Shortcut::FindClosedPane
                             | Shortcut::FindCommandHistory
+                            | Shortcut::FindBookmark
+                            | Shortcut::FindWindowBookmarks
                             | Shortcut::FindAllPanes
                             | Shortcut::MovePaneToExistingTab
                     ) {
@@ -2513,9 +2539,10 @@ impl State {
                             | Shortcut::FindSshPrompts => PickerStage::PaneSearch,
                             Shortcut::MovePaneToExistingTab => PickerStage::PaneDestination,
                             Shortcut::FindTab | Shortcut::FindWindow => PickerStage::WindowsOrTabs,
-                            Shortcut::FindWorkspace | Shortcut::FindUnsavedDrafts => {
-                                PickerStage::SearchSyntax
-                            }
+                            Shortcut::FindWorkspace
+                            | Shortcut::FindUnsavedDrafts
+                            | Shortcut::FindBookmark
+                            | Shortcut::FindWindowBookmarks => PickerStage::SearchSyntax,
                             Shortcut::FindAlert => PickerStage::Alerts,
                             _ => PickerStage::TextSearch,
                         });
@@ -2533,7 +2560,14 @@ impl State {
                             repeat: Some((mods, direction)),
                         });
                     }
-                    if shortcut == Shortcut::ClearScrollback {
+                    if let Shortcut::ScrollMark(action) = shortcut {
+                        // Bind the mark and screen to the pane that owned the keydown.
+                        if let Some(target) = &self.target
+                            && let Some(command) = action.command(&target.frames.load())
+                        {
+                            let _ = target.sender.send(command);
+                        }
+                    } else if shortcut == Shortcut::ClearScrollback {
                         // Bind the destructive action to the pane receiving this keydown.
                         if let Some(target) = &self.target {
                             let _ = target.sender.send(Command::ClearScrollback);
@@ -2917,6 +2951,13 @@ impl From<Action> for Shortcut {
             Action::FindClosedTab => Self::FindClosedTab,
             Action::FindClosedPane => Self::FindClosedPane,
             Action::FindCommandHistory => Self::FindCommandHistory,
+            Action::ToggleBookmark => Self::ScrollMark(MarkAction::Toggle),
+            Action::PreviousBookmark => Self::ScrollMark(MarkAction::Bookmark(true)),
+            Action::NextBookmark => Self::ScrollMark(MarkAction::Bookmark(false)),
+            Action::PreviousFailedCommand => Self::ScrollMark(MarkAction::Failed(true)),
+            Action::NextFailedCommand => Self::ScrollMark(MarkAction::Failed(false)),
+            Action::FindBookmark => Self::FindBookmark,
+            Action::FindWindowBookmarks => Self::FindWindowBookmarks,
             Action::Find => Self::Find,
             Action::FindNext => Self::FindNext,
             Action::FindPrevious => Self::FindPrevious,
@@ -3227,6 +3268,45 @@ mod tests {
         let mut original = RestoreKeys([0; 256]);
         unsafe { GetKeyboardState(&mut original.0).unwrap() };
         original
+    }
+
+    #[test]
+    fn bookmark_keydown_uses_its_pane_once_and_never_reaches_the_ssh_channel() {
+        let _scope = WindowScope::default().enter();
+        let _keys = preserve_keyboard_state();
+        unsafe { SetKeyboardState(&[0; 256]).unwrap() };
+        let mut bindings = Shortcuts::default();
+        bindings
+            .set(Action::ToggleBookmark, Some("F2".parse().unwrap()))
+            .unwrap();
+        let (writer, _) = mpsc::unbounded_channel();
+        let terminal = w11term::terminal::create(
+            wezterm_term::TerminalSize {
+                cols: 32,
+                rows: 5,
+                ..Default::default()
+            },
+            writer,
+        );
+        let frame = w11term::terminal::Snapshot::capture(&terminal, None, 1, 0, String::new(), 0);
+        let (sender, mut input) = mpsc::unbounded_channel();
+        let mut state = State {
+            target: Some(Target {
+                sender,
+                frames: FrameStore::new(frame),
+            }),
+            keymap: bindings.keymap().unwrap(),
+            ..State::new(|shortcut| panic!("unexpected shortcut {shortcut:?}"))
+        };
+        for repeated in [false, true] {
+            assert!(state.handle(&find_key(WM_KEYDOWN, 0x71, 0x3c, repeated)));
+        }
+        assert!(state.handle(&find_key(WM_KEYUP, 0x71, 0x3c, false)));
+        assert!(matches!(
+            input.try_recv(),
+            Ok(Command::ToggleScrollbackBookmark(_))
+        ));
+        assert!(input.try_recv().is_err());
     }
 
     #[test]

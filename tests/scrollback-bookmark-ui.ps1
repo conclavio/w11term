@@ -5,9 +5,16 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'support/native-ui.ps1')
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
+[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"command_palette":"F7","toggle_scrollback_bookmark":"F2","find_scrollback_bookmark":"F4","find_window_bookmarks":"F6","previous_bookmark":"F8","next_bookmark":"F9"}}')
 $profiles = Join-Path $State 'profiles.json'
 $picker = 'Search scrollback bookmarks'
 $find = 'Find scrollback bookmark' + [char]0x2026
+
+function Run-BoundAction([string]$Command, [string]$Chord) {
+    $field = Open-Palette $Command
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($Command)
+    Invoke-PaletteResult "$Command    $Chord"
+}
 
 function Document {
     Find-Element ('Terminal ' + [char]0xb7 + ' palette-ssh') ([System.Windows.Automation.ControlType]::Document)
@@ -70,19 +77,33 @@ try {
         $scroll.Scroll([System.Windows.Automation.ScrollAmount]::NoAmount, [System.Windows.Automation.ScrollAmount]::SmallIncrement)
     }
     $null = Wait-Until 'Alpha anchor' { (Visible) -like 'Deploy Alpha checkpoint*' }
-    Run-Palette 'Toggle scrollback bookmark'
+    Press-Key 0x71 # F2 adds Alpha directly.
+    Press-Key 0x73 # F4 searches the focused pane.
+    $null = Wait-PickerEditor $picker 'confirm the keyboard bookmark'
+    $null = Wait-Until 'only Alpha is marked before scrolling further' {
+        (Bookmark-Button 'Deploy Alpha checkpoint') -and !(Bookmark-Button 'Deploy Omega checkpoint')
+    }
+    Press-Key 27
+    $null = Wait-Until 'Alpha stays in place after dismissing its preview' {
+        !(Find-Element $picker) -and (Visible) -like 'Deploy Alpha checkpoint*'
+    }
 
     Scroll-Viewport 'scroll to Omega anchor' {
         param($scroll)
         $scroll.Scroll([System.Windows.Automation.ScrollAmount]::NoAmount, [System.Windows.Automation.ScrollAmount]::SmallIncrement)
     }
-    $null = Wait-Until 'Omega anchor' { (Visible) -like 'Deploy Omega checkpoint*' }
-    Run-Palette 'Toggle scrollback bookmark'
+    try {
+        $null = Wait-Until 'Omega anchor' { (Visible) -like 'Deploy Omega checkpoint*' }
+    } catch {
+        $top = [string](Visible)
+        throw "$_ top of SSH viewport $($top.Substring(0,[Math]::Min(100,$top.Length)))"
+    }
+    Run-BoundAction 'Toggle scrollback bookmark' 'F2'
 
     Scroll-Viewport 'return to live output' { param($scroll) $scroll.SetScrollPercent(-1, 100) }
     $null = Wait-Until 'live tail' { (Visible) -like '*deploy-stream-ready*' }
     $before = Wait-Until 'live SSH viewport' { Visible }
-    Run-Palette $find
+    Press-Key 0x73
     $field = Wait-PickerEditor $picker 'Find scrollback bookmark'
     try {
         $null = Wait-Until 'both bookmark previews' {
@@ -117,10 +138,10 @@ try {
     $null = Control @('wait-for-text','--pane',"$local",'--timeout','20','PS ')
     $null = Control @('send-text','--pane',"$local",'--no-paste','#markZebra')
     $null = Control @('wait-for-text','--pane',"$local",'--timeout','15','markZebra')
-    Run-Palette 'Toggle scrollback bookmark'
+    Press-Key 0x71
     $windowFind = 'Find bookmarks across panes' + [char]0x2026
     $windowPicker = 'Search bookmarks across panes'
-    Run-Palette $windowFind
+    Run-BoundAction $windowFind 'F6'
     $field = Wait-PickerEditor $windowPicker 'window bookmark search'
     $null = Wait-Until 'marked lines identify both source panes' {
         $rows = Buttons
@@ -134,7 +155,7 @@ try {
     Press-Key 27
     $null = Wait-Until 'Escape leaves the local tab focused' { !(Find-Element $windowPicker) }
     Wait-Focus $local
-    Run-Palette $windowFind
+    Press-Key 0x75
     $field = Wait-PickerEditor $windowPicker 'reopen window bookmark search'
     $field.GetCurrentPattern($value).SetValue('^deploy omega palette-ssh')
     $null = Wait-Until 'the remote bookmark can be reached from PowerShell' {
@@ -154,7 +175,7 @@ try {
         ($states | Where-Object { $_.id -eq $split -and $_.active }) -and
             ($states | Where-Object { $_.id -eq $pane -and !$_.visible })
     }
-    Run-Palette $windowFind
+    Press-Key 0x75
     $field = Wait-PickerEditor $windowPicker 'search the hidden SSH split'
     $field.GetCurrentPattern($value).SetValue('^deploy dplalph')
     $null = Wait-Until 'the hidden SSH split has its own matching mark' {
@@ -176,7 +197,7 @@ try {
     Scroll-Viewport 'return to live output before focused search' { param($scroll) $scroll.SetScrollPercent(-1, 100) }
     $null = Wait-Until 'live after the zoomed jump' { (Visible) -like '*deploy-stream-ready*' }
 
-    Run-Palette $find
+    Run-BoundAction $find 'F4'
     $field = Wait-PickerEditor $picker 'Find scrollback bookmark'
     $field.GetCurrentPattern($value).SetValue('^deploy dplalph !omega')
     $null = Wait-Until 'filtered Alpha bookmark' {
@@ -187,6 +208,10 @@ try {
         !(Find-Element $picker) -and (Visible) -like 'Deploy Alpha checkpoint*'
     }
     Wait-Focus $pane
+    Press-Key 0x78
+    $null = Wait-Until 'next bookmark shortcut reaches Omega' { (Visible) -like 'Deploy Omega checkpoint*' }
+    Press-Key 0x77
+    $null = Wait-Until 'previous bookmark shortcut reaches Alpha' { (Visible) -like 'Deploy Alpha checkpoint*' }
     foreach ($c in 'after-bookmark'.ToCharArray()) { Post-Key 0x102 ([uint32]$c) }
     $null = Control @('wait-for-text','--pane',"$pane",'--timeout','10','after-bookmark')
 } finally {

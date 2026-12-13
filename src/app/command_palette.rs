@@ -355,9 +355,7 @@ pub enum CommandId {
     PaneImage(Option<u64>, text_export::ImageDestination),
     Recording(Option<recordings::Choice>),
     ClearScrollback(Option<u64>),
-    ScrollFailedCommand(Option<clipboard_paste::Origin>, bool),
-    ToggleScrollbackBookmark(Option<clipboard_paste::Origin>),
-    ScrollToBookmark(Option<clipboard_paste::Origin>, bool),
+    ScrollMark(Option<clipboard_paste::Origin>, MarkAction),
     FindScrollbackBookmark(BookmarkScope),
     OpenScrollbackBookmark(clipboard_paste::Origin, BookmarkScreen, isize),
     FindSavedManuals,
@@ -1617,37 +1615,6 @@ impl TerminalApp {
                 enabled: !frame.scrollback_bookmarks.is_empty(),
             });
         }
-        rows.push(Row {
-            id: CommandId::ToggleScrollbackBookmark(origin),
-            label: "Toggle scrollback bookmark".into(),
-            chord: String::new(),
-            enabled: frame
-                .as_ref()
-                .is_some_and(|frame| frame.bookmark_target().is_some()),
-        });
-        for (older, label) in [(true, "Previous bookmark"), (false, "Next bookmark")] {
-            rows.push(Row {
-                id: CommandId::ScrollToBookmark(origin, older),
-                label: label.into(),
-                chord: String::new(),
-                enabled: frame
-                    .as_ref()
-                    .is_some_and(|frame| frame.adjacent_bookmark(older).is_some()),
-            });
-        }
-        for (older, label) in [
-            (true, "Previous failed command"),
-            (false, "Next failed command"),
-        ] {
-            rows.push(Row {
-                id: CommandId::ScrollFailedCommand(origin, older),
-                label: label.into(),
-                chord: String::new(),
-                enabled: frame
-                    .as_ref()
-                    .is_some_and(|frame| frame.adjacent_failed_command(older).is_some()),
-            });
-        }
         let selection = self.active_selection();
         let readable = origin.filter(|_| live.is_some_and(|tab| tab.find_available()));
         for (request, label, enabled) in
@@ -1680,7 +1647,18 @@ impl TerminalApp {
             {
                 continue;
             }
-            let id = if shortcut == Shortcut::FindMatchingProfiles {
+            let id = if let Shortcut::ScrollMark(action) = shortcut {
+                CommandId::ScrollMark(origin, action)
+            } else if shortcut == Shortcut::FindWindowBookmarks {
+                CommandId::FindScrollbackBookmark(BookmarkScope::Window)
+            } else if shortcut == Shortcut::FindBookmark {
+                let Some((origin, screen)) =
+                    origin.zip(frame.as_ref().and_then(|frame| frame.bookmark_screen()))
+                else {
+                    continue;
+                };
+                CommandId::FindScrollbackBookmark(BookmarkScope::Pane(origin, screen))
+            } else if shortcut == Shortcut::FindMatchingProfiles {
                 let Some(address) = self.active_profile_address() else {
                     continue;
                 };
@@ -1693,6 +1671,10 @@ impl TerminalApp {
                 None => {
                     // Pane commands absent from the native menu require a different layout or source.
                     let enabled = match shortcut {
+                        Shortcut::ScrollMark(action) => frame
+                            .as_ref()
+                            .and_then(|frame| action.command(frame))
+                            .is_some(),
                         Shortcut::NewTab | Shortcut::FindWorkspace => true,
                         Shortcut::FindUnsavedDrafts
                         | Shortcut::FindAlert
@@ -2281,13 +2263,7 @@ impl TerminalApp {
             CommandId::ClearScrollback(pane) => {
                 pane.map_or(Message::ControlIdle, Message::ClearScrollback)
             }
-            CommandId::ScrollFailedCommand(origin, older) => {
-                Message::ScrollFailedCommand(origin, older)
-            }
-            CommandId::ToggleScrollbackBookmark(origin) => {
-                Message::ToggleScrollbackBookmark(origin)
-            }
-            CommandId::ScrollToBookmark(origin, older) => Message::ScrollToBookmark(origin, older),
+            CommandId::ScrollMark(origin, action) => Message::ScrollMark(origin, action),
             CommandId::FindScrollbackBookmark(scope) => {
                 return self.open_bookmark_search(scope, ctx);
             }
