@@ -3,6 +3,7 @@ use super::*;
 use std::io::Write;
 
 const FORMAT: &str = "w11term-file-comparison";
+const PANE_FORMAT: &str = "w11term-pane-comparison";
 const VERSION: u32 = 1;
 const MAX_LABEL_BYTES: usize = 128 * 1024;
 // JSON can expand each byte by a factor of six when escaping a control character.
@@ -53,6 +54,16 @@ impl ComparisonArchive {
         Ok(archive)
     }
 
+    pub fn pane_text(before: (String, String), after: (String, String)) -> Result<Self> {
+        let mut archive = Self::new(before, after)?;
+        archive.format = PANE_FORMAT.into();
+        Ok(archive)
+    }
+
+    pub fn is_pane_text(&self) -> bool {
+        self.format == PANE_FORMAT
+    }
+
     pub fn before(&self) -> (&str, &str) {
         (&self.before.label, &self.before.text)
     }
@@ -68,7 +79,7 @@ impl ComparisonArchive {
 
     fn validate(&self) -> Result<()> {
         ensure!(
-            self.format == FORMAT,
+            self.format == FORMAT || self.is_pane_text(),
             "This is not a w11term file comparison"
         );
         ensure!(
@@ -118,6 +129,28 @@ mod tests {
             ("Current preview  host-b /other", "header\n新")
         );
         assert_eq!(loaded, archive);
+        Ok(())
+    }
+
+    #[test]
+    fn terminal_text_stays_identifiable_when_reopened_and_uses_the_same_limits() -> Result<()> {
+        let archive = ComparisonArchive::pane_text(
+            ("Pane 1".into(), "one\r\ntwo".into()),
+            ("Pane 2".into(), "one\r\nthree".into()),
+        )?;
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("pane.w11diff");
+        archive.write(std::fs::File::create(&path)?)?;
+        let loaded = ComparisonArchive::open(&path)?;
+        assert!(loaded.is_pane_text());
+        assert_eq!(loaded, archive);
+        assert!(
+            ComparisonArchive::pane_text(
+                ("Source".into(), "a".repeat(TEXT_PREVIEW_MAX_BYTES + 1)),
+                ("After".into(), String::new()),
+            )
+            .is_err()
+        );
         Ok(())
     }
 

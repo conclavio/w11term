@@ -1,0 +1,96 @@
+param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
+      [Parameter(Mandatory)][string]$State)
+. (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
+$env:W11TERM_TEST_COPY_FILE = Join-Path $State 'clipboard.txt'
+$env:W11TERM_EXPORT_SMOKE_DIR = $State
+$dot = ' ' + [char]0xb7 + ' '
+$ellipsis = [char]0x2026
+$compare = 'Compare visible pane text with reference'
+$archive = Join-Path $State 'pane comparison.w11diff'
+
+function Click([string]$Name) {
+    Invoke-Button (Wait-Until "enabled '$Name'" {
+        $item = Find-Element $Name $button
+        if ($item -and $item.Current.IsEnabled) { $item }
+    })
+}
+function Wait-Differences {
+    $null = Wait-Until 'the two captured texts without hidden or later output' {
+        $item = Find-Element 'Text differences'
+        if (!$item) { return }
+        $text = $item.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1)
+        $text.Contains('build=ssh-before') -and $text.Contains('build=local-after') -and
+            !$text.Contains('changed-after-capture') -and !$text.Contains('hidden-field')
+    }
+}
+function Save-Comparison([string]$Title, [string]$Path) {
+    $dialog = Wait-OwnedDialog $Title
+    Enter-OpenDialogPath $dialog $Path
+    $null = Wait-Until 'confirm export' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'saved the comparison' {
+        $prefix = 'Saved comparison to '
+        foreach ($label in Get-NativeTextLabels) {
+            if ($label.StartsWith($prefix, [StringComparison]::Ordinal) -and
+                [FixtureDialog]::SameFile($Path, $label.Substring($prefix.Length))) { return $true }
+        }
+    }
+}
+function Send-Bytes([int]$Pane,[string]$Text) {
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Text))
+    $null = Control @('send-text','--pane',"$Pane",'--no-paste','--base64',$encoded)
+}
+$app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh','--cols','110','--rows','32') -PassThru -WindowStyle Hidden -RedirectStandardError (Join-Path $State 'gui.log')
+try {
+    $window = Wait-InputWindow
+    $null = Wait-Until 'fixture control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
+    $ssh = ((Control @('list')).sessions | Where-Object label -eq 'palette-ssh').id
+    $null = Control @('wait-for-text','--pane',"$ssh",'--timeout','15','end-of-ssh')
+    Run-Palette 'Use visible pane text as reference'
+    $null = Wait-Until 'reference confirmation' {
+        Find-Element "Pane text reference set$($dot)Pane $ssh$($dot)palette-ssh"
+    }
+    Run-Palette $compare
+    $null = Wait-Until 'identical snapshots in the same pane' { Find-Element 'The captured text is identical.' }
+    Click 'Close comparison'
+    $null = Wait-Until 'return to the terminal' { !(Find-Element 'Close comparison' $button) }
+    Send-Bytes $ssh ([string][char]27 + '[2J' + [char]27 + '[Hchanged-after-capture')
+    $null = Control @('wait-for-text','--pane',"$ssh",'--timeout','15','changed-after-capture')
+    $local = (Control @('open','--profile','Palette PowerShell','--activate')).pane
+    Wait-Focus $local
+    $null = Control @('wait-for-text','--pane',"$local",'--timeout','15','PS ')
+    Send-Bytes $local ('"build=local-" + "after"' + [char]13)
+    $null = Control @('wait-for-text','--pane',"$local",'--timeout','15','build=local-after')
+    Run-Palette $compare -Enter
+    Wait-Differences
+    Click "Save reopenable comparison$ellipsis"
+    Save-Comparison 'Save reopenable file comparison' $archive
+    $data = [IO.File]::ReadAllText($archive) | ConvertFrom-Json
+    if (!$data.before.text.Contains('build=ssh-before') -or $data.before.text.Contains('hidden-field') -or
+        $data.before.text.Contains('changed-after-capture') -or !$data.after.text.Contains('build=local-after') -or
+        !$data.before.label.Contains("Pane $ssh$dot") -or !$data.after.label.Contains("Pane $local$dot")) {
+        throw 'The archive must contain the exact captured sides and their original pane labels'
+    }
+    Click 'Close comparison'
+    Run-PaletteAfterDialog 'Clear pane text reference'
+    $null = Wait-Until 'reference cleared' { Find-Element 'Pane text reference cleared' }
+    Run-Palette "Open saved file comparison$ellipsis"
+    $dialog = Wait-OwnedDialog 'Open saved file comparison'
+    Enter-OpenDialogPath $dialog $archive
+    $null = Wait-Until 'open saved pane comparison' { [FixtureDialog]::ClickButton($dialog, 1) }
+    Wait-Differences
+    $report = Join-Path $State 'pane report.txt'
+    Click "Save full differences$ellipsis"
+    Save-Comparison 'Save pane comparison as text' $report
+    $text = [IO.File]::ReadAllText($report)
+    if (!$text.StartsWith('Pane text comparison') -or !$text.Contains('build=local-after') -or
+        !$text.Contains('build=ssh-before') -or $text.Contains('hidden-field')) { throw 'Incorrect text export' }
+    Click 'Close comparison'
+    if (Test-Path -LiteralPath $env:W11TERM_TEST_COPY_FILE) { throw 'Comparison wrote to the clipboard' }
+} catch {
+    $message = $_.Exception.Message + [Environment]::NewLine + $_.ScriptStackTrace
+    try { $message += [Environment]::NewLine + ((Get-NativeTextLabels) -join ' | ') } catch {}
+    throw $message
+} finally {
+    Close-FixtureApp $app
+}

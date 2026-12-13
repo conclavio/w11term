@@ -3080,6 +3080,17 @@ async fn native_find_in_all_panes_preserves_views_and_reveals_the_chosen_ssh_mat
     run_palette_fixture("find-all-panes-ui.ps1", b"global-ssh-ok", Some(&history)).await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "compares retained SSH pane text with a PowerShell pane without touching the clipboard"]
+async fn native_compare_pane_text_captures_only_the_chosen_snapshots() {
+    run_palette_fixture(
+        "pane-text-comparison-ui.ps1",
+        b"\x1b[2J\x1b[Hchanged-after-capture",
+        Some("build=ssh-before\r\n\x1b[8mhidden-field\x1b[28m\r\nend-of-ssh"),
+    )
+    .await;
+}
+
 async fn run_palette_fixture(script: &str, expected_input: &[u8], history: Option<&str>) {
     let (Source::Ssh(ssh), remote, opens, server) = fixture_connections(false, 1).await else {
         unreachable!()

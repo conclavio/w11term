@@ -114,6 +114,7 @@ mod pane_broadcast;
 mod pane_colors;
 mod pane_menu;
 mod pane_picker;
+mod pane_text;
 mod pane_view;
 mod previous_pane;
 mod profile_query;
@@ -1568,6 +1569,7 @@ pub struct TerminalApp {
     pending_directory_copy: Option<directory_split::PendingCopy>,
     export: text_export::Export,
     history_reference: Option<command_history::OutputCapture>,
+    pane_text: pane_text::State,
     recordings: recordings::Recordings,
     registry: Registry,
     control_rx: Arc<std::sync::Mutex<std::sync::mpsc::Receiver<UiWork>>>,
@@ -1743,6 +1745,7 @@ pub enum Message {
     Files(FileAction),
     OfflineSftpCopies(file_drawer::recent_copies::Action),
     SavedFileComparison(file_drawer::comparison_archive::Action),
+    PaneTextCaptured(u64, Result<pane_text::Capture, String>),
     SavedFolderComparison(file_drawer::folder_report::saved::Action),
     HintRevealed(Arc<()>, Result<(), String>),
     AccessibleSelection(crate::accessibility::SelectionRequest),
@@ -6128,6 +6131,7 @@ impl Component for TerminalApp {
             pending_directory_copy: None,
             export: Default::default(),
             history_reference: None,
+            pane_text: pane_text::State::default(),
             recordings: Default::default(),
             registry,
             control_rx: Arc::new(std::sync::Mutex::new(control_rx)),
@@ -6738,6 +6742,11 @@ impl Component for TerminalApp {
             Message::OfflineSftpCopies(action) => self.offline_sftp_copies_action(action, context),
             Message::SavedFileComparison(action) => {
                 self.saved_file_comparison_action(action, context)
+            }
+            Message::PaneTextCaptured(revision, result) => {
+                if let Some(message) = self.pane_text.finish(revision, result) {
+                    self.export.status = Some(message);
+                }
             }
             Message::SavedFolderComparison(action) => {
                 self.saved_folder_comparison_action(action, context)

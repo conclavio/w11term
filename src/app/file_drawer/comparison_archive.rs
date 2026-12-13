@@ -98,7 +98,11 @@ impl Review {
         };
         StackPanel::new().spacing(6.0).children((
             self.contents(
-                "The captured files are identical.",
+                if self.archive.is_pane_text() {
+                    "The captured text is identical."
+                } else {
+                    "The captured files are identical."
+                },
                 &panel.state,
                 move |action| {
                     Message::SavedFileComparison(Action::Inspect(view_ticket.clone(), action))
@@ -109,7 +113,7 @@ impl Review {
                 "Save full differences…",
                 comparison_export::Format::TextReport,
             ),
-            if matches!(panel.source, SourceKind::HostGroup) {
+            if !matches!(panel.source, SourceKind::Archive) {
                 export(
                     "Save reopenable comparison…",
                     comparison_export::Format::Archive,
@@ -130,6 +134,7 @@ impl Review {
 enum SourceKind {
     Archive,
     HostGroup,
+    Pane,
 }
 
 pub(in crate::app) struct Panel {
@@ -154,7 +159,7 @@ impl Panel {
         let body = match self.review.as_ref()? {
             Ok(review) => review.view(self, context),
             Err(error) => TextBlock::new()
-                .text(format!("Could not open the file comparison. {error}"))
+                .text(format!("Could not open the comparison. {error}"))
                 .text_wrapping(TextWrapping::Wrap)
                 .into(),
         };
@@ -162,8 +167,18 @@ impl Panel {
         Some(
             ContentDialog::new()
                 .title(match self.source {
+                    SourceKind::Archive
+                        if self
+                            .review
+                            .as_ref()?
+                            .as_ref()
+                            .is_ok_and(|r| r.archive.is_pane_text()) =>
+                    {
+                        "Saved pane text comparison"
+                    }
                     SourceKind::Archive => "Saved file comparison",
                     SourceKind::HostGroup => "SSH file comparison",
+                    SourceKind::Pane => "Pane text comparison",
                 })
                 .close_button_text("Close comparison")
                 .is_open(true)
@@ -224,6 +239,18 @@ impl TerminalApp {
                     ComparisonArchive::new((left, before.to_string()), (right, after.to_string()))?;
                 Ok(Some(Review::new(archive)))
             },
+            context,
+        );
+    }
+
+    pub(in crate::app) fn inspect_pane_text(
+        &mut self,
+        load: impl FnOnce() -> Result<ComparisonArchive> + Send + 'static,
+        context: &ComponentContext<Self>,
+    ) {
+        self.start_file_comparison(
+            SourceKind::Pane,
+            move || load().map(Review::new).map(Some),
             context,
         );
     }
@@ -321,12 +348,7 @@ impl TerminalApp {
                         let result = owner
                             .context("The window is unavailable")
                             .and_then(|owner| {
-                                comparison_export::save_snapshots(
-                                    owner,
-                                    format,
-                                    review.archive.before(),
-                                    review.archive.after(),
-                                )
+                                comparison_export::save_review(owner, format, &review.archive)
                             });
                         ready(result.map_err(|error| format!("{error:#}")))
                     },

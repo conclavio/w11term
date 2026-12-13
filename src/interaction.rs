@@ -355,6 +355,7 @@ impl Selection {
             lines.filter_map(|(row, line)| Some((line, self.span(row, self.cols)?))),
             self.cols,
             shape,
+            TextVisibility::All,
             limit,
             "Selection exceeds the clipboard size limit",
         )
@@ -368,12 +369,19 @@ pub(crate) enum TextShape {
     PaddedBlock,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TextVisibility {
+    All,
+    Visible,
+}
+
 /// Copy and export use the same grapheme, wrap and whitespace rules. Check the
 /// actual UTF-8 byte count before appending, including column gaps and CRLF.
 pub(crate) fn plain_text<'a>(
     rows: impl Iterator<Item = (&'a wezterm_term::Line, Range<usize>)>,
     cols: usize,
     shape: TextShape,
+    visibility: TextVisibility,
     limit: usize,
     limit_error: &'static str,
 ) -> Result<String, &'static str> {
@@ -394,6 +402,7 @@ pub(crate) fn plain_text<'a>(
             let last = line
                 .visible_cells()
                 .take_while(|c| c.cell_index() < range.end)
+                .filter(|c| visibility == TextVisibility::All || !c.attrs().invisible())
                 .filter(|c| {
                     c.cell_index() + c.width() > range.start && !c.str().trim_end().is_empty()
                 })
@@ -407,6 +416,7 @@ pub(crate) fn plain_text<'a>(
         for cell in line
             .visible_cells()
             .take_while(|c| c.cell_index() < range.end)
+            .filter(|c| visibility == TextVisibility::All || !c.attrs().invisible())
         {
             let start = cell.cell_index();
             if start + cell.width() <= range.start {

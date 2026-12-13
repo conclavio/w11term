@@ -55,7 +55,41 @@ pub(super) fn save_as(
 }
 
 pub(super) fn write_preview_report(
+    output: impl Write,
+    before: (&str, &str),
+    after: (&str, &str),
+) -> Result<()> {
+    write_report(output, "SFTP comparison", before, after)
+}
+
+pub(super) fn save_review(
+    owner: usize,
+    format: Format,
+    archive: &ComparisonArchive,
+) -> Result<Option<PathBuf>> {
+    match format {
+        Format::Archive => save_as(
+            owner,
+            file_picker::Purpose::FileComparisonArchive { save: true },
+            |output| archive.write(output),
+        ),
+        Format::TextReport if archive.is_pane_text() => {
+            save_as(owner, file_picker::Purpose::SavePaneComparison, |output| {
+                write_report(
+                    output,
+                    "Pane text comparison",
+                    archive.before(),
+                    archive.after(),
+                )
+            })
+        }
+        Format::TextReport => save_snapshots(owner, format, archive.before(), archive.after()),
+    }
+}
+
+fn write_report(
     mut output: impl Write,
+    title: &str,
     before: (&str, &str),
     after: (&str, &str),
 ) -> Result<()> {
@@ -63,7 +97,7 @@ pub(super) fn write_preview_report(
     let (after_label, after_text) = after;
     writeln!(
         output,
-        "SFTP comparison\r\nRemoved lines: {before_label:?}\r\nAdded lines: {after_label:?}\r\n\r"
+        "{title}\r\nRemoved lines: {before_label:?}\r\nAdded lines: {after_label:?}\r\n\r"
     )?;
     write_file_changes(output, before_text, after_text)?;
     Ok(())

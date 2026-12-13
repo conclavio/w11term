@@ -32,6 +32,7 @@ pub(super) enum Purpose {
     ImportEditorCopy,
     SaveEditorCopy(String),
     SaveEditorComparison,
+    SavePaneComparison,
     OpenFolderComparisonReport,
     OpenDeploymentEvidence,
     OpenDeploymentComparison {
@@ -1530,11 +1531,17 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 options |= FOS_PATHMUSTEXIST | FOS_NOTESTFILECREATE | FOS_DONTADDTORECENT;
                 None
             }
-            purpose @ (Purpose::SaveEditorCopy(_) | Purpose::SaveEditorComparison) => {
+            purpose @ (Purpose::SaveEditorCopy(_)
+            | Purpose::SaveEditorComparison
+            | Purpose::SavePaneComparison) => {
                 if let Purpose::SaveEditorCopy(suggestion) = purpose {
                     dialog.SetTitle(w!("Save local editor copy"))?;
                     let suggested: Vec<u16> = suggestion.encode_utf16().chain(Some(0)).collect();
                     dialog.SetFileName(PCWSTR(suggested.as_ptr()))?;
+                } else if matches!(purpose, Purpose::SavePaneComparison) {
+                    dialog.SetTitle(w!("Save pane comparison as text"))?;
+                    dialog.SetFileName(w!("pane-comparison.txt"))?;
+                    dialog.SetDefaultExtension(w!("txt"))?;
                 } else {
                     dialog.SetTitle(w!("Save SFTP comparison as text"))?;
                     dialog.SetFileName(w!("sftp-comparison.txt"))?;

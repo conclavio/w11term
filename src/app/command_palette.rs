@@ -295,6 +295,7 @@ pub enum CommandId {
     ShowPaneAlerts(Option<u64>),
     SaveScrollback(Option<u64>),
     CopyPaneText(Option<u64>),
+    PaneText(pane_text::Request),
     ExplainViewport(Option<clipboard_paste::Origin>),
     PaneImage(Option<u64>, text_export::ImageDestination),
     Recording(Option<recordings::Choice>),
@@ -1438,6 +1439,20 @@ impl TerminalApp {
             });
         }
         let selection = self.active_selection();
+        let capture_available = self.export.pending.is_none()
+            && live.is_some_and(|tab| {
+                !tab.device_busy
+                    && !tab.browsing_sessions()
+                    && tab.session.frames.load().prompt.is_none()
+            });
+        for (request, label, enabled) in self.pane_text.actions(origin, capture_available) {
+            rows.push(Row {
+                id: CommandId::PaneText(request),
+                label: label.into(),
+                chord: String::new(),
+                enabled,
+            });
+        }
         let appearance = self.appearance.read().unwrap();
         for binding in BINDINGS
             .iter()
@@ -2020,6 +2035,7 @@ impl TerminalApp {
             CommandId::CopyPaneText(pane) => {
                 Message::Export(text_export::Action::CopyPaneText(pane))
             }
+            CommandId::PaneText(request) => return self.compare_pane_text_action(request, ctx),
             CommandId::ExplainViewport(origin) => origin.map_or(Message::ControlIdle, |origin| {
                 Message::OpenRouter(openrouter_assistance::Action::ExplainViewport(origin))
             }),
