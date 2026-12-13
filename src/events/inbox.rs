@@ -737,6 +737,37 @@ impl Inbox {
         self.mark_read_matching(|_| true);
     }
 
+    /// Validate and acknowledge an external snapshot in one lock. A moved,
+    /// replaced or evicted notice invalidates the whole acknowledgement.
+    pub(crate) fn mark_arrivals_read(&self, ids: &[u64]) -> anyhow::Result<usize> {
+        anyhow::ensure!(
+            (1..=CAPACITY).contains(&ids.len()),
+            "provide 1 to {CAPACITY} alert IDs"
+        );
+        let wanted: std::collections::BTreeSet<_> = ids.iter().copied().collect();
+        anyhow::ensure!(wanted.len() == ids.len(), "provide each alert ID once");
+        let mut state = self.state.lock().unwrap();
+        let matches: Vec<_> = state
+            .rows
+            .iter_mut()
+            .filter(|row| wanted.contains(&row.arrival_id()))
+            .collect();
+        anyhow::ensure!(
+            matches.len() == wanted.len(),
+            "an alert is no longer in this window. Run list-alerts again"
+        );
+        let mut marked = 0;
+        for row in matches {
+            if std::mem::take(&mut row.unread) {
+                marked += 1;
+            }
+        }
+        if marked > 0 {
+            self.wake_ui(state);
+        }
+        Ok(marked)
+    }
+
     /// The predicate runs while the inbox is locked.
     pub fn mark_read_matching(&self, mut includes: impl FnMut(NoticeTarget) -> bool) {
         self.mark_notices_read(|row| includes(row.target));
@@ -762,6 +793,33 @@ impl Inbox {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn acknowledging_a_snapshot_preserves_newer_alerts_and_wakes_the_ui_once() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let sink = wakes.clone();
+        let inbox = Inbox::new(move || {
+            sink.fetch_add(1, Ordering::Relaxed);
+        });
+        inbox.group_health_watch_needs_attention(4, 2, "Fleet", "East");
+        inbox.group_health_watch_needs_attention(4, 2, "Fleet", "West");
+        let ids: Vec<_> = inbox.rows().iter().map(Notice::arrival_id).collect();
+        inbox.group_health_watch_needs_attention(4, 2, "Fleet", "Next");
+        inbox.acknowledge_wake();
+        assert!(inbox.mark_arrivals_read(&[]).is_err());
+        assert!(inbox.mark_arrivals_read(&[ids[0], ids[0]]).is_err());
+        assert!(inbox.mark_arrivals_read(&[ids[0], u64::MAX]).is_err());
+        assert!(inbox.mark_arrivals_read(&[0; CAPACITY + 1]).is_err());
+        assert_eq!(inbox.unread_count(), 3);
+        assert_eq!(wakes.load(Ordering::Relaxed), 1);
+        assert_eq!(inbox.mark_arrivals_read(&ids).unwrap(), 2);
+        assert_eq!(inbox.unread_count(), 1);
+        assert!(inbox.rows()[0].unread);
+        assert!(!inbox.acknowledge_wake().flash_taskbar);
+        assert_eq!(inbox.mark_arrivals_read(&ids).unwrap(), 0);
+        assert_eq!(wakes.load(Ordering::Relaxed), 2);
+    }
 
     #[test]
     fn marking_filtered_alerts_skips_later_arrivals_for_the_same_target() {

@@ -4,7 +4,28 @@ use super::*;
 use crate::diagnostic_text::approval_text_preview;
 use crate::events::NoticeTarget;
 
+impl State {
+    fn window_inbox(&self, window_id: WindowId) -> Result<Inbox> {
+        self.windows
+            .get(&window_id)
+            .with_context(|| format!("unknown window {window_id}"))?
+            .inbox
+            .clone()
+            .context("window inbox is unavailable")
+    }
+}
+
 impl Registry {
+    pub(in crate::control) fn mark_alerts_read(
+        &self,
+        window_id: WindowId,
+        arrival_ids: &[u64],
+    ) -> Result<Value> {
+        let inbox = self.state.lock().unwrap().window_inbox(window_id)?;
+        let marked = inbox.mark_arrivals_read(arrival_ids)?;
+        Ok(json!({ "window_id": window_id, "marked": marked }))
+    }
+
     pub(in crate::control) fn list_alerts(
         &self,
         window_id: WindowId,
@@ -23,13 +44,7 @@ impl Registry {
         );
         let (inbox, tabs) = {
             let state = self.state.lock().unwrap();
-            let inbox = state
-                .windows
-                .get(&window_id)
-                .with_context(|| format!("unknown window {window_id}"))?
-                .inbox
-                .clone()
-                .context("window inbox is unavailable")?;
+            let inbox = state.window_inbox(window_id)?;
             let tabs = state
                 .panes
                 .iter()

@@ -3169,6 +3169,17 @@ try {
             if ($alerts.Count -ne $n -or $alerts[0].message -cne 'Ping') {
                 throw 'The unread alert listing disagrees with the minimized window'
             }
+            if ($n -eq 1) { $firstArrival = $alerts[0].arrival_id }
+        }
+        $ack = Control @('mark-alerts-read','--window',"$newOwner",'--arrival',"$firstArrival")
+        if ($ack.marked -ne 1) { throw 'Failed to acknowledge the first background alert' }
+        $null = Wait-Until 'the sibling search still shows the later notice' {
+            $hits = @(Get-PickerRows)
+            $hits.Count -eq 1 -and $hits[0].Contains('1 unread alert') -and $hits[0].Contains("Window $newOwner")
+        }
+        $unread = (Control @('list-alerts','--window',"$newOwner",'--unread')).alerts
+        if ($unread.Count -ne 1 -or $unread[0].arrival_id -ne $alerts[0].arrival_id) {
+            throw 'Acknowledging an old snapshot changed the new notice'
         }
         $current = Control @('get-text','--pane',"$($ssh.id)")
         if ($current.cols -ne $grid.cols -or $current.rows -ne $grid.rows -or

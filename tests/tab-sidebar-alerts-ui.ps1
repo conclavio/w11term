@@ -171,6 +171,14 @@ try {
     $null = Wait-Until 'focusing the unread pane leaves the inbox untouched' {
         Find-Element 'Attention inbox, 1 unread' $button
     }
+    $ack = @('mark-alerts-read','--window',"$owner",'--arrival',"$($remaining[0].arrival_id)",'--arrival',"$($moved[0].arrival_id)")
+    if ((Control $ack).marked -ne 1) { throw 'Expected one newly read alert' }
+    $null = Wait-Until 'the CLI acknowledgement updates the window badge' {
+        Find-Element 'Attention inbox, 0 unread' $button
+    }
+    if ((Control $ack).marked -ne 0) { throw 'A repeat acknowledgement changed the inbox' }
+    Assert-UnreadCounts 0 0 0 0
+    Wait-Focus $right
 } finally {
     Close-FixtureApp $app
 }

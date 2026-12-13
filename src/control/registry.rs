@@ -1208,6 +1208,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn acknowledgements_cannot_follow_moved_alerts_into_another_window() {
+        let one = Registry::default();
+        let two = one.register_window(2, None).unwrap();
+        let first = Inbox::new(|| {});
+        let second = Inbox::new(|| {});
+        one.set_inbox(first.clone());
+        two.set_inbox(second.clone());
+        one.set_window_details(Some("Ops"), Some("SSH"), 2, None, WindowMode::Normal);
+        let events = crate::events::Events::default();
+        events.connect_inbox(11, "SSH", &first);
+        events.push("bell", Value::Null);
+        first.group_health_watch_needs_attention(11, 7, "Fleet", "East");
+        let group_id = first.rows()[0].arrival_id();
+        let pane_id = first.rows()[1].arrival_id();
+        events.connect_inbox(11, "SSH", &second);
+        let request: Request = serde_json::from_value(json!({
+            "verb":"mark-alerts-read","window_id":{"name":"Ops"},"arrival_ids":[group_id, pane_id]
+        }))
+        .unwrap();
+        assert!(one.execute(request, capture()).await.is_err());
+        assert_eq!(first.unread_count(), 1);
+        assert_eq!(second.unread_count(), 1);
+        let mark = || Request::MarkAlertsRead {
+            window_id: WindowTarget::Id(2),
+            arrival_ids: vec![pane_id],
+        };
+        assert_eq!(
+            one.execute(mark(), capture()).await.unwrap(),
+            json!({"window_id":2,"marked":1})
+        );
+        assert_eq!(one.execute(mark(), capture()).await.unwrap()["marked"], 0);
+        assert_eq!(first.unread_count(), 1);
+        assert_eq!(second.unread_count(), 0);
+    }
+
+    #[tokio::test]
     async fn listing_alerts_is_scoped_read_only_and_omits_text_by_default() {
         let registry = Registry::default();
         let inbox = Inbox::new(|| {});

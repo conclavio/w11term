@@ -53,11 +53,22 @@ The `kind` describes the destination. Pane and SFTP transfer alerts include thei
 & $ctl --pid 12345 list-alerts --window 2 --pane 17 --include-text
 ```
 
+`mark-alerts-read --window ID|@NAME --arrival ID [--arrival ID ...]` marks only the specified alerts read. It leaves the window and keyboard focus alone and sends nothing to the remote application. Use the same running instance and the numeric window ID from `list-alerts`. IDs are local to that process and can repeat after a restart.
+
+Supply 1 to 128 distinct arrival IDs. If any alert moved to another window, expired or was removed, the entire request fails without changing any alert. Read the inbox again before retrying. A successful reply includes `window_id` and `marked`, the number of newly acknowledged alerts. Repeating the same request while those alerts are retained returns zero. Direct clients can send `{"verb":"mark-alerts-read","window_id":2,"arrival_ids":[0,9]}`.
+
+```powershell
+$snapshot = (& $ctl --pid 12345 list-alerts --window 2 --pane 17 --unread | ConvertFrom-Json).result
+if ($snapshot.alerts.Count) {
+    & $ctl --pid 12345 mark-alerts-read --window $snapshot.window_id --arrival $snapshot.alerts[0].arrival_id
+}
+```
+
 `list-windows` returns the registered windows ordered by `window_id`, including windows with only utility tabs. Each entry has `name` and `active_tab_title` (nullable), `tab_count` including utility tabs, terminal `pane_count`, and `active` for the most recently active window in the process. Windows with a global shortcut also include `summon_shortcut` (for example, `"Ctrl+Alt+F8"`). Clearing the shortcut removes the field. `mode` is `normal`, `fullscreen`, or `drop_down`. Only `drop_down` includes `height_percent` and `auto_hide`. The `focus_mode` and `always_on_top` booleans are independent of `mode`. For example, a fullscreen window can also hide its tab strip and remain on top. `minimized` reflects the native window at query time. This listing is read-only and never activates a window.
 
 `find-window --name "Build logs" [--timeout SECONDS]` returns one `list-windows` entry directly as `result`, without activating or restoring the window. It matches the exact, case-sensitive window name, ignoring tab titles. An absent name fails immediately unless you specify a timeout of 1 to 3600 seconds to wait for a window to open or be renamed in the running instance. Duplicate names always fail immediately. Use `list-windows` and a numeric ID to disambiguate. A missing GUI still fails immediately. Direct clients can send `{"verb":"find-window","name":"Build logs","timeout_seconds":3}`.
 
-Use `--window "@Build logs"` in place of `--window ID` with `open`, `move-tab`, `list-alerts`, `list-tabs`, `set-tab-position`, `reorder-tabs`, `rename-window`, `rename-tab`, `pin-tab`, `set-tab-color`, `get-workspace`, `save-workspace`, `repair-workspace` and `open-workspace`. Quote the selector in PowerShell. `"@5"` selects the name `5`, `5` selects ID 5 and `"@@Ops"` selects the name `@Ops`. The name must match exactly one window at dispatch. Missing or ambiguous names fail without falling back to the active window. Use `--window-name` with `--new-window` to create a named window.
+Use `--window "@Build logs"` in place of `--window ID` with `open`, `move-tab`, `list-alerts`, `mark-alerts-read`, `list-tabs`, `set-tab-position`, `reorder-tabs`, `rename-window`, `rename-tab`, `pin-tab`, `set-tab-color`, `get-workspace`, `save-workspace`, `repair-workspace` and `open-workspace`. Quote the selector in PowerShell. `"@5"` selects the name `5`, `5` selects ID 5 and `"@@Ops"` selects the name `@Ops`. The name must match exactly one window at dispatch. Missing or ambiguous names fail without falling back to the active window. Use `--window-name` with `--new-window` to create a named window.
 
 Direct clients can send `{"verb":"list-tabs","window_id":{"name":"Build logs"}}`. Replies keep numeric IDs. Each request resolves its destination once. To keep targeting the same window across several commands, save the numeric ID from `find-window` and keep using the same `--pid`.
 

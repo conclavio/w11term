@@ -104,6 +104,7 @@ pub(super) fn parse(
     let mut success_check = None;
     let mut since = None;
     let mut unread = false;
+    let mut arrival_ids = Vec::new();
     let mut include_text = false;
     let mut event_kind = None;
     let mut after_line = None;
@@ -476,6 +477,13 @@ pub(super) fn parse(
                 );
             }
             "--since" if verb == "events" => since = Some(value(&mut args)?.parse()?),
+            "--arrival" if verb == "mark-alerts-read" => {
+                let id = value(&mut args)?
+                    .parse::<u64>()
+                    .context("--arrival expects an ID from list-alerts")?;
+                ensure!(!arrival_ids.contains(&id), "provide each --arrival ID once");
+                arrival_ids.push(id);
+            }
             "--unread" if verb == "list-alerts" => {
                 ensure!(!unread, "specify --unread only once");
                 unread = true;
@@ -685,6 +693,7 @@ pub(super) fn parse(
                         | "repair-workspace"
                         | "move-tab"
                         | "list-alerts"
+                        | "mark-alerts-read"
                         | "list-tabs"
                         | "reorder-tabs"
                         | "set-tab-position"
@@ -844,6 +853,16 @@ pub(super) fn parse(
                 name: TabTitle::try_from(name.context("--name is required")?)
                     .map_err(anyhow::Error::msg)?,
                 timeout_seconds: timeout,
+            }
+        }
+        "mark-alerts-read" => {
+            ensure!(
+                !arrival_ids.is_empty(),
+                "provide --arrival ID from list-alerts"
+            );
+            Request::MarkAlertsRead {
+                window_id: window_id.context("--window is required (from list-windows)")?,
+                arrival_ids,
             }
         }
         "list-alerts" => {

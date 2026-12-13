@@ -825,6 +825,10 @@ pub enum Request {
     ListTabs {
         window_id: WindowTarget,
     },
+    MarkAlertsRead {
+        window_id: WindowTarget,
+        arrival_ids: Vec<u64>,
+    },
     ListAlerts {
         window_id: WindowTarget,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3191,6 +3195,10 @@ impl Registry {
                 self.tab_order(self.target_id(window_id)?, TabOrder::List)
                     .await
             }
+            Request::MarkAlertsRead {
+                window_id,
+                arrival_ids,
+            } => self.mark_alerts_read(self.target_id(window_id)?, &arrival_ids),
             Request::ListAlerts {
                 window_id,
                 pane,
