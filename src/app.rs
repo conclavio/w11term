@@ -1707,10 +1707,10 @@ pub enum Message {
     BrowseSavedProfiles(TabId, String),
     ProfileTestChanged(TabId),
     TestConnection(TabId),
-    TestRouteExpanded(TabId, bool),
+    TestDetailsExpanded(TabId, bool),
     RevealProfileField(TabId, Arc<()>, profile_form::Reveal),
     CancelTest(TabId),
-    TestFinished(TabId, Arc<()>, Result<profile_test::Verified, String>),
+    TestFinished(TabId, Arc<()>, profile_test::Outcome),
     FolderAuthority,
     FolderShare(folder_shares::Action),
     FolderRevoke(TabId, u64, folder_revoke::Action),
@@ -9153,12 +9153,12 @@ impl Component for TerminalApp {
                 }
             }
             Message::TestConnection(id) => self.start_profile_test(id, context),
-            Message::TestRouteExpanded(id, expanded) => {
+            Message::TestDetailsExpanded(id, expanded) => {
                 if let Some(test) = self
                     .tabs
                     .get_mut(id)
                     .and_then(|tab| tab.page.connection_test_mut())
-                    && matches!(test.result, Some(Ok(_)))
+                    && test.result.is_some()
                 {
                     test.expanded = expanded;
                 }

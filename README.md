@@ -1261,7 +1261,7 @@ Choose **Test connection** beside **Authentication** to try the current SSH sett
 
 From anywhere in the SSH profile editor or Quick Connect, choose **Test connection** in the command palette or assign it a shortcut under **Settings → Keyboard**. It starts unassigned. The shortcut only applies to those forms, so the same keys still work in a shell.
 
-After a successful test, expand **Verified SSH route** under Authentication to inspect the destination and each jump host. The total setup time is broken down by TCP connection (including DNS) or tunnel, key exchange and authentication. Times include any waits for you to answer prompts. If a step fails, the footer names the step and host, shows the time spent on that step and gives the error.
+After a successful test, expand **Verified SSH route** under Authentication to inspect the destination and each jump host. The total setup time is broken down by TCP connection (including DNS) or tunnel, key exchange and authentication. Times include any waits for you to answer prompts. If a step fails, the footer names the step and host, shows the time spent on that step and gives the error. Expand **Failed SSH test timings** in the editor or Quick Connect to see the total time and each step up to the failure. The last step is marked **failed**. The section appears only if SSH setup started.
 
 You can select and copy key fingerprints and review the authentication methods and negotiated algorithms from that login. You can name the profile and change its tab color, color scheme, text size or scrollback limit without interrupting a test or losing the result. Editing the connection or starting another test clears the previous result.
 

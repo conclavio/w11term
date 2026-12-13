@@ -180,7 +180,19 @@ try {
         $item = Find-Element $firstTitle $tabItem
         $item -and $item.Current.HelpText -ceq "Draft${dot}Test failed${dot}${login}:$($peer.port)"
     }
+    $null = Wait-Until 'failure timings are collapsed and no route was verified' {
+        (Get-NativeExpander 'Failed SSH test timings').Current.ExpandCollapseState -eq 'Collapsed' -and
+            !(Get-NativeExpander 'Verified SSH route')
+    }
+    Set-NativeExpansion 'Failed SSH test timings' $true
+    $null = Wait-Until 'a host key mismatch stops before authentication' {
+        Get-NativeTextLabels | Where-Object {
+            $_ -like 'SSH setup*ms*Destination*TCP*ms*Key exchange*ms (failed)' -and
+                $_ -notlike '*Authentication*' -and $_ -notlike '*SHA256:*'
+        }
+    }
     Set-Field 'Host fingerprint' $peer.host_key
+    $null = Wait-Until 'fixing the fingerprint clears old timings' { !(Get-NativeExpander 'Failed SSH test timings') }
     $saveTop = (Find-Element 'Save and connect' $button -Visible).Current.BoundingRectangle.Top
     $search = @{ scroll = $null }
     $null = Wait-Until 'host fingerprint scrolled into view with save still in place' {

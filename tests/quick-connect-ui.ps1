@@ -252,7 +252,26 @@ try {
                 (Find-Element 'Connect' $button).Current.IsEnabled
         }
     } finally { $stalled.Stop() }
+    $disconnect = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+    $disconnect.Start()
+    try {
+        (Find-Element 'SSH destination' $edit).GetCurrentPattern($value).SetValue("test@127.0.0.1:$($disconnect.LocalEndpoint.Port)")
+        $accepted = $disconnect.AcceptTcpClientAsync()
+        Click 'Test connection'
+        $null = Wait-Until 'test login reaches the loopback listener' { $accepted.IsCompleted }
+        try {
+            $null = Wait-Until 'the TCP connection completed before the forced disconnect' {
+                Get-NativeTextLabels | Where-Object { $_ -like 'Exchanging SSH keys*Destination*' }
+            }
+        } finally { $accepted.Result.Close() }
+        Set-NativeExpansion 'Failed SSH test timings' $true
+        $null = Wait-Until 'Quick Connect shows the interrupted exchange without claiming a verified route' {
+            !(Get-NativeExpander 'Verified SSH route') -and
+                (Get-NativeTextLabels | Where-Object { $_ -like 'SSH setup*Destination*TCP*ms*Key exchange*ms (failed)' })
+        }
+    } finally { $disconnect.Stop() }
     (Find-Element 'SSH destination' $edit).GetCurrentPattern($value).SetValue("ssh://$endpoint")
+    $null = Wait-Until 'the next destination starts without old timings' { !(Get-NativeExpander 'Failed SSH test timings') }
     Click 'Test connection'
     Click 'Accept and save'
     $success = "SSH login succeeded for $($peer.user)@$($peer.host) on port $($peer.port)."

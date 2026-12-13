@@ -780,8 +780,8 @@ pub(super) fn view(
                     .content("OpenSSH aliases…"),
             )),
     ));
-    if let Some(route) = draft.test.route_view(id, context) {
-        fields.push(KeyedView::new("test-route", route));
+    if let Some(details) = draft.test.details_view(id, context) {
+        fields.push(KeyedView::new("test-details", details));
     }
     ScrollViewer::new().content(
         StackPanel::new()

@@ -11,13 +11,35 @@ pub struct Verified {
     pub(super) timings: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Failed {
+    message: String,
+    timings: Option<String>,
+}
+
+impl From<&str> for Failed {
+    fn from(message: &str) -> Self {
+        Self {
+            message: message.into(),
+            timings: None,
+        }
+    }
+}
+
+pub type Outcome = Result<Verified, Failed>;
+
+fn timing_details(timings: &str) -> View {
+    TextBlock::new()
+        .text(timings)
+        .is_text_selection_enabled(true)
+        .text_wrapping(TextWrapping::Wrap)
+        .into()
+}
+
 impl Verified {
     fn details(&self) -> View {
         StackPanel::new().spacing(8.0).children((
-            TextBlock::new()
-                .text(&self.timings)
-                .is_text_selection_enabled(true)
-                .text_wrapping(TextWrapping::Wrap),
+            timing_details(&self.timings),
             ssh_report::details(&self.route),
         ))
     }
@@ -64,13 +86,21 @@ fn setup_times(steps: &[Arc<ConnectionProgress>], finished: Instant) -> String {
     summary
 }
 
-fn failure(error: anyhow::Error, last: Option<&ConnectionProgress>, finished: Instant) -> String {
-    let Some(step) = last else {
-        return format!("{error:#}");
+fn failure(error: anyhow::Error, steps: &[Arc<ConnectionProgress>], finished: Instant) -> Failed {
+    let Some(step) = steps.last() else {
+        return Failed {
+            message: format!("{error:#}"),
+            timings: None,
+        };
     };
     let (action, target) = inspector::ssh_step(step);
     let duration = elapsed(step.started_at, finished);
-    format!("{action} · {target} · {duration} in this step\n{error:#}")
+    // Keep the failed phase separate from any verified SSH identity. Only
+    // timings and phase names are retained here, even for completed jumps.
+    Failed {
+        message: format!("{action} · {target} · {duration} in this step\n{error:#}"),
+        timings: Some(format!("{} (failed)", setup_times(steps, finished))),
+    }
 }
 
 // One pending update per attempt. Fast jumps replace the previous step
@@ -131,25 +161,34 @@ impl Running {
 #[derive(Clone, Default)]
 pub(super) struct State {
     pub(super) running: Option<Box<Running>>,
-    pub(super) result: Option<Result<Verified, String>>,
+    pub(super) result: Option<Outcome>,
     pub(super) expanded: bool,
 }
 
 impl State {
-    pub(super) fn route_view(&self, id: TabId, context: &ViewContext<TerminalApp>) -> Option<View> {
-        let verified = self.result.as_ref()?.as_ref().ok()?;
-        let label = "Verified SSH route";
+    pub(super) fn details_view(
+        &self,
+        id: TabId,
+        context: &ViewContext<TerminalApp>,
+    ) -> Option<View> {
+        let (label, details) = match self.result.as_ref()? {
+            Ok(verified) => ("Verified SSH route", verified.details()),
+            Err(failed) => (
+                "Failed SSH test timings",
+                timing_details(failed.timings.as_deref()?),
+            ),
+        };
         Some(
             Expander::new()
                 .automation_name(label)
                 .horizontal_alignment(HorizontalAlignment::Stretch)
                 .is_expanded(self.expanded)
                 .on_is_expanded_changed(
-                    context.callback(move |expanded| Message::TestRouteExpanded(id, expanded)),
+                    context.callback(move |expanded| Message::TestDetailsExpanded(id, expanded)),
                 )
                 .slots([
                     SlotView::new(ExpanderSlot::Header, TextBlock::new().text(label)),
-                    SlotView::new(ExpanderSlot::Content, verified.details()),
+                    SlotView::new(ExpanderSlot::Content, details),
                 ]),
         )
     }
@@ -169,7 +208,7 @@ impl State {
             .text_wrapping(TextWrapping::Wrap)
             .is_text_selection_enabled(true);
         let test_error = self.result.as_ref().and_then(|test| test.as_ref().err());
-        if let Some(error) = error.or(test_error.map(String::as_str)) {
+        if let Some(error) = error.or(test_error.map(|failed| failed.message.as_str())) {
             return Some(
                 ScrollViewer::new()
                     .max_height(96.0)
@@ -188,7 +227,7 @@ impl State {
         )
     }
 
-    pub(super) fn finish(&mut self, token: &Arc<()>, result: Result<Verified, String>) {
+    pub(super) fn finish(&mut self, token: &Arc<()>, result: Outcome) {
         if !self
             .running
             .as_ref()
@@ -197,7 +236,11 @@ impl State {
             return;
         }
         self.running = None;
-        self.result = Some(result.map_err(|error| format!("Connection test failed. {error}")));
+        self.expanded = false;
+        self.result = Some(result.map_err(|mut failed| {
+            failed.message.insert_str(0, "Connection test failed. ");
+            failed
+        }));
     }
 }
 
@@ -336,8 +379,8 @@ impl TerminalApp {
                     route,
                     timings: setup_times(&steps, finished),
                 }),
-                Ok((Err(error), finished)) => Err(failure(error, steps.last().map(AsRef::as_ref), finished)),
-                Err(error) => Err(format!("{error:#}")),
+                Ok((Err(error), finished)) => Err(failure(error, &steps, finished)),
+                Err(error) => Err(Failed { message: format!("{error:#}"), timings: None }),
             };
             Message::TestFinished(id, token, result)
         }, rejected);
@@ -378,17 +421,26 @@ mod tests {
         );
         let error = failure(
             anyhow::anyhow!("access denied"),
-            Some(&steps[2]),
+            &steps[..3],
             start + Duration::from_millis(32),
         );
         assert_eq!(
-            error,
+            error.message,
             "Authenticating SSH user · Jump 1   ops@build.test:22 · 7 ms in this step\naccess denied"
         );
         assert_eq!(
-            failure(anyhow::anyhow!("invalid route"), None, start),
-            "invalid route"
+            error.timings.as_deref(),
+            Some(
+                "SSH setup   32 ms (includes time spent answering prompts)\nJump 1   TCP 8 ms · Key exchange 17 ms · Authentication 7 ms (failed)"
+            )
         );
+    }
+
+    #[test]
+    fn errors_before_ssh_begins_have_no_timing_details() {
+        let failed = failure(anyhow::anyhow!("invalid route"), &[], Instant::now());
+        assert_eq!(failed.message, "invalid route");
+        assert!(failed.timings.is_none());
     }
 
     #[test]
@@ -515,7 +567,9 @@ mod tests {
         draft.presentation_changed();
         assert!(draft.error.is_none());
         draft.test.finish(&old_token, Ok(route.clone()));
-        assert!(matches!(&draft.test.result, Some(Err(error)) if error.contains("unreachable")));
+        assert!(
+            matches!(&draft.test.result, Some(Err(error)) if error.message.contains("unreachable"))
+        );
         assert_eq!(draft.test.tab_status(), "Draft · Test failed");
 
         draft.clear_feedback();
