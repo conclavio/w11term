@@ -1,5 +1,5 @@
 use super::*;
-use crate::app::text_diff::{write_file_changes, write_pane_changes};
+use crate::app::text_diff::{write_file_changes, write_snapshot_changes};
 use std::io::{BufWriter, Write};
 use w11term::sftp::ComparisonArchive;
 
@@ -14,9 +14,12 @@ pub(super) fn save_snapshots(
     format: Format,
     before: (&str, &str),
     after: (&str, &str),
+    ignore_endings: bool,
 ) -> Result<Option<PathBuf>> {
     match format {
-        Format::TextReport => save(owner, |output| write_preview_report(output, before, after)),
+        Format::TextReport => save(owner, |output| {
+            write_preview_report(output, before, after, ignore_endings)
+        }),
         Format::Archive => {
             let archive = ComparisonArchive::new(
                 (before.0.into(), before.1.into()),
@@ -54,13 +57,24 @@ pub(super) fn save_as(
     Ok(Some(file.path))
 }
 
-pub(super) fn write_preview_report(
+fn write_preview_report(
     mut output: impl Write,
     before: (&str, &str),
     after: (&str, &str),
+    ignore_endings: bool,
 ) -> Result<()> {
-    write_heading(&mut output, "SFTP comparison", before.0, after.0)?;
-    write_file_changes(output, before.1, after.1)?;
+    if ignore_endings {
+        write_heading(
+            &mut output,
+            "File comparison · Line endings ignored",
+            before.0,
+            after.0,
+        )?;
+        write_snapshot_changes(output, before.1, after.1, true)?;
+    } else {
+        write_heading(&mut output, "File comparison", before.0, after.0)?;
+        write_file_changes(output, before.1, after.1)?;
+    }
     Ok(())
 }
 
@@ -81,7 +95,13 @@ pub(super) fn save_review(
                 write_pane_report(output, archive, ignore_endings)
             })
         }
-        Format::TextReport => save_snapshots(owner, format, archive.before(), archive.after()),
+        Format::TextReport => save_snapshots(
+            owner,
+            format,
+            archive.before(),
+            archive.after(),
+            ignore_endings,
+        ),
     }
 }
 
@@ -97,7 +117,7 @@ fn write_pane_report(
     };
     let (before, after) = (archive.before(), archive.after());
     write_heading(&mut output, title, before.0, after.0)?;
-    write_pane_changes(output, before.1, after.1, ignore_endings)?;
+    write_snapshot_changes(output, before.1, after.1, ignore_endings)?;
     Ok(())
 }
 
@@ -117,6 +137,24 @@ fn write_heading(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_reports_follow_the_view_without_losing_actual_changed_endings() {
+        let before = ("old", "header\r\nold\r\n");
+        let after = ("new", "header\nnew\n");
+        let report = |ignore| {
+            let mut output = Vec::new();
+            write_preview_report(&mut output, before, after, ignore).unwrap();
+            String::from_utf8(output).unwrap()
+        };
+        let exact = report(false);
+        assert!(exact.contains("header [CRLF]") && exact.contains("header [LF]"));
+        let normalized = report(true);
+        assert!(normalized.contains("File comparison · Line endings ignored"));
+        assert!(!normalized.contains("header"));
+        assert!(normalized.contains("Removed line 2 · old [CRLF]"));
+        assert!(normalized.contains("Added line 2 · new [LF]"));
+    }
 
     #[test]
     fn ignoring_endings_aligns_shared_lines_but_reports_original_changed_rows() {

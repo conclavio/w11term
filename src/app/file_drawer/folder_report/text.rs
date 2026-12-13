@@ -83,17 +83,21 @@ impl Preview {
                         .content(label)
                 };
                 let view_ticket = self.ticket.clone();
+                let inspect = move |action| {
+                    message(super::Action::Text(Action::Inspect(
+                        view_ticket.clone(),
+                        action,
+                    )))
+                };
                 StackPanel::new().spacing(6.0).children((
+                    review
+                        .difference
+                        .toggle(&self.state, !self.saving, inspect.clone(), context),
                     review.contents(
                         "The live file snapshots are identical.",
                         &self.state,
                         None,
-                        move |action| {
-                            message(super::Action::Text(Action::Inspect(
-                                view_ticket.clone(),
-                                action,
-                            )))
-                        },
+                        inspect,
                         context,
                     ),
                     StackPanel::new()
@@ -292,6 +296,7 @@ impl FileDrawer {
                 };
                 let owner = crate::input::window().map(|window| window.0 as usize);
                 preview.saving = true;
+                let ignore_endings = preview.state.ignore_endings;
                 preview.status = Some("Saving the comparison…".into());
                 let generation = self.generation;
                 let ready = move |result| {
@@ -308,11 +313,11 @@ impl FileDrawer {
                         let result = owner
                             .context("The window is unavailable")
                             .and_then(|owner| {
-                                comparison_export::save_snapshots(
+                                comparison_export::save_review(
                                     owner,
                                     format,
-                                    review.archive.before(),
-                                    review.archive.after(),
+                                    &review.archive,
+                                    ignore_endings,
                                 )
                             });
                         ready(result.map_err(|error| format!("{error:#}")))

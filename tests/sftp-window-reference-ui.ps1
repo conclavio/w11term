@@ -220,7 +220,7 @@ try {
     [IO.File]::WriteAllText($afterFile, 'changed on the second host')
     try {
         Click ('Save full differences' + [char]0x2026)
-        Save-Comparison 'Save SFTP comparison as text' $exported
+        Save-Comparison 'Save file comparison as text' $exported
         Click ('Save reopenable comparison' + [char]0x2026)
         Save-Comparison 'Save reopenable file comparison' $archive
     } finally {
@@ -309,7 +309,7 @@ try {
             !(Text-In 'Text differences' 'pinned on first host')
     }
     Click ('Save full differences' + [char]0x2026)
-    Save-Comparison 'Save SFTP comparison as text' $offlineReport
+    Save-Comparison 'Save file comparison as text' $offlineReport
     Click 'All changes'
     Wait-WindowDifference
     Click 'Last change page'

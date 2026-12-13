@@ -261,11 +261,11 @@ try {
     [IO.File]::WriteAllText($paneCapture, ($pair | ConvertTo-Json))
     $left = Join-Path $State 'old build.txt'
     $right = Join-Path $State 'new build.txt'
-    [IO.File]::WriteAllText($left, $pair.before.text)
-    [IO.File]::WriteAllText($right, $pair.after.text)
+    [IO.File]::WriteAllText($left, "build`r`nrelease A`r`n")
+    [IO.File]::WriteAllText($right, "build`nrelease A`n")
     $offline = & $Cli compare-text-files $left $right --save-comparison $fileCapture | ConvertFrom-Json
     if ($LASTEXITCODE -ne 0 -or !$offline.ok -or $offline.result.matches) { throw 'Offline file comparison failed' }
-    [IO.File]::WriteAllText($right, $pair.before.text)
+    [IO.File]::WriteAllText($right, 'later release')
     Open-Artifact @('--open-file-comparison','"pane output.w11diff"') 'Saved pane text comparison'
     $null = Wait-Until 'both captured sides open without the startup profile' {
         (Find-Element 'Text differences') -and (Find-Element 'Saved first') -and (Find-Element 'Saved second')
@@ -554,6 +554,12 @@ try {
         if ($foreground -ne $window -and [FixtureMessages]::GetForegroundWindow() -eq $window) {
             throw 'Opening a comparison activated the window'
         }
+        (Wait-CheckBox 'Ignore line endings' Off).Toggle()
+        $null = Wait-Until 'the saved comparison matches with line endings ignored' {
+            Find-Element 'The captured text matches when line endings are ignored.'
+        }
+        (Wait-CheckBox 'Ignore line endings' On).Toggle()
+        $null = Wait-Until 'the saved file comparison returns to exact mode' { Find-Element 'Text differences' }
         Invoke-Button (Find-Element 'Close comparison' $button)
         $null = Wait-Until 'the previous viewer stays open' { !(Find-Element 'Close comparison' $button) -and (Find-Element 'The folded stacks file has no samples') }
         $badPair = Join-Path $State 'broken.w11diff'

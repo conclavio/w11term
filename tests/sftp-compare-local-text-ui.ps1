@@ -75,6 +75,27 @@ try {
 
     Compare-With 'same.txt'
     $null = Wait-Until 'original snapshot matches locally' { Find-Element 'The local file matches the remote preview.' }
+    if (Find-Element 'Ignore line endings') { throw 'Identical snapshots need no line ending switch' }
+    $lf = Join-Path $env:W11TERM_SFTP_PICKER_SMOKE_DIR 'linux.txt'
+    [IO.File]::WriteAllText($lf, "header`nfrom server`nfooter", [Text.UTF8Encoding]::new($true))
+    Compare-With 'linux.txt'
+    (Wait-CheckBox 'Ignore line endings' Off).Toggle()
+    $match = 'The captured text matches when line endings are ignored.'
+    $null = Wait-Until 'the remote BOM is preserved and only separators differ' {
+        (Find-Element $match) -and !(Find-Element 'Text differences')
+    }
+    $normalized = Join-Path $State 'same text.txt'
+    Click ('Save full differences' + [char]0x2026)
+    $dialog = Wait-OwnedDialog 'Save file comparison as text'
+    Enter-OpenDialogPath $dialog $normalized
+    $null = Wait-Until 'save the normalized preview report' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the file report agrees with the viewer' {
+        if (![IO.File]::Exists($normalized)) { return }
+        $saved = [IO.File]::ReadAllText($normalized)
+        $saved.Contains($match) -and $saved.Contains('Line endings ignored') -and !$saved.Contains('from server')
+    }
+    (Wait-CheckBox 'Ignore line endings' On).Toggle()
+    $null = Wait-Until 'exact mode restores the original differences' { Find-Element 'Text differences' }
     Compare-With 'different [local].txt'
     Wait-Differences
     $changed = Join-Path $env:W11TERM_SFTP_PICKER_SMOKE_DIR 'different [local].txt'
@@ -83,7 +104,7 @@ try {
     [IO.File]::WriteAllText($changed, 'newer Windows contents')
     try {
         Click ('Save full differences' + [char]0x2026)
-        $dialog = Wait-OwnedDialog 'Save SFTP comparison as text'
+        $dialog = Wait-OwnedDialog 'Save file comparison as text'
         Enter-OpenDialogPath $dialog $exported
         $null = Wait-Until 'confirm the preview export' { [FixtureDialog]::ClickButton($dialog, 1) }
         $null = Wait-Until 'the preview comparison is saved' {

@@ -252,7 +252,7 @@ function Export-WorkingCopy([string]$Copy, [string]$Exported, [switch]$CheckCanc
 
 function Save-Comparison([string]$Path) {
     Click-Work ('Save comparison as text' + [char]0x2026)
-    $dialog = Wait-OwnedDialog 'Save SFTP comparison as text'
+    $dialog = Wait-OwnedDialog 'Save file comparison as text'
     Enter-OpenDialogPath $dialog $Path
     $null = Wait-Until 'confirm the comparison export' { [FixtureDialog]::ClickButton($dialog, 1) }
 }

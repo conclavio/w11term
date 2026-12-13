@@ -1,5 +1,5 @@
 use super::*;
-use crate::app::{log_text::TimestampFormat, text_diff::FileChanges};
+use crate::app::log_text::TimestampFormat;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use std::borrow::Cow;
 use std::cell::{Ref, RefCell};
@@ -284,13 +284,13 @@ struct Comparison {
 pub struct ComparedText {
     before: Arc<str>,
     after: String,
-    difference: FileChanges,
+    difference: comparison_view::Differences,
 }
 
 impl ComparedText {
     fn new(before: Arc<str>, after: String) -> Arc<Self> {
         Arc::new(Self {
-            difference: FileChanges::compare(&before, &after),
+            difference: comparison_view::Differences::new(&before, &after),
             before,
             after,
         })
@@ -377,27 +377,38 @@ impl Comparison {
             Some(Err(error)) => {
                 summary(&format!("Could not compare the selected file. {error}")).into()
             }
-            Some(Ok(ComparisonOutput::Text(text))) if text.difference.is_empty() => {
-                summary(identical).into()
-            }
             Some(Ok(ComparisonOutput::Text(comparison))) => {
                 let id = self.id;
-                comparison_view::Snapshots {
-                    before: &comparison.before,
-                    after: &comparison.after,
-                    difference: &comparison.difference,
-                    labels: (before_line, after_line),
-                    wrap: false,
-                }
-                .changes(
+                let inspect = move |action| {
+                    Message::Files(FileAction::ReviewComparison(
+                        pane, generation, serial, id, action,
+                    ))
+                };
+                let difference = comparison.difference.selected(&self.review);
+                let changes = if difference.is_empty() {
+                    summary(if self.review.ignore_endings {
+                        comparison_view::MATCH_WITHOUT_ENDINGS
+                    } else {
+                        identical
+                    })
+                    .into()
+                } else {
+                    comparison_view::Snapshots {
+                        before: &comparison.before,
+                        after: &comparison.after,
+                        difference,
+                        labels: (before_line, after_line),
+                        wrap: false,
+                    }
+                    .changes(&self.review, inspect, context)
+                };
+                let mode = comparison.difference.toggle(
                     &self.review,
-                    move |to| {
-                        Message::Files(FileAction::ReviewComparison(
-                            pane, generation, serial, id, to,
-                        ))
-                    },
+                    !self.saving && !self.refreshing,
+                    inspect,
                     context,
-                )
+                );
+                StackPanel::new().spacing(6.0).children((mode, changes))
             }
             Some(Ok(ComparisonOutput::Checksum(_))) => View::empty(),
         };
@@ -2361,6 +2372,7 @@ impl FileDrawer {
         let (before, after) = comparison.files.labels();
         let owner = crate::input::window().map(|window| window.0 as usize);
         comparison.saving = true;
+        let ignore_endings = comparison.review.ignore_endings;
         preview.status = Some("Saving the comparison…".into());
         preview.view.take();
         let generation = self.generation;
@@ -2382,6 +2394,7 @@ impl FileDrawer {
                             format,
                             (&before, &text.before),
                             (&after, &text.after),
+                            ignore_endings,
                         )
                     });
                 ready(save.map_err(|error| format!("{error:#}")))

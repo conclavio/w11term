@@ -435,7 +435,11 @@ from the JSON result.
 
 Both commands compare exactly by default. Use `--ignore-line-endings`
 to ignore CR, LF, CRLF and a missing final newline. Blank rows and spaces
-still count. A completed check exits 0 unless you add `--require-match`,
+still count. When reviewing the archive in Windows, choose **Ignore line
+endings** to repeat that comparison. The viewer shows this option when it
+changes the visible differences.
+
+A completed check exits 0 unless you add `--require-match`,
 which returns 2 on a difference. Invalid input or an unsuccessful save
 returns 1 and writes the JSON error to stderr.
 

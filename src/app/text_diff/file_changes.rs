@@ -25,7 +25,7 @@ impl FileChanges {
         Self::from_sections(ChangedSections::new(
             before,
             after,
-            LineFormat::PaneWithoutEndings,
+            LineFormat::WithoutEndings,
         ))
     }
 

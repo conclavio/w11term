@@ -7,6 +7,58 @@ pub enum Action {
     Go(u64, ChangePosition),
     Step(u64, bool),
     Filter(String),
+    IgnoreEndings(u64, bool),
+}
+
+pub(super) const MATCH_WITHOUT_ENDINGS: &str =
+    "The captured text matches when line endings are ignored.";
+
+/// Compute both alignments on the reader thread and retain the alternative
+/// only when it changes which lines the user can inspect.
+pub(super) struct Differences {
+    exact: FileChanges,
+    without_endings: Option<FileChanges>,
+}
+
+impl Differences {
+    pub(super) fn new(before: &str, after: &str) -> Self {
+        let exact = FileChanges::compare(before, after);
+        let without_endings = (!exact.is_empty())
+            .then(|| FileChanges::ignoring_line_endings(before, after))
+            .filter(|changes| *changes != exact);
+        Self {
+            exact,
+            without_endings,
+        }
+    }
+
+    pub(super) fn selected(&self, state: &State) -> &FileChanges {
+        self.without_endings
+            .as_ref()
+            .filter(|_| state.ignore_endings)
+            .unwrap_or(&self.exact)
+    }
+
+    pub(super) fn toggle(
+        &self,
+        state: &State,
+        enabled: bool,
+        inspect: impl Fn(Action) -> Message + 'static,
+        context: &ViewContext<TerminalApp>,
+    ) -> View {
+        if self.without_endings.is_none() {
+            return View::empty();
+        }
+        let id = state.id;
+        CheckBox::new()
+            .automation_name("Ignore line endings")
+            .is_enabled(enabled)
+            .is_checked(state.ignore_endings)
+            .on_is_checked_changed(
+                context.callback(move |checked| inspect(Action::IgnoreEndings(id, checked))),
+            )
+            .content("Ignore line endings")
+    }
 }
 
 struct Filter {
@@ -36,8 +88,8 @@ impl Default for State {
 }
 
 impl State {
-    pub(super) fn keyboard_field(&self, all: &FileChanges) -> Option<SearchField> {
-        (!all.is_empty()).then_some(SearchField::FileChanges(self.id))
+    pub(super) fn keyboard_field(&self, choices: &Differences) -> Option<SearchField> {
+        (!choices.selected(self).is_empty()).then_some(SearchField::FileChanges(self.id))
     }
 
     fn query(&self) -> &str {
@@ -54,11 +106,20 @@ impl State {
     pub(super) fn update(
         &mut self,
         action: Action,
-        all: &FileChanges,
+        choices: &Differences,
         before: &str,
         after: &str,
     ) -> bool {
+        let all = choices.selected(self);
         match action {
+            Action::IgnoreEndings(id, ignore)
+                if id == self.id
+                    && choices.without_endings.is_some()
+                    && self.ignore_endings != ignore =>
+            {
+                self.ignore_endings = ignore;
+                self.refreshed(choices, before, after);
+            }
             Action::Step(id, forward) if id == self.id => {
                 let total = self.visible(all).map_or(0, FileChanges::len);
                 let Some(position) = self.position.step(forward, total) else {
@@ -91,15 +152,16 @@ impl State {
         true
     }
 
-    pub(super) fn refreshed(&mut self, all: &FileChanges, before: &str, after: &str) {
+    pub(super) fn refreshed(&mut self, choices: &Differences, before: &str, after: &str) {
+        self.ignore_endings &= choices.without_endings.is_some();
         let old = self.filter.take();
         self.id = next_comparison_id();
         self.revision = self.revision.wrapping_add(1);
         self.position = ChangePosition::FIRST;
         if let Some(old) = old
-            && !all.is_empty()
+            && !choices.exact.is_empty()
         {
-            self.update(Action::Filter(old.query), all, before, after);
+            self.update(Action::Filter(old.query), choices, before, after);
         }
     }
 }
@@ -323,9 +385,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn ending_switch_reindexes_filtered_changes_and_rejects_stale_events() {
+        let before = "first\r\nlast\r\n";
+        let after = "first\nlast";
+        let diff = Differences::new(before, after);
+        let mut state = State::default();
+        let old = state.id;
+        assert!(state.update(Action::Filter("last".into()), &diff, before, after));
+        assert_eq!(state.visible(diff.selected(&state)).unwrap().len(), 2);
+        assert!(state.update(Action::IgnoreEndings(old, true), &diff, before, after));
+        assert!(state.keyboard_field(&diff).is_none());
+        assert!(!state.update(Action::IgnoreEndings(old, false), &diff, before, after));
+        assert!(state.update(Action::IgnoreEndings(state.id, false), &diff, before, after));
+        assert_eq!(state.query(), "last");
+        assert_eq!(state.visible(diff.selected(&state)).unwrap().len(), 2);
+        assert!(
+            Differences::new("first\n", "second\n")
+                .without_endings
+                .is_none()
+        );
+    }
+
+    #[test]
     fn only_the_current_filter_can_step_through_matching_changes() {
         let (before, after) = ("before\n", "first\nsecond\n");
-        let diff = FileChanges::compare(before, after);
+        let diff = Differences::new(before, after);
         let mut state = State::default();
         let id = state.id;
         let step = |state: &mut State, forward| {
@@ -351,13 +435,13 @@ mod tests {
     fn filters_restore_the_previous_location_and_reject_stale_navigation() {
         let before = "old\n";
         let after = "new\n".repeat(520);
-        let diff = FileChanges::compare(before, &after);
+        let diff = Differences::new(before, &after);
         let mut state = State::default();
         let original = ChangePosition::Context(512);
         assert!(state.update(Action::Go(0, original), &diff, before, &after));
         assert!(state.update(Action::Filter("old".into()), &diff, before, &after));
         assert_eq!(state.position, ChangePosition::FIRST);
-        assert_eq!(state.visible(&diff).unwrap().len(), 1);
+        assert_eq!(state.visible(diff.selected(&state)).unwrap().len(), 1);
         assert!(!state.update(
             Action::Go(0, ChangePosition::Context(0)),
             &diff,
@@ -371,15 +455,15 @@ mod tests {
             &after
         ));
         state.update(Action::Filter("missing".into()), &diff, before, &after);
-        assert!(state.visible(&diff).unwrap().is_empty());
+        assert!(state.visible(diff.selected(&state)).unwrap().is_empty());
         state.update(Action::Filter(String::new()), &diff, before, &after);
         assert_eq!(state.position, original);
-        assert_eq!(state.visible(&diff).unwrap().len(), 521);
+        assert_eq!(state.visible(diff.selected(&state)).unwrap().len(), 521);
         state.update(Action::Filter("new".into()), &diff, before, &after);
-        let new_diff = FileChanges::compare(before, "newer");
+        let new_diff = Differences::new(before, "newer");
         state.refreshed(&new_diff, before, "newer");
         assert_eq!(state.query(), "new");
-        assert_eq!(state.visible(&new_diff).unwrap().len(), 1);
+        assert_eq!(state.visible(new_diff.selected(&state)).unwrap().len(), 1);
         state.update(Action::Filter(String::new()), &new_diff, before, "newer");
         assert_eq!(state.position, ChangePosition::FIRST);
     }

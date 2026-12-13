@@ -17,7 +17,7 @@ const MAX_LINE_BYTES: usize = 2048;
 enum LineFormat {
     Output,
     File,
-    PaneWithoutEndings,
+    WithoutEndings,
 }
 
 use w11term::sftp::comparison_lines as file_lines;
@@ -26,7 +26,7 @@ impl LineFormat {
     fn lines(self, text: &str) -> Vec<&str> {
         match self {
             Self::Output => text.split_inclusive('\n').collect(),
-            Self::File | Self::PaneWithoutEndings => file_lines(text).collect(),
+            Self::File | Self::WithoutEndings => file_lines(text).collect(),
         }
     }
 
@@ -34,7 +34,7 @@ impl LineFormat {
     // for line numbering, context navigation and the full text report.
     fn key(self, line: &str) -> &str {
         match self {
-            Self::PaneWithoutEndings => line.trim_end_matches(['\r', '\n']),
+            Self::WithoutEndings => line.trim_end_matches(['\r', '\n']),
             _ => line,
         }
     }
@@ -42,7 +42,7 @@ impl LineFormat {
     fn describe(self, line: usize, text: &str) -> (&str, &'static str, &'static str) {
         let (mut text, mut ending) = line_parts(text);
         let mut bom = "";
-        if matches!(self, Self::File | Self::PaneWithoutEndings) {
+        if matches!(self, Self::File | Self::WithoutEndings) {
             if ending.is_empty() {
                 ending = " [CRLF]";
             } else if let Some(body) = text.strip_suffix('\r') {
@@ -334,7 +334,7 @@ pub(super) fn write_file_changes(file: impl Write, before: &str, after: &str) ->
     )
 }
 
-pub(super) fn write_pane_changes(
+pub(super) fn write_snapshot_changes(
     file: impl Write,
     before: &str,
     after: &str,
@@ -343,7 +343,7 @@ pub(super) fn write_pane_changes(
     let (message, format) = if ignore_endings {
         (
             "The captured text matches when line endings are ignored.",
-            LineFormat::PaneWithoutEndings,
+            LineFormat::WithoutEndings,
         )
     } else {
         ("The captured text is identical.", LineFormat::File)

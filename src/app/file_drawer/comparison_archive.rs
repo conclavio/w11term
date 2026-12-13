@@ -1,6 +1,6 @@
 use super::*;
 use crate::app::pane_text::Refresh;
-use crate::app::text_diff::FileChanges;
+use comparison_view::Differences;
 use w11term::sftp::{ComparisonArchive, PaneTextSide as Side};
 
 #[derive(Clone)]
@@ -8,7 +8,6 @@ pub enum Action {
     Open,
     Loaded(Arc<()>, Result<Option<Arc<Review>>, String>),
     Inspect(Arc<()>, comparison_view::Action),
-    IgnoreEndings(Arc<()>, bool),
     Refresh(Arc<()>),
     Refreshed(Arc<()>, Result<Arc<Review>, String>),
     Pin(Arc<()>, Side),
@@ -19,8 +18,7 @@ pub enum Action {
 
 pub struct Review {
     pub(super) archive: ComparisonArchive,
-    difference: FileChanges,
-    without_endings: Option<FileChanges>,
+    pub(super) difference: Differences,
 }
 
 impl Review {
@@ -29,24 +27,11 @@ impl Review {
     }
 
     pub(super) fn new(archive: ComparisonArchive) -> Arc<Self> {
-        let difference = FileChanges::compare(archive.before().1, archive.after().1);
-        // Build both indices on the reader thread. Only offer a switch when
-        // it changes the alignment or the set of changed lines.
-        let without_endings = (archive.is_pane_text() && !difference.is_empty())
-            .then(|| FileChanges::ignoring_line_endings(archive.before().1, archive.after().1))
-            .filter(|changes| *changes != difference);
+        let difference = Differences::new(archive.before().1, archive.after().1);
         Arc::new(Self {
             archive,
             difference,
-            without_endings,
         })
-    }
-
-    fn changes(&self, state: &comparison_view::State) -> &FileChanges {
-        self.without_endings
-            .as_ref()
-            .filter(|_| state.ignore_endings)
-            .unwrap_or(&self.difference)
     }
 
     pub(super) fn inspect(
@@ -56,14 +41,14 @@ impl Review {
     ) {
         state.update(
             action,
-            self.changes(state),
+            &self.difference,
             self.archive.before().1,
             self.archive.after().1,
         );
     }
 
     pub(super) fn keyboard_field(&self, state: &comparison_view::State) -> Option<SearchField> {
-        state.keyboard_field(self.changes(state))
+        state.keyboard_field(&self.difference)
     }
 
     pub(super) fn contents(
@@ -133,8 +118,13 @@ impl Review {
             source(self.archive.before().0, Side::Before),
             source(self.archive.after().0, Side::After),
         ));
-        let difference = self.changes(state);
+        let difference = self.difference.selected(state);
         if difference.is_empty() {
+            let identical = if state.ignore_endings {
+                comparison_view::MATCH_WITHOUT_ENDINGS
+            } else {
+                identical
+            };
             return StackPanel::new()
                 .spacing(6.0)
                 .children((sources, label(identical)));
@@ -164,21 +154,14 @@ impl Review {
                 .content(label)
         };
         let mode_ticket = ticket.clone();
-        let mode = if self.without_endings.is_some() {
-            CheckBox::new()
-                .automation_name("Ignore line endings")
-                .is_enabled(!panel.busy)
-                .is_checked(panel.state.ignore_endings)
-                .on_is_checked_changed(context.callback(move |checked| {
-                    Message::SavedFileComparison(Action::IgnoreEndings(
-                        mode_ticket.clone(),
-                        checked,
-                    ))
-                }))
-                .content("Ignore line endings")
-        } else {
-            View::empty()
-        };
+        let mode = self.difference.toggle(
+            &panel.state,
+            !panel.busy,
+            move |action| {
+                Message::SavedFileComparison(Action::Inspect(mode_ticket.clone(), action))
+            },
+            context,
+        );
         let tools = if let SourceKind::Pane(Some(target)) = &panel.source {
             let (name, label) = match target {
                 Refresh::Both(_) => ("Refresh both panes", "Refresh both"),
@@ -214,9 +197,7 @@ impl Review {
         StackPanel::new().spacing(6.0).children((
             tools,
             self.contents(
-                if panel.state.ignore_endings {
-                    "The captured text matches when line endings are ignored."
-                } else if self.archive.is_pane_text() {
+                if self.archive.is_pane_text() {
                     "The captured text is identical."
                 } else {
                     "The captured files are identical."
@@ -287,9 +268,8 @@ impl Panel {
         self.busy = false;
         match result {
             Ok(review) => {
-                self.state.ignore_endings &= review.without_endings.is_some();
                 self.state.refreshed(
-                    review.changes(&self.state),
+                    &review.difference,
                     review.archive.before().1,
                     review.archive.after().1,
                 );
@@ -507,22 +487,6 @@ impl TerminalApp {
                     && let Some(Ok(review)) = &panel.review
                 {
                     review.inspect(&mut panel.state, action);
-                }
-            }
-            Action::IgnoreEndings(ticket, enabled) => {
-                if let Some(panel) = self.saved_file_comparison.as_mut()
-                    && Arc::ptr_eq(&panel.ticket, &ticket)
-                    && !panel.busy
-                    && let Some(Ok(review)) = &panel.review
-                    && review.without_endings.is_some()
-                    && enabled != panel.state.ignore_endings
-                {
-                    panel.state.ignore_endings = enabled;
-                    panel.state.refreshed(
-                        review.changes(&panel.state),
-                        review.archive.before().1,
-                        review.archive.after().1,
-                    );
                     self.keyboard.watch_search_field(panel.keyboard_field());
                 }
             }

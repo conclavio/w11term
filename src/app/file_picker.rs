@@ -1553,8 +1553,8 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                     dialog.SetFileName(w!("pane-comparison.txt"))?;
                     dialog.SetDefaultExtension(w!("txt"))?;
                 } else {
-                    dialog.SetTitle(w!("Save SFTP comparison as text"))?;
-                    dialog.SetFileName(w!("sftp-comparison.txt"))?;
+                    dialog.SetTitle(w!("Save file comparison as text"))?;
+                    dialog.SetFileName(w!("file-comparison.txt"))?;
                     dialog.SetDefaultExtension(w!("txt"))?;
                 }
                 options &= !FOS_OVERWRITEPROMPT;

@@ -819,7 +819,9 @@ With the filter focused, **Enter** opens the first change on the current page an
 
 Choose **Save full differences…** in a text-preview comparison to save the complete changes between the captured files. The report identifies both sides and includes lines that the preview clips or omits. You can use it for a Windows file, a pane reference, or a reference from another SSH host.
 
-Choose **Save reopenable comparison…** to keep both captured text snapshots and their source labels in a `.w11diff` file. Use **Open saved file comparison…** in the command palette to review it offline and export its full differences again. The archive contains the complete captured text of both files.
+If Windows and Linux line endings obscure the changes, turn on **Ignore line endings**. It appears only when switching modes changes which lines are shown. The comparison keeps spaces, blank lines and byte order marks significant. The filter stays in place when you switch modes. Text reports follow the selected mode and show each changed line's original ending.
+
+Choose **Save reopenable comparison…** to keep both captured text snapshots and their source labels in a `.w11diff` file. Use **Open saved file comparison…** in the command palette to review it offline and export its full differences again. The archive keeps the original line endings and always reopens in exact mode.
 
 Open a file or pane comparison with `w11term --open-file-comparison check.w11diff` to skip the startup profile and review the captures without a shell. You can also drop the archive onto **Diagnostics overview** or [open it in a running window from a script](CONTROL.md#compare-pane-text). These paths add the archive to **Recent files**. The command palette's **Open saved file comparison…** keeps it out of Diagnostics history.
 
