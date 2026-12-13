@@ -53,7 +53,7 @@ pub(super) fn scan(
             if i % 256 == 255 && cancelled() {
                 return true;
             }
-            let text = cell.str();
+            let text = super::visible_text(&cell);
             if text.is_empty() {
                 continue;
             }

@@ -147,7 +147,10 @@ async fn scrollback_regex_is_case_configurable_and_reports_incomplete_results() 
     let path = state.path().join("regex.vt");
     std::fs::write(
         &path,
-        format!("{}\r\nApp-78\r\napp-79\r\nsearch-ready", "z".repeat(66_000)),
+        format!(
+            "{}\r\nApp-78\r\napp-79\r\nuser=\x1b[8msecret\x1b[28m done\r\nsearch-ready",
+            "z".repeat(66_000)
+        ),
     )
     .unwrap();
     let session = Session::start(Source::Replay(path));
@@ -243,6 +246,12 @@ async fn scrollback_regex_is_case_configurable_and_reports_incomplete_results() 
         let words = find(pattern, regex, false, true).await.unwrap();
         assert_eq!(words["panes"][0]["count"], 0);
     }
+    for regex in [false, true] {
+        let hidden = find("secret", regex, false, false).await.unwrap();
+        assert_eq!(hidden["panes"][0]["count"], 0);
+    }
+    let masked = find("user=.*done", true, false, false).await.unwrap();
+    assert_eq!(masked["panes"][0]["first"]["excerpt"], "user=       done");
     let exact = find("APP-78", false, false, true).await.unwrap();
     assert_eq!(exact["panes"][0]["count"], 1);
     let sensitive = find(r"App-\d+", true, true, false).await.unwrap();

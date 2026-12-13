@@ -17,6 +17,16 @@ pub const MAX_QUERY_BYTES: usize = 4096;
 // at least one byte, so this bound also limits the coordinate map.
 const MAX_REGEX_LINE_BYTES: usize = 64 * 1024;
 
+// Mirror bookmark and activity previews. Keep a blank at each concealed
+// cell so visible text on its two sides cannot form a new word.
+fn visible_text<'a>(cell: &'a wezterm_term::CellRef<'_>) -> &'a str {
+    if cell.attrs().invisible() {
+        " "
+    } else {
+        cell.str()
+    }
+}
+
 /// Validate a one-based occurrence number for a retained search result.
 pub fn validate_occurrence(number: usize) -> Result<(), String> {
     if (1..=LIMIT).contains(&number) {
@@ -391,7 +401,7 @@ fn scan_regex(
         if !skip_line {
             let stable = screen.phys_to_stable_row_index(row);
             for cell in line.visible_cells() {
-                let value = cell.str();
+                let value = visible_text(&cell);
                 if value.is_empty() {
                     continue;
                 }

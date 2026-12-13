@@ -81,12 +81,13 @@ impl MatchLocation {
             // Two rewrites can share a sequence number in one SSH packet.
             line.current_seqno().hash(&mut hash);
             for cell in line.visible_cells() {
-                bytes += cell.str().len();
+                let value = super::visible_text(&cell);
+                bytes += value.len();
                 if bytes > MAX_REGEX_LINE_BYTES {
                     return None;
                 }
                 cell.cell_index().hash(&mut hash);
-                cell.str().hash(&mut hash);
+                value.hash(&mut hash);
             }
         }
         Some(hash.finish())
@@ -158,7 +159,7 @@ impl Pattern {
             .skip(start)
         {
             for cell in line.visible_cells() {
-                let value = cell.str();
+                let value = super::visible_text(&cell);
                 bytes += value.len();
                 if bytes > MAX_REGEX_LINE_BYTES {
                     return None;
@@ -249,6 +250,19 @@ mod tests {
         let events = Events::default();
         events.command_stream(Some(7));
         (terminal, events, Search::default())
+    }
+
+    #[test]
+    fn watches_ignore_concealed_output_and_still_match_visible_text() {
+        for regex in [false, true] {
+            let (mut term, events, mut search) = fixture();
+            search.configure_with_mode("hidden".into(), false, regex, &term, 0);
+            search.toggle_watch(&mut term, &events, events.match_watch().unwrap());
+            term.advance_bytes(b"\x1b[8mhidden\x1b[28m\r\nhid\x1b[8mx\x1b[28mden\r\n");
+            assert!(events.match_watch().unwrap().armed());
+            term.advance_bytes(b"hidden\r\n");
+            assert!(!events.match_watch().unwrap().armed());
+        }
     }
 
     #[test]

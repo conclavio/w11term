@@ -346,7 +346,7 @@ fn snippet<'a>(
             if col >= right.saturating_add(CONTEXT) {
                 break;
             }
-            let text = cell.str();
+            let text = super::visible_text(&cell);
             if col < point.col {
                 if point.col - col <= CONTEXT {
                     if text.len() > MAX_CONTEXT_BYTES {
@@ -449,6 +449,33 @@ mod tests {
         assert!(middle.current(&term, &id));
         assert!(middle.preview_at(&term, &id, 0, || false).is_none());
         assert!(first.preview_at(&term, &id, 1, || false).is_none());
+    }
+
+    #[test]
+    fn concealed_cells_are_blank_in_queries_context_copied_matches_and_reveals() {
+        let term = screen(64, 4, "left\x1b[8mhidden雪\x1b[28mright");
+        let id = Arc::new(());
+        for regex in [false, true] {
+            for pattern in ["hidden", "leftright", "雪"] {
+                let query = PaneSearchQuery::new(pattern.into(), false, regex).unwrap();
+                let preview = PaneSearchPreview::scan(&term, &id, query, || false);
+                assert_eq!(preview.total, 0);
+                assert!(preview.first.is_none());
+            }
+        }
+        let (context, anchor) = scan(&term, &id, "right").first.unwrap();
+        assert_eq!(context, "left       right");
+        assert_eq!(anchor.start().col, 12); // The wide character still occupies two columns.
+        let query = PaneSearchQuery::new("left.*right".into(), false, true).unwrap();
+        let (excerpt, anchor) = PaneSearchPreview::scan(&term, &id, query, || false)
+            .first
+            .unwrap();
+        assert_eq!(&excerpt[anchor.excerpt_match().unwrap()], context);
+        let (find, _) = anchor
+            .prepare_reveal(&term, &id, "left.*right".into(), 0, || false)
+            .unwrap();
+        assert_eq!(find.matches.len(), 1);
+        assert_eq!(find.matches[0].spans[0].1, 17);
     }
 
     #[test]
