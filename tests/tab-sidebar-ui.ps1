@@ -2,6 +2,7 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'support/native-ui.ps1')
+. (Join-Path $PSScriptRoot 'support/sidebar-divider.ps1')
 . (Join-Path $PSScriptRoot 'support/tab-context.ps1')
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
@@ -48,10 +49,8 @@ try {
     $null = Wait-Until 'control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
     $ssh = (Wait-Until 'SSH session' { (Control @('list')).sessions | Where-Object label -eq $remoteName }).id
     $null = Control @('wait-for-text','--pane',"$ssh",'--timeout','15','ready')
-    $transform = $root.GetCurrentPattern([System.Windows.Automation.TransformPattern]::Pattern)
     $scale = [FixtureMessages]::GetDpiForWindow($window) / 96.0
-    $height = $root.Current.BoundingRectangle.Height
-    $transform.Resize(1130 * $scale, $height)
+    Resize-SidebarFixture 1130
     $null = Wait-Until 'wide title bar' { $root.Current.BoundingRectangle.Width -gt 1080 * $scale }
     if (Find-Element $remoteRow $button) { throw 'The sidebar must start off' }
     $null = Control @('open','--profile',$localName)
@@ -77,13 +76,13 @@ try {
     $null = Wait-Until 'the SSH viewport gives space to the wider tab list' {
         ((Control @('list')).sessions | Where-Object id -eq $ssh).cols -lt $narrowGrid.cols
     }
-    $transform.Resize(1068 * $scale, $height)
+    Resize-SidebarFixture 1068
     $null = Wait-Until 'the sidebar yields space without overwriting its preferred width' {
         $entry = Find-Element $remoteRow $button -Visible
         $entry -and ($entry.Current.BoundingRectangle.Width - $defaultWidth) -lt 35 * $scale -and
             (Get-Content $env:W11TERM_SETTINGS_PATH -Raw | ConvertFrom-Json).tab_sidebar_width -eq 288
     }
-    $transform.Resize(1130 * $scale, $height)
+    Resize-SidebarFixture 1130
     Wait-SidebarWidth 288
     Wait-Focus $ssh
     Invoke-Button (Find-Element $localRow $button -Visible)
@@ -106,11 +105,11 @@ try {
     }
     Press-Key 0x7d
     Wait-Selected $remoteRow $remoteName
-    $transform.Resize(820 * $scale, $height)
+    Resize-SidebarFixture 820
     $null = Wait-Until 'a narrow window keeps only the native tab strip' {
         (Find-Element $remoteName $tab -Visible) -and !(Find-Element $remoteRow $button)
     }
-    $transform.Resize(1130 * $scale, $height)
+    Resize-SidebarFixture 1130
     Wait-Selected $remoteRow $remoteName
     Run-Palette 'Hide tab sidebar    F15'
     $null = Wait-Until 'palette hides and persists the sidebar choice' {
@@ -207,7 +206,7 @@ try {
             (Find-Element $localRow $button -Visible).Current.ItemStatus -ceq 'Selected'
     }
     foreach ($pass in 1..3) {
-        $transform.Resize(820 * $scale, $height)
+        Resize-SidebarFixture 820
         try {
             $null = Wait-Until "the narrow fallback restores the second tab as selected (pass $pass)" {
                 $header = Find-Element $localName $tab -Visible
@@ -220,7 +219,7 @@ try {
             throw "$_ Width $($root.Current.BoundingRectangle.Width), scale $scale, active pane $($active.id), expected $localPane, header present $([bool]$header), selected $selected"
         }
         Wait-Focus $localPane
-        $transform.Resize(1130 * $scale, $height)
+        Resize-SidebarFixture 1130
         $null = Wait-Until "widening restores vertical tabs without a second strip (pass $pass)" {
             $row = Find-Element $localRow $button -Visible
             $row -and $row.Current.ItemStatus -ceq 'Selected' -and !(Find-Element $localName $tab)
