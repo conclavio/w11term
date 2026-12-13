@@ -95,7 +95,7 @@ pub struct BookmarkEntry {
 }
 
 impl BookmarkScreen {
-    fn matches(self, term: &Terminal, connection: u64) -> bool {
+    pub(crate) fn matches(self, term: &Terminal, connection: u64) -> bool {
         !term.is_alt_screen_active()
             && !term.synchronized_output()
             && self.connection == connection

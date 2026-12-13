@@ -102,6 +102,38 @@ try {
 
     Scroll-Viewport 'return to live output' { param($scroll) $scroll.SetScrollPercent(-1, 100) }
     $null = Wait-Until 'live tail' { (Visible) -like '*deploy-stream-ready*' }
+    Run-Palette 'Find in scrollback    Ctrl+Shift+F'
+    $search = Wait-PickerEditor 'Find in scrollback' 'bookmark from Find'
+    $value = [System.Windows.Automation.ValuePattern]::Pattern
+    $search.GetCurrentPattern($value).SetValue('Omega')
+    try {
+        $null = Wait-Until 'Find recognizes the existing Omega bookmark' {
+            Bookmark-Button 'Remove bookmark from match'
+        }
+    } catch {
+        throw "$_ Buttons: $((Buttons) -join ', ')"
+    }
+    Press-Key 0x71
+    $null = Wait-Until 'the assigned toggle clears the selected mark while Find stays open' {
+        (Bookmark-Button 'Bookmark current match') -and
+            ($search.GetCurrentPattern($value).Current.Value -ceq 'Omega')
+    }
+    Invoke-Button (Find-Element 'Bookmark current match')
+    $search = Wait-PickerEditor 'Find in scrollback' 'focus returns after bookmarking the match'
+    $null = Wait-Until 'the star restores the Omega bookmark without scrolling' {
+        (Bookmark-Button 'Remove bookmark from match') -and
+            ($search.GetCurrentPattern($value).Current.Value -ceq 'Omega')
+    }
+    $search.GetCurrentPattern($value).SetValue('no-such-find-bookmark')
+    $null = Wait-Until 'no result disables the star' {
+        $star = Find-Element 'Bookmark current match'
+        $star -and !$star.Current.IsEnabled
+    }
+    Press-Key 27
+    $null = Wait-Until 'close Find after marking' { !(Find-Element 'Find in scrollback' ([System.Windows.Automation.ControlType]::Edit)) }
+    $null = Wait-Until 'the marked match is below the viewport top' { (Visible) -like 'ready*Deploy Omega checkpoint*' }
+    Scroll-Viewport 'return from Find to live output' { param($scroll) $scroll.SetScrollPercent(-1, 100) }
+    $null = Wait-Until 'live tail after bookmark action' { (Visible) -like '*deploy-stream-ready*' }
     $before = Wait-Until 'live SSH viewport' { Visible }
     Press-Key 0x73
     $field = Wait-PickerEditor $picker 'Find scrollback bookmark'

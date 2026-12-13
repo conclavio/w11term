@@ -60,6 +60,7 @@ mod config_import;
 mod control_resize;
 mod file_drawer;
 mod file_picker;
+mod find_bookmark;
 mod find_history;
 mod folder_revoke;
 mod folder_shares;
@@ -1958,6 +1959,11 @@ pub enum Message {
     CopyResult(TabId, u64, Result<(), String>),
     SelectAll(Option<clipboard_paste::Origin>),
     PaneFind(Option<clipboard_paste::Origin>, Shortcut),
+    BookmarkFind(
+        Option<clipboard_paste::Origin>,
+        u64,
+        w11term::search::MatchBookmark,
+    ),
     WatchFind(
         Option<clipboard_paste::Origin>,
         Option<w11term::events::MatchWatch>,
@@ -2570,8 +2576,8 @@ impl TerminalApp {
             .and_then(text_size::Monitor::current)
             .unwrap_or(1.0);
         let width = (self.width - 16.0).clamp(300.0, 600.0);
-        let wrap_flags = width < 410.0 * scale;
-        let wrap_status = width < 510.0 * scale;
+        let wrap_flags = width < 450.0 * scale;
+        let wrap_status = width < 550.0 * scale;
         let origin = self.paste_origin();
         let status = tab.find.status(frame.search.as_ref());
         let watch = tab.session.events.match_watch();
@@ -2711,20 +2717,25 @@ impl TerminalApp {
                                     .automation_id("find-status")
                                     .text(status)
                                     .text_wrapping(TextWrapping::Wrap),
-                                title_tools::button(watch_name)
+                                StackPanel::new()
                                     .grid_column(4)
-                                    .height(32.0)
-                                    .is_enabled(can_watch)
-                                    .on_click(
-                                        context
-                                            .callback(move |_| Message::WatchFind(origin, watch)),
-                                    )
-                                    .content(FontIcon::new().glyph(if armed {
-                                        "\u{e7ed}"
-                                    } else {
-                                        "\u{e7e7}"
-                                    }))
-                                    .tooltip_with(title_tools::below(watch_name)),
+                                    .grid_row(i32::from(wrap_flags))
+                                    .orientation(Orientation::Horizontal)
+                                    .children((
+                                        self.find_bookmark_button(tab, &frame, context),
+                                        title_tools::button(watch_name)
+                                            .height(32.0)
+                                            .is_enabled(can_watch)
+                                            .on_click(context.callback(move |_| {
+                                                Message::WatchFind(origin, watch)
+                                            }))
+                                            .content(FontIcon::new().glyph(if armed {
+                                                "\u{e7ed}"
+                                            } else {
+                                                "\u{e7e7}"
+                                            }))
+                                            .tooltip_with(title_tools::below(watch_name)),
+                                    )),
                             )),
                     )),
             )
@@ -6053,6 +6064,7 @@ impl Component for TerminalApp {
         let keyboard = KeyboardBridge::install(move |shortcut| {
             sender.send(match shortcut {
                 Shortcut::Find
+                | Shortcut::FindMark
                 | Shortcut::FindNext
                 | Shortcut::FindPrevious
                 | Shortcut::FindHistory { .. }
@@ -8562,6 +8574,7 @@ impl Component for TerminalApp {
                     }
                 }
                 Shortcut::Find => self.find(false, None, context),
+                Shortcut::FindMark => self.bookmark_find(None, context),
                 Shortcut::FindNext => self.find(false, Some(1), context),
                 Shortcut::FindPrevious => self.find(false, Some(-1), context),
                 Shortcut::FindHistory { older } => {
@@ -8869,6 +8882,11 @@ impl Component for TerminalApp {
             Message::PasteRaw => self.paste(true, context),
             Message::CopyResult(pane, request, result) => {
                 self.finish_keyboard_copy(pane, request, result, context)
+            }
+            Message::BookmarkFind(origin, epoch, target) => {
+                if Find::same_origin(origin, self.paste_origin()) {
+                    self.bookmark_find(Some((epoch, target)), context);
+                }
             }
             Message::WatchFind(origin, watch) => {
                 if let Some(watch) = watch

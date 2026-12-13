@@ -63,7 +63,7 @@ impl Presentation {
         view.prompt = old.prompt.clone();
         view.scrollback_clear_generation = old.scrollback_clear_generation;
         view.scrollback_clear_floor = old.scrollback_clear_floor;
-        view.search = search.snapshot_for_frame(&view);
+        view.search = search.snapshot_for_frame(&view, terminal);
         view
     }
     pub fn publish_scroll(&mut self, mut view: Snapshot) {
@@ -178,7 +178,7 @@ impl Presentation {
             snapshot.prompt = prompt.clone();
             snapshot.connection_generation = connection;
             if !synchronized || has_new_content {
-                snapshot.search = search.snapshot_for_frame(snapshot);
+                snapshot.search = search.snapshot_for_frame(snapshot, terminal);
             }
         }
         let view_changed =

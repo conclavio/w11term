@@ -203,6 +203,11 @@ pub enum Command {
     },
     ScrollViewport(crate::terminal::ScrollbackTarget),
     ToggleScrollbackBookmark(crate::terminal::BookmarkTarget),
+    ToggleMatchBookmark {
+        target: crate::search::MatchBookmark,
+        query: String,
+        options: crate::search::SearchOptions,
+    },
     ReadScrollbackBookmarks {
         screen: crate::terminal::BookmarkScreen,
         reply: tokio::sync::oneshot::Sender<Option<Vec<crate::terminal::BookmarkEntry>>>,
@@ -1974,6 +1979,15 @@ async fn run(
                         if let Some(offset) = target.offset(&terminal, connection_generation) {
                             scroll_offset = offset;
                         }
+                        Ok(())
+                    }
+                    Some(Command::ToggleMatchBookmark { target, query, options }) => {
+                        if search_dirty && search.open && !terminal.synchronized_output() {
+                            search.refresh(&terminal, scroll_offset);
+                            search_dirty = false;
+                            presentation.dirty = true;
+                        }
+                        presentation.dirty |= target.toggle(&search, &mut terminal, connection_generation, &query, options);
                         Ok(())
                     }
                     Some(Command::ToggleScrollbackBookmark(target)) => {

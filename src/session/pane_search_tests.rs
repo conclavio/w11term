@@ -46,6 +46,10 @@ async fn pane_search_previews_and_failed_or_cancelled_choices_preserve_find_and_
             .unwrap();
     }
     barrier(&pane).await;
+    barrier(&other).await;
+    // Identical text is still on two distinct screens. Compare each pane
+    // with its own original Find state, including the bound bookmark action.
+    let other_before = other.frames.load();
     let before = pane.frames.load();
     assert_eq!(before.scroll_offset, 0);
     assert_eq!(before.search.as_ref().unwrap().total, 1);
@@ -92,5 +96,9 @@ async fn pane_search_previews_and_failed_or_cancelled_choices_preserve_find_and_
     assert_eq!(search.selected, Some(0));
     assert_eq!(search.visible.len(), 1);
     assert!(after.scroll_offset > 0);
-    assert_eq!(other.frames.load().search, before.search);
+    assert_eq!(other.frames.load().search, other_before.search);
+    assert_eq!(
+        other.frames.load().scroll_offset,
+        other_before.scroll_offset
+    );
 }

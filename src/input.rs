@@ -322,6 +322,7 @@ pub enum Shortcut {
     SwitchJump(SwitchJump),
     Find,
     FindNext,
+    FindMark,
     FindPrevious,
     FindHistory { older: bool },
     FindClose,
@@ -2435,6 +2436,11 @@ impl State {
                         .keymap
                         .resolve_in_find(vk, mods, right_alt)
                         .map(Shortcut::from)
+                        .or_else(|| {
+                            (self.keymap.resolve(vk, mods, true, right_alt)
+                                == Some(Action::ToggleBookmark))
+                            .then_some(Shortcut::FindMark)
+                        })
                         .or(match (self.find_field_focused, vk, mods) {
                             (true, 0x26 | 0x28, KeyModifiers::NONE) => {
                                 Some(Shortcut::FindHistory { older: vk == 0x26 })
@@ -2478,6 +2484,7 @@ impl State {
                 if matches!(
                     shortcut,
                     Shortcut::Find
+                        | Shortcut::FindMark
                         | Shortcut::FindNext
                         | Shortcut::FindPrevious
                         | Shortcut::FindHistory { .. }
@@ -3312,13 +3319,15 @@ mod tests {
         );
         let frame = w11term::terminal::Snapshot::capture(&terminal, None, 1, 0, String::new(), 0);
         let (sender, mut input) = mpsc::unbounded_channel();
+        let actions = std::rc::Rc::new(RefCell::new(Vec::new()));
+        let seen = actions.clone();
         let mut state = State {
             target: Some(Target {
                 sender,
                 frames: FrameStore::new(frame),
             }),
             keymap: bindings.keymap().unwrap(),
-            ..State::new(|shortcut| panic!("unexpected shortcut {shortcut:?}"))
+            ..State::new(move |shortcut| seen.borrow_mut().push(shortcut))
         };
         for repeated in [false, true] {
             assert!(state.handle(&find_key(WM_KEYDOWN, 0x71, 0x3c, repeated)));
@@ -3328,6 +3337,13 @@ mod tests {
             input.try_recv(),
             Ok(Command::ToggleScrollbackBookmark(_))
         ));
+        assert!(actions.borrow().is_empty());
+        state.search = true;
+        for repeated in [false, true] {
+            assert!(state.handle(&find_key(WM_KEYDOWN, 0x71, 0x3c, repeated)));
+        }
+        assert!(state.handle(&find_key(WM_KEYUP, 0x71, 0x3c, false)));
+        assert_eq!(*actions.borrow(), [Shortcut::FindMark]);
         assert!(input.try_recv().is_err());
     }
 

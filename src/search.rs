@@ -4,6 +4,8 @@ use regex::{Regex, RegexBuilder};
 use std::sync::Arc;
 use wezterm_term::{SemanticType, Terminal};
 
+mod bookmark;
+pub use bookmark::MatchBookmark;
 mod line_watch;
 pub use line_watch::MatchLocation;
 mod literal;
@@ -84,6 +86,7 @@ pub struct SearchSnapshot {
     /// Sorted, distinct stable physical rows on which a retained match starts.
     pub match_rows: Arc<[isize]>,
     pub selected_row: Option<isize>,
+    pub bookmark: Option<MatchBookmark>,
     pub truncated: bool,
     pub visible: Vec<(bool, Match)>,
 }
@@ -100,6 +103,7 @@ pub struct Search {
     matches: Vec<Match>,
     match_rows: Arc<[isize]>,
     match_row_epoch: u64,
+    match_seqno: usize,
     selected: Option<usize>,
     truncated: bool,
     alternate: bool,
@@ -250,6 +254,7 @@ impl Search {
             .or_else(|| self.matches.len().checked_sub(1));
     }
     fn collect_matches(&mut self, terminal: &Terminal, cancelled: impl Fn() -> bool) {
+        self.match_seqno = terminal.current_seqno();
         if let Some(pattern) = &self.compiled {
             (self.truncated, self.incomplete) = scan_regex(terminal, pattern, cancelled, |cells| {
                 if self.matches.len() == LIMIT {
@@ -326,6 +331,7 @@ impl Search {
     pub(crate) fn snapshot_for_frame(
         &self,
         frame: &crate::terminal::Snapshot,
+        terminal: &Terminal,
     ) -> Option<SearchSnapshot> {
         let mut result =
             self.snapshot(frame.first_stable_row, frame.rows.len(), frame.alternate)?;
@@ -334,6 +340,8 @@ impl Search {
         if frame.row_epoch != self.match_row_epoch {
             result.match_rows = Arc::default();
             result.selected_row = None;
+        } else if let Some(screen) = frame.bookmark_screen() {
+            result.bookmark = self.match_bookmark(terminal, screen, frame.connection_generation);
         }
         Some(result)
     }
@@ -362,6 +370,7 @@ impl Search {
             selected: self.selected,
             match_rows: self.match_rows.clone(),
             selected_row: self.selected.map(|i| self.matches[i].start().row),
+            bookmark: None,
             truncated: self.truncated,
             visible: visible
                 .enumerate()
