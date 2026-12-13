@@ -11,7 +11,7 @@ use w11term::{
 pub(super) const HELP: &str = concat!(
     "w11term-cli [--pid PID] open-diagnostic --window ID ",
     "--kind cpu-profile|triage-report|triage-comparison-bundle|triage-batch|health-snapshot|health-comparison|health-history|health-oom-evidence|health-history-comparison|health-process-handles|health-process-memory|health-process-memory-history|health-process-memory-history-comparison|health-process-memory-comparison|health-process-storage-history|health-process-storage-comparison|health-log|health-log-comparison|health-log-timeline|syscall-trace|packet-capture",
-    "|group-health-report|group-health-rollout-setup|group-health-check|group-health-watch|group-health-watch-comparison|deployment-evidence|deployment-comparison-bundle|deployment-settings-package|docker-usage-recording ",
+    "|group-health-report|group-health-rollout-setup|group-health-check|group-health-watch|group-health-watch-comparison|deployment-evidence|deployment-comparison-bundle|deployment-settings-package|docker-usage-recording|file-comparison ",
     "--file PATH [--file PATH ...] [--compare-with PATH ...]\n",
     "Syscall capture reports: [--working-report PATH] [--failing-report PATH]\n",
     "CPU or packet capture reports: [--before-report PATH] [--after-report PATH]\n",
@@ -197,6 +197,10 @@ pub(super) fn parse(mut args: impl Iterator<Item = String>) -> Result<Request> {
         "Open a Linux triage batch with one --file PATH"
     );
     let single = paths.len() == 1 && compare_with.is_empty();
+    ensure!(
+        kind != Kind::FileComparison || single,
+        "Open a file or pane comparison with one --file PATH"
+    );
     if side.is_some() {
         ensure!(
             kind == Kind::HealthLogComparison && single,
@@ -244,6 +248,33 @@ pub(super) fn capture_report_arg(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_comparison_opens_a_single_archive_without_a_second_input() -> Result<()> {
+        let base = [
+            "--window",
+            "7",
+            "--kind",
+            "file-comparison",
+            "--file",
+            "saved pair.w11diff",
+        ];
+        let request = parse(base.into_iter().map(str::to_owned))?;
+        let value = serde_json::to_value(request)?;
+        assert_eq!(value["artifact"]["kind"], "file-comparison");
+        assert_eq!(
+            value["artifact"]["paths"],
+            serde_json::to_value([path::absolute("saved pair.w11diff")?])?
+        );
+        for extra in [
+            ["--file", "more.w11diff"],
+            ["--compare-with", "more.w11diff"],
+            ["--side", "before"],
+        ] {
+            assert!(parse(base.into_iter().chain(extra).map(str::to_owned)).is_err());
+        }
+        Ok(())
+    }
 
     #[test]
     fn open_diagnostic_sends_one_triage_batch_manifest() -> Result<()> {

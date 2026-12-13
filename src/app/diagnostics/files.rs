@@ -80,6 +80,7 @@ fn artifact(paths: Vec<PathBuf>) -> Result<Artifact> {
                 Some("strace") => Kind::SyscallTrace,
                 Some("w11log") => Kind::HealthLogComparison,
                 Some("w11timeline") => Kind::HealthLogTimeline,
+                Some("w11diff") => Kind::FileComparison,
                 _ if w11term::ssh::health::log_snapshot::archive::has_magic(path)
                     .unwrap_or(false) =>
                 {
@@ -618,6 +619,7 @@ mod tests {
             ("cpu.collapsed", Kind::CpuProfile),
             ("triage.json", Kind::TriageReport),
             ("comparison.W11TRIAGE", Kind::TriageComparisonBundle),
+            ("captured panes.W11DIFF", Kind::FileComparison),
             ("comparison.W11DEPLOYMENT", Kind::DeploymentComparisonBundle),
             ("fleet.W11ROLLOUT", Kind::DeploymentSettingsPackage),
             ("network.PCAPNG", Kind::PacketCapture),

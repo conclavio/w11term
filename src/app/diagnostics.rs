@@ -482,6 +482,7 @@ fn display_filename(path: &Path) -> String {
 fn artifact_kind(artifact: &Artifact) -> &'static str {
     match artifact.kind {
         Kind::TriageReport => "Linux triage report",
+        Kind::FileComparison => "File or pane comparison",
         Kind::TriageBatch => "Linux triage batch",
         Kind::TriageComparisonBundle => "Linux triage comparison",
         Kind::DeploymentEvidence => "Deployment evidence",
@@ -715,6 +716,10 @@ impl TerminalApp {
 
     fn diagnostic_ticket(&self, kind: Kind) -> Option<Arc<()>> {
         match kind {
+            Kind::FileComparison => self
+                .saved_file_comparison
+                .as_ref()
+                .map(|panel| panel.ticket()),
             Kind::CpuProfile => self.flame_graph.pending.clone(),
             Kind::TriageReport | Kind::TriageBatch | Kind::TriageComparisonBundle => {
                 self.triage.pending.clone()
@@ -1032,7 +1037,8 @@ impl TerminalApp {
             | Kind::HealthProcessMemoryHistoryComparison
             | Kind::HealthProcessStorageComparison
             | Kind::HealthLogComparison
-            | Kind::HealthLogTimeline => {
+            | Kind::HealthLogTimeline
+            | Kind::FileComparison => {
                 return;
             }
         };
@@ -1107,6 +1113,10 @@ impl TerminalApp {
             return;
         }
         match (artifact.kind, artifact.paths.as_slice()) {
+            (Kind::FileComparison, [path]) => {
+                let started = self.open_saved_file_comparison(path.clone(), ctx);
+                self.note_comparison_busy(started);
+            }
             (Kind::DeploymentEvidence, [path]) => {
                 let started = self.open_deployment_bundle_from_path(path.clone(), ctx);
                 self.note_comparison_busy(started);
@@ -1339,6 +1349,9 @@ impl TerminalApp {
     }
 
     pub(super) fn diagnostics_title(&self) -> Option<&'static str> {
+        if let Some(panel) = &self.saved_file_comparison {
+            return Some(panel.title());
+        }
         if let Some(title) = self.health.snapshot_title() {
             return Some(title);
         }
@@ -1562,6 +1575,7 @@ impl TerminalApp {
                 Kind::HealthLog => "SSH log snapshots",
                 Kind::HealthLogComparison => "SSH log comparisons",
                 Kind::HealthLogTimeline => "SSH log timelines",
+                Kind::FileComparison => "File and pane comparisons",
                 Kind::HealthHistoryComparison => "SSH Health history comparisons",
                 Kind::HealthProcessHandles => "SSH process handle reports",
                 Kind::HealthProcessMemory => "SSH process memory reports",

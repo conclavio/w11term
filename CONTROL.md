@@ -363,6 +363,21 @@ The first difference is null for a match or gives a one-based `line` and
 reply omits the text. Add `--save-comparison PATH` to keep both exact captures
 in a new file for **Open saved file comparison…**. Existing files are protected.
 
+Open either a pane or file comparison in a standalone window, or send it to
+an existing window by ID. Both use the archived snapshots without contacting
+the original hosts. The standalone viewer skips the startup profile and
+closes with the comparison.
+
+```powershell
+w11term --open-file-comparison .\check.w11diff
+& $ctl --pid 12345 open-diagnostic --window 1 --kind file-comparison --file .\check.w11diff
+```
+
+The control request waits for the viewer to load the file. It returns
+`comparison: true` on success and an error for invalid files or a busy viewer.
+These opens add the path to **Recent files** in Diagnostics. List those paths
+offline with `w11term-cli list-saved-diagnostics --kind file-comparison`.
+
 By default a completed comparison exits 0. Add `--require-match` for exit 2
 on a difference. A failed capture, read or save exits 1. The exit policy is
 local to the CLI. Raw requests use absolute file paths.
@@ -2367,6 +2382,9 @@ Expanding **CPU** or **Memory** also collects process details. Each ranking show
 In **Disk**, select a mount to scan its allocated space and rank the immediate directories by size. Select a directory to drill down one level, use **Up** to return to its parent, or choose **Mounts** to switch filesystems. Scans use Bash, GNU coreutils, and `findmnt` on the host. They use the SSH account's read access, stay on the selected filesystem, and run only on request. **Stop disk scan** cancels the request. When a time, output, or access limit interrupts the scan, completed directory results remain visible with a **Partial disk scan** label.
 
 ### Open SSH diagnostics
+
+You can also drop a `.w11diff` onto **Diagnostics overview** or use
+**Open saved diagnostic…** to [review a file or pane comparison](#compare-pane-text).
 
 **Recent files** in **Diagnostics overview** remembers the last 12 Linux triage reports, folded CPU profiles, packet captures, or syscall trace sets opened or saved in the Windows app. The list survives app restarts. Use the file actions menu to **Pin** up to 12 entries in a separate section. **Unpin** moves an entry back to recent files. **Copy path** copies the full Windows path. For split syscall traces, **Copy paths** copies one path per line in the original selection order, and reopening loads the same set. Packet captures reopen in the capture panel, where you can choose **Open in Wireshark**. **Forget** removes the entry from the list and leaves the artifact on disk.
 

@@ -306,7 +306,23 @@ try {
             $diff.Contains('changed-after-capture') -and $diff.Contains('build=local-after') -and
             !$diff.Contains('refreshed-output') -and !$diff.Contains('updated-peer')
     }
+    $windowId = ((Control @('list-windows')).windows | Select-Object -First 1).window_id
+    $openPair = @('open-diagnostic','--window',"$windowId",'--kind','file-comparison','--file',$archive)
+    $busy = & $Cli --pid $app.Id @openPair | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 1 -or $busy.ok -or $busy.error -notlike '*busy*') {
+        throw 'An active comparison must stay in place when a script requests a different file'
+    }
     Click 'Close comparison'
+    $null = Wait-Until 'dismiss the active comparison' { !(Find-Element 'Close comparison' $button) }
+    $opened = Open-ComparisonAfterDialog $windowId $archive
+    if ($opened.ExitCode -ne 0 -or !$opened.Reply.ok) { throw "Reopening failed: $($opened.Reply.error)" }
+    Wait-Differences
+    Click 'Use first capture as pane text reference'
+    $null = Wait-Until 'a script-opened archive can still supply a reference in a live window' {
+        Find-Element 'First capture is the pane text reference' $button
+    }
+    Click 'Close comparison'
+    Wait-Focus $local
     Run-PaletteAfterDialog 'Clear pane text reference'
     if (Test-Path -LiteralPath $env:W11TERM_TEST_COPY_FILE) { throw 'Comparison wrote to the clipboard' }
 } catch {

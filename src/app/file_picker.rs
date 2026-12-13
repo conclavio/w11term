@@ -780,6 +780,13 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                             }),
                         ),
                         Kind::SyscallTrace => (w!("Choose failing syscall trace"), None),
+                        Kind::FileComparison => (
+                            w!("Open file or pane comparison"),
+                            Some(COMDLG_FILTERSPEC {
+                                pszName: w!("File and pane comparisons"),
+                                pszSpec: w!("*.w11diff"),
+                            }),
+                        ),
                         Kind::PacketCapture => (
                             w!("Choose after packet capture"),
                             Some(COMDLG_FILTERSPEC {

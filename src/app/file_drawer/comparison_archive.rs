@@ -150,7 +150,7 @@ impl Review {
         StackPanel::new().spacing(6.0).children((sources, changes))
     }
 
-    fn view(&self, panel: &Panel, context: &ViewContext<TerminalApp>) -> View {
+    fn view(&self, panel: &Panel, can_pin: bool, context: &ViewContext<TerminalApp>) -> View {
         let ticket = panel.ticket.clone();
         let view_ticket = ticket.clone();
         let export = |label: &'static str, format| {
@@ -222,7 +222,7 @@ impl Review {
                     "The captured files are identical."
                 },
                 &panel.state,
-                Some(panel),
+                can_pin.then_some(panel),
                 move |action| {
                     Message::SavedFileComparison(Action::Inspect(view_ticket.clone(), action))
                 },
@@ -232,7 +232,7 @@ impl Review {
                 "Save full differences…",
                 comparison_export::Format::TextReport,
             ),
-            if !matches!(panel.source, SourceKind::Archive) {
+            if !matches!(panel.source, SourceKind::Archive(_)) {
                 export(
                     "Save reopenable comparison…",
                     comparison_export::Format::Archive,
@@ -251,7 +251,8 @@ impl Review {
 }
 
 enum SourceKind {
-    Archive,
+    // Only an explicit Diagnostics open participates in Diagnostics history.
+    Archive(Option<PathBuf>),
     HostGroup,
     Pane(Option<Refresh>),
 }
@@ -267,6 +268,21 @@ pub(in crate::app) struct Panel {
 }
 
 impl Panel {
+    pub(in crate::app) fn ticket(&self) -> Arc<()> {
+        self.ticket.clone()
+    }
+
+    pub(in crate::app) fn title(&self) -> &'static str {
+        match self.source {
+            SourceKind::Archive(_) if matches!(&self.review, Some(Ok(r)) if r.archive.is_pane_text()) => {
+                "Saved pane text comparison"
+            }
+            SourceKind::Archive(_) => "Saved file comparison",
+            SourceKind::HostGroup => "SSH file comparison",
+            SourceKind::Pane(_) => "Pane text comparison",
+        }
+    }
+
     fn refreshed(&mut self, result: Result<Arc<Review>, String>) {
         self.busy = false;
         match result {
@@ -307,9 +323,13 @@ impl Panel {
             .keyboard_field(&self.state)
     }
 
-    pub(in crate::app) fn dialog(&self, context: &ViewContext<TerminalApp>) -> Option<View> {
+    pub(in crate::app) fn dialog(
+        &self,
+        can_pin: bool,
+        context: &ViewContext<TerminalApp>,
+    ) -> Option<View> {
         let body = match self.review.as_ref()? {
-            Ok(review) => review.view(self, context),
+            Ok(review) => review.view(self, can_pin, context),
             Err(error) => TextBlock::new()
                 .text(format!("Could not open the comparison. {error}"))
                 .text_wrapping(TextWrapping::Wrap)
@@ -318,20 +338,7 @@ impl Panel {
         let ticket = self.ticket.clone();
         Some(
             ContentDialog::new()
-                .title(match self.source {
-                    SourceKind::Archive
-                        if self
-                            .review
-                            .as_ref()?
-                            .as_ref()
-                            .is_ok_and(|r| r.archive.is_pane_text()) =>
-                    {
-                        "Saved pane text comparison"
-                    }
-                    SourceKind::Archive => "Saved file comparison",
-                    SourceKind::HostGroup => "SSH file comparison",
-                    SourceKind::Pane(_) => "Pane text comparison",
-                })
+                .title(self.title())
                 .close_button_text("Close comparison")
                 .is_open(true)
                 .on_closed(
@@ -408,14 +415,26 @@ impl TerminalApp {
         );
     }
 
+    pub(in crate::app) fn open_saved_file_comparison(
+        &mut self,
+        path: PathBuf,
+        context: &ComponentContext<Self>,
+    ) -> bool {
+        self.start_file_comparison(
+            SourceKind::Archive(Some(path.clone())),
+            move || Review::open(&path).map(Some),
+            context,
+        )
+    }
+
     fn start_file_comparison(
         &mut self,
         source: SourceKind,
         load: impl FnOnce() -> Result<Option<Arc<Review>>> + Send + 'static,
         context: &ComponentContext<Self>,
-    ) {
+    ) -> bool {
         if !self.can_open_window_dialog() {
-            return;
+            return false;
         }
         let ticket = Arc::new(());
         self.saved_file_comparison = Some(Panel {
@@ -435,6 +454,7 @@ impl TerminalApp {
             move |_| ready(load().map_err(|error| format!("{error:#}"))),
             rejected,
         );
+        true
     }
 
     pub(in crate::app) fn saved_file_comparison_action(
@@ -446,7 +466,7 @@ impl TerminalApp {
             Action::Open => {
                 let owner = crate::input::window().map(|window| window.0 as usize);
                 self.start_file_comparison(
-                    SourceKind::Archive,
+                    SourceKind::Archive(None),
                     move || {
                         let owner = owner.context("The window is unavailable")?;
                         file_picker::pick(
@@ -463,10 +483,20 @@ impl TerminalApp {
                 if let Some(panel) = self.saved_file_comparison.as_mut()
                     && Arc::ptr_eq(&panel.ticket, &ticket)
                 {
+                    self.diagnostic_control.finish(&ticket, &result);
                     panel.review = result.transpose();
                     self.keyboard.watch_search_field(panel.keyboard_field());
                     if panel.review.is_none() {
-                        self.close_saved_file_comparison();
+                        self.close_saved_file_comparison(context);
+                    } else if let (SourceKind::Archive(Some(path)), Some(Ok(_))) =
+                        (&panel.source, &panel.review)
+                    {
+                        let path = path.clone();
+                        self.remember_diagnostic(
+                            w11term::diagnostic_history::Kind::FileComparison,
+                            [path],
+                            context,
+                        );
                     }
                 }
             }
@@ -546,7 +576,7 @@ impl TerminalApp {
                     && panel.pinned != Some(side)
                     && let Some(Ok(review)) = &panel.review
                 {
-                    let saved = matches!(panel.source, SourceKind::Archive);
+                    let saved = matches!(panel.source, SourceKind::Archive(_));
                     panel.status = Some(
                         match self.pane_text.pin_snapshot(&review.archive, side, saved) {
                             Ok(message) => {
@@ -613,18 +643,22 @@ impl TerminalApp {
                     .as_ref()
                     .is_some_and(|panel| Arc::ptr_eq(&panel.ticket, &ticket)) =>
             {
-                self.close_saved_file_comparison();
+                self.close_saved_file_comparison(context);
             }
             _ => {}
         }
     }
 
-    fn close_saved_file_comparison(&mut self) {
-        self.saved_file_comparison = None;
+    fn close_saved_file_comparison(&mut self, context: &ComponentContext<Self>) {
+        if let Some(panel) = self.saved_file_comparison.take() {
+            self.diagnostic_control.cancel(&panel.ticket);
+        }
         self.keyboard.watch_search_field(None);
         self.keyboard.set_modal(false);
         if let Some(id) = self.tabs.active_id() {
             self.connection_ui(id);
+        } else if self.diagnostics_title().is_none() {
+            self.close_empty_diagnostics_window(context);
         }
     }
 }

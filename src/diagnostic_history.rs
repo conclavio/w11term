@@ -23,6 +23,7 @@ const LABEL: &str = "recent diagnostics files";
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Kind {
+    FileComparison,
     TriageReport,
     TriageComparisonBundle,
     TriageBatch,
@@ -62,7 +63,8 @@ impl Kind {
     pub fn supports_comparison(self) -> bool {
         !matches!(
             self,
-            Self::TriageComparisonBundle
+            Self::FileComparison
+                | Self::TriageComparisonBundle
                 | Self::TriageBatch
                 | Self::DockerUsageArchive
                 | Self::DockerUsageRecordingArchive

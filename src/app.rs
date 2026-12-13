@@ -2189,7 +2189,9 @@ impl TerminalApp {
             if active {
                 self.close_review = None;
                 self.offline_copies = None;
-                self.saved_file_comparison = None;
+                if let Some(panel) = self.saved_file_comparison.take() {
+                    self.diagnostic_control.cancel(&panel.ticket());
+                }
                 self.saved_folder_comparison = None;
             }
             tab.files.cancel_entry_dialog();
@@ -9483,7 +9485,7 @@ impl Component for TerminalApp {
             views.push(dialog);
         }
         if let Some(panel) = &self.saved_file_comparison {
-            if let Some(dialog) = panel.dialog(context) {
+            if let Some(dialog) = panel.dialog(self.tabs.active_id().is_some(), context) {
                 views.push(KeyedView::new("saved-file-comparison", dialog));
             }
         } else if let Some(panel) = &self.saved_folder_comparison {

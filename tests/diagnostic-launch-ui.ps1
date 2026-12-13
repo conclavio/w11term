@@ -251,6 +251,32 @@ function Open-DiagnosticHistory {
 }
 
 try {
+    $paneCapture = Join-Path $State 'pane output.w11diff'
+    $fileCapture = Join-Path $State 'file changes.w11diff'
+    $pair = @{
+        format = 'w11term-pane-comparison'; version = 1
+        before = @{ label = 'Saved first'; text = 'release A' }
+        after = @{ label = 'Saved second'; text = 'release B' }
+    }
+    [IO.File]::WriteAllText($paneCapture, ($pair | ConvertTo-Json))
+    $pair.format = 'w11term-file-comparison'
+    [IO.File]::WriteAllText($fileCapture, ($pair | ConvertTo-Json))
+    Open-Artifact @('--open-file-comparison','"pane output.w11diff"') 'Saved pane text comparison'
+    $null = Wait-Until 'both captured sides open without the startup profile' {
+        (Find-Element 'Text differences') -and (Find-Element 'Saved first') -and (Find-Element 'Saved second')
+    }
+    if (Find-Element 'Use first capture as pane text reference' $button) { throw 'A standalone viewer cannot retain a pin' }
+    $history = Join-Path $env:W11TERM_DATA_DIR 'recent-diagnostics.json'
+    $null = Wait-Until 'only the comparison path is saved in Diagnostics' {
+        if (![IO.File]::Exists($history)) { return }
+        $raw = [IO.File]::ReadAllText($history)
+        $item = ($raw | ConvertFrom-Json).entries[0]
+        $item.kind -ceq 'file-comparison' -and $item.paths[0] -eq $paneCapture -and !$raw.Contains('release A')
+    }
+    Invoke-Button (Find-Element 'Close comparison' $button)
+    if (!$app.WaitForExit(5000) -or $app.ExitCode -ne 0) { throw 'Closing a standalone comparison left an empty window' }
+    Close-Artifact
+
     Open-Artifact @('--open-cpu-profile','"saved CPU.folded"') 'CPU flame graph'
     $null = Wait-Until 'the saved profile fills the window' {
         $chart = Find-Element 'CPU flame graph chart'
@@ -513,6 +539,26 @@ try {
         }
         $foreground = [FixtureMessages]::GetForegroundWindow()
         $open = @('open-diagnostic','--window',"$windowId")
+        $details = Control ($open + @('--kind','file-comparison','--file',$fileCapture))
+        if ($details.window_id -ne $windowId -or $details.kind -cne 'file-comparison' -or !$details.comparison) {
+            throw 'Control did not report the saved file comparison'
+        }
+        $null = Wait-Until 'file comparison over an existing diagnostic' { Find-Element 'Text differences' }
+        if ($foreground -ne $window -and [FixtureMessages]::GetForegroundWindow() -eq $window) {
+            throw 'Opening a comparison activated the window'
+        }
+        Invoke-Button (Find-Element 'Close comparison' $button)
+        $null = Wait-Until 'the previous viewer stays open' { !(Find-Element 'Close comparison' $button) -and (Find-Element 'The folded stacks file has no samples') }
+        $badPair = Join-Path $State 'broken.w11diff'
+        [IO.File]::WriteAllText($badPair, '{}')
+        $invalid = Open-ComparisonAfterDialog $windowId $badPair
+        if ($invalid.ExitCode -ne 1 -or $invalid.Reply.ok -or $invalid.Reply.error -notlike '*Invalid saved file comparison*') {
+            throw "Unexpected result for a malformed comparison: $($invalid | ConvertTo-Json)"
+        }
+        Invoke-Button (Wait-Until 'dismiss failed comparison' { Find-Element 'Close comparison' $button })
+        $null = Wait-Until 'invalid comparison dismissed' { !(Find-Element 'Close comparison' $button) }
+        if ([IO.File]::ReadAllText($history).Contains('broken.w11diff')) { throw 'A failed open changed history' }
+        $foreground = [FixtureMessages]::GetForegroundWindow()
         $details = Control ($open + @('--kind','cpu-profile','--file',(Join-Path $State 'baseline CPU.folded'),
             '--compare-with',(Join-Path $State 'candidate CPU.folded')))
         if ($details.window_id -ne $windowId -or $details.kind -cne 'cpu-profile' -or !$details.comparison) {
@@ -856,6 +902,17 @@ try {
     $null = Press-FocusedKey 13
     $null = Wait-Until 'Enter closes the history picker' { !(Find-Element 'Search saved diagnostics') }
     Wait-ExcerptComparison
+    Invoke-Button (Find-Element 'Return to diagnostics overview' $button)
+    [IO.File]::WriteAllText($dropFixture, (ConvertTo-Json -InputObject @($paneCapture) -Compress))
+    Invoke-Button (Wait-Until 'drop a pane comparison' { Find-Element 'Drop fixture diagnostic' $button })
+    $null = Wait-Until 'the dropped archive shows its two saved sides' {
+        (Find-Element 'Saved first') -and (Find-Element 'Saved second') -and (Find-Element 'Text differences')
+    }
+    Invoke-Button (Find-Element 'Close comparison' $button)
+    $null = Wait-Until 'return to the overview after a drop' {
+        !(Find-Element 'Close comparison' $button) -and (Find-Element 'Drop fixture diagnostic' $button) -and
+            (Find-Element 'More diagnostic file actions' $button)
+    }
     if ((Control @('list')).sessions.Count -ne 0) { throw 'Reopening diagnostics created a shell' }
 } finally {
     Close-Artifact

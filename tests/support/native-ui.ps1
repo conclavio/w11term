@@ -314,6 +314,14 @@ function Control([string[]]$Command) {
     if ($LASTEXITCODE -ne 0 -or -not $reply.ok) { throw "Control request failed: $Command $($reply.error)" }
     return $reply.result
 }
+function Open-ComparisonAfterDialog([int]$WindowId, [string]$Path) {
+    # WinUI can remove the dialog buttons before delivering its Closed callback.
+    Wait-Until 'the previous comparison to finish closing' {
+        $reply = & $Cli --pid $app.Id open-diagnostic --window $WindowId --kind file-comparison --file $Path | ConvertFrom-Json
+        if ($LASTEXITCODE -eq 1 -and $reply.error -like 'The window is busy*') { return }
+        [pscustomobject]@{ ExitCode = $LASTEXITCODE; Reply = $reply }
+    }
+}
 function Get-PaneCellHeight([int]$Pane) {
     $geometry = Control @('inspect','--pane',"$Pane")
     if ($geometry.dpi -gt 0 -and $geometry.rows -gt 0 -and $geometry.pixel_height -gt 0) {
