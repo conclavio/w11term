@@ -1623,6 +1623,7 @@ pub struct TerminalApp {
     saving_profile_shortcut: bool,
     choosing_powershell_folder: bool,
     profile_filter: String,
+    profile_filter_watch: std::cell::OnceCell<Arc<()>>,
     profile_search_help: bool,
     settings_filter: String,
     settings_search_help: bool,
@@ -3260,13 +3261,27 @@ impl TerminalApp {
             ));
         }
         let query = command_palette::query::Query::profiles(&self.profile_filter);
+        let counts = query.needs_profile_panes().then(|| {
+            if self.picker.is_none() {
+                self.watch_window_search(
+                    tab_windows::SearchScope::Panes,
+                    self.profile_filter_watch.get_or_init(|| Arc::new(())),
+                );
+            }
+            self.profile_pane_counts()
+        });
         let has_filter = !query.is_empty();
         let mut rows = Vec::with_capacity(order.len());
         for (index, name) in order.iter().enumerate() {
             let ssh = self.catalog.profiles.get(name);
             let endpoint = ssh.map(profile_query::address);
             let details = endpoint.as_deref().unwrap_or("Local");
-            let state = command_palette::query::ProfileState::new(&self.catalog, name);
+            let mut state = command_palette::query::ProfileState::new(&self.catalog, name);
+            state.open_panes = counts
+                .as_ref()
+                .and_then(|counts| counts.get(name))
+                .copied()
+                .unwrap_or_default();
             if has_filter && query.rank_profile(state, name, details).is_none() {
                 continue;
             }
@@ -3309,6 +3324,9 @@ impl TerminalApp {
                 .content(FontIcon::new().glyph(pin_glyph))
                 .tooltip_with(title_tools::below(pin_action));
             let mut label = format!("{name} · {details}");
+            if state.open_panes > 0 {
+                label.push_str(&format!(" · {} open", state.open_panes));
+            }
             for tag in query.profile_labels(state) {
                 label.push_str(" · ");
                 label.push_str(tag);
@@ -3446,6 +3464,7 @@ impl TerminalApp {
         Ok(true)
     }
     fn sync_selection(&mut self, context: &ComponentContext<Self>) {
+        self.profile_filter_watch.take();
         if let Some(switcher) = &mut self.switcher
             && !switcher.reconcile(&self.tabs)
         {
@@ -6266,6 +6285,7 @@ impl Component for TerminalApp {
             saving_profile_shortcut: false,
             choosing_powershell_folder: false,
             profile_filter: String::new(),
+            profile_filter_watch: Default::default(),
             profile_search_help: false,
             settings_filter: String::new(),
             settings_search_help: false,
@@ -8627,6 +8647,7 @@ impl Component for TerminalApp {
                     Some(Page::Settings(None))
                 ) {
                     self.profile_filter = query;
+                    self.profile_filter_watch.take();
                 }
             }
             Message::ToggleProfileSearchHelp => {
@@ -8643,6 +8664,7 @@ impl Component for TerminalApp {
                     Some(Page::Settings(None))
                 ) {
                     self.settings_filter = query;
+                    self.profile_filter_watch.take();
                 }
             }
             Message::ToggleSettingsSearchHelp => {

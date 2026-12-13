@@ -515,7 +515,21 @@ function Test-ProfileInNewWindow {
     # though this picker normally launches an additional window.
     $field = Open-ProfileWindowPicker $origin
     $window = $origin
-    $field.GetCurrentPattern($value).SetValue('window-ssh')
+    $field.GetCurrentPattern($value).SetValue('is:multiple type:local destination')
+    $null = Wait-Until 'one existing PowerShell pane does not count as multiple' {
+        Find-Here $origin 'No matching profiles'
+    }
+    $extra = Control @('open','--window',"$($local.window_id)",'--profile','Destination PowerShell')
+    $null = Wait-Until 'a second PowerShell in another window adds a match without typing' {
+        Find-Here $origin 'Find 2 open panes for Destination PowerShell'
+    }
+    $null = Control @('close-pane','--pane',"$($extra.pane)")
+    $null = Wait-Until 'closing the sibling removes the match without clearing the filter' {
+        (Find-Here $origin 'No matching profiles') -and
+            $field.GetCurrentPattern($value).Current.Value -ceq 'is:multiple type:local destination'
+    }
+    Expect-Focus $origin $ssh.id 'Changes to other windows keep the profile picker active'
+    $field.GetCurrentPattern($value).SetValue('is:multiple window-ssh')
     $null = Wait-Until 'the profile count includes the sibling login' {
         Find-Here $origin 'Find 2 open panes for window-ssh'
     }

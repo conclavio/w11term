@@ -455,6 +455,8 @@ pub struct TabAddress {
 #[derive(Default)]
 pub(super) struct CommandResults {
     pub(super) rows: Vec<Row>,
+    // Keep the count, the highlighted text and the filtered rows on one snapshot.
+    profile_panes: BTreeMap<String, usize>,
     // Window identity stays stable when its best matching background tab changes.
     pub(super) window_matches: BTreeMap<u64, TabId>,
     // Keep the best matching split separate from the stable tab command ID.
@@ -750,12 +752,13 @@ fn filter_commands(rows: Vec<Row>, query: &str) -> Vec<Row> {
     matches.into_iter().map(|(_, row)| row).collect()
 }
 
-pub(super) fn profile_search_rows(
+pub(super) fn profile_results(
     catalog: &Profiles,
     destination: ProfileDestination,
     query: &str,
     login: Option<&profile_query::Login>,
-) -> Vec<Row> {
+    profile_panes: BTreeMap<String, usize>,
+) -> CommandResults {
     let pattern = query::Query::profiles(query);
     let query = query.trim().to_lowercase();
     let mut matches = Vec::new();
@@ -772,7 +775,8 @@ pub(super) fn profile_search_rows(
         }
         let details = endpoint.as_deref().unwrap_or("Local");
         let folded_name = name.to_lowercase();
-        let state = query::ProfileState::new(catalog, name);
+        let mut state = query::ProfileState::new(catalog, name);
+        state.open_panes = profile_panes.get(name).copied().unwrap_or_default();
         if let Some(rank) = pattern.rank_profile(state, name, details) {
             matches.push((
                 (rank, folded_name != query, !folded_name.starts_with(&query)),
@@ -786,7 +790,11 @@ pub(super) fn profile_search_rows(
         }
     }
     matches.sort_by_key(|(rank, _)| *rank);
-    matches.into_iter().map(|(_, row)| row).collect()
+    CommandResults {
+        rows: matches.into_iter().map(|(_, row)| row).collect(),
+        profile_panes,
+        ..CommandResults::default()
+    }
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -2497,7 +2505,7 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
             "Profile search syntax",
             [
                 "F4 finds open panes. Ctrl+Shift+C copies the SSH address. Ctrl+Enter edits.",
-                "Use type:ssh or type:local, is:pinned, is:startup, has:jump or color:blue.",
+                "Try is:open, is:multiple, is:pinned, is:startup, type:ssh, type:local, has:jump or color:blue.",
                 "Try auth:key, auth:agent, auth:certificate, auth:password, auth:vault, auth:interactive or auth:none.",
                 "^fleet :2222$ !staging matches Fleet names on port 2222 and excludes staging.",
                 "north | west matches either term. 'is:pinned searches for those literal words.",
@@ -3277,7 +3285,6 @@ pub(super) fn view(
         ));
     }
     let recent_end = pinned_count + recent_count;
-    let open_panes = mode.is_profiles().then(|| app.profile_pane_counts());
     for (index, row) in rows.iter().enumerate().skip(first).take(page) {
         if recent_end > 0 && (index == first || index == pinned_count || index == recent_end) {
             let section = if index < pinned_count {
@@ -3301,8 +3308,14 @@ pub(super) fn view(
         let [label_highlights, chord_highlights] =
             pattern.as_ref().map_or_else(Default::default, |query| {
                 if let CommandId::LaunchProfile(_, name, endpoint) = &row.id {
+                    let mut state = query::ProfileState::new(&app.catalog, name);
+                    state.open_panes = commands
+                        .profile_panes
+                        .get(name)
+                        .copied()
+                        .unwrap_or_default();
                     let [mut label, details] = query.profile_highlights(
-                        query::ProfileState::new(&app.catalog, name),
+                        state,
                         name,
                         endpoint.as_deref().unwrap_or("Local"),
                     );
@@ -3425,13 +3438,9 @@ pub(super) fn view(
             )
         };
         let profile_target = match &row.id {
-            CommandId::LaunchProfile(_, name, endpoint) => Some((
-                name.as_str(),
-                open_panes
-                    .as_ref()
-                    .and_then(|counts| counts.get(&(name.clone(), endpoint.clone())))
-                    .copied(),
-            )),
+            CommandId::LaunchProfile(_, name, _) => {
+                Some((name.as_str(), commands.profile_panes.get(name).copied()))
+            }
             CommandId::ReviewRecentAddress(_, endpoint) => Some((
                 row.label.as_str(),
                 endpoint
@@ -4214,6 +4223,15 @@ mod tests {
         );
     }
 
+    fn profile_search_rows(
+        catalog: &Profiles,
+        destination: ProfileDestination,
+        query: &str,
+        login: Option<&profile_query::Login>,
+    ) -> Vec<Row> {
+        profile_results(catalog, destination, query, login, BTreeMap::new()).rows
+    }
+
     #[test]
     fn matching_profiles_keep_an_exact_login_scope_even_when_the_query_is_cleared() {
         let mut catalog = Profiles::default();
@@ -4243,6 +4261,21 @@ mod tests {
         let login = profile_query::Login::parse("ssh://pilot%2Bred@[2001:db8::2]:2222/").unwrap();
         let search = |q| profile_search_rows(&catalog, ProfileDestination::Tab, q, Some(&login));
         assert_eq!(search("").len(), 2);
+        let counts = [
+            ("West fleet".into(), 2),
+            ("East fleet".into(), 1),
+            ("West admin".into(), 2),
+        ]
+        .into();
+        let matched = profile_results(
+            &catalog,
+            ProfileDestination::Tab,
+            "is:multiple",
+            Some(&login),
+            counts,
+        );
+        assert_eq!(matched.rows.len(), 1);
+        assert!(matched.rows[0].label.starts_with("West fleet · "));
         assert_eq!(search("wstflt :2222$").len(), 1);
         assert!(search("admin | dev | port | local").is_empty());
         assert_eq!(

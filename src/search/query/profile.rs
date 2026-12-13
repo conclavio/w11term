@@ -4,6 +4,7 @@ use crate::options::{Authentication, Profiles, TabColor};
 
 #[derive(Clone, Copy)]
 pub struct ProfileState<'a> {
+    pub open_panes: usize,
     pinned: bool,
     startup: bool,
     color: TabColor,
@@ -16,6 +17,7 @@ impl<'a> ProfileState<'a> {
         let ssh = catalog.profiles.get(name);
         Self {
             pinned: catalog.pinned_profiles.contains(name),
+            open_panes: 0,
             startup: catalog.startup_profile.as_deref() == Some(name),
             color: ssh
                 .map(|s| s.tab_color)
@@ -29,6 +31,8 @@ impl<'a> ProfileState<'a> {
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum Filter {
+    Open,
+    Multiple,
     Pinned,
     Startup,
     Color(TabColor),
@@ -47,6 +51,8 @@ pub(super) enum Filter {
 impl Filter {
     pub(super) fn parse(text: &str) -> Option<Self> {
         Some(match text {
+            "is:open" => Self::Open,
+            "is:multiple" => Self::Multiple,
             "is:pinned" => Self::Pinned,
             "is:startup" => Self::Startup,
             "type:ssh" => Self::Ssh,
@@ -72,6 +78,8 @@ impl Filter {
 
     pub(super) fn matches(self, profile: ProfileState<'_>) -> bool {
         match self {
+            Self::Open => profile.open_panes > 0,
+            Self::Multiple => profile.open_panes > 1,
             Self::Pinned => profile.pinned,
             Self::Startup => profile.startup,
             Self::Color(color) => color == profile.color,
@@ -98,6 +106,8 @@ impl Filter {
 
     fn label(self) -> &'static str {
         match self {
+            Self::Open => "Open",
+            Self::Multiple => "Multiple panes",
             Self::Pinned => "Pinned",
             Self::Startup => "Startup",
             Self::Color(TabColor::None) => "No color",
@@ -123,6 +133,15 @@ impl Query {
             fuzzy::can_abbreviate_name,
             Syntax::Profiles,
         )
+    }
+
+    pub fn needs_profile_panes(&self) -> bool {
+        self.groups.iter().flatten().any(|term| {
+            matches!(
+                term.mode,
+                MatchMode::Profile(Filter::Open | Filter::Multiple)
+            )
+        })
     }
 
     pub fn rank_profile(
@@ -156,7 +175,8 @@ impl Query {
             if let MatchMode::Profile(filter) = term.mode
                 && !term.excluded
                 && filter.matches(profile)
-                && !matches!(filter, Filter::Local | Filter::Ssh)
+                // The adjacent pane count already shows these matches.
+                && !matches!(filter, Filter::Local | Filter::Ssh | Filter::Open | Filter::Multiple)
                 && !labels.contains(&filter.label())
             {
                 labels.push(filter.label());
@@ -216,6 +236,25 @@ mod tests {
         let [label, endpoint] = query.profile_highlights(profile, name, "ops@service:22");
         assert_eq!(label, [0..1, 1..2]);
         assert_eq!(endpoint, [11..12, 12..13, 13..14]);
+    }
+
+    #[test]
+    fn open_profile_filters_use_the_count_and_respect_query_operators() {
+        let catalog = Profiles::default();
+        let found = |text, count| {
+            let query = Query::profiles(text);
+            let mut profile = ProfileState::new(&catalog, "is:open");
+            profile.open_panes = count;
+            query.rank_profile(profile, "is:open", "Local").is_some()
+        };
+        assert!(!found("is:open", 0));
+        assert!(found("!is:open", 0));
+        assert!(found("is:open !is:multiple", 1));
+        assert!(!found("is:multiple", 1));
+        assert!(found("is:pinned | is:multiple", 2));
+        assert!(Query::profiles("!is:open").needs_profile_panes());
+        assert!(!Query::profiles("'is:open").needs_profile_panes());
+        assert!(found("'is:open", 0));
     }
 
     #[test]

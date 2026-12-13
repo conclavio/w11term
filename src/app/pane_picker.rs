@@ -1563,6 +1563,14 @@ impl TerminalApp {
                 self.picker.as_mut().unwrap()._scope_timer = timer;
                 self.refresh_open_commands();
             }
+            Some(SearchScope::Panes)
+                if matches!(
+                    self.picker.as_ref().map(|p| p.mode),
+                    Some(Mode::Commands(Search::Profiles(_)))
+                ) =>
+            {
+                self.refresh_open_commands();
+            }
             Some(SearchScope::Panes) => self.refresh_window_pane_search(ctx),
             None => {}
         }
@@ -2068,7 +2076,13 @@ impl TerminalApp {
                     Vec::new()
                 } else {
                     let login = self.picker.as_ref().and_then(Picker::profile_login);
-                    command_palette::profile_search_rows(&self.catalog, destination, query, login)
+                    return command_palette::profile_results(
+                        &self.catalog,
+                        destination,
+                        query,
+                        login,
+                        self.profile_pane_counts(),
+                    );
                 }
             }
             Mode::Commands(command_palette::Search::Bookmarks(origin, screen)) => {

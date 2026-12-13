@@ -109,21 +109,14 @@ impl SearchPane {
 }
 
 impl TerminalApp {
-    pub(in crate::app) fn profile_pane_counts(&self) -> BTreeMap<(String, Option<String>), usize> {
+    pub(in crate::app) fn profile_pane_counts(&self) -> BTreeMap<String, usize> {
         let local = self.pane_search_entries();
         let siblings = self.sibling_pane_search_entries();
-        let mut counts = BTreeMap::new();
-        for pane in local
+        let keys = local
             .iter()
             .chain(siblings.iter().flat_map(|w| w.entries.iter()))
-        {
-            if let Some((name, endpoint)) = pane.choice.profile_key() {
-                *counts
-                    .entry((name.to_owned(), endpoint.map(str::to_owned)))
-                    .or_default() += 1;
-            }
-        }
-        counts
+            .filter_map(|pane| pane.choice.profile_key());
+        profile_query::pane_counts(&self.catalog, keys)
     }
 
     pub(super) fn filtered_pane_choices(

@@ -261,7 +261,9 @@ try {
     # from this scoped search must restore the original launch destination.
     Press-Key 0x7e
     $field = Wait-PickerEditor 'Search profiles to split right' 'the split launcher for open panes'
-    $field.GetCurrentPattern($value).SetValue('fltnrth')
+    $field.GetCurrentPattern($value).SetValue('!is:open fltnrth')
+    $null = Wait-Until 'the closed profile filter excludes the open login' { Find-Element 'No matching profiles' }
+    $field.GetCurrentPattern($value).SetValue('is:multiple fltnrth')
     $openNorth = 'Find 2 open panes for Fleet North'
     $null = Wait-Until 'the SSH count includes both the tab and the split' {
         Find-Element $openNorth $button -Visible
@@ -279,7 +281,7 @@ try {
     }
     Press-Key 27
     $field = Wait-PickerEditor 'Search profiles to split right' 'Escape returns to the same split launcher'
-    if ($field.GetCurrentPattern($value).Current.Value -cne 'fltnrth') { throw 'Lost the original profile filter' }
+    if ($field.GetCurrentPattern($value).Current.Value -cne 'is:multiple fltnrth') { throw 'Lost the original profile filter' }
     Wait-Focus $below
     Invoke-Button (Wait-Until 'open the SSH panes by count' { Find-Element $openNorth $button -Visible })
     $field = Wait-PickerEditor 'Find pane' 'filter existing SSH panes by location'
@@ -321,7 +323,11 @@ try {
     $null = Wait-Until 'Settings uses the same SSH constraints as the picker' {
         (Find-Element 'Edit profile Fleet 01' $button) -and !(Find-Element 'Edit profile Fleet North' $button)
     }
-    $profileQuery = "fltnrth ^test@127.0.0.1 :$port" + '$ !local type:ssh !is:pinned'
+    $filter.GetCurrentPattern($value).SetValue('type:ssh is:multiple')
+    $null = Wait-Until 'Settings includes the SSH pane count beside the matching profile' {
+        (Find-Element "$north${dot}2 open") -and !(Find-Element 'Edit profile Fleet 01' $button)
+    }
+    $profileQuery = "fltnrth ^test@127.0.0.1 :$port" + '$ !local type:ssh !is:pinned is:open'
     $filter.GetCurrentPattern($value).SetValue($profileQuery)
     $null = Wait-Until 'the compound profile query finds only Fleet North' {
         (Find-Element 'Edit profile Fleet North' $button) -and

@@ -93,9 +93,57 @@ pub(super) fn address(ssh: &SshOptions) -> String {
     host_groups::ssh_address(&ssh.user, &ssh.host, ssh.port)
 }
 
+/// A profile can be edited or replaced with a different backend while the old pane lives on.
+pub(super) fn pane_counts<'a>(
+    catalog: &Profiles,
+    keys: impl Iterator<Item = (&'a str, Option<&'a str>)>,
+) -> std::collections::BTreeMap<String, usize> {
+    let mut counts = std::collections::BTreeMap::new();
+    for (name, endpoint) in keys {
+        let matches = match endpoint {
+            Some(endpoint) => catalog
+                .profiles
+                .get(name)
+                .is_some_and(|ssh| address(ssh) == endpoint),
+            None => catalog.local.contains_key(name),
+        };
+        if matches {
+            *counts.entry(name.to_owned()).or_default() += 1;
+        }
+    }
+    counts
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn counts_follow_both_profile_name_and_saved_ssh_destination() {
+        let mut catalog = Profiles::default();
+        catalog.profiles.insert(
+            "Ops".into(),
+            SshOptions::from_destination("user@host:2222").unwrap(),
+        );
+        catalog.local.insert(
+            "Shell".into(),
+            serde_json::from_value(serde_json::json!({"executable":"pwsh.exe"})).unwrap(),
+        );
+        let matches = pane_counts(
+            &catalog,
+            [
+                ("Ops", Some("user@host:22")),
+                ("Ops", Some("user@host:2222")),
+                ("Alias", Some("user@host:2222")),
+                ("Ops", None),
+                ("Shell", Some("user@host:2222")),
+                ("Shell", None),
+                ("Ops", Some("user@host:2222")),
+            ]
+            .into_iter(),
+        );
+        assert_eq!(matches, [("Ops".into(), 2), ("Shell".into(), 1)].into());
+    }
 
     #[test]
     fn only_offer_saved_logins_when_the_form_has_a_match_besides_itself() {
