@@ -137,12 +137,10 @@ impl Picker {
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         let launch = self.launch.clone();
-        Button::new()
-            .style(ButtonStyle::Subtle)
-            .horizontal_alignment(HorizontalAlignment::Right)
+        title_tools::button("Save results as JSON…")
             .is_enabled(app.export.pending.is_none() && !self.commands.rows.is_empty())
             .on_click(ctx.callback(move |_| Message::WindowHistory(Action::Save(launch.clone()))))
-            .content("Save results as JSON…")
+            .content(FontIcon::new().glyph("\u{e74e}"))
             .tooltip_with(title_tools::below("Save history results · Ctrl+S"))
     }
 }

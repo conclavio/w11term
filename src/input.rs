@@ -342,6 +342,7 @@ pub enum Shortcut {
     PickerCopyTabAddress,
     PickerCopyPaneAddress,
     PickerComparePane,
+    PickerCompareCommand,
     PickerSearchHelp,
     PickerPinAction,
     PickerFollowLog,
@@ -2052,6 +2053,9 @@ impl State {
                     (PickerStage::PaneSearch, 0x0d) if modifiers() == KeyModifiers::CTRL => {
                         Shortcut::PickerComparePane
                     }
+                    (PickerStage::CommandHistory, 0x0d) if modifiers() == KeyModifiers::CTRL => {
+                        Shortcut::PickerCompareCommand
+                    }
                     (PickerStage::TextSearch, 0x0d) if modifiers() == KeyModifiers::CTRL => {
                         Shortcut::PickerTextList
                     }
@@ -3489,8 +3493,9 @@ mod tests {
     }
 
     #[test]
-    fn only_find_pane_compares_once_with_ctrl_enter() {
+    fn pane_and_command_search_compare_once_with_ctrl_enter() {
         assert_picker_ctrl_enter(PickerStage::PaneSearch, Shortcut::PickerComparePane);
+        assert_picker_ctrl_enter(PickerStage::CommandHistory, Shortcut::PickerCompareCommand);
         assert_picker_ctrl_enter(PickerStage::PaneDestination, Shortcut::PickerAccept);
     }
 

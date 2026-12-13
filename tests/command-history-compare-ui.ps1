@@ -78,11 +78,40 @@ try {
         !$recent.output_available -or !$earlier.output_available -or $raw -match 'old result|new result|unchanged') {
         throw "History report changed the captures or included output text: $raw"
     }
+    $valuePattern = [System.Windows.Automation.ValuePattern]::Pattern
+    Wait-ForHistoryText 'picker sees the reference selected in pane history' {
+        (Find-Element $referenceHeading) -and (Find-Element 'Compare with reference' $button).Current.IsEnabled
+    }
+    Click 'Clear reference'
+    $field = Find-Element 'Search commands across panes' $edit
+    $field.GetCurrentPattern($valuePattern).SetValue('old result')
+    Wait-ForHistoryText 'only the earlier SSH capture matches' {
+        (Find-Element $beforeRow $button) -and !(Find-Element $afterRow $button)
+    }
+    Click 'Use output as reference'
+    Wait-ForHistoryText 'the picker keeps the reference and refuses a self-comparison' {
+        (Find-Element $referenceHeading) -and !(Find-Element 'Compare with reference' $button).Current.IsEnabled
+    }
+    $field.GetCurrentPattern($valuePattern).SetValue('new result')
+    Wait-ForHistoryText 'the second capture remains comparable after filtering out the first' {
+        (Find-Element $afterRow $button) -and !(Find-Element $beforeRow $button) -and
+            (Find-Element 'Compare with reference' $button).Current.IsEnabled
+    }
+    Click 'Compare with reference'
+    Wait-ForHistoryText 'direct search comparison uses the two distinct captures' {
+        (Find-Element 'Command output differences') -and (Find-Element $referenceHeading) -and
+            (Find-Element "Removed line 2${dot}old result") -and (Find-Element "Added line 2${dot}new result")
+    }
+    Click 'Back to search results'
+    $field = Wait-PickerEditor 'Search commands across panes' 'restored command output comparison'
+    Wait-ForHistoryText 'return restores the filter, output matches and reference' {
+        $field.GetCurrentPattern($valuePattern).Current.Value -ceq 'new result' -and
+            (Find-Element $afterRow $button) -and (Find-Element $referenceHeading)
+    }
     Press-Key 0x1b
-    $null = Wait-Until 'Escape closes the history search after saving' { !(Find-Element 'Search commands across panes') }
+    $null = Wait-Until 'Escape closes the restored history picker' { !(Find-Element 'Search commands across panes') }
     Wait-Focus $after
     Run-Palette 'Command history'
-    $valuePattern = [System.Windows.Automation.ValuePattern]::Pattern
     (Search-Control).GetCurrentPattern($valuePattern).SetValue('no-such-captured-command')
     Wait-ForHistoryText 'the history model applies the nonmatching query' { Find-Element 'No matching commands' }
     (Search-Control).GetCurrentPattern($valuePattern).SetValue('CHECK result')

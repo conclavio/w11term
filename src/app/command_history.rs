@@ -13,8 +13,8 @@ pub use compare::Request as CompareRequest;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct OutputCapture {
-    pane: u64,
-    link: CommandLink,
+    pub(super) pane: u64,
+    pub(super) link: CommandLink,
 }
 
 pub(super) struct HistoryPage {
@@ -1248,7 +1248,7 @@ impl TerminalApp {
 
     pub(super) fn history_view(&self, page: &HistoryPage, ctx: &ViewContext<Self>) -> View {
         if let Some(comparison) = &page.comparison {
-            return self.history_comparison_view(page.pane, comparison, ctx);
+            return self.history_comparison_view(page, comparison, ctx);
         }
         let pane = page.pane;
         let action = move |request| Message::History(Action::InPane(pane, request));

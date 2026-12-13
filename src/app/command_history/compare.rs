@@ -29,14 +29,21 @@ pub(super) struct Panel {
 }
 
 impl TerminalApp {
-    fn capture_output(&self, capture: OutputCapture) -> Option<Arc<CompletedCommand>> {
+    pub(in crate::app) fn capture_output(
+        &self,
+        capture: OutputCapture,
+    ) -> Option<Arc<CompletedCommand>> {
         self.history_frame(capture.pane)?
             .command_for_link(capture.link)
             .filter(|command| command.output.is_ok())
             .cloned()
     }
 
-    fn capture_heading(&self, capture: OutputCapture, entry: &CompletedCommand) -> String {
+    pub(in crate::app) fn capture_heading(
+        &self,
+        capture: OutputCapture,
+        entry: &CompletedCommand,
+    ) -> String {
         let label = self
             .tab_for_pane(capture.pane)
             .and_then(|id| self.tabs.get(id))
@@ -323,10 +330,11 @@ impl TerminalApp {
 
     pub(super) fn history_comparison_view(
         &self,
-        pane: u64,
+        history: &HistoryPage,
         panel: &Panel,
         ctx: &ViewContext<Self>,
     ) -> View {
+        let pane = history.pane;
         let request = Arc::clone(&panel.request);
         let save_request = Arc::clone(&panel.request);
         let review_request = Arc::clone(&panel.request);
@@ -341,9 +349,27 @@ impl TerminalApp {
             .rows([GridLength::Auto, GridLength::STAR])
             .children((
                 StackPanel::new().spacing(6.0).children((
-                    TextBlock::new()
-                        .font_size(24.0)
-                        .text("Command output differences"),
+                    Grid::new()
+                        .columns([GridLength::STAR, GridLength::Auto])
+                        .children((
+                            TextBlock::new()
+                                .font_size(24.0)
+                                .text_wrapping(TextWrapping::Wrap)
+                                .text("Command output differences"),
+                            if history.window_search.is_some() {
+                                Button::new()
+                                    .grid_column(1)
+                                    .on_click(ctx.callback(move |_| {
+                                        Message::History(Action::InPane(
+                                            pane,
+                                            HistoryAction::ReturnToWindowSearch,
+                                        ))
+                                    }))
+                                    .content("Back to search results")
+                            } else {
+                                View::empty()
+                            },
+                        )),
                     TextBlock::new()
                         .text(format!("Reference · {}", panel.before))
                         .text_wrapping(TextWrapping::Wrap),

@@ -1,5 +1,7 @@
 use super::*;
-use command_history::{HistoryOrder, ORDER_OPTIONS, STATUS_OPTIONS, WindowHistoryOptions};
+use command_history::{
+    HistoryOrder, ORDER_OPTIONS, OutputCapture, STATUS_OPTIONS, WindowHistoryOptions,
+};
 use std::ops::Range;
 use w11term::control::CommandStatus;
 use w11term::events::CommandLink;
@@ -20,6 +22,8 @@ pub enum Action {
     Ready(Arc<()>, Option<Report>),
     Save(Arc<()>),
     Manual(Arc<()>, Selection),
+    Compare(Arc<()>, Selection, Option<OutputCapture>),
+    ClearReference(Arc<()>, OutputCapture),
 }
 
 pub enum Edit {
@@ -186,36 +190,81 @@ impl Picker {
 
     pub(in crate::app) fn window_history_actions(
         &self,
-        narrow: bool,
         app: &TerminalApp,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         let launch = self.launch.clone();
-        let target = self
-            .selected_window_command()
-            .map(|(target, _)| target)
-            .filter(|&(pane, link)| app.captured_reference_query(pane, link).is_some());
-        StackPanel::new()
-            .orientation(if narrow {
-                Orientation::Vertical
-            } else {
-                Orientation::Horizontal
-            })
+        let selected = self.selected_window_command().map(|(target, _)| target);
+        let target =
+            selected.filter(|&(pane, link)| app.captured_reference_query(pane, link).is_some());
+        let reference = app.history_reference;
+        let retained = reference.and_then(|capture| app.capture_output(capture));
+        let caption = reference.map_or_else(View::empty, |capture| {
+            let heading = retained.as_ref().map_or_else(
+                || "The reference capture is no longer retained.".into(),
+                |entry| format!("Reference · {}", app.capture_heading(capture, entry)),
+            );
+            let launch = self.launch.clone();
+            Grid::new()
+                .columns([GridLength::STAR, GridLength::Auto])
+                .children((
+                    TextBlock::new()
+                        .text(&heading)
+                        .text_trimming(TextTrimming::CharacterEllipsis)
+                        .vertical_alignment(VerticalAlignment::Center)
+                        .tooltip_with(title_tools::below(heading)),
+                    title_tools::button("Clear reference")
+                        .grid_column(1)
+                        .on_click(ctx.callback(move |_| {
+                            Message::WindowHistory(Action::ClearReference(launch.clone(), capture))
+                        }))
+                        .content(FontIcon::new().glyph("\u{e711}"))
+                        .tooltip_with(title_tools::below("Clear reference")),
+                ))
+        });
+        let label = if reference.is_some() {
+            "Compare with reference"
+        } else {
+            "Use output as reference"
+        };
+        let available = selected.filter(|&(pane, link)| {
+            let capture = OutputCapture { pane, link };
+            Some(capture) != reference
+                && (reference.is_none() || retained.is_some())
+                && app.capture_output(capture).is_some()
+        });
+        let compare_launch = self.launch.clone();
+        let tools = StackPanel::new()
+            .orientation(Orientation::Horizontal)
             .spacing(4.0)
             .horizontal_alignment(HorizontalAlignment::Right)
             .children((
                 Button::new()
                     .style(ButtonStyle::Subtle)
-                    .horizontal_alignment(HorizontalAlignment::Right)
+                    .is_enabled(available.is_some())
+                    .on_click(ctx.callback(move |_| {
+                        available.map_or(Message::ControlIdle, |selection| {
+                            Message::WindowHistory(Action::Compare(
+                                compare_launch.clone(),
+                                selection,
+                                reference,
+                            ))
+                        })
+                    }))
+                    .content(label)
+                    .tooltip_with(title_tools::below(format!("{label} · Ctrl+Enter"))),
+                title_tools::button("Look up command manual")
                     .is_enabled(target.is_some())
                     .on_click(ctx.callback(move |_| {
                         target.map_or(Message::ControlIdle, |target| {
                             Message::WindowHistory(Action::Manual(launch.clone(), target))
                         })
                     }))
-                    .content("Look up command manual"),
+                    .content(FontIcon::new().glyph("\u{e82d}"))
+                    .tooltip_with(title_tools::below("Look up command manual")),
                 self.history_export_button(app, ctx),
-            ))
+            ));
+        StackPanel::new().spacing(4.0).children((caption, tools))
     }
 }
 
@@ -280,6 +329,17 @@ impl TerminalApp {
         );
     }
 
+    pub(in crate::app) fn compare_window_command(&mut self, ctx: &ComponentContext<Self>) {
+        if let Some(picker) = &self.picker
+            && let Some((selection, _)) = picker.selected_window_command()
+        {
+            self.window_history_action(
+                Action::Compare(picker.launch.clone(), selection, self.history_reference),
+                ctx,
+            );
+        }
+    }
+
     pub(in crate::app) fn window_history_action(
         &mut self,
         action: Action,
@@ -329,6 +389,59 @@ impl TerminalApp {
                     && picker.mode == Mode::Commands(command_palette::Search::CommandHistory) =>
             {
                 self.save_window_history(ctx);
+            }
+            Action::ClearReference(launch, reference)
+                if Arc::ptr_eq(&launch, &picker.launch)
+                    && picker.mode == Mode::Commands(command_palette::Search::CommandHistory)
+                    && self.history_reference == Some(reference) =>
+            {
+                self.history_reference = None;
+            }
+            Action::Compare(launch, target, expected)
+                if Arc::ptr_eq(&launch, &picker.launch)
+                    && picker.mode == Mode::Commands(command_palette::Search::CommandHistory)
+                    && self.history_reference == expected =>
+            {
+                let Some((selection @ (pane, link), hit)) = picker.selected_window_command() else {
+                    return;
+                };
+                let selected = OutputCapture { pane, link };
+                if selection != target || expected == Some(selected) {
+                    return;
+                }
+                if !self.history_result_available(pane, link) {
+                    self.search_window_history(None, ctx);
+                    return;
+                }
+                if self.capture_output(selected).is_none() {
+                    return;
+                }
+                let Some(reference) = expected else {
+                    self.history_reference = Some(selected);
+                    return;
+                };
+                if self.capture_output(reference).is_none() {
+                    return;
+                }
+                let search = self.window_history_return(selection);
+                self.close_picker(ctx);
+                if self.open_command_history_preview(pane, Some(link), hit, search, ctx) {
+                    self.handle_history(
+                        command_history::Action::InPane(
+                            pane,
+                            command_history::HistoryAction::Compare(
+                                command_history::CompareRequest::Show {
+                                    reference,
+                                    selected,
+                                },
+                            ),
+                        ),
+                        ctx,
+                    );
+                } else {
+                    self.window_error =
+                        Some("That command is no longer retained in its source pane.".into());
+                }
             }
             Action::Manual(launch, target)
                 if Arc::ptr_eq(&launch, &picker.launch)

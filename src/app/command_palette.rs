@@ -2890,7 +2890,12 @@ pub(super) fn page_layout<'a>(
         0.0
     };
     let search_height = if mode == Search::CommandHistory {
-        if narrow_history { 340.0 } else { 268.0 }
+        let base = if narrow_history { 304.0 } else { 268.0 };
+        base + if app.history_reference.is_some() {
+            40.0
+        } else {
+            0.0
+        }
     } else if mode == Search::RunningCommands {
         running.map_or(332.0, pane_picker::Picker::running_controls_height)
     } else if mode.stacks_profile_destination(app.width) {
@@ -3684,7 +3689,7 @@ pub(super) fn view(
         picker.window_history_controls(narrow_history, ctx)
     });
     let history_actions = history.map_or_else(View::empty, |picker| {
-        picker.window_history_actions(narrow_history, app, ctx)
+        picker.window_history_actions(app, ctx)
     });
     let running_controls = running.map_or_else(View::empty, |picker| {
         picker.running_command_controls(app, ctx)
