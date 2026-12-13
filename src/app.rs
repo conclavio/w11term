@@ -4858,16 +4858,15 @@ impl TerminalApp {
         on_click
     }
 
-    fn recording_title_content(&self) -> View {
-        self.recording_indicator()
-            .map_or_else(View::empty, |message| {
-                TextBlock::new()
-                    .vertical_alignment(VerticalAlignment::Center)
-                    .automation_name(&message)
-                    .text(&message)
-                    .text_trimming(TextTrimming::CharacterEllipsis)
-                    .tooltip_with(title_tools::below(message))
-            })
+    fn recording_title_content(recording: Option<String>) -> View {
+        recording.map_or_else(View::empty, |message| {
+            TextBlock::new()
+                .vertical_alignment(VerticalAlignment::Center)
+                .automation_name(&message)
+                .text(&message)
+                .text_trimming(TextTrimming::CharacterEllipsis)
+                .tooltip_with(title_tools::below(message))
+        })
     }
 
     fn header_view(
@@ -4924,6 +4923,7 @@ impl TerminalApp {
             recordings,
         );
         let connections = Rc::new(connections.labels(&self.tabs));
+        let recording = self.recording_indicator();
         if self.windows.borrow().focus_mode() {
             let title = self
                 .window_name
@@ -4945,7 +4945,7 @@ impl TerminalApp {
                                     .vertical_alignment(VerticalAlignment::Center)
                                     .text_trimming(TextTrimming::CharacterEllipsis)
                                     .text(title),
-                                self.recording_title_content(),
+                                Self::recording_title_content(recording),
                             )),
                     ),
                     SlotView::new(
@@ -4969,11 +4969,16 @@ impl TerminalApp {
             let options = &self.appearance.read().unwrap().interaction;
             let left_only =
                 self.tab_sidebar.visible() && options.tab_placement() == TabPlacement::Left;
+            // While recording, the space after the tabs belongs to the recording indicator.
+            let width = match options.tab_width {
+                TabWidth::Adaptive if recording.is_some() => TabWidth::Standard,
+                width => width,
+            };
             (
                 title_tools::Layout::new(
                     self.width,
                     if left_only { 0 } else { headers.len() },
-                    options.tab_width,
+                    width,
                     options.toolbar_mode,
                 ),
                 options.tab_numbers,
@@ -5138,11 +5143,7 @@ impl TerminalApp {
                 Some(name) => format!("{} · {active_title}", name.as_str()),
                 None => active_title.to_owned(),
             };
-            let reserve = if self.recording_indicator().is_some() {
-                180.0
-            } else {
-                0.0
-            };
+            let reserve = if recording.is_some() { 180.0 } else { 0.0 };
             StackPanel::new()
                 .orientation(Orientation::Horizontal)
                 .vertical_alignment(VerticalAlignment::Center)
@@ -5153,10 +5154,10 @@ impl TerminalApp {
                         .text_trimming(TextTrimming::CharacterEllipsis)
                         .automation_name(&caption)
                         .text(caption),
-                    self.recording_title_content(),
+                    Self::recording_title_content(recording),
                 ))
         } else {
-            self.recording_title_content()
+            Self::recording_title_content(recording)
         };
         let bar = TitleBar::new()
             .margin(Thickness::new(

@@ -386,7 +386,7 @@ try {
         Find-Element ($widthPrefix + 'Standard    Current') $button
     }
     $picker.GetCurrentPattern($value).SetValue('wdth wide')
-    $null = Wait-Until 'only Wide matches the abbreviated width query' {
+    $null = Wait-Until 'Wide appears for the abbreviated width query' {
         (Find-Element ($widthPrefix + 'Wide') $button) -and !(Find-Element ($widthPrefix + 'Standard    Current') $button)
     }
     Press-Key 13
@@ -405,6 +405,18 @@ try {
     $null = Wait-Until 'Escape closes the picker' { !(Find-Element $titleLabel $edit) }
     Wait-Focus $remote
     Wait-TabWidth 'Wide' 190 206
+    Run-Palette $titleCommand -Enter
+    $picker = Wait-PickerEditor $titleLabel 'choose adaptive tabs'
+    $picker.GetCurrentPattern($value).SetValue('width adaptive')
+    $null = Wait-Until 'Adaptive is a tab width choice' { Find-Element ($widthPrefix + 'Adaptive') $button }
+    Press-Key 13
+    $null = Wait-Until 'applying Adaptive closes the picker' { !(Find-Element $titleLabel $edit) }
+    Wait-Focus $remote
+    Wait-TabWidth 'Adaptive' 190 206
+    $null = Control @('record','--pane',"$remote",(Join-Path $State 'adaptive.vt'))
+    Wait-TabWidth 'Adaptive' 138 155
+    $null = Control @('record','--pane',"$remote",'--stop')
+    Wait-TabWidth 'Adaptive' 190 206
     Click 'Tab menu'
     Click 'Settings' $menu
     $null = Wait-Until 'Settings opened from More' {
@@ -420,6 +432,25 @@ try {
     $search.GetCurrentPattern($value).SetValue('tab width')
     Set-TabWidth 'Compact' 104 119
     Set-TabWidth 'Wide' 182 201
+    Set-TabWidth 'Adaptive' 182 201
+    $resize.Resize([Math]::Round(960 * $scale), $bounds.Height)
+    Wait-TabWidth 'Adaptive' 151 177
+    $null = Wait-Until 'adaptive tabs keep the full toolbar at an intermediate width' {
+        (Find-Element 'Pane layout' $button -Visible) -and !(Find-Element 'Terminal tools' $button -Visible)
+    }
+    $sessions = (Control @('list')).sessions
+    $renameTab = @('rename-tab','--window',"$($sessions[0].window_id)",'--tab')
+    $firstTab = $renameTab + @("$(($sessions | Where-Object id -eq $remote).tab_id)")
+    $secondTab = $renameTab + @("$(($sessions | Where-Object id -eq $local).tab_id)")
+    $null = Control ($firstTab + @('--name','conclav.io'))
+    $null = Control ($secondTab + @('--name','conclav.dev'))
+    $null = Wait-Until 'both domain endings are visible at the same time' {
+        (Get-VisibleCaption 'conclav.io') -ceq 'conclav.io' -and (Get-VisibleCaption 'conclav.dev') -ceq 'conclav.dev'
+    }
+    $null = Control ($firstTab + @('--reset'))
+    $null = Control ($secondTab + @('--reset'))
+    $resize.Resize([Math]::Max($bounds.Width, 1100 * $scale), $bounds.Height)
+    Wait-TabWidth 'Adaptive' 182 201
     Set-TabWidth 'Standard' 138 152
     $search = Wait-Until 'Settings search after tab width' { Find-Element 'Search settings' $edit -Visible }
     $search.GetCurrentPattern($value).SetValue('tab numbers')

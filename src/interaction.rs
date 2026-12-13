@@ -28,6 +28,7 @@ pub enum TabWidth {
     #[default]
     Standard,
     Wide,
+    Adaptive,
 }
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]

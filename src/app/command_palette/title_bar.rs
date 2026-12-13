@@ -72,31 +72,45 @@ mod tests {
         for settings in [
             Interaction::default(),
             Interaction {
-                tab_width: TabWidth::Wide,
+                tab_width: TabWidth::Adaptive,
                 toolbar_mode: ToolbarMode::Minimal,
                 tab_numbers: TabNumbers::Always,
                 ..Interaction::default()
             },
         ] {
             let choices = rows("  ", &settings);
-            assert_eq!(choices.len(), 12);
-            for group in choices.as_chunks::<3>().0 {
+            let widths = title_tools::TAB_WIDTHS.len();
+            let tools = widths + title_tools::TOOLBAR_MODES.len();
+            let numbers = tools + title_tools::TAB_NUMBERS.len();
+            assert_eq!(choices.len(), numbers + title_tools::TAB_PLACEMENTS.len());
+            for group in [
+                &choices[..widths],
+                &choices[widths..tools],
+                &choices[tools..numbers],
+                &choices[numbers..],
+            ] {
                 assert_eq!(group[0].chord, "Current");
                 assert!(group[1..].iter().all(|row| row.chord.is_empty()));
             }
             let CommandId::SetTabWidth(width) = choices[0].id else {
                 panic!()
             };
-            let CommandId::SetToolbarMode(tools) = choices[3].id else {
+            let CommandId::SetToolbarMode(tool_mode) = choices[widths].id else {
                 panic!()
             };
-            let CommandId::SetTabNumbers(numbers) = choices[6].id else {
+            let CommandId::SetTabNumbers(number_mode) = choices[tools].id else {
                 panic!()
             };
             assert_eq!(title_tools::TAB_WIDTHS[width].0, settings.tab_width);
-            assert_eq!(title_tools::TOOLBAR_MODES[tools].0, settings.toolbar_mode);
-            assert_eq!(title_tools::TAB_NUMBERS[numbers].0, settings.tab_numbers);
-            let CommandId::SetTabPlacement(placement) = choices[9].id else {
+            assert_eq!(
+                title_tools::TOOLBAR_MODES[tool_mode].0,
+                settings.toolbar_mode
+            );
+            assert_eq!(
+                title_tools::TAB_NUMBERS[number_mode].0,
+                settings.tab_numbers
+            );
+            let CommandId::SetTabPlacement(placement) = choices[numbers].id else {
                 panic!()
             };
             assert_eq!(
@@ -110,9 +124,21 @@ mod tests {
     fn filtering_keeps_the_action_and_index_when_compact_is_ambiguous() {
         let settings = Interaction::default();
         assert_eq!(rows("compact", &settings).len(), 2);
+        // "wide" also matches "WIDth · AdaptivE" by subsequence. Enter
+        // must still pick the literal Wide preference regardless of recency.
+        for tab_width in [TabWidth::Standard, TabWidth::Adaptive] {
+            let options = Interaction {
+                tab_width,
+                ..Interaction::default()
+            };
+            for query in ["wide", "wdth wide", "width wide"] {
+                assert_eq!(rows(query, &options)[0].id, CommandId::SetTabWidth(2));
+            }
+        }
         for (query, id) in [
             ("wdth compact", CommandId::SetTabWidth(0)),
-            ("wide", CommandId::SetTabWidth(2)),
+            ("wide$", CommandId::SetTabWidth(2)),
+            ("width adaptive", CommandId::SetTabWidth(3)),
             ("tools compact", CommandId::SetToolbarMode(1)),
             ("numbers never", CommandId::SetTabNumbers(2)),
             ("placement left !top", CommandId::SetTabPlacement(1)),

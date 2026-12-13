@@ -573,7 +573,7 @@ fn interaction<'a>(
     );
     interaction.setting(
         "Tab width",
-        "title bar strip compact standard wide labels size",
+        "title bar strip compact standard wide adaptive labels size",
         || {
             field(
                 "Tab width",
