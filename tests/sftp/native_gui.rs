@@ -3108,6 +3108,22 @@ async fn native_compare_selected_pane_text_reads_retained_rows_and_keeps_keys_lo
     .await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "saves a selection, frozen viewport and pinned reference without using the clipboard"]
+async fn native_save_pane_text_freezes_the_chosen_text_before_opening_the_dialog() {
+    let mut history = String::from("outside-viewport\r\n");
+    for row in 0..48 {
+        history.push_str(&format!("row {row}\r\n"));
+    }
+    history.push_str("choose-this-part\r\nleft\x1b[8msecret\x1b[28mright\r\nready-to-save");
+    run_palette_fixture(
+        "save-pane-text-ui.ps1",
+        b"\x1b[2J\x1b[Hafter-opening",
+        Some(&history),
+    )
+    .await;
+}
+
 async fn run_palette_fixture(script: &str, expected_input: &[u8], history: Option<&str>) {
     let (Source::Ssh(ssh), remote, opens, server) = fixture_connections(false, 1).await else {
         unreachable!()

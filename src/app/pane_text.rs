@@ -1,5 +1,7 @@
 use super::*;
 use clipboard_paste::Origin;
+use std::io::Write as _;
+use text_export::Subject;
 use w11term::{
     diagnostic_text::{approval_text_preview, path_preview},
     sftp::{ComparisonArchive, TransferCancel, local_preview_text},
@@ -19,6 +21,9 @@ pub enum Operation {
     Compare,
     UseSelection,
     CompareSelection,
+    SaveVisible,
+    SaveSelection,
+    SaveReference,
     Clear,
 }
 
@@ -30,6 +35,9 @@ impl Operation {
             Self::Compare => "compare_pane_text",
             Self::UseSelection => "use_selection_as_pane_text_reference",
             Self::CompareSelection => "compare_selected_pane_text",
+            Self::SaveVisible => "save_visible_pane_text",
+            Self::SaveSelection => "save_selected_pane_text",
+            Self::SaveReference => "save_pane_text_reference",
             Self::Clear => "clear_pane_text_reference",
         }
     }
@@ -118,7 +126,7 @@ impl State {
         origin: Option<Origin>,
         available: bool,
         selected: bool,
-    ) -> [(Request, &'static str, bool); 6] {
+    ) -> [(Request, &'static str, bool); 9] {
         let ready = available && origin.is_some() && !self.pending;
         [
             (Operation::Use, "Use visible pane text as reference", ready),
@@ -146,6 +154,17 @@ impl State {
                 Operation::UseFile,
                 "Use local file as pane text reference…",
                 ready,
+            ),
+            (Operation::SaveVisible, "Save visible pane text…", ready),
+            (
+                Operation::SaveSelection,
+                "Save selection as text…",
+                ready && selected,
+            ),
+            (
+                Operation::SaveReference,
+                "Save pane text reference…",
+                available && !self.pending && self.reference.is_some(),
             ),
         ]
         .map(|(operation, label, enabled)| {
@@ -259,9 +278,12 @@ enum Input {
 }
 
 impl Input {
-    fn capture(self, label: String) -> Result<Capture, String> {
+    fn read(
+        self,
+        viewport: fn(&terminal::Snapshot) -> Result<String, &'static str>,
+    ) -> Result<String, String> {
         let text = match self {
-            Self::Viewport(frame) => terminal::comparison_viewport(&frame)?,
+            Self::Viewport(frame) => viewport(&frame)?,
             Self::Selection(reply) => reply
                 .blocking_recv()
                 .map_err(|_| "The pane closed before reading the selection.")??,
@@ -269,7 +291,14 @@ impl Input {
         if text.is_empty() {
             return Err("The viewport contains no visible text.".into());
         }
-        Ok(Capture { label, text })
+        Ok(text)
+    }
+
+    fn capture(self, label: String) -> Result<Capture, String> {
+        Ok(Capture {
+            label,
+            text: self.read(terminal::comparison_viewport)?,
+        })
     }
 
     fn compare(self, label: String, reference: Arc<Capture>) -> anyhow::Result<ComparisonArchive> {
@@ -331,7 +360,7 @@ impl TerminalApp {
         );
     }
 
-    pub(super) fn compare_pane_text_action(
+    pub(super) fn capture_pane_text_action(
         &mut self,
         request: Request,
         ctx: &ComponentContext<Self>,
@@ -346,6 +375,16 @@ impl TerminalApp {
         }
         if self.pane_text.pending || !self.can_open_window_dialog() || self.export.pending.is_some()
         {
+            return;
+        }
+        if request.operation == Operation::SaveReference {
+            if let Some(reference) = self.pane_text.reference.clone() {
+                self.begin_text_export(
+                    Subject::PaneReference,
+                    move |file| file.write_all(reference.text.as_bytes()),
+                    ctx,
+                );
+            }
             return;
         }
         let Some(origin) = request
@@ -373,7 +412,7 @@ impl TerminalApp {
         let label = pane_label(origin.pane, name);
         let (label, input) = if matches!(
             request.operation,
-            Operation::UseSelection | Operation::CompareSelection
+            Operation::UseSelection | Operation::CompareSelection | Operation::SaveSelection
         ) {
             let trim = self
                 .appearance
@@ -388,6 +427,11 @@ impl TerminalApp {
                 self.export.status =
                     Some("The selection is no longer available. Select the text again.".into());
                 return;
+            };
+            let target = if request.operation == Operation::SaveSelection {
+                target.for_text_file()
+            } else {
+                target
             };
             let (reply, result) = tokio::sync::oneshot::channel();
             if tab
@@ -424,7 +468,18 @@ impl TerminalApp {
                     .then(|| Refresh::Current(origin, reference.clone()));
                 self.inspect_pane_text(refresh, move || input.compare(label, reference), ctx);
             }
-            Operation::Clear | Operation::UseFile => unreachable!(),
+            Operation::SaveVisible | Operation::SaveSelection => {
+                let subject = match input {
+                    Input::Viewport(_) => Subject::PaneText(origin.pane),
+                    Input::Selection(_) => Subject::PaneSelection(origin.pane),
+                };
+                self.capture_text_export(
+                    subject,
+                    move || input.read(terminal::export_viewport),
+                    ctx,
+                );
+            }
+            Operation::Clear | Operation::UseFile | Operation::SaveReference => unreachable!(),
         }
     }
 }
@@ -464,6 +519,48 @@ mod tests {
             },
         });
         assert!(!readable(&frame, 42));
+    }
+
+    #[test]
+    fn text_file_commands_track_selection_and_allow_an_independent_saved_reference() {
+        let mut state = State::default();
+        let origin = Origin {
+            pane: 5,
+            group: 7,
+            connection: 2,
+        };
+        let enabled = |state: &State, origin, selected, operation| {
+            state
+                .actions(origin, true, selected)
+                .into_iter()
+                .find(|(request, _, _)| request.operation == operation)
+                .unwrap()
+                .2
+        };
+        assert!(!enabled(&state, None, false, Operation::SaveVisible));
+        assert!(enabled(&state, Some(origin), false, Operation::SaveVisible));
+        assert!(!enabled(
+            &state,
+            Some(origin),
+            false,
+            Operation::SaveSelection
+        ));
+        assert!(enabled(
+            &state,
+            Some(origin),
+            true,
+            Operation::SaveSelection
+        ));
+        assert!(!enabled(
+            &state,
+            Some(origin),
+            true,
+            Operation::SaveReference
+        ));
+        state.replace(sample());
+        assert!(enabled(&state, None, false, Operation::SaveReference));
+        state.begin();
+        assert!(!enabled(&state, None, false, Operation::SaveReference));
     }
 
     #[test]

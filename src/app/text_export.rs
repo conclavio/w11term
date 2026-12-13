@@ -76,6 +76,8 @@ pub enum Subject {
     Scrollback(u64),
     PaneImage(u64),
     PaneText(u64),
+    PaneSelection(u64),
+    PaneReference,
     CommandOutput {
         pane: u64,
         command: u64,
@@ -188,6 +190,8 @@ impl Subject {
             Self::Scrollback(pane) => format!("scrollback for pane {pane}"),
             Self::PaneImage(pane) => format!("image of pane {pane}"),
             Self::PaneText(pane) => format!("visible text from pane {pane}"),
+            Self::PaneSelection(pane) => format!("selection from pane {pane}"),
+            Self::PaneReference => "pane text reference".into(),
             Self::CommandOutput { pane, .. } => format!("command output from pane {pane}"),
             Self::CommandOutputDiff { .. } => "command output differences".into(),
             Self::WindowCommandHistory => "command history results".into(),
@@ -316,7 +320,9 @@ impl Subject {
             }
             Self::Scrollback(_) => file_picker::Purpose::Scrollback,
             Self::PaneImage(_) => file_picker::Purpose::PaneImage,
-            Self::PaneText(_) => return None,
+            Self::PaneText(_) => file_picker::Purpose::PaneText,
+            Self::PaneSelection(_) => file_picker::Purpose::PaneSelection,
+            Self::PaneReference => file_picker::Purpose::PaneReference,
             Self::CommandOutput { pane, command } => {
                 file_picker::Purpose::CommandOutput(format!("pane-{pane}-command-{command}.txt"))
             }
@@ -489,7 +495,7 @@ pub enum Action {
     CopyPaneText(Option<u64>),
     SaveFolderComparison(FolderComparisonTarget),
     CopiedPane(Subject, Result<bool, String>),
-    Captured(u64, Result<String, String>),
+    Captured(Subject, Result<String, String>),
     Finished(Subject, Result<Option<SavedFile>, String>),
     BundleProgress(Arc<timeline_bundle_job::Worker>, BundleProgress),
     CancelBundle(Arc<timeline_bundle_job::Worker>),
@@ -613,27 +619,18 @@ impl TerminalApp {
                     ));
                     return;
                 }
-                let subject = Subject::Scrollback(pane);
-                self.export.pending = Some(subject);
-                self.export.status = None;
-                context.spawn_background_with_rejection(
-                    move |_| {
-                        let text = result
+                self.capture_text_export(
+                    Subject::Scrollback(pane),
+                    move || {
+                        result
                             .blocking_recv()
                             .map_err(|_| "The terminal stopped during capture".to_owned())
-                            .and_then(|text| text.map_err(str::to_owned));
-                        Message::Export(Action::Captured(pane, text))
+                            .and_then(|text| text.map_err(str::to_owned))
                     },
-                    Message::Export(Action::Finished(
-                        subject,
-                        Err("Scrollback capture is unavailable".into()),
-                    )),
+                    context,
                 );
             }
-            Action::Captured(pane, result)
-                if self.export.pending == Some(Subject::Scrollback(pane)) =>
-            {
-                let subject = Subject::Scrollback(pane);
+            Action::Captured(subject, result) if self.export.pending == Some(subject) => {
                 match result {
                     Ok(text) => self.save_export(
                         subject,
@@ -876,6 +873,28 @@ impl TerminalApp {
                 .map_err(|error| io::Error::other(format!("{error:#}")))
             },
             context,
+        );
+    }
+
+    // Finish reading before opening the Save dialog so changes to the
+    // terminal while choosing a path cannot alter the file.
+    pub(super) fn capture_text_export(
+        &mut self,
+        subject: Subject,
+        capture: impl FnOnce() -> Result<String, String> + Send + 'static,
+        context: &ComponentContext<Self>,
+    ) {
+        if self.export.pending.is_some() {
+            return;
+        }
+        self.export.pending = Some(subject);
+        self.export.status = None;
+        context.spawn_background_with_rejection(
+            move |_| Message::Export(Action::Captured(subject, capture())),
+            Message::Export(Action::Finished(
+                subject,
+                Err("Text capture is unavailable".into()),
+            )),
         );
     }
 

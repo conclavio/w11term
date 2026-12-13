@@ -106,6 +106,9 @@ pub(super) enum Purpose {
     SaveWindowsZip(String),
     SaveSearchResults,
     Scrollback,
+    PaneText,
+    PaneSelection,
+    PaneReference,
     PaneImage,
     CommandOutput(String),
     CommandOutputDiff(String),
@@ -1808,6 +1811,9 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             }
             Purpose::SavePrivatePageMarkdown(_)
             | Purpose::Scrollback
+            | Purpose::PaneText
+            | Purpose::PaneSelection
+            | Purpose::PaneReference
             | Purpose::PaneImage
             | Purpose::CommandOutput(_)
             | Purpose::CommandOutputDiff(_)
@@ -1890,6 +1896,13 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                         w!("md"),
                     ),
                     Purpose::PaneImage => (w!("Save pane image"), "terminal.png", w!("png")),
+                    Purpose::PaneText => (w!("Save visible pane text"), "pane.txt", w!("txt")),
+                    Purpose::PaneSelection => {
+                        (w!("Save selection as text"), "selection.txt", w!("txt"))
+                    }
+                    Purpose::PaneReference => {
+                        (w!("Save pane text reference"), "reference.txt", w!("txt"))
+                    }
                     Purpose::CommandOutput(suggestion) => (
                         w!("Save command output as text"),
                         suggestion.as_str(),

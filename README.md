@@ -2085,6 +2085,8 @@ Use **Copy pane as image** or **Save pane image…** under **Tab menu → Panes*
 
 Choose **Copy visible pane text** to copy the same viewport as plain text without selecting it first. It joins soft-wrapped rows, trims trailing space on hard lines, and omits unused rows at the bottom.
 
+In the command palette, **Save visible pane text…** writes just the rows in view. **Save selection as text…** writes only the selected range, including selected rows in scrollback. Both freeze the text before the Save dialog opens, omit concealed characters and accept up to 32 MiB. **Save pane text reference…** writes the pinned snapshot with its original line endings, even after the pane has closed. These commands write UTF-8 files and leave the clipboard alone.
+
 To compare terminal output without shell integration, bring the first block of text into view and run **Use visible pane text as reference** from the command palette. In another pane or later in the same pane, run **Compare visible pane text with reference**. Both captures use the text visible at the time you run each command, including any scrolled-back rows. Hidden text marked with SGR 8 is omitted. Each side can contain up to 256 KiB of UTF-8 text.
 
 The reference stays in this window until you replace it, run **Clear pane text reference**, or close the window. Viewing the diff leaves the clipboard and both shells untouched. You can search changed lines, save a text report, or save both complete snapshots in a `.w11diff` and reopen it with **Open saved file comparison…**. Treat saved comparisons as sensitive when your terminal displays private data.

@@ -1439,14 +1439,10 @@ impl TerminalApp {
             });
         }
         let selection = self.active_selection();
-        let capture_available = self.export.pending.is_none()
-            && live.is_some_and(|tab| {
-                !tab.device_busy
-                    && !tab.browsing_sessions()
-                    && tab.session.frames.load().prompt.is_none()
-            });
+        let readable = origin.filter(|_| live.is_some_and(|tab| tab.find_available()));
         for (request, label, enabled) in
-            self.pane_text.actions(origin, capture_available, selection)
+            self.pane_text
+                .actions(readable, self.export.pending.is_none(), selection)
         {
             rows.push(Row {
                 id: CommandId::PaneText(request),
@@ -2037,7 +2033,7 @@ impl TerminalApp {
             CommandId::CopyPaneText(pane) => {
                 Message::Export(text_export::Action::CopyPaneText(pane))
             }
-            CommandId::PaneText(request) => return self.compare_pane_text_action(request, ctx),
+            CommandId::PaneText(request) => return self.capture_pane_text_action(request, ctx),
             CommandId::ExplainViewport(origin) => origin.map_or(Message::ControlIdle, |origin| {
                 Message::OpenRouter(openrouter_assistance::Action::ExplainViewport(origin))
             }),

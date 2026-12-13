@@ -418,7 +418,7 @@ impl TerminalApp {
                     {
                         Ok(request) => {
                             drop(active);
-                            self.compare_pane_text_action(request, ctx);
+                            self.capture_pane_text_action(request, ctx);
                             return;
                         }
                         Err(reason) => mode.error = Some(reason.into()),

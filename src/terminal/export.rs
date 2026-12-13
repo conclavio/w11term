@@ -2,7 +2,7 @@ use crate::interaction::{TextShape, TextVisibility, plain_text};
 use crate::terminal::Snapshot;
 use wezterm_term::TerminalState;
 
-const MAX_TEXT: usize = 32 * 1024 * 1024;
+pub(crate) const MAX_TEXT: usize = 32 * 1024 * 1024;
 const TOO_LARGE: &str = "Scrollback exceeds the 32 MiB text export limit";
 
 pub(crate) fn retained_text_rows(
@@ -71,6 +71,17 @@ pub fn comparison_viewport(frame: &Snapshot) -> Result<String, &'static str> {
         TextVisibility::Visible,
         crate::sftp::TEXT_PREVIEW_MAX_BYTES,
         "Visible pane text exceeds the 256 KiB comparison limit",
+    )
+}
+
+/// Freeze just the displayed rows for a plain-text file. Concealed cells
+/// occupy their displayed columns but their contents never reach disk.
+pub fn export_viewport(frame: &Snapshot) -> Result<String, &'static str> {
+    viewport(
+        frame,
+        TextVisibility::Visible,
+        MAX_TEXT,
+        "Visible text exceeds the 32 MiB text export limit",
     )
 }
 
@@ -172,6 +183,7 @@ mod tests {
         let frame = Snapshot::capture(&t, None, 1, 0, String::new(), 0);
         let expected = "a      bc\r\n界";
         assert_eq!(comparison_viewport(&frame).as_deref(), Ok(expected));
+        assert_eq!(export_viewport(&frame).as_deref(), Ok(expected));
         assert_eq!(
             viewport(
                 &frame,
@@ -188,6 +200,7 @@ mod tests {
         t.advance_bytes("\x1b[2J\x1b[Hhidden");
         let empty = Snapshot::capture(&t, None, 2, 0, String::new(), 0);
         assert_eq!(comparison_viewport(&empty).unwrap(), "");
+        assert_eq!(export_viewport(&empty).unwrap(), "");
     }
 
     #[test]

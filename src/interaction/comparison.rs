@@ -14,6 +14,7 @@ pub struct ComparisonSelection {
     screen: ScreenId,
     seqno: usize,
     trim_block: bool,
+    limit: (usize, &'static str),
 }
 
 impl Selection {
@@ -31,11 +32,24 @@ impl Selection {
             screen,
             seqno: frame.seqno,
             trim_block,
+            limit: (
+                TEXT_PREVIEW_MAX_BYTES,
+                "Selection exceeds the 256 KiB comparison limit",
+            ),
         })
     }
 }
 
 impl ComparisonSelection {
+    /// Reuse the same screen and row checks for an export larger than a comparison.
+    pub fn for_text_file(mut self) -> Self {
+        self.limit = (
+            crate::terminal::TEXT_EXPORT_LIMIT,
+            "Selection exceeds the 32 MiB text export limit",
+        );
+        self
+    }
+
     pub(crate) fn read(
         &self,
         terminal: &TerminalState,
@@ -63,8 +77,8 @@ impl ComparisonSelection {
             rows,
             self.trim_block,
             TextVisibility::Visible,
-            TEXT_PREVIEW_MAX_BYTES,
-            "Selection exceeds the 256 KiB comparison limit",
+            self.limit.0,
+            self.limit.1,
         )?;
         if changed {
             return Err("Selected text changed. Select the text again.");
@@ -127,6 +141,41 @@ mod tests {
         assert!(target.read(&t, 0).unwrap_err().contains("changed"));
         t.advance_bytes("\x1b[?1049h");
         assert!(target.read(&t, 0).is_err());
+    }
+
+    #[test]
+    fn a_file_can_hold_more_than_a_comparison_without_exporting_hidden_cells() {
+        let (tx, _) = tokio::sync::mpsc::unbounded_channel();
+        let mut term = crate::terminal::create(
+            TerminalSize {
+                cols: 1024,
+                rows: 3,
+                ..Default::default()
+            },
+            tx,
+        );
+        let payload = "x".repeat(TEXT_PREVIEW_MAX_BYTES + 16);
+        term.advance_bytes(&payload);
+        term.advance_bytes("\x1b[8msecret\x1b[28m!");
+        let view = frame(&term);
+        let mut selection = Selection::new(
+            Point {
+                row: view.oldest_stable_row,
+                col: 0,
+            },
+            false,
+            false,
+        );
+        selection.observe(&view);
+        selection.update(Point {
+            row: view.first_stable_row + 2,
+            col: 22,
+        });
+        let target = selection.comparison_target(&view, true).unwrap();
+        assert!(target.read(&term, 0).unwrap_err().contains("256 KiB"));
+        let file = target.for_text_file();
+        assert_eq!(file.read(&term, 0).unwrap(), format!("{payload}      !"));
+        assert!(file.read(&term, 1).is_err());
     }
 
     #[test]
