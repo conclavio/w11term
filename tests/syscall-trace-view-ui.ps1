@@ -15,7 +15,6 @@ $openLabel = 'Open syscall trace' + [char]0x2026
 $swapLabel = 'Swap working and failing traces'
 $dot = ' ' + [char]0xb7 + ' '
 $times = [char]0xd7
-$combo = [System.Windows.Automation.ControlType]::ComboBox
 $listItem = [System.Windows.Automation.ControlType]::ListItem
 $expand = [System.Windows.Automation.ExpandCollapsePattern]::Pattern
 $select = [System.Windows.Automation.SelectionItemPattern]::Pattern
@@ -214,12 +213,7 @@ try {
         $raw -and $raw.Contains('<unfinished ...>') -and $raw.Contains('<... read resumed>') -and
             $raw.Contains('Line 4') -and $raw.Contains('Line 6')
     }
-    $sortPicker = Wait-Until 'summary sort selector' { Find-Element 'Syscall summary sort' $combo }
-    $sortPopup = $sortPicker.GetCurrentPattern($expand)
-    $sortPopup.Expand()
-    $sortErrors = Wait-Until 'error count ranking' { Find-Element 'Error count' $listItem -Visible }
-    $sortErrors.GetCurrentPattern($select).Select()
-    if ($sortPopup.Current.ExpandCollapseState -eq 'Expanded') { $sortPopup.Collapse() }
+    Select-NativeComboItem 'Syscall summary sort' 'Error count' -Close
     $null = Wait-Until 'error ranking selects the call with most errors' {
         $raw = Raw-Text $summaryId
         $raw -and $raw.Contains('openat') -and $raw.Contains('Line 2')
@@ -235,12 +229,7 @@ try {
         $raw -and $raw.Contains('<... read resumed>')
     }
 
-    $picker = Wait-Until 'syscall filter selector' { Find-Element 'Syscall filter' $combo }
-    $popup = $picker.GetCurrentPattern($expand)
-    $popup.Expand()
-    $errorFilter = Wait-Until 'error filter choice' { Find-Element 'Errors and abnormal exits' $listItem -Visible }
-    $errorFilter.GetCurrentPattern($select).Select()
-    if ($popup.Current.ExpandCollapseState -eq 'Expanded') { $popup.Collapse() }
+    Select-NativeComboItem 'Syscall filter' 'Errors and abnormal exits' -Close
     Click 'Apply filters'
     $null = Wait-Until 'error filtering shows observed retry and unresolved failure' {
         (Find-Element "2 groups${dot}Page 1 of 1") -and
