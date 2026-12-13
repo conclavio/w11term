@@ -77,6 +77,7 @@ try {
     $original = Open-LocalHistory
     Run-Palette 'Settings'
     Click "Edit local profile $localName"
+    Set-NativeExpansion 'Terminal and appearance' $true
     $field = Wait-Until 'editable scrollback limit' {
         Find-Element 'Scrollback lines' ([System.Windows.Automation.ControlType]::Edit)
     }

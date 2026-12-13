@@ -47,6 +47,7 @@ try {
 
     Run-Palette 'Settings'
     Click 'Edit local profile Palette PowerShell'
+    Set-NativeExpansion 'Terminal and appearance' $true
     Select-TabColor 'Green'
     Click 'Save profile'
     Click 'Edit profile palette-ssh'

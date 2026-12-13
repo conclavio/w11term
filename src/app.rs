@@ -7979,9 +7979,9 @@ impl Component for TerminalApp {
                         Some(Page::NewProfile(form)) if form.saved => {
                             self.close_user_tab(id, context)
                         }
-                        Some(Page::NewProfile(_) | Page::QuickConnect(_)) => {
-                            self.close_tab(id, context)
-                        }
+                        Some(
+                            Page::NewProfile(_) | Page::QuickConnect(_) | Page::LocalProfile(_),
+                        ) => self.close_tab(id, context),
                         _ => {}
                     }
                 }

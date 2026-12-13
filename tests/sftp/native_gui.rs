@@ -2914,6 +2914,14 @@ async fn native_local_path_hint_selects_the_file_in_explorer() {
     run_palette_fixture("reveal-local-path-ui.ps1", b"ssh-neighbor-ok", None).await;
 }
 
+#[test]
+#[ignore = "checks local shell launch fields, validation, cancel and the fixed save bar at a small window size"]
+fn native_local_profile_setup_keeps_save_and_feedback_visible() {
+    let state = tempfile::tempdir().unwrap();
+    fs::write(state.path().join("profiles.json"), br#"{"profiles":{}}"#).unwrap();
+    drive_gui("local-profile-setup-ui.ps1", state.path());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "duplicates, deletes and restores PowerShell profiles while SSH and a copied shell stay live"]
 async fn native_local_profile_copy_delete_and_restore_defaults() {

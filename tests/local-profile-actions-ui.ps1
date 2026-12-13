@@ -66,6 +66,7 @@ try {
         (Text-Value 'Profile name').Current.Value -ceq $copy -and
         (Text-Value 'Executable').Current.Value -ceq $saved.executable
     }
+    Set-NativeExpansion 'Terminal and appearance' $true
     Set-Field 'Scrollback lines' '27'
     $app.Refresh()
     if ($app.MainWindowHandle -ne $window -or
@@ -111,6 +112,7 @@ try {
     $null = Control @('wait-for-text','--pane',"$pane",'--timeout','15',"still-running-$childPid-$childPid")
 
     Click "Edit local profile $installed"
+    Set-NativeExpansion 'Terminal and appearance' $true
     Set-Field 'Scrollback lines' '11'
     Click 'Save profile'
     $null = Wait-Until 'overridden profile appears in Settings' { Find-Element "Edit local profile $installed" $button }
@@ -121,6 +123,7 @@ try {
     $null = Wait-Until 'installed shell rediscovered' { Find-Element "Edit local profile $installed" $button }
     if ((Catalog).$installed) { throw 'Restoring defaults left the installed override in the catalog' }
     Click "Edit local profile $installed"
+    Set-NativeExpansion 'Terminal and appearance' $true
     if ((Text-Value 'Scrollback lines').Current.Value -cne '10000') { throw 'Installed profile kept the override' }
     foreach ($action in 'Delete profile','Restore defaults') {
         if (Find-Element ($action + [char]0x2026) $button) { throw "Pristine installed shell offered '$action'" }
