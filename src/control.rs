@@ -791,6 +791,11 @@ pub enum Request {
     },
     List,
     ListWindows,
+    FindWindow {
+        name: TabTitle,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        timeout_seconds: Option<u64>,
+    },
     ListTabs {
         window_id: WindowId,
     },
@@ -3096,6 +3101,10 @@ impl Registry {
                 anyhow::bail!("follow-ssh-group-output requires a streaming reply")
             }
             Request::ListWindows => Ok(self.list_windows()),
+            Request::FindWindow {
+                name,
+                timeout_seconds,
+            } => self.find_window(name.as_str(), timeout_seconds).await,
             Request::ListTabs { window_id } => self.tab_order(window_id, None).await,
             Request::OpenCommandReference {
                 query,
@@ -3844,6 +3853,10 @@ async fn serve(
                             wait_seconds: Some(_),
                             ..
                         })
+                        | Request::FindWindow {
+                            timeout_seconds: Some(_),
+                            ..
+                        }
                         | Request::WaitForActivity { .. }
                         | Request::WaitCommand { .. }
                         | Request::WaitCommandCapture { .. }
@@ -4342,6 +4355,10 @@ async fn call_on(mut pipe: NamedPipeClient, request: &Request) -> Result<Reply> 
                 wait_seconds: Some(timeout_seconds),
                 ..
             })
+            | Request::FindWindow {
+                timeout_seconds: Some(timeout_seconds),
+                ..
+            }
             | Request::WaitForText {
                 timeout_seconds, ..
             }

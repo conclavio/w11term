@@ -1815,10 +1815,21 @@ function Test-ControlProfileWindows {
     $null = [TabFixtureWindows]::ShowWindowAsync($localWindow, 7)
     $null = Wait-Until 'the PowerShell window is minimized' { [TabFixtureWindows]::IsIconic($localWindow) }
     $beforeName = (Control @('list-windows')).windows | Where-Object window_id -eq $local.window_id
+    $matchPath = Join-Path $State 'window-match.json'
+    $waiter = Start-Process -FilePath $Cli -WindowStyle Hidden -PassThru -RedirectStandardOutput $matchPath -ArgumentList @(
+        '--pid',"$($app.Id)",'find-window','--name',('"' + $name + '"'),'--timeout','8'
+    )
     # Cover the delayed profile placement before testing changes sent over the pipe.
     Start-Sleep -Milliseconds 600
     if (![TabFixtureWindows]::IsIconic($localWindow)) { throw 'A delayed launch restored the window before the rename request' }
     $named = Control $rename
+    if (!$waiter.WaitForExit(12000)) { throw 'find-window did not return after the rename' }
+    $waiter.WaitForExit()
+    $matchReply = Get-Content -Raw -Encoding UTF8 $matchPath | ConvertFrom-Json
+    if (!$matchReply.ok -or $matchReply.result.window_id -ne $local.window_id -or
+        !$matchReply.result.minimized -or $matchReply.result.active) {
+        throw "Unexpected window match $(Get-Content -Raw $matchPath)"
+    }
     if (!$named.changed -or $named.name -cne $name -or $named.window_id -ne $local.window_id -or
         (Control $rename).changed) { throw 'The background window rename was not exact and idempotent' }
     $listing = (Control @('list-windows')).windows | Where-Object name -ceq $name
@@ -1834,10 +1845,24 @@ function Test-ControlProfileWindows {
         throw 'Resetting a name should leave the target minimized'
     }
     Expect-Focus $origin $ssh.id 'Naming a background window keeps keyboard focus in the source'
+    $missing = & $Cli --pid $app.Id find-window --name $name | ConvertFrom-Json
+    if ($LASTEXITCODE -eq 0 -or $missing.error -notlike '*no window named*') {
+        throw 'find-window should forget a cleared name immediately'
+    }
 
     $consoleName = 'Build ' + [char]0x0394
     $remote = Control @('open','--profile','window-ssh','--new-window','--window-name',$consoleName,'--cols','88','--rows','27')
     Assert-WindowNameAtLaunch $remote.window_id $consoleName
+    $null = Control @('rename-window','--window',$localId,'--name',$consoleName)
+    $duplicate = & $Cli --pid $app.Id find-window --name $consoleName --timeout 3 | ConvertFrom-Json
+    if ($LASTEXITCODE -eq 0 -or $duplicate.error -notlike '*multiple windows*') {
+        throw 'find-window should reject duplicate names even with a timeout'
+    }
+    $null = Control @('rename-window','--window',$localId,'--reset')
+    $resolved = Control @('find-window','--name',$consoleName)
+    if ($resolved.window_id -ne $remote.window_id -or $resolved.name -cne $consoleName) {
+        throw 'find-window should resolve the unique SSH window after clearing the duplicate'
+    }
     $remoteWindow = Wait-Until 'a third same-process HWND for SSH' {
         [TabFixtureWindows]::OwnedBy($app.Id) | Where-Object { $_ -notin @($origin,$localWindow) }
     }

@@ -51,9 +51,28 @@ struct WindowListing<'a> {
     active: bool,
 }
 
+impl Window {
+    fn listing(&self, id: WindowId, pane_count: usize, active: bool) -> Option<WindowListing<'_>> {
+        let details = self.details.as_ref()?;
+        Some(WindowListing {
+            window_id: id,
+            name: details.name.as_deref(),
+            active_tab_title: details.active_tab_title.as_deref(),
+            summon_shortcut: details.summon_shortcut,
+            mode: details.mode,
+            // The shell can minimize a window without changing the tab snapshot.
+            minimized: self.hwnd != 0 && unsafe { IsIconic(HWND(self.hwnd as _)) }.as_bool(),
+            tab_count: details.tab_count,
+            pane_count,
+            active,
+        })
+    }
+}
+
 #[derive(Default)]
 struct State {
     windows: BTreeMap<WindowId, Window>,
+    name_changes: Option<tokio::sync::watch::Sender<()>>,
     used: BTreeSet<WindowId>,
     recent: Vec<WindowId>,
     // Each pane has one authoritative owner, including through a live move.
@@ -64,6 +83,24 @@ struct State {
 }
 
 impl State {
+    fn named_window(&self, name: &str) -> Result<Option<WindowId>> {
+        let mut matches = self.windows.iter().filter_map(|(&id, window)| {
+            (window.details.as_ref()?.name.as_deref() == Some(name)).then_some(id)
+        });
+        let id = matches.next();
+        ensure!(
+            matches.next().is_none(),
+            "multiple windows named {name:?}. Use list-windows and a numeric ID"
+        );
+        Ok(id)
+    }
+
+    fn notify_name_change(&self) {
+        if let Some(changes) = &self.name_changes {
+            changes.send_replace(());
+        }
+    }
+
     fn legacy_workspace(&self) -> Option<String> {
         (self.windows.len() == 1)
             .then(|| self.windows.values().next()?.workspace.clone())
@@ -216,6 +253,7 @@ impl Registry {
             return Ok(());
         };
         clear_tag(window.hwnd, self.id);
+        state.notify_name_change();
         state.recent.retain(|w| *w != self.id);
         let State { panes, moving, .. } = &mut *state;
         panes.retain(|id, (owner, pane)| {
@@ -281,7 +319,13 @@ impl Registry {
         summon_shortcut: Option<crate::shortcuts::Chord>,
         mode: WindowMode,
     ) {
-        if let Some(window) = self.state.lock().unwrap().windows.get_mut(&self.id) {
+        let mut state = self.state.lock().unwrap();
+        if let Some(window) = state.windows.get_mut(&self.id) {
+            let changed = window
+                .details
+                .as_ref()
+                .and_then(|details| details.name.as_deref())
+                != name;
             window.details = Some(WindowDetails {
                 name: name.map(str::to_owned),
                 active_tab_title: active_tab_title.map(str::to_owned),
@@ -289,6 +333,9 @@ impl Registry {
                 mode,
                 tab_count,
             });
+            if changed {
+                state.notify_name_change();
+            }
         }
     }
 
@@ -496,23 +543,57 @@ impl Registry {
             .windows
             .iter()
             .filter_map(|(id, window)| {
-                let details = window.details.as_ref()?;
-                Some(WindowListing {
-                    window_id: *id,
-                    name: details.name.as_deref(),
-                    active_tab_title: details.active_tab_title.as_deref(),
-                    summon_shortcut: details.summon_shortcut,
-                    mode: details.mode,
-                    // The shell can minimize the window without changing the tab snapshot.
-                    minimized: window.hwnd != 0
-                        && unsafe { IsIconic(HWND(window.hwnd as _)) }.as_bool(),
-                    tab_count: details.tab_count,
-                    pane_count: pane_counts.get(id).copied().unwrap_or(0),
-                    active: active == Some(id),
-                })
+                window.listing(
+                    *id,
+                    pane_counts.get(id).copied().unwrap_or(0),
+                    active == Some(id),
+                )
             })
             .collect();
         json!({ "windows": windows })
+    }
+
+    pub(super) async fn find_window(
+        &self,
+        name: &str,
+        timeout_seconds: Option<u64>,
+    ) -> Result<Value> {
+        let deadline = if let Some(seconds) = timeout_seconds {
+            ensure!(
+                (1..=3600).contains(&seconds),
+                "find-window timeout must be 1..=3600 seconds"
+            );
+            Some(tokio::time::Instant::now() + Duration::from_secs(seconds))
+        } else {
+            None
+        };
+        loop {
+            let (deadline, mut changes) = {
+                let mut state = self.state.lock().unwrap();
+                if let Some(id) = state.named_window(name)? {
+                    let count = state
+                        .panes
+                        .values()
+                        .filter(|(owner, _)| *owner == id)
+                        .count();
+                    let listing = state.windows[&id]
+                        .listing(id, count, state.recent.last() == Some(&id))
+                        .context("window is not published")?;
+                    return Ok(json!(listing));
+                }
+                let deadline = deadline.with_context(|| format!("no window named {name:?}"))?;
+                ensure!(!state.windows.is_empty(), "GUI is closed");
+                // Subscribe under the lookup lock so a concurrent rename cannot be missed.
+                let changes = state
+                    .name_changes
+                    .get_or_insert_with(|| tokio::sync::watch::channel(()).0);
+                (deadline, changes.subscribe())
+            };
+            tokio::time::timeout_at(deadline, changes.changed())
+                .await
+                .with_context(|| format!("timed out waiting for window {name:?}"))?
+                .context("GUI is closed")?;
+        }
     }
 
     pub fn pane_input_in_window(
@@ -904,6 +985,71 @@ mod tests {
             "unknown window 2"
         );
         assert!(one.register_window(2, None).is_err());
+    }
+
+    #[tokio::test]
+    async fn exact_window_lookup_rejects_ambiguous_names_and_ignores_titles() {
+        let first = Registry::default();
+        let second = first.register_window(2, None).unwrap();
+        first.set_window_details(None, Some("Ops 夜"), 1, None, WindowMode::Normal);
+        let find = || Request::FindWindow {
+            name: TabTitle::try_from("Ops 夜".to_owned()).unwrap(),
+            timeout_seconds: None,
+        };
+        assert!(first.execute(find(), capture()).await.is_err());
+        second.set_window_details(
+            Some("Ops 夜"),
+            Some("Build"),
+            2,
+            None,
+            WindowMode::Fullscreen,
+        );
+        second.replace([pane(22)]);
+        let found = first.execute(find(), capture()).await.unwrap();
+        assert_eq!(found, first.list_windows()["windows"][1]);
+        assert_eq!(found["pane_count"], 1);
+        assert_eq!(found["active"], false);
+        for name in ["ops 夜", "Ops", "Build"] {
+            assert!(first.find_window(name, None).await.is_err());
+        }
+        first.set_window_details(Some("Ops 夜"), None, 1, None, WindowMode::Normal);
+        let error = first.find_window("Ops 夜", Some(30)).await.unwrap_err();
+        assert!(error.to_string().contains("multiple windows"));
+        second.unregister().unwrap();
+        assert_eq!(
+            first.find_window("Ops 夜", None).await.unwrap()["window_id"],
+            1
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn waiting_for_names_follows_publication_and_renames_with_one_deadline() {
+        let registry = Registry::default();
+        let child = registry.register_window(2, None).unwrap();
+        let wait = registry.find_window("Ops", Some(10));
+        tokio::pin!(wait);
+        tokio::select! {
+            biased;
+            result = &mut wait => panic!("unpublished window matched {result:?}"),
+            _ = tokio::task::yield_now() => {}
+        }
+        child.set_window_details(Some("Ops"), None, 1, None, WindowMode::Normal);
+        assert_eq!(wait.await.unwrap()["window_id"], 2);
+        let start = tokio::time::Instant::now();
+        let (result, found, ()) = tokio::join!(
+            registry.find_window("Missing", Some(5)),
+            registry.find_window("New", Some(5)),
+            async {
+                tokio::time::sleep(Duration::from_secs(3)).await;
+                child.set_window_details(Some("New"), None, 1, None, WindowMode::Normal);
+            }
+        );
+        assert!(result.unwrap_err().to_string().contains("timed out"));
+        assert_eq!(found.unwrap()["window_id"], 2);
+        assert_eq!(start.elapsed(), Duration::from_secs(5));
+        for invalid in [0, 3601] {
+            assert!(registry.find_window("New", Some(invalid)).await.is_err());
+        }
     }
 
     #[tokio::test]

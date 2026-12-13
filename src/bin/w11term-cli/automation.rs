@@ -317,6 +317,7 @@ pub(super) fn parse(
                         | "get-workspace"
                         | "rename-workspace"
                         | "repair-workspace"
+                        | "find-window"
                         | "rename-window"
                         | "rename-tab"
                         | "rename-pane"
@@ -421,6 +422,7 @@ pub(super) fn parse(
                     || matches!(
                         verb,
                         "wait-for-text"
+                            | "find-window"
                             | "wait-running-output"
                             | "events"
                             | "wait-ssh-group-run"
@@ -430,7 +432,10 @@ pub(super) fn parse(
                             | "follow-ssh-group-output"
                     ) =>
             {
-                if pane_wait || group_health || verb == "wait-running-output" {
+                if pane_wait
+                    || group_health
+                    || matches!(verb, "wait-running-output" | "find-window")
+                {
                     ensure!(timeout.is_none(), "specify --timeout only once");
                 }
                 timeout = Some(value(&mut args)?.parse()?)
@@ -795,6 +800,17 @@ pub(super) fn parse(
                     rows,
                     activate,
                 }
+            }
+        }
+        "find-window" => {
+            ensure!(
+                timeout.is_none_or(|seconds| (1..=3600).contains(&seconds)),
+                "--timeout must be 1..=3600 seconds"
+            );
+            Request::FindWindow {
+                name: TabTitle::try_from(name.context("--name is required")?)
+                    .map_err(anyhow::Error::msg)?,
+                timeout_seconds: timeout,
             }
         }
         "list-tabs" => Request::ListTabs {
@@ -1656,6 +1672,7 @@ mod tests {
                 "--window 1 --name Build --replace Old New",
             ),
             ("save-workspace", "--window 1 --name Build"),
+            ("find-window", "--name Build"),
             ("rename-window", "--window 1 --name Build"),
             ("rename-tab", "--window 1 --tab 2 --name Build"),
             ("pin-tab", "--window 1 --tab 2 --on"),
