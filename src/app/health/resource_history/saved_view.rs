@@ -22,6 +22,7 @@ mod logs;
 pub(in crate::app::health) mod oom_budget;
 mod peaks;
 mod processes;
+pub use processes::TraceAction;
 mod timeline;
 pub use timeline::{ChartSource, Pick};
 mod victims_view;
@@ -56,6 +57,7 @@ pub struct Loaded {
     disks: Arc<[disk::Device]>,
     sources: timeline::Sources,
     process_review: Option<Inspection>,
+    tracked_process: Option<(u32, u64)>,
     return_range: Option<IntervalReview>,
     peaks: Arc<[peaks::Jump]>,
     oom: oom::Evidence,
@@ -177,6 +179,7 @@ impl Loaded {
             disks,
             sources,
             process_review: None,
+            tracked_process: None,
             return_range: None,
             peaks,
             oom,
@@ -263,7 +266,7 @@ impl Loaded {
                         .map_or_else(View::empty, |journal| {
                             victims_view::view(&journal.summary, visit, export_idle, ctx)
                         }),
-                    (true, PROCESSES_SECTION) => processes::view(self, inspection),
+                    (true, PROCESSES_SECTION) => processes::view(self, inspection, visit, ctx),
                     (true, index) => self.section(index - 3),
                 };
                 let visit = visit.clone();

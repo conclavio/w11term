@@ -72,6 +72,25 @@ try {
         (Find-Element ('private-peak ' + [char]0x2192 + " after-load${dot}PID 42")) -and
             (Find-Element ([char]0x2212 + '150.0 pp')) -and (Find-Element ([char]0x2212 + '1.0 MiB'))
     }
+    Click-Peak "Show CPU history for after-load${dot}PID 42"
+    $null = Wait-Until 'aligned CPU and RSS charts for this process' {
+        (Find-Element "Process CPU history${dot}Peak 160.0%") -and
+            (Find-Element "Process RSS history${dot}Peak 3.0 MiB") -and
+            (Find-Element "CPU${dot}10.0%${dot}Peak 160.0%")
+    }
+    Click-Peak 'Jump to process CPU peak'
+    $null = Wait-Until 'process peak keeps the pin and the process even when the table is filtered' {
+        (Find-Element "CPU${dot}160.0%${dot}Peak 160.0%") -and
+            (Find-Element "private-peak${dot}PID 42") -and (Find-Element 'No ranked process changes')
+    }
+    Click-Peak 'Next ranked interval'
+    $null = Wait-Until 'later process reading restored' {
+        (Find-Element "CPU${dot}10.0%${dot}Peak 160.0%") -and (Find-Element ([char]0x2212 + '150.0 pp'))
+    }
+    Click-Peak 'Close process history'
+    $null = Wait-Until 'closing the trace leaves the comparison' {
+        !(Find-Element 'Close process history' $button) -and (Find-Element 'CPU by process')
+    }
     $share = 'Include process rankings in analysis'
     $review = 'Review interval comparison with OpenRouter' + [char]0x2026
     $null = Wait-CheckBox $share Off
@@ -97,6 +116,13 @@ try {
     $null = Wait-Until 'clearing the pin restores the latest ranking' {
         (Find-Element 'after-load') -and !(Find-Element 'CPU by process')
     }
+    Click-Peak "Show RSS history for after-load${dot}PID 42"
+    Click-Peak 'Previous ranked interval'
+    $null = Wait-Until 'single ranking follows the same process before it changed name' {
+        (Find-Element "RSS${dot}3.0 MiB${dot}Peak 3.0 MiB") -and (Find-Element 'private-peak')
+    }
+    Click-Peak 'Next ranked interval'
+    Click-Peak 'Close process history'
     Set-MaskedKey
     Click 'Save OpenRouter key'
     $null = Wait-Until 'protected fixture key saved' { Find-Element 'OpenRouter API key saved' }

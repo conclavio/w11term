@@ -4210,7 +4210,9 @@ The viewer starts with the interface and disk that recorded the highest rate in 
 
 Pin a baseline to compare process rankings at the two endpoints. Match by PID and process start time within the history. A renamed process shows both names. Rows with two values appear first, ordered by absolute change. **Not listed** means the process was absent from a sampled ranking. **No sample** means the ranking was unavailable. Neither counts as zero. **Changes only** hides unchanged rows and keeps one-sided entries. CPU deltas use percentage points and RSS deltas use bytes.
 
-The tables are read-only. Process names, PIDs and start times from these rankings stay out of history JSON, Markdown and model previews. Timed recordings and reopened history files do not include the tables.
+Select a row in either table or its comparison to follow that process through the open history. The two charts show its CPU and RSS at the host peaks. Hover over a reading for the process name and local sample time. Dots indicate gaps or missing ranks. **Previous ranked interval** and **Next ranked interval** skip columns where neither ranking includes the process. Each peak button jumps to the latest occurrence of the highest recorded value for that metric. The pin and filters stay in place. **Close process history** hides the charts.
+
+The charts use the original samples and never query a live PID. Process names, PIDs and start times from these rankings stay out of history JSON, Markdown and model previews. Timed recordings and reopened history files do not include the tables.
 
 In **Inspect interval**, **Logs around sample…** opens a five-minute window around the selected measurement on the matching SSH pane. System and service journals use the history's `boot_id` when it was recorded, and their saved log snapshots include that boot ID. Older histories use the time window across available boots. Docker logs use the same time window.
 

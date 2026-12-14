@@ -129,6 +129,7 @@ pub enum Action {
     ToggleSavedHistoryBaseline(Arc<()>),
     SavedHistoryChangesOnly(Arc<()>, bool),
     SavedHistoryProcessReview(Arc<()>, IntervalReview, bool),
+    SavedHistoryTrace(Arc<()>, resource_history::saved_view::TraceAction),
     SavedHistoryFullRange(Arc<()>, bool),
     ExportSavedHistoryIntervals(Arc<()>),
     SavedHistoryOomBudget(
@@ -175,10 +176,14 @@ struct RankedProcess {
 
 impl RankedProcess {
     fn value(&self, cpu: bool) -> String {
+        Self::format(self.amount, cpu)
+    }
+
+    fn format(amount: u64, cpu: bool) -> String {
         if cpu {
-            format!("{}.{}%", self.amount / 10, self.amount % 10)
+            format!("{}.{}%", amount / 10, amount % 10)
         } else {
-            bytes(self.amount)
+            bytes(amount)
         }
     }
 }
@@ -1217,6 +1222,7 @@ impl TerminalApp {
             Action::SavedHistoryProcessReview(visit, review, enabled) => {
                 self.toggle_process_review(&visit, review, enabled)
             }
+            Action::SavedHistoryTrace(visit, action) => self.trace_saved_process(&visit, action),
             Action::SavedHistoryFullRange(visit, enabled) => {
                 self.set_saved_history_filter(&visit, |inspection| inspection.full_range = enabled)
             }

@@ -101,11 +101,16 @@ pub(super) fn append_review(
     }
 }
 
-pub(super) fn view(slots: [Option<&Peaks>; 2], changes_only: bool, aliases: &Aliases) -> View {
+pub(super) fn view(
+    slots: [Option<&Peaks>; 2],
+    changes_only: bool,
+    aliases: &Aliases,
+    controls: &Controls<'_>,
+) -> View {
     StackPanel::new().spacing(7.0).children((
         caption("Pinned and selected peaks · Matched by PID and start time. Not listed means the ranking omitted the process."),
-        table(samples(slots,true), true, changes_only,aliases),
-        table(samples(slots,false), false, changes_only,aliases),
+        table(samples(slots,true), true, changes_only,aliases,controls),
+        table(samples(slots,false), false, changes_only,aliases,controls),
     ))
 }
 
@@ -129,7 +134,13 @@ fn cells([before, after, delta]: [String; 3], header: bool) -> View {
         .children((cell(0, before), cell(1, after), cell(2, delta)))
 }
 
-fn table(pair: Pair<'_>, cpu: bool, changes_only: bool, aliases: &Aliases) -> View {
+fn table(
+    pair: Pair<'_>,
+    cpu: bool,
+    changes_only: bool,
+    aliases: &Aliases,
+    controls: &Controls<'_>,
+) -> View {
     let label = if cpu {
         "CPU by process"
     } else {
@@ -169,18 +180,22 @@ fn table(pair: Pair<'_>, cpu: bool, changes_only: bool, aliases: &Aliases) -> Vi
             let label = aliases.local(row.pid, row.started, &row.label());
             KeyedView::new(
                 format!("process-{}-{}", row.pid, row.started),
-                Border::new()
-                    .padding(Thickness::xy(4.0, 3.0))
-                    .background(Color::rgb(35, 37, 41))
-                    .content(
-                        StackPanel::new().spacing(2.0).children((
-                            TextBlock::new()
-                                .text(label)
-                                .font_size(13.0)
-                                .text_wrapping(TextWrapping::Wrap),
-                            cells(row.cells(pair, cpu), false),
-                        )),
-                    ),
+                controls.row(
+                    cpu,
+                    row.rows[1].or(row.rows[0]).unwrap(),
+                    Border::new()
+                        .padding(Thickness::xy(4.0, 3.0))
+                        .background(Color::rgb(35, 37, 41))
+                        .content(
+                            StackPanel::new().spacing(2.0).children((
+                                TextBlock::new()
+                                    .text(label)
+                                    .font_size(13.0)
+                                    .text_wrapping(TextWrapping::Wrap),
+                                cells(row.cells(pair, cpu), false),
+                            )),
+                        ),
+                ),
             )
         })),
     )
