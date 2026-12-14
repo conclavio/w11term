@@ -1,7 +1,13 @@
 use super::*;
 use w11term::openrouter::saved::{self, Entry, Exchange, Transcript};
 use w11term::openrouter::webui::Upload;
+mod preview;
 mod search;
+
+pub(super) enum Detail {
+    Delete(u64),
+    Read(preview::Position, std::cell::OnceCell<View>),
+}
 
 #[derive(Default)]
 pub(super) enum Panel {
@@ -11,7 +17,7 @@ pub(super) enum Panel {
     List {
         entries: Vec<Entry>,
         search: search::Search,
-        deleting: Option<u64>,
+        detail: Option<Detail>,
     },
     Name(String),
     Export {
@@ -30,6 +36,9 @@ pub enum Action {
     Filter(String),
     Inside(bool),
     Open(u64),
+    Preview(u64),
+    Step(preview::Position, bool),
+    Resume(preview::Position),
     Delete(u64),
     Confirm(u64),
     Cancel,
@@ -101,7 +110,7 @@ impl PageState {
         self.library = Panel::List {
             entries: vec![],
             search: Default::default(),
-            deleting: None,
+            detail: None,
         };
         let (ticket, _) = self.begin("Reading saved analyses…", false);
         run(ctx, id, ticket, move |_| {
@@ -129,19 +138,19 @@ impl PageState {
                 self.library = Panel::List {
                     entries,
                     search: Default::default(),
-                    deleting: None,
+                    detail: None,
                 }
             }
             Change::Deleted(items) => {
                 if let Panel::List {
                     entries,
-                    deleting,
+                    detail,
                     search,
                 } = &mut self.library
                 {
                     *entries = items;
                     search.refresh(entries);
-                    *deleting = None;
+                    *detail = None;
                 }
                 self.status = Some("Saved copy deleted".into());
             }
@@ -206,7 +215,7 @@ impl PageState {
                 Panel::List {
                     search,
                     entries,
-                    deleting: None,
+                    detail: None,
                 },
                 Action::Filter(value),
             ) if search.text != value => {
@@ -218,7 +227,7 @@ impl PageState {
                 Panel::List {
                     search,
                     entries,
-                    deleting: None,
+                    detail: None,
                 },
                 Action::Inside(enabled),
             ) if search.inside != enabled => {
@@ -229,7 +238,50 @@ impl PageState {
             (
                 Panel::List {
                     entries,
-                    deleting: None,
+                    search,
+                    detail,
+                },
+                Action::Preview(key),
+            ) if detail.is_none() => {
+                if let Some(position) = entries
+                    .iter()
+                    .find(|e| e.id == key)
+                    .and_then(|item| preview::Position::start(item, search))
+                {
+                    *detail = Some(Detail::Read(position, Default::default()));
+                    self.status = None;
+                }
+            }
+            (
+                Panel::List {
+                    entries,
+                    detail: Some(Detail::Read(current, answer)),
+                    ..
+                },
+                Action::Step(position, forward),
+            ) if *current == position => {
+                if let Some(next) = position.step(entries, forward) {
+                    *current = next;
+                    answer.take();
+                }
+            }
+            (
+                Panel::List {
+                    entries,
+                    detail: Some(Detail::Read(current, _)),
+                    ..
+                },
+                Action::Resume(position),
+            ) if *current == position => {
+                if let Some(index) = entries.iter().position(|e| e.id == position.key) {
+                    let item = entries.remove(index);
+                    self.restore(item);
+                }
+            }
+            (
+                Panel::List {
+                    entries,
+                    detail: None,
                     ..
                 },
                 Action::Open(key),
@@ -241,16 +293,16 @@ impl PageState {
             }
             (
                 Panel::List {
-                    entries, deleting, ..
+                    entries, detail, ..
                 },
                 Action::Delete(key),
-            ) if entries.iter().any(|e| e.id == key) => {
-                *deleting = Some(key);
+            ) if detail.is_none() && entries.iter().any(|e| e.id == key) => {
+                *detail = Some(Detail::Delete(key));
                 self.status = None;
             }
             (
                 Panel::List {
-                    deleting: Some(key),
+                    detail: Some(Detail::Delete(key)),
                     ..
                 },
                 Action::Confirm(selected),
@@ -260,8 +312,8 @@ impl PageState {
                     Ok(Outcome::Library(Change::Deleted(saved::remove(selected)?)))
                 });
             }
-            (Panel::List { deleting, .. }, Action::Cancel) if deleting.is_some() => {
-                *deleting = None;
+            (Panel::List { detail, .. }, Action::Cancel) if detail.is_some() => {
+                *detail = None;
                 self.status = None;
             }
             (_, Action::Cancel) => {
@@ -345,7 +397,7 @@ impl PageState {
             }
             Panel::List {
                 entries,
-                deleting: Some(key),
+                detail: Some(Detail::Delete(key)),
                 ..
             } => {
                 let key = *key;
@@ -369,9 +421,16 @@ impl PageState {
                 }
             }
             Panel::List {
+                entries,
+                detail: Some(Detail::Read(position, answer)),
+                ..
+            } => {
+                preview::fields(entries, *position, answer, id, ctx, &mut fields);
+            }
+            Panel::List {
                 entries, search, ..
             } => {
-                fields.push(line("details","Local copies for this Windows user. Opening a copy replaces the current draft and never contacts the provider."));
+                fields.push(line("details","Preview a saved conversation without changing your draft. Opening a copy replaces the draft. Both work offline."));
                 fields.push(KeyedView::new(
                     "tools",
                     Grid::new()
@@ -473,8 +532,9 @@ fn row(
         summary.push_str(snippet);
     }
     let remove = format!("Delete saved analysis {title}");
+    let preview = format!("Preview saved analysis {title}");
     Grid::new()
-        .columns([GridLength::STAR, GridLength::Auto])
+        .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
         .column_spacing(8.0)
         .children((
             Button::new()
@@ -497,8 +557,17 @@ fn row(
                             .text_wrapping(TextWrapping::Wrap),
                     )),
                 ),
-            title_tools::button(&remove)
+            title_tools::button(&preview)
                 .grid_column(1)
+                .is_enabled(idle)
+                .on_click(ctx.callback(move |_| event(id, Action::Preview(key))))
+                .content(
+                    FontIcon::new()
+                        .glyph("\u{e890}")
+                        .tooltip_with(title_tools::below(preview)),
+                ),
+            title_tools::button(&remove)
+                .grid_column(2)
                 .is_enabled(idle)
                 .on_click(ctx.callback(move |_| event(id, Action::Delete(key))))
                 .content(

@@ -1,12 +1,10 @@
 use super::*;
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[test]
 #[ignore = "opens only the selected Open WebUI chat and reviews a subset in the native GUI"]
-async fn native_webui_history_requires_explicit_selection_and_a_separate_review() {
-    let (Source::Ssh(ssh), _remote, _, server) = fixture_connections(false, 1).await else {
-        unreachable!()
-    };
+fn native_webui_history_requires_explicit_selection_and_a_separate_review() {
     let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("profiles.json"), br#"{"profiles":{}}"#).unwrap();
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     fs::write(
         dir.path().join("port"),
@@ -15,9 +13,8 @@ async fn native_webui_history_requires_explicit_selection_and_a_separate_review(
     .unwrap();
     let root = dir.path().to_owned();
     let service = std::thread::spawn(move || serve_history(listener, &root));
-    drive_mixed_gui("open-webui-ui.ps1", &ssh, dir.path());
+    super::super::drive_gui("open-webui-ui.ps1", dir.path());
     service.join().unwrap();
-    server.abort();
 }
 
 fn serve_history(listener: TcpListener, root: &Path) {

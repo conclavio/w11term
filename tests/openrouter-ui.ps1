@@ -814,11 +814,42 @@ try {
     $null = Wait-Until 'unsent text is absent from the library' { Find-Element 'No matching saved analyses' }
     Set-Field 'Search saved analyses' '[redacted]'
     $null = Wait-Until 'an attachment matches literal brackets' { Find-Element 'Open saved analysis Retry investigation' $button }
+    Set-Field 'Search saved analyses' 'follow-up answered'
+    $null = Wait-Until 'second response appears in search' {
+        $item = Find-Element 'Open saved analysis Retry investigation' $button
+        if (!$item) { return $false }
+        $names = $item.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition) |
+            ForEach-Object { $_.Current.Name }
+        $names -like '*Reply 2*follow-up answered*'
+    }
+    Click 'Preview saved analysis Retry investigation'
+    $null = Wait-Until 'read-only preview goes straight to the matching reply' {
+        (Find-Element 'Reply 2 of 3') -and (Find-Element 'follow-up answered') -and
+        !(Find-Element 'Ask a follow-up' $edit) -and !(Find-Element 'Review command' $button)
+    }
+    Click 'Previous saved reply'
+    $null = Wait-Until 'first reply includes the initial question' {
+        (Find-Element 'Reply 1 of 3') -and (Find-Element 'Why did this retry fail?') -and
+            !(Find-Element 'Previous saved reply' $button).Current.IsEnabled
+    }
+    Click 'Next saved reply'
+    $null = Wait-Until 'second reply again' { Find-Element 'Reply 2 of 3' }
+    Click 'Next saved reply'
+    $null = Wait-Until 'last reply includes its attachment' {
+        (Find-Element 'Reply 3 of 3') -and (Find-Element 'Attached command output') -and
+            !(Find-Element 'Next saved reply' $button).Current.IsEnabled
+    }
+    Click 'Back to results'
+    $null = Wait-Until 'returned to the same search' {
+        $field = Find-Element 'Search saved analyses' $edit
+        $field -and $field.GetCurrentPattern($value).Current.Value -ceq 'follow-up answered'
+    }
     Confirm-NoRequest 16
     (Wait-CheckBox 'Search transcript text' On).Toggle()
     $null = Wait-CheckBox 'Search transcript text' Off
     Set-Field 'Search saved analyses' '^retry invst'
-    Click 'Open saved analysis Retry investigation'
+    Click 'Preview saved analysis Retry investigation'
+    Click 'Open conversation'
     $null = Wait-Until 'the conversation reopened with no draft, approval, SSH binding or execution' {
         $question = Find-Element 'Ask a follow-up' $edit
         $question -and !$question.GetCurrentPattern($value).Current.Value -and
@@ -827,6 +858,14 @@ try {
     }
     Confirm-NoRequest 16
     Set-Field 'Ask a follow-up' 'Summarize the saved results'
+    Click 'Saved analyses'
+    Click 'Preview saved analysis Retry investigation'
+    Click 'Back to results'
+    Click 'Back to analysis'
+    $null = Wait-Until 'checking another answer preserved the unsent follow-up' {
+        $field = Find-Element 'Ask a follow-up' $edit
+        $field -and $field.GetCurrentPattern($value).Current.Value -ceq 'Summarize the saved results'
+    }
     Click 'Review follow-up'
     Confirm-NoRequest 16
     Click 'Send reviewed request'

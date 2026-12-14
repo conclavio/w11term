@@ -1,0 +1,156 @@
+//! Read one saved exchange without restoring a conversation or attaching a pane.
+use super::*;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Position {
+    pub key: u64,
+    pub index: usize,
+}
+
+impl Position {
+    pub(super) fn start(item: &Entry, search: &search::Search) -> Option<Self> {
+        let last = item.transcript.turns.len().checked_sub(1)?;
+        Some(Self {
+            key: item.id,
+            index: search.matching_turn(item.id).unwrap_or(last).min(last),
+        })
+    }
+
+    pub(super) fn step(self, entries: &[Entry], forward: bool) -> Option<Self> {
+        let index = if forward {
+            self.index.checked_add(1)?
+        } else {
+            self.index.checked_sub(1)?
+        };
+        entries
+            .iter()
+            .find(|entry| entry.id == self.key)?
+            .transcript
+            .turns
+            .get(index)?;
+        Some(Self { index, ..self })
+    }
+}
+
+fn quoted(text: &str) -> View {
+    ScrollViewer::new().max_height(170.0).content(
+        TextBlock::new()
+            .text(w11term::diagnostic_text::approval_multiline_text(text))
+            .text_wrapping(TextWrapping::Wrap)
+            .is_text_selection_enabled(true),
+    )
+}
+
+pub(super) fn fields(
+    entries: &[Entry],
+    position: Position,
+    answer: &std::cell::OnceCell<View>,
+    id: TabId,
+    ctx: &ViewContext<TerminalApp>,
+    fields: &mut Vec<KeyedView>,
+) {
+    let key = position.key;
+    let Some(item) = entries.iter().find(|entry| entry.id == key) else {
+        return;
+    };
+    let transcript = &item.transcript;
+    let Some(turn) = transcript.turns.get(position.index) else {
+        return;
+    };
+    let step = |label: &str, glyph: &'static str, forward: bool| {
+        title_tools::button(label)
+            .is_enabled(position.step(entries, forward).is_some())
+            .on_click(ctx.callback(move |_| event(id, Action::Step(position, forward))))
+            .content(
+                FontIcon::new()
+                    .glyph(glyph)
+                    .tooltip_with(title_tools::below(label)),
+            )
+    };
+    fields.push(KeyedView::new(
+        "back",
+        StackPanel::new()
+            .orientation(Orientation::Horizontal)
+            .spacing(8.0)
+            .children((
+                Button::new()
+                    .on_click(ctx.callback(move |_| event(id, Action::Cancel)))
+                    .content("Back to results"),
+                Button::new()
+                    .on_click(ctx.callback(move |_| event(id, Action::Resume(position))))
+                    .content("Open conversation"),
+            )),
+    ));
+    fields.push(line(
+        "explain",
+        "Preview only. Opening the conversation replaces the current draft.",
+    ));
+    fields.push(KeyedView::new(
+        "title",
+        TextBlock::new()
+            .text(approval_text_preview(&item.title, 96))
+            .text_wrapping(TextWrapping::Wrap)
+            .font_size(19.0)
+            .font_weight(FontWeight::SEMI_BOLD),
+    ));
+    fields.push(KeyedView::new(
+        "steps",
+        StackPanel::new()
+            .orientation(Orientation::Horizontal)
+            .spacing(8.0)
+            .children((
+                step("Previous saved reply", "\u{e76b}", false),
+                TextBlock::new()
+                    .vertical_alignment(VerticalAlignment::Center)
+                    .text(format!(
+                        "Reply {} of {}",
+                        position.index + 1,
+                        transcript.turns.len()
+                    )),
+                step("Next saved reply", "\u{e76c}", true),
+            )),
+    ));
+    if position.index == 0 {
+        fields.push(line("source", transcript.task.purpose()));
+        fields.push(KeyedView::new("input", quoted(&transcript.evidence)));
+    }
+    if let Some(output) = &turn.attachment {
+        fields.push(line("attachment-title", "Attached command output"));
+        fields.push(KeyedView::new("attachment", quoted(output)));
+    }
+    if !turn.question.is_empty() {
+        fields.push(KeyedView::new(
+            "question",
+            TextBlock::new()
+                .text(w11term::diagnostic_text::approval_multiline_text(
+                    &turn.question,
+                ))
+                .font_weight(FontWeight::SEMI_BOLD)
+                .text_wrapping(TextWrapping::Wrap)
+                .is_text_selection_enabled(true),
+        ));
+    }
+    let response = answer.get_or_init(|| {
+        let text = display_safe(&turn.reply.text);
+        file_drawer::markdown::Document::response(&text, &mut |_, _| None).unwrap_or_else(|| {
+            TextBlock::new()
+                .text(text)
+                .is_text_selection_enabled(true)
+                .text_wrapping(TextWrapping::Wrap)
+                .into()
+        })
+    });
+    fields.push(KeyedView::new(
+        format!("answer-{}", position.index),
+        Border::new()
+            .padding(Thickness::uniform(14.0))
+            .background(Color::rgb(35, 37, 41))
+            .content(response.clone()),
+    ));
+    if turn.reply.truncated {
+        fields.push(line(
+            "limit",
+            "The model reached its reply limit. This answer may be incomplete.",
+        ));
+    }
+}

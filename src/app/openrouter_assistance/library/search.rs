@@ -7,11 +7,15 @@ pub(in crate::app::openrouter_assistance) struct Search {
     pub text: String,
     pub inside: bool,
     // The library can hold 8 MiB. Scan at most once per edit, never on redraw.
-    matches: std::collections::BTreeMap<u64, String>,
+    matches: std::collections::BTreeMap<u64, (usize, String)>,
     pub error: Option<&'static str>,
 }
 
 impl Search {
+    pub fn matching_turn(&self, id: u64) -> Option<usize> {
+        self.matches.get(&id).map(|(index, _)| *index)
+    }
+
     pub fn refresh(&mut self, entries: &[Entry]) {
         self.matches.clear();
         self.error = None;
@@ -47,7 +51,7 @@ impl Search {
                 .filter_map(|entry| {
                     self.matches
                         .get(&entry.id)
-                        .map(|text| (entry, Some(text.as_str())))
+                        .map(|(_, text)| (entry, Some(text.as_str())))
                 })
                 .collect();
         }
@@ -71,7 +75,7 @@ impl Search {
     }
 }
 
-fn excerpt(transcript: &Transcript, pattern: &regex::Regex) -> Option<String> {
+fn excerpt(transcript: &Transcript, pattern: &regex::Regex) -> Option<(usize, String)> {
     for (index, turn) in transcript.turns.iter().enumerate().rev() {
         for (label, text) in [
             ("Reply", turn.reply.text.as_str()),
@@ -79,11 +83,11 @@ fn excerpt(transcript: &Transcript, pattern: &regex::Regex) -> Option<String> {
             ("Attachment", turn.attachment.as_deref().unwrap_or_default()),
         ] {
             if let Some(snippet) = snippet(text, pattern) {
-                return Some(format!("{label} {} · {snippet}", index + 1));
+                return Some((index, format!("{label} {} · {snippet}", index + 1)));
             }
         }
     }
-    snippet(&transcript.evidence, pattern).map(|s| format!("Original input · {s}"))
+    snippet(&transcript.evidence, pattern).map(|s| (0, format!("Original input · {s}")))
 }
 
 fn snippet(text: &str, pattern: &regex::Regex) -> Option<String> {
@@ -168,6 +172,27 @@ mod tests {
         search.refresh(&items);
         assert_eq!(search.rows(&items)[0].1, None);
         assert!(search.error.is_none() && search.matches.is_empty());
+    }
+
+    #[test]
+    fn preview_positions_track_the_match_and_stay_on_the_selected_copy() {
+        use super::super::preview::Position;
+        let items = [entry()];
+        let mut search = Search::default();
+        let last = Position::start(&items[0], &search).unwrap();
+        assert_eq!(last.index, 1);
+        assert!(last.step(&items, true).is_none());
+        search.inside = true;
+        for query in ["load", "thread", "earlier"] {
+            search.text = query.into();
+            search.refresh(&items);
+            let first = Position::start(&items[0], &search).unwrap();
+            assert_eq!(first.index, 0);
+            assert!(first.step(&items, false).is_none());
+            assert!(first.step(&[], true).is_none());
+            assert!(first.step(&items, true) == Some(last));
+            assert!(last.step(&items, false) == Some(first));
+        }
     }
 
     #[test]
