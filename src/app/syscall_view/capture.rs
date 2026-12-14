@@ -13,6 +13,7 @@ pub(in crate::app) struct Candidate {
 
 #[derive(Clone, Copy)]
 pub enum Field {
+    Pid,
     Program,
     Arguments,
     Directory,
@@ -31,6 +32,7 @@ pub enum Action {
     Open(TabId),
     Back(TabId),
     Select(TabId, Connection),
+    Attach(TabId, bool),
     Edit(TabId, Field, String),
     Preset(TabId, usize),
     SettingsFile(TabId, SettingsFile),
@@ -54,6 +56,8 @@ struct Review {
 }
 
 struct Inputs {
+    attach: bool,
+    pid: String,
     program: String,
     arguments: String,
     directory: String,
@@ -66,6 +70,8 @@ struct Inputs {
 impl Default for Inputs {
     fn default() -> Self {
         Self {
+            attach: false,
+            pid: String::new(),
             program: String::new(),
             arguments: "[]".into(),
             directory: String::new(),
@@ -80,6 +86,8 @@ impl Default for Inputs {
 impl Inputs {
     fn from_options(options: SyscallOptions) -> anyhow::Result<Self> {
         Ok(Self {
+            attach: options.target_pid.is_some(),
+            pid: String::new(), // PIDs are local to one host and short-lived.
             program: options.program,
             arguments: serde_json::to_string(&options.arguments)?,
             directory: options.directory,
@@ -94,16 +102,34 @@ impl Inputs {
     }
 
     fn options(&self) -> anyhow::Result<SyscallOptions> {
-        let arguments = if self.arguments.trim().is_empty() {
+        let arguments = if self.attach || self.arguments.trim().is_empty() {
             Vec::new()
         } else {
             serde_json::from_str(&self.arguments)
                 .context("Arguments must be a JSON array of strings")?
         };
         SyscallOptions {
-            program: self.program.clone(),
+            target_pid: if self.attach {
+                Some(
+                    self.pid
+                        .trim()
+                        .parse()
+                        .context("Enter a Linux process ID")?,
+                )
+            } else {
+                None
+            },
+            program: if self.attach {
+                String::new()
+            } else {
+                self.program.clone()
+            },
             arguments,
-            directory: self.directory.clone(),
+            directory: if self.attach {
+                String::new()
+            } else {
+                self.directory.clone()
+            },
             seconds: self
                 .seconds
                 .trim()
@@ -126,6 +152,7 @@ impl Inputs {
 
     fn field(&mut self, field: Field) -> &mut String {
         match field {
+            Field::Pid => &mut self.pid,
             Field::Program => &mut self.program,
             Field::Arguments => &mut self.arguments,
             Field::Directory => &mut self.directory,
@@ -223,6 +250,15 @@ impl TerminalApp {
                     && page.capture.source != Some(source)
                 {
                     page.capture.source = Some(source);
+                    page.capture.review = None;
+                    page.status = None;
+                }
+            }
+            Action::Attach(tab, attach) => {
+                if let Some(page) = self.syscall_capture_input(tab)
+                    && page.capture.inputs.attach != attach
+                {
+                    page.capture.inputs.attach = attach;
                     page.capture.review = None;
                     page.status = None;
                 }
@@ -425,7 +461,7 @@ impl TerminalApp {
                 return;
             }
         };
-        let ticket = page.begin("Reviewing the command and Linux tracing permissions…");
+        let ticket = page.begin("Reviewing the target and Linux tracing tools…");
         run(ctx, tab, ticket, move || {
             let plan = target.preview_syscall_capture_blocking(options)?;
             Ok(Some(Outcome::Reviewed(source, Box::new(plan))))
@@ -490,8 +526,8 @@ impl TerminalApp {
         };
         let stop = SyscallCaptureStop::default();
         page.capture.stop = Some(stop.clone());
-        let ticket = page
-            .begin("Tracing the remote command. The completed file will be saved and opened here.");
+        let ticket =
+            page.begin("Tracing system calls. The completed file will be saved and opened here.");
         page.capture.activity = Some(diagnostics::Activity::start(
             &ticket, &plan.user, &plan.host, plan.port,
         ));
@@ -545,6 +581,7 @@ fn capture_summary(capture: &SyscallCapture, trace: &Result<Arc<Trace>, String>)
 
 pub(super) fn outcome_label(stop_reason: &str, exit_status: Option<u8>) -> String {
     match stop_reason {
+        "detached" => "Tracer detached".into(),
         "stopped" => "Stopped by request".into(),
         "time-limit" => "Time limit reached".into(),
         "byte-budget" => "Byte budget reached. The final record may be incomplete.".into(),
@@ -635,31 +672,49 @@ impl ViewState {
                     .content("Stop syscall capture"),
             ));
         }
-        let mut fields = Vec::new();
-        fields.push(KeyedView::new(
-            "capture-settings-files",
-            StackPanel::new()
-                .orientation(Orientation::Horizontal)
-                .spacing(8.0)
-                .children((
-                    Button::new()
-                        .is_enabled(idle)
-                        .on_click(ctx.callback(move |_| {
-                            message(Action::SettingsFile(tab, SettingsFile::Open))
-                        }))
-                        .content("Load settings…"),
-                    Button::new()
-                        .is_enabled(idle && !self.inputs.program.trim().is_empty())
-                        .on_click(ctx.callback(move |_| {
-                            message(Action::SettingsFile(tab, SettingsFile::Save))
-                        }))
-                        .content("Save settings…"),
-                )),
-        ));
+        let attach = self.inputs.attach;
+        let mut fields = vec![KeyedView::new(
+            "capture-target",
+            StackPanel::new().spacing(4.0).children((
+                TextBlock::new().text("Trace target"),
+                ComboBox::new()
+                    .automation_name("Syscall capture target")
+                    .items_source(["Launch program", "Attach to PID"])
+                    .selected_index(usize::from(attach))
+                    .is_enabled(idle)
+                    .on_selection_changed(ctx.callback(move |index: Option<usize>| {
+                        index.map_or(Message::ControlIdle, |index| {
+                            message(Action::Attach(tab, index == 1))
+                        })
+                    })),
+            )),
+        )];
+        if !attach {
+            fields.push(KeyedView::new(
+                "capture-settings-files",
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(8.0)
+                    .children((
+                        Button::new()
+                            .is_enabled(idle)
+                            .on_click(ctx.callback(move |_| {
+                                message(Action::SettingsFile(tab, SettingsFile::Open))
+                            }))
+                            .content("Load settings…"),
+                        Button::new()
+                            .is_enabled(idle && !self.inputs.program.trim().is_empty())
+                            .on_click(ctx.callback(move |_| {
+                                message(Action::SettingsFile(tab, SettingsFile::Save))
+                            }))
+                            .content("Save settings…"),
+                    )),
+            ));
+        }
         if targets.is_empty() {
             fields.push(text(
                 "connect",
-                "Connect a Linux SSH pane to review a command.",
+                "Connect a Linux SSH pane to review a target.",
             ));
         } else {
             let labels = targets
@@ -706,25 +761,37 @@ impl ViewState {
                 )),
             )
         };
+        if attach {
+            fields.push(input(
+                "pid",
+                "Linux process ID",
+                Field::Pid,
+                &self.inputs.pid,
+            ));
+            fields.push(text("attach-note", "Tracing can slow the process and expose sensitive data. Stop or timeout detaches the tracer and leaves the process running. Linux must allow ptrace."));
+        } else {
+            fields.extend([
+                input(
+                    "program",
+                    "Linux executable",
+                    Field::Program,
+                    &self.inputs.program,
+                ),
+                input(
+                    "arguments",
+                    "Arguments (JSON array)",
+                    Field::Arguments,
+                    &self.inputs.arguments,
+                ),
+                input(
+                    "directory",
+                    "Working directory (optional)",
+                    Field::Directory,
+                    &self.inputs.directory,
+                ),
+            ]);
+        }
         fields.extend([
-            input(
-                "program",
-                "Linux executable",
-                Field::Program,
-                &self.inputs.program,
-            ),
-            input(
-                "arguments",
-                "Arguments (JSON array)",
-                Field::Arguments,
-                &self.inputs.arguments,
-            ),
-            input(
-                "directory",
-                "Working directory (optional)",
-                Field::Directory,
-                &self.inputs.directory,
-            ),
             input(
                 "seconds",
                 "Time limit (seconds)",
@@ -763,7 +830,12 @@ impl ViewState {
                 "review",
                 Button::new()
                     .is_enabled(
-                        idle && selected.is_some() && !self.inputs.program.trim().is_empty(),
+                        idle && selected.is_some()
+                            && if attach {
+                                !self.inputs.pid.trim().is_empty()
+                            } else {
+                                !self.inputs.program.trim().is_empty()
+                            },
                     )
                     .on_click(ctx.callback(move |_| message(Action::Review(tab))))
                     .content("Review syscall capture"),
@@ -786,7 +858,10 @@ impl ViewState {
                 ),
                 text(
                     "program-reviewed",
-                    safe_text(&format!("Executable {}", plan.program)),
+                    safe_text(&match plan.options.target_pid {
+                        Some(pid) => format!("PID {pid} · {}", plan.program),
+                        None => format!("Executable {}", plan.program),
+                    }),
                 ),
                 text(
                     "directory-reviewed",

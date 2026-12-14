@@ -53,8 +53,13 @@ impl SyscallFilter {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct SyscallOptions {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_pid: Option<u32>,
+    #[serde(default)]
     pub program: String,
+    #[serde(default)]
     pub arguments: Vec<String>,
+    #[serde(default)]
     pub directory: String,
     pub seconds: u8,
     pub max_mib: u8,
@@ -68,18 +73,37 @@ impl SyscallOptions {
     pub const DEFAULT_STRING_SIZE: u16 = 128;
 
     pub fn load_settings(path: &Path) -> Result<Self> {
-        capture_settings::load::<Self>(path, "syscall capture", 64)?.validate()
+        capture_settings::load::<Self>(path, "syscall capture", 64)?.portable()
     }
 
     pub fn settings_json(self) -> Result<String> {
-        capture_settings::json(self.validate()?)
+        capture_settings::json(self.portable()?)
+    }
+
+    fn portable(self) -> Result<Self> {
+        ensure!(
+            self.target_pid.is_none(),
+            "A running PID cannot be saved or restored as a portable command"
+        );
+        self.validate()
     }
 
     pub fn validate(self) -> Result<Self> {
-        ensure!(
-            safe_path(&self.program),
-            "Choose a Linux executable path or name up to 4096 bytes"
-        );
+        if let Some(pid) = self.target_pid {
+            ensure!(
+                (1..=4_194_304).contains(&pid),
+                "Enter a valid Linux process ID"
+            );
+            ensure!(
+                self.program.is_empty() && self.arguments.is_empty() && self.directory.is_empty(),
+                "Choose either a running PID or a command with launch options"
+            );
+        } else {
+            ensure!(
+                safe_path(&self.program),
+                "Choose a Linux executable path or name up to 4096 bytes"
+            );
+        }
         ensure!(
             self.directory.is_empty()
                 || self.directory.starts_with('/') && safe_path(&self.directory),
@@ -125,7 +149,7 @@ fn safe_path(value: &str) -> bool {
 fn check_before_launch(stop: &CaptureStop) -> Result<()> {
     ensure!(
         !stop.is_requested(),
-        "Syscall capture stopped before launching the command"
+        "Syscall capture stopped before tracing started"
     );
     Ok(())
 }
@@ -224,7 +248,6 @@ impl Target {
             "-f".into(),
             "-I".into(),
             "1".into(),
-            "--kill-on-exit".into(),
             "-ttt".into(),
             "-T".into(),
             "-yy".into(),
@@ -234,10 +257,14 @@ impl Target {
             format!("trace={}", options.filter.strace()),
             "-o".into(),
             "<private trace stream>".into(),
-            "--".into(),
-            (*program).into(),
         ];
-        arguments.extend(options.arguments.iter().cloned());
+        if let Some(pid) = options.target_pid {
+            arguments.extend(["-p".into(), pid.to_string()]);
+        } else {
+            arguments.insert(3, "--kill-on-exit".into());
+            arguments.extend(["--".into(), (*program).into()]);
+            arguments.extend(options.arguments.iter().cloned());
+        }
         let mut plan = Plan {
             connection_generation: self.generation,
             host: host.into(),
@@ -286,7 +313,7 @@ impl Target {
         let plan = self.preview_syscall_capture(options).await?;
         ensure!(
             plan.review_id == review_id,
-            "The reviewed command or capture settings changed. Review again."
+            "The reviewed target or capture settings changed. Review again."
         );
         let _busy = self.link.try_lock_diagnostic()?;
         let deadline = Duration::from_secs(u64::from(plan.options.seconds) + 72);
@@ -327,6 +354,10 @@ fn command(options: &SyscallOptions, capture: Option<(&Plan, &str)>) -> String {
         ),
         None => ("inspect", "", "", "", ""),
     };
+    let (mode, target) = match options.target_pid {
+        Some(pid) => (format!("{mode}-pid"), pid.to_string()),
+        None => (mode.into(), options.program.clone()),
+    };
     let mut command = format!(
         "/bin/bash -c {} w11term-syscall-capture {mode} {} {} {} {} {} {} {} {} {} {}",
         quote(SCRIPT),
@@ -335,7 +366,7 @@ fn command(options: &SyscallOptions, capture: Option<(&Plan, &str)>) -> String {
         options.string_size,
         quote(options.filter.strace()),
         quote(&options.directory),
-        quote(&options.program),
+        quote(&target),
         quote(directory),
         quote(program),
         quote(identity),
@@ -389,7 +420,10 @@ async fn capture_and_download(
         "Remote syscall capture exceeded its reviewed byte budget"
     );
     let (stop_reason, command_exit_status) = match (*reason, *code) {
-        ("exit", code) => ("command-exited", Some(code.parse::<u8>()?)),
+        ("exit", code) if plan.options.target_pid.is_none() => {
+            ("command-exited", Some(code.parse::<u8>()?))
+        }
+        ("detached", "-") if plan.options.target_pid.is_some() => ("detached", None),
         ("bytes", "-") if bytes == plan.options.max_bytes() => ("byte-budget", None),
         ("stopped", "-") => ("stopped", None),
         ("time", "-") => ("time-limit", None),

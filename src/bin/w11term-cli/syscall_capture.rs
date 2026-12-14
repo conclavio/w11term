@@ -19,8 +19,8 @@ use w11term::{
 };
 
 pub(super) const HELP: &str = concat!(
-    "w11term-cli [--pid PID] preview-syscall-capture --pane ID (--program PROGRAM [TRACE OPTIONS] | --settings-file PATH)\n",
-    "w11term-cli [--pid PID] capture-syscalls --pane ID (--program PROGRAM [TRACE OPTIONS] | --settings-file PATH) ",
+    "w11term-cli [--pid PID] preview-syscall-capture --pane ID ((--program PROGRAM | --attach-pid PID) [TRACE OPTIONS] | --settings-file PATH)\n",
+    "w11term-cli [--pid PID] capture-syscalls --pane ID ((--program PROGRAM | --attach-pid PID) [TRACE OPTIONS] | --settings-file PATH) ",
     "--connection-generation N --review-id ID --job-id HEX --output-file PATH [--report-file PATH]\n",
     "w11term-cli [--pid PID] stop-syscall-capture --pane ID --connection-generation N --job-id HEX\n",
     "TRACE OPTIONS: [--arg ARG ...] [--directory PATH] [--seconds N] [--max-mib N] ",
@@ -59,6 +59,7 @@ pub(super) fn verify_report(args: &[String], stdout: &mut dyn Write) -> Result<(
 
 const TRACE_FLAGS: &[&str] = &[
     "--program",
+    "--attach-pid",
     "--arg",
     "--directory",
     "--seconds",
@@ -568,8 +569,27 @@ fn capture_options(
     flags: &mut BTreeMap<String, String>,
     arguments: Vec<String>,
 ) -> Result<SyscallOptions> {
+    let target_pid = flags
+        .remove("--attach-pid")
+        .map(|pid| pid.parse())
+        .transpose()
+        .context("Invalid Linux process ID")?;
+    let program = if target_pid.is_some() {
+        ensure!(
+            !flags.contains_key("--program")
+                && !flags.contains_key("--directory")
+                && arguments.is_empty(),
+            "Use --attach-pid without --program, --arg or --directory"
+        );
+        String::new()
+    } else {
+        flags
+            .remove("--program")
+            .context("Provide --program or --attach-pid")?
+    };
     SyscallOptions {
-        program: flags.remove("--program").context("Provide --program")?,
+        target_pid,
+        program,
         arguments,
         directory: flags.remove("--directory").unwrap_or_default(),
         seconds: flags
@@ -606,6 +626,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn attaching_requires_a_single_live_pid_and_does_not_export_it() {
+        let review = |args: &[&str]| {
+            parse(
+                "preview-syscall-capture",
+                args.iter().map(|s| s.to_string()),
+                Some(7),
+            )
+        };
+        let Request::PreviewSyscallCapture { options, .. } =
+            review(&["--attach-pid", "42", "--seconds", "7"]).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(options.target_pid, Some(42));
+        assert_eq!(options.seconds, 7);
+        assert!(options.settings_json().is_err());
+        for invalid in ["0", "-1", "42,43", "42;exit", "99999999"] {
+            assert!(review(&["--attach-pid", invalid]).is_err());
+        }
+        for flag in ["--program", "--directory", "--arg"] {
+            assert!(review(&["--attach-pid", "42", flag, "/bin/true"]).is_err());
+        }
+    }
+
+    #[test]
     fn repeated_program_arguments_remain_literal() {
         let request = parse(
             "preview-syscall-capture",
@@ -636,6 +681,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let settings = directory.path().join("syscall settings.json");
         let options = SyscallOptions {
+            target_pid: None,
             program: "/bin/cat".into(),
             arguments: vec!["--".into(), "a 'file'\n$".into(), String::new()],
             directory: "/var/tmp".into(),

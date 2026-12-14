@@ -279,7 +279,10 @@ fn details(path: &Path, report: &SyscallCaptureReport) -> Vec<KeyedView> {
         ),
         text(
             "program",
-            format!("Executable {}", preview(&reviewed.program, 512)),
+            match options.target_pid {
+                Some(pid) => format!("PID {pid} · {}", preview(&reviewed.program, 512)),
+                None => format!("Executable {}", preview(&reviewed.program, 512)),
+            },
         ),
         text(
             "directory",

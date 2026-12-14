@@ -3462,7 +3462,7 @@ impl server::Handler for Peer {
             .and_then(|command| command.rsplit_once("' w11term-syscall-capture "))
         {
             s.channel_success(c)?;
-            if args.starts_with("inspect ") {
+            if args.starts_with("inspect ") || args.starts_with("inspect-pid ") {
                 s.data(
                     c,
                     b"w11term-syscall-plan-v1\t/home/test\t/bin/sh\tfixture-identity\n".to_vec(),
@@ -5778,11 +5778,18 @@ async fn packet_capture_verifies_review_and_sftp_bytes_before_acknowledging_clea
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn syscall_capture_requires_review_and_stops_only_the_matching_job() {
+    for attach in [false, true] {
+        exercise_syscall_capture(attach).await;
+    }
+}
+
+async fn exercise_syscall_capture(attach: bool) {
     let (pane, _, remote, _, server) = fixture(false).await;
     let local = tempfile::tempdir().unwrap();
     let registry = registry(&pane);
     let callback: control::CapturePng = Arc::new(|_, _, _| unreachable!("no screenshot"));
-    let options = control::SyscallOptions {
+    let mut options = control::SyscallOptions {
+        target_pid: None,
         program: "/bin/sh".into(),
         arguments: vec!["-c".into(), "printf '%s' '$literal'".into()],
         directory: "/home/test".into(),
@@ -5791,9 +5798,17 @@ async fn syscall_capture_requires_review_and_stops_only_the_matching_job() {
         string_size: 128,
         filter: control::SyscallFilter::Files,
     };
-    let settings = local.path().join("syscall settings.json");
-    fs::write(&settings, options.settings_json().unwrap()).unwrap();
-    let options = control::SyscallOptions::load_settings(&settings).unwrap();
+    if attach {
+        options.target_pid = Some(42);
+        options.program.clear();
+        options.arguments.clear();
+        options.directory.clear();
+        options.seconds = 7;
+    } else {
+        let settings = local.path().join("syscall settings.json");
+        fs::write(&settings, options.settings_json().unwrap()).unwrap();
+        options = control::SyscallOptions::load_settings(&settings).unwrap();
+    }
     let preview = registry
         .execute(
             Request::PreviewSyscallCapture {
@@ -5805,10 +5820,16 @@ async fn syscall_capture_requires_review_and_stops_only_the_matching_job() {
         .await
         .unwrap();
     let plan = &preview["plan"];
-    assert_eq!(
-        plan["strace_arguments"].as_array().unwrap().last().unwrap(),
-        "printf '%s' '$literal'"
-    );
+    if attach {
+        let argv = plan["strace_arguments"].as_array().unwrap();
+        assert_eq!(&argv[argv.len() - 2..], &[json!("-p"), json!("42")]);
+        assert!(!argv.contains(&json!("--kill-on-exit")));
+    } else {
+        assert_eq!(
+            plan["strace_arguments"].as_array().unwrap().last().unwrap(),
+            "printf '%s' '$literal'"
+        );
+    }
     let generation = plan["connection_generation"]
         .as_u64()
         .unwrap()
@@ -5840,9 +5861,15 @@ async fn syscall_capture_requires_review_and_stops_only_the_matching_job() {
     assert_eq!(fs::read(&report_file).unwrap(), b"previous report");
     fs::remove_file(&report_file).unwrap();
     let mut edited = options.clone();
-    edited.arguments.push("changed".into());
-    fs::write(&settings, edited.settings_json().unwrap()).unwrap();
-    let changed = control::SyscallOptions::load_settings(&settings).unwrap();
+    let changed = if attach {
+        edited.target_pid = Some(43);
+        edited
+    } else {
+        let settings = local.path().join("syscall settings.json");
+        edited.arguments.push("changed".into());
+        fs::write(&settings, edited.settings_json().unwrap()).unwrap();
+        control::SyscallOptions::load_settings(&settings).unwrap()
+    };
     let error = registry
         .execute(request(changed, &report_file), callback.clone())
         .await
@@ -5905,6 +5932,14 @@ async fn syscall_capture_requires_review_and_stops_only_the_matching_job() {
         assert!(saved["reviewed"].get(field).is_none(), "{saved}");
     }
     assert!(remote.path().join("syscall-verified").exists());
+    if attach {
+        assert!(
+            fs::read_to_string(started)
+                .unwrap()
+                .starts_with("capture-pid 7 ")
+        );
+        assert_eq!(report.reviewed.options.target_pid, Some(42));
+    }
     server.abort();
 }
 

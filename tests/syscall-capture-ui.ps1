@@ -136,6 +136,21 @@ try {
     $null = Control @('wait-ssh-connected','--pane',"$remote",'--timeout','15')
     Run-Palette 'Syscall trace viewer'
     Click ('Capture over SSH' + [char]0x2026)
+    Select-NativeComboItem 'Syscall capture target' 'Attach to PID'
+    Set-Field 'Linux process ID' '42'
+    Set-Field 'Time limit (seconds)' '7'
+    Click 'Review syscall capture'
+    $null = Wait-Until 'attach review is bounded and does not enable EXITKILL' {
+        $argsLine = Find-TraceText 'strace '
+        $argsLine -and $argsLine.Current.Name.Contains('"-p","42"') -and
+            !$argsLine.Current.Name.Contains('--kill-on-exit') -and
+            (Find-Element "PID 42${dot}/bin/sh") -and (Find-TraceText '7 seconds')
+    }
+    if ([IO.File]::Exists($started)) { throw 'Review attached to the process' }
+    Select-NativeComboItem 'Syscall capture target' 'Launch program'
+    $null = Wait-Until 'switching modes invalidates the PID review' {
+        (Find-Element 'Linux executable' $edit) -and !(Find-Element $saveLabel $button)
+    }
     Set-Field 'Working directory (optional)' '/home/test'
     Set-Field 'Arguments (JSON array)' '["one argument","$literal","--flag"]'
     Set-Field 'Time limit (seconds)' '30'
