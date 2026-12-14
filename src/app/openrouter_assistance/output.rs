@@ -4,6 +4,9 @@ use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 use w11term::events::CommandLink;
 
+mod comparison;
+pub(super) use comparison::Comparison;
+
 #[derive(Clone)]
 pub(super) struct Source {
     id: u64,
@@ -74,23 +77,32 @@ fn references(answer: &str) -> impl Iterator<Item = (u32, usize)> + '_ {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Command(u32),
+    Comparison(comparison::Side),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Target {
     tab: TabId,
     sequence: u64,
     turns: usize,
     pane: u64,
     link: CommandLink,
-    ordinal: u32,
+    kind: Kind,
     number: usize,
     offset: usize,
 }
 
 impl PageState {
     pub(super) fn commit_output(&mut self) -> Option<Source> {
-        if self.turns.is_empty()
-            && let Some(source) = &mut self.output_source
-        {
-            source.retain_reviewed(&self.evidence);
+        if self.turns.is_empty() {
+            if let Some(source) = &mut self.output_source {
+                source.retain_reviewed(&self.evidence);
+            }
+            if let Some(comparison) = &mut self.comparison {
+                Arc::make_mut(comparison).retain_reviewed(&self.evidence);
+            }
         }
         let mut source = self.staged_output.take()?;
         let Attachment::Command(text) = self.attachment.as_ref()? else {
@@ -123,12 +135,18 @@ impl PageState {
     }
 
     pub(super) fn output_citations(&self, tab: TabId, app: &TerminalApp) -> Vec<Target> {
-        let (Some((pane, generation)), Some(last)) = (self.pane, self.turns.last()) else {
+        let Some(last) = self.turns.last().filter(|_| self.conversation_visible()) else {
             return Vec::new();
         };
-        if !self.conversation_visible()
-            || !(last.reply.text.contains("[output:") || last.reply.text.contains("[result:"))
+        if self.task == Some(Task::CommandComparison)
+            && let Some(comparison) = &self.comparison
         {
+            return comparison.targets(self, tab, app, &last.reply.text);
+        }
+        let Some((pane, generation)) = self.pane else {
+            return Vec::new();
+        };
+        if !last.reply.text.contains("[output:") && !last.reply.text.contains("[result:") {
             return Vec::new();
         }
         let Some((_, frame)) = app.analysis_source(pane, generation) else {
@@ -146,7 +164,7 @@ impl PageState {
                     turns: self.turns.len(),
                     pane,
                     link,
-                    ordinal: source.ordinal,
+                    kind: Kind::Command(source.ordinal),
                     number,
                     offset,
                 })
@@ -168,33 +186,38 @@ impl TerminalApp {
     }
 }
 
-// A hard break is CR, LF or CRLF. Start from the stored byte position rather
-// than walking up to a million earlier rows on every view update.
-fn nearby(text: &str, number: usize, offset: usize) -> Vec<(usize, String)> {
+// Command history counts CR, LF and CRLF. A comparison counts LF and
+// CRLF only. Start at the original offset to avoid rescanning the capture.
+fn nearby(text: &str, number: usize, offset: usize, lf_only: bool) -> Vec<(usize, String)> {
     let Some(prefix) = text.get(..offset) else {
         return vec![];
     };
-    let mut start = prefix.rfind(['\r', '\n']).map_or(0, |i| i + 1);
+    let separator = |ch| ch == '\n' || (!lf_only && ch == '\r');
+    let mut start = prefix.rfind(separator).map_or(0, |i| i + 1);
     let mut first = number;
     for _ in 0..2 {
         if start == 0 || first <= 1 {
             break;
         }
         let end = start
-            - if text[..start].ends_with("\r\n") {
+            - if !lf_only && text[..start].ends_with("\r\n") {
                 2
             } else {
                 1
             };
-        start = text[..end].rfind(['\r', '\n']).map_or(0, |i| i + 1);
+        start = text[..end].rfind(separator).map_or(0, |i| i + 1);
         first -= 1;
     }
     let mut rows = Vec::new();
     for n in first..=number.saturating_add(2) {
         let rest = &text[start..];
-        let end = rest.find(['\r', '\n']).unwrap_or(rest.len());
+        let end = rest.find(separator).unwrap_or(rest.len());
         let focus = (n == number).then(|| offset - start);
-        let line = log_text::preview((&rest[..end]).into(), focus);
+        let mut line = &rest[..end];
+        if lf_only && end < rest.len() {
+            line = line.strip_suffix('\r').unwrap_or(line);
+        }
+        let line = log_text::preview(line.into(), focus);
         rows.push((n, w11term::diagnostic_text::approval_multiline_text(&line)));
         if end == rest.len() {
             break;
@@ -214,10 +237,10 @@ fn nearby(text: &str, number: usize, offset: usize) -> Vec<(usize, String)> {
 
 impl Target {
     pub(super) fn label(self) -> String {
-        if self.ordinal == 0 {
-            format!("output line {}", self.number)
-        } else {
-            format!("result {} · line {}", self.ordinal, self.number)
+        match self.kind {
+            Kind::Command(0) => format!("output line {}", self.number),
+            Kind::Command(n) => format!("result {n} · line {}", self.number),
+            Kind::Comparison(side) => format!("{} line {}", side.name(), self.number),
         }
     }
 
@@ -234,9 +257,14 @@ impl Target {
         let rows = log_text::numbered_view(
             "Original command output",
             "openrouter-original-output",
-            nearby(text, self.number, self.offset)
-                .into_iter()
-                .map(|(n, text)| (n - 1, text)),
+            nearby(
+                text,
+                self.number,
+                self.offset,
+                matches!(self.kind, Kind::Comparison(_)),
+            )
+            .into_iter()
+            .map(|(n, text)| (n - 1, text)),
             Some(self.number - 1),
         )
         .text_wrapping(TextWrapping::Wrap);
@@ -249,7 +277,7 @@ impl Target {
                         .columns([GridLength::STAR, GridLength::Auto])
                         .children((
                             TextBlock::new()
-                                .text(if self.ordinal == 0 {
+                                .text(if self.kind == Kind::Command(0) {
                                     format!("Original output · line {}", self.number)
                                 } else {
                                     format!("Original {}", self.label())
@@ -376,7 +404,7 @@ mod tests {
     #[test]
     fn local_context_handles_empty_rows_unicode_and_mixed_hard_breaks() {
         let text = "skip\rfirst\r\n\r\n雪 α\nlast\rlater\nskip";
-        let rows = nearby(text, 4, text.find('α').unwrap());
+        let rows = nearby(text, 4, text.find('α').unwrap(), false);
         assert_eq!(
             rows,
             [
@@ -387,9 +415,18 @@ mod tests {
                 (6, "later".into())
             ]
         );
-        assert_eq!(nearby(text, 1, 0).len(), 3);
-        assert!(nearby(text, 1, text.find('雪').unwrap() + 1).is_empty());
+        assert_eq!(nearby(text, 1, 0, false).len(), 3);
+        assert!(nearby(text, 1, text.find('雪').unwrap() + 1, false).is_empty());
+        let diff = "雪\r\nA\rB\r\nshared";
+        assert_eq!(
+            nearby(diff, 2, 5, true),
+            [(1, "雪".into()), (2, "A\\rB".into()), (3, "shared".into())]
+        );
         let long = format!("{}late hit", "雪".repeat(8000));
-        assert!(nearby(&long, 1, long.len() - 8)[0].1.ends_with("late hit"));
+        assert!(
+            nearby(&long, 1, long.len() - 8, false)[0]
+                .1
+                .ends_with("late hit")
+        );
     }
 }

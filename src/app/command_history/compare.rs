@@ -228,7 +228,13 @@ impl TerminalApp {
                     &command_status(&after),
                     [left, right],
                 );
-                self.review_command_comparison(page, text, ctx);
+                self.review_command_comparison(
+                    page,
+                    text,
+                    [panel.reference, panel.selected],
+                    [left, right],
+                    ctx,
+                );
             }
             Request::Save(request) => self.save_history_comparison(page, &request, false, ctx),
             Request::SaveArchive(request) => {

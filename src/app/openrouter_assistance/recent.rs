@@ -32,6 +32,7 @@ pub(super) struct Analysis {
     report: std::sync::Weak<TriageReport>,
     log_source: Option<u64>,
     output_source: Option<output::Source>,
+    comparison: Option<Arc<output::Comparison>>,
     last_result: u32,
     switched_at: chrono::DateTime<chrono::Local>,
     pub(super) pane: Option<(u64, u64)>,
@@ -126,6 +127,7 @@ impl PageState {
         self.report = Default::default();
         self.log_source = None;
         self.output_source = None;
+        self.comparison = None;
         self.last_result = 0;
         self.reviewed_prompt = None;
         self.recent_panel = None;
@@ -157,6 +159,7 @@ impl PageState {
                 report: self.report.clone(),
                 log_source: self.log_source,
                 output_source: self.output_source.clone(),
+                comparison: self.comparison.clone(),
                 last_result: self.last_result,
                 switched_at: chrono::Local::now(),
                 pane: self.pane,
@@ -183,6 +186,7 @@ impl PageState {
         self.report = saved.report;
         self.log_source = saved.log_source;
         self.output_source = saved.output_source;
+        self.comparison = saved.comparison;
         self.last_result = saved.last_result;
         self.reviewed_prompt = saved.reviewed_prompt;
         self.source_tab = saved.source;

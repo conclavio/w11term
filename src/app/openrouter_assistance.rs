@@ -231,6 +231,11 @@ enum Evidence {
         text: String,
         command: Option<Zeroizing<String>>,
     },
+    Comparison {
+        source: TabId,
+        capture: Arc<output::Comparison>,
+        text: String,
+    },
     FromTab {
         source: TabId,
         text: String,
@@ -248,6 +253,7 @@ impl Evidence {
             | Self::LogEntry { text, .. }
             | Self::Report(_, text)
             | Self::Command { text, .. }
+            | Self::Comparison { text, .. }
             | Self::FromTab { text, .. } => Ok(text),
             Self::MissingSelection => {
                 Err("Select terminal text or paste an excerpt into the preview.")
@@ -374,6 +380,7 @@ pub(super) struct PageState {
     report: std::sync::Weak<TriageReport>,
     log_source: Option<u64>,
     output_source: Option<output::Source>,
+    comparison: Option<Arc<output::Comparison>>,
     last_result: u32,
     staged_output: Option<output::Source>,
     output_focus: Option<output::Target>,
@@ -662,11 +669,17 @@ impl TerminalApp {
         &mut self,
         source: TabId,
         text: String,
+        captures: [command_history::OutputCapture; 2],
+        outputs: [&str; 2],
         ctx: &ComponentContext<Self>,
     ) {
         self.show_openrouter(
             Task::CommandComparison,
-            Evidence::FromTab { source, text },
+            Evidence::Comparison {
+                source,
+                capture: Arc::new(output::Comparison::new(captures, outputs, &text)),
+                text,
+            },
             ctx,
         );
     }
@@ -832,6 +845,12 @@ impl TerminalApp {
                 page.command = command.take();
                 page.output_source = Some(capture.clone());
                 *source
+            }
+            Evidence::Comparison {
+                source, capture, ..
+            } => {
+                page.comparison = Some(capture.clone());
+                Some(*source)
             }
             Evidence::FromTab { source, .. } => Some(*source),
             _ => None,

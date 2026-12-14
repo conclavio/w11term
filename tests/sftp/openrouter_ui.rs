@@ -380,6 +380,7 @@ fn serve(listener: TcpListener, directory: &Path) {
                 let prompt = request["messages"][0]["content"].as_str().unwrap();
                 assert!(prompt.contains("quoted terminal evidence"));
                 assert!(prompt.contains("original line number"));
+                assert!(prompt.contains("[reference:N]") && prompt.contains("[selected:N]"));
             } else if index >= 13 {
                 assert!(text.contains("private retry") && text.contains("exit 17"));
                 assert!(!text.contains("secret42") && !text.contains("probe ready"));
@@ -546,7 +547,7 @@ fn serve(listener: TcpListener, directory: &Path) {
             ),
             _ => (
                 "200 OK",
-                json!({"choices": [{"message": {"content": "reviewed both command results"}}]}),
+                json!({"choices": [{"message": {"content": "reviewed both command results\n\n[reference:1] [selected:1] [reference:2] [selected:1] [output:1]"}}]}),
             ),
         };
         let body = serde_json::to_string(&reply).unwrap();

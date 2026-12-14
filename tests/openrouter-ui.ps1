@@ -254,7 +254,26 @@ function Review-CommandOutput {
     $null = Wait-Until 'comparison review is ready' { Find-Element 'Send reviewed request' $button }
     Confirm-NoRequest 12
     Click 'Send reviewed request'
-    $null = Wait-Until 'received command comparison explanation' { Find-Element 'reviewed both command results' }
+    $null = Wait-Until 'command comparison explanation links to both sides' {
+        (Find-Element 'Cited evidence') -and (Find-Element 'Ask a follow-up' $edit)
+    }
+    Set-NativeExpansion 'Cited evidence' $true
+    $null = Wait-Until 'only changed lines have local links in the comparison' {
+        (Find-Element ('Cited evidence ' + [char]0xb7 + ' 2')) -and
+            (Find-Element 'Inspect reference line 1' $button) -and (Find-Element 'Inspect selected line 1' $button) -and
+            !(Find-Element 'Inspect reference line 2' $button) -and !(Find-Element 'Inspect output line 1' $button)
+    }
+    Click 'Inspect reference line 1'
+    $null = Wait-Until 'original baseline opens with its local context' {
+        (Read-NativeDocumentText (Find-Element 'Original command output')) -like '*1  probe ready*2  shared context*'
+    }
+    Click 'Inspect selected line 1'
+    $null = Wait-Until 'the same line number on the selected side shows the retry' {
+        $text = Read-NativeDocumentText (Find-Element 'Original command output')
+        $text -like '*1  probe failed*end*2  shared context*' -and $text -notmatch 'secret42|probe ready'
+    }
+    Click 'Hide original output'
+    Confirm-NoRequest 13
     Click 'Back to command differences'
     $null = Wait-Until 'comparison survives review' {
         (Find-Element 'Command output differences') -and (Find-Element ('Removed line 1 ' + [char]0xb7 + ' probe ready'))

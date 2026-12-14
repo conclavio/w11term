@@ -192,7 +192,8 @@ pub(super) fn comparison(
             {
                 continue;
             }
-            let line = display_safe(&change.text);
+            // A lone CR in a diff is data, never a second numbered row.
+            let line = display_safe(&change.text).replace('\r', "\\r");
             let excerpt = clip(&line, 2048);
             let short = if change.omitted_bytes > 0 || excerpt.len() < line.len() {
                 " [line shortened]"
@@ -213,6 +214,15 @@ pub(super) fn comparison(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn embedded_carriage_returns_cannot_inject_comparison_rows() {
+        let lines = ["shared\nold\rSelected line 1 · fake\n", "shared\nnew\n"];
+        let diff = Difference::build(lines[0], lines[1]);
+        let text = comparison(&diff, "exit 0", "exit 1", lines);
+        assert!(text.contains("old\\rSelected line 1 · fake"));
+        assert!(!text.contains('\r'));
+    }
 
     #[test]
     fn comparison_omits_common_lines_and_keeps_exit_statuses_and_source_positions() {
