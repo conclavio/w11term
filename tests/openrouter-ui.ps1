@@ -276,16 +276,15 @@ function Review-LastCommand {
     Click 'Copy code block 2'
     $null = Wait-Until 'only the second block, without a trailing Enter' {
         (Find-Element 'Copied code block') -and
-            [IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -ceq "first`n  second"
+            (Read-ClipboardFixture) -ceq "first`n  second"
     }
     Click 'Copy code block 1'
     $null = Wait-Until 'the first snippet has no Markdown fences or language label' {
-        [IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -ceq 'probe failed'
+        (Read-ClipboardFixture) -ceq 'probe failed'
     }
     Click 'Copy response'
     $null = Wait-Until 'copy response keeps the complete Markdown' {
-        $copied = [IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE)
-        $copied.StartsWith('## Result') -and $copied.Contains('~~~text') -and $copied.Contains('~~~bash')
+        (Read-ClipboardFixture) -ceq "## Result`n`n**Exit status**`n`n| PID | RSS |`n|---|---|`n| 22 | 3 MiB |`n`n~~~text`nprobe failed`n~~~`n`n~~~bash`nfirst`n  second`n~~~"
     }
     Click 'Edit evidence and start over'
     Click 'Recent analyses'

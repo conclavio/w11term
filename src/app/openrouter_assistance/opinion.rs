@@ -12,10 +12,11 @@ pub enum Action {
 }
 
 pub(super) struct Panel {
-    ticket: Arc<()>,
+    pub(super) ticket: Arc<()>,
+    pub(super) picker: Option<ModelPicker>,
     approval: Option<Arc<()>>,
-    model: String,
-    second: Option<Reply>,
+    pub(super) model: String,
+    pub(super) second: Option<Reply>,
 }
 
 fn event(id: TabId, action: Action) -> Message {
@@ -74,6 +75,10 @@ impl PageState {
                 self.status = None;
                 self.opinion = Some(Box::new(Panel {
                     ticket: Arc::new(()),
+                    picker: self
+                        .model_picker
+                        .as_ref()
+                        .map(|p| ModelPicker::from_catalog(p.catalog.clone())),
                     approval: None,
                     model: self.prefs.model.clone(),
                     second: None,
@@ -176,6 +181,7 @@ impl Panel {
             return self.compare(id, ctx, &last.reply, second);
         }
         let close = self.ticket.clone();
+        let idle = page.pending.is_none();
         let edit = self.ticket.clone();
         let review = self.ticket.clone();
         let mut fields = vec![
@@ -193,36 +199,41 @@ impl Panel {
                 "model",
                 TextBox::new()
                     .automation_name("Second opinion model ID")
+                    .is_enabled(idle)
                     .text(&self.model)
                     .placeholder_text("provider/model")
                     .on_text_changed(
                         ctx.callback(move |text| event(id, Action::Model(edit.clone(), text))),
                     ),
             ),
-            KeyedView::new(
-                "actions",
-                StackPanel::new()
-                    .orientation(Orientation::Horizontal)
-                    .spacing(8.0)
-                    .children((
-                        Button::new()
-                            .is_enabled(!self.model.trim().is_empty())
-                            .on_click(
-                                ctx.callback(move |_| event(id, Action::Review(review.clone()))),
-                            )
-                            .content("Review second opinion"),
-                        Button::new()
-                            .on_click(
-                                ctx.callback(move |_| event(id, Action::Close(close.clone()))),
-                            )
-                            .content("Back to analysis"),
-                    )),
-            ),
         ];
+        page.catalog_fields(id, ctx, &mut fields);
+        fields.push(KeyedView::new(
+            "actions",
+            StackPanel::new()
+                .orientation(Orientation::Horizontal)
+                .spacing(8.0)
+                .children((
+                    Button::new()
+                        .is_enabled(idle && !self.model.trim().is_empty())
+                        .on_click(ctx.callback(move |_| event(id, Action::Review(review.clone()))))
+                        .content("Review second opinion"),
+                    Button::new()
+                        .is_enabled(idle)
+                        .on_click(ctx.callback(move |_| event(id, Action::Close(close.clone()))))
+                        .content("Back to analysis"),
+                )),
+        ));
+        if !idle {
+            fields.push(KeyedView::new(
+                "cancel",
+                panel_button(id, ctx)("Stop waiting", true, super::Action::Cancel),
+            ));
+        }
         if let Some(status) = &page.status {
             fields.push(line("status", status));
         }
-        page.review_fields(id, ctx, true, &mut fields);
+        page.review_fields(id, ctx, idle, &mut fields);
         ScrollViewer::new().content(
             StackPanel::new()
                 .spacing(10.0)

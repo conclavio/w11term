@@ -16,6 +16,7 @@ use zeroize::Zeroizing;
 
 mod context;
 mod library;
+mod models;
 mod opinion;
 mod redaction;
 mod suggestion;
@@ -81,11 +82,9 @@ pub enum Action {
     SaveKey(TabId),
     RemoveKey(TabId),
     Model(TabId, String),
-    FilterModels(TabId, String),
-    PickModel(TabId, Arc<[String]>, usize),
     Zdr(TabId, bool),
     SaveSettings(TabId),
-    Catalog(TabId),
+    Catalog(TabId, Option<Arc<()>>, models::Change),
     Edit(TabId, String),
     Redact(TabId, redaction::Edit),
     Review(TabId),
@@ -131,7 +130,7 @@ fn preview_tail(text: &str) -> &str {
 }
 
 struct ModelPicker {
-    catalog: Vec<Model>,
+    catalog: Arc<[Model]>,
     filter: String,
     control: ComboBox,
     ids: Arc<[String]>,
@@ -142,6 +141,10 @@ impl ModelPicker {
         for model in &mut catalog {
             model.name = approval_text_preview(&model.name, 120);
         }
+        Self::from_catalog(catalog.into())
+    }
+
+    fn from_catalog(catalog: Arc<[Model]>) -> Self {
         let mut picker = Self {
             catalog,
             filter: String::new(),
@@ -977,11 +980,9 @@ impl TerminalApp {
             | Action::SaveKey(id)
             | Action::RemoveKey(id)
             | Action::Model(id, _)
-            | Action::FilterModels(id, _)
-            | Action::PickModel(id, ..)
             | Action::Zdr(id, _)
             | Action::SaveSettings(id)
-            | Action::Catalog(id)
+            | Action::Catalog(id, ..)
             | Action::Edit(id, _)
             | Action::Redact(id, _)
             | Action::Review(id)
@@ -996,6 +997,7 @@ impl TerminalApp {
             Action::Send(_)
                 | Action::Context(..)
                 | Action::Opinion(..)
+                | Action::Catalog(..)
                 | Action::ContinueReply(..)
                 | Action::Library(..)
                 | Action::WebUi(..)
@@ -1042,6 +1044,24 @@ impl TerminalApp {
                 }
             }
             _ if page.suggestion.is_some() => (),
+            Action::Catalog(_, owner, change)
+                if page.pending.is_none()
+                    && page.picker.is_none()
+                    && page.web.is_none()
+                    && matches!(page.library, library::Panel::Closed) =>
+            {
+                if let Some(preferred) = page.catalog_change(owner, change) {
+                    let (ticket, cancel) =
+                        page.begin("Fetching the OpenRouter model catalog…", true);
+                    let cancel = cancel.unwrap();
+                    run(ctx, id, ticket, move |stopped| {
+                        openrouter::models(&preferred, || {
+                            stopped() || cancel.load(Ordering::Acquire)
+                        })
+                        .map(Outcome::Models)
+                    });
+                }
+            }
             Action::Opinion(_, action)
                 if page.pending.is_none()
                     && page.picker.is_none()
@@ -1335,7 +1355,14 @@ impl PageState {
                 } else {
                     format!("Loaded {count} OpenRouter models")
                 });
-                self.model_picker = Some(ModelPicker::new(catalog.models));
+                let mut picker = ModelPicker::new(catalog.models);
+                if let Some(panel) = &mut self.opinion {
+                    panel.picker = Some(ModelPicker::from_catalog(picker.catalog.clone()));
+                    if let Some(previous) = &self.model_picker {
+                        picker.filter(previous.filter.clone());
+                    }
+                }
+                self.model_picker = Some(picker);
             }
             Ok(Outcome::Captured(Ok(mut attachment))) => {
                 self.detach();
@@ -1408,20 +1435,6 @@ impl PageState {
                 });
             }
             Action::Model(_, model) => self.set_model(model),
-            Action::FilterModels(_, filter) => {
-                if let Some(picker) = self.model_picker.as_mut().filter(|p| p.filter != filter) {
-                    picker.filter(filter);
-                }
-            }
-            Action::PickModel(_, ids, index) => {
-                if let Some(model) = self
-                    .model_picker
-                    .as_ref()
-                    .and_then(|picker| picker.choice(&ids, index))
-                {
-                    self.set_model(model);
-                }
-            }
             Action::Zdr(_, require) if self.prefs.require_zdr != require => {
                 self.review = None;
                 self.prefs.require_zdr = require;
@@ -1432,15 +1445,6 @@ impl PageState {
                 run(ctx, id, ticket, move |_| {
                     prefs.save()?;
                     Ok(Outcome::SettingsSaved)
-                });
-            }
-            Action::Catalog(_) => {
-                let preferred = self.prefs.model.clone();
-                let (ticket, cancel) = self.begin("Fetching the OpenRouter model catalog…", true);
-                let cancel = cancel.unwrap();
-                run(ctx, id, ticket, move |stopped| {
-                    openrouter::models(&preferred, || stopped() || cancel.load(Ordering::Acquire))
-                        .map(Outcome::Models)
                 });
             }
             Action::Settings(_) => {
@@ -1703,52 +1707,8 @@ impl PageState {
                             ctx.callback(move |value| message(Action::Model(id, value))),
                         ),
                 ),
-                KeyedView::new(
-                    "catalog",
-                    button("Refresh model catalog", idle, Action::Catalog),
-                ),
             ]);
-            if let Some(picker) = &self.model_picker {
-                fields.push(KeyedView::new(
-                    "model-search",
-                    Grid::new()
-                        .column_spacing(8.0)
-                        .columns([GridLength::STAR, GridLength::Auto])
-                        .children((
-                            TextBox::new()
-                                .automation_name("Filter OpenRouter models")
-                                .placeholder_text("Filter models by name or ID")
-                                .text(&picker.filter)
-                                .is_enabled(idle)
-                                .on_text_changed(ctx.callback(move |query| {
-                                    message(Action::FilterModels(id, query))
-                                })),
-                            TextBlock::new()
-                                .grid_column(1)
-                                .vertical_alignment(VerticalAlignment::Center)
-                                .text(format!(
-                                    "{} of {} models",
-                                    picker.ids.len(),
-                                    picker.catalog.len()
-                                )),
-                        )),
-                ));
-                let ids = picker.ids.clone();
-                fields.push(KeyedView::new(
-                    "model-catalog",
-                    // Cloning the configured control shares the reactor's source strings.
-                    picker
-                        .control
-                        .clone()
-                        .selected_index(picker.index_of(&self.prefs.model))
-                        .is_enabled(idle && !picker.ids.is_empty())
-                        .on_selection_changed(ctx.callback(move |index: Option<usize>| {
-                            index.map_or(Message::ControlIdle, |index| {
-                                message(Action::PickModel(id, ids.clone(), index))
-                            })
-                        })),
-                ));
-            }
+            self.catalog_fields(id, ctx, fields);
             fields.extend([
                 KeyedView::new(
                     "zdr",

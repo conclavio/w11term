@@ -30,6 +30,7 @@ fn serve_history(listener: TcpListener, root: &Path) {
         "GET /local/api/v1/chats/?page=1 HTTP/1.1",
         "GET /local/api/v1/chats/untouched HTTP/1.1",
         "POST /api/v1/chat/completions HTTP/1.1",
+        "GET /api/v1/models HTTP/1.1",
         "POST /api/v1/chat/completions HTTP/1.1",
     ]
     .iter()
@@ -83,6 +84,9 @@ fn serve_history(listener: TcpListener, root: &Path) {
             ] {
                 assert!(!request.to_string().contains(omitted));
             }
+        } else if index == 8 {
+            assert!(!headers.contains("authorization:"));
+            assert!(body.is_empty());
         } else if index < 3 || (5..=6).contains(&index) {
             assert!(headers.contains("authorization: bearer webui-test-7\r\n"));
             assert!(body.is_empty() && !headers.contains("w11term-fixture-key"));
@@ -96,7 +100,7 @@ fn serve_history(listener: TcpListener, root: &Path) {
                 assert_eq!(request["model"], "fixture/model");
                 first_request = Some(request.clone());
             }
-            if index == 8 {
+            if index == 9 {
                 assert!(root.join("opinion-approved").is_file());
                 let mut expected = first_request.take().unwrap();
                 expected["model"] = json!("fixture/second");
@@ -166,7 +170,12 @@ fn serve_history(listener: TcpListener, root: &Path) {
                 "reply":{"id":"reply","parentId":"u","role":"assistant","content":"Earlier check private-host"}
             }}}}),
             7 => json!({"choices":[{"message":{"content":"Compared conversations"}}]}),
-            8 => json!({"model":"fixture/second","choices":[{"message":{"content":"Independent reply"}}]}),
+            8 => json!({"data":[
+                {"id":"fixture/model","name":"Original"},
+                {"id":"fixture/second","name":"Independent Reviewer"},
+                {"id":"fixture/other","name":"Other"}
+            ]}),
+            9 => json!({"model":"fixture/second","choices":[{"message":{"content":"Independent reply"}}]}),
             1 => json!([{"id":"history-1","title":"Secret title"}]),
             2 => json!({"id":"history-1","chat":{"history":{"currentId":"b","messages":{
                 "u":{"id":"u","parentId":null,"role":"user","content":"private-question"},
