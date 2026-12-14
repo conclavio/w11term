@@ -4,10 +4,26 @@ use w11term::saved_commands::{Entry, valid_command_text};
 
 mod template;
 
+#[derive(Clone, Copy)]
+pub(super) enum Destination {
+    Terminal(Option<Origin>),
+    Analysis(openrouter_assistance::ManualTarget),
+}
+
+impl Destination {
+    pub(super) fn origin(self) -> Option<Origin> {
+        match self {
+            Self::Terminal(origin) => origin,
+            Self::Analysis(_) => None,
+        }
+    }
+}
+
 pub enum Action {
     Edit(Key, usize, Option<Origin>),
     Text(String),
     Explain(Arc<str>),
+    Attach(openrouter_assistance::ManualTarget, Arc<str>),
     Insert(Origin),
     Cancel,
     StartSave,
@@ -59,7 +75,7 @@ impl Draft {
 
     pub(super) fn view(
         &self,
-        origin: Option<Origin>,
+        destination: Destination,
         field: &ElementRef<TextBox>,
         option_field: &ElementRef<ComboBox>,
         ctx: &ViewContext<TerminalApp>,
@@ -67,7 +83,31 @@ impl Draft {
         if let Some(form) = &self.filling {
             return form.view(field, option_field, ctx);
         }
-        let target = self.insertion_target(origin);
+        let primary = match destination {
+            Destination::Terminal(origin) => {
+                let target = self.insertion_target(origin);
+                Button::new()
+                    .is_enabled(target.is_some())
+                    .on_click(ctx.callback(move |_| {
+                        target.map_or(Message::ControlIdle, |target| {
+                            message(Action::Insert(target))
+                        })
+                    }))
+                    .content("Insert into terminal")
+            }
+            Destination::Analysis(target) => {
+                let revision = self.text.clone();
+                Button::new()
+                    .is_enabled(self.shareable())
+                    .on_click(
+                        ctx.callback(move |_| message(Action::Attach(target, revision.clone()))),
+                    )
+                    .content("Attach example")
+                    .tooltip_with(title_tools::below(
+                        "Add a copy to the current analysis draft",
+                    ))
+            }
+        };
         let mut rows = vec![
             KeyedView::new(
                 "text",
@@ -83,14 +123,7 @@ impl Draft {
                     .orientation(Orientation::Horizontal)
                     .spacing(8.0)
                     .children((
-                        Button::new()
-                            .is_enabled(target.is_some())
-                            .on_click(ctx.callback(move |_| {
-                                target.map_or(Message::ControlIdle, |target| {
-                                    message(Action::Insert(target))
-                                })
-                            }))
-                            .content("Insert into terminal"),
+                        primary,
                         Button::new()
                             .on_click(ctx.callback(|_| message(Action::Cancel)))
                             .content("Cancel edit"),
@@ -203,6 +236,11 @@ impl TerminalApp {
                     draft.text = text.into();
                     draft.status = None;
                     draft.template = None;
+                }
+            }
+            Action::Attach(target, revision) => {
+                if let Some(quote) = draft.quote(&revision) {
+                    self.attach_manual_example(target, quote);
                 }
             }
             Action::Explain(revision) => {

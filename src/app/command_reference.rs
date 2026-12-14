@@ -408,7 +408,7 @@ impl Panel {
     fn view(
         &self,
         auto: Platform,
-        origin: Option<clipboard_paste::Origin>,
+        destination: example::Destination,
         tool_pane: Option<ToolPane>,
         tool_sync: Option<&ToolBundleSyncReport>,
         dotfile_sync: Option<&DotfileSyncReport>,
@@ -689,7 +689,7 @@ impl Panel {
         if let Some(draft) = draft {
             pieces.push(KeyedView::new(
                 "draft",
-                draft.view(origin, &self.draft_field, &self.draft_option, ctx),
+                draft.view(destination, &self.draft_field, &self.draft_option, ctx),
             ));
         }
         if let (Some((page, _)), Some(key)) = (page, selected) {
@@ -719,7 +719,11 @@ impl Panel {
                                     .automation_name(format!("Edit example {}", index + 1))
                                     .on_click(ctx.callback(move |_| {
                                         Message::CommandReference(Action::Example(
-                                            example::Action::Edit(edit.clone(), index, origin),
+                                            example::Action::Edit(
+                                                edit.clone(),
+                                                index,
+                                                destination.origin(),
+                                            ),
                                         ))
                                     }))
                                     .content("Edit example"),
@@ -1092,7 +1096,10 @@ impl TerminalApp {
                         .background(Color::rgb(35, 35, 35))
                         .content(self.command_reference.view(
                             self.reference_platform(),
-                            self.reference_origin(),
+                            self.manual_example_target().map_or_else(
+                                || example::Destination::Terminal(self.reference_origin()),
+                                example::Destination::Analysis,
+                            ),
                             tools.map(|(target, _)| target),
                             tool_sync.as_deref(),
                             dotfile_sync.as_deref(),

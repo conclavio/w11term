@@ -271,10 +271,24 @@ fn native_manual_example_analysis_sends_only_the_approved_edit() {
     drive_approved_reviews(
         state.path(),
         "manual-analysis-ui.ps1",
-        ["Manual explanation received"],
-        |_, request| {
+        ["Manual explanation received", "Comparison received"],
+        |index, request| {
             let messages = request["messages"].as_array().unwrap();
-            assert_eq!(messages.len(), 3);
+            assert_eq!(messages.len(), if index == 0 { 3 } else { 6 });
+            if index == 1 {
+                assert_eq!(
+                    messages[3],
+                    json!({"role":"assistant","content":"Manual explanation received"})
+                );
+                assert_eq!(messages[4]["role"], "user");
+                let quoted = messages[4]["content"].as_str().unwrap();
+                assert!(quoted.starts_with("Quoted example from an offline command manual."));
+                assert!(quoted.ends_with("Windows manual example\nGet-Process -Id $PID"));
+                assert_eq!(
+                    messages[5],
+                    json!({"role":"user","content":"What changes with this variant?"})
+                );
+            }
             let system = messages[0]["content"].as_str().unwrap();
             assert!(system.contains("unexecuted command") && !system.contains("fenced bash"));
             assert_eq!(

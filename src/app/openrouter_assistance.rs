@@ -63,6 +63,13 @@ pub struct ConversationTarget {
     sequence: u64,
     turns: usize,
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ManualTarget {
+    id: TabId,
+    sequence: u64,
+    turns: usize,
+}
+
 pub(super) const DRAFT: &str = "Draft a Bash command with OpenRouter";
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -879,6 +886,37 @@ impl TerminalApp {
             .entries()
             .iter()
             .any(|tab| matches!(&tab.value.page, Page::OpenRouter(page) if page.pending.is_some()))
+    }
+
+    pub(super) fn manual_example_target(&self) -> Option<ManualTarget> {
+        let id = self.tabs.active_id()?;
+        let Page::OpenRouter(page) = &self.tabs.get(id)?.page else {
+            return None;
+        };
+        if !page.conversation_visible() || page.quote_target().is_none() || page.prepare_result {
+            return None;
+        }
+        Some(ManualTarget {
+            id,
+            sequence: page.sequence,
+            turns: page.turns.len(),
+        })
+    }
+
+    pub(super) fn attach_manual_example(&mut self, target: ManualTarget, text: String) {
+        if self.manual_example_target() != Some(target)
+            || !self.can_open_window_dialog()
+            || self.picker.is_some()
+            || self.switcher.is_some()
+        {
+            return;
+        }
+        if let Some(page) = self.openrouter_page(target.id) {
+            page.stage_excerpt(Attachment::ManualExample {
+                manual_example: text,
+            });
+            self.command_reference.close();
+        }
     }
 
     pub(super) fn review_manual_example(
@@ -2421,6 +2459,7 @@ impl PageState {
                 | Attachment::HealthLog { .. }
                 | Attachment::LogEntry { .. }
                 | Attachment::RecentReply { .. }
+                | Attachment::ManualExample { .. }
                 | Attachment::HealthInterval { .. }
                 | Attachment::TriageSample { .. } => attachment.label(),
                 Attachment::Command(_) => "Explain completed command output",
@@ -2462,6 +2501,7 @@ impl PageState {
                 Attachment::WebChat { .. } => "Remove chat excerpt",
                 Attachment::Saved { .. } => "Remove saved excerpt",
                 Attachment::RecentReply { .. } => "Remove recent reply",
+                Attachment::ManualExample { .. } => "Remove manual example",
                 Attachment::TriageSample { .. } => "Remove triage sample",
                 Attachment::HealthInterval { .. } => "Remove Health interval",
                 Attachment::HealthLog { .. } => "Remove Health log excerpt",

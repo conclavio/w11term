@@ -163,7 +163,7 @@ After editing an example, choose **Save as command…**, give it a name, and cho
 
 Choose **Fill placeholders…** in the example editor for a form with one field per distinct value and a choice for each short or long option. Enter values as they should appear in the command. The live preview includes the manual's surrounding quotes. **Apply values** returns the preview to the editable draft for review, saving, or insertion. [tldr-pages example syntax](https://github.com/tldr-pages/tldr/blob/main/CLIENT-SPECIFICATION.md#page-structure)
 
-Choose **Ask…** in the example editor to open a new analysis. It starts with the manual’s platform and the edited command. Redact private values, ask about a flag or side effect and review the request before sending. Reopen **Command reference** to return to the original edit.
+Choose **Ask…** in the example editor to open a new analysis. It starts with the manual’s platform and the edited command. Redact private values, ask about a flag or side effect and review the request before sending. Reopen **Command reference** to return to the original edit. To compare an example with terminal output or a previous answer, choose **Attach example** while that analysis is open.
 
 From **Command history**, select an entry and choose **Look up command manual**. Command reference opens beside the history entry and uses the source pane's platform. It looks for a manual matching the leading command and subcommand words, then falls back to the executable.
 

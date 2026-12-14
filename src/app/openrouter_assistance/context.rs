@@ -82,6 +82,10 @@ impl PageState {
                 "Review log entry",
                 "How does this log entry affect the diagnosis? Distinguish timing coincidences from evidence of a cause.",
             ),
+            Attachment::ManualExample { .. } => (
+                "Compare example",
+                "How would this manual example apply here? Compare it with the earlier advice. Explain any changes needed for this system and flag side effects.",
+            ),
             Attachment::RecentReply { .. }
             | Attachment::WebChat { .. }
             | Attachment::Saved {
@@ -574,6 +578,12 @@ mod tests {
                     web_chat: "untrusted".into(),
                 },
                 "Review comparison",
+            ),
+            (
+                Attachment::ManualExample {
+                    manual_example: "untrusted".into(),
+                },
+                "Compare example",
             ),
             (
                 Attachment::RecentReply {

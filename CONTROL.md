@@ -553,6 +553,8 @@ For a local example, try `w11term-cli command-reference Get-Process --format tex
 
 To discuss an example, open **Command reference → Edit example → Ask…**. This prepares a separate analysis with the platform label and a copy of your single line. The model instructions identify an unexecuted example and ask about options, substitutions and side effects. The analysis has no link to the terminal. The page title, other examples, shell text and connection details stay out of this draft. Review and approve the request separately. Redacting or editing the analysis leaves the original example unchanged.
 
+When **Command reference** is beside an analysis, **Attach example** adds a copy to your first terminal question or a follow-up. Your question and terminal text stay editable separately. A blank follow-up offers **Compare example**. Attaching or removing the example requires another review. If the question already has an attachment, remove it first.
+
 `--format text` shows the manual and its examples, or a short list for a search. The default JSON includes `schema_version`, `query`, `preferred_platform`, `catalog_status`, and `matches`. Each match includes the command name, title, platform, source, description, documentation URL when present, related commands, and examples. A missing exact manual exits with code 1. A search without matches returns an empty array.
 
 ```powershell

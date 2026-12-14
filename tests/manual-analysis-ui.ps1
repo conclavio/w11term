@@ -54,10 +54,61 @@ try {
     $null = Wait-Until 'manual reply leaves the shell unlinked' {
         (Find-Element 'Manual explanation received') -and (Find-Element 'Link SSH pane' $button)
     }
+    Set-Field 'Ask a follow-up' 'What changes with this variant?'
+    Click 'Review follow-up'
+    $null = Wait-Until 'the previous follow-up is ready to send' { Find-Element 'Send reviewed request' $button }
     Invoke-TabMenuAction 'Command reference'
     $null = Wait-Until 'opening the manual again preserves the original example edit' {
         (Read-Edit 'Edit command example') -ceq $line
     }
+    $variant = 'Get-Process -Id $PID'
+    Set-Field 'Edit command example' $variant
+    Click 'Attach example'
+    $null = Wait-Until 'attaching preserves the question and revokes the earlier approval' {
+        (Read-Edit $preview) -ceq "Windows manual example`n$variant" -and
+            (Read-Edit 'Ask a follow-up') -ceq 'What changes with this variant?' -and
+            !(Find-Element 'Send reviewed request' $button)
+    }
+    Invoke-TabMenuAction 'Command reference'
+    $null = Wait-Until 'the active attachment cannot be replaced' {
+        (Find-Element 'Cancel edit' $button) -and !(Find-Element 'Attach example' $button)
+    }
+    Click 'Close command reference'
+    Click 'Remove manual example'
+    $null = Wait-Until 'removing the attachment preserves the question' {
+        !(Find-Element $preview $edit) -and (Read-Edit 'Ask a follow-up') -ceq 'What changes with this variant?'
+    }
+    Invoke-TabMenuAction 'Command reference'
+    Click 'Attach example'
+    Click 'Review follow-up'
+    $null = Wait-Until 'second review identifies the example separately' {
+        (Find-Element 'Send reviewed request' $button) -and
+            ((Get-NativeTextLabels) -like '*Quoted example from an offline command manual*')
+    }
+    [IO.File]::WriteAllText((Join-Path $State 'approved-1'), '')
+    Click 'Send reviewed request'
+    $null = Wait-Until 'comparison response' { Find-Element 'Comparison received' }
+
+    $demo = (Sessions | Select-Object -First 1).id
+    $null = Control @('focus-pane','--pane',"$demo")
+    Wait-Focus $demo
+    Press-Key 0x76
+    $command = 'Explain visible pane with OpenRouter'
+    Set-Field 'Search commands' $command
+    Invoke-PaletteResult $command
+    Set-Field $preview 'Sample terminal evidence'
+    Set-Field 'Question or context (optional)' 'How can I check the result?'
+    Invoke-TabMenuAction 'Command reference'
+    Click 'Attach example'
+    $null = Wait-Until 'the same example can be attached to a first terminal question' {
+        (Read-Edit $preview) -ceq "Windows manual example`n$variant" -and (Find-Element 'Edit terminal text' $button)
+    }
+    Click 'Edit terminal text'
+    $null = Wait-Until 'the original evidence and question stay independent' {
+        (Read-Edit $preview) -ceq 'Sample terminal evidence' -and
+            (Read-Edit 'Question or context (optional)') -ceq 'How can I check the result?'
+    }
+    Click 'Remove manual example'
     if (Test-Path -LiteralPath $env:W11TERM_TEST_COPY_FILE) { throw 'Manual review wrote to the clipboard' }
 } finally {
     Close-FixtureApp $app
