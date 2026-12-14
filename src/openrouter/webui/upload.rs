@@ -1,6 +1,6 @@
 //! Build a single immutable, reviewable create request. The receiving server
 //! controls retention. No existing chat identifier is accepted as a target.
-use super::{Server, configured, request, valid_id};
+use super::{Server, Updates, configured, request, updates::Baseline, valid_id};
 use crate::{diagnostic_text::approval_multiline_text, openrouter::saved::Transcript};
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
@@ -8,15 +8,17 @@ use serde_json::{Map, Value, json};
 use std::fmt::Write;
 use zeroize::Zeroizing;
 
-/// A one-time handoff, separate from the authenticated API. The server may
-/// supply an opaque chat ID, never a destination or browser credentials.
+/// An in-memory link to one confirmed export. The server supplies a chat ID,
+/// never a browser destination or credentials.
 pub struct CreatedChat {
-    name: String,
+    server: Server,
+    id: String,
     url: String,
+    baseline: Baseline,
 }
 
 impl CreatedChat {
-    fn confirm(server: &Server, data: &[u8]) -> Result<Self> {
+    fn confirm(server: &Server, data: &[u8], baseline: Baseline) -> Result<Self> {
         #[derive(Deserialize)]
         struct Created {
             id: String,
@@ -32,13 +34,20 @@ impl CreatedChat {
             .push("c")
             .push(&created.id);
         Ok(Self {
-            name: server.name.clone(),
+            server: server.clone(),
+            id: created.id,
+            baseline,
             url: url.into(),
         })
     }
 
     pub fn server_name(&self) -> &str {
-        &self.name
+        &self.server.name
+    }
+
+    pub fn updates(&self, cancelled: impl Fn() -> bool) -> Result<Updates> {
+        let body = request(&self.server, &self.id, None, None, cancelled)?;
+        self.baseline.since(&self.id, &body)
     }
 
     pub fn url(&self) -> &str {
@@ -51,6 +60,7 @@ pub struct Upload {
     title: String,
     preview: String,
     body: Zeroizing<Vec<u8>>,
+    baseline: Baseline,
 }
 
 impl Upload {
@@ -76,6 +86,7 @@ impl Upload {
         let mut models = Vec::new();
         let mut preview = String::new();
         let mut previous: Option<String> = None;
+        let mut baseline = Baseline::default();
         let mut total = 0;
         for (i, exchange) in data.turns.into_iter().enumerate() {
             let mut input = if i == 0 {
@@ -118,6 +129,8 @@ impl Upload {
             }
             let user_id = format!("u-{:032x}", rand::random::<u128>());
             let reply_id = format!("a-{:032x}", rand::random::<u128>());
+            baseline.record(&user_id, true, &input);
+            baseline.record(&reply_id, false, &answer);
             if let Some(parent) = &previous {
                 messages.get_mut(parent).expect("previous reply")["childrenIds"] = json!([user_id]);
             }
@@ -157,6 +170,7 @@ impl Upload {
             title: title.into(),
             preview,
             body,
+            baseline,
         })
     }
 
@@ -173,7 +187,7 @@ impl Upload {
     pub fn submit(self, cancelled: impl Fn() -> bool) -> Result<CreatedChat> {
         let data = request(&self.server, "new", None, Some(&self.body), cancelled)
             .context("Could not confirm creation. Check Open WebUI before retrying.")?;
-        CreatedChat::confirm(&self.server, &data)
+        CreatedChat::confirm(&self.server, &data, self.baseline)
     }
 }
 
@@ -186,13 +200,13 @@ mod tests {
     fn handoff_uses_the_reviewed_base_and_only_a_confirmed_id() -> Result<()> {
         let (mut server, _) = sample();
         let data = br#"{"id":"a-1_B","url":"https://untrusted.invalid/","name":"ignore this"}"#;
-        let chat = CreatedChat::confirm(&server, data)?;
+        let chat = CreatedChat::confirm(&server, data, Baseline::default())?;
         assert_eq!(chat.server_name(), "private connection");
         assert_eq!(chat.url(), "https://example.org/c/a-1_B");
         for base in ["https://example.org/lab", "https://example.org/lab/"] {
             server.address = base.into();
             assert_eq!(
-                CreatedChat::confirm(&server, data)?.url(),
+                CreatedChat::confirm(&server, data, Baseline::default())?.url(),
                 "https://example.org/lab/c/a-1_B"
             );
         }
@@ -206,11 +220,11 @@ mod tests {
             "https://other",
         ] {
             let body = serde_json::to_vec(&json!({"id":bad}))?;
-            assert!(CreatedChat::confirm(&server, &body).is_err());
+            assert!(CreatedChat::confirm(&server, &body, Baseline::default()).is_err());
         }
-        assert!(CreatedChat::confirm(&server, b"{}").is_err());
+        assert!(CreatedChat::confirm(&server, b"{}", Baseline::default()).is_err());
         server.address = "https://key@example.org/".into();
-        assert!(CreatedChat::confirm(&server, data).is_err());
+        assert!(CreatedChat::confirm(&server, data, Baseline::default()).is_err());
         Ok(())
     }
 

@@ -213,6 +213,38 @@ try {
         throw 'Remote copy also created a local archive'
     }
     Assert-Idle 5
+    [IO.File]::WriteAllText((Join-Path $State 'check-replies-0'), '')
+    Click 'Check for replies'
+    $null = Wait-Until 'exported messages alone leave nothing to import' {
+        (Find-Element 'No new user or assistant messages since export.') -and
+            !(Find-Element 'Attach to follow-up' $button)
+    }
+    [IO.File]::WriteAllText((Join-Path $State 'check-replies-1'), '')
+    Click 'Check again'
+    $null = Wait-Until 'unfinished replies stay out of the reader' {
+        (Find-Element 'Open WebUI is still generating a reply. Check again when it finishes.') -and
+            !(Find-Element 'Attach to follow-up' $button)
+    }
+    [IO.File]::WriteAllText((Join-Path $State 'check-replies-2'), '')
+    Click 'Check again'
+    $null = Wait-Until 'only new messages are visible' {
+        (Find-Element 'Browser reply only') -and !(Find-Element 'Selected excerpt reviewed') -and
+            !(Find-Element 'Include chat message 3')
+    }
+    (Wait-CheckBox 'Include chat message 1' On).Toggle()
+    $null = Wait-CheckBox 'Include chat message 1' Off
+    $null = Wait-CheckBox 'Include chat message 2' On
+    Click 'Attach to follow-up'
+    $null = Wait-Until 'only the checked reply is staged beside the existing draft' {
+        $field = Find-Element $preview $edit
+        if (!$field) { return $false }
+        $quote = $field.GetCurrentPattern($value).Current.Value
+        $quote.Trim() -match '^Assistant[\r\n]+Browser reply only$' -and
+            (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -ceq 'unsent-local-draft' -and
+            !(Find-Element 'Send reviewed request' $button)
+    }
+    Click 'Remove chat excerpt'
+    Assert-Idle 5
     Click 'Dismiss chat link'
     $null = Wait-Until 'dismissal removes the browser action without changing the draft' {
         !(Find-Element $destination) -and !(Find-Element 'Open chat in browser' $button) -and

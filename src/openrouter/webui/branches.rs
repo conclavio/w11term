@@ -3,8 +3,8 @@
 use super::*;
 use serde_json::Value;
 
-const MAX_MESSAGES: usize = 512;
-const MAX_BYTES: usize = 512 * 1024;
+pub(super) const MAX_MESSAGES: usize = 512;
+pub(super) const MAX_BYTES: usize = 512 * 1024;
 const INVALID: &str = "Open WebUI returned an incomplete or invalid chat branch";
 
 struct Node {
@@ -30,7 +30,7 @@ pub struct Branches {
     tips: Vec<Tip>,
 }
 
-fn readable(node: &Value) -> (Option<Message>, bool) {
+pub(super) fn readable(node: &Value) -> (Option<Message>, bool) {
     let user = match node["role"].as_str() {
         Some("user") => true,
         Some("assistant") => false,

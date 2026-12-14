@@ -5,12 +5,14 @@ pub use catalog::models;
 pub(crate) mod completions;
 pub use branches::{Branches, Summary};
 mod connection;
+mod updates;
 mod upload;
 use anyhow::{Context, Result, bail, ensure};
 pub use completions::valid_model;
 pub use connection::{Profile, Server, configured, forget, profile, save, set_preference};
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
+pub use updates::Updates;
 pub use upload::{CreatedChat, Upload};
 
 #[derive(Deserialize)]
@@ -129,6 +131,8 @@ pub fn open_branches(server: &Server, id: &str, cancelled: impl Fn() -> bool) ->
 #[derive(Deserialize)]
 struct Response {
     id: String,
+    #[serde(default)]
+    run_ids: serde_json::Value,
     chat: Data,
 }
 #[derive(Deserialize)]

@@ -4765,7 +4765,15 @@ The review shows the server URL, name, completed questions, evidence, attachment
 
 After the server confirms creation, the analysis shows the chat address. **Open in browser** opens that copy in your default browser. The link uses the reviewed server address (including its installation path) and the confirmed chat ID. It contains no API key. Sign in to the same account in your browser if prompted. **Dismiss chat link** hides the confirmation. Either choice keeps your local follow-up intact.
 
-The chat is a snapshot. Later replies in the browser and in w11term stay independent. To bring a reply back, use [Open WebUI history](#read-open-webui-chats). If you enable [Open Terminal](https://docs.openwebui.com/features/open-terminal/) in the browser, it runs in the environment configured there. Opening the link gives it no access to this SSH session.
+The chat is a snapshot. Later replies in the browser and in w11term stay independent. To bring a reply back while the confirmation is visible, use the refresh icon (**Check for replies**). You can also [open the chat from history](#read-open-webui-chats). If you enable [Open Terminal](https://docs.openwebui.com/features/open-terminal/) in the browser, it runs in the environment configured there. Opening the link gives it no access to this SSH session.
+
+### Check for replies after an Open WebUI export
+
+Choose **Check for replies** beside **Open in browser**. Each click reads that one chat using the same saved connection. You need permission to read the chat. No polling runs in the background. If the chat is unchanged or a reply is still generating, choose **Check again** when ready.
+
+The reader shows user and assistant text added to the active branch since export. Check the messages you want and choose **Attach to follow-up** to keep your unsent question, or **Draft with selected messages** to start another analysis. Review and redact the text before sending. **Back to analysis** discards the selection. Each check compares against the original export, even if you previously attached a reply.
+
+w11term keeps the chat ID and fingerprints of the exported messages in memory for this confirmation. If a message was edited, an earlier branch became active or the connection changed, use **Open WebUI history…** to review the chat manually. Dismissing the link, switching conversations or starting another background request clears the shortcut. The server chat remains available.
 
 ### Capture a Linux CPU profile
 

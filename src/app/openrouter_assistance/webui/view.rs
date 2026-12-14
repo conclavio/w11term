@@ -41,7 +41,9 @@ impl Panel {
                 .columns([GridLength::STAR, GridLength::Auto])
                 .children((
                     TextBlock::new()
-                        .text(if self.choose_provider {
+                        .text(if self.exported.is_some() {
+                            "Open WebUI replies"
+                        } else if self.choose_provider {
                             "Set up Open WebUI"
                         } else {
                             "Open WebUI history"
@@ -69,7 +71,20 @@ impl Panel {
                     .content("Stop waiting"),
             ));
         }
-        if let Some(draft) = &self.edit {
+        if let Some(chat) = &self.exported {
+            fields.push(line("chat-url", chat.url()));
+            if let Some(reader) = &self.reader {
+                reader.fields(&mut fields, id, idle, page.can_attach(), ctx);
+            } else if idle {
+                let retry = chat.clone();
+                fields.push(KeyedView::new(
+                    "retry",
+                    Button::new()
+                        .on_click(ctx.callback(move |_| event(id, Action::Check(retry.clone()))))
+                        .content("Check again"),
+                ));
+            }
+        } else if let Some(draft) = &self.edit {
             let missing = if draft.name.trim().is_empty() {
                 Some("Add a connection name to continue.")
             } else if draft.address.trim().is_empty() {

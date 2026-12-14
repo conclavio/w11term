@@ -95,12 +95,18 @@ pub(super) fn handoff(
     ctx: &ViewContext<TerminalApp>,
 ) -> KeyedView {
     let open = chat.clone();
+    let check = chat.clone();
     let dismiss = chat.clone();
     let name = approval_text_preview(chat.server_name(), 64);
     KeyedView::new(
         "created-chat",
         Grid::new()
-            .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
+            .columns([
+                GridLength::STAR,
+                GridLength::Auto,
+                GridLength::Auto,
+                GridLength::Auto,
+            ])
             .column_spacing(8.0)
             .children((
                 StackPanel::new().spacing(3.0).children((
@@ -118,6 +124,18 @@ pub(super) fn handoff(
                     .on_click(ctx.callback(move |_| event(id, Action::OpenCreated(open.clone()))))
                     .content("Open in browser"),
                 Border::new().grid_column(2).content(
+                    title_tools::button("Check for replies")
+                        .on_click(ctx.callback(move |_| {
+                            message(super::Action::WebUi(
+                                id,
+                                webui::Action::Check(check.clone()),
+                            ))
+                        }))
+                        .content(FontIcon::new().glyph("\u{e72c}").tooltip_with(
+                            title_tools::below("Check for replies in this Open WebUI chat"),
+                        )),
+                ),
+                Border::new().grid_column(3).content(
                     title_tools::button("Dismiss chat link")
                         .on_click(
                             ctx.callback(move |_| {

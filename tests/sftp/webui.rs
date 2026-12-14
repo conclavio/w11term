@@ -40,6 +40,64 @@ fn multi_page_chat() -> Value {
     json!({"id":"history-1","chat":{"history":{"currentId":"b","messages":messages}}})
 }
 
+fn next_request(listener: &TcpListener, deadline: std::time::Instant, expected: &str) -> TcpStream {
+    let client = loop {
+        match listener.accept() {
+            Ok((client, _)) => break client,
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "missing request {expected}"
+                );
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Err(e) => panic!("{e}"),
+        }
+    };
+    client.set_nonblocking(false).unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    client
+}
+
+fn respond(mut client: TcpStream, body: Value) {
+    let reply = body.to_string();
+    write!(client,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",reply.len()).unwrap();
+}
+
+fn serve_updates(
+    listener: &TcpListener,
+    deadline: std::time::Instant,
+    root: &Path,
+    exported: &[u8],
+) {
+    let mut chat: Value = serde_json::from_slice(exported).unwrap();
+    chat["id"] = json!("fresh-chat");
+    for step in 0..3 {
+        let expected = "GET /local/api/v1/chats/fresh-chat HTTP/1.1";
+        let mut client = next_request(listener, deadline, expected);
+        let (method, headers, body) = receive(&mut client);
+        assert_eq!(method, expected);
+        assert!(root.join(format!("check-replies-{step}")).is_file());
+        assert!(headers.contains("authorization: bearer webui-test-7\r\n"));
+        assert!(body.is_empty() && !headers.contains("w11term-fixture-key"));
+        match step {
+            0 => {}
+            1 => chat["run_ids"] = json!(["in-progress"]),
+            _ => {
+                chat["run_ids"] = json!([]);
+                let history = &mut chat["chat"]["history"];
+                let parent = history["currentId"].take();
+                history["currentId"] = json!("b");
+                history["messages"]["u"] = json!({"id":"u","parentId":parent,"role":"user","content":"Question in browser"});
+                history["messages"]["b"] = json!({"id":"b","parentId":"u","role":"assistant","content":"Browser reply only","done":true});
+            }
+        }
+        respond(client, chat.clone());
+    }
+}
+
 fn serve_history(listener: TcpListener, root: &Path) {
     listener.set_nonblocking(true).unwrap();
     let mut first_request = None;
@@ -60,23 +118,7 @@ fn serve_history(listener: TcpListener, root: &Path) {
     .iter()
     .enumerate()
     {
-        let mut client = loop {
-            match listener.accept() {
-                Ok((client, _)) => break client,
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    assert!(
-                        std::time::Instant::now() < deadline,
-                        "missing request {index}"
-                    );
-                    std::thread::sleep(Duration::from_millis(25));
-                }
-                Err(e) => panic!("{e}"),
-            }
-        };
-        client.set_nonblocking(false).unwrap();
-        client
-            .set_read_timeout(Some(Duration::from_secs(5)))
-            .unwrap();
+        let mut client = next_request(&listener, deadline, expected);
         let (method, headers, body) = receive(&mut client);
         for local in ["only-local-branch-filter", "QuEuE[1]", "DISCARDED-BRANCH"] {
             assert!(!String::from_utf8_lossy(&body).contains(local));
@@ -223,8 +265,12 @@ fn serve_history(listener: TcpListener, root: &Path) {
             }
         }
         let reply = match index {
-            4 => json!({"id":"fresh-chat","title":"Reviewed copy","url":"https://untrusted.invalid/"}),
-            0 | 5 => json!([{"id":"untouched","title":"Unrelated history","updated_at":1760000000}]),
+            4 => {
+                json!({"id":"fresh-chat","title":"Reviewed copy","url":"https://untrusted.invalid/"})
+            }
+            0 | 5 => {
+                json!([{"id":"untouched","title":"Unrelated history","updated_at":1760000000}])
+            }
             6 => json!({"id":"untouched","chat":{"history":{"currentId":"active","messages":{
                 "u":{"id":"u","parentId":null,"role":"user","content":"private-other"},
                 "active":{"id":"active","parentId":"u","role":"assistant","content":"Unquoted active reply"},
@@ -232,19 +278,27 @@ fn serve_history(listener: TcpListener, root: &Path) {
                     "omitted-start {}\nsample A\nsample B\nEarlier check private-host\nsample D\nsample E\nomitted-end", "z".repeat(17000)
                 )}
             }}}}),
-            7 => json!({"model":"fixture/model","choices":[{"message":{"content":"Compared conversations"}}]}),
+            7 => {
+                json!({"model":"fixture/model","choices":[{"message":{"content":"Compared conversations"}}]})
+            }
             8 => json!({"data":[
                 {"id":"fixture/model","name":"Original"},
                 {"id":"fixture/second","name":"Independent Reviewer"},
                 {"id":"fixture/other","name":"Other"}
             ]}),
-            9 => json!({"model":"fixture/second","choices":[{"message":{"content":"Independent reply"}}]}),
-            10 => json!({"model":"fixture/model","choices":[{"message":{"content":"Disagreement explained"}}]}),
+            9 => {
+                json!({"model":"fixture/second","choices":[{"message":{"content":"Independent reply"}}]})
+            }
+            10 => {
+                json!({"model":"fixture/model","choices":[{"message":{"content":"Disagreement explained"}}]})
+            }
             1 => json!([{"id":"history-1","title":"Secret title"}]),
             2 => multi_page_chat(),
             _ => json!({"choices":[{"message":{"content":"Selected excerpt reviewed"}}]}),
+        };
+        respond(client, reply);
+        if index == 4 {
+            serve_updates(&listener, deadline, root, &body);
         }
-        .to_string();
-        write!(client,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",reply.len()).unwrap();
     }
 }

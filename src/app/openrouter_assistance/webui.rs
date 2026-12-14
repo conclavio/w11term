@@ -10,6 +10,7 @@ pub(super) use view::entry;
 #[derive(Default)]
 pub(super) struct Panel {
     choose_provider: bool,
+    exported: Option<Arc<api::CreatedChat>>,
     server: Option<Server>,
     preferred: Option<String>,
     edit: Option<Draft>,
@@ -163,6 +164,7 @@ impl Quoted {
 pub enum Action {
     Start,
     ChooseProvider,
+    Check(Arc<api::CreatedChat>),
     UseServer(Server),
     Prefer(Server, Option<String>, String),
     Close,
@@ -193,6 +195,7 @@ pub enum Change {
     Preference(api::Profile),
     Titles(List),
     Chat(String, api::Branches),
+    Updates(api::Updates),
 }
 
 fn event(id: TabId, action: Action) -> Message {
@@ -213,7 +216,9 @@ impl PageState {
         else {
             return;
         };
+        let exported = self.web.as_ref().and_then(|panel| panel.exported.clone());
         self.stage_excerpt(Attachment::WebChat { web_chat: quote });
+        self.created_chat = exported;
     }
 
     fn web_job(
@@ -272,6 +277,25 @@ impl PageState {
                     web.list = Some(list);
                 }
             }
+            Change::Updates(result) => {
+                let Some(web) = self.web.as_deref_mut().filter(|web| web.exported.is_some()) else {
+                    return;
+                };
+                match result {
+                    api::Updates::Generating => {
+                        self.status = Some(
+                            "Open WebUI is still generating a reply. Check again when it finishes."
+                                .into(),
+                        )
+                    }
+                    api::Updates::Unchanged => {
+                        self.status = Some("No new user or assistant messages since export.".into())
+                    }
+                    api::Updates::Added(chat) => {
+                        web.reader = Some(Reader::new("Messages since export".into(), chat));
+                    }
+                }
+            }
             Change::Chat(title, history) => {
                 if let Some(web) = &mut self.web {
                     web.reader = Reader::from_history(title, history);
@@ -316,6 +340,31 @@ impl PageState {
             }
             return;
         }
+        if let Action::Check(chat) = action {
+            let from_banner = self.conversation_visible()
+                && self
+                    .created_chat
+                    .as_ref()
+                    .is_some_and(|current| Arc::ptr_eq(current, &chat));
+            let retry = self.web.as_ref().is_some_and(|web| {
+                web.reader.is_none()
+                    && web
+                        .exported
+                        .as_ref()
+                        .is_some_and(|current| Arc::ptr_eq(current, &chat))
+            });
+            if from_banner || retry {
+                self.review = None;
+                self.web = Some(Box::new(Panel {
+                    exported: Some(chat.clone()),
+                    ..Default::default()
+                }));
+                self.web_job(id, ctx, "Checking for replies…", true, move |stop| {
+                    Ok(Change::Updates(chat.updates(stop)?))
+                });
+            }
+            return;
+        }
         let choose_provider = matches!(action, Action::ChooseProvider)
             && self.web_model.is_none()
             && self.show_settings
@@ -346,6 +395,7 @@ impl PageState {
                 self.use_server(api::Profile { server, preferred });
             }
             Action::Close => {
+                self.created_chat = web.exported.take();
                 self.web = None;
                 self.status = None;
             }
