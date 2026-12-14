@@ -365,7 +365,7 @@ Add optional Windows-side OpenRouter settings. Store the user’s API key with W
 
 - **Explain terminal output.** Start from selected text or the visible pane the user chooses to share. Show an editable preview of the outgoing excerpt and let the user remove secret values or sensitive paths. Keep terminal text and diagnostic artifacts as quoted evidence. Remote output can contain instructions intended for the model, so keep command execution outside the model’s capabilities.
 - **Draft a Bash command.** Accept a description of the task and show the suggested command, its assumptions, and expected effects. Offer copy or insertion into an editable command line. The user decides whether and where to submit it.
-- **Review a performance report.** Send the user-approved summary and excerpts. Ask the model to call out anomalies, link to evidence by command and sample, and identify missing measurements. Keep those comments beside the locally produced report so readers can inspect the supporting numbers.
+- **Review a performance report.** The analysis opens beside the local report. Review findings and one sample, then attach another check to a follow-up with the paperclip. **Cited evidence** opens the original output or error row with surrounding context for references matched to the reviewed material. The model can flag anomalies and missing measurements. The user checks its interpretation against the local report.
 
 ### Analysis conversations
 

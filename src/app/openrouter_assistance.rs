@@ -14,6 +14,7 @@ use w11term::{
 };
 use zeroize::Zeroizing;
 
+mod citations;
 mod context;
 mod library;
 mod models;
@@ -49,6 +50,7 @@ pub(super) const DRAFT: &str = "Draft a Bash command with OpenRouter";
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Section {
+    Citations,
     Input,
     Earlier,
     Attachment(usize),
@@ -56,6 +58,7 @@ pub enum Section {
 }
 
 pub enum Action {
+    InspectCitation(citations::Target),
     AttachSample(performance::SampleTarget),
     Opinion(TabId, opinion::Action),
     Context(TabId, context::Action),
@@ -869,6 +872,10 @@ impl TerminalApp {
             return;
         }
         let id = match &action {
+            Action::InspectCitation(target) => {
+                self.inspect_citation(*target);
+                return;
+            }
             Action::AttachSample(target) => {
                 self.attach_triage_sample(*target);
                 return;
@@ -2404,6 +2411,7 @@ impl PageState {
             idle,
             &mut fields,
         );
+        self.citation_fields(id, app, ctx, &mut fields);
         self.evidence_fields(id, app, ctx, idle, &mut fields);
         self.question_fields(id, ctx, idle, &mut fields);
         if self.source_tab.is_some() {
@@ -2556,7 +2564,12 @@ fn triage_preview(report: &TriageReport, selected: Option<usize>) -> String {
             }
             let _ = writeln!(text, "\n{} {stream} excerpt", clip(&sample.id, 48));
             for (line, row) in clip(&output.text, 1500).lines().take(20).enumerate() {
-                let _ = writeln!(text, "{}: {}", line + 1, clip(row, 200));
+                let _ = writeln!(
+                    text,
+                    "{}: {}",
+                    line + 1,
+                    clip(row, 200).replace('\r', "\\r")
+                );
             }
         }
     }

@@ -52,7 +52,10 @@ fn native_triage_sample_follows_the_reviewed_report() {
     .unwrap();
     let approvals = dir.to_owned();
     let server = std::thread::spawn(move || {
-        let answers = ["Check the counters", "Selected sample received"];
+        let answers = [
+            "Check the counters",
+            "## Selected sample received\n\n[vmstat:stdout:2] [vmstat:stderr:1] [uptime:stdout:1] [vmstat:stdout:2] [vmstat:stderr:3] [top:stdout:1]",
+        ];
         for (index, answer) in answers.iter().enumerate() {
             let (mut client, _) = listener.accept().unwrap();
             assert!(
@@ -67,6 +70,12 @@ fn native_triage_sample_follows_the_reviewed_report() {
             let request: Value = serde_json::from_slice(&body).unwrap();
             let messages = request["messages"].as_array().unwrap();
             assert_eq!(messages.len(), 3 + index * 3);
+            assert!(
+                messages[0]["content"]
+                    .as_str()
+                    .unwrap()
+                    .contains("[sample:stdout:line]")
+            );
             let evidence = messages[1]["content"].as_str().unwrap();
             assert!(
                 evidence.contains("uptime stdout excerpt") && evidence.contains("1: sample ready")

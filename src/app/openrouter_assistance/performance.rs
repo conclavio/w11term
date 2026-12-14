@@ -1,5 +1,6 @@
 //! A report link stays in this tab. Saved transcripts only contain reviewed text.
 use super::*;
+use crate::app::triage::Focus;
 use w11term::triage_comparison::status_label;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -8,11 +9,11 @@ pub struct SampleTarget {
     sequence: u64,
     turns: usize,
     sample: usize,
-    line: Option<usize>,
+    line: Option<Focus>,
 }
 
 impl PageState {
-    fn linked_report(&self, report: &Arc<TriageReport>) -> bool {
+    pub(super) fn linked_report(&self, report: &Arc<TriageReport>) -> bool {
         self.task == Some(Task::Triage)
             && self.conversation_visible()
             && self.report.ptr_eq(&Arc::downgrade(report))
@@ -71,7 +72,7 @@ impl TerminalApp {
     }
 }
 
-fn excerpt(report: &TriageReport, index: usize, line: Option<usize>) -> Option<String> {
+fn excerpt(report: &TriageReport, index: usize, line: Option<Focus>) -> Option<String> {
     let sample = report.collection.samples.get(index)?;
     let exit = sample
         .exit_status
@@ -85,9 +86,14 @@ fn excerpt(report: &TriageReport, index: usize, line: Option<usize>) -> Option<S
         text.push_str("No output was captured.\n");
     }
     // Reserve space for both streams so a long stdout cannot hide a short error.
+    let (out, err) = match line {
+        Some(Focus::Stderr(n)) => (None, Some(n)),
+        Some(Focus::Stdout(n) | Focus::Finding(n)) => (Some(n), None),
+        None => (None, None),
+    };
     let streams = [
-        ("stdout", &sample.stdout, line),
-        ("stderr", &sample.stderr, None),
+        ("stdout", &sample.stdout, out),
+        ("stderr", &sample.stderr, err),
     ];
     let count = streams
         .iter()
@@ -115,7 +121,7 @@ fn append_lines(text: &mut String, source: &str, focus: Option<usize>, budget: u
         text.push_str("[Earlier lines omitted]\n");
     }
     for (index, row) in source.lines().enumerate().skip(first) {
-        let safe = display_safe(clip(row, 512));
+        let safe = display_safe(clip(row, 512)).replace('\r', "\\r");
         let body = clip(&safe, 512);
         let suffix = if row.len() > 512 || body.len() < safe.len() {
             " […]"
@@ -131,10 +137,10 @@ fn append_lines(text: &mut String, source: &str, focus: Option<usize>, budget: u
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
-    fn report() -> Arc<TriageReport> {
+    pub(in crate::app::openrouter_assistance) fn report() -> Arc<TriageReport> {
         let ids = [
             "uptime", "dmesg", "vmstat", "mpstat", "pidstat", "iostat", "free", "sar-dev",
             "sar-tcp", "top",
@@ -171,7 +177,7 @@ mod tests {
         assert!(text.contains("Later lines omitted"));
         assert!(text.contains("vmstat stderr excerpt\n1: first\n2: second"));
         assert!(!text.contains("private") && !text.contains("unrelated"));
-        let near = excerpt(&source, 2, Some(4010)).unwrap();
+        let near = excerpt(&source, 2, Some(Focus::Finding(4010))).unwrap();
         assert!(near.contains("[Earlier lines omitted]\n4005: row\n"));
         assert!(near.contains("4010: row\n") && !near.contains("雪"));
         assert!(excerpt(&source, 10, None).is_none());

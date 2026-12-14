@@ -63,10 +63,30 @@ try {
     [IO.File]::WriteAllText((Join-Path $State 'approved-1'), 'yes')
     Click 'Send reviewed request'
     $null = Wait-Until 'reviewed follow-up attached to the conversation' {
-        (Find-Element 'Selected sample received') -and (Find-Element 'Attached triage sample') -and (Find-Element $attach $button)
+        (Find-Element ('Cited evidence' + $dot + '3')) -and (Find-Element 'Attached triage sample') -and (Find-Element $attach $button)
+    }
+    Set-NativeExpansion 'Cited evidence' $true
+    $null = Wait-Until 'only unique supplied rows from this report are actionable' {
+        (Find-Element ('Inspect uptime' + $dot + 'stdout line 1') $button) -and
+            !(Find-Element ('Inspect vmstat' + $dot + 'stderr line 3') $button) -and
+            !(Find-Element ('Inspect top' + $dot + 'stdout line 1') $button)
+    }
+    Click ('Inspect vmstat' + $dot + 'stdout line 2')
+    $null = Wait-Until 'local source shows the original row with context, without attaching' {
+        (Find-Element '1: first row') -and (Find-Element '2: private-row') -and
+            (Find-Element '3: third row') -and (Find-Element $attach $button) -and !(Find-Element $preview $edit)
+    }
+    Click ('Inspect vmstat' + $dot + 'stderr line 1')
+    $null = Wait-Until 'stderr has its own line numbers and context' {
+        (Find-Element '1: missing counter') -and !(Find-Element '2: private-row')
+    }
+    Click 'Back to triage report'
+    $null = Wait-Until 'the cited check stays selected in the report' {
+        (Find-Element $selector) -and (Find-Element 'missing counter')
     }
     Open-Report
     $null = Wait-Until 'even a reload of the same file breaks the link' {
-        (Find-Element $selector) -and !(Find-Element $attach $button) -and (Find-Element 'Selected sample received')
+        (Find-Element $selector) -and !(Find-Element $attach $button) -and
+            !(Find-Element 'Cited evidence') -and (Find-Element 'Attached triage sample')
     }
 } finally { Close-FixtureApp $app }

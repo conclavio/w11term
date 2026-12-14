@@ -16,7 +16,9 @@ mod batch;
 mod batch_budget;
 mod compare;
 mod processes;
+mod source;
 use flame_graph::Connection;
+pub(super) use source::Focus;
 
 pub enum Action {
     Open,
@@ -48,6 +50,7 @@ pub enum Action {
     ComparisonIntervalSelected(Arc<TriageComparison>, Option<usize>),
     ComparisonScope(Arc<TriageComparison>, Scope),
     Sample(usize),
+    BackToSample,
     LocalTimestamps(bool),
     Resource(usize),
     Finding(usize),
@@ -116,7 +119,7 @@ pub(super) struct Panel {
     sample: usize,
     original_timestamps: bool,
     resource: TriageResource,
-    evidence_line: Option<usize>,
+    evidence_line: Option<Focus>,
     status: Option<String>,
     pub(super) pending: Option<Arc<()>>,
     stop: Option<CaptureStop>,
@@ -147,7 +150,7 @@ fn endpoint(plan: &TriagePlan) -> String {
 }
 
 impl Panel {
-    pub(super) fn report_selection(&self) -> Option<(&Arc<TriageReport>, usize, Option<usize>)> {
+    pub(super) fn report_selection(&self) -> Option<(&Arc<TriageReport>, usize, Option<Focus>)> {
         let Content::Report { report, .. } = self.content.as_ref()? else {
             return None;
         };
@@ -195,6 +198,11 @@ impl Panel {
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         let idle = self.pending.is_none();
+        if let Some((report, index, Some(focus))) = self.report_selection()
+            && !matches!(focus, Focus::Finding(_))
+        {
+            return source::view(report, index, focus, attach, ctx);
+        }
         let send = |action: fn() -> Action| ctx.callback(move |_| message(action()));
         let button = |label: &str, enabled, action: fn() -> Action| {
             Button::new()
@@ -501,14 +509,9 @@ impl Panel {
                 |exit| format!("{} · Exit {exit}", status_label(sample.status)),
             ),
         ));
-        if let Some((line, text)) = self.evidence_line.and_then(|line| {
-            sample
-                .stdout
-                .text
-                .lines()
-                .nth(line.checked_sub(1)?)
-                .map(|text| (line, text))
-        }) {
+        if let Some(Focus::Finding(line)) = self.evidence_line
+            && let Some(text) = sample.stdout.text.lines().nth(line.saturating_sub(1))
+        {
             fields.push(detail(
                 "evidence-line",
                 format!("Evidence · {} output line {line}", sample.id),
@@ -886,7 +889,11 @@ impl TerminalApp {
                 panel.repeat = None;
                 panel.status = None;
             }
+            Action::BackToSample => panel.evidence_line = None,
             Action::Close => {
+                if !matches!(panel.evidence_line, Some(Focus::Finding(_))) {
+                    panel.evidence_line = None;
+                }
                 panel.open = false;
                 self.close_empty_diagnostics_window(ctx);
             }
@@ -935,7 +942,7 @@ impl TerminalApp {
                         .position(|sample| sample.id == finding.sample_id)
                 {
                     panel.sample = sample;
-                    panel.evidence_line = finding.stdout_line;
+                    panel.evidence_line = finding.stdout_line.map(Focus::Finding);
                 }
             }
             Action::SwapComparison(revision) if panel.pending.is_none() => {
