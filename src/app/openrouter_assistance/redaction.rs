@@ -28,13 +28,18 @@ impl PageState {
         if matches!(edit, Edit::Toggle) {
             self.redaction = self.redaction.is_none().then(Editor::default);
         } else if let Some(editor) = &mut self.redaction {
-            editor.update(
-                self.attachment
-                    .as_mut()
-                    .map(Attachment::text_mut)
-                    .unwrap_or(&mut self.evidence),
-                edit,
-            );
+            let text = self
+                .attachment
+                .as_mut()
+                .map(Attachment::text_mut)
+                .unwrap_or(&mut self.evidence);
+            let before = (matches!(self.command, Some(command::Line::Included(_)))
+                && matches!(edit, Edit::Apply | Edit::MaskIps | Edit::Undo))
+            .then(|| Zeroizing::new(text.clone()));
+            editor.update(text, edit);
+            if let Some(before) = before {
+                Self::track_command_edit(&mut self.command, &before, text);
+            }
             self.input_edited |= self.turns.is_empty() && editor.undo.is_some();
         }
     }

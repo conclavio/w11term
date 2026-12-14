@@ -682,7 +682,9 @@ mod tests {
         page.key.push_str("secret-key");
         page.task = Some(Task::Viewport);
         page.pane = Some((70123, 87456));
-        page.command = Some(Zeroizing::new("private-command".into()));
+        page.command = Some(command::Line::Omitted(Zeroizing::new(
+            "private-command".into(),
+        )));
         page.attachment = Some(Attachment::Command("pending-output".into()));
         page.question = "unsent-question".into();
         page.evidence = "approved\rtext".into();
@@ -727,7 +729,7 @@ mod tests {
         assert_eq!(page.pane, Some((70123, 87456)));
         assert_eq!(page.question, "unsent-question");
         assert_eq!(page.draft_text(), "pending-output");
-        assert_eq!(page.command.as_ref().unwrap().as_str(), "private-command");
+        assert_eq!(page.command.as_ref().unwrap().omitted(), "private-command");
         assert_eq!(
             serde_json::to_string(&page.completed().unwrap()).unwrap(),
             encoded

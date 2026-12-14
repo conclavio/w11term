@@ -6,16 +6,8 @@ pub(super) struct Draft {
     task: Task,
     evidence: String,
     edited: bool,
-    command: Option<Zeroizing<String>>,
+    command: Option<command::Line>,
     output: Option<output::Source>,
-}
-
-pub(super) fn command_line(entry: &wezterm_term::CompletedCommand) -> Option<Zeroizing<String>> {
-    entry
-        .command
-        .as_deref()
-        .filter(|s| !s.trim().is_empty())
-        .map(|s| Zeroizing::new(display_safe(s)))
 }
 
 impl TerminalApp {
@@ -70,7 +62,7 @@ impl TerminalApp {
                 task,
                 evidence,
                 edited: false,
-                command: command_line(entry),
+                command: command::Line::from_capture(entry),
                 output: Some(output::Source::new(entry.id, excerpt.offsets)),
             }));
         } else {
@@ -220,7 +212,9 @@ mod tests {
         page.pane = Some((18, 22));
         page.task = Some(Task::CommandOutput);
         page.output_source = Some(output::Source::new(7, Default::default()));
-        page.command = Some(Zeroizing::new("private command".into()));
+        page.command = Some(command::Line::Omitted(Zeroizing::new(
+            "private command".into(),
+        )));
         page.evidence = "edited [redacted]".into();
         page.input_edited = true;
         page
@@ -264,7 +258,7 @@ mod tests {
         page.exchange_preview(other);
         assert_eq!(page.evidence, "edited [redacted]");
         assert!(page.task == Some(Task::CommandOutput) && page.output_source.is_some());
-        assert_eq!(page.command.as_ref().unwrap().as_str(), "private command");
+        assert_eq!(page.command.as_ref().unwrap().omitted(), "private command");
         assert_eq!(page.question, "Which warning matters?");
     }
 

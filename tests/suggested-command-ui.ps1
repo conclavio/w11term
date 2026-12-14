@@ -105,6 +105,32 @@ try {
                 !(Find-Element 'Send reviewed request' $button)
         }
     }
+    Click 'Include command line'
+    Click ('Redact text' + [char]0x2026)
+    Set-Field 'Text to redact' 'whoami'
+    Click 'Replace all'
+    $masked = Wait-Until 'the command in the attachment was masked' {
+        $field = Find-Element $preview $edit
+        if ($field) {
+            $text = $field.GetCurrentPattern($value).Current.Value
+            if ($text.Contains('[redacted]') -and $text -notmatch 'whoami') { $text }
+        }
+    }
+    Click 'Done redacting'
+    Click 'Remove command line'
+    $null = Wait-Until 'the command is removed but the attached result remains' {
+        $field = Find-Element $preview $edit
+        if ($field) {
+            $text = $field.GetCurrentPattern($value).Current.Value
+            $text.Contains('fixture-operator') -and $text -notmatch 'whoami|redacted|Command line'
+        }
+    }
+    Click 'Include command line'
+    $null = Wait-Until 're-including the edited command cannot unmask the original' {
+        $field = Find-Element $preview $edit
+        $field -and $field.GetCurrentPattern($value).Current.Value -ceq $masked -and
+            !(Find-Element 'Send reviewed request' $button)
+    }
     Click 'Remove attached output'
     Click "Go to source pane $ssh"
     Wait-Focus $ssh

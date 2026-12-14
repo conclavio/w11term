@@ -52,7 +52,7 @@ struct Draft {
     staged_review: bool,
     question: String,
     attachment: Option<Attachment>,
-    command: Option<Zeroizing<String>>,
+    command: Option<command::Line>,
     redaction: Option<redaction::Editor>,
 }
 
@@ -349,7 +349,9 @@ mod tests {
         let mut page = PageState::default();
         page.task = Some(Task::Viewport);
         page.set_evidence(Ok("private original".into()));
-        page.command = Some(Zeroizing::new("private command".into()));
+        page.command = Some(command::Line::Omitted(Zeroizing::new(
+            "private command".into(),
+        )));
         page.switch_away();
         assert!(page.recent.is_empty() && page.command.is_none());
 

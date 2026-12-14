@@ -322,7 +322,9 @@ mod tests {
         page.evidence = "initial\rtext".into();
         page.question = "unsent question".into();
         page.attachment = Some(Attachment::Command("unsent capture".into()));
-        page.command = Some(Zeroizing::new("unsent command".into()));
+        page.command = Some(command::Line::Omitted(Zeroizing::new(
+            "unsent command".into(),
+        )));
         page.turns.push(Turn {
             output: None,
             question: "asked".into(),
@@ -388,7 +390,7 @@ mod tests {
             assert_eq!(page.recent[0].turns[0].question, "asked");
             assert_eq!(page.question, "unsent question");
             assert_eq!(page.draft_text(), "unsent capture");
-            assert_eq!(page.command.as_ref().unwrap().as_str(), "unsent command");
+            assert_eq!(page.command.as_ref().unwrap().omitted(), "unsent command");
             assert_eq!(page.prefs.model, "test/original");
             assert!(page.review.is_none());
         }

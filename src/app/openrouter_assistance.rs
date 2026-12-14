@@ -15,6 +15,7 @@ use w11term::{
 use zeroize::Zeroizing;
 
 mod citations;
+mod command;
 mod context;
 mod library;
 mod logs;
@@ -84,7 +85,7 @@ pub enum Action {
     AttachSelected(ConversationTarget),
     GoToPane(ConversationTarget),
     ChooseOutput(TabId, u64, u64),
-    InsertCommand(TabId, u64),
+    CommandLine(TabId, u64, bool),
     Attach(TabId, u64, u64),
     AttachViewport(TabId, u64, u64, u64, usize),
     Detach(TabId),
@@ -232,7 +233,7 @@ enum Evidence {
         source: Option<TabId>,
         capture: output::Source,
         text: String,
-        command: Option<Zeroizing<String>>,
+        command: Option<command::Line>,
     },
     Comparison {
         source: TabId,
@@ -403,7 +404,7 @@ pub(super) struct PageState {
     evidence: String,
     redaction: Option<redaction::Editor>,
     review: Option<Review>,
-    command: Option<Zeroizing<String>>,
+    command: Option<command::Line>,
     question: String,
     turns: Vec<Turn>,
     input_edited: bool,
@@ -651,7 +652,7 @@ impl TerminalApp {
         entry: &wezterm_term::CompletedCommand,
         ctx: &ComponentContext<Self>,
     ) {
-        let command = source::command_line(entry);
+        let command = command::Line::from_capture(entry);
         self.show_openrouter(
             Task::CommandOutput,
             Evidence::Command {
@@ -1158,7 +1159,7 @@ impl TerminalApp {
             | Action::Library(id, _)
             | Action::WebUi(id, _)
             | Action::Question(id, ..)
-            | Action::InsertCommand(id, _)
+            | Action::CommandLine(id, ..)
             | Action::TrimLog(id, _)
             | Action::Detach(id)
             | Action::Restart(id)
@@ -1396,7 +1397,7 @@ impl PageState {
         };
         self.staged_output = Some(output::Source::result(entry.id, ordinal, &mut excerpt));
         self.review = None;
-        self.command = source::command_line(entry);
+        self.command = command::Line::from_capture(entry);
         self.attachment = Some(Attachment::Command(
             excerpt.text.replace("\r\n", "\r").replace('\n', "\r"),
         ));
@@ -1648,28 +1649,7 @@ impl PageState {
             }
             Action::Detach(_) if self.attachment.is_some() => self.detach(),
             Action::TrimLog(_, trim) => self.trim_log(trim),
-            Action::InsertCommand(_, sequence)
-                if self.sequence == sequence && self.editable() && self.redaction.is_none() =>
-            {
-                if let Some(command) = self.command.take() {
-                    self.input_edited |= self.turns.is_empty();
-                    self.review = None;
-                    self.redaction = None;
-                    let text = self
-                        .attachment
-                        .as_mut()
-                        .map(Attachment::text_mut)
-                        .unwrap_or(&mut self.evidence);
-                    *text = format!(
-                        "Command line (quoted)\r{}\r{}",
-                        command.as_str().replace("\r\n", "\r").replace('\n', "\r"),
-                        text
-                    );
-                    self.status = Some(
-                        "Command added locally. Remove sensitive arguments before sending.".into(),
-                    );
-                }
-            }
+            Action::CommandLine(_, sequence, include) => self.change_command(sequence, include),
             Action::Edit(_, sequence, evidence)
                 if sequence == self.sequence
                     && self.editable()
@@ -1680,11 +1660,13 @@ impl PageState {
                 if let Some(editor) = &mut self.redaction {
                     editor.clear_undo();
                 }
-                *self
+                let text = self
                     .attachment
                     .as_mut()
                     .map(Attachment::text_mut)
-                    .unwrap_or(&mut self.evidence) = evidence;
+                    .unwrap_or(&mut self.evidence);
+                Self::track_command_edit(&mut self.command, text, &evidence);
+                *text = evidence;
             }
             Action::Redact(_, edit) if self.editable() => self.redact(edit),
             Action::Review(_) | Action::ContinueReply(..) if !self.redaction_pending() => {
@@ -2013,17 +1995,8 @@ impl PageState {
                         .unwrap_or_else(|| line("task", self.evidence_label())),
                 );
             }
-            if self.command.is_some() {
-                fields.push(KeyedView::new(
-                    "include",
-                    Button::new()
-                        .is_enabled(idle && self.redaction.is_none())
-                        .on_click(
-                            ctx.callback(move |_| message(Action::InsertCommand(id, sequence))),
-                        )
-                        .content("Include command line"),
-                ));
-                fields.push(line("command-tip","Arguments may contain secrets. The command is excluded unless you add it to the editable preview."));
+            if let Some(toggle) = self.command_toggle(id, ctx, idle) {
+                fields.push(toggle);
             }
             fields.push(KeyedView::new(
                 format!("evidence-{sequence}"),

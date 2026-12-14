@@ -353,7 +353,27 @@ function Review-LastCommand {
         $field = Find-Element $preview $edit
         $field -and $field.GetCurrentPattern($value).Current.Value.Contains('private retry') -and
             (Find-Element 'Question or context (optional)' $edit).GetCurrentPattern($value).Current.Value -ceq 'Why did this retry fail?' -and
-            !(Find-Element 'Include command line' $button)
+            (Find-Element 'Remove command line' $button)
+    }
+    Click 'Review OpenRouter request'
+    $null = Wait-Until 'the opted-in command can be reviewed' {
+        $field = Get-ReviewedInput
+        $field -and $field.Current.Name.Contains('private retry')
+    }
+    Click 'Remove command line'
+    $null = Wait-Until 'removal preserves just the output and clears approval' {
+        $field = Find-Element $preview $edit
+        if ($field) {
+            $text = $field.GetCurrentPattern($value).Current.Value
+            $text.Contains('exit 17') -and $text.Contains('probe failed') -and $text -notmatch 'private retry|Command line' -and
+                !(Get-ReviewedInput) -and (Find-Element 'Include command line' $button)
+        }
+    }
+    Click 'Include command line'
+    $null = Wait-Until 'the command is back once, without automatic approval' {
+        $field = Find-Element $preview $edit
+        $field -and ([regex]::Matches($field.GetCurrentPattern($value).Current.Value,'private retry').Count -eq 1) -and
+            !(Find-Element 'Send reviewed request' $button)
     }
     Click 'Review OpenRouter request'
     Confirm-NoRequest 13
