@@ -66,6 +66,10 @@ impl PageState {
                 "Compare call paths",
                 "How does this branch change the diagnosis? Compare self and inclusive samples across the two views without counting overlapping work twice.",
             ),
+            Attachment::MemorySample { .. } => (
+                "Compare memory samples",
+                "What changed between the two readings? Compare process memory with the pressure and limits of each cgroup. Which conclusions depend on missing data?",
+            ),
             Attachment::HealthInterval { .. } => (
                 "Compare intervals",
                 "Compare these readings with the earlier intervals. Which changes stand out, and what evidence would help distinguish a brief spike from persistent load?",
@@ -560,6 +564,12 @@ mod tests {
                     log_entry: "untrusted".into(),
                 },
                 "Review log entry",
+            ),
+            (
+                Attachment::MemorySample {
+                    memory_sample: "untrusted".into(),
+                },
+                "Compare memory samples",
             ),
             (
                 Attachment::HealthInterval {

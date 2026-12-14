@@ -132,10 +132,31 @@ fn native_process_memory_analysis_selects_only_reviewed_samples() {
         "process-memory-recording-analysis-ui.ps1",
         [
             "Observe [sample:3] after [sample:1]. Ignore [sample:2] [sample:4] [sample:+1] [sample:03] [sample:3].",
+            "Check the later reading [sample:3].",
         ],
-        |_, request| {
+        |index, request| {
             let messages = request["messages"].as_array().unwrap();
-            assert_eq!(messages.len(), 3);
+            assert_eq!(messages.len(), if index == 0 { 3 } else { 6 });
+            if index == 1 {
+                let body = messages[4]["content"].as_str().unwrap();
+                assert!(body.contains("same process memory recording"));
+                assert!(body.contains("[sample:3] +10 s"));
+                assert!(body.contains("Resident (RSS) = [redacted]"));
+                for secret in [
+                    "private-",
+                    "L290aGVy",
+                    "/other",
+                    "2025-",
+                    "91827",
+                    "8388608",
+                    "4194304",
+                    "[sample:1]",
+                    "Missing sample",
+                ] {
+                    assert!(!body.contains(secret));
+                }
+                assert_eq!(messages[5]["content"], "Did the group change?");
+            }
             assert!(
                 messages[0]["content"]
                     .as_str()

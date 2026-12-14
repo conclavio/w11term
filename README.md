@@ -1554,6 +1554,8 @@ Use **Record process memory** in the same header to sample every five seconds fo
 
 Pick a measured sample and choose **Review memory recording with OpenRouter…** beside its timestamp. The draft includes all scheduled readings and the selected sample’s detailed counters. Try asking “Did memory return to its earlier level after the spike?” Missing samples and early stops are marked. When a reply cites a reading, expand **Cited evidence** to select the original sample in Health without losing an unfinished question.
 
+Want to compare the full counters? Select another measured row and choose **Attach memory sample** under the answer. Edit the preview, then ask a follow-up. Only the chosen sample’s details are added.
+
 While inspecting a completed recording, choose **Compare with saved process memory history…** to use a saved recording as Before and the current recording as After. You can check budgets, swap the histories, save a comparison that embeds both recordings, or return to the sample you were inspecting.
 
 Scripts can capture the same report from an authenticated SSH pane with `w11term-cli ssh-process-memory-snapshot` and the connection generation, PID, and Linux start ticks from `ssh-health-snapshot --processes`.

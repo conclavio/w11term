@@ -18,7 +18,7 @@ pub struct Review {
     pub(super) baseline: super::recording_baseline::Picker,
     pub(super) peak_times: [Option<DateTime<FixedOffset>>; 3],
     pub(super) log_visit: Arc<()>,
-    selected: usize,
+    pub(super) selected: usize,
     pub(super) expanded: [bool; 3],
     pub(super) groups_expanded: bool,
 }

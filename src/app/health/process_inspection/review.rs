@@ -1,7 +1,9 @@
 use super::*;
 use std::path::PathBuf;
 use w11term::diagnostic_history::Kind as DiagnosticKind;
-use w11term::ssh::health::process_memory::history::comparison::Comparison as HistoryComparison;
+use w11term::ssh::health::process_memory::history::{
+    History, comparison::Comparison as HistoryComparison,
+};
 
 mod compare;
 mod history;
@@ -99,10 +101,7 @@ pub(in crate::app::health) enum State {
 }
 
 impl State {
-    pub(in crate::app::health) fn recording(
-        visit: Arc<()>,
-        history: Arc<w11term::ssh::health::process_memory::history::History>,
-    ) -> Self {
+    pub(in crate::app::health) fn recording(visit: Arc<()>, history: Arc<History>) -> Self {
         Self::Ready {
             visit,
             loaded: Box::new(Loaded::History(history::Review::new(history, None))),
@@ -384,7 +383,7 @@ impl TerminalApp {
     pub(in crate::app) fn reviewed_memory_history(
         &self,
         expected: &Arc<()>,
-    ) -> Option<&w11term::ssh::health::process_memory::history::History> {
+    ) -> Option<(&History, usize)> {
         let saved::ViewState::ProcessMemory(State::Ready { visit, loaded }) =
             self.health.saved.as_ref()?
         else {
@@ -394,13 +393,13 @@ impl TerminalApp {
             return None;
         };
         (self.health.open && Arc::ptr_eq(visit, expected) && review.baseline.idle())
-            .then_some(review.history.as_ref())
+            .then_some((review.history.as_ref(), review.selected))
     }
 
     pub(in crate::app) fn select_reviewed_memory(&mut self, expected: &Arc<()>, index: usize) {
         if self
             .reviewed_memory_history(expected)
-            .and_then(|history| history.buckets().get(index))
+            .and_then(|(history, _)| history.buckets().get(index))
             .is_some_and(Option::is_some)
             && let Some(saved::ViewState::ProcessMemory(State::Ready { loaded, .. })) =
                 &mut self.health.saved
@@ -468,7 +467,7 @@ impl TerminalApp {
                     && Arc::ptr_eq(active, &visit) =>
             {
                 if let Some(text) = history.analysis(index) {
-                    self.review_memory_recording(&visit, text, ctx);
+                    self.review_memory_recording(&visit, index, text, ctx);
                 }
             }
             (Action::SelectSample(visit, index), Loaded::History(history))

@@ -53,8 +53,43 @@ try {
             !(Find-Element "Inspect memory sample 2${dot}+5 s" $button) -and
             (Read-AnalysisField 'Ask a follow-up') -ceq 'Keep this draft'
     }
+    $attach = "Attach memory sample 3${dot}+10 s"
+    Click $attach
+    $null = Wait-Until 'follow-up preview has only the selected details and preserves the question' {
+        $text = Read-AnalysisField $preview
+        $text.Contains('[sample:3] +10 s') -and $text.Contains('Resident (RSS) = 8388608') -and
+            $text -notmatch 'sample:1|4194304|Missing sample|private-|L290aGVy|/other|2025-|91827' -and
+            (Read-AnalysisField 'Ask a follow-up') -ceq 'Keep this draft' -and
+            !(Find-Element 'Send reviewed request' $button)
+    }
+    Click 'Remove memory sample'
+    $null = Wait-Until 'removing the attachment leaves the question intact' {
+        (Find-Element $attach $button) -and (Read-AnalysisField 'Ask a follow-up') -ceq 'Keep this draft'
+    }
+    Set-Field 'Ask a follow-up' ''
+    Click $attach
+    $null = Wait-Until 'memory-specific question is available' { Find-Element 'Compare memory samples' $button }
+    Set-Field $preview ((Read-AnalysisField $preview).Replace('8388608','[redacted]'))
+    Set-Field 'Ask a follow-up' 'Did the group change?'
     Click "Inspect memory sample 1${dot}+0 s"
     $null = Wait-Until 'return to the earlier measured sample' { Find-Element '1.5 MiB' }
+    $null = Wait-Until 'changing the selected reading preserves the staged edit' {
+        (Read-AnalysisField $preview).Contains('Resident (RSS) = [redacted]')
+    }
+    Click 'Review follow-up'
+    $null = Wait-Until 'second approval available' { Find-Element 'Send reviewed request' $button }
+    [IO.File]::WriteAllText((Join-Path $State 'approved-1'), '')
+    Click 'Send reviewed request'
+    $null = Wait-Until 'second answer has a link and the original sample is already shared' {
+        (Find-Element "Cited evidence${dot}1") -and (Find-Element 'Ask a follow-up' $edit) -and
+            !(Find-Element "Attach memory sample 1${dot}+0 s" $button)
+    }
+    Set-NativeExpansion 'Cited evidence' $true
+    Click "Inspect memory sample 3${dot}+10 s"
+    $null = Wait-Until 'already shared details cannot be restored from the recording' {
+        (Find-Element '8.0 MiB') -and !(Find-Element $attach $button)
+    }
+    Set-Field 'Ask a follow-up' 'Keep this draft'
     $null = Control @('open-diagnostic','--window',"$windowId",'--kind','health-process-memory-history','--file',$recording)
     $null = Wait-Until 'opening the same recording again invalidates the links' {
         (Find-Element '8.0 MiB') -and !(Find-Element 'Cited evidence') -and

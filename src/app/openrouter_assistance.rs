@@ -92,6 +92,7 @@ pub enum Action {
     RestoreInterval(health_interval::Target),
     InspectInterval(health_interval::Citation),
     InspectMemory(memory::Citation),
+    AttachMemory(memory::Citation),
     InspectProcess(health_interval::ProcessCitation),
     AttachLog(logs::Target),
     AttachFromIntervalLog(logs::Target),
@@ -278,7 +279,7 @@ enum Evidence {
     Saved,
     Report(std::sync::Weak<TriageReport>, String),
     Interval(std::sync::Weak<()>, health::IntervalReview, String),
-    Memory(std::sync::Weak<()>, String),
+    Memory(std::sync::Weak<()>, usize, String),
     CpuProfile(Arc<w11term::cpu_profile::Profile>, usize),
     LogEntry {
         view: u64,
@@ -329,7 +330,7 @@ impl Evidence {
             | Self::LogComparison(_, text)
             | Self::Report(_, text)
             | Self::Interval(_, _, text)
-            | Self::Memory(_, text)
+            | Self::Memory(_, _, text)
             | Self::Command { text, .. }
             | Self::Comparison { text, .. }
             | Self::Syscalls { text, .. } => Ok(text),
@@ -357,6 +358,7 @@ impl Evidence {
 enum CapturedOutput {
     Command(output::Source),
     Interval(health_interval::Source),
+    MemorySample(usize),
     HealthLog(logs::HealthLog),
     Cpu(cpu::Rows),
     Syscall(syscalls::Source),
@@ -1122,8 +1124,9 @@ impl TerminalApp {
                 page.log_source = Some(*view);
                 None
             }
-            Evidence::Memory(visit, text) => {
-                page.memory_source = Some(memory::Source::new(std::mem::take(visit), text));
+            Evidence::Memory(visit, selected, text) => {
+                page.memory_source =
+                    Some(memory::Source::new(std::mem::take(visit), *selected, text));
                 None
             }
             Evidence::Interval(visit, selection, text) => {
@@ -1332,6 +1335,10 @@ impl TerminalApp {
             }
             Action::RestoreInterval(target) => {
                 self.restore_reviewed_interval(*target);
+                return;
+            }
+            Action::AttachMemory(target) => {
+                self.attach_memory_sample(*target);
                 return;
             }
             Action::InspectMemory(citation) => {
@@ -2486,6 +2493,7 @@ impl PageState {
                 | Attachment::RecentReply { .. }
                 | Attachment::ManualExample { .. }
                 | Attachment::HealthInterval { .. }
+                | Attachment::MemorySample { .. }
                 | Attachment::TriageSample { .. } => attachment.label(),
                 Attachment::Command(_) => "Explain completed command output",
             }.into();
@@ -2532,6 +2540,7 @@ impl PageState {
                 Attachment::ManualExample { .. } => "Remove manual example",
                 Attachment::TriageSample { .. } => "Remove triage sample",
                 Attachment::HealthInterval { .. } => "Remove Health interval",
+                Attachment::MemorySample { .. } => "Remove memory sample",
                 Attachment::HealthLog { .. } => "Remove Health log excerpt",
                 Attachment::CpuProfile { .. } => "Remove CPU call path",
                 Attachment::SyscallPair { .. } => "Remove syscall evidence pair",
@@ -3346,6 +3355,7 @@ impl PageState {
         self.syscall_alias_fields(id, app, ctx, &mut fields);
         self.evidence_fields(id, app, ctx, idle, &mut fields);
         fields.extend(app.packet_attachment_button(ctx));
+        fields.extend(app.memory_attachment_button(ctx));
         if let Some(target) = app.watch_target() {
             fields.push(target.button(ctx));
         }
