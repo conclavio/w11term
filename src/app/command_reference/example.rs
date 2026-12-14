@@ -29,7 +29,8 @@ pub enum Action {
     Attach(openrouter_assistance::ManualTarget, Arc<str>),
     UseInReview(openrouter_assistance::ExampleReview, Arc<str>),
     Insert(Origin),
-    Cancel,
+    Cancel(Arc<str>),
+    DiscardAndOpen(Arc<Lookup>, Arc<str>),
     StartSave,
     Name(String),
     Save,
@@ -43,6 +44,7 @@ pub enum Action {
 
 pub(super) struct Draft {
     pub(super) page: Key,
+    pub(super) pending_manual: Option<Arc<Lookup>>,
     origin: Option<Origin>,
     text: Arc<str>,
     name: Option<String>,
@@ -63,6 +65,15 @@ impl Draft {
     fn quote(&self, revision: &Arc<str>) -> Option<String> {
         (self.shareable() && Arc::ptr_eq(revision, &self.text))
             .then(|| format!("{} manual example\n{}", self.page.platform.1, self.text))
+    }
+
+    fn can_switch_to(&self, lookup: &Arc<Lookup>, revision: &Arc<str>) -> bool {
+        self.pending_manual
+            .as_ref()
+            .is_some_and(|pending| Arc::ptr_eq(pending, lookup))
+            && Arc::ptr_eq(&self.text, revision)
+            && self.filling.is_none()
+            && self.name.is_none()
     }
 
     fn reviewable(&self) -> bool {
@@ -131,6 +142,25 @@ impl Draft {
                     ))
             }
         };
+        let revision = self.text.clone();
+        let end_edit = if let Some(lookup) = &self.pending_manual {
+            let lookup = lookup.clone();
+            Button::new()
+                .automation_name(format!(
+                    "Discard edit and open {} manual",
+                    lookup.executable()
+                ))
+                .is_enabled(self.name.is_none())
+                .on_click(ctx.callback(move |_| {
+                    message(Action::DiscardAndOpen(lookup.clone(), revision.clone()))
+                }))
+                .content("Discard & open")
+        } else {
+            Button::new()
+                .automation_name("Cancel edit")
+                .on_click(ctx.callback(move |_| message(Action::Cancel(revision.clone()))))
+                .content("Cancel edit")
+        };
         let mut rows = vec![
             KeyedView::new(
                 "text",
@@ -145,14 +175,28 @@ impl Draft {
                 StackPanel::new()
                     .orientation(Orientation::Horizontal)
                     .spacing(8.0)
-                    .children((
-                        primary,
-                        Button::new()
-                            .on_click(ctx.callback(|_| message(Action::Cancel)))
-                            .content("Cancel edit"),
-                    )),
+                    .children((primary, end_edit)),
             ),
         ];
+        if let Some(lookup) = &self.pending_manual {
+            let hint = if self.name.is_some() {
+                "Finish saving or cancel the save before switching manuals."
+            } else {
+                "You can save this edit as a command before switching manuals."
+            };
+            rows.insert(
+                0,
+                KeyedView::new(
+                    "pending-manual",
+                    TextBlock::new()
+                        .text(format!(
+                            "Requested manual · {}\n{hint}",
+                            lookup.executable()
+                        ))
+                        .text_wrapping(TextWrapping::Wrap),
+                ),
+            );
+        }
         if let Some(name) = &self.name {
             rows.push(KeyedView::new(
                 "save-name",
@@ -234,6 +278,7 @@ impl TerminalApp {
             {
                 panel.draft = Some(Draft {
                     page: key,
+                    pending_manual: None,
                     origin: target.filter(|&target| Some(target) == origin),
                     text: example.command.as_str().into(),
                     name: None,
@@ -289,7 +334,15 @@ impl TerminalApp {
                 panel.draft = None;
                 self.paste_saved_text(target, text, ctx);
             }
-            Action::Cancel => panel.draft = None,
+            Action::DiscardAndOpen(lookup, revision) if draft.can_switch_to(&lookup, &revision) => {
+                panel.draft = None;
+                self.open_recorded_reference((*lookup).clone(), ctx);
+            }
+            Action::Cancel(revision)
+                if draft.pending_manual.is_none() && Arc::ptr_eq(&revision, &draft.text) =>
+            {
+                panel.draft = None;
+            }
             Action::StartSave
                 if draft.filling.is_none()
                     && draft.name.is_none()
@@ -365,6 +418,7 @@ mod tests {
     #[test]
     fn only_the_exact_current_line_is_quoted_without_the_private_page_name() {
         let mut draft = Draft {
+            pending_manual: None,
             page: Key {
                 name: "private-page".into(),
                 platform: WINDOWS,
@@ -394,6 +448,67 @@ mod tests {
     }
 
     #[test]
+    fn a_cached_executable_page_cannot_be_edited_before_subcommand_resolution() {
+        let key = Key {
+            platform: COMMON,
+            name: "git".into(),
+        };
+        let mut panel = Panel {
+            loading: true,
+            query: "git".into(),
+            mode: SearchMode::PreferredExact,
+            command_lookup: Lookup::new("git log -1", ManualShell::Unix, LINUX),
+            cached: RefCell::new(Some(Search {
+                query: "git".into(),
+                mode: SearchMode::PreferredExact,
+                platform: LINUX,
+                fuzzy: false,
+                results: vec![key.clone()],
+            })),
+            ..Default::default()
+        };
+        assert!(panel.results(LINUX).is_empty());
+        panel.command_lookup = None;
+        assert_eq!(&*panel.results(LINUX), &[key]);
+    }
+
+    #[test]
+    fn switching_manuals_requires_the_current_lookup_and_visible_edit() {
+        let request = || Arc::new(Lookup::new("hostname", ManualShell::Unix, LINUX).unwrap());
+        let first = request();
+        let mut draft = Draft {
+            page: Key {
+                name: "git-log".into(),
+                platform: LINUX,
+            },
+            pending_manual: Some(first.clone()),
+            origin: None,
+            text: "git log".into(),
+            name: None,
+            status: None,
+            template: None,
+            filling: None,
+        };
+        let revision = draft.text.clone();
+        assert!(draft.can_switch_to(&first, &revision));
+        assert!(!draft.can_switch_to(&request(), &revision));
+        draft.text = "git log".into();
+        assert!(!draft.can_switch_to(&first, &revision));
+        draft.name = Some("history".into());
+        assert!(!draft.can_switch_to(&first, &draft.text));
+        let mut panel = Panel {
+            open: true,
+            draft: Some(draft),
+            ..Default::default()
+        };
+        panel.close();
+        let draft = panel.draft.unwrap();
+        assert!(draft.pending_manual.is_none());
+        assert_eq!(&*draft.text, "git log");
+        assert_eq!(draft.name.as_deref(), Some("history"));
+    }
+
+    #[test]
     fn hiding_reference_keeps_the_example_draft_and_its_page() {
         let page = Key {
             name: "grep".into(),
@@ -403,6 +518,7 @@ mod tests {
             open: true,
             draft: Some(Draft {
                 page: page.clone(),
+                pending_manual: None,
                 origin: None,
                 text: "grep sample ./notes.txt".into(),
                 name: Some("Find samples".into()),

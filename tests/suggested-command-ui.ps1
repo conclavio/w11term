@@ -99,6 +99,9 @@ try {
     Check-EmptyInput
     Click 'Look up git manual'
     Click 'Edit example 1'
+    $null = Wait-Until 'the editable example belongs to the resolved subcommand' {
+        (Find-Element 'Edit command example' $edit).GetCurrentPattern($value).Current.Value -ceq 'git log --stat'
+    }
     Set-Field 'Edit command example' 'git log --oneline -3'
     Click 'Use in review'
     $null = Wait-Until 'the edited example replaces only the suggested line' {
@@ -112,6 +115,36 @@ try {
         (Find-Element 'Suggested SSH command' $edit).GetCurrentPattern($value).Current.Value -ceq $edited -and
             !(Find-Element 'Undo example' $button)
     }
+    $null = Wait-CheckBox $prepareResult On
+    Check-EmptyInput
+    Click 'Look up git manual'
+    Click 'Edit example 1'
+    Set-Field 'Edit command example' 'git log --this-is-my-edit'
+    Click 'Close command reference'
+    Set-Field 'Suggested SSH command' 'hostname'
+    Click 'Look up hostname manual'
+    $switch = 'Discard edit and open hostname manual'
+    $null = Wait-Until 'a book lookup brings back the hidden example before switching' {
+        (Find-Element 'Edit command example' $edit).GetCurrentPattern($value).Current.Value -ceq 'git log --this-is-my-edit' -and
+            (Find-Element $switch $button)
+    }
+    Click 'Close command reference'
+    Set-Field 'Suggested SSH command' 'git log -1'
+    Click 'Look up git manual'
+    $null = Wait-Until 'the same manual restores the previous edit' {
+        (Find-Element 'Edit command example' $edit).GetCurrentPattern($value).Current.Value -ceq 'git log --this-is-my-edit'
+    }
+    $null = Wait-Until 'returning to the same manual needs no discard' {
+        (Find-Element 'Cancel edit' $button) -and !(Find-Element $switch $button)
+    }
+    Set-Field 'Suggested SSH command' 'hostname'
+    Click 'Look up hostname manual'
+    Click $switch
+    $null = Wait-Until 'explicit discard completes the requested lookup' {
+        (Find-Element 'Local hostname reference') -and !(Find-Element 'Edit command example' $edit) -and
+            (Find-Element 'Suggested SSH command' $edit).GetCurrentPattern($value).Current.Value -ceq 'hostname'
+    }
+    Click 'Close command reference'
     $null = Wait-CheckBox $prepareResult On
     Check-EmptyInput
     Set-Field 'Suggested SSH command' 'discarded'

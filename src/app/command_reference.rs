@@ -204,6 +204,9 @@ impl Panel {
     pub(super) fn close(&mut self) {
         self.cancel_control_lookup();
         let was_open = std::mem::take(&mut self.open);
+        if let Some(draft) = &mut self.draft {
+            draft.pending_manual = None;
+        }
         if was_open && let Some(editor) = &mut self.private_page {
             editor.suspend_input();
         }
@@ -329,6 +332,11 @@ impl Panel {
 
     fn results(&self, platform: Platform) -> std::cell::Ref<'_, [Key]> {
         let previous = self.cached.borrow();
+        // Do not expose an editable cached "git" page while the new
+        // catalog is still resolving a more specific "git log" request.
+        if self.loading && self.command_lookup.is_some() {
+            return std::cell::Ref::map(previous, |_| &[][..]);
+        }
         if previous.as_ref().is_none_or(|search| {
             search.query != self.query
                 || search.platform != platform
@@ -921,6 +929,18 @@ impl TerminalApp {
         ctx: &ComponentContext<Self>,
     ) {
         if self.command_reference.has_work() {
+            // A book click can arrive while an example is still being edited
+            // in a hidden panel. Bring it back before switching manuals.
+            self.command_reference_action(Action::Open, ctx);
+            let panel = &mut self.command_reference;
+            if !panel.subpanel_open()
+                && let Some(draft) = &mut panel.draft
+            {
+                let same_page = panel.library.as_ref().is_some_and(|library| {
+                    lookup.resolve(&library.catalog).as_slice() == std::slice::from_ref(&draft.page)
+                });
+                draft.pending_manual = (!same_page).then(|| Arc::new(lookup));
+            }
             return;
         }
         self.set_diagnostics_drawer(None);

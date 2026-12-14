@@ -165,7 +165,7 @@ Choose **Fill placeholders…** in the example editor for a form with one field 
 
 Choose **Ask…** in the example editor to open a new analysis. It starts with the manual’s platform and the edited command. Redact private values, ask about a flag or side effect and review the request before sending. Reopen **Command reference** to return to the original edit. To compare an example with terminal output or a previous answer, choose **Attach example** while that analysis is open.
 
-While reviewing a suggested SSH command, open the book icon and edit a Linux or common example. **Use in review** replaces the whole line. **Undo example** brings back your previous edit. Check the destination and the entire line before choosing **Insert without Enter**.
+While reviewing a suggested SSH command, open the book icon and edit a Linux or common example. **Use in review** replaces the whole line. **Undo example** brings back your previous edit. Check the destination and the entire line before choosing **Insert without Enter**. If you left an example open, the book icon restores it before switching manuals.
 
 From **Command history**, select an entry and choose **Look up command manual**. Command reference opens beside the history entry and uses the source pane's platform. It looks for a manual matching the leading command and subcommand words, then falls back to the executable.
 

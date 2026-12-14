@@ -22,7 +22,8 @@ impl ManualShell {
     }
 }
 
-pub(in crate::app) struct Lookup {
+#[derive(Clone)]
+pub(crate) struct Lookup {
     platform: Platform,
     names: Vec<String>,
     following: Vec<Vec<String>>,
