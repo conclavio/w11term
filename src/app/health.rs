@@ -169,7 +169,17 @@ struct RankedProcess {
     pid: u32,
     started: u64,
     name: String,
-    value: String,
+    amount: u64,
+}
+
+impl RankedProcess {
+    fn value(&self, cpu: bool) -> String {
+        if cpu {
+            format!("{}.{}%", self.amount / 10, self.amount % 10)
+        } else {
+            bytes(self.amount)
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -205,8 +215,8 @@ impl RankedTarget {
 }
 
 struct Rankings {
-    cpu: Option<Vec<RankedProcess>>,
-    memory: Vec<RankedProcess>,
+    cpu: Option<Arc<[RankedProcess]>>,
+    memory: Arc<[RankedProcess]>,
     cpu_partial: bool,
     memory_partial: bool,
     process_rows: Arc<[process_list::Row]>,
@@ -590,14 +600,6 @@ impl Reading {
             .map(|sample| block_io::Rows::new(sample, &mounts, previous));
         let timestamp = chrono::Local::now().fixed_offset();
         let (current_oom, oom_increase) = oom::observe(&snapshot, previous, started_at, timestamp);
-        let sample = history.observe(
-            sample_time,
-            (timestamp, current_oom),
-            &snapshot,
-            before.map(Arc::as_ref),
-            network.iter().flat_map(network::Rows::measurements),
-            block_io.iter().flat_map(block_io::Rows::measurements),
-        );
         let rankings = match &snapshot.processes {
             Processes::Sample(sample) => {
                 let previous = before.and_then(|before| match &before.processes {
@@ -608,15 +610,13 @@ impl Reading {
                 let cpu = measurements.top_cpu().map(|ranked| {
                     ranked
                         .into_iter()
-                        .map(|(process, usage)| {
-                            ranked_process(process, format!("{}.{}%", usage / 10, usage % 10))
-                        })
+                        .map(|(process, usage)| ranked_process(process, usage))
                         .collect()
                 });
                 let memory = sample
                     .top_memory()
                     .into_iter()
-                    .map(|process| ranked_process(process, bytes(process.resident_bytes)))
+                    .map(|process| ranked_process(process, process.resident_bytes))
                     .collect();
                 Some(Rankings {
                     cpu,
@@ -645,6 +645,18 @@ impl Reading {
             }
             _ => None,
         };
+        let sample = history.observe(
+            sample_time,
+            resource_history::Observation {
+                timestamp,
+                oom_increase: current_oom,
+                rankings: rankings.as_ref(),
+            },
+            &snapshot,
+            before.map(Arc::as_ref),
+            network.iter().flat_map(network::Rows::measurements),
+            block_io.iter().flat_map(block_io::Rows::measurements),
+        );
         Self {
             snapshot,
             previous_snapshot: previous.map(|before| before.snapshot.clone()),
@@ -763,13 +775,13 @@ impl Section {
     }
 }
 
-fn ranked_process(process: &Process, value: String) -> RankedProcess {
+fn ranked_process(process: &Process, amount: u64) -> RankedProcess {
     let name = diagnostics::safe_text(&process.name);
     RankedProcess {
         pid: process.pid,
         started: process.start_ticks(),
         name: if name.is_empty() { "—".into() } else { name },
-        value,
+        amount,
     }
 }
 
@@ -837,7 +849,7 @@ fn process_ranking(
             },
         ),
         (Some(ranked), _) => (
-            ranked.memory.as_slice(),
+            ranked.memory.as_ref(),
             ranked.memory_partial,
             "No resident memory reported",
         ),
@@ -866,7 +878,7 @@ fn process_ranking(
             }))
             .chain(rows.iter().map(|row| {
                 let key = format!("ranked-{}-{}", row.pid, row.started);
-                let content = ranking_row(&row.pid.to_string(), &row.name, &row.value, false);
+                let content = ranking_row(&row.pid.to_string(), &row.name, &row.value(cpu), false);
                 let Some(Connection { pane, generation }) = health.connection else {
                     return KeyedView::new(key, content);
                 };

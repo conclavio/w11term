@@ -21,6 +21,7 @@ pub use interval::RangeNavigation;
 mod logs;
 pub(in crate::app::health) mod oom_budget;
 mod peaks;
+mod processes;
 mod timeline;
 pub use timeline::{ChartSource, Pick};
 mod victims_view;
@@ -32,9 +33,11 @@ const RECENT_TITLE: &str = "Recent SSH Health history";
 const BUNDLE_TITLE: &str = "SSH OOM evidence";
 const BUNDLE_JOURNAL: &str = "Open bundled kernel journal";
 const VICTIMS_SECTION: usize = 1;
-const SECTIONS: [&str; 7] = [
+const PROCESSES_SECTION: usize = 2;
+const SECTIONS: [&str; 8] = [
     "Inspect interval",
     "Kernel journal victims",
+    "Processes at interval peaks",
     "CPU",
     "Memory",
     "Pressure stalls",
@@ -235,6 +238,9 @@ impl Loaded {
             .zip(expanded)
             .enumerate()
             .filter(|(index, _)| *index != VICTIMS_SECTION || self.bundled_journal.is_some())
+            .filter(|(index, _)| {
+                *index != PROCESSES_SECTION || self.source.kind() == SourceKind::Recent
+            })
             .map(|(index, (name, open))| {
                 let content = match (*open, index) {
                     (false, _) => View::empty(),
@@ -247,7 +253,8 @@ impl Loaded {
                         .map_or_else(View::empty, |journal| {
                             victims_view::view(&journal.summary, visit, export_idle, ctx)
                         }),
-                    (true, index) => self.section(index - 2),
+                    (true, PROCESSES_SECTION) => processes::view(&self.doc.window, inspection),
+                    (true, index) => self.section(index - 3),
                 };
                 let visit = visit.clone();
                 KeyedView::new(

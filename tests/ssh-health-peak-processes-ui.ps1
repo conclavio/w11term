@@ -1,0 +1,55 @@
+param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
+      [Parameter(Mandatory)][string]$State)
+. (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+$fixture = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
+$dot = ' ' + [char]0xb7 + ' '
+function Write-Reading($time, $user, $idle, $free, $ticks, $name, $rss) {
+    $health = "w11term-health-v1`nuptime`t$time`nload`t0.1`t0.2`t0.3`ncpu`tcpu`t$user`t0`t0`t$idle`nmemory`tMemTotal`t8192`nmemory`tMemAvailable`t$free`nmemory`tMemFree`t$free`nend`n"
+    $processes = "process-units`t$time`t100`t4096`nprocess`t42`t7`t$ticks`t0`t$rss`t$name`nprocess-end`tcomplete`n"
+    [IO.File]::WriteAllText((Join-Path $fixture 'health-process-sample'), $processes)
+    [IO.File]::WriteAllText((Join-Path $fixture 'health-sample'), $health)
+}
+function Click-Peak([string]$name) {
+    $scroll = @{}
+    Invoke-Button (Wait-Until $name {
+        $item = Find-Element $name $button
+        if (!$item -or !$item.Current.IsEnabled) { return }
+        if ($item.Current.IsOffscreen) { Move-NativeControlIntoView $item $scroll } else { $item }
+    })
+}
+
+Write-Reading '100.00' 100 400 6144 2 'starter' 256
+$app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','"palette-ssh"') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
+try {
+    $window = Wait-InputWindow
+    $remote = ((Control @('list')).sessions | Select-Object -First 1).id
+    $null = Control @('wait-ssh-connected','--pane',"$remote",'--timeout','15')
+    Run-Palette 'SSH Health'
+    Set-NativeExpansion 'CPU' $true
+    $null = Wait-Until 'a first process sample' { Find-Element ('Waiting for a second process sample' + [char]0x2026) }
+    Write-Reading '101.00' 190 410 2048 162 'private-peak' 768
+    Click-Peak 'Refresh SSH Health'
+    $null = Wait-Until 'a 160 percent process in the live sample' {
+        (Find-Element 'private-peak') -and (Find-Element '160.0%')
+    }
+    Write-Reading '102.00' 200 500 4096 172 'after-load' 512
+    $history = Wait-Until 'the earlier peak and a separate current column' {
+        $recent = (Control @('ssh-health-history','--pane',"$remote")).history
+        if ($recent.buckets[-1].peaks.memory.ram_used_percent -eq 50) { $recent }
+    } 20
+    if (($history | ConvertTo-Json -Depth 12) -match 'private-peak|after-load') { throw 'Process names leaked into history JSON' }
+    Click-Peak 'Inspect recent SSH Health history'
+    Set-NativeExpansion 'Processes at interval peaks' $true
+    $null = Wait-Until 'the latest column has only the post-spike sample' {
+        (Find-Element 'after-load') -and !(Find-Element 'private-peak')
+    }
+    Invoke-Button (Get-ScrollableMenuAction 'Jump to peak' "Total CPU${dot}90%" -VisibleItem)
+    $null = Wait-Until 'the CPU peak selects its historical process table' {
+        (Find-Element "CPU peak${dot}90%") -and (Find-Element "RAM peak${dot}75%") -and
+            (Find-Element 'private-peak') -and (Find-Element '160.0%') -and
+            (Find-Element '3.0 MiB') -and !(Find-Element 'after-load') -and
+            !(Find-Element "Inspect CPU process private-peak${dot}PID 42" $button)
+    }
+} catch {
+    throw "$_ at $($_.ScriptStackTrace)"
+} finally { Close-FixtureApp $app }

@@ -11,6 +11,7 @@ const LONG_INTERVAL: Duration = Duration::from_secs(12);
 
 mod export;
 mod import;
+mod process_peaks;
 pub(in crate::app::health) mod saved_view;
 
 #[derive(Default)]
@@ -26,6 +27,7 @@ pub(super) struct History {
 #[derive(Clone)]
 struct Slot {
     number: u64,
+    processes: process_peaks::Peaks,
     last_sampled_at: Option<DateTime<FixedOffset>>,
     total: Option<u8>,
     cores: BTreeMap<u32, u8>,
@@ -147,6 +149,12 @@ pub(super) struct Sample {
     pub(super) window: Window,
 }
 
+pub(super) struct Observation<'a> {
+    pub(super) timestamp: DateTime<FixedOffset>,
+    pub(super) oom_increase: Option<OomIncrease>,
+    pub(super) rankings: Option<&'a Rankings>,
+}
+
 pub(super) struct SampleTime {
     pub(super) slot_at: Instant,
     pub(super) observed_at: Instant,
@@ -214,6 +222,7 @@ impl History {
         {
             self.measured.push_back(Arc::new(Slot {
                 number: self.slot,
+                processes: Default::default(),
                 last_sampled_at: None,
                 total,
                 cores: cores.collect(),
@@ -257,7 +266,7 @@ impl History {
     pub(super) fn observe<'a>(
         &mut self,
         time: SampleTime,
-        (timestamp, oom_increase): (DateTime<FixedOffset>, Option<OomIncrease>),
+        observation: Observation<'_>,
         snapshot: &Snapshot,
         previous: Option<&Snapshot>,
         network: impl Iterator<Item = (&'a network::InterfaceId, (u64, u64))> + Clone,
@@ -269,16 +278,28 @@ impl History {
         let consecutive = self.advance_sample(time, snapshot.uptime_seconds);
         self.boot_id.clone_from(&snapshot.boot_id);
         let previous = previous.filter(|_| consecutive);
+        let Observation {
+            timestamp,
+            oom_increase,
+            rankings,
+        } = observation;
         let w11term::ssh::health::CpuUsage { total, cores } = snapshot.cpu_usage(previous);
+        let memory = MemoryUsage::new(&snapshot.memory);
         self.add(
             total,
             cores
                 .iter()
                 .filter_map(|&(id, usage)| usage.map(|usage| (id, usage))),
-            MemoryUsage::new(&snapshot.memory),
+            memory,
         );
         if let Some(slot) = self.current_slot() {
             slot.last_sampled_at = Some(timestamp);
+            slot.processes.observe(
+                timestamp,
+                [slot.total, slot.memory.ram],
+                [total, memory.ram],
+                rankings,
+            );
             slot.memory_activity
                 .retain_peaks(snapshot.memory_activity(previous));
             slot.oom_kills_since_boot = snapshot.oom_kills;
@@ -353,7 +374,11 @@ pub(super) fn from_recording(
             .collect();
         let ready = history.observe(
             SampleTime::recorded(recording.start + POLL * index as u32),
-            (sample.timestamp, sample.oom_increase),
+            Observation {
+                timestamp: sample.timestamp,
+                oom_increase: sample.oom_increase,
+                rankings: None,
+            },
             snapshot,
             previous,
             network.iter().map(|(id, rates)| (id, *rates)),

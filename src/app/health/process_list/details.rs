@@ -321,11 +321,11 @@ mod tests {
             pid,
             started,
             name: "worker".into(),
-            value: "12%".into(),
+            amount: 120,
         };
         let mut rankings = Rankings {
-            cpu: Some(vec![process(1, 2), process(42, 7)]),
-            memory: vec![process(42, 8)],
+            cpu: Some(Arc::from([process(1, 2), process(42, 7)])),
+            memory: Arc::from([process(42, 8)]),
             cpu_partial: false,
             memory_partial: false,
             process_rows: Arc::default(),
@@ -341,7 +341,9 @@ mod tests {
             started: 7,
         };
         assert!(target.in_ranking(&rankings).is_some());
-        rankings.cpu.as_mut().unwrap().reverse();
+        Arc::get_mut(rankings.cpu.as_mut().unwrap())
+            .unwrap()
+            .reverse();
         assert!(target.in_ranking(&rankings).is_some());
         assert!(
             RankedTarget {
@@ -351,7 +353,7 @@ mod tests {
             .in_ranking(&rankings)
             .is_none()
         );
-        rankings.cpu = Some(vec![process(42, 8)]);
+        rankings.cpu = Some(Arc::from([process(42, 8)]));
         assert!(target.in_ranking(&rankings).is_none());
         rankings.cpu = None;
         assert!(target.in_ranking(&rankings).is_none());
