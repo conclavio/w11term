@@ -4705,6 +4705,10 @@ Before sending, w11term checks the user and assistant messages in this request f
 
 **Mask draft IPs** returns to the editor and masks all editable fields together. You can undo the edit. Check the result and review again before sending. Earlier messages remain unchanged and can still include addresses. To exclude a prior exchange, use **Choose replies…** when available. To change the original capture, use **Edit evidence and start over**. The check is local and can miss unusual formats. Always review the text for other sensitive details.
 
+When the history contains recognizable addresses, choose **Make masked copy** to continue with a detached version of the conversation. One local edit covers the original input, all included exchanges and the pending question and attachment. It reserves existing aliases and gives each newly masked address one name throughout the copy. Check the result and review again before sending. A copy that exceeds the field or request limits leaves the original open.
+
+The original conversation and its unsent draft stay in **Recent analyses**. Its terminal and source links, saved copy, Open WebUI snapshot and omitted command line stay with it. The new conversation keeps your current model and has no live connections or approval to send. Save it separately to keep it after closing the tab.
+
 While OpenRouter answers, the analysis tab shows the latest lines as plain text. **Stop waiting** discards the preview and leaves the draft available. An interrupted stream never adds a partial answer to the conversation. A request already sent can still finish at OpenRouter.
 
 Replies render Markdown locally, including code, tables and lists. Links are inert and images are never fetched. Use the copy icon on a code block to copy just that block, without Markdown fences or a trailing line break. Internal line breaks stay intact, so review multi-line snippets before pasting into a shell. Copying writes to the clipboard only. **Copy response** copies the latest reply as Markdown. Token usage appears when available.

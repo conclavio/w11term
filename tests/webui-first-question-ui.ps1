@@ -118,6 +118,21 @@ try {
     Set-Field 'Analysis name' 'Prior comparison'
     Click 'Save protected copy'
     $null = Wait-Until 'protected local copy' { Find-Element 'Analysis saved for this Windows user' }
+    Set-Field 'Ask a follow-up' 'What happened on 203.0.113.19?'
+    Click 'Review follow-up'
+    Click 'Make masked copy'
+    $null = Wait-Until 'the detached copy and prior reply share an alias and need new approval' {
+        (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -ceq 'What happened on ip-2?' -and
+            !(Find-Element 'Send reviewed request' $button)
+    }
+    Click 'Review follow-up'
+    $null = Wait-Until 'the reviewed copy includes the masked reply' {
+        (Find-Element 'Send reviewed request' $button) -and !(Find-Element 'Make masked copy' $button) -and
+            ((Get-NativeTextLabels) -like '*Previous text ip-2*')
+    }
+    [IO.File]::WriteAllText((Join-Path $State 'copy-approved'), '')
+    Click 'Send reviewed request'
+    $null = Wait-Until 'new request used the masked conversation' { Find-Element 'Masked follow-up reviewed' }
     Click 'Edit evidence and start over'
     Set-Field $preview 'later output'
     Set-Field $question 'Which reading changed?'
@@ -142,7 +157,7 @@ try {
         }
         Click $entry
     }
-    Open-RecentMatch 'Checked both sources'
+    Open-RecentMatch '203.0.113.19'
     Click 'Attach recent reply to first question'
     $null = Wait-Until 'the earlier reply is the only quoted item' { (Read-Preview).StartsWith('Checked both sources') -and (Read-Preview).EndsWith('Unrelated postscript') }
     Click 'Edit terminal text'

@@ -1,6 +1,10 @@
 use super::{Changes, Field, Zeroizing};
 use regex::Regex;
-use std::{collections::HashMap, net::IpAddr, sync::LazyLock};
+use std::{
+    collections::{HashMap, HashSet},
+    net::IpAddr,
+    sync::LazyLock,
+};
 use w11term::openrouter::MAX_INPUT;
 
 // Find candidates in terminal text. Only the standard library decides whether
@@ -40,25 +44,49 @@ pub(super) fn recognized(text: &str) -> impl Iterator<Item = (usize, usize, IpAd
         .filter_map(move |found| address(text, found))
 }
 
-// Share aliases only within this edit. Reserve names in every selected
-// field up front, including names that occur after the first raw address.
-pub(super) fn mask_fields(inputs: &[(Field, &str)]) -> Result<(Changes, usize), &'static str> {
-    if inputs.iter().any(|(_, text)| text.len() > MAX_INPUT) {
-        return Err("Shorten each field to 16 KiB before redacting.");
+// Build one mapping for a local edit. Reserve prior labels before assigning
+// any new ones, including labels that occur after the first raw address.
+#[derive(Default)]
+pub(super) struct Aliases {
+    reserved: HashSet<usize>,
+    assigned: HashMap<IpAddr, String>,
+    next: usize,
+}
+
+impl Aliases {
+    pub(super) fn new<'a>(texts: impl IntoIterator<Item = &'a str>) -> Self {
+        let mut aliases = Self::default();
+        for text in texts {
+            // Avoid rescanning an entire transcript for every candidate name.
+            for (offset, _) in text.match_indices("ip-") {
+                let mut number = 0usize;
+                for b in text[offset + 3..].bytes().take_while(u8::is_ascii_digit) {
+                    let Some(n) = number
+                        .checked_mul(10)
+                        .and_then(|x| x.checked_add((b - b'0') as usize))
+                    else {
+                        break;
+                    };
+                    if n == 0 {
+                        break;
+                    }
+                    number = n;
+                    aliases.reserved.insert(number);
+                }
+            }
+        }
+        aliases
     }
-    let mut aliases = HashMap::new();
-    let mut next = 1;
-    let mut changes = Vec::new();
-    for &(field, text) in inputs {
+
+    pub(super) fn mask(&mut self, text: &str) -> Option<Zeroizing<String>> {
         let mut result = Zeroizing::new(String::new());
         let mut from = 0;
         for (start, end, ip) in recognized(text) {
-            let alias = aliases.entry(ip).or_insert_with(|| {
+            let alias = self.assigned.entry(ip).or_insert_with(|| {
                 loop {
-                    let name = format!("ip-{next}");
-                    next += 1;
-                    if !inputs.iter().any(|(_, text)| text.contains(&name)) {
-                        break name;
+                    self.next += 1;
+                    if !self.reserved.contains(&self.next) {
+                        break format!("ip-{}", self.next);
                     }
                 }
             });
@@ -66,15 +94,29 @@ pub(super) fn mask_fields(inputs: &[(Field, &str)]) -> Result<(Changes, usize), 
             result.push_str(alias);
             from = end;
         }
-        if from != 0 {
-            result.push_str(&text[from..]);
+        if from == 0 {
+            return None;
+        }
+        result.push_str(&text[from..]);
+        Some(result)
+    }
+}
+
+pub(super) fn mask_fields(inputs: &[(Field, &str)]) -> Result<(Changes, usize), &'static str> {
+    if inputs.iter().any(|(_, text)| text.len() > MAX_INPUT) {
+        return Err("Shorten each field to 16 KiB before redacting.");
+    }
+    let mut aliases = Aliases::new(inputs.iter().map(|(_, text)| *text));
+    let mut changes = Vec::new();
+    for &(field, text) in inputs {
+        if let Some(result) = aliases.mask(text) {
             if result.len() > MAX_INPUT {
                 return Err("IP aliases would exceed 16 KiB. Shorten the affected field first.");
             }
             changes.push((field, result));
         }
     }
-    Ok((changes, aliases.len()))
+    Ok((changes, aliases.assigned.len()))
 }
 
 #[cfg(test)]

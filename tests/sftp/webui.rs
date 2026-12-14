@@ -87,6 +87,35 @@ fn native_webui_initial_quote_keeps_only_reviewed_sources() {
             client,
             json!({"choices":[{"message":{"content":"Checked both sources\n\nPrevious text 203.0.113.19\nFirst nearby line\nSecond nearby line\nQueue detail\nThird nearby line\nFourth nearby line\nUnrelated postscript"}}]}),
         );
+        let mut client = next_request(
+            &listener,
+            std::time::Instant::now() + Duration::from_secs(60),
+            method,
+        );
+        assert!(root.join("copy-approved").is_file());
+        let (request, headers, body) = receive(&mut client);
+        assert_eq!(request, method);
+        assert!(headers.contains("authorization: bearer w11term-fixture-key\r\n"));
+        let copy: Value = serde_json::from_slice(&body).unwrap();
+        let next = copy["messages"].as_array().unwrap();
+        assert_eq!(next.len(), 6);
+        assert_eq!(&next[..4], &messages[..]);
+        assert_eq!(next[4]["role"], "assistant");
+        assert!(
+            next[4]["content"]
+                .as_str()
+                .unwrap()
+                .contains("Previous text ip-2")
+        );
+        assert_eq!(
+            next[5],
+            json!({"role":"user","content":"What happened on ip-2?"})
+        );
+        assert!(!copy.to_string().contains("203.0.113.19"));
+        respond(
+            client,
+            json!({"choices":[{"message":{"content":"Masked follow-up reviewed"}}]}),
+        );
     });
     super::super::drive_gui("webui-first-question-ui.ps1", dir.path());
     service.join().unwrap();

@@ -208,7 +208,7 @@ impl PageState {
         }
     }
 
-    fn completed(&self) -> Option<Transcript> {
+    pub(super) fn completed(&self) -> Option<Transcript> {
         // Deliberately project only completed exchanges. The current question,
         // pending evidence, command, review and redaction undo buffer stay local.
         if self.turns.is_empty() {
@@ -230,14 +230,22 @@ impl PageState {
     }
 
     fn restore(&mut self, entry: Entry) {
+        let origin = entry.origin();
+        self.open_detached(entry.transcript);
+        self.saved_origin = Some(origin);
+        self.status = Some(format!(
+            "Opened {} · Local copy",
+            approval_text_preview(&entry.title, 96)
+        ));
+    }
+
+    pub(super) fn open_detached(&mut self, transcript: Transcript) {
         self.switch_away();
         self.library = Panel::Closed;
         self.show_settings = false;
         self.source_tab = None;
         self.pane = None;
         self.question.clear();
-        self.saved_origin = Some(entry.origin());
-        let transcript = entry.transcript;
         self.task = Some(transcript.task);
         self.evidence = transcript.evidence.replace('\n', "\r");
         self.turns = transcript
@@ -251,10 +259,6 @@ impl PageState {
                 formatted: Default::default(),
             })
             .collect();
-        self.status = Some(format!(
-            "Opened {} · Local copy",
-            approval_text_preview(&entry.title, 96)
-        ));
     }
 
     pub(super) fn open_library(&mut self, id: TabId, ctx: &ComponentContext<TerminalApp>) {

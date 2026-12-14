@@ -1,6 +1,7 @@
 use super::*;
 
 mod addresses;
+mod copy;
 mod notice;
 
 pub(super) use notice::Notice;

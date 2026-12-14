@@ -153,6 +153,7 @@ pub enum Action {
     Review(TabId),
     ReviewSuggested(TabId, u64, usize, context::SuggestedQuestion),
     MaskDraft(TabId, Arc<()>),
+    MaskConversation(TabId, Arc<()>),
     Send(TabId, Arc<()>),
     Cancel(TabId),
     Copy(TabId),
@@ -1510,6 +1511,7 @@ impl TerminalApp {
             | Action::Review(id)
             | Action::ReviewSuggested(id, ..)
             | Action::MaskDraft(id, _)
+            | Action::MaskConversation(id, _)
             | Action::Send(id, _)
             | Action::Cancel(id)
             | Action::CopyCode(id, _)
@@ -1519,6 +1521,7 @@ impl TerminalApp {
             action,
             Action::Send(..)
                 | Action::MaskDraft(..)
+                | Action::MaskConversation(..)
                 | Action::UseRouter(_)
                 | Action::TrimLog(..)
                 | Action::Context(..)
@@ -2185,6 +2188,7 @@ impl PageState {
                 }
             }
             Action::MaskDraft(_, ticket) => self.mask_reviewed_draft(&ticket),
+            Action::MaskConversation(_, ticket) => self.mask_conversation(&ticket),
             Action::Send(_, ticket) => {
                 let Some(review) = self.take_review(&ticket) else {
                     return;

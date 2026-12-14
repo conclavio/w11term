@@ -6,7 +6,8 @@ use std::collections::HashSet;
 #[derive(Default)]
 pub(in crate::app::openrouter_assistance) struct Notice {
     draft: usize,
-    earlier: usize,
+    pub(super) earlier: usize,
+    can_copy: bool,
 }
 
 impl Notice {
@@ -27,6 +28,7 @@ impl Notice {
         Self {
             draft: draft.len(),
             earlier: earlier.len(),
+            can_copy: !second_opinion && !earlier.is_empty(),
         }
     }
 
@@ -48,30 +50,30 @@ impl Notice {
             ),
         };
         let ticket = review.ticket();
+        let copy = review.ticket();
         Some(KeyedView::new(
             "ip-notice",
-            Grid::new()
-                .columns([GridLength::STAR, GridLength::Auto])
-                .column_spacing(8.0)
-                .children((
+            StackPanel::new().spacing(6.0).children((
+                TextBlock::new().text(text).text_wrapping(TextWrapping::Wrap),
+                if self.can_copy {
                     TextBlock::new()
-                        .text(text)
-                        .text_wrapping(TextWrapping::Wrap)
-                        .vertical_alignment(VerticalAlignment::Center),
+                        .text("A masked copy replaces IPs in the history and draft. The original and its connections stay in Recent analyses.")
+                        .text_wrapping(TextWrapping::Wrap).into()
+                } else { View::empty() },
+                StackPanel::new().orientation(Orientation::Horizontal).spacing(8.0).children((
+                    if self.can_copy {
+                        Button::new().is_enabled(idle)
+                            .on_click(ctx.callback(move |_| message(Action::MaskConversation(id, copy.clone()))))
+                            .content("Make masked copy")
+                    } else { View::empty() },
                     if self.draft > 0 {
                         Button::new()
-                            .grid_column(1)
                             .is_enabled(idle)
-                            .on_click(
-                                ctx.callback(move |_| {
-                                    message(Action::MaskDraft(id, ticket.clone()))
-                                }),
-                            )
+                            .on_click(ctx.callback(move |_| message(Action::MaskDraft(id, ticket.clone()))))
                             .content("Mask draft IPs")
-                    } else {
-                        View::empty()
-                    },
+                    } else { View::empty() },
                 )),
+            )),
         ))
     }
 }
