@@ -406,10 +406,10 @@ impl TerminalApp {
         pid: NonZeroU32,
         started: u64,
         ctx: &ComponentContext<Self>,
-    ) {
+    ) -> TabId {
         let mut page = Box::<PageState>::default();
         page.capture.pin_process(source, pid, started);
-        self.new_syscall_viewer(page, ctx);
+        self.new_syscall_viewer(page, ctx)
     }
 
     pub(super) fn repeat_syscall_capture(

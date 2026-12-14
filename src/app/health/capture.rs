@@ -6,6 +6,7 @@ use super::*;
 pub(in crate::app) enum Capture {
     Cpu,
     Packets,
+    Trace(TabId),
 }
 
 impl Panel {
@@ -42,6 +43,23 @@ impl TerminalApp {
         let open = match tool {
             Capture::Cpu => self.flame_graph.open,
             Capture::Packets => self.packet_capture.open,
+            Capture::Trace(tab) => {
+                // The active tab is the viewer. Check the original pane in
+                // the background, including its SSH connection generation.
+                let source = self.health.connection?;
+                return (!self.health.open
+                    && !self.command_reference.open
+                    && !self.diagnostics_open
+                    && !self.triage.open
+                    && !self.packet_capture.open
+                    && !self.flame_graph.open
+                    && self.tabs.active_id() == Some(tab)
+                    && matches!(self.tabs.active()?.page, Page::SyscallTrace(_))
+                    && self
+                        .history_log_session(source.pane, source.generation)
+                        .is_some())
+                .then_some(tool);
+            }
         };
         (open && self.health.can_resume(tool, self.profile_connection())).then_some(tool)
     }
@@ -58,8 +76,22 @@ impl TerminalApp {
     }
 
     pub(super) fn resume_after_capture(&mut self, ctx: &ComponentContext<Self>) {
-        if self.active_health_capture().is_none() {
+        let Some(tool) = self.active_health_capture() else {
             return;
+        };
+        if let Capture::Trace(_) = tool {
+            let Some(tab) = self
+                .health
+                .connection
+                .and_then(|source| self.tab_for_pane(source.pane))
+            else {
+                return;
+            };
+            if !self.tabs.select(tab) {
+                return;
+            }
+            self.sync_selection(ctx);
+            self.activate(ctx);
         }
         self.health.capture_return = None;
         self.set_diagnostics_drawer(None);

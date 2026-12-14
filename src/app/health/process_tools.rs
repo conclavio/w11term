@@ -34,8 +34,8 @@ impl TerminalApp {
         ctx: &ComponentContext<Self>,
     ) {
         if let Some((source, pid, started)) = self.inspected_process(owner) {
-            self.close_health();
-            self.trace_health_process(source, pid, started, ctx);
+            let tab = self.trace_health_process(source, pid, started, ctx);
+            self.preserve_health_for_capture(Capture::Trace(tab));
         }
     }
 

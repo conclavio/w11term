@@ -606,6 +606,13 @@ try {
         (Find-Element 'This PID now belongs to a different process. Select a current process in SSH Health.') -and
             !(Find-Element $saveTrace $button)
     }
+    Click-Health 'Go back in active view'
+    Wait-Focus $remote
+    $null = Wait-Until 'Back from tracing restores the original Health inspection and keeps the viewer tab' {
+        (Find-Element '/usr/bin/worker') -and (Find-Element 'Trace this process' $button) -and
+            (Find-Element 'Syscall trace viewer' ([System.Windows.Automation.ControlType]::TabItem))
+    }
+    Assert-LiveShell $remote 'trace-return/'
 } catch {
     throw "$_ at $($_.ScriptStackTrace)"
 } finally {
