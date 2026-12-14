@@ -17,6 +17,7 @@ use w11term::{
 };
 
 mod interval;
+pub use interval::RangeNavigation;
 mod logs;
 pub(in crate::app::health) mod oom_budget;
 mod peaks;
@@ -48,6 +49,7 @@ pub struct Loaded {
     links: Arc<[network::InterfaceId]>,
     disks: Arc<[disk::Device]>,
     sources: timeline::Sources,
+    return_range: Option<IntervalReview>,
     peaks: Arc<[peaks::Jump]>,
     oom: oom::Evidence,
     bundled_journal: Option<BundledJournal>,
@@ -158,6 +160,7 @@ impl Loaded {
             links,
             disks,
             sources,
+            return_range: None,
             peaks,
             oom,
             bundled_journal,
@@ -822,6 +825,9 @@ impl TerminalApp {
                 loaded.choose_source(ChartSource::Core(Some(id)));
             }
             pick.apply(inspection);
+            if inspection.baseline.is_some() {
+                loaded.return_range = None;
+            }
         }
     }
 
@@ -873,6 +879,7 @@ impl TerminalApp {
                 inspection.selected = index;
             } else {
                 *inspection = reviewed.inspection;
+                loaded.return_range = None;
             }
             loaded.sources = reviewed.sources;
         }
@@ -957,6 +964,7 @@ impl TerminalApp {
         })) = &mut self.health.saved
             && Arc::ptr_eq(current, visit)
         {
+            loaded.return_range = None;
             inspection.changes_only = false;
             inspection.full_range = false;
             inspection.baseline = if inspection.baseline.is_none()

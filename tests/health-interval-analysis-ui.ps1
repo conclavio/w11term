@@ -180,6 +180,21 @@ try {
         (Find-Element $rangeReview $button) -and (Find-Element $attachRange $button) -and
             (Find-Element "Plotted range${dot}4 of 5 sampled")
     }
+    Click 'Inspect PSI I/O some peak in range'
+    $null = Wait-Until 'the pressure peak selects the intermediate reading by itself' {
+        (Find-Element 'Back to range' $button) -and !(Find-Element 'Full range') -and
+            (Find-Element "Attach selected interval${dot}${minus}15 s" $button) -and
+            (Find-Element "CPU core history${dot}CPU 1${dot}70%${dot}Host 70%")
+    }
+    Click 'Hide pressure stalls'
+    $null = Wait-Until 'the peak can be explored independently' { Find-Element 'Show pressure stalls' $button }
+    Click 'Back to range'
+    $null = Wait-Until 'the range restores the pressure chart and original endpoint order' {
+        (Find-Element $attachRange $button) -and (Find-Element 'Inspect PSI I/O some peak in range' $button) -and
+            !(Find-Element 'Back to range' $button)
+    }
+    $null = Wait-CheckBox 'Changes only' On
+    $null = Wait-CheckBox 'Full range' On
     Click $attachRange
     $middle = "Range${dot}15 s before latest [interval:15]${dot}CPU 70%${dot}CPU 1 70%${dot}PSI I/O some 9.75%"
     $null = Wait-Until 'range preview retains intermediate peaks, filters and gaps in chronological order' {

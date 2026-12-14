@@ -7,7 +7,116 @@ use w11term::diagnostic_text::markdown_literal;
 
 const PSI_NOTE: &str = "PSI (pressure stall information) shows peaks of 10 s averages. Adjacent windows can overlap. Some means at least one task stalled. Full means all non-idle tasks stalled.";
 
+#[derive(Clone, Copy)]
+pub enum RangeNavigation {
+    Peak(IntervalReview, usize),
+    Back(IntervalReview),
+}
+
+impl RangeNavigation {
+    fn resolve(
+        self,
+        window: &Window,
+        current: IntervalReview,
+        previous: Option<IntervalReview>,
+    ) -> Option<(IntervalReview, Option<IntervalReview>)> {
+        match self {
+            Self::Peak(range, index) if current == range && range.inspection.full_range => {
+                let a = range.inspection.baseline?;
+                let b = range.inspection.selected;
+                if !(a.min(b)..=a.max(b)).contains(&index) {
+                    return None;
+                }
+                window.intervals().nth(index)?.1?;
+                // Inspect a single sample. Never shrink the comparison by moving
+                // one endpoint to the peak, which could itself be the baseline.
+                let focus = IntervalReview {
+                    inspection: Inspection {
+                        selected: index,
+                        baseline: None,
+                        changes_only: false,
+                        full_range: false,
+                    },
+                    sources: range.sources,
+                };
+                Some((focus, Some(range)))
+            }
+            Self::Back(range)
+                if previous == Some(range) && current.inspection.baseline.is_none() =>
+            {
+                Some((range, None))
+            }
+            _ => None,
+        }
+    }
+}
+
+impl TerminalApp {
+    pub(in crate::app::health) fn navigate_health_range(
+        &mut self,
+        visit: &Arc<()>,
+        action: RangeNavigation,
+    ) {
+        let Some(saved::ViewState::History(State::Ready {
+            visit: current,
+            loaded,
+            expanded,
+            inspection,
+            baseline_picker: None,
+            ..
+        })) = &mut self.health.saved
+        else {
+            return;
+        };
+        if !Arc::ptr_eq(visit, current) || !expanded[0] {
+            return;
+        }
+        let view = IntervalReview {
+            inspection: *inspection,
+            sources: loaded.sources,
+        };
+        if let Some((next, previous)) =
+            action.resolve(&loaded.doc.window, view, loaded.return_range)
+        {
+            loaded.return_range = previous;
+            *inspection = next.inspection;
+            loaded.sources = next.sources;
+        }
+    }
+}
+
+pub(super) fn back(
+    previous: Option<IntervalReview>,
+    visit: &Arc<()>,
+    ctx: &ViewContext<TerminalApp>,
+) -> View {
+    let Some(range) = previous else {
+        return View::empty();
+    };
+    let visit = visit.clone();
+    Button::new()
+        .style(ButtonStyle::Subtle)
+        .horizontal_alignment(HorizontalAlignment::Left)
+        .automation_name("Back to range")
+        .on_click(ctx.callback(move |_| {
+            Message::Health(Action::SavedHistoryRange(
+                visit.clone(),
+                RangeNavigation::Back(range),
+            ))
+        }))
+        .content(
+            StackPanel::new()
+                .orientation(Orientation::Horizontal)
+                .spacing(6.)
+                .children((
+                    FontIcon::new().glyph("\u{e72b}"),
+                    TextBlock::new().text("Back to range"),
+                )),
+        )
+}
+
 struct Column {
+    index: usize,
     age: u64,
     sampled: bool,
     time: Option<DateTime<FixedOffset>>,
@@ -59,8 +168,14 @@ impl Summary {
         }
         let mut columns = Vec::new();
         let mut slots = Vec::new();
-        for (age, slot) in window.intervals().skip(first).take(last - first + 1) {
+        for (index, (age, slot)) in window
+            .intervals()
+            .enumerate()
+            .skip(first)
+            .take(last - first + 1)
+        {
             columns.push(Column {
+                index,
                 age,
                 sampled: slot.is_some(),
                 time: slot.and_then(|s| s.last_sampled_at),
@@ -154,7 +269,12 @@ impl Summary {
         interval_label(peak.age, peak.time)
     }
 
-    pub(super) fn view(&self) -> View {
+    pub(super) fn view(
+        &self,
+        review: IntervalReview,
+        visit: &Arc<()>,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> View {
         let grid = || {
             Grid::new().column_spacing(6.).columns([
                 GridLength::Star(0.8),
@@ -178,6 +298,8 @@ impl Summary {
             let count = format!("{}/{}", r.seen, self.columns.len());
             let timing = self.timing(r);
             let peak = &self.columns[r.peak_column];
+            let visit = visit.clone();
+            let index = peak.index;
             let offset = if peak.age == 0 {
                 "Latest".into()
             } else {
@@ -190,24 +312,37 @@ impl Summary {
             let cell = |s: &str| caption(s).foreground(Color::rgb(226, 231, 238));
             KeyedView::new(
                 r.name.clone(),
-                Border::new()
-                    .automation_name(label)
-                    .content(grid().children((
+                Border::new().automation_name(label).content(
+                    grid().children((
                         cell(&r.name),
                         cell(&r.median).grid_column(1),
-                        StackPanel::new().grid_column(2).children((
-                            cell(&r.peak).foreground(Color::rgb(255, 207, 118)),
-                            caption(&offset).tooltip_with(title_tools::below(timing)),
-                        )),
+                        Button::new()
+                            .grid_column(2)
+                            .style(ButtonStyle::Subtle)
+                            .padding(0.)
+                            .horizontal_alignment(HorizontalAlignment::Stretch)
+                            .horizontal_content_alignment(HorizontalAlignment::Left)
+                            .automation_name(format!("Inspect {} peak in range", r.name))
+                            .on_click(ctx.callback(move |_| {
+                                Message::Health(Action::SavedHistoryRange(
+                                    visit.clone(),
+                                    RangeNavigation::Peak(review, index),
+                                ))
+                            }))
+                            .content(StackPanel::new().children((
+                                cell(&r.peak).foreground(Color::rgb(255, 207, 118)),
+                                caption(&offset).tooltip_with(title_tools::below(timing)),
+                            ))),
                         cell(&count).grid_column(3),
-                    ))),
+                    )),
+                ),
             )
         });
         StackPanel::new().spacing(4.).children((
             caption(&title),
             header,
             StackPanel::new().spacing(3.).keyed_children(rows),
-            caption("Median of measured peaks · Times relative to latest"),
+            caption("Select a peak to inspect its interval · Times relative to latest"),
         ))
     }
 
@@ -302,6 +437,38 @@ mod tests {
             changes_only: true,
             full_range: true,
         }
+    }
+
+    #[test]
+    fn peak_focus_round_trips_the_chart_and_rejects_stale_or_missing_columns() {
+        let mut history = History::default();
+        let start = Instant::now();
+        for i in [0, 1, 3, 4, 5] {
+            history.advance(start + POLL * i, 100 + u64::from(i) * 5);
+            history.add(Some(80), std::iter::empty(), MemoryUsage::default());
+        }
+        let window = history.window();
+        let mut range = IntervalReview::for_core(7);
+        range.inspection = inspect();
+        let mut changed = range;
+        changed.sources.core = Some(0);
+        for index in [SLOTS - 6, SLOTS - 4, SLOTS] {
+            assert!(
+                RangeNavigation::Peak(range, index)
+                    .resolve(&window, range, None)
+                    .is_none()
+            );
+        }
+        let peak = RangeNavigation::Peak(range, SLOTS - 5);
+        assert!(peak.resolve(&window, changed, None).is_none());
+        let (mut focus, previous) = peak.resolve(&window, range, None).unwrap();
+        assert_eq!(focus.inspection.selected, SLOTS - 5);
+        assert!(focus.inspection.baseline.is_none());
+        assert!(!focus.inspection.full_range && !focus.inspection.changes_only);
+        focus.sources = changed.sources;
+        let back = RangeNavigation::Back(range);
+        assert!(back.resolve(&window, focus, None).is_none());
+        assert!(back.resolve(&window, focus, previous) == Some((range, None)));
     }
 
     #[test]
@@ -407,6 +574,7 @@ mod tests {
                 (&*cpu.name, &*cpu.median, &*cpu.peak, cpu.peak_column),
                 ("CPU", "49.5%", "99%", 3)
             );
+            assert_eq!(summary.columns[cpu.peak_column].index, SLOTS - 2);
             let read = &summary.rows[1];
             assert_eq!(read.seen, 2);
             assert_eq!(read.median, format!("{}/s", bytes(u64::MAX)));

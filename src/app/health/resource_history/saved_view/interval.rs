@@ -3,6 +3,7 @@ use super::*;
 mod compare;
 mod markdown;
 mod range;
+pub use range::RangeNavigation;
 mod review;
 use compare::Readings;
 pub(super) use markdown::Report;
@@ -135,11 +136,12 @@ pub(super) fn view(
                     ),
             )),
         timeline::view(loaded, inspection, visit, ctx),
-        baseline.map_or_else(View::empty, |_| {
-            comparison_tools(inspection, export_idle, visit, ctx)
-        }),
+        baseline.map_or_else(
+            || range::back(loaded.return_range, visit, ctx),
+            |_| comparison_tools(inspection, export_idle, visit, ctx),
+        ),
         range::Summary::new(&loaded.doc.window, inspection, &loaded.charted())
-            .map_or_else(View::empty, |range| range.view()),
+            .map_or_else(View::empty, |range| range.view(review, visit, ctx)),
         match (
             source,
             current

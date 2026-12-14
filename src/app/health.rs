@@ -113,6 +113,7 @@ pub enum Action {
     OomComparison(oom_comparison::Action),
     SavedHistoryInterval(Arc<()>, resource_history::saved_view::Pick),
     SavedHistoryPeak(Arc<()>, usize),
+    SavedHistoryRange(Arc<()>, resource_history::saved_view::RangeNavigation),
     SavedHistorySource(Arc<()>, resource_history::saved_view::ChartSource),
     ReviewSavedHistoryInterval(Arc<()>, resource_history::saved_view::IntervalReview),
     SavedIntervalLogs(resource_history::saved_view::LogRequest),
@@ -1107,6 +1108,9 @@ impl TerminalApp {
                 self.select_saved_health_interval(&visit, pick)
             }
             Action::SavedHistoryPeak(visit, index) => self.jump_to_saved_health_peak(&visit, index),
+            Action::SavedHistoryRange(visit, navigation) => {
+                self.navigate_health_range(&visit, navigation)
+            }
             Action::SavedHistorySource(visit, source) => {
                 self.select_saved_history_source(&visit, source)
             }
