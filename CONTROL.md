@@ -4569,6 +4569,8 @@ To explore a different explanation, expand **Earlier replies** and choose **Bran
 
 Open **More → OpenRouter → Saved OpenRouter analyses**, or choose **Saved analyses** in the tab. Filter by title, question or model using command palette syntax. Opening a copy replaces the current draft. You can read it offline. Continuing uses your current model and privacy settings and requires a fresh review. Saved copies have no live terminal attached. Save under a new name to keep later replies.
 
+Turn on **Search transcript text** to look for a literal phrase in the saved input, questions, attachments and replies. Matching ignores case. Each result shows a short excerpt from the latest matching exchange, or from the original input. Searches run locally while the library is open. Turn it off to return to the usual title, question and model search.
+
 w11term encrypts the names and transcripts together using Windows user protection (DPAPI). The file defaults to `%LOCALAPPDATA%\w11term\openrouter-analyses.dpapi`. Keep up to 32 copies within 8 MiB of serialized data. The trash button asks before deleting a saved copy. Deletion leaves open conversations and recent analyses in memory.
 
 ### Read Open WebUI chats

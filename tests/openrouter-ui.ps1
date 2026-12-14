@@ -799,6 +799,24 @@ try {
     Invoke-PaletteResult 'Saved OpenRouter analyses'
     Set-Field 'Search saved analyses' 'nomatches-9087'
     $null = Wait-Until 'unmatched analyses are hidden' { Find-Element 'No matching saved analyses' }
+    Set-Field 'Search saved analyses' 'ATTACHMENT REVIEWED'
+    $null = Wait-Until 'body text stays out of normal library search' { Find-Element 'No matching saved analyses' }
+    (Wait-CheckBox 'Search transcript text' Off).Toggle()
+    $null = Wait-CheckBox 'Search transcript text' On
+    $null = Wait-Until 'reply search locates an offline copy with a turn excerpt' {
+        $item = Find-Element 'Open saved analysis Retry investigation' $button
+        if (!$item) { return $false }
+        $names = $item.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition) |
+            ForEach-Object { $_.Current.Name }
+        $names -like '*Reply 3*attachment reviewed*'
+    }
+    Set-Field 'Search saved analyses' 'unsent-sentinel'
+    $null = Wait-Until 'unsent text is absent from the library' { Find-Element 'No matching saved analyses' }
+    Set-Field 'Search saved analyses' '[redacted]'
+    $null = Wait-Until 'an attachment matches literal brackets' { Find-Element 'Open saved analysis Retry investigation' $button }
+    Confirm-NoRequest 16
+    (Wait-CheckBox 'Search transcript text' On).Toggle()
+    $null = Wait-CheckBox 'Search transcript text' Off
     Set-Field 'Search saved analyses' '^retry invst'
     Click 'Open saved analysis Retry investigation'
     $null = Wait-Until 'the conversation reopened with no draft, approval, SSH binding or execution' {

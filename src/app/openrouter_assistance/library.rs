@@ -1,6 +1,7 @@
 use super::*;
 use w11term::openrouter::saved::{self, Entry, Exchange, Transcript};
 use w11term::openrouter::webui::Upload;
+mod search;
 
 #[derive(Default)]
 pub(super) enum Panel {
@@ -9,7 +10,7 @@ pub(super) enum Panel {
     Opening,
     List {
         entries: Vec<Entry>,
-        filter: String,
+        search: search::Search,
         deleting: Option<u64>,
     },
     Name(String),
@@ -27,6 +28,7 @@ pub enum Action {
     ReviewExport,
     Create(Arc<()>),
     Filter(String),
+    Inside(bool),
     Open(u64),
     Delete(u64),
     Confirm(u64),
@@ -98,7 +100,7 @@ impl PageState {
         self.review = None;
         self.library = Panel::List {
             entries: vec![],
-            filter: String::new(),
+            search: Default::default(),
             deleting: None,
         };
         let (ticket, _) = self.begin("Reading saved analyses…", false);
@@ -126,16 +128,19 @@ impl PageState {
             Change::Loaded(entries) => {
                 self.library = Panel::List {
                     entries,
-                    filter: String::new(),
+                    search: Default::default(),
                     deleting: None,
                 }
             }
             Change::Deleted(items) => {
                 if let Panel::List {
-                    entries, deleting, ..
+                    entries,
+                    deleting,
+                    search,
                 } = &mut self.library
                 {
                     *entries = items;
+                    search.refresh(entries);
                     *deleting = None;
                 }
                 self.status = Some("Saved copy deleted".into());
@@ -199,12 +204,28 @@ impl PageState {
             }
             (
                 Panel::List {
-                    filter,
+                    search,
+                    entries,
                     deleting: None,
-                    ..
                 },
                 Action::Filter(value),
-            ) => *filter = value,
+            ) if search.text != value => {
+                search.text = value;
+                search.refresh(entries);
+                self.status = None;
+            }
+            (
+                Panel::List {
+                    search,
+                    entries,
+                    deleting: None,
+                },
+                Action::Inside(enabled),
+            ) if search.inside != enabled => {
+                search.inside = enabled;
+                search.refresh(entries);
+                self.status = None;
+            }
             (
                 Panel::List {
                     entries,
@@ -348,7 +369,7 @@ impl PageState {
                 }
             }
             Panel::List {
-                entries, filter, ..
+                entries, search, ..
             } => {
                 fields.push(line("details","Local copies for this Windows user. Opening a copy replaces the current draft and never contacts the provider."));
                 fields.push(KeyedView::new(
@@ -359,8 +380,12 @@ impl PageState {
                         .children((
                             TextBox::new()
                                 .automation_name("Search saved analyses")
-                                .text(filter)
-                                .placeholder_text("Search names, questions or models")
+                                .text(&search.text)
+                                .placeholder_text(if search.inside {
+                                    "Find a phrase in input, questions, attachments or replies"
+                                } else {
+                                    "Search names, questions or models"
+                                })
                                 .is_enabled(idle)
                                 .on_text_changed(
                                     ctx.callback(move |value| event(id, Action::Filter(value))),
@@ -372,24 +397,21 @@ impl PageState {
                                 .content("Back to analysis"),
                         )),
                 ));
-                let query = Query::names_and_details(filter);
+                fields.push(KeyedView::new(
+                    "inside",
+                    CheckBox::new()
+                        .is_checked(search.inside)
+                        .is_enabled(idle)
+                        .on_is_checked_changed(
+                            ctx.callback(move |enabled| event(id, Action::Inside(enabled))),
+                        )
+                        .content("Search transcript text"),
+                ));
                 fields.push(KeyedView::new("webui", webui::entry(id, idle, ctx)));
-                let mut rows: Vec<_> = entries
-                    .iter()
-                    .filter_map(|item| {
-                        let fields = std::iter::once((item.title.as_str(), true)).chain(
-                            item.transcript.turns.iter().flat_map(|turn| {
-                                [
-                                    (turn.question.as_str(), false),
-                                    (turn.reply.model.as_deref().unwrap_or_default(), true),
-                                ]
-                            }),
-                        );
-                        query.rank_text_fields(fields).map(|rank| (rank, item))
-                    })
-                    .collect();
-                rows.sort_by_key(|(rank, _)| *rank);
-                if rows.is_empty() && idle && self.status.is_none() {
+                let rows = search.rows(entries);
+                if let Some(error) = search.error {
+                    fields.push(line("error", error));
+                } else if rows.is_empty() && idle && self.status.is_none() {
                     fields.push(line(
                         "empty",
                         if entries.is_empty() {
@@ -399,10 +421,10 @@ impl PageState {
                         },
                     ));
                 }
-                for (_, item) in rows {
+                for (item, snippet) in rows {
                     fields.push(KeyedView::new(
                         format!("analysis-{}", item.id),
-                        row(item, id, idle, ctx),
+                        row(item, snippet, id, idle, ctx),
                     ));
                 }
             }
@@ -418,7 +440,13 @@ impl PageState {
     }
 }
 
-fn row(item: &Entry, id: TabId, idle: bool, ctx: &ViewContext<TerminalApp>) -> View {
+fn row(
+    item: &Entry,
+    snippet: Option<&str>,
+    id: TabId,
+    idle: bool,
+    ctx: &ViewContext<TerminalApp>,
+) -> View {
     let key = item.id;
     let title = approval_text_preview(&item.title, 96);
     let time = chrono::DateTime::from_timestamp(item.saved_at, 0)
@@ -436,10 +464,14 @@ fn row(item: &Entry, id: TabId, idle: bool, ctx: &ViewContext<TerminalApp>) -> V
         .next()
         .unwrap_or("Analysis");
     let count = item.transcript.turns.len();
-    let summary = format!(
+    let mut summary = format!(
         "{task} · {count} {} · {time}",
         if count == 1 { "reply" } else { "replies" }
     );
+    if let Some(snippet) = snippet {
+        summary.push('\n');
+        summary.push_str(snippet);
+    }
     let remove = format!("Delete saved analysis {title}");
     Grid::new()
         .columns([GridLength::STAR, GridLength::Auto])
