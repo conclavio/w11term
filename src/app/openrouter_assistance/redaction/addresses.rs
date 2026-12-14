@@ -1,3 +1,4 @@
+use super::{Changes, Field, Zeroizing};
 use regex::Regex;
 use std::{collections::HashMap, net::IpAddr, sync::LazyLock};
 use w11term::openrouter::MAX_INPUT;
@@ -33,46 +34,54 @@ fn address(text: &str, found: regex::Match<'_>) -> Option<(usize, usize, IpAddr)
     Some((start, end, text.get(start..end)?.parse().ok()?))
 }
 
-/// Each invocation uses a fresh mapping. Skip labels already present in the
-/// draft, including aliases from previous edits.
-pub(super) fn mask(text: &str) -> Result<Option<(String, usize)>, &'static str> {
-    if text.len() > MAX_INPUT {
-        return Err("Shorten the preview to 16 KiB before redacting.");
+// Share aliases only within this edit. Reserve names in every selected
+// field up front, including names that occur after the first raw address.
+pub(super) fn mask_fields(inputs: &[(Field, &str)]) -> Result<(Changes, usize), &'static str> {
+    if inputs.iter().any(|(_, text)| text.len() > MAX_INPUT) {
+        return Err("Shorten each field to 16 KiB before redacting.");
     }
     let mut aliases = HashMap::new();
     let mut next = 1;
-    let mut result = String::new();
-    let mut from = 0;
-    for found in CANDIDATES.find_iter(text) {
-        let Some((start, end, ip)) = address(text, found) else {
-            continue;
-        };
-        let alias = aliases.entry(ip).or_insert_with(|| {
-            loop {
-                let name = format!("ip-{next}");
-                next += 1;
-                if !text.contains(&name) {
-                    break name;
+    let mut changes = Vec::new();
+    for &(field, text) in inputs {
+        let mut result = Zeroizing::new(String::new());
+        let mut from = 0;
+        for found in CANDIDATES.find_iter(text) {
+            let Some((start, end, ip)) = address(text, found) else {
+                continue;
+            };
+            let alias = aliases.entry(ip).or_insert_with(|| {
+                loop {
+                    let name = format!("ip-{next}");
+                    next += 1;
+                    if !inputs.iter().any(|(_, text)| text.contains(&name)) {
+                        break name;
+                    }
                 }
+            });
+            result.push_str(&text[from..start]);
+            result.push_str(alias);
+            from = end;
+        }
+        if from != 0 {
+            result.push_str(&text[from..]);
+            if result.len() > MAX_INPUT {
+                return Err("IP aliases would exceed 16 KiB. Shorten the affected field first.");
             }
-        });
-        result.push_str(&text[from..start]);
-        result.push_str(alias);
-        from = end;
+            changes.push((field, result));
+        }
     }
-    if aliases.is_empty() {
-        return Ok(None);
-    }
-    result.push_str(&text[from..]);
-    if result.len() > MAX_INPUT {
-        return Err("IP aliases would exceed 16 KiB. Shorten the preview first.");
-    }
-    Ok(Some((result, aliases.len())))
+    Ok((changes, aliases.len()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn mask(text: &str) -> Result<Option<(String, usize)>, &'static str> {
+        let (mut changes, count) = mask_fields(&[(Field::Input, text)])?;
+        Ok(changes.pop().map(|(_, edited)| (edited.to_string(), count)))
+    }
 
     #[test]
     fn endpoints_share_aliases_without_losing_ports_masks_or_punctuation() {

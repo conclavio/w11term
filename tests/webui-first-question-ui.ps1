@@ -57,9 +57,25 @@ try {
     }
     Click 'Done redacting'
     Mask-Value 'queue'
+    Set-Field $preview ((Read-Preview).TrimEnd() + ' 192.0.2.7')
     Click 'Edit terminal text'
     $null = Wait-Until 'untouched pane text' { (Read-Preview) -ceq 'current private-host' }
     Mask-Value 'private-host'
+    Set-Field $preview 'current [redacted] 192.0.2.7'
+    Set-Field $question 'Does it still apply? [redacted] 192.0.2.7'
+    Click ('Redact text' + [char]0x2026)
+    Select-NativeComboItem 'Redact in' 'All draft text' -Close
+    Click 'Mask IP addresses'
+    $null = Wait-Until 'same alias in the question and capture' {
+        (Read-Preview) -ceq 'current [redacted] ip-1' -and
+            (Find-Element $question $edit).GetCurrentPattern($value).Current.Value -ceq 'Does it still apply? [redacted] ip-1'
+    }
+    Click 'Undo redaction'
+    $null = Wait-Until 'the shared edit undoes all fields together' {
+        (Read-Preview).EndsWith('192.0.2.7') -and (Find-Element $question $edit).GetCurrentPattern($value).Current.Value.EndsWith('192.0.2.7')
+    }
+    Click 'Mask IP addresses'
+    Click 'Done redacting'
     Click 'Review OpenRouter request'
     $null = Wait-Until 'both previews are ready' { Find-Element 'Send reviewed request' $button }
     Click 'Edit excerpt'
@@ -93,7 +109,7 @@ try {
     Click 'Preview saved analysis Prior comparison'
     Click 'Attach saved evidence to first question'
     $null = Wait-Until 'only the previously submitted masked evidence is quoted' {
-        (Read-Preview).Trim() -match '^Assistant\s+\*\*Check the \[redacted\]\*\*$' -and
+        (Read-Preview).Trim() -match '^Assistant\s+\*\*Check the \[redacted\]\*\* ip-1$' -and
             (Find-Element $question $edit).GetCurrentPattern($value).Current.Value -ceq 'Which reading changed?'
     }
     Click 'Remove saved excerpt'

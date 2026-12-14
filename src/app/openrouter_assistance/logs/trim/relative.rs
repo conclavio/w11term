@@ -130,7 +130,7 @@ impl TerminalApp {
         {
             if let Some(text) = edited {
                 page.review = None;
-                editor.replace(health_log, text);
+                editor.replace_log(health_log, text);
                 page.status = None;
             } else {
                 page.status =

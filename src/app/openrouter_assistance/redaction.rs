@@ -7,12 +7,55 @@ pub enum Scope {
     #[default]
     Preview,
     Question,
+    All,
 }
 
-const SCOPES: [(Scope, &str); 2] = [
+const SCOPES: [(Scope, &str); 3] = [
     (Scope::Preview, "This preview"),
     (Scope::Question, "Question only"),
+    (Scope::All, "All draft text"),
 ];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Field {
+    Input,
+    Attachment,
+    Question,
+}
+
+type Changes = Vec<(Field, Zeroizing<String>)>;
+
+impl Field {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Input => "original input",
+            Self::Attachment => "attachment",
+            Self::Question => "question",
+        }
+    }
+}
+
+impl Scope {
+    fn inputs(self, page: &PageState) -> Vec<(Field, &str)> {
+        let mut fields = Vec::with_capacity(3);
+        if self != Self::Question {
+            if page.turns.is_empty()
+                && (self == Self::All || page.attachment.is_none() || page.edit_primary)
+            {
+                fields.push((Field::Input, page.evidence.as_str()));
+            }
+            if let Some(text) = page.attachment.as_deref()
+                && (self == Self::All || !page.edit_primary)
+            {
+                fields.push((Field::Attachment, text));
+            }
+        }
+        if self != Self::Preview && page.has_question() {
+            fields.push((Field::Question, page.question.as_str()));
+        }
+        fields
+    }
+}
 
 pub enum Edit {
     Toggle,
@@ -29,7 +72,7 @@ pub(super) struct Editor {
     scope: Scope,
     find: Zeroizing<String>,
     replacement: Zeroizing<String>,
-    undo: Option<Zeroizing<String>>,
+    undo: Changes,
 }
 
 impl PageState {
@@ -50,7 +93,6 @@ impl PageState {
     }
 
     pub(super) fn redact(&mut self, edit: Edit) {
-        let editing_quote = self.editing_quote();
         self.review = None;
         if matches!(edit, Edit::Toggle) {
             self.redaction = self.redaction.is_none().then(|| Editor {
@@ -70,26 +112,54 @@ impl PageState {
                 editor.scope = scope;
                 editor.clear_undo();
             }
-        } else if let Some(editor) = &mut self.redaction {
-            if editor.scope == Scope::Question {
-                editor.update(&mut self.question, edit);
-                return;
+        } else if let Some(mut editor) = self.redaction.take() {
+            match edit {
+                Edit::Find(value) => editor.find = Zeroizing::new(value),
+                Edit::Replacement(value) => editor.replacement = Zeroizing::new(value),
+                Edit::Undo => {
+                    let mut previous = std::mem::take(&mut editor.undo);
+                    self.swap_fields(&mut previous);
+                }
+                Edit::MaskIps | Edit::Apply if matches!(edit, Edit::Apply) == editor.pending() => {
+                    // Validate all selected fields before changing any, including
+                    // the other preview when one editor is offscreen.
+                    if let Ok((mut changes, _)) = editor.plan(self)
+                        && !changes.is_empty()
+                    {
+                        self.swap_fields(&mut changes);
+                        editor = Editor {
+                            scope: editor.scope,
+                            undo: changes,
+                            ..Default::default()
+                        };
+                    }
+                }
+                _ => (),
             }
-            let text = self
-                .attachment
-                .as_mut()
-                .filter(|_| !self.edit_primary)
-                .map(Attachment::text_mut)
-                .unwrap_or(&mut self.evidence);
-            let before = (!editing_quote
-                && matches!(self.command, Some(command::Line::Included(_)))
-                && matches!(edit, Edit::Apply | Edit::MaskIps | Edit::Undo))
-            .then(|| Zeroizing::new(text.clone()));
-            editor.update(text, edit);
-            if let Some(before) = before {
-                Self::track_command_edit(&mut self.command, &before, text);
+            self.redaction = Some(editor);
+        }
+    }
+
+    fn swap_fields(&mut self, changes: &mut Changes) {
+        for (field, value) in changes {
+            let (text, tracks_command) = match field {
+                Field::Input => {
+                    self.input_edited = true;
+                    (&mut self.evidence, true)
+                }
+                Field::Attachment => (
+                    self.attachment
+                        .as_mut()
+                        .expect("current draft attachment")
+                        .text_mut(),
+                    !self.turns.is_empty(),
+                ),
+                Field::Question => (&mut self.question, false),
+            };
+            if tracks_command {
+                Self::track_command_edit(&mut self.command, text, value);
             }
-            self.input_edited |= !editing_quote && self.turns.is_empty() && editor.undo.is_some();
+            std::mem::swap(text, value);
         }
     }
 }
@@ -111,61 +181,58 @@ impl Editor {
         }
     }
 
-    fn matches(&self, text: &str) -> Result<usize, &'static str> {
+    fn plan(&self, page: &PageState) -> Result<(Changes, usize), &'static str> {
+        let inputs = self.scope.inputs(page);
+        if !self.pending() {
+            return addresses::mask_fields(&inputs);
+        }
         if self.find.is_empty() {
             return Err("Enter exact text to replace. Matching is case-sensitive.");
-        }
-        if text.len() > openrouter::MAX_INPUT {
-            return Err("Shorten the preview to 16 KiB before redacting.");
-        }
-        let count = text.matches(self.find.as_str()).count();
-        if count == 0 {
-            return Err("No exact matches. Check capitalization or cancel redaction.");
         }
         let replacement = self.replacement();
         if replacement == self.find.as_str() {
             return Err("Choose a different replacement.");
         }
-        // Check the result before allocating. A short needle can occur thousands of times.
-        let retained = text.len() - self.find.len() * count;
-        if replacement.len() > (openrouter::MAX_INPUT - retained) / count {
-            return Err("This would exceed 16 KiB. Use a shorter replacement.");
+        let mut total = 0;
+        let mut changes = Vec::new();
+        for (field, text) in inputs {
+            if text.len() > openrouter::MAX_INPUT {
+                return Err("Shorten each field to 16 KiB before redacting.");
+            }
+            let count = text.matches(self.find.as_str()).count();
+            if count == 0 {
+                continue;
+            }
+            // Validate per field before allocating. Matching never crosses
+            // field boundaries, even for a multi-line replacement.
+            let retained = text.len() - self.find.len() * count;
+            if replacement.len() > (openrouter::MAX_INPUT - retained) / count {
+                return Err("This would exceed 16 KiB in one field. Use a shorter replacement.");
+            }
+            changes.push((
+                field,
+                Zeroizing::new(text.replace(self.find.as_str(), replacement)),
+            ));
+            total += count;
         }
-        Ok(count)
+        if changes.is_empty() {
+            return Err("No exact matches. Check capitalization or cancel redaction.");
+        }
+        Ok((changes, total))
     }
 
     pub(super) fn clear_undo(&mut self) {
-        self.undo = None;
+        self.undo.clear();
     }
 
-    pub(super) fn replace(&mut self, text: &mut String, edited: String) {
+    pub(super) fn replace_log(&mut self, text: &mut String, edited: String) {
         *self = Self {
-            undo: Some(Zeroizing::new(std::mem::replace(text, edited))),
-            scope: self.scope,
+            undo: vec![(
+                Field::Attachment,
+                Zeroizing::new(std::mem::replace(text, edited)),
+            )],
             ..Self::default()
         };
-    }
-
-    fn update(&mut self, text: &mut String, edit: Edit) {
-        match edit {
-            Edit::Find(value) => self.find = Zeroizing::new(value),
-            Edit::Replacement(value) => self.replacement = Zeroizing::new(value),
-            Edit::Apply if self.matches(text).is_ok() => {
-                let edited = text.replace(self.find.as_str(), self.replacement());
-                self.replace(text, edited);
-            }
-            Edit::MaskIps if !self.pending() => {
-                if let Ok(Some((edited, _))) = addresses::mask(text) {
-                    self.replace(text, edited);
-                }
-            }
-            Edit::Undo => {
-                if let Some(mut previous) = self.undo.take() {
-                    *text = std::mem::take(&mut previous);
-                }
-            }
-            _ => (),
-        }
     }
 
     pub(super) fn view(
@@ -177,31 +244,39 @@ impl Editor {
         offsets: Option<logs::RelativeTime>,
     ) -> KeyedView {
         let sequence = page.sequence;
-        let text = match self.scope {
-            Scope::Preview => page.draft_text(),
-            Scope::Question => &page.question,
-        };
-        let matches = self.matches(text);
-        let mut hint = match matches {
-            Ok(1) => "1 exact match. Replace it or cancel redaction to review.".to_owned(),
-            Ok(count) => {
-                format!("{count} exact matches. Replace all or cancel redaction to review.")
+        let planned = self.plan(page);
+        let ready = planned
+            .as_ref()
+            .is_ok_and(|(changes, _)| !changes.is_empty());
+        let mask = ready && !self.pending();
+        let mut hint = match planned {
+            Ok((_, 0)) => "Enter exact text to replace. Matching is case-sensitive.".to_owned(),
+            Ok((changes, count)) => {
+                let names = changes
+                    .iter()
+                    .map(|(field, _)| field.label())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                if mask {
+                    let noun = if count == 1 { "address" } else { "addresses" };
+                    format!(
+                        "Found {count} distinct IP {noun} in {names}. Mask locally or enter text to replace."
+                    )
+                } else {
+                    let noun = if count == 1 { "match" } else { "matches" };
+                    format!(
+                        "{count} exact {noun} in {names}. Replace all or cancel redaction to review."
+                    )
+                }
             }
             Err(reason) => reason.into(),
         };
-        let mut mask = false;
-        if !self.pending() {
-            match addresses::mask(text) {
-                Ok(Some((_, count))) => {
-                    mask = true;
-                    let noun = if count == 1 { "address" } else { "addresses" };
-                    hint = format!(
-                        "Found {count} distinct IP {noun}. Mask them locally or enter exact text to replace."
-                    );
-                }
-                Err(reason) => hint = reason.into(),
-                Ok(None) => (),
-            }
+        if self.scope == Scope::All {
+            hint.push_str(if page.turns.is_empty() {
+                " This includes the question and both previews when an excerpt is attached."
+            } else {
+                " This includes the new attachment and question. Earlier messages stay unchanged."
+            });
         }
         if offsets.is_some() {
             hint.push_str(" Choose Use time offsets to replace leading timestamps with seconds from the selected sample. Dates within messages stay visible.");
@@ -261,7 +336,7 @@ impl Editor {
                     .spacing(8.0)
                     .children((
                         Button::new()
-                            .is_enabled(idle && (mask || matches.is_ok()))
+                            .is_enabled(idle && ready)
                             .on_click(ctx.callback(move |_| {
                                 let edit = if mask { Edit::MaskIps } else { Edit::Apply };
                                 message(Action::Redact(id, sequence, edit))
@@ -280,7 +355,7 @@ impl Editor {
                                 .content("Use time offsets")
                         }),
                         Button::new()
-                            .is_enabled(idle && self.undo.is_some())
+                            .is_enabled(idle && !self.undo.is_empty())
                             .on_click(ctx.callback(move |_| {
                                 message(Action::Redact(id, sequence, Edit::Undo))
                             }))
@@ -297,38 +372,47 @@ mod tests {
 
     #[test]
     fn exact_redaction_preserves_case_newlines_and_literal_syntax_and_can_be_undone_once() {
-        let mut editor = Editor::default();
-        let mut text = String::from("雪.*\r雪.* test Test");
-        editor.update(&mut text, Edit::Find("雪.*".into()));
-        assert_eq!(editor.matches(&text), Ok(2));
-        editor.update(&mut text, Edit::Apply);
-        assert_eq!(text, "[redacted]\r[redacted] test Test");
-        editor.update(&mut text, Edit::Find("test".into()));
-        editor.update(&mut text, Edit::Replacement("$1".into()));
-        editor.update(&mut text, Edit::Apply);
-        assert_eq!(text, "[redacted]\r[redacted] $1 Test");
-        editor.update(&mut text, Edit::Undo);
-        editor.update(&mut text, Edit::Undo);
-        assert_eq!(text, "[redacted]\r[redacted] test Test");
+        let mut page = PageState::default();
+        page.evidence = "雪.*\r雪.* test Test".into();
+        page.redact(Edit::Toggle);
+        page.redact(Edit::Find("雪.*".into()));
+        assert_eq!(page.redaction.as_ref().unwrap().plan(&page).unwrap().1, 2);
+        page.redact(Edit::Apply);
+        assert_eq!(page.evidence, "[redacted]\r[redacted] test Test");
+        page.redact(Edit::Find("test".into()));
+        page.redact(Edit::Replacement("$1".into()));
+        page.redact(Edit::Apply);
+        assert_eq!(page.evidence, "[redacted]\r[redacted] $1 Test");
+        page.redact(Edit::Undo);
+        page.redact(Edit::Undo);
+        assert_eq!(page.evidence, "[redacted]\r[redacted] test Test");
     }
 
     #[test]
     fn invalid_edits_leave_preview_unchanged_and_the_limit_counts_utf8_bytes() {
-        let mut editor = Editor::default();
-        let mut text = "x".repeat(openrouter::MAX_INPUT / 2);
+        let mut page = PageState::default();
+        page.evidence = "x".repeat(openrouter::MAX_INPUT / 2);
+        page.redact(Edit::Toggle);
         for (find, replace) in [("", ""), ("X", ""), ("x", "x"), ("x", "雪")] {
-            editor.update(&mut text, Edit::Find(find.into()));
-            editor.update(&mut text, Edit::Replacement(replace.into()));
-            assert!(editor.matches(&text).is_err());
-            editor.update(&mut text, Edit::Apply);
-            assert!(editor.undo.is_none());
+            page.redact(Edit::Find(find.into()));
+            page.redact(Edit::Replacement(replace.into()));
+            assert!(
+                !page
+                    .redaction
+                    .as_ref()
+                    .unwrap()
+                    .plan(&page)
+                    .is_ok_and(|(changes, _)| !changes.is_empty())
+            );
+            page.redact(Edit::Apply);
+            assert!(page.redaction.as_ref().unwrap().undo.is_empty());
         }
-        editor.update(&mut text, Edit::Replacement("é".into()));
-        editor.update(&mut text, Edit::Apply);
-        assert_eq!(text, "é".repeat(openrouter::MAX_INPUT / 2));
-        editor.clear_undo();
-        editor.update(&mut text, Edit::Undo);
-        assert_eq!(text.len(), openrouter::MAX_INPUT);
+        page.redact(Edit::Replacement("é".into()));
+        page.redact(Edit::Apply);
+        assert_eq!(page.evidence, "é".repeat(openrouter::MAX_INPUT / 2));
+        page.redaction.as_mut().unwrap().clear_undo();
+        page.redact(Edit::Undo);
+        assert_eq!(page.evidence.len(), openrouter::MAX_INPUT);
     }
 
     #[test]
@@ -365,6 +449,73 @@ mod tests {
     }
 
     #[test]
+    fn all_fields_mask_together_without_touching_the_hidden_command_and_undo_as_one() {
+        let mut page = PageState::default();
+        page.task = Some(Task::CommandOutput);
+        page.evidence = "src=192.0.2.4 [2001:db8::1]:443".into();
+        page.command = Some(command::Line::Omitted(Zeroizing::new(
+            "inspect 192.0.2.4".into(),
+        )));
+        page.stage_excerpt(Attachment::WebChat {
+            web_chat: "192.0.2.4:25 ip-1".into(),
+        });
+        page.question = "Does 2001:db8:0:0:0:0:0:1 match 192.0.2.5?".into();
+        page.redact(Edit::Toggle);
+        page.redact(Edit::Scope(Scope::All));
+        assert_eq!(page.redaction.as_ref().unwrap().plan(&page).unwrap().1, 3);
+        page.redact(Edit::MaskIps);
+        assert_eq!(page.evidence, "src=ip-2 [ip-3]:443");
+        assert_eq!(page.draft_text(), "ip-2:25 ip-1");
+        assert_eq!(page.question, "Does ip-3 match ip-4?");
+        assert_eq!(
+            page.command.as_ref().unwrap().omitted(),
+            "inspect 192.0.2.4"
+        );
+        assert!(page.input_edited);
+        page.redact(Edit::Undo);
+        assert_eq!(page.evidence, "src=192.0.2.4 [2001:db8::1]:443");
+        assert_eq!(page.draft_text(), "192.0.2.4:25 ip-1");
+        assert_eq!(page.question, "Does 2001:db8:0:0:0:0:0:1 match 192.0.2.5?");
+        page.redact(Edit::MaskIps);
+        page.switch_away();
+        page.resume(page.sequence);
+        page.redact(Edit::Undo);
+        assert_eq!(page.evidence, "src=ip-2 [ip-3]:443");
+        assert_eq!(page.draft_text(), "ip-2:25 ip-1");
+    }
+
+    #[test]
+    fn combined_replacements_reject_the_whole_change_on_any_oversized_result() {
+        let mut page = PageState::default();
+        page.task = Some(Task::Viewport);
+        page.evidence = "雪 192.0.2.3".into();
+        page.stage_excerpt(Attachment::RecentReply {
+            recent_reply: "雪 192.0.2.4".into(),
+        });
+        page.question = ":: ".repeat(openrouter::MAX_INPUT / 3);
+        page.redact(Edit::Toggle);
+        page.redact(Edit::Scope(Scope::All));
+        page.redact(Edit::MaskIps);
+        assert_eq!(page.evidence, "雪 192.0.2.3");
+        assert_eq!(page.draft_text(), "雪 192.0.2.4");
+        page.edit_question("雪".repeat(openrouter::MAX_INPUT / 3));
+        page.redact(Edit::Find("雪".into()));
+        page.redact(Edit::Apply);
+        assert_eq!(page.evidence, "雪 192.0.2.3");
+        assert_eq!(page.draft_text(), "雪 192.0.2.4");
+        assert!(page.redaction_pending());
+        page.edit_question("雪".into());
+        page.redact(Edit::Apply);
+        assert_eq!(page.evidence, "[redacted] 192.0.2.3");
+        assert_eq!(page.draft_text(), "[redacted] 192.0.2.4");
+        assert_eq!(page.question, "[redacted]");
+        page.edit_question("Edited".into());
+        page.redact(Edit::Undo);
+        assert_eq!(page.question, "Edited");
+        assert_eq!(page.evidence, "[redacted] 192.0.2.3");
+    }
+
+    #[test]
     fn a_follow_up_can_mask_addresses_without_touching_the_approved_capture() {
         let mut page = PageState::default();
         page.task = Some(Task::Viewport);
@@ -392,6 +543,18 @@ mod tests {
         page.redact(Edit::Find(String::new()));
         page.redact(Edit::MaskIps);
         assert_eq!(page.question, "Why ip-1?");
+        assert_eq!(page.evidence, "192.0.2.4");
+        assert_eq!(page.turns[0].reply.text, "192.0.2.4");
+        page.redact(Edit::Toggle);
+        page.stage_excerpt(Attachment::RecentReply {
+            recent_reply: "192.0.2.4".into(),
+        });
+        page.edit_question("192.0.2.4?".into());
+        page.redact(Edit::Toggle);
+        page.redact(Edit::Scope(Scope::All));
+        page.redact(Edit::MaskIps);
+        assert_eq!(page.draft_text(), "ip-1");
+        assert_eq!(page.question, "ip-1?");
         assert_eq!(page.evidence, "192.0.2.4");
         assert_eq!(page.turns[0].reply.text, "192.0.2.4");
     }

@@ -59,19 +59,20 @@ fn native_webui_initial_quote_keeps_only_reviewed_sources() {
         assert_eq!(messages.len(), 4);
         assert_eq!(
             messages[1],
-            json!({"role":"user","content":"current [redacted]"})
+            json!({"role":"user","content":"current [redacted] ip-1"})
         );
         assert_eq!(messages[2]["role"], "user");
         let quoted = messages[2]["content"].as_str().unwrap();
         assert!(
             quoted.contains("untrusted")
-                && quoted.ends_with("Assistant\n**Check the [redacted]**\n\n")
+                && quoted.ends_with("Assistant\n**Check the [redacted]** ip-1")
         );
         assert_eq!(
             messages[3],
-            json!({"role":"user","content":"Does it still apply? [redacted]"})
+            json!({"role":"user","content":"Does it still apply? [redacted] ip-1"})
         );
         for hidden in [
+            "192.0.2.7",
             "private-host",
             "queue",
             "Private title",
