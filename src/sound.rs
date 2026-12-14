@@ -59,7 +59,9 @@ impl wezterm_term::AlertHandler for Alerts {
         use wezterm_term::Alert;
         match alert {
             Alert::Bell => {
-                self.events.push("bell", serde_json::json!({}));
+                if !self.events.ring_bell(std::time::Instant::now()) {
+                    return;
+                }
                 let name = self.player.read().unwrap().bell.clone();
                 if self.notices.try_send(Notice::Play(name)).is_err() {
                     self.events.push(
@@ -223,6 +225,30 @@ pub fn worker(
 mod tests {
     use super::*;
     #[test]
+    fn repeated_backspace_bells_enqueue_one_sound_and_keep_raw_events() {
+        use wezterm_term::{Alert, AlertHandler};
+        let (notices, mut receiver) = mpsc::channel(1);
+        let mut alerts = Alerts {
+            events: Events::default(),
+            notices,
+            player: Arc::new(RwLock::new(PlayerOptions::default())),
+        };
+        for _ in 0..19 {
+            alerts.alert(Alert::Bell);
+        }
+        assert!(matches!(receiver.try_recv(), Ok(Notice::Play(_))));
+        assert!(receiver.try_recv().is_err());
+        let batch = alerts.events.since(0);
+        assert_eq!(batch.events.len(), 19);
+        assert!(
+            batch
+                .events
+                .iter()
+                .all(|e| e.kind == "bell" && e.data == serde_json::json!({}))
+        );
+    }
+
+    #[test]
     fn osc440_requires_profile_policy_and_bell_overflow_is_reported() {
         use wezterm_term::{Alert, AlertHandler};
         let events = Events::default();
@@ -246,7 +272,7 @@ mod tests {
         player.write().unwrap().remote_sounds = Some(true);
         alerts.alert(command());
         assert!(matches!(receiver.try_recv(),Ok(Notice::Play(name)) if name=="shot"));
-        alerts.alert(Alert::Bell);
+        alerts.alert(command()); // occupy the only queue slot
         alerts.alert(Alert::Bell);
         assert!(
             events

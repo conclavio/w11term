@@ -67,6 +67,8 @@ pub struct Event {
     saved_download: Option<SavedDownload>,
     #[serde(skip)]
     eviction: Option<Arc<Notify>>,
+    #[serde(skip)]
+    previous_bell: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -107,6 +109,7 @@ pub struct SftpTransferItem {
 
 #[derive(Default)]
 struct EventLinks {
+    previous_bell: Option<u64>,
     matched_line: Option<(u64, crate::search::MatchLocation)>,
     command: Option<CommandLink>,
     saved_download: Option<SavedDownload>,
@@ -251,6 +254,7 @@ pub(crate) struct PaneExit {
 #[derive(Debug, Default)]
 struct State {
     next: u64,
+    last_bell: Option<(Instant, u64)>,
     events: VecDeque<Event>,
     active_sftp_transfer: Option<TransferId>,
     recent_sftp_transfers: VecDeque<RecentSftpTransfer>,
@@ -652,6 +656,7 @@ impl Events {
             state.last_ssh_generation = generation;
         }
         if generation_changed {
+            state.last_bell = None;
             state.activity.connected();
         }
         let phase_changed =
@@ -1542,6 +1547,28 @@ impl Events {
         }
     }
 
+    /// Keep every BEL in the journal. Only the first after a quiet interval
+    /// should enqueue audio. Link consecutive bells even across other events.
+    pub(crate) fn ring_bell(&self, now: Instant) -> bool {
+        let mut state = self.state.lock().unwrap();
+        let previous_bell = state.last_bell.and_then(|(at, sequence)| {
+            (now.saturating_duration_since(at) < Duration::from_secs(2)).then_some(sequence)
+        });
+        Self::append_locked(
+            &mut state,
+            "bell",
+            serde_json::json!({}),
+            EventLinks {
+                previous_bell,
+                ..EventLinks::default()
+            },
+        );
+        state.last_bell = Some((now, state.next));
+        drop(state);
+        self.changed.notify_waiters();
+        previous_bell.is_none()
+    }
+
     pub fn push(&self, kind: &str, data: Value) {
         let data = Self::bounded_data(kind, data);
         self.append(self.state.lock().unwrap(), kind, data, None);
@@ -1753,6 +1780,7 @@ impl Events {
             kind: kind.into(),
             data,
             command: links.command,
+            previous_bell: links.previous_bell,
             matched_line: links.matched_line,
             saved_download: links.saved_download,
             eviction,
