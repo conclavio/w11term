@@ -409,11 +409,7 @@ impl TerminalApp {
     pub(super) fn last_command_target(&self) -> Option<CommandTarget> {
         let (origin, frame) = self.openrouter_viewport()?;
         let last = frame.command_history.back()?;
-        last.output
-            .as_ref()
-            .ok()
-            .filter(|text| !text.trim().is_empty())?;
-        Some((origin, last.id))
+        command_history::can_analyze(last).then_some((origin, last.id))
     }
 
     pub(super) fn follow_up_target(
@@ -899,7 +895,7 @@ impl TerminalApp {
                     .is_some_and(|entry| page.attach_output(entry, None))
                 {
                     page.status = Some(
-                        "No output for the last completed command. Shell integration is required."
+                        "No captured result for the last command. Check shell integration and command history."
                             .into(),
                     );
                 }

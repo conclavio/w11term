@@ -665,12 +665,26 @@ fn command_name(entry: &CompletedCommand) -> String {
     )
 }
 
+// A completed, silent command can still answer a diagnostic question.
+// Capture errors (lost scrollback, missing markers, etc.) are not silence.
+pub(super) fn can_analyze(entry: &CompletedCommand) -> bool {
+    entry
+        .output
+        .as_ref()
+        .is_ok_and(|output| entry.exit_code.is_some() || !output.trim().is_empty())
+}
+
 pub(super) fn analysis_excerpt(
     entry: &CompletedCommand,
     hit: Option<Range<usize>>,
 ) -> Option<String> {
     let output = entry.output.as_ref().ok()?;
-    (!output.trim().is_empty()).then(|| assistance::excerpt(output, &command_status(entry), hit))
+    if output.trim().is_empty() {
+        return entry.exit_code.map(|code| {
+            format!("Completed command · exit {code}\nNo visible output was captured.")
+        });
+    }
+    Some(assistance::excerpt(output, &command_status(entry), hit))
 }
 
 fn command_status(entry: &CompletedCommand) -> String {
@@ -1410,11 +1424,8 @@ impl TerminalApp {
                     && page.selected == Some(target)
                     && let Some(entry) = selected_command(&frame, Some(target))
                         .filter(|entry| page.search.includes(&frame, entry, page.status))
-                    && let Ok(output) = &entry.output
-                    && !output.trim().is_empty()
+                    && let Some(text) = analysis_excerpt(entry, page.preview_match(&frame, entry))
                 {
-                    let hit = page.preview_match(&frame, entry);
-                    let text = assistance::excerpt(output, &command_status(entry), hit);
                     self.review_command_output(
                         Some(id),
                         (pane, frame.connection_generation),
@@ -1517,9 +1528,7 @@ impl TerminalApp {
         let (origin, frame) = self.analysis_source(page.pane, generation)?;
         let target = self.follow_up_target(Some((origin, id)))?;
         let entry = frame.command_for_link(CommandLink { generation, id })?;
-        if !page.search.includes(&frame, entry, page.status)
-            || !entry.output.as_ref().is_ok_and(|s| !s.trim().is_empty())
-        {
+        if !page.search.includes(&frame, entry, page.status) || !can_analyze(entry) {
             return None;
         }
         let hit = page.preview_match(&frame, entry);
@@ -1839,7 +1848,7 @@ impl TerminalApp {
                     "Explain output with OpenRouter…",
                     "\u{e897}",
                     selected
-                        .filter(|entry| entry.output.as_ref().is_ok_and(|s| !s.is_empty()))
+                        .filter(|entry| can_analyze(entry))
                         .map(|entry| (generation, entry.id)),
                     HistoryAction::ExplainOutput,
                 ),
@@ -2266,6 +2275,41 @@ mod tests {
         frame.command_history = Arc::new(VecDeque::from([entry(1, Ok("new".into()), Some(4))]));
         assert!(old_history.upgrade().is_none());
         assert!(search.output_match(&frame, 1).is_none());
+    }
+
+    #[test]
+    fn silent_command_analysis_requires_a_status_and_an_intact_capture() {
+        let mut entry = CompletedCommand {
+            id: 8,
+            start_token: Some(9),
+            finished_at: std::time::Instant::now(),
+            timing: Default::default(),
+            command: Some("test -e private-argument".into()),
+            reported_directory: Some("/private-directory".into()),
+            output: Ok(String::new()),
+            exit_code: Some(0),
+        };
+        for (output, code) in [("", 0), (" \r\n\t", 1)] {
+            entry.exit_code = Some(code);
+            entry.output = Ok(output.into());
+            assert!(can_analyze(&entry));
+            assert_eq!(
+                analysis_excerpt(&entry, None).unwrap(),
+                format!("Completed command · exit {code}\nNo visible output was captured.")
+            );
+        }
+        entry.output = Err("Command output left scrollback");
+        assert!(!can_analyze(&entry) && analysis_excerpt(&entry, None).is_none());
+        entry.exit_code = None;
+        entry.output = Ok(String::new());
+        assert!(!can_analyze(&entry) && analysis_excerpt(&entry, None).is_none());
+        entry.output = Ok("visible".into());
+        assert!(can_analyze(&entry));
+        assert!(
+            analysis_excerpt(&entry, None)
+                .unwrap()
+                .contains("status unknown")
+        );
     }
 
     #[test]

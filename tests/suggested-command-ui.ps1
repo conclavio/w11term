@@ -115,6 +115,21 @@ try {
     $choose = 'Choose output from command history'
     $attachEarlier = 'Attach output to OpenRouter follow-up' + [char]0x2026
     Click $choose
+    Set-Field 'Search command history' 'marker-file'
+    $silent = 'Selected, test -e marker-file ' + [char]0xb7 + ' exit 1'
+    $null = Wait-Until 'silent check is selected' { Find-Element $silent $button }
+    Click $attachEarlier
+    $null = Wait-Until 'a silent exit is reviewable without the command or surrounding output' {
+        $field = Find-Element $preview $edit
+        if ($field) {
+            $text = $field.GetCurrentPattern($value).Current.Value
+            $text.Contains('exit 1') -and $text.Contains('No visible output was captured.') -and
+                $text -notmatch 'marker-file|original measurement|sample data|fixture-operator' -and
+                (Find-Element 'Include command line' $button) -and !(Find-Element 'Send reviewed request' $button)
+        }
+    }
+    Click 'Remove attached output'
+    Click $choose
     Set-Field 'Search command history' 'baseline'
     $baseline = 'Selected, baseline private-argument ' + [char]0xb7 + ' exit 7'
     $null = Wait-Until 'baseline output selected' { Find-Element $baseline $button }

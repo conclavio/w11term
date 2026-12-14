@@ -12,7 +12,9 @@ async fn native_suggested_command_requires_approval_and_does_not_press_enter() {
     fs::write(
         remote.path().join("copy-history.vt"),
         concat!(
-            "\x1b[?2004h\x1b]133;A\x07$ \x1b]133;B\x07baseline private-argument\r\n",
+            "\x1b[?2004h\x1b]133;A\x07$ \x1b]133;B\x07test -e marker-file\r\n",
+            "\x1b]133;C\x07\x1b]133;D;1\x07",
+            "\x1b]133;A\x07$ \x1b]133;B\x07baseline private-argument\r\n",
             "\x1b]133;C\x07original measurement\r\n\x1b]133;D;7\x07",
             "\x1b]133;A\x07$ \x1b]133;B\x07report\r\n\x1b]133;C\x07",
             "sample data\r\n\x1b]133;D;0\x07\x1b]133;A\x07check-one$ \x1b]133;B\x07",
