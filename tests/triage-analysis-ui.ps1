@@ -41,6 +41,15 @@ try {
         (Find-Element 'Check the counters') -and (Find-Element $attach $button)
     }
     Set-Field 'Ask a follow-up' 'What changed?'
+    Click 'Close performance triage'
+    $null = Wait-Until 'closing the drawer leaves the source reachable' {
+        (Find-Element 'Show source report' $button) -and !(Find-Element $selector)
+    }
+    Click 'Show source report'
+    $null = Wait-Until 'same conversation and unsent draft after restoring the original report' {
+        $field = Find-Element 'Ask a follow-up' $edit
+        $field -and $field.GetCurrentPattern($value).Current.Value -ceq 'What changed?' -and (Find-Element $attach $button)
+    }
     Click 'Review follow-up'
     $null = Wait-Until 'follow-up without an attachment ready' { Find-Element 'Send reviewed request' $button }
     Select-NativeComboItem $selector ('vmstat' + $dot + 'OK') -Close
@@ -71,6 +80,10 @@ try {
             !(Find-Element ('Inspect vmstat' + $dot + 'stderr line 3') $button) -and
             !(Find-Element ('Inspect top' + $dot + 'stdout line 1') $button)
     }
+    Click 'Close performance triage'
+    $null = Wait-Until 'references stay available with the source hidden' {
+        (Find-Element 'Show source report' $button) -and (Find-Element ('Inspect vmstat' + $dot + 'stdout line 2') $button)
+    }
     Click ('Inspect vmstat' + $dot + 'stdout line 2')
     $null = Wait-Until 'local source shows the original row with context, without attaching' {
         (Find-Element '1: first row') -and (Find-Element '2: private-row') -and
@@ -87,6 +100,7 @@ try {
     Open-Report
     $null = Wait-Until 'even a reload of the same file breaks the link' {
         (Find-Element $selector) -and !(Find-Element $attach $button) -and
-            !(Find-Element 'Cited evidence') -and (Find-Element 'Attached triage sample')
+            !(Find-Element 'Cited evidence') -and (Find-Element 'Attached triage sample') -and
+            (Find-Element 'Source report unavailable') -and !(Find-Element 'Show source report' $button)
     }
 } finally { Close-FixtureApp $app }

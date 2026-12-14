@@ -151,11 +151,18 @@ fn endpoint(plan: &TriagePlan) -> String {
 
 impl Panel {
     pub(super) fn report_selection(&self) -> Option<(&Arc<TriageReport>, usize, Option<Focus>)> {
+        if !self.open {
+            return None;
+        }
+        Some((self.report_source()?, self.sample, self.evidence_line))
+    }
+
+    pub(super) fn report_source(&self) -> Option<&Arc<TriageReport>> {
         let Content::Report { report, .. } = self.content.as_ref()? else {
             return None;
         };
-        (self.open && self.pending.is_none() && self.repeat.is_none() && self.comparison.is_none())
-            .then_some((report, self.sample, self.evidence_line))
+        (self.pending.is_none() && self.repeat.is_none() && self.comparison.is_none())
+            .then_some(report)
     }
 
     pub(super) fn has_comparison_filter(&self) -> bool {

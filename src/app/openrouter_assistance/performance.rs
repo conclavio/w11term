@@ -21,6 +21,28 @@ impl PageState {
 }
 
 impl TerminalApp {
+    pub(super) fn report_conversation(
+        &self,
+        tab: TabId,
+        sequence: u64,
+        turns: usize,
+    ) -> Option<(&PageState, &Arc<TriageReport>)> {
+        let Page::OpenRouter(page) = &self.tabs.active()?.page else {
+            return None;
+        };
+        let report = self.triage.report_source()?;
+        (self.tabs.active_id()? == tab
+            && page.sequence == sequence
+            && page.turns.len() == turns
+            && page.linked_report(report))
+        .then_some((page, report))
+    }
+
+    pub(super) fn reveal_report(&mut self) {
+        self.command_reference.close();
+        self.set_diagnostics_drawer(Some(diagnostics::Drawer::Triage));
+    }
+
     fn selected_triage_sample(&self) -> Option<(SampleTarget, &TriageReport)> {
         let Page::OpenRouter(page) = &self.tabs.active()?.page else {
             return None;

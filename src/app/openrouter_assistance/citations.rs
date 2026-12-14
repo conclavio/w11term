@@ -122,7 +122,7 @@ impl PageState {
         ctx: &ViewContext<TerminalApp>,
         fields: &mut Vec<KeyedView>,
     ) {
-        let Some((report, ..)) = app.triage.report_selection() else {
+        let Some(report) = app.triage.report_source() else {
             return;
         };
         let sources = self.citations(report);
@@ -166,13 +166,13 @@ impl PageState {
 
 impl TerminalApp {
     pub(super) fn inspect_citation(&mut self, target: Target) {
-        if self.tabs.active_id() == Some(target.tab)
-            && let Some((report, ..)) = self.triage.report_selection()
-            && let Some(Page::OpenRouter(page)) = self.tabs.active().map(|t| &t.page)
-            && page.sequence == target.sequence
-            && page.turns.len() == target.turns
+        if let Some((page, report)) =
+            self.report_conversation(target.tab, target.sequence, target.turns)
             && page.citations(report).contains(&target.reference)
         {
+            if !self.triage.open {
+                self.reveal_report();
+            }
             self.triage
                 .inspect_source(target.reference.sample, target.reference.focus);
         }

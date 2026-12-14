@@ -58,6 +58,7 @@ pub enum Section {
 }
 
 pub enum Action {
+    ShowReport(TabId, u64, usize),
     InspectCitation(citations::Target),
     AttachSample(performance::SampleTarget),
     Opinion(TabId, opinion::Action),
@@ -872,6 +873,12 @@ impl TerminalApp {
             return;
         }
         let id = match &action {
+            Action::ShowReport(id, sequence, turns) => {
+                if !self.triage.open && self.report_conversation(*id, *sequence, *turns).is_some() {
+                    self.reveal_report();
+                }
+                return;
+            }
             Action::InspectCitation(target) => {
                 self.inspect_citation(*target);
                 return;
@@ -2266,6 +2273,43 @@ impl PageState {
             .text(LABEL)
             .font_size(22.0)
             .vertical_alignment(VerticalAlignment::Center);
+        let with_source = |heading: TextBlock, source: View| {
+            Grid::new()
+                .columns([GridLength::Auto, GridLength::STAR])
+                .column_spacing(10.0)
+                .children((heading, source))
+        };
+        if self.task == Some(Task::Triage) && self.conversation_visible() {
+            let linked = app
+                .triage
+                .report_source()
+                .is_some_and(|report| self.linked_report(report));
+            if linked && app.triage.open {
+                return heading.into();
+            }
+            let source: View = if linked {
+                let sequence = self.sequence;
+                let turns = self.turns.len();
+                Button::new()
+                    .grid_column(1)
+                    .style(ButtonStyle::Subtle)
+                    .horizontal_alignment(HorizontalAlignment::Right)
+                    .automation_name("Show source report")
+                    .on_click(
+                        ctx.callback(move |_| message(Action::ShowReport(id, sequence, turns))),
+                    )
+                    .content("Show source report")
+            } else {
+                TextBlock::new()
+                    .grid_column(1)
+                    .horizontal_alignment(HorizontalAlignment::Right)
+                    .vertical_alignment(VerticalAlignment::Center)
+                    .text("Source report unavailable")
+                    .text_trimming(TextTrimming::CharacterEllipsis)
+                    .into()
+            };
+            return with_source(heading, source);
+        }
         let Some((pane, generation)) = self.pane.filter(|_| self.pending.is_none()) else {
             return heading.into();
         };
@@ -2307,10 +2351,7 @@ impl PageState {
                 .text_trimming(TextTrimming::CharacterEllipsis)
                 .into()
         };
-        Grid::new()
-            .columns([GridLength::Auto, GridLength::STAR])
-            .column_spacing(10.0)
-            .children((heading, source))
+        with_source(heading, source)
     }
 
     pub(super) fn view(
