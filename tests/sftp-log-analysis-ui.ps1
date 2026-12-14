@@ -49,7 +49,7 @@ try {
     Set-Field 'Log line number' '93'
     Click 'Go to line'
     Set-Field 'Ask a follow-up' 'What about this line?'
-    $null = Control @('focus-pane','--pane',"$($pane.id)")
+    Click "Go to source pane $($pane.id)"
     Wait-Focus $pane.id
     $null = Wait-Until 'the SSH tab is free of the analysis sidebar' {
         !(Find-Element 'Log line number') -and !(Find-Element 'Close source log' $button)

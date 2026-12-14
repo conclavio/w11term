@@ -43,6 +43,9 @@ try {
         (Find-Element 'Log review received') -and (Find-Element 'Ask a follow-up' $edit)
     }
     $attach = 'Attach log line 1044 to follow-up'
+    if ((Find-Element 'Attach latest command output' $button) -or (Get-NativeTextLabels) -like 'Go to source pane *') {
+        throw 'An offline snapshot acquired a shell target'
+    }
     Set-Field 'Ask a follow-up' 'Are these related?'
     Click 'Review follow-up'
     $null = Wait-Until 'plain follow-up staged' { Find-Element 'Send reviewed request' $button }

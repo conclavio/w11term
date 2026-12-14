@@ -4717,6 +4717,7 @@ impl TerminalApp {
                     {
                         let (host, user, port, _) = connection.verified_endpoint();
                         log_review = Some((
+                            generation,
                             w11term::diagnostic_text::ssh_endpoint(user, host, port),
                             capture,
                         ));
@@ -6064,8 +6065,8 @@ impl TerminalApp {
                 context,
             );
         }
-        if let Some((endpoint, capture)) = log_review {
-            self.review_sftp_log(endpoint, capture, context);
+        if let Some((generation, endpoint, capture)) = log_review {
+            self.review_sftp_log((pane, generation), endpoint, capture, context);
         }
         if let Some((generation, serial, kind, capture)) = log_export {
             let wake = self.ui_wake.clone();

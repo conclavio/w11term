@@ -111,11 +111,65 @@ async fn native_health_log_analysis_keeps_the_journal() {
         ("services-trace", ""),
         ("pty-trace", ""),
         ("live-log-trace", ""),
+        ("keyboard-input.bin", ""),
+        ("quiet-resize", ""),
+        (
+            "copy-history.vt",
+            "\x1b[?2004h\x1b]133;A\x07journal$ \x1b]133;B\x07",
+        ),
+        (
+            "reviewed-command-result.vt",
+            concat!(
+                "\r\n\x1b]133;C;cmdline_url=uptime\x07fixture uptime report\r\n",
+                "\x1b]133;D;0\x07\x1b]133;A\x07after-review$ \x1b]133;B\x07"
+            ),
+        ),
     ] {
         fs::write(root.join(name), value).unwrap();
     }
     let state = tempfile::tempdir().unwrap();
+    fs::write(state.path().join("peer"), root.to_str().unwrap()).unwrap();
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    fs::write(
+        state.path().join("port"),
+        listener.local_addr().unwrap().port().to_string(),
+    )
+    .unwrap();
+    let approvals = state.path().to_owned();
+    let model = std::thread::spawn(move || {
+        for (index, answer) in ["~~~bash\nuptime\n~~~", "Shell check received"]
+            .into_iter()
+            .enumerate()
+        {
+            let (mut client, _) = listener.accept().unwrap();
+            client
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            assert!(approvals.join(format!("approved-{index}")).is_file());
+            let (_, _, body) = receive(&mut client);
+            let request: Value = serde_json::from_slice(&body).unwrap();
+            let messages = request["messages"].as_array().unwrap();
+            let text = messages[1]["content"].as_str().unwrap();
+            assert!(text.contains("System journal\nSelected log line 2"));
+            assert!(!text.contains("127.0.0.1") && !text.contains("journal$"));
+            if index == 1 {
+                let extra = messages[3]["content"].as_str().unwrap();
+                assert!(extra.starts_with("Additional quoted terminal evidence"));
+                assert!(extra.contains("fixture uptime report") && extra.contains("exit 0"));
+                assert!(!extra.contains("after-review$"));
+                assert_eq!(messages[4]["content"], "Does that explain it?");
+            }
+            let reply = json!({"model":"fixture/model","choices":[{"message":{"content":answer}}]})
+                .to_string();
+            write!(client,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",reply.len()).unwrap();
+        }
+    });
     drive_mixed_gui("live-log-analysis-ui.ps1", &ssh, state.path());
+    model.join().unwrap();
+    assert_eq!(
+        fs::read(root.join("keyboard-input.bin")).unwrap(),
+        b"\x1b[200~uptime\x1b[201~\r"
+    );
     let pty = fs::read_to_string(root.join("pty-trace")).unwrap();
     assert_eq!(pty.lines().count(), 1);
     let journal = fs::read_to_string(root.join("system-journal-trace")).unwrap();

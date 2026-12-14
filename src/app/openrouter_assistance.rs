@@ -215,7 +215,11 @@ impl ModelPicker {
 enum Evidence {
     Saved,
     Report(std::sync::Weak<TriageReport>, String),
-    LogEntry(u64, String),
+    LogEntry {
+        view: u64,
+        pane: Option<(u64, u64)>,
+        text: String,
+    },
     Text(String),
     Command {
         pane: (u64, u64),
@@ -237,7 +241,7 @@ impl Evidence {
         match self {
             Self::Saved => Ok(String::new()),
             Self::Text(text)
-            | Self::LogEntry(_, text)
+            | Self::LogEntry { text, .. }
             | Self::Report(_, text)
             | Self::Command { text, .. }
             | Self::FromTab { text, .. } => Ok(text),
@@ -688,10 +692,20 @@ impl TerminalApp {
     pub(super) fn review_log_entry_with_openrouter(
         &mut self,
         view: u64,
+        pane: Option<(u64, u64)>,
         evidence: String,
         ctx: &ComponentContext<Self>,
     ) {
-        self.show_openrouter(Task::LogEntry, Evidence::LogEntry(view, evidence), ctx);
+        let pane = pane.filter(|source| self.suggestion_source(Some(*source)).is_some());
+        self.show_openrouter(
+            Task::LogEntry,
+            Evidence::LogEntry {
+                view,
+                pane,
+                text: evidence,
+            },
+            ctx,
+        );
     }
 
     pub(super) fn review_log_comparison_with_openrouter(
@@ -725,6 +739,7 @@ impl TerminalApp {
         ctx: &ComponentContext<Self>,
     ) {
         let pane = match &evidence {
+            Evidence::LogEntry { pane, .. } => *pane,
             Evidence::Command { pane, .. } => Some(*pane),
             Evidence::Viewport(frame) => self
                 .paste_origin()
@@ -782,7 +797,7 @@ impl TerminalApp {
         page.question.clear();
         page.task = Some(task);
         page.source_tab = match &mut evidence {
-            Evidence::LogEntry(view, _) => {
+            Evidence::LogEntry { view, .. } => {
                 page.log_source = Some(*view);
                 None
             }

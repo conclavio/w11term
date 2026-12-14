@@ -4,6 +4,7 @@ use log_text::ReviewTarget;
 
 pub(in crate::app::health) struct SftpReview {
     pub(super) document: Document,
+    origin: (u64, u64),
     endpoint: String,
     path: String,
 }
@@ -13,7 +14,7 @@ impl SftpReview {
         self.document.search_id
     }
 
-    fn new(endpoint: String, capture: ReviewCapture) -> Self {
+    fn new(origin: (u64, u64), endpoint: String, capture: ReviewCapture) -> Self {
         let snapshot = disk::Snapshot::from_sftp(&capture);
         let mut document = Document::new(Snapshot {
             lines: Lines::Indexed(Arc::new(snapshot)),
@@ -29,6 +30,7 @@ impl SftpReview {
         }
         Self {
             document,
+            origin,
             endpoint,
             path: capture.path,
         }
@@ -79,12 +81,13 @@ impl Document {
 impl TerminalApp {
     pub(in crate::app) fn review_sftp_log(
         &mut self,
+        origin: (u64, u64),
         endpoint: String,
         capture: ReviewCapture,
         ctx: &ComponentContext<Self>,
     ) {
         let line = capture.number.get() - 1;
-        let source = SftpReview::new(endpoint, capture);
+        let source = SftpReview::new(origin, endpoint, capture);
         let target = source.document.review_target(line);
         let visit = source.document.visit();
         self.close_health();
@@ -105,7 +108,14 @@ impl TerminalApp {
             .is_some_and(|doc| doc.matches_visit(visit))
             && let Some(evidence) = self.health_log_excerpt(target)
         {
-            self.review_log_entry_with_openrouter(target.view, evidence, ctx);
+            // Saved snapshots can overlay a connected inventory. Never
+            // inherit that shell, or infer a target from the file header.
+            let pane = match (&self.health.saved, &self.health.sftp_review) {
+                (Some(_), _) => None,
+                (_, Some(source)) => Some(source.origin),
+                _ => self.health.connection.map(|c| (c.pane, c.generation)),
+            };
+            self.review_log_entry_with_openrouter(target.view, pane, evidence, ctx);
         }
     }
 
@@ -243,6 +253,7 @@ mod tests {
             for offset in 0..page.lines.len() {
                 let n = first + offset + 1;
                 let source = SftpReview::new(
+                    (4, 1),
                     "local".into(),
                     ReviewCapture {
                         index: index.clone(),
