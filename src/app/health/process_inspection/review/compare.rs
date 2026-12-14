@@ -16,6 +16,7 @@ pub enum Action {
 pub(super) enum Source {
     Files([PathBuf; 2]),
     Archive(PathBuf),
+    Samples(Box<recording_baseline::Recording>),
 }
 
 pub struct Pair {
@@ -27,30 +28,49 @@ pub struct Pair {
 }
 
 impl Pair {
-    pub(super) fn open(source: Source) -> anyhow::Result<Self> {
-        let comparison = match &source {
-            Source::Files(paths) => Comparison::open(paths.each_ref().map(PathBuf::as_path)),
-            Source::Archive(path) => Comparison::open_archive(path),
-        }?;
+    pub(super) fn open(paths: [PathBuf; 2]) -> anyhow::Result<Self> {
+        let comparison = Comparison::open(paths.each_ref().map(PathBuf::as_path))?;
+        Ok(Self::new(Source::Files(paths), comparison))
+    }
+
+    pub(super) fn open_archive(path: PathBuf) -> anyhow::Result<Self> {
+        let comparison = Comparison::open_archive(&path)?;
+        Ok(Self::new(Source::Archive(path), comparison))
+    }
+
+    pub(super) fn samples(
+        visit: &Arc<()>,
+        review: &history::Review,
+        positions: [usize; 2],
+    ) -> Option<Self> {
+        let comparison = Comparison::from_recording(&review.history, positions)?;
+        let source = Source::Samples(Box::new(recording_baseline::Recording {
+            visit: visit.clone(),
+            review: review.clone(),
+        }));
+        Some(Self::new(source, comparison))
+    }
+
+    fn new(source: Source, comparison: Comparison) -> Self {
         let expanded = comparison
             .sections
             .first()
             .map(|section| section.title)
             .into_iter()
             .collect();
-        Ok(Self {
+        Self {
             source,
             comparison,
             expanded,
             changes_only: false,
             revision: Arc::new(()),
-        })
+        }
     }
 
     pub(super) fn sides(&self) -> Option<[Vec<PathBuf>; 2]> {
         match &self.source {
             Source::Files(paths) => Some(paths.each_ref().map(|path| vec![path.clone()])),
-            Source::Archive(_) => None,
+            Source::Archive(_) | Source::Samples(_) => None,
         }
     }
 
@@ -130,7 +150,7 @@ impl Pair {
         let change_visit = visit.clone();
         let sources = match &self.source {
             Source::Files(paths) => paths.each_ref().map(|path| path.to_string_lossy()),
-            Source::Archive(_) => self.comparison.names().map(Cow::Borrowed),
+            Source::Archive(_) | Source::Samples(_) => self.comparison.names().map(Cow::Borrowed),
         };
         let mut rows: Vec<_> = ["Before", "After"]
             .into_iter()

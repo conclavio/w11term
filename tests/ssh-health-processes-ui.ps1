@@ -276,6 +276,27 @@ function Test-LiveMemoryRecording([uint64]$Pane, [string]$Path) {
     }
     Select-NativeComboItem 'Process memory history sample' "+0 s${dot}RSS 4.0 MiB" -Close
     $null = Wait-Until 'the first live recording sample retains its proportional reading' { Find-Element '1.5 MiB' }
+    Click-ProcessView 'Use memory sample as baseline'
+    $null = Wait-Until 'pin the first measured reading on the completed recording' {
+        (Find-Element "Baseline${dot}+0 s${dot}RSS 4.0 MiB") -and !(Find-Element 'Compare memory samples' $button)
+    }
+    Select-NativeComboItem 'Process memory history sample' "+5 s${dot}RSS 8.0 MiB" -Close
+    Click-ProcessView 'Compare memory samples'
+    $null = Wait-Until 'compare the two live samples before saving' {
+        (Find-Element 'SSH process memory comparison') -and
+            (Find-Element "Sample 1${dot}+0 s") -and (Find-Element "Sample 2${dot}+5 s") -and
+            ((Get-NativeTextLabels) -like 'Before 4.0 MiB*After 8.0 MiB*')
+    }
+    Click-ProcessView 'Back to memory samples'
+    $null = Wait-Until 'return to the completed recording and preserve the baseline and selected reading' {
+        (Find-Element 'Current recording') -and (Find-Element '8.0 MiB') -and
+            (Find-Element "Baseline${dot}+0 s${dot}RSS 4.0 MiB")
+    }
+    Click-ProcessView 'Clear memory sample baseline'
+    Select-NativeComboItem 'Process memory history sample' "+0 s${dot}RSS 4.0 MiB" -Close
+    $null = Wait-Until 'the original live sample and history actions remain available' {
+        (Find-Element '1.5 MiB') -and (Find-Element 'Use memory sample as baseline' $button)
+    }
     Compare-LiveMemoryRecording $Path
     Click-ProcessView $save
     $dialog = Wait-OwnedDialog 'Save SSH process memory history'

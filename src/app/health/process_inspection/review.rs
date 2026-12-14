@@ -26,6 +26,8 @@ pub enum Action {
     ReviewRecording(Arc<()>, usize),
     ExpandGroups(Arc<()>, bool),
     SelectSample(Arc<()>, usize),
+    ToggleSamplePin(Arc<()>, usize, Option<usize>),
+    CompareSamples(Arc<()>, [usize; 2]),
     Compare(Arc<()>, compare::Action),
     CompareHistories(Arc<()>, history_comparison::Action),
     RecordingBaseline(recording_baseline::Action),
@@ -44,9 +46,26 @@ pub enum Loaded {
     HistoryPair(Box<history_comparison::Pair>),
 }
 
+impl Loaded {
+    fn return_recording(&self) -> Option<&recording_baseline::Recording> {
+        match self {
+            Self::Pair(pair) => match &pair.source {
+                compare::Source::Samples(source) => Some(source),
+                _ => None,
+            },
+            Self::HistoryPair(pair) => match &pair.source {
+                history_comparison::Source::Recording { return_to, .. } => Some(return_to),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+}
+
 enum Source {
     Single(PathBuf),
-    Pair(compare::Source),
+    Pair([PathBuf; 2]),
+    Archive(PathBuf),
     History(PathBuf),
     HistoryPair([PathBuf; 2]),
     HistoryArchive(PathBuf),
@@ -56,7 +75,7 @@ impl Source {
     fn title(&self) -> &'static str {
         match self {
             Self::Single(_) => TITLE,
-            Self::Pair(_) => compare::TITLE,
+            Self::Pair(_) | Self::Archive(_) => compare::TITLE,
             Self::History(_) => history::TITLE,
             Self::HistoryPair(_) | Self::HistoryArchive(_) => history_comparison::TITLE,
         }
@@ -70,6 +89,9 @@ impl Source {
                 expanded: [false; 3],
             }),
             Self::Pair(paths) => compare::Pair::open(paths).map(Box::new).map(Loaded::Pair),
+            Self::Archive(path) => compare::Pair::open_archive(path)
+                .map(Box::new)
+                .map(Loaded::Pair),
             Self::History(path) => history::Review::open(path).map(Loaded::History),
             Self::HistoryPair(paths) => history_comparison::Pair::open(paths)
                 .map(Box::new)
@@ -192,6 +214,21 @@ impl State {
         } else {
             "Close saved SSH process memory"
         };
+        if let Self::Ready { visit, loaded } = self
+            && loaded.return_recording().is_some()
+        {
+            let label = match loaded.as_ref() {
+                Loaded::Pair(_) => "Back to memory samples",
+                _ => "Return to process memory recording",
+            };
+            let visit = visit.clone();
+            back = Some((
+                label,
+                ctx.callback(move |_| {
+                    recording_baseline::message(recording_baseline::Action::Back(visit.clone()))
+                }),
+            ));
+        }
         let body = match self {
             Self::Loading { .. } => caption("Opening saved SSH process memory…").into(),
             Self::Failed { error, .. } => caption(&diagnostics::safe_text(error)).into(),
@@ -219,20 +256,9 @@ impl State {
                     actions = Some(pair.actions(visit, export_idle, ctx));
                     pair.view(visit, export_idle && can_review, ctx)
                 }
-                Loaded::History(history) => history.view(visit, export_idle && can_review, ctx),
+                Loaded::History(history) => history.view(visit, export_idle, can_review, ctx),
                 Loaded::HistoryPair(pair) => {
                     actions = Some(pair.actions(visit, export_idle, ctx));
-                    if matches!(pair.source, history_comparison::Source::Recording { .. }) {
-                        let visit = visit.clone();
-                        back = Some((
-                            "Return to process memory recording",
-                            ctx.callback(move |_| {
-                                recording_baseline::message(recording_baseline::Action::Back(
-                                    visit.clone(),
-                                ))
-                            }),
-                        ));
-                    }
                     pair.view(visit, export_idle, ctx)
                 }
             },
@@ -318,7 +344,7 @@ impl TerminalApp {
         if self.health.snapshot_ticket().is_some() {
             return false;
         }
-        self.begin_saved_process_memory(Source::Pair(compare::Source::Files(paths)), ctx);
+        self.begin_saved_process_memory(Source::Pair(paths), ctx);
         true
     }
 
@@ -347,7 +373,7 @@ impl TerminalApp {
         path: PathBuf,
         ctx: &ComponentContext<Self>,
     ) {
-        self.begin_saved_process_memory(Source::Pair(compare::Source::Archive(path)), ctx);
+        self.begin_saved_process_memory(Source::Archive(path), ctx);
     }
 
     fn begin_saved_process_memory(&mut self, source: Source, ctx: &ComponentContext<Self>) {
@@ -474,6 +500,24 @@ impl TerminalApp {
                 if Arc::ptr_eq(active, &visit) =>
             {
                 history.select(index);
+            }
+            (Action::ToggleSamplePin(visit, selected, pinned), Loaded::History(history))
+                if self.health.open
+                    && self.export.pending.is_none()
+                    && Arc::ptr_eq(active, &visit) =>
+            {
+                history.toggle_pin(selected, pinned);
+            }
+            (Action::CompareSamples(visit, positions), Loaded::History(history))
+                if self.health.open
+                    && self.export.pending.is_none()
+                    && Arc::ptr_eq(active, &visit)
+                    && history.comparison_positions() == Some(positions) =>
+            {
+                if let Some(pair) = compare::Pair::samples(active, history, positions) {
+                    *active = Arc::new(());
+                    **loaded = Loaded::Pair(Box::new(pair));
+                }
             }
             (Action::ReviewComparison(visit, revision), Loaded::Pair(pair))
                 if self.health.open
@@ -658,6 +702,7 @@ impl TerminalApp {
                                 ctx,
                             );
                         }
+                        compare::Source::Samples(_) => {}
                         compare::Source::Archive(path) => self.remember_diagnostic(
                             DiagnosticKind::HealthProcessMemoryComparison,
                             [path.clone()],

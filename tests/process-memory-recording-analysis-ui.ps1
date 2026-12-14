@@ -20,11 +20,31 @@ try {
     }
     $timeline = 'Review memory recording with OpenRouter' + [char]0x2026
     $dot = ' ' + [char]0xb7 + ' '
+    Click 'Use memory sample as baseline'
+    $baseline = "Baseline${dot}+10 s${dot}RSS 8.0 MiB"
+    $null = Wait-Until 'a measured sample can be pinned but cannot compare to itself' {
+        (Find-Element $baseline) -and !(Find-Element 'Compare memory samples' $button)
+    }
     Select-NativeComboItem 'Process memory history sample' "+5 s${dot}No reading" -Close
     $null = Wait-Until 'a gap cannot be submitted as the selected measurement' {
-        (Find-Element 'No reading was recorded for this sample.') -and !(Find-Element $timeline $button)
+        (Find-Element 'No reading was recorded for this sample.') -and !(Find-Element $timeline $button) -and
+            (Find-Element $baseline) -and !(Find-Element 'Compare memory samples' $button)
     }
     Select-NativeComboItem 'Process memory history sample' "+0 s${dot}RSS 4.0 MiB" -Close
+    Click 'Compare memory samples'
+    $null = Wait-Until 'the pinned peak is Before even though the selected observation is earlier' {
+        (Find-Element "Sample 3${dot}+10 s") -and (Find-Element "Sample 1${dot}+0 s") -and
+            ((Get-NativeTextLabels) -like 'Before 8.0 MiB*After 4.0 MiB*') -and
+            (Find-Element ('Save reopenable process memory comparison' + [char]0x2026) $button)
+    }
+    Click 'Swap Before and After memory reports'
+    $null = Wait-Until 'swapping a local sample pair reverses the displayed values' {
+        (Get-NativeTextLabels) -like 'Before 4.0 MiB*After 8.0 MiB*'
+    }
+    Click 'Back to memory samples'
+    $null = Wait-Until 'swapping leaves the original selection and pin intact' {
+        (Find-Element $baseline) -and (Find-Element '1.5 MiB')
+    }
     Click $timeline
     $null = Wait-Until 'selected detail travels with all scheduled rows and the missing interval' {
         $text = Read-AnalysisField $preview
@@ -72,6 +92,15 @@ try {
     Set-Field $preview ((Read-AnalysisField $preview).Replace('8388608','[redacted]'))
     Set-Field 'Ask a follow-up' 'Did the group change?'
     Click "Inspect memory sample 1${dot}+0 s"
+    Click 'Compare memory samples'
+    $null = Wait-Until 'a sample comparison hides the original recording links' {
+        (Find-Element 'SSH process memory comparison') -and !(Find-Element 'Cited evidence')
+    }
+    Click 'Back to memory samples'
+    $null = Wait-Until 'the original links reappear on return to the same recording' {
+        (Find-Element $baseline) -and (Find-Element 'Cited evidence')
+    }
+    Click 'Clear memory sample baseline'
     $null = Wait-Until 'return to the earlier measured sample' { Find-Element '1.5 MiB' }
     $null = Wait-Until 'changing the selected reading preserves the staged edit' {
         (Read-AnalysisField $preview).Contains('Resident (RSS) = [redacted]')

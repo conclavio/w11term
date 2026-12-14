@@ -243,6 +243,37 @@ mod tests {
     }
 
     #[test]
+    fn two_measured_slots_form_a_reopenable_comparison_in_the_chosen_order() -> Result<()> {
+        use super::super::comparison::Comparison;
+        let report = |rss| {
+            let data = format!("w11term-health-process-memory-v1\nVmRSS\t{rss}\nend\n");
+            Report::new(
+                ("host", "user", 22),
+                (NonZeroU32::new(42).unwrap(), 7),
+                DateTime::parse_from_rfc3339("2026-11-01T01:59:58-07:00").unwrap(),
+                false,
+                Arc::new(super::super::parse(data.as_bytes()).unwrap()),
+            )
+        };
+        let history = History::new(10, vec![Some(report(0)), None, Some(report(5))], None)?;
+        for pair in [[0, 0], [0, 1], [1, 2], [3, 0], [0, usize::MAX]] {
+            assert!(Comparison::from_recording(&history, pair).is_none());
+        }
+        let mut pair = Comparison::from_recording(&history, [2, 0]).unwrap();
+        assert_eq!(pair.names(), ["Sample 3 · +10 s", "Sample 1 · +0 s"]);
+        assert!(pair.analysis(true).contains("0 B (-5120 B)"));
+        assert!(!pair.different_process());
+        pair.swap();
+        let file = tempfile::NamedTempFile::new()?;
+        pair.archive().write(file.reopen()?)?;
+        let reopened = Comparison::open_archive(file.path())?;
+        assert_eq!(reopened.names(), ["Sample 1 · +0 s", "Sample 3 · +10 s"]);
+        assert_eq!(reopened.analysis(false), pair.analysis(false));
+        assert!(reopened.analysis(true).contains("5120 B (+5120 B)"));
+        Ok(())
+    }
+
+    #[test]
     fn early_termination_preserves_memory_readings_and_scheduled_gaps() {
         let reading = Report::new(
             ("host", "user", 22),

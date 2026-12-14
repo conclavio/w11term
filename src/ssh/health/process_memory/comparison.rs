@@ -35,6 +35,27 @@ impl Comparison {
         }))
     }
 
+    /// Compare two measured slots in the user's chosen order. Scheduled
+    /// positions stay meaningful when a recording contains gaps.
+    pub fn from_recording(
+        history: &super::history::History,
+        [before, after]: [usize; 2],
+    ) -> Option<Self> {
+        if before == after {
+            return None;
+        }
+        let reading = |index: usize| history.buckets().get(index)?.clone();
+        let reports = [reading(before)?, reading(after)?];
+        let names = [before, after].map(|index| {
+            format!(
+                "Sample {} · +{} s",
+                index + 1,
+                index as u64 * crate::ssh::health::HISTORY_INTERVAL.as_secs(),
+            )
+        });
+        Some(Self::new(Archive { names, reports }))
+    }
+
     pub fn open_archive(path: &Path) -> Result<Self> {
         Archive::open(path).map(Self::new)
     }
