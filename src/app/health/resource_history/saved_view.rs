@@ -43,6 +43,9 @@ const SECTIONS: [&str; 7] = [
 ];
 
 pub struct Loaded {
+    // Analysis belongs to the immutable capture. Returning from a journal
+    // renews the control visit to reject old UI events, but keeps this link.
+    analysis: Arc<()>,
     source: Source,
     doc: Opened,
     cores: Arc<[u32]>,
@@ -154,6 +157,7 @@ impl Loaded {
             }),
         );
         Ok(Box::new(Self {
+            analysis: Arc::new(()),
             source,
             doc,
             cores,
@@ -837,7 +841,6 @@ impl TerminalApp {
         age: u64,
     ) -> Option<(usize, String)> {
         let Some(saved::ViewState::History(State::Ready {
-            visit,
             loaded,
             baseline_picker: None,
             ..
@@ -845,7 +848,7 @@ impl TerminalApp {
         else {
             return None;
         };
-        if !self.health.open || !Arc::ptr_eq(visit, expected) {
+        if !self.health.open || !Arc::ptr_eq(&loaded.analysis, expected) {
             return None;
         }
         let (index, (_, slot)) = loaded
@@ -887,7 +890,6 @@ impl TerminalApp {
 
     fn reviewable_history(&self, expected: &Arc<()>) -> Option<(&Loaded, IntervalReview)> {
         let Some(saved::ViewState::History(State::Ready {
-            visit,
             loaded,
             expanded,
             inspection,
@@ -899,7 +901,7 @@ impl TerminalApp {
         };
         if !self.health.open
             || self.export.pending.is_some()
-            || !Arc::ptr_eq(visit, expected)
+            || !Arc::ptr_eq(&loaded.analysis, expected)
             || !expanded[0]
             || loaded
                 .doc
@@ -950,8 +952,13 @@ impl TerminalApp {
         offered: IntervalReview,
         ctx: &ComponentContext<Self>,
     ) {
-        if let Some(text) = self.health_interval_evidence(expected, offered) {
-            self.review_health_interval_with_openrouter(expected, offered, text, ctx);
+        if let Some(saved::ViewState::History(State::Ready { visit, loaded, .. })) =
+            &self.health.saved
+            && Arc::ptr_eq(visit, expected)
+            && let Some(text) = self.health_interval_evidence(&loaded.analysis, offered)
+        {
+            let analysis = loaded.analysis.clone();
+            self.review_health_interval_with_openrouter(&analysis, offered, text, ctx);
         }
     }
 

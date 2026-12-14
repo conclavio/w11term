@@ -1730,7 +1730,7 @@ Reopen a history from **Diagnostics overview → Open saved diagnostic…**, fro
 
 In recent, recorded or saved history, choose **Logs around sample…** under **Inspect interval** when a matching SSH pane is active. Choose **System journal** for the whole host, or choose **Service journal** or **Docker logs** and select a specific source. The viewer opens a five-minute range centered on the selected sample. System and service journal queries use the recorded Linux boot ID when available. The bounds use Windows local time, and **Time range…** lets you adjust them. **Back to interval** restores your selected sample and baseline. Changing panes or losing the SSH connection returns you to the interval.
 
-With **Full range** on, choose **Logs between samples…** to narrow the system, kernel, service or Docker logs to the time between the two marked observations. Dragging in either direction works. The query includes both boundary seconds. Clear **Full range** to return to the five-minute window.
+With **Full range** on, choose **Logs between samples…** to narrow the system, kernel, service or Docker logs to the time between the two marked observations. Dragging in either direction works. The query includes both boundary seconds. Clear **Full range** to return to the five-minute window. After checking the logs, choose **Back to interval** and return to the analysis tab. Its citations, selected readings and unsent question still belong to that history.
 
 The interval's **Service journal** picker looks for services in the newest 2,048 journal entries in that range. It can find units that have since been removed. Choose **Current services** to browse the host's installed and loaded units for the same journal range.
 

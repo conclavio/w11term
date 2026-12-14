@@ -1,6 +1,8 @@
 use super::{Source, drive_mixed_gui, fixture_connections};
 #[path = "interval_analysis.rs"]
 mod interval_analysis;
+#[path = "interval_log_analysis.rs"]
+mod interval_log_analysis;
 #[path = "log_analysis.rs"]
 mod log_analysis;
 #[path = "sftp_log_analysis.rs"]

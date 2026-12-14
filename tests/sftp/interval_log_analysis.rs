@@ -1,0 +1,90 @@
+use super::*;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "returns from a matching SSH journal to an existing interval conversation"]
+async fn native_health_history_journal_analysis_round_trip() {
+    let (Source::Ssh(ssh), remote, _, server) = fixture_connections(false, 1).await else {
+        unreachable!()
+    };
+    let root = remote.path();
+    let scope = "--since=@1767225900 --until=@1767226199.999999 --system --boot=9bad41f738254cc5b7e928eba53a1615";
+    for (name, content) in [
+        ("log-history-mode", "journal-windows"),
+        ("system-journal-mode", "ok"),
+        ("log-history-journal-windows", scope),
+        (
+            "log-history-journal-window-0",
+            "first event\nprivate-marker nearby event\nworker stalled\nworker recovered\n",
+        ),
+        ("log-history-trace", ""),
+        ("pty-trace", ""),
+    ] {
+        fs::write(root.join(name), content).unwrap();
+    }
+
+    let state = tempfile::tempdir().unwrap();
+    let dir = state.path();
+    let timestamp = "2026-01-01T00:07:30.400Z";
+    let buckets: Vec<_> = (0..24)
+        .map(|i| {
+            json!({
+                "seconds_before_latest_interval": (23 - i) * 5,
+                "last_sampled_at": (i == 23).then_some(timestamp),
+                "peaks": (i == 23).then(|| json!({
+                    "cpu": {"total_percent": 84, "logical_cpus": []},
+                    "memory": {"ram_used_percent": 25},
+                    "pressure": {"window_seconds": 10},
+                    "network": {"interfaces": []},
+                    "block_io": {"devices": []}
+                }))
+            })
+        })
+        .collect();
+    let history = json!({
+        "kind": "w11term-ssh-health-history", "schema_version": 1,
+        "endpoint": {"host": ssh.host, "user": ssh.user, "port": ssh.port},
+        "boot_id": "9bad41f7-3825-4cc5-b7e9-28eba53a1615",
+        "sampled_at": timestamp, "stale": false, "bucket_seconds": 5, "buckets": buckets,
+    });
+    fs::write(
+        dir.join("history.json"),
+        serde_json::to_vec(&history).unwrap(),
+    )
+    .unwrap();
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    fs::write(
+        dir.join("port"),
+        listener.local_addr().unwrap().port().to_string(),
+    )
+    .unwrap();
+    let approval = dir.join("approved");
+    let service = std::thread::spawn(move || {
+        let (mut client, _) = listener.accept().unwrap();
+        assert!(approval.is_file());
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let (method, _, body) = receive(&mut client);
+        assert_eq!(method, "POST /api/v1/chat/completions HTTP/1.1");
+        let request: Value = serde_json::from_slice(&body).unwrap();
+        let messages = request["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 3);
+        let evidence = messages[1]["content"].as_str().unwrap();
+        assert!(evidence.contains("Total CPU · 84%") && evidence.contains("[interval:0]"));
+        assert!(!evidence.contains("worker stalled"));
+        let reply =
+            json!({"choices":[{"message":{"content":"Check the journal for [interval:0]"}}]})
+                .to_string();
+        write!(client, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len()).unwrap();
+    });
+    drive_mixed_gui("health-interval-log-analysis-ui.ps1", &ssh, dir);
+    service.join().unwrap();
+    let shell = fs::read_to_string(root.join("pty-trace")).unwrap();
+    let trace = fs::read_to_string(root.join("log-history-trace")).unwrap();
+    let commands: Vec<_> = trace.lines().collect();
+    assert_eq!(commands.len(), 1);
+    let (channel, command) = commands[0].split_once(' ').unwrap();
+    assert_ne!(channel, shell.trim());
+    assert!(command.ends_with(scope));
+    server.abort();
+}
