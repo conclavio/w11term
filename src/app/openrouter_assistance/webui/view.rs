@@ -74,7 +74,7 @@ impl Panel {
         if let Some(chat) = &self.exported {
             fields.push(line("chat-url", chat.url()));
             if let Some(batch) = &self.replies {
-                fields.push(batch.controls(id, self.reader.as_ref(), ctx));
+                fields.push(batch.controls(id, self.reader.as_ref(), idle, ctx));
             }
             if let Some(reader) = &self.reader {
                 reader.fields(&mut fields, id, idle, page.can_attach(), ctx);

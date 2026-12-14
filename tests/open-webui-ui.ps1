@@ -340,7 +340,38 @@ try {
         (Find-Element 'Earlier messages changed. Showing all replies since export.') -and
             (Find-Element 'Corrected browser reply') -and (Find-Element 'Mark 3 messages as read' $button)
     }
-    Click 'Back to analysis'
+    (Wait-CheckBox 'Include chat message 3' On).Toggle()
+    $null = Wait-CheckBox 'Include chat message 3' Off
+    [IO.File]::WriteAllText((Join-Path $State 'check-replies-6'), '')
+    Click 'Refresh replies'
+    $null = Wait-Until 'unchanged replies keep the reader open' {
+        Find-Element 'No additional replies. Your selection is unchanged.'
+    }
+    [IO.File]::WriteAllText((Join-Path $State 'check-replies-7'), '')
+    Click 'Refresh replies'
+    $null = Wait-Until 'a running answer leaves the selection alone' {
+        Find-Element 'Open WebUI is still generating a reply. Check again when it finishes.'
+    }
+    $null = Wait-CheckBox 'Include chat message 2' On
+    $null = Wait-CheckBox 'Include chat message 3' Off
+    [IO.File]::WriteAllText((Join-Path $State 'check-replies-8'), '')
+    Click 'Refresh replies'
+    $null = Wait-Until 'a new reply is appended without adding to the quote' {
+        (Find-Element '1 new message. Your selection is unchanged.') -and (Find-Element 'Later browser reply')
+    }
+    $null = Wait-CheckBox 'Include chat message 4' Off
+    [IO.File]::WriteAllText((Join-Path $State 'check-replies-9'), '')
+    Click 'Refresh replies'
+    $null = Wait-Until 'a changed branch cannot silently replace a reviewed reply' {
+        (Find-Element 'Earlier replies changed. Your selection is unchanged. Return to the analysis and check again to load the current branch.') -and
+            (Find-Element 'Corrected browser reply') -and !(Find-Element 'An edited earlier response')
+    }
+    Click 'Attach to follow-up'
+    $null = Wait-Until 'only the original checked message was attached' {
+        $field = Find-Element $preview $edit
+        $field -and $field.GetCurrentPattern($value).Current.Value.Trim() -match '^Assistant[\r\n]+Corrected browser reply$'
+    }
+    Click 'Remove chat excerpt'
     Assert-Idle 5
     Click 'Review follow-up'
     $null = Wait-Until 'existing question reviewed' { Find-Element 'Send reviewed request' $button }

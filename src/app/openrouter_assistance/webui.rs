@@ -67,6 +67,17 @@ fn reader_text(text: &str) -> String {
     display_safe(text).replace("\r\n", "\n").replace('\r', "\n")
 }
 
+impl From<api::Message> for Quoted {
+    fn from(item: api::Message) -> Self {
+        Self {
+            user: item.user,
+            text: reader_text(&item.text),
+            quote: Quote::Omit,
+            rendered: Default::default(),
+        }
+    }
+}
+
 impl Reader {
     const PER_PAGE: usize = 12;
 
@@ -82,16 +93,7 @@ impl Reader {
     }
 
     fn new(title: String, chat: Chat) -> Self {
-        let mut messages: Vec<_> = chat
-            .messages
-            .into_iter()
-            .map(|item| Quoted {
-                user: item.user,
-                text: reader_text(&item.text),
-                quote: Quote::Omit,
-                rendered: Default::default(),
-            })
-            .collect();
+        let mut messages: Vec<_> = chat.messages.into_iter().map(Quoted::from).collect();
         let mut remaining = openrouter::MAX_INPUT;
         for message in messages.iter_mut().rev().take(2) {
             if message.size() > remaining {
@@ -171,6 +173,7 @@ pub enum Action {
     ChooseProvider,
     Check(Arc<api::CreatedChat>),
     MarkRead(Arc<()>, bool),
+    RefreshReplies(Arc<()>),
     UseServer(Server),
     Prefer(Server, Option<String>, String),
     Close,
@@ -341,6 +344,10 @@ impl PageState {
                     Ok(Change::Preference(api::Profile { server, preferred }))
                 });
             }
+            return;
+        }
+        if let Action::RefreshReplies(ticket) = action {
+            self.refresh_replies(id, &ticket, ctx);
             return;
         }
         if let Action::MarkRead(ticket, read) = action {

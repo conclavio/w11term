@@ -74,7 +74,7 @@ fn serve_updates(
 ) {
     let mut chat: Value = serde_json::from_slice(exported).unwrap();
     chat["id"] = json!("fresh-chat");
-    for step in 0..6 {
+    for step in 0..10 {
         let expected = "GET /local/api/v1/chats/fresh-chat HTTP/1.1";
         let mut client = next_request(listener, deadline, expected);
         let (method, headers, body) = receive(&mut client);
@@ -102,6 +102,18 @@ fn serve_updates(
             5 => {
                 chat["chat"]["history"]["messages"]["b"]["content"] =
                     json!("Corrected browser reply");
+            }
+            6 => {}
+            7 => chat["run_ids"] = json!(["in-progress"]),
+            8 => {
+                chat["run_ids"] = json!([]);
+                let history = &mut chat["chat"]["history"];
+                history["currentId"] = json!("later");
+                history["messages"]["later"] = json!({"id":"later","parentId":"follow-up","role":"assistant","content":"Later browser reply","done":true});
+            }
+            9 => {
+                chat["chat"]["history"]["messages"]["b"]["content"] =
+                    json!("An edited earlier response");
             }
             _ => unreachable!(),
         }

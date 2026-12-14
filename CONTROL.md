@@ -4901,6 +4901,10 @@ Choose **Check for replies** beside **Open in browser**. Each click reads that o
 
 The reader shows user and assistant text added to the active branch since export. Check the messages you want and choose **Attach to follow-up** to keep your unsent question, or **Draft with selected messages** to start another analysis. Review and redact the text before sending. **Back to analysis** discards the selection. Checking or quoting messages leaves your place unchanged.
 
+While you’re selecting messages, use the circular arrow **Refresh replies** to check the same chat again. Finish searching or reviewing a selection first. The reader adds completed messages at the end and leaves them unchecked. Your checked messages and edited excerpts stay intact, even if you marked them as read for the next time you open the reader.
+
+If an earlier message changed, the current selection remains on screen. To load the updated conversation, return to the analysis and choose **Check for replies** again. That discards the reader’s selection.
+
 Choose **Mark 2 messages as read** to skip those two messages on the next check. The count covers all messages in this batch, including other pages and unchecked rows. The mark stays in this tab with the snapshot link. It changes neither your quote nor the chat on the server.
 
 Use **Clear read mark** to undo it, or **Show all since export** to reveal earlier messages and clear the mark. Revealed messages stay unchecked. Neither action makes a network request. If previously read messages were edited or replaced, the reader shows all replies since export again.
