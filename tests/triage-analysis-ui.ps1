@@ -101,6 +101,7 @@ try {
     $null = Wait-Until 'even a reload of the same file breaks the link' {
         (Find-Element $selector) -and !(Find-Element $attach $button) -and
             !(Find-Element 'Cited evidence') -and (Find-Element 'Attached triage sample') -and
-            (Find-Element 'Source report unavailable') -and !(Find-Element 'Show source report' $button)
+            (Find-Element 'Source report unavailable') -and !(Find-Element 'Show source report' $button) -and
+            !(Find-Element 'Link SSH pane' $button)
     }
 } finally { Close-FixtureApp $app }

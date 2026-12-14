@@ -87,7 +87,9 @@ impl PageState {
             && self.source_tab.is_none()
             && self.log_source.is_none()
             && self.comparison.is_none()
-            && self.report.upgrade().is_none()
+            // An expired report still owns the source label. Only a detached
+            // transcript has an empty Weak with no original allocation.
+            && self.report.ptr_eq(&std::sync::Weak::new())
     }
 
     fn change_link(&mut self, next: Option<(u64, u64)>) {
@@ -407,6 +409,20 @@ mod tests {
             formatted: Default::default(),
         });
         page
+    }
+
+    #[test]
+    fn an_expired_report_does_not_become_a_detached_transcript() {
+        let mut page = saved();
+        page.task = Some(Task::Triage);
+        assert!(page.linkable());
+        let original = performance::tests::report();
+        page.report = Arc::downgrade(&original);
+        assert!(!page.linkable());
+        drop(original);
+        assert!(!page.linkable());
+        page.link_edit(&Action::Open(0, 1), false);
+        assert!(page.link_picker.is_none());
     }
 
     fn choose(page: &mut PageState) -> (Arc<()>, Arc<()>) {
