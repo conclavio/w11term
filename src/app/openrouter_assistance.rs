@@ -37,6 +37,7 @@ mod redaction;
 mod source;
 mod suggestion;
 pub(super) mod syscalls;
+pub(super) mod triage_changes;
 mod webui;
 
 pub(super) const LABEL: &str = "OpenRouter assistance";
@@ -89,6 +90,7 @@ pub enum Action {
     AttachCpu(cpu::Target),
     InspectOutput(output::Target),
     InspectCpuChange(cpu_comparison::Citation),
+    InspectTriageChange(triage_changes::Citation),
     InspectComparedLog(log_comparison::Citation),
     AttachLogChange(log_comparison::Target),
     AttachCpuChange(cpu_comparison::Target),
@@ -263,6 +265,7 @@ enum Evidence {
         text: String,
     },
     CpuComparison(cpu_comparison::Source, String),
+    TriageComparison(triage_changes::Source, String),
     LogComparison(log_comparison::Source, String),
     Text(String),
     Command {
@@ -297,6 +300,7 @@ impl Evidence {
             Self::Text(text)
             | Self::LogEntry { text, .. }
             | Self::CpuComparison(_, text)
+            | Self::TriageComparison(_, text)
             | Self::LogComparison(_, text)
             | Self::Report(_, text)
             | Self::Interval(_, _, text)
@@ -447,6 +451,7 @@ pub(super) struct PageState {
     syscall_source: Option<syscalls::Source>,
     compared_logs: Option<log_comparison::Source>,
     cpu_comparison: Option<cpu_comparison::Source>,
+    triage_changes: Option<triage_changes::Source>,
     cpu_source: Option<cpu::Source>,
     log_source: Option<u64>,
     output_source: Option<output::Source>,
@@ -528,9 +533,14 @@ impl TerminalApp {
     pub(super) fn review_triage_comparison_with_openrouter(
         &mut self,
         evidence: String,
+        source: triage_changes::Source,
         ctx: &ComponentContext<Self>,
     ) {
-        self.show_openrouter(Task::TriageComparison, Evidence::Text(evidence), ctx);
+        self.show_openrouter(
+            Task::TriageComparison,
+            Evidence::TriageComparison(source, evidence),
+            ctx,
+        );
     }
 
     pub(super) fn last_command_target(&self) -> Option<CommandTarget> {
@@ -973,6 +983,10 @@ impl TerminalApp {
                 page.cpu_source = Some(cpu::Source::new(profile));
                 None
             }
+            Evidence::TriageComparison(source, _) => {
+                page.triage_changes = Some(source.clone());
+                None
+            }
             Evidence::CpuComparison(source, _) => {
                 page.cpu_comparison = Some(source.clone());
                 None
@@ -1147,7 +1161,12 @@ impl TerminalApp {
                 return;
             }
             Action::ShowReport(id, sequence, turns) => {
-                if !self.triage.open && self.report_conversation(*id, *sequence, *turns).is_some() {
+                let pair = self.tabs.active_id() == Some(*id)
+                    && matches!(self.tabs.active().map(|tab| &tab.page), Some(Page::OpenRouter(page))
+                        if page.sequence == *sequence && page.turns.len() == *turns && page.linked_pair(self).is_some());
+                if !self.triage.open
+                    && (pair || self.report_conversation(*id, *sequence, *turns).is_some())
+                {
                     self.reveal_report();
                 }
                 return;
@@ -1198,6 +1217,10 @@ impl TerminalApp {
             }
             Action::AttachLogChange(target) => {
                 self.attach_log_change(*target);
+                return;
+            }
+            Action::InspectTriageChange(citation) => {
+                self.inspect_triage_change(*citation);
                 return;
             }
             Action::InspectCpuChange(citation) => {
@@ -2840,22 +2863,25 @@ impl PageState {
                     target.restore_button(ctx),
                 ));
         }
-        if let Some(control) = link {
-            return with_source(heading, control);
-        }
-        if self.task == Some(Task::Triage) && self.conversation_visible() {
+        if (self.task == Some(Task::Triage) && link.is_none() || self.triage_changes.is_some())
+            && self.conversation_visible()
+        {
             let linked = app
                 .triage
                 .report_source()
-                .is_some_and(|report| self.linked_report(report));
+                .is_some_and(|report| self.linked_report(report))
+                || self.linked_pair(app).is_some();
             if linked && app.triage.open {
-                return heading.into();
+                return match link {
+                    Some(control) => with_source(heading, control),
+                    None => heading.into(),
+                };
             }
             let source: View = if linked {
                 let sequence = self.sequence;
                 let turns = self.turns.len();
                 Button::new()
-                    .grid_column(1)
+                    .grid_column(2)
                     .style(ButtonStyle::Subtle)
                     .horizontal_alignment(HorizontalAlignment::Right)
                     .automation_name("Show source report")
@@ -2865,14 +2891,20 @@ impl PageState {
                     .content("Show source report")
             } else {
                 TextBlock::new()
-                    .grid_column(1)
+                    .grid_column(2)
                     .horizontal_alignment(HorizontalAlignment::Right)
                     .vertical_alignment(VerticalAlignment::Center)
                     .text("Source report unavailable")
                     .text_trimming(TextTrimming::CharacterEllipsis)
                     .into()
             };
-            return with_source(heading, source);
+            return Grid::new()
+                .columns([GridLength::Auto, GridLength::STAR, GridLength::Auto])
+                .column_spacing(6.0)
+                .children((heading, link.unwrap_or_else(View::empty), source));
+        }
+        if let Some(control) = link {
+            return with_source(heading, control);
         }
         let Some((pane, generation)) = self.pane.filter(|_| self.pending.is_none()) else {
             return heading.into();

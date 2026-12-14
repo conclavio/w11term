@@ -1,5 +1,5 @@
 use super::*;
-use crate::app::openrouter_assistance::clip;
+use crate::app::openrouter_assistance::{clip, triage_changes::Source};
 use std::fmt::Write as _;
 use w11term::triage_comparison::{
     Change, Filter, ProcessIntervals, SIDES, check_complete, check_status, coverage_summary,
@@ -24,6 +24,33 @@ pub struct Comparison {
     swapped: bool,
     intervals_expanded: bool,
     selected_interval: Option<usize>,
+}
+
+impl Panel {
+    pub(in crate::app) fn matches_pair(&self, source: &Source) -> bool {
+        self.pending.is_none()
+            && self
+                .comparison
+                .as_ref()
+                .is_some_and(|view| source.matches(&view.visit, view.swapped))
+    }
+
+    pub(in crate::app) fn focus_change(&mut self, scope: Scope, index: usize) {
+        let Some(view) = &mut self.comparison else {
+            return;
+        };
+        if view.model.scope() != scope {
+            view.model = Arc::new(view.model.with_scope(scope));
+        }
+        view.selected = Some(index);
+        view.selected_interval = None;
+        view.refresh_visible();
+        if view.selected != Some(index) {
+            view.filter = Filter::default();
+            view.selected = Some(index);
+            view.refresh_visible();
+        }
+    }
 }
 
 impl Comparison {
@@ -195,7 +222,8 @@ impl Comparison {
         StackPanel::new().spacing(4.0).keyed_children(fields)
     }
 
-    pub fn openrouter_preview(&self) -> String {
+    pub(super) fn openrouter_preview(&self) -> (String, Source) {
+        let mut source = Source::new(&self.visit, self.swapped, self.model.scope());
         let mut preview = String::from("Linux performance triage comparison\n\n");
         let endpoint_matches = self.model.same_endpoint();
         preview.push_str(if endpoint_matches {
@@ -267,11 +295,15 @@ impl Comparison {
         if self.visible.is_empty() {
             let _ = writeln!(preview, "{}", self.model.empty_result_message());
         }
-        for &index in self.visible.iter() {
+        for index in self.selected.into_iter().chain(
+            self.visible
+                .iter()
+                .copied()
+                .filter(|&i| Some(i) != self.selected),
+        ) {
             let change = &self.model.changes()[index];
             let probe = &self.model.reports()[0].target.probes[change.probe];
-            let _ = writeln!(
-                preview,
+            let metric = format!(
                 "{} · {}: Before {} · After {}{}",
                 probe.id,
                 self.model.title(change),
@@ -282,8 +314,12 @@ impl Comparison {
                     .as_ref()
                     .map_or_else(String::new, |delta| format!(" · {delta}")),
             );
+            if !source.append(&mut preview, index, &metric) {
+                preview.push_str("[Additional rows omitted from this preview]\n");
+                break;
+            }
         }
-        preview
+        (preview, source)
     }
 
     pub fn fields(

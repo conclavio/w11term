@@ -1,11 +1,6 @@
 use super::*;
 
-#[test]
-#[ignore = "reviews and attaches selected triage evidence with a local provider"]
-fn native_triage_sample_follows_the_reviewed_report() {
-    let state = tempfile::tempdir().unwrap();
-    let dir = state.path();
-    fs::write(dir.join("profiles.json"), br#"{"profiles":{}}"#).unwrap();
+fn sample_report() -> Value {
     let ids = [
         "uptime", "dmesg", "vmstat", "mpstat", "pidstat", "iostat", "free", "sar-dev", "sar-tcp",
         "top",
@@ -33,12 +28,74 @@ fn native_triage_sample_follows_the_reviewed_report() {
             })
         })
         .collect();
-    let report = json!({
+    json!({
         "version": 1,
         "target": { "connection_generation": 1, "host": "private-host", "user": "private-user", "port": 22,
             "host_key_fingerprint": "SHA256:fixture", "deadline_seconds": 60, "max_bytes_per_stream": 16384, "probes": probes },
         "collection": {"started_unix_ms":1,"finished_unix_ms":2,"supervisor_status":0,"samples":samples}
+    })
+}
+
+#[test]
+#[ignore = "inspects paired Linux performance evidence with a loopback provider"]
+fn native_triage_comparison_links_require_the_reviewed_pair_and_order() {
+    let state = tempfile::tempdir().unwrap();
+    let dir = state.path();
+    fs::write(dir.join("profiles.json"), br#"{"profiles":{}}"#).unwrap();
+    for (filename, reading) in [("before.json", "36 20.0"), ("after.json", "88 105.0")] {
+        let mut report = sample_report();
+        report["collection"]["samples"][4]["stdout"]["text"] = json!(format!(
+            "08:59:58 UID PID %CPU Command\n08:59:59 0 77 160.0 root worker\n08:59:59 1000 32 40.0 render worker\n09:00:01 1000 {reading} render worker\n09:00:02 0 77 150.0 root worker\n"
+        ));
+        fs::write(dir.join(filename), serde_json::to_vec(&report).unwrap()).unwrap();
+    }
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    fs::write(
+        dir.join("port"),
+        listener.local_addr().unwrap().port().to_string(),
+    )
+    .unwrap();
+    let root = dir.to_path_buf();
+    let server = std::thread::spawn(move || {
+        let (mut client, _) = listener.accept().unwrap();
+        assert!(root.join("approved").is_file());
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let (method, _, body) = receive(&mut client);
+        assert_eq!(method, "POST /api/v1/chat/completions HTTP/1.1");
+        let request: Value = serde_json::from_slice(&body).unwrap();
+        let turns = request["messages"].as_array().unwrap();
+        let text = turns[1]["content"].as_str().unwrap();
+        assert!(turns[0]["content"].as_str().unwrap().contains("[triage:N]"));
+        assert!(
+            text.contains("[triage:1] pidstat · render worker") && text.contains("+65.0 pp"),
+            "{text}"
+        );
+        for hidden in [
+            "root worker",
+            "private-",
+            "unrelated data",
+            "SHA256:fixture",
+            ".json",
+        ] {
+            assert!(!text.contains(hidden), "{hidden}");
+        }
+        let reply = "See [triage:1] [triage:2] [triage:01] [triage:1] [triage:999]";
+        let body = json!({"choices":[{"message":{"content":reply}}]}).to_string();
+        write!(client,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
     });
+    super::super::drive_gui("triage-changes-ui.ps1", dir);
+    server.join().unwrap();
+}
+
+#[test]
+#[ignore = "reviews and attaches selected triage evidence with a local provider"]
+fn native_triage_sample_follows_the_reviewed_report() {
+    let state = tempfile::tempdir().unwrap();
+    let dir = state.path();
+    fs::write(dir.join("profiles.json"), br#"{"profiles":{}}"#).unwrap();
+    let report = sample_report();
     fs::write(
         dir.join("sample.json"),
         serde_json::to_vec(&report).unwrap(),

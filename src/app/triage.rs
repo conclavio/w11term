@@ -724,8 +724,8 @@ impl TerminalApp {
             if self.triage.pending.is_none()
                 && let Some(comparison) = &self.triage.comparison
             {
-                let evidence = comparison.openrouter_preview();
-                self.review_triage_comparison_with_openrouter(evidence, ctx);
+                let (evidence, source) = comparison.openrouter_preview();
+                self.review_triage_comparison_with_openrouter(evidence, source, ctx);
             }
             return;
         }

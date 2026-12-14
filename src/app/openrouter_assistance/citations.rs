@@ -156,6 +156,13 @@ impl PageState {
                     ctx.callback(move |_| message(Action::InspectSyscall(citation))),
                 );
             }
+        } else if self.task == Some(Task::TriageComparison) {
+            for citation in self.triage_citations(id, app) {
+                add(
+                    format!("triage change {}", citation.number),
+                    ctx.callback(move |_| message(Action::InspectTriageChange(citation))),
+                );
+            }
         } else if self.task == Some(Task::CpuComparison) {
             for citation in self.cpu_change_citations(id, app) {
                 add(
@@ -225,6 +232,8 @@ impl PageState {
             "Open the original local log, including any redacted text. Before and After use the order in the reviewed request."
         } else if self.task == Some(Task::SyscallComparison) {
             "Open the original comparison at this change. A pair link selects the reviewed calls. Local records can include details removed from the request."
+        } else if self.task == Some(Task::TriageComparison) {
+            "Open both original readings locally. A filter that hides the cited row will be cleared. Swap back to the reviewed order to restore links."
         } else if self.task == Some(Task::CpuComparison) {
             "Select the original row in the CPU comparison. The local profile includes names you may have redacted."
         } else if self.task == Some(Task::CpuProfile) {
