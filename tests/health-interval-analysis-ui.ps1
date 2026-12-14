@@ -140,6 +140,10 @@ try {
     $null = Wait-Until 'latest is a valid zero offset' { Find-Element $latest $button }
     Click 'Use interval as baseline'
     Click $inspect
+    Click 'Show pressure stalls'
+    $null = Wait-Until 'the oldest sample shows zero I/O pressure' {
+        Find-Element "Pressure interval history${dot}I/O${dot}Some 0.00%${dot}Full 0.00%"
+    }
     (Wait-CheckBox 'Changes only' Off).Toggle()
     (Wait-CheckBox 'Full range' Off).Toggle()
     $attachRange = "Attach full range${dot}Latest ${arrow} ${minus}20 s"
@@ -149,12 +153,16 @@ try {
             (Find-Element "Plotted range${dot}4 of 5 sampled")
     }
     Click $attachRange
-    $middle = "Range${dot}15 s before latest [interval:15]${dot}CPU 70%${dot}CPU 1 70%"
+    $middle = "Range${dot}15 s before latest [interval:15]${dot}CPU 70%${dot}CPU 1 70%${dot}PSI I/O some 9.75%"
     $null = Wait-Until 'range preview retains intermediate peaks, filters and gaps in chronological order' {
         $text = Get-Draft
         $text -and $text.Contains($middle) -and $text.Contains("Gap${dot}5 s before latest") -and
-            $text -notmatch 'RAM|Interface|private|2026-01|\[interval:5\]' -and
+            $text -notmatch 'PSI I/O full|RAM|Interface|private|2026-01|\[interval:5\]' -and
             !(Find-Element 'Send reviewed request' $button)
+    }
+    Click 'Hide pressure stalls'
+    $null = Wait-Until 'closing the pressure chart keeps the reviewed excerpt' {
+        (Find-Element 'Show pressure stalls' $button) -and (Get-Draft).Contains($middle)
     }
     Click 'Clear interval baseline'
     $null = Wait-Until 'the range remains staged after the pin is cleared' {
@@ -173,6 +181,10 @@ try {
     Click "Inspect interval${dot}15 s before latest${dot}$middleTime"
     $null = Wait-Until 'the link opens the cited intermediate reading' {
         Find-Element "CPU core history${dot}CPU 1${dot}70%${dot}Host 70%"
+    }
+    Click 'Show pressure stalls'
+    $null = Wait-Until 'the same interval contains the cited I/O spike' {
+        Find-Element "Pressure interval history${dot}I/O${dot}Some 9.75%${dot}Full 0.00%"
     }
     $null = Control @('open-diagnostic','--window',"$windowId",'--kind','health-history','--file',(Join-Path $State 'private-health.json'))
     Set-NativeExpansion 'Inspect interval' $true

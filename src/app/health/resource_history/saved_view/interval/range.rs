@@ -2,7 +2,10 @@
 //! whereas a missing device in an otherwise sampled bucket is a source change.
 use super::*;
 use std::io::{self, Write};
+use timeline::Measure;
 use w11term::diagnostic_text::markdown_literal;
+
+const PSI_NOTE: &str = "PSI (pressure stall information) shows peaks of 10 s averages. Adjacent windows can overlap. Some means at least one task stalled. Full means all non-idle tasks stalled.";
 
 struct Column {
     age: u64,
@@ -16,7 +19,7 @@ struct Row {
     peak: String,
     peak_column: usize,
     seen: usize,
-    percent: bool,
+    measure: Measure,
     readings: Vec<Option<u64>>,
 }
 
@@ -26,14 +29,16 @@ pub(super) struct Summary {
     sources: Vec<String>,
 }
 
-fn value(n: u64, half: bool, percent: bool) -> String {
+fn value(n: u64, half: bool, measure: Measure) -> String {
     let fraction = if half { ".5" } else { "" };
-    if percent {
-        format!("{n}{fraction}%")
-    } else if n < 1024 {
-        format!("{n}{fraction} B/s")
-    } else {
-        format!("{}/s", bytes(n))
+    match measure {
+        Measure::Percent => format!("{n}{fraction}%"),
+        // Inputs have two decimal places. Even-sized ranges can have a
+        // median halfway between consecutive hundredths of one percent.
+        Measure::Pressure if half => format!("{}5%", pressure_decimal(n)),
+        Measure::Pressure => pressure_percent(n),
+        Measure::BytesPerSecond if n < 1024 => format!("{n}{fraction} B/s"),
+        Measure::BytesPerSecond => format!("{}/s", bytes(n)),
     }
 }
 
@@ -64,7 +69,7 @@ impl Summary {
         }
         let mut rows = Vec::new();
         let mut sources = Vec::new();
-        let mut add = |name: &str, percent: bool, read: &dyn Fn(&Slot) -> Option<u64>| {
+        let mut add = |name: &str, measure: Measure, read: &dyn Fn(&Slot) -> Option<u64>| {
             let readings: Vec<_> = slots.iter().map(|slot| slot.and_then(read)).collect();
             let mut points: Vec<_> = readings
                 .iter()
@@ -86,32 +91,45 @@ impl Summary {
             let b = points[seen / 2].0;
             rows.push(Row {
                 name: name.into(),
-                median: value(a.midpoint(b), (a ^ b) & 1 != 0, percent),
-                peak: value(peak, false, percent),
+                median: value(a.midpoint(b), (a ^ b) & 1 != 0, measure),
+                peak: value(peak, false, measure),
                 peak_column,
                 seen,
-                percent,
+                measure,
                 readings,
             });
         };
-        add("CPU", true, &|s| s.total.map(u64::from));
+        add("CPU", Measure::Percent, &|s| s.total.map(u64::from));
         if let Some(id) = charted.core {
-            add(&format!("CPU {id}"), true, &|s| {
+            add(&format!("CPU {id}"), Measure::Percent, &|s| {
                 s.cores.get(&id).copied().map(u64::from)
             });
         }
-        add("RAM", true, &|s| s.memory.ram.map(u64::from));
+        add("RAM", Measure::Percent, &|s| s.memory.ram.map(u64::from));
+        if let Some(resource) = charted.stalls {
+            for i in resource.metrics() {
+                add(
+                    &format!("PSI {}", pressure::METRICS[i]),
+                    Measure::Pressure,
+                    &|s| s.pressure[i].map(u64::from),
+                );
+            }
+        }
         if let Some(id) = charted.link {
             sources.push(link_title(id, &display(&String::from_utf8_lossy(&id.name))));
-            add("RX", false, &|s| Some(s.network.get(id)?.0));
-            add("TX", false, &|s| Some(s.network.get(id)?.1));
+            add("RX", Measure::BytesPerSecond, &|s| {
+                Some(s.network.get(id)?.0)
+            });
+            add("TX", Measure::BytesPerSecond, &|s| {
+                Some(s.network.get(id)?.1)
+            });
         }
         if let Some(id) = charted.disk {
             sources.push(disk_title(id, &display(&String::from_utf8_lossy(&id.name))));
-            add("Read", false, &|s| {
+            add("Read", Measure::BytesPerSecond, &|s| {
                 Some(s.block.get(id)?.read_bytes_per_second)
             });
-            add("Write", false, &|s| {
+            add("Write", Measure::BytesPerSecond, &|s| {
                 Some(s.block.get(id)?.write_bytes_per_second)
             });
         }
@@ -120,6 +138,10 @@ impl Summary {
             rows,
             sources,
         })
+    }
+
+    fn has_pressure(&self) -> bool {
+        self.rows.iter().any(|row| row.measure == Measure::Pressure)
     }
 
     fn title(&self) -> String {
@@ -198,6 +220,9 @@ impl Summary {
             return;
         }
         lines.push("Interval peaks in chronological order. A dash means unavailable. Each series tracks the same source across the range.".into());
+        if self.has_pressure() {
+            lines.push(PSI_NOTE.into());
+        }
         for (i, column) in self.columns.iter().enumerate() {
             if !column.sampled {
                 lines.push(format!("Gap · {} s before latest", column.age));
@@ -215,8 +240,8 @@ impl Summary {
                 .iter()
                 .map(|row| {
                     let reading = match row.readings[i] {
-                        Some(n) if row.percent => format!("{n}%"),
-                        Some(n) => format!("{n} B/s"),
+                        Some(n) if row.measure == Measure::BytesPerSecond => format!("{n} B/s"),
+                        Some(n) => value(n, false, row.measure),
                         None => "–".into(),
                     };
                     format!("{} {reading}", row.name)
@@ -236,6 +261,9 @@ impl Summary {
             output,
             "Median and highest interval peaks, excluding gaps. Ties show the latest occurrence.\n"
         )?;
+        if self.has_pressure() {
+            writeln!(output, "{PSI_NOTE}\n")?;
+        }
         for source in &self.sources {
             writeln!(output, "- {}", markdown_literal(source))?;
         }
@@ -277,6 +305,60 @@ mod tests {
     }
 
     #[test]
+    fn pressure_range_respects_the_plot_filter_and_half_hundredths() {
+        let mut history = History::default();
+        let start = Instant::now();
+        for (i, points) in [(0, 0), (1, 2), (3, 1), (4, 0)] {
+            history.advance(start + POLL * i, 100 + u64::from(i) * 5);
+            history.add(
+                Some(30),
+                std::iter::empty(),
+                MemoryUsage {
+                    ram: None,
+                    swap: None,
+                },
+            );
+            let slot = history.current_slot().unwrap();
+            slot.pressure = [
+                Some(0),
+                Some(500),
+                None,
+                Some(points),
+                (i != 3).then_some(0),
+            ];
+        }
+        let window = history.window();
+        let mut charted = Charted::default();
+        for stalls in [None, Some(timeline::Stalls::Memory)] {
+            charted.stalls = stalls;
+            let summary = Summary::new(&window, inspect(), &charted).unwrap();
+            assert!(summary.rows.is_empty());
+            let mut lines = Vec::new();
+            summary.append_review(&mut lines);
+            assert!(!lines.join("\n").contains("PSI"));
+        }
+        charted.stalls = Some(timeline::Stalls::Io);
+        let summary = Summary::new(&window, inspect(), &charted).unwrap();
+        assert_eq!(summary.rows.len(), 2);
+        let some = &summary.rows[0];
+        assert_eq!(
+            (&*some.name, &*some.median, &*some.peak, some.peak_column),
+            ("PSI I/O some", "0.005%", "0.02%", 1)
+        );
+        assert_eq!(summary.rows[1].seen, 3);
+        let mut lines = Vec::new();
+        summary.append_review(&mut lines);
+        let review = lines.join("\n");
+        assert!(review.contains("PSI I/O some 0.01% · PSI I/O full –"));
+        assert!(!review.contains("Memory"));
+        let mut markdown = Vec::new();
+        summary.write(&mut markdown).unwrap();
+        let markdown = String::from_utf8(markdown).unwrap();
+        assert!(markdown.contains(PSI_NOTE));
+        assert!(markdown.contains("| PSI I/O some | 0.005% | 0.02% |"));
+    }
+
+    #[test]
     fn changes_keep_transient_peaks_and_source_gaps_in_either_direction() {
         let mut history = History::default();
         let start = Instant::now();
@@ -287,6 +369,7 @@ mod tests {
         });
         let mut focus = Charted {
             core: Some(12),
+            stalls: None,
             disk: Some(&disks[0]),
             link: None,
         };

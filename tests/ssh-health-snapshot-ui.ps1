@@ -766,6 +766,8 @@ try {
     $steady = "TX${dot}Median 0 B/s${dot}Peak 0 B/s${dot}Latest${dot}$latestLabel${dot}Seen 2/3"
     $null = Wait-Until 'the range keeps gaps, idle directions, local dates and replacement device coverage' {
         (Find-Element "Plotted range${dot}2 of 3 sampled") -and
+            (Find-Element "PSI I/O some${dot}Median 6.125%${dot}Peak 9.75%${dot}10 s before latest${dot}$olderLabel${dot}Seen 2/3") -and
+            (Find-Element "PSI I/O full${dot}Median 0.625%${dot}Peak 1.25%${dot}10 s before latest${dot}$olderLabel${dot}Seen 2/3") -and
             (Find-Element "RAM${dot}Median 49.5%${dot}Peak 74%${dot}10 s before latest${dot}$olderLabel${dot}Seen 2/3") -and
             (Find-Element "Read${dot}Median 4.0 KiB/s${dot}Peak 4.0 KiB/s${dot}Latest${dot}$latestLabel${dot}Seen 1/3") -and
             (Find-Element $steady)
@@ -798,6 +800,8 @@ try {
         !$intervalText.Contains("After${dot}Latest interval${dot}$latestStamp") -or
         !$intervalText.Contains("Scope${dot}Changes only") -or
         !$intervalText.Contains("Plotted range${dot}2 of 3 sampled") -or
+        !$intervalText.Contains("| PSI I/O some | 6.125% | 9.75% | 10 s before latest${dot}$olderLabel | 2/3 |") -or
+        !$intervalText.Contains("| PSI I/O full | 0.625% | 1.25% | 10 s before latest${dot}$olderLabel | 2/3 |") -or
         !$intervalText.Contains("| RAM | 49.5% | 74% | 10 s before latest${dot}$olderLabel | 2/3 |") -or
         !$intervalText.Contains("| RX | 6.0 KiB/s | 8.0 KiB/s | Latest${dot}$latestLabel | 2/3 |") -or
         $intervalText.Contains('| TX |') -or

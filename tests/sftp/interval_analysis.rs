@@ -35,7 +35,7 @@ fn native_health_interval_review_freezes_only_the_chosen_measurements() {
                 "peaks": sample.map(|(_, cpu)| json!({
                     "cpu": {"total_percent":cpu, "logical_cpus":logical},
                     "memory": {"ram_used_percent":65},
-                    "pressure": {"window_seconds":10},
+                    "pressure": {"window_seconds":10, "io_some_percent":if i == 20 {9.75} else {0.0}, "io_full_percent":0.0},
                     "network": {"interfaces":[{
                         "name":"private0", "ifindex":2,
                         "receive_bytes_per_second":1024, "transmit_bytes_per_second":0
@@ -164,6 +164,8 @@ fn native_health_interval_review_freezes_only_the_chosen_measurements() {
         assert_eq!(conversation[7]["role"], "user");
         let range = conversation[7]["content"].as_str().unwrap();
         assert!(range.contains("Plotted range · 4 of 5 sampled"));
+        assert!(range.contains("peaks of 10 s averages"));
+        assert!(!range.contains("PSI I/O full"));
         let samples = range
             .lines()
             .filter(|line| line.starts_with("Range · ") || line.starts_with("Gap · "))
@@ -171,11 +173,11 @@ fn native_health_interval_review_freezes_only_the_chosen_measurements() {
         assert_eq!(
             samples,
             [
-                "Range · 20 s before latest [interval:20] · CPU 15% · CPU 1 15%",
-                "Range · 15 s before latest [interval:15] · CPU 70% · CPU 1 70%",
-                "Range · 10 s before latest [interval:10] · CPU 0% · CPU 1 0%",
+                "Range · 20 s before latest [interval:20] · CPU 15% · CPU 1 15% · PSI I/O some 0.00%",
+                "Range · 15 s before latest [interval:15] · CPU 70% · CPU 1 70% · PSI I/O some 9.75%",
+                "Range · 10 s before latest [interval:10] · CPU 0% · CPU 1 0% · PSI I/O some 0.00%",
                 "Gap · 5 s before latest",
-                "Range · Latest interval [interval:0] · CPU 85% · CPU 1 49%",
+                "Range · Latest interval [interval:0] · CPU 85% · CPU 1 49% · PSI I/O some 0.00%",
             ]
         );
         for hidden in [

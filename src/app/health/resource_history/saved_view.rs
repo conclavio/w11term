@@ -372,6 +372,7 @@ impl IntervalReview {
 #[derive(Default)]
 struct Charted<'a> {
     core: Option<u32>,
+    stalls: Option<timeline::Stalls>,
     link: Option<&'a network::InterfaceId>,
     disk: Option<&'a disk::Device>,
 }
@@ -380,6 +381,7 @@ impl Loaded {
     fn charted(&self) -> Charted<'_> {
         Charted {
             core: self.sources.core,
+            stalls: self.sources.stalls,
             link: self.sources.link.and_then(|i| self.links.get(i)),
             disk: self.sources.disk.and_then(|i| self.disks.get(i)),
         }

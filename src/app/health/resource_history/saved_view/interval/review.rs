@@ -220,6 +220,7 @@ mod tests {
         let latest = window.measured.last().unwrap();
         let focus = || Charted {
             core: Some(1),
+            stalls: None,
             link: latest.network.keys().next(),
             disk: latest.block.keys().next(),
         };
@@ -308,6 +309,7 @@ mod tests {
         };
         let focus = Charted {
             core: Some(u32::MAX),
+            stalls: Some(timeline::Stalls::Memory),
             link: latest.network.keys().next(),
             disk: latest.block.keys().next(),
         };
@@ -318,6 +320,7 @@ mod tests {
             text.len()
         );
         assert_eq!(text.matches("Range · ").count(), SLOTS);
+        assert_eq!(text.matches("PSI Memory full 100.00%").count(), SLOTS);
         assert!(!text.contains("secret"));
         assert!(text.contains("Write 18446744073709551615 B/s"));
     }
@@ -392,6 +395,7 @@ mod tests {
         };
         let focus = Charted {
             core: Some(0),
+            stalls: None,
             link: Some(&link(2)),
             disk: Some(&disk(1)),
         };
@@ -422,6 +426,7 @@ mod tests {
         let latest = window.measured.last().unwrap();
         let focus = Charted {
             core: Some(31),
+            stalls: None,
             link: latest.network.keys().next(),
             disk: latest.block.keys().next(),
         };
