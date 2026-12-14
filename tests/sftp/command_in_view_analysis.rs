@@ -18,6 +18,14 @@ async fn native_scrollback_command_analysis_uses_only_the_chosen_capture() {
     }
     history.push_str(concat!(
         "older offscreen detail\x1b]133;D;23\x07\r\n",
+        "\x1b]133;C;cmdline_url=retry%20--private-argument\x07",
+        "retry detail \x1b[8mhidden-secret\x1b[28m end\r\n",
+    ));
+    for i in 0..70 {
+        history.push_str(&format!("retry row {i}\r\n"));
+    }
+    history.push_str(concat!(
+        "retry end\x1b]133;D;7\x07\r\n",
         "\x1b]133;C;cmdline_url=test%20--last\x07",
         "newest success\x1b]133;D;0\x07\r\n",
         "ssh-live-tail\r\n",
@@ -35,10 +43,20 @@ async fn native_scrollback_command_analysis_uses_only_the_chosen_capture() {
     drive_approved_reviews(
         dir,
         "command-in-view-analysis-ui.ps1",
-        ["Earlier command received"],
-        |_, request| {
+        ["Earlier command received", "Retry received"],
+        |index, request| {
             let messages = request["messages"].as_array().unwrap();
-            assert_eq!(messages.len(), 3);
+            assert_eq!(messages.len(), if index == 0 { 3 } else { 6 });
+            if index == 0 {
+                assert!(!request.to_string().contains("retry detail"));
+            } else {
+                assert_eq!(messages[3]["content"], "Earlier command received");
+                let attached = messages[4]["content"].as_str().unwrap();
+                assert!(attached.contains("retry detail") && attached.contains("retry end"));
+                assert!(attached.contains("exit 7"));
+                assert!(!attached.contains("older failure"));
+                assert_eq!(messages[5]["content"], "What happened on the retry?");
+            }
             let evidence = messages[1]["content"].as_str().unwrap();
             assert!(evidence.contains("exit 23") && evidence.contains("older offscreen detail"));
             assert!(evidence.contains("earlier [edited]"));

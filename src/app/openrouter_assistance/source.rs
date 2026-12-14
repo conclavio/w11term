@@ -14,7 +14,7 @@ pub enum Choice {
 // back to the latest command if this capture is evicted or the pane reconnects.
 #[derive(Clone, Copy)]
 pub(super) struct Scrollback {
-    link: CommandLink,
+    pub(super) link: CommandLink,
     active: bool,
 }
 

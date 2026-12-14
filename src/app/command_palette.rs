@@ -354,6 +354,7 @@ pub enum CommandId {
     ExplainViewport(Option<clipboard_paste::Origin>),
     ExplainLast(Option<openrouter_assistance::CommandTarget>),
     AttachLast(Option<openrouter_assistance::FollowUpTarget>),
+    AttachInView(openrouter_assistance::FollowUpTarget),
     AttachReviewed(Option<openrouter_assistance::FollowUpTarget>),
     AttachSelected(Option<openrouter_assistance::ConversationTarget>),
     PaneImage(Option<u64>, text_export::ImageDestination),
@@ -1499,6 +1500,14 @@ impl TerminalApp {
             enabled: pane.is_some() && self.export.pending.is_none(),
         });
         let frame = live.map(|tab| tab.session.frames.load());
+        if let Some(target) = self.scrollback_follow_up() {
+            rows.push(Row {
+                id: CommandId::AttachInView(target),
+                label: "Attach command in view to OpenRouter follow-up".into(),
+                chord: String::new(),
+                enabled: true,
+            });
+        }
         let document_origin = self.sftp_document_origin();
         for (view, label) in [
             (DocumentView::File, "Preview SFTP file…"),
@@ -2294,6 +2303,9 @@ impl TerminalApp {
             CommandId::ExplainLast(target) => target.map_or(Message::ControlIdle, |target| {
                 Message::OpenRouter(openrouter_assistance::Action::ExplainLast(target))
             }),
+            CommandId::AttachInView(target) => {
+                Message::OpenRouter(openrouter_assistance::Action::AttachInView(target))
+            }
             CommandId::AttachLast(target) => target.map_or(Message::ControlIdle, |target| {
                 Message::OpenRouter(openrouter_assistance::Action::AttachLast(target))
             }),

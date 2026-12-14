@@ -12,20 +12,22 @@ $providerKey = 'sk-or-v1-w11term-fixture'
 $preview = 'OpenRouter request preview'
 $question = 'Question or context (optional)'
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh','--cols','120','--rows','30') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
+function Set-ReviewPosition([double]$Percent, [string]$Marker) {
+    $document = Wait-Until 'SSH document after leaving analysis' {
+        Find-Element ('Terminal ' + [char]0xb7 + ' palette-ssh') ([System.Windows.Automation.ControlType]::Document)
+    }
+    $document.GetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern).SetScrollPercent(-1, $Percent)
+    $null = Wait-Until "visible text '$Marker'" {
+        $document.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).GetVisibleRanges()[0].GetText(-1).Contains($Marker)
+    }
+}
 try {
     $window = Wait-AnalysisWindow
     $null = Wait-Until 'control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
     $pane = (Sessions | Where-Object label -eq 'palette-ssh').id
     Wait-Focus $pane
     Wait-Text $pane 'ssh-live-tail'
-    $document = Wait-Until 'SSH document' {
-        Find-Element ('Terminal ' + [char]0xb7 + ' palette-ssh') ([System.Windows.Automation.ControlType]::Document)
-    }
-    $scroll = $document.GetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern)
-    $scroll.SetScrollPercent(-1, 0)
-    $null = Wait-Until 'viewport starts above the earlier failure' {
-        $document.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).GetVisibleRanges()[0].GetText(-1).Contains('private-outside-command')
-    }
+    Set-ReviewPosition 0 'private-outside-command'
     Run-Palette 'Explain visible pane with OpenRouter' -Enter
     $null = Wait-Until 'the viewport includes the surrounding text' {
         $body = Read-AnalysisField $preview
@@ -74,8 +76,34 @@ try {
     $null = Wait-Until 'only the earlier command was submitted' {
         (Find-Element 'Earlier command received') -and !(Find-Element 'Command in view' $button)
     }
+    Set-Field 'Ask a follow-up' 'What happened on the retry?'
+    Click 'Review follow-up'
+    $null = Wait-Until 'existing approval before attaching more output' { Find-Element 'Send reviewed request' $button }
     Click "Go to source pane $pane"
     Wait-Focus $pane
+    Set-ReviewPosition 70 'retry row'
+    Run-Palette 'Attach command in view to OpenRouter follow-up' -Enter
+    $null = Wait-Until 'the scrolled retry preserves the question and revokes prior approval' {
+        $body = Read-AnalysisField $preview
+        $body.Contains('exit 7') -and $body.Contains('retry detail') -and
+            $body -notmatch 'private-|hidden-secret|older failure|newest success' -and
+            (Read-AnalysisField 'Ask a follow-up') -ceq 'What happened on the retry?' -and
+            !(Find-Element 'Send reviewed request' $button)
+    }
+    Click 'Include command line'
+    $null = Wait-Until 'the command belongs to the retry' {
+        (Read-AnalysisField $preview).Contains('retry --private-argument')
+    }
+    Click 'Remove command line'
+    $null = Wait-Until 'retry arguments removed' { !(Read-AnalysisField $preview).Contains('private-argument') }
+    Click 'Review follow-up'
+    $null = Wait-Until 'reviewed the attached command' { Find-Element 'Send reviewed request' $button }
+    [IO.File]::WriteAllText((Join-Path $State 'approved-1'), '')
+    Click 'Send reviewed request'
+    $null = Wait-Until 'received a reply in the original conversation' { Find-Element 'Retry received' }
+    Click "Go to source pane $pane"
+    Wait-Focus $pane
+    Set-ReviewPosition 0 'private-outside-command'
     Press-Key 0x7c # F13 opens a fresh draft for the visible command.
     $null = Wait-Until 'shortcut previews only the scrolled capture, without previous edits or approval' {
         $body = Read-AnalysisField $preview

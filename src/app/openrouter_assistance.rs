@@ -127,6 +127,7 @@ pub enum Action {
     ExplainLast(CommandTarget),
     Source(TabId, u64, source::Request),
     AttachLast(FollowUpTarget),
+    AttachInView(FollowUpTarget),
     AttachReviewed(FollowUpTarget),
     AttachReviewedHere(FollowUpTarget),
     DismissReviewed(TabId, u64, w11term::events::PromptToken),
@@ -617,6 +618,12 @@ impl TerminalApp {
         })
     }
 
+    pub(super) fn scrollback_follow_up(&self) -> Option<FollowUpTarget> {
+        let (origin, frame) = self.openrouter_viewport()?;
+        let link = source::Scrollback::older(&frame, None)?.link;
+        self.follow_up_target(Some((origin, link.id)))
+    }
+
     pub(super) fn reviewed_follow_up(&self) -> Option<FollowUpTarget> {
         self.reviewed_capture().map(|(target, _)| target)
     }
@@ -750,29 +757,38 @@ impl TerminalApp {
         self.activate(ctx);
     }
 
-    fn attach_from_terminal(&mut self, target: FollowUpTarget, ctx: &ComponentContext<Self>) {
+    fn attach_from_terminal(
+        &mut self,
+        target: FollowUpTarget,
+        in_view: bool,
+        ctx: &ComponentContext<Self>,
+    ) {
         // Recheck both ends against the menu invocation. Never substitute a
         // newer command or replace a draft in another conversation.
         let staged = self
             .openrouter_viewport()
             .filter(|(origin, _)| *origin == target.conversation.origin)
             .is_some_and(|(_, frame)| {
-                let Some(last) = frame
-                    .command_history
-                    .back()
-                    .filter(|entry| entry.id == target.command)
-                else {
-                    return false;
+                let entry = if in_view {
+                    frame
+                        .command_in_view()
+                        .and_then(|link| frame.command_for_link(link))
+                } else {
+                    frame.command_history.back()
                 };
-                self.attach_to_follow_up(
-                    target,
-                    last,
-                    command_history::analysis_excerpt(last, None),
-                    ctx,
-                )
+                entry
+                    .filter(|e| e.id == target.command)
+                    .is_some_and(|entry| {
+                        self.attach_to_follow_up(
+                            target,
+                            entry,
+                            command_history::analysis_excerpt(entry, None),
+                            ctx,
+                        )
+                    })
             });
         if !staged {
-            self.window_error = Some("The command or conversation changed. Check the latest output and choose the follow-up again.".into());
+            self.window_error = Some("The command or conversation changed. Check the output and choose the follow-up again.".into());
         }
     }
 
@@ -1446,8 +1462,8 @@ impl TerminalApp {
                 self.show_openrouter(*task, evidence, ctx);
                 return;
             }
-            Action::AttachLast(target) => {
-                self.attach_from_terminal(*target, ctx);
+            Action::AttachLast(target) | Action::AttachInView(target) => {
+                self.attach_from_terminal(*target, matches!(action, Action::AttachInView(_)), ctx);
                 return;
             }
             Action::AttachReviewed(target) | Action::AttachReviewedHere(target) => {
