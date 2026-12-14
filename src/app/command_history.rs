@@ -1098,10 +1098,13 @@ impl TerminalApp {
             else {
                 return;
             };
-            let staged = self
-                .history_attachment(history)
-                .filter(|(current, _, current_hit)| *current == target && *current_hit == hit)
-                .is_some_and(|(_, entry, _)| self.attach_to_follow_up(target, &entry, hit, ctx));
+            let staged = history.browser.is_none()
+                && self
+                    .history_attachment(history)
+                    .filter(|(current, _, current_hit)| *current == target && *current_hit == hit)
+                    .is_some_and(|(_, entry, _)| {
+                        self.attach_to_follow_up(target, &entry, analysis_excerpt(&entry, hit), ctx)
+                    });
             if !staged
                 && let Some(Page::CommandHistory(view)) =
                     self.tabs.get_mut(page).map(|tab| &mut tab.page)
@@ -1421,6 +1424,7 @@ impl TerminalApp {
             }
             HistoryAction::ExplainOutput(target) => {
                 if page.comparison.is_none()
+                    && page.browser.is_none()
                     && page.selected == Some(target)
                     && let Some(entry) = selected_command(&frame, Some(target))
                         .filter(|entry| page.search.includes(&frame, entry, page.status))
@@ -1808,6 +1812,10 @@ impl TerminalApp {
                 .font_size(12.0)
                 .text(name)
         };
+        let browser = page
+            .browser
+            .as_ref()
+            .filter(|browser| selected.is_some_and(|entry| browser.matches(generation, entry)));
         let tools = StackPanel::new()
             .orientation(Orientation::Horizontal)
             .spacing(4.0)
@@ -1844,38 +1852,44 @@ impl TerminalApp {
                     export_target,
                     HistoryAction::ExportOutput,
                 ),
-                tool(
-                    "Explain output with OpenRouter…",
-                    "\u{e897}",
-                    selected
-                        .filter(|entry| can_analyze(entry))
-                        .map(|entry| (generation, entry.id)),
-                    HistoryAction::ExplainOutput,
-                ),
+                if let Some(browser) = browser {
+                    browser.review_button(pane, page.stepping.is_some(), None, ctx)
+                } else {
+                    tool(
+                        "Explain output with OpenRouter…",
+                        "\u{e897}",
+                        selected
+                            .filter(|entry| can_analyze(entry))
+                            .map(|entry| (generation, entry.id)),
+                        HistoryAction::ExplainOutput,
+                    )
+                },
                 if let Some((target, _, hit)) = self.history_attachment(page)
-                    && let Some(page) = self.tabs.active_id()
+                    && let Some(id) = self.tabs.active_id()
                 {
-                    let name = "Attach output to OpenRouter follow-up…";
-                    title_tools::button(name)
-                        .width(32.0)
-                        .height(32.0)
-                        .on_click(ctx.callback(move |_| {
-                            Message::History(Action::AttachOutput {
-                                page,
-                                target,
-                                hit: hit.clone(),
-                            })
-                        }))
-                        .content(FontIcon::new().glyph("\u{e723}"))
-                        .tooltip_with(title_tools::below(name))
+                    if let Some(browser) = browser {
+                        browser.review_button(pane, page.stepping.is_some(), Some(target), ctx)
+                    } else {
+                        let name = "Attach output to OpenRouter follow-up…";
+                        title_tools::button(name)
+                            .width(32.0)
+                            .height(32.0)
+                            .on_click(ctx.callback(move |_| {
+                                Message::History(Action::AttachOutput {
+                                    page: id,
+                                    target,
+                                    hit: hit.clone(),
+                                })
+                            }))
+                            .content(FontIcon::new().glyph("\u{e723}"))
+                            .tooltip_with(title_tools::below(name))
+                    }
                 } else {
                     View::empty()
                 },
                 earlier,
             ));
-        let (preview_key, body, paging) = if let Some(browser) = &page.browser
-            && selected.is_some_and(|entry| browser.matches(generation, entry))
-        {
+        let (preview_key, body, paging) = if let Some(browser) = browser {
             browser.view(pane, page.stepping.is_some(), ctx)
         } else {
             let body = ScrollViewer::new().grid_row(1).content(

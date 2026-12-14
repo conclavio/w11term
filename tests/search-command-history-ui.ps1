@@ -300,6 +300,20 @@ try {
     $null = Wait-Until 'the last page starts at record 129' {
         (Find-Element $targetLine $button -Visible) -and !(Find-Element 'Next matching lines' $button).Current.IsEnabled
     }
+    Click ('Explain this page of matches with OpenRouter' + [char]0x2026)
+    $null = Wait-Until 'draft has only the displayed matches without the command or the unmatched final line' {
+        $field = Find-Element 'OpenRouter request preview' $edit
+        if ($field -and $field.Current.IsEnabled) {
+            $text = $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value
+            $text.Contains('exit 0') -and $text.Contains("129: $lineText") -and $text.Contains("150: $lineText") -and
+                $text -notmatch '128:|check-status|appears only in this output|palette-ssh' -and
+                (Find-Element 'Include command line' $button) -and !(Find-Element 'Send reviewed request' $button)
+        }
+    }
+    Click 'Back to command history'
+    $null = Wait-Until 'return restores the last page of matches' {
+        (Find-Element $targetLine $button -Visible) -and !(Find-Element 'Next matching lines' $button).Current.IsEnabled
+    }
     Click $targetLine
     $null = Wait-Until 'choosing the line moves directly to match 129' {
         ((Get-NativeTextLabels) -like 'Output match 129 of 150 *') -and !(Find-Element 'Back to output' $button)

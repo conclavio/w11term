@@ -177,7 +177,21 @@ try {
         (Find-Element $baseline $button) -and
             (Find-Element 'Search command history' $edit).GetCurrentPattern($value).Current.Value -ceq 'baseline'
     }
-    Click $attachEarlier
+    Set-Field 'Search command history' 'out:original measurement'
+    $null = Wait-Until 'search found the earlier measurement' {
+        (Find-Element $baseline $button) -and (Find-Element 'Matching output options' $button)
+    }
+    Invoke-NativeMenuAction 'Matching output options' 'Show matching output lines'
+    Click ('Attach this page of matches to OpenRouter follow-up' + [char]0x2026)
+    $null = Wait-Until 'only the matching excerpt is attached and the question survives' {
+        $field = Find-Element $preview $edit
+        if ($field) {
+            $text = $field.GetCurrentPattern($value).Current.Value
+            $text.Contains('2: original measurement') -and $text -notmatch 'private-argument|unrelated reference|out:' -and
+                (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -ceq 'Compare to this older result' -and
+                !(Find-Element 'Send reviewed request' $button)
+        }
+    }
     Click 'Review follow-up'
     $null = Wait-Until 'the older output awaits approval' { Find-Element 'Send reviewed request' $button }
     [IO.File]::WriteAllText((Join-Path $State 'earlier-approved'), 'approved')

@@ -2448,6 +2448,8 @@ The arrow beside **Copy matching output line** lets you copy all matching lines 
 
 Choose **Show matching output lines** from that arrow to browse numbered excerpts, 32 matching lines per page. The list opens at the selected match. Choose a line to read it in context, or choose **Back to output** to keep your place. Line numbers include intervening blank and unmatched lines. The match count above the list counts individual occurrences.
 
+To explain only the current page of matches, use the OpenRouter icon in the Output toolbar while browsing the list. The paperclip attaches that page to a follow-up in the same session. Both actions prepare an editable preview with the exit status and numbered excerpts. Choose **Back to output** to restore the usual command preview.
+
 To compare two results, select the baseline and press **Ctrl+Enter** or choose **Use output as reference**. Search for another capture in the same window and press **Ctrl+Enter** again to compare. Both search and per-pane history share the reference. **Back to search results** restores the query, filters and selection. Use the **Clear reference** button beside the reference title to start over.
 
 Enable **Fuzzy search** with **F6** to use the command palette’s search operators on commands, working directories, pane names, profiles, and SSH addresses. For example, `^git glg :2290$ !status` finds Git log commands from port 2290 and excludes status matches. **?** or **F1** shows examples. Switch back to literal mode to search retained output. The status and order controls work in both modes.

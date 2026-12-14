@@ -1,4 +1,5 @@
 use super::*;
+use std::fmt::Write as _;
 
 const PAGE_SIZE: usize = 32;
 
@@ -24,6 +25,7 @@ pub struct Browser {
 enum Choice {
     Jump(usize),
     Page(usize),
+    Review(Option<openrouter_assistance::FollowUpTarget>),
     Back,
 }
 
@@ -104,6 +106,59 @@ pub(super) fn scan(
 }
 
 impl Browser {
+    fn page_label(&self) -> String {
+        let first = self.page * PAGE_SIZE;
+        format!(
+            "Matching lines {}–{} of {}",
+            first + 1,
+            first + self.rows.len(),
+            self.lines
+        )
+    }
+
+    // Use the exact bounded row previews that are on screen. Neither the
+    // original output nor the potentially sensitive query is needed here.
+    fn excerpt(&self, status: &str) -> Option<String> {
+        let mut text = format!(
+            "Completed command · {status}\n{}\nFiltered output excerpts with original line numbers. Other lines are omitted. Whitespace is condensed, backslashes are escaped and ellipses may mark shortened text.",
+            self.page_label()
+        );
+        for row in &self.rows {
+            let _ = write!(text, "\n{}: {}", row.line, row.excerpt);
+        }
+        (text.len() <= w11term::openrouter::MAX_INPUT).then_some(text)
+    }
+
+    pub(super) fn review_button(
+        &self,
+        pane: u64,
+        busy: bool,
+        target: Option<openrouter_assistance::FollowUpTarget>,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> View {
+        let (name, glyph) = if target.is_some() {
+            (
+                "Attach this page of matches to OpenRouter follow-up…",
+                "\u{e723}",
+            )
+        } else {
+            ("Explain this page of matches with OpenRouter…", "\u{e897}")
+        };
+        let token = self.token.clone();
+        title_tools::button(name)
+            .width(32.0)
+            .height(32.0)
+            .is_enabled(!busy)
+            .on_click(ctx.callback(move |_| {
+                Message::History(super::Action::InPane(
+                    pane,
+                    HistoryAction::Browse(Action(token.clone(), Choice::Review(target))),
+                ))
+            }))
+            .content(FontIcon::new().glyph(glyph))
+            .tooltip_with(title_tools::below(name))
+    }
+
     pub(super) fn matches(&self, generation: u64, entry: &CompletedCommand) -> bool {
         self.link.generation == generation && self.link.id == entry.id
     }
@@ -165,7 +220,6 @@ impl Browser {
                 .tooltip_with(title_tools::below(name))
         };
         let last = (self.lines - 1) / PAGE_SIZE;
-        let first = self.page * PAGE_SIZE;
         let footer = StackPanel::new()
             .grid_row(2)
             .orientation(Orientation::Horizontal)
@@ -196,12 +250,7 @@ impl Browser {
                 },
                 TextBlock::new()
                     .vertical_alignment(VerticalAlignment::Center)
-                    .text(format!(
-                        "Matching lines {}–{} of {}",
-                        first + 1,
-                        first + self.rows.len(),
-                        self.lines
-                    )),
+                    .text(self.page_label()),
             ));
         (format!("lines/{}", self.page), body, footer)
     }
@@ -227,6 +276,41 @@ impl TerminalApp {
                 .history_frame(page.pane)
                 .is_some_and(|frame| frame.has_command(link))
         {
+            return;
+        }
+        if let Choice::Review(target) = choice {
+            if page.stepping.is_some() || self.picker.is_some() {
+                return;
+            }
+            let pane = page.pane;
+            let Some(frame) = self.history_frame(pane) else {
+                return;
+            };
+            let Some(entry) = frame
+                .command_for_link(link)
+                .filter(|entry| page.search.includes(&frame, entry, page.status))
+            else {
+                return;
+            };
+            let Some(text) = browser.excerpt(&command_status(entry)) else {
+                return;
+            };
+            if let Some(target) = target {
+                if self
+                    .history_attachment(page)
+                    .is_some_and(|(current, _, _)| current == target)
+                {
+                    self.attach_to_follow_up(target, entry, Some(text), ctx);
+                }
+            } else {
+                self.review_command_output(
+                    Some(id),
+                    (pane, link.generation),
+                    text,
+                    entry.command.as_deref(),
+                    ctx,
+                );
+            }
             return;
         }
         if let Choice::Page(number) = choice {
@@ -262,6 +346,51 @@ mod tests {
         generation: 4,
         id: 11,
     };
+
+    #[test]
+    fn analysis_uses_only_numbered_previews_from_the_shown_page() {
+        let mut text = "do not include this\n".to_owned();
+        for n in 1..=35 {
+            text.push_str(&format!("private secret {n}\r\nrow {n} MATCH MATCH\n"));
+        }
+        let start = text.find("MATCH").unwrap();
+        let offer = matching_lines::Offer {
+            query: "MaTcH".into(),
+            range: start..start + 5,
+        };
+        let page = scan(&text, LINK, offer, Some(1), false, || false).unwrap();
+        let draft = page.excerpt("exit 17").unwrap();
+        assert!(draft.starts_with("Completed command · exit 17\nMatching lines 33–35 of 35\n"));
+        assert!(
+            draft.ends_with(
+                "\n67: row 33 MATCH MATCH\n69: row 34 MATCH MATCH\n71: row 35 MATCH MATCH"
+            )
+        );
+        assert_eq!(draft.lines().count(), 6);
+        assert!(!draft.contains("secret") && !draft.contains("MaTcH") && !draft.contains("row 32"));
+    }
+
+    #[test]
+    fn filtered_evidence_keeps_late_unicode_hits_and_never_expands_hidden_text() {
+        let text = format!(
+            "secret {}雪\u{202e} {}hidden\n",
+            "🌿".repeat(80),
+            "x".repeat(160)
+        )
+        .repeat(PAGE_SIZE);
+        let start = text.find('雪').unwrap();
+        let offer = matching_lines::Offer {
+            query: "雪".into(),
+            range: start..start + 3,
+        };
+        let page = scan(&text, LINK, offer, None, false, || false).unwrap();
+        let draft = page.excerpt("status unknown").unwrap();
+        assert!(draft.len() < w11term::openrouter::MAX_INPUT);
+        assert_eq!(draft.matches('雪').count(), PAGE_SIZE);
+        assert!(
+            !draft.contains("secret") && !draft.contains("hidden") && !draft.contains('\u{202e}')
+        );
+    }
 
     #[test]
     fn rows_keep_line_numbers_and_occurrence_positions_across_mixed_breaks() {

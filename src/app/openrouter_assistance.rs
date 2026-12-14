@@ -581,7 +581,12 @@ impl TerminalApp {
                 else {
                     return false;
                 };
-                self.attach_to_follow_up(target, last, None, ctx)
+                self.attach_to_follow_up(
+                    target,
+                    last,
+                    command_history::analysis_excerpt(last, None),
+                    ctx,
+                )
             });
         if !staged {
             self.window_error = Some("The command or conversation changed. Check the latest output and choose the follow-up again.".into());
@@ -592,7 +597,7 @@ impl TerminalApp {
         &mut self,
         target: FollowUpTarget,
         entry: &wezterm_term::CompletedCommand,
-        hit: Option<std::ops::Range<usize>>,
+        text: Option<String>,
         ctx: &ComponentContext<Self>,
     ) -> bool {
         let conversation = target.conversation;
@@ -603,7 +608,7 @@ impl TerminalApp {
                     page.conversation_target(conversation.analysis, conversation.origin)
                         == Some(conversation)
                 })
-                .is_some_and(|page| page.attach_output(entry, hit))
+                .is_some_and(|page| page.attach_output(entry, text))
         {
             return false;
         }
@@ -974,7 +979,14 @@ impl TerminalApp {
                 };
                 let attached = capture
                     .filter(|(current, _)| current == target)
-                    .is_some_and(|(_, entry)| self.attach_to_follow_up(*target, &entry, None, ctx));
+                    .is_some_and(|(_, entry)| {
+                        self.attach_to_follow_up(
+                            *target,
+                            &entry,
+                            command_history::analysis_excerpt(&entry, None),
+                            ctx,
+                        )
+                    });
                 if attached {
                     if let Some(page) = self.openrouter_page(id) {
                         page.staged_review = true;
@@ -1041,11 +1053,9 @@ impl TerminalApp {
                     self.choose_history_output(*pane, ctx);
                     return;
                 }
-                if !frame
-                    .command_history
-                    .back()
-                    .is_some_and(|entry| page.attach_output(entry, None))
-                {
+                if !frame.command_history.back().is_some_and(|entry| {
+                    page.attach_output(entry, command_history::analysis_excerpt(entry, None))
+                }) {
                     page.status = Some(
                         "No captured result for the last command. Check shell integration and command history."
                             .into(),
@@ -1334,9 +1344,9 @@ impl PageState {
     fn attach_output(
         &mut self,
         entry: &wezterm_term::CompletedCommand,
-        hit: Option<std::ops::Range<usize>>,
+        text: Option<String>,
     ) -> bool {
-        let Some(text) = command_history::analysis_excerpt(entry, hit) else {
+        let Some(text) = text else {
             return false;
         };
         self.review = None;

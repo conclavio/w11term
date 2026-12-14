@@ -15,7 +15,7 @@ async fn native_suggested_command_requires_approval_and_does_not_press_enter() {
             "\x1b[?2004h\x1b]133;A\x07$ \x1b]133;B\x07test -e marker-file\r\n",
             "\x1b]133;C\x07\x1b]133;D;1\x07",
             "\x1b]133;A\x07$ \x1b]133;B\x07baseline private-argument\r\n",
-            "\x1b]133;C\x07original measurement\r\n\x1b]133;D;7\x07",
+            "\x1b]133;C\x07unrelated reference\r\noriginal measurement\r\n\x1b]133;D;7\x07",
             "\x1b]133;A\x07$ \x1b]133;B\x07report\r\n\x1b]133;C\x07",
             "sample data\r\n\x1b]133;D;0\x07\x1b]133;A\x07check-one$ \x1b]133;B\x07",
         ),
@@ -118,7 +118,9 @@ async fn native_suggested_command_requires_approval_and_does_not_press_enter() {
                     assert!(history_approval.is_file());
                     assert_eq!(messages[5]["content"], "Attached result received");
                     let old = messages[6]["content"].as_str().unwrap();
-                    assert!(old.contains("original measurement") && old.contains("exit 7"));
+                    assert!(old.contains("2: original measurement") && old.contains("exit 7"));
+                    assert!(old.contains("Matching lines 1–1 of 1"));
+                    assert!(!old.contains("unrelated reference") && !old.contains("out:"));
                     assert!(!old.contains("fixture-operator") && !old.contains("sample data"));
                     assert_eq!(messages[7]["content"], "Compare to this older result");
                 }
