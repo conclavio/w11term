@@ -457,7 +457,7 @@ pub(super) struct PageState {
     web: Option<Box<webui::Panel>>,
     expanded: std::collections::BTreeSet<Section>,
     library: library::Panel,
-    created_chat: Option<Arc<openrouter::webui::CreatedChat>>,
+    created_chat: Option<webui::Snapshot>,
     saved_origin: Option<openrouter::saved::Origin>,
     report: std::sync::Weak<TriageReport>,
     health_history: std::sync::Weak<()>,
@@ -3112,7 +3112,7 @@ impl PageState {
         if self.conversation_visible()
             && let Some(chat) = &self.created_chat
         {
-            fields.push(library::handoff(chat, id, ctx));
+            fields.push(library::handoff(&chat.link, id, ctx));
         }
         self.settings_fields(id, ctx, idle, &mut fields);
         fields.push(line("purpose", task.purpose()));

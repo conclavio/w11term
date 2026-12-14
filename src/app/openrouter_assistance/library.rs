@@ -295,7 +295,7 @@ impl PageState {
             }
             Change::Created(chat) => {
                 self.library = Panel::Closed;
-                self.created_chat = Some(chat);
+                self.created_chat = Some(webui::Snapshot::new(chat));
             }
             Change::Offer(plan) => {
                 self.library = Panel::Update {
@@ -383,13 +383,14 @@ impl PageState {
                 if self
                     .created_chat
                     .as_ref()
-                    .is_some_and(|shown| Arc::ptr_eq(shown, &chat))
+                    .is_some_and(|shown| Arc::ptr_eq(&shown.link, &chat))
                 {
                     TerminalApp::open_link(chat.url());
                 }
             }
             (Panel::Closed, Action::DismissCreated(chat)) if visible => {
-                self.created_chat.take_if(|shown| Arc::ptr_eq(shown, &chat));
+                self.created_chat
+                    .take_if(|shown| Arc::ptr_eq(&shown.link, &chat));
             }
             (Panel::Closed, Action::OpenQuestions(sequence, count)) => {
                 self.open_questions(id, sequence, count, ctx)

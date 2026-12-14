@@ -12,7 +12,7 @@ pub use completions::valid_model;
 pub use connection::{Profile, Server, configured, forget, profile, save, set_preference};
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
-pub use updates::Updates;
+pub use updates::{ReadPosition, Updates};
 pub use upload::{CreatedChat, Upload};
 
 #[derive(Deserialize)]

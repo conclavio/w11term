@@ -296,6 +296,10 @@ try {
     (Wait-CheckBox 'Include chat message 1' On).Toggle()
     $null = Wait-CheckBox 'Include chat message 1' Off
     $null = Wait-CheckBox 'Include chat message 2' On
+    Click 'Mark 2 messages as read'
+    $null = Wait-Until 'a local read mark leaves the quote intact' { Find-Element 'Clear read mark' $button }
+    $null = Wait-CheckBox 'Include chat message 1' Off
+    $null = Wait-CheckBox 'Include chat message 2' On
     Click 'Attach to follow-up'
     $null = Wait-Until 'only the checked reply is staged beside the existing draft' {
         $field = Find-Element $preview $edit
@@ -306,6 +310,37 @@ try {
             !(Find-Element 'Send reviewed request' $button)
     }
     Click 'Remove chat excerpt'
+    Assert-Idle 5
+    [IO.File]::WriteAllText((Join-Path $State 'check-replies-3'), '')
+    Click 'Check for replies'
+    $null = Wait-Until 'attached messages stay read even after removing the draft' {
+        (Find-Element 'No new messages since your read mark.') -and
+            !(Find-Element 'Browser reply only') -and !(Find-Element 'Attach to follow-up' $button)
+    }
+    [IO.File]::WriteAllText((Join-Path $State 'check-replies-4'), '')
+    Click 'Check again'
+    $null = Wait-Until 'the reader starts after the marked messages' {
+        (Find-Element 'New browser note') -and !(Find-Element 'Browser reply only') -and
+            !(Find-Element 'Include chat message 2')
+    }
+    $null = Wait-CheckBox 'Include chat message 1' On
+    Click 'Show all since export'
+    $null = Wait-Until 'revealing earlier messages keeps only new text selected' {
+        (Find-Element 'Browser reply only') -and (Find-Element 'New browser note')
+    }
+    $null = Wait-CheckBox 'Include chat message 1' Off
+    $null = Wait-CheckBox 'Include chat message 2' Off
+    $null = Wait-CheckBox 'Include chat message 3' On
+    Click 'Mark 3 messages as read'
+    $null = Wait-Until 'a second read mark replaces the first one' { Find-Element 'Clear read mark' $button }
+    Click 'Back to analysis'
+    [IO.File]::WriteAllText((Join-Path $State 'check-replies-5'), '')
+    Click 'Check for replies'
+    $null = Wait-Until 'the changed reply invalidates the old mark' {
+        (Find-Element 'Earlier messages changed. Showing all replies since export.') -and
+            (Find-Element 'Corrected browser reply') -and (Find-Element 'Mark 3 messages as read' $button)
+    }
+    Click 'Back to analysis'
     Assert-Idle 5
     Click 'Review follow-up'
     $null = Wait-Until 'existing question reviewed' { Find-Element 'Send reviewed request' $button }

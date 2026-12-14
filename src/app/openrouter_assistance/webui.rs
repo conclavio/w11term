@@ -4,6 +4,8 @@ use openrouter::webui::{self as api, Chat, Server, Title};
 mod branches;
 mod find;
 mod refresh;
+mod replies;
+pub(super) use replies::Snapshot;
 mod selection;
 mod view;
 pub(super) use view::entry;
@@ -12,6 +14,7 @@ pub(super) use view::entry;
 pub(super) struct Panel {
     choose_provider: bool,
     exported: Option<Arc<api::CreatedChat>>,
+    replies: Option<replies::Batch>,
     server: Option<Server>,
     preferred: Option<String>,
     edit: Option<Draft>,
@@ -167,6 +170,7 @@ pub enum Action {
     Start,
     ChooseProvider,
     Check(Arc<api::CreatedChat>),
+    MarkRead(Arc<()>, bool),
     UseServer(Server),
     Prefer(Server, Option<String>, String),
     Close,
@@ -286,25 +290,7 @@ impl PageState {
                     web.list = Some(list);
                 }
             }
-            Change::Updates(result) => {
-                let Some(web) = self.web.as_deref_mut().filter(|web| web.exported.is_some()) else {
-                    return;
-                };
-                match result {
-                    api::Updates::Generating => {
-                        self.status = Some(
-                            "Open WebUI is still generating a reply. Check again when it finishes."
-                                .into(),
-                        )
-                    }
-                    api::Updates::Unchanged => {
-                        self.status = Some("No new user or assistant messages since export.".into())
-                    }
-                    api::Updates::Added(chat) => {
-                        web.reader = Some(Reader::new("Messages since export".into(), chat));
-                    }
-                }
-            }
+            Change::Updates(result) => self.receive_replies(result),
             Change::Refreshed(ticket, history) => self.refreshed_chat(ticket, history),
             Change::Chat {
                 title,
@@ -357,12 +343,16 @@ impl PageState {
             }
             return;
         }
+        if let Action::MarkRead(ticket, read) = action {
+            self.mark_replies(ticket, read);
+            return;
+        }
         if let Action::Check(chat) = action {
             let from_banner = self.conversation_visible()
                 && self
                     .created_chat
                     .as_ref()
-                    .is_some_and(|current| Arc::ptr_eq(current, &chat));
+                    .is_some_and(|current| Arc::ptr_eq(&current.link, &chat));
             let retry = self.web.as_ref().is_some_and(|web| {
                 web.reader.is_none()
                     && web

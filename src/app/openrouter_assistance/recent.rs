@@ -87,7 +87,7 @@ pub enum Change {
 pub(super) struct Analysis {
     pub(super) destination: provider::Destination,
     pub(super) saved_origin: Option<openrouter::saved::Origin>,
-    pub(super) created_chat: Option<Arc<openrouter::webui::CreatedChat>>,
+    pub(super) created_chat: Option<webui::Snapshot>,
     report: std::sync::Weak<TriageReport>,
     health_history: std::sync::Weak<()>,
     interval_source: Option<health_interval::Source>,

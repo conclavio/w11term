@@ -74,7 +74,7 @@ fn serve_updates(
 ) {
     let mut chat: Value = serde_json::from_slice(exported).unwrap();
     chat["id"] = json!("fresh-chat");
-    for step in 0..3 {
+    for step in 0..6 {
         let expected = "GET /local/api/v1/chats/fresh-chat HTTP/1.1";
         let mut client = next_request(listener, deadline, expected);
         let (method, headers, body) = receive(&mut client);
@@ -85,7 +85,7 @@ fn serve_updates(
         match step {
             0 => {}
             1 => chat["run_ids"] = json!(["in-progress"]),
-            _ => {
+            2 => {
                 chat["run_ids"] = json!([]);
                 let history = &mut chat["chat"]["history"];
                 let parent = history["currentId"].take();
@@ -93,6 +93,17 @@ fn serve_updates(
                 history["messages"]["u"] = json!({"id":"u","parentId":parent,"role":"user","content":"Question in browser"});
                 history["messages"]["b"] = json!({"id":"b","parentId":"u","role":"assistant","content":"Browser reply only","done":true});
             }
+            3 => {}
+            4 => {
+                let history = &mut chat["chat"]["history"];
+                history["currentId"] = json!("follow-up");
+                history["messages"]["follow-up"] = json!({"id":"follow-up","parentId":"b","role":"assistant","content":"New browser note","done":true});
+            }
+            5 => {
+                chat["chat"]["history"]["messages"]["b"]["content"] =
+                    json!("Corrected browser reply");
+            }
+            _ => unreachable!(),
         }
         respond(client, chat.clone());
     }

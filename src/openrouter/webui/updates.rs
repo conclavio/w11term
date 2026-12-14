@@ -8,7 +8,18 @@ use sha2::{Digest, Sha256};
 pub enum Updates {
     Unchanged,
     Generating,
-    Added(Chat),
+    Added(Chat, ReadPosition),
+}
+
+/// Fingerprints of the readable messages after the verified export. A
+/// different branch, even with identical wording, is never silently skipped.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ReadPosition(std::sync::Arc<[[u8; 32]]>);
+
+impl ReadPosition {
+    pub fn matching_prefix(&self, read: &Self) -> Option<usize> {
+        self.0.starts_with(&read.0).then_some(read.0.len())
+    }
 }
 
 #[derive(Default)]
@@ -64,6 +75,7 @@ impl Baseline {
         ensure!(!self.0.is_empty() && path.len() >= self.0.len(), DIFFERENT);
         let mut total = 0;
         let mut messages = Vec::new();
+        let mut stamps = Vec::new();
         let mut omitted = false;
         for (i, (key, node)) in path.into_iter().rev().enumerate() {
             let (message, skipped) = branches::readable(node);
@@ -85,13 +97,14 @@ impl Baseline {
             }
             omitted |= skipped;
             if let Some(message) = message {
+                stamps.push(stamp(key, message.user, &message.text));
                 messages.push(message);
             }
         }
         Ok(if messages.is_empty() {
             Updates::Unchanged
         } else {
-            Updates::Added(Chat { messages, omitted })
+            Updates::Added(Chat { messages, omitted }, ReadPosition(stamps.into()))
         })
     }
 }
@@ -137,13 +150,40 @@ mod tests {
             read("b", partial, json!(null))?,
             Updates::Generating
         ));
-        let Updates::Added(chat) = read("b", nodes(), json!([]))? else {
+        let Updates::Added(chat, _) = read("b", nodes(), json!([]))? else {
             panic!("missing replies")
         };
         assert!(chat.omitted);
         assert_eq!(chat.messages.len(), 2);
         assert!(chat.messages[0].user && chat.messages[0].text == "new question");
         assert!(!chat.messages[1].user && chat.messages[1].text == "new answer");
+        Ok(())
+    }
+
+    #[test]
+    fn read_position_follows_only_the_same_completed_reply_prefix() -> Result<()> {
+        let position = |id, data| {
+            let Updates::Added(_, marker) = read(id, data, json!([])).unwrap() else {
+                panic!("expected a readable reply")
+            };
+            marker
+        };
+        let first = position("new", nodes());
+        let both = position("b", nodes());
+        assert_eq!(both.matching_prefix(&first), Some(1));
+        assert_eq!(both.matching_prefix(&both), Some(2));
+        assert_eq!(first.matching_prefix(&both), None);
+        for (key, value) in [("role", "assistant"), ("content", "edited")] {
+            let mut other = nodes();
+            other["new"][key] = json!(value);
+            assert_eq!(position("b", other).matching_prefix(&first), None);
+        }
+        let mut second_branch = nodes();
+        second_branch["unused"]["content"] = json!("new answer");
+        assert_eq!(
+            position("unused", second_branch).matching_prefix(&both),
+            None
+        );
         Ok(())
     }
 

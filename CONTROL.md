@@ -4899,7 +4899,11 @@ The chat is a snapshot. Later replies in the browser and in w11term stay indepen
 
 Choose **Check for replies** beside **Open in browser**. Each click reads that one chat using the same saved connection. You need permission to read the chat. No polling runs in the background. If the chat is unchanged or a reply is still generating, choose **Check again** when ready.
 
-The reader shows user and assistant text added to the active branch since export. Check the messages you want and choose **Attach to follow-up** to keep your unsent question, or **Draft with selected messages** to start another analysis. Review and redact the text before sending. **Back to analysis** discards the selection. Each check compares against the original export, even if you previously attached a reply.
+The reader shows user and assistant text added to the active branch since export. Check the messages you want and choose **Attach to follow-up** to keep your unsent question, or **Draft with selected messages** to start another analysis. Review and redact the text before sending. **Back to analysis** discards the selection. Checking or quoting messages leaves your place unchanged.
+
+Choose **Mark 2 messages as read** to skip those two messages on the next check. The count covers all messages in this batch, including other pages and unchecked rows. The mark stays in this tab with the snapshot link. It changes neither your quote nor the chat on the server.
+
+Use **Clear read mark** to undo it, or **Show all since export** to reveal earlier messages and clear the mark. Revealed messages stay unchecked. Neither action makes a network request. If previously read messages were edited or replaced, the reader shows all replies since export again.
 
 Only the open tab holds the chat ID and message fingerprints. The link stays out of saved analyses, model requests and other chat exports. Dismiss the link, remove the conversation from Recent analyses, or close the tab to forget it. Editing or forgetting this connection also clears its links in the tab. If the exported text or active branch changed, use **Open WebUI history…** to review the chat manually.
 

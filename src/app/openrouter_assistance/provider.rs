@@ -114,7 +114,7 @@ impl PageState {
         for link in std::iter::once(&mut self.created_chat)
             .chain(self.recent.iter_mut().map(|entry| &mut entry.created_chat))
         {
-            link.take_if(|chat| Some(chat.server()) != server);
+            link.take_if(|chat| Some(chat.link.server()) != server);
         }
         for active in self.web_selections() {
             active.current = Some(&active.server) == server;
