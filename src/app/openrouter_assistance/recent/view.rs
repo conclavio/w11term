@@ -3,7 +3,7 @@ use super::*;
 impl Panel {
     fn event(&self, id: TabId, change: Change) -> impl Fn(()) -> Message + use<> {
         let ticket = self.ticket.clone();
-        move |_| message(Action::Recent(id, ticket.clone(), change))
+        move |_| message(Action::Recent(id, ticket.clone(), change.clone()))
     }
 
     pub(in crate::app::openrouter_assistance) fn view(
@@ -20,17 +20,38 @@ impl Panel {
         let mut fields = Vec::new();
         let back = match &self.detail {
             Detail::List => {
-                fields.push(line("scope", "Up to eight conversations and edited drafts stay in this tab. Times show when you switched away. Opening a conversation requires a new review before sending."));
-                for entry in &page.recent {
+                let input = self.input.clone();
+                fields.push(line("scope", "This tab keeps up to eight conversations. Search covers sent messages only. Opening a conversation requires a new review before sending."));
+                fields.push(KeyedView::new(
+                    "search",
+                    TextBox::new()
+                        .automation_name("Search recent analyses")
+                        .placeholder_text(
+                            "Find a phrase in input, questions, attachments or replies",
+                        )
+                        .text(&self.query)
+                        .on_text_changed(ctx.callback(move |text| {
+                            message(Action::Recent(id, input.clone(), Change::Filter(text)))
+                        })),
+                ));
+                for entry in page.recent.iter().filter(|item| self.visible(item.id)) {
                     fields.push(KeyedView::new(
                         format!("recent-{}", entry.id),
                         self.row(entry, id, ctx),
                     ));
                 }
-                fields.push(KeyedView::new(
-                    "clear",
-                    button("Clear recent analyses", Change::Remove(None)),
-                ));
+                if !self.filtered() {
+                    fields.push(KeyedView::new(
+                        "clear",
+                        button("Clear recent analyses", Change::Remove(None)),
+                    ));
+                } else if self.results.is_empty() {
+                    fields.push(line(
+                        "empty",
+                        self.error
+                            .unwrap_or("No matching messages in recent analyses."),
+                    ));
+                }
                 button("Back to analysis", Change::Close)
             }
             Detail::Preview(key, index, cache) => {
@@ -42,6 +63,9 @@ impl Panel {
                         "position",
                         self.navigation(id, ctx, *index, entry.turns.len(), &turn.reply),
                     ));
+                    if let Some(row) = self.results.get(key).filter(|row| row.index == *index) {
+                        fields.push(line("match", &row.snippet));
+                    }
                     let quote = if page.can_attach() {
                         let label = "Attach recent reply to follow-up";
                         title_tools::button(label)
@@ -184,7 +208,12 @@ impl Panel {
 
     fn row(&self, item: &Analysis, id: TabId, ctx: &ViewContext<TerminalApp>) -> View {
         let key = item.id;
-        let preview = format!("Preview latest answer #{}", key);
+        let found = self.results.get(&key);
+        let preview = if found.is_some() {
+            format!("Preview matching reply #{key}")
+        } else {
+            format!("Preview latest answer #{key}")
+        };
         let remove = format!("Remove recent analysis #{}", key);
         Grid::new()
             .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
@@ -192,7 +221,10 @@ impl Panel {
             .children((
                 Button::new()
                     .style(ButtonStyle::Subtle)
-                    .automation_name(item.label())
+                    .automation_name(match found {
+                        Some(row) => format!("{}  ·  {}", item.label(), row.snippet),
+                        None => item.label(),
+                    })
                     .horizontal_alignment(HorizontalAlignment::Stretch)
                     .horizontal_content_alignment(HorizontalAlignment::Left)
                     .on_click(ctx.callback(self.event(id, Change::Resume(key))))
@@ -207,6 +239,15 @@ impl Panel {
                                 .font_size(12.0)
                                 .foreground(Color::rgb(188, 192, 198))
                                 .text_wrapping(TextWrapping::Wrap),
+                            if let Some(row) = found {
+                                TextBlock::new()
+                                    .text(&row.snippet)
+                                    .foreground(Color::rgb(121, 207, 255))
+                                    .text_wrapping(TextWrapping::Wrap)
+                                    .into()
+                            } else {
+                                View::empty()
+                            },
                         )),
                     ),
                 if item.turns.is_empty() {

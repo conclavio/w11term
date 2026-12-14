@@ -78,6 +78,55 @@ impl Find {
     }
 }
 
+/// One result per conversation, with offsets into the exact submitted field.
+pub(super) struct TranscriptHit<'a> {
+    pub index: usize,
+    pub snippet: String,
+    pub text: &'a str,
+    pub range: std::ops::Range<usize>,
+    pub part: Option<SavedPart>,
+}
+
+pub(super) fn latest<'a>(
+    evidence: &'a str,
+    turns: impl DoubleEndedIterator<Item = (&'a str, Option<&'a Attachment>, &'a str)>
+    + ExactSizeIterator,
+    pattern: &regex::Regex,
+) -> Option<TranscriptHit<'a>> {
+    let inspect = |index, label: &str, text: &'a str, part: Option<SavedPart>| {
+        let range = pattern.find(text)?.range();
+        let line = match_preview(text, range.start);
+        let snippet = if matches!(part, Some(SavedPart::Input)) {
+            format!("{label} · {line}")
+        } else {
+            format!("{label} {} · {line}", index + 1)
+        };
+        Some(TranscriptHit {
+            index,
+            snippet,
+            text,
+            range,
+            part,
+        })
+    };
+    for (index, (question, attachment, reply)) in turns.enumerate().rev() {
+        for (label, text, part) in [
+            ("Reply", reply, Some(SavedPart::Reply)),
+            ("Question", question, None),
+            (
+                "Attachment",
+                attachment.map_or("", |item| &**item),
+                Some(SavedPart::Attachment),
+            ),
+        ] {
+            if let Some(found) = inspect(index, label, text, part) {
+                return Some(found);
+            }
+        }
+    }
+    inspect(0, "Original input", evidence, Some(SavedPart::Input))
+}
+
 pub(super) fn snippet(text: &str, hit: Hit) -> [RichTextRun; 3] {
     let span = hit.span();
     let before = &text[..span.start];

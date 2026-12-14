@@ -1,6 +1,6 @@
 //! Search transcript bodies only on request. Keep snippets local to the
 //! open library and never add them to a resumed conversation.
-use super::{Entry, Query, SavedPart, Transcript, match_preview, passage, preview::Position};
+use super::{Entry, Query, SavedPart, Transcript, matches, passage, preview::Position};
 use std::{ops::Range, sync::Arc};
 
 struct Found {
@@ -92,44 +92,27 @@ impl Search {
 }
 
 fn excerpt(transcript: &Transcript, pattern: &regex::Regex) -> Option<Found> {
-    let inspect = |index, label: String, text: &str, part: Option<SavedPart>| {
-        let range = pattern.find(text)?.range();
-        let snippet = format!("{label} · {}", match_preview(text, range.start));
-        let passage = part.and_then(|saved| {
-            passage::bounds(text, range.clone())?;
-            Some(Passage {
-                saved,
-                range,
-                ticket: Arc::new(()),
-            })
-        });
-        Some(Found {
-            index,
-            snippet,
-            passage,
+    let turns = transcript.turns.iter().map(|turn| {
+        (
+            turn.question.as_str(),
+            turn.attachment.as_ref(),
+            turn.reply.text.as_str(),
+        )
+    });
+    let hit = matches::latest(&transcript.evidence, turns, pattern)?;
+    let passage = hit.part.and_then(|saved| {
+        passage::bounds(hit.text, hit.range.clone())?;
+        Some(Passage {
+            saved,
+            range: hit.range,
+            ticket: Arc::new(()),
         })
-    };
-    for (index, turn) in transcript.turns.iter().enumerate().rev() {
-        for (label, text, part) in [
-            ("Reply", turn.reply.text.as_str(), Some(SavedPart::Reply)),
-            ("Question", turn.question.as_str(), None),
-            (
-                "Attachment",
-                turn.attachment.as_deref().unwrap_or_default(),
-                Some(SavedPart::Attachment),
-            ),
-        ] {
-            if let Some(found) = inspect(index, format!("{label} {}", index + 1), text, part) {
-                return Some(found);
-            }
-        }
-    }
-    inspect(
-        0,
-        "Original input".into(),
-        &transcript.evidence,
-        Some(SavedPart::Input),
-    )
+    });
+    Some(Found {
+        index: hit.index,
+        snippet: hit.snippet,
+        passage,
+    })
 }
 
 #[cfg(test)]
@@ -267,7 +250,7 @@ mod tests {
             "雪".repeat(400),
             "x".repeat(200)
         );
-        let result = match_preview(&source, source.find("needle").unwrap());
+        let result = super::super::match_preview(&source, source.find("needle").unwrap());
         assert!(result.starts_with('…') && result.ends_with('…'));
         assert!(result.contains(r"\u{202e}needle"));
         assert!(!result.contains("private") && !result.contains('\u{202e}'));

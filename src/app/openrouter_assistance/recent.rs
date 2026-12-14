@@ -7,6 +7,60 @@ mod view;
 pub(super) struct Panel {
     ticket: Arc<()>,
     detail: Detail,
+    // Text edits can be queued in a burst. Keep the field live for this visit
+    // to the list, but retire the row actions on each change to the results.
+    input: Arc<()>,
+    query: String,
+    results: std::collections::BTreeMap<u64, ResultRow>,
+    error: Option<&'static str>,
+}
+
+struct ResultRow {
+    index: usize,
+    snippet: String,
+}
+
+impl Panel {
+    fn filtered(&self) -> bool {
+        !self.query.trim().is_empty()
+    }
+
+    fn visible(&self, id: u64) -> bool {
+        !self.filtered() || self.results.contains_key(&id)
+    }
+
+    fn filter(&mut self, query: String, recent: &[Analysis]) {
+        if self.query == query {
+            return;
+        }
+        self.ticket = Arc::new(());
+        self.results.clear();
+        self.error = None;
+        self.query = query;
+        if !self.filtered() {
+            return;
+        }
+        let pattern = match literal_search(self.query.trim()) {
+            Ok(pattern) => pattern,
+            Err(error) => {
+                self.error = Some(error);
+                return;
+            }
+        };
+        // Before the first reply even the original evidence is private draft text.
+        for item in recent.iter().filter(|item| !item.turns.is_empty()) {
+            let turns = item.turns.iter().map(Turn::parts);
+            if let Some(hit) = matches::latest(&item.evidence, turns, &pattern) {
+                self.results.insert(
+                    item.id,
+                    ResultRow {
+                        index: hit.index,
+                        snippet: hit.snippet,
+                    },
+                );
+            }
+        }
+    }
 }
 
 #[derive(Default)]
@@ -17,8 +71,9 @@ enum Detail {
     Remove(Option<u64>),
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub enum Change {
+    Filter(String),
     Close,
     List,
     Resume(u64),
@@ -221,20 +276,26 @@ impl PageState {
     }
 
     pub(super) fn recent_action(&mut self, ticket: Arc<()>, change: Change) {
-        let Some(panel) = self
-            .recent_panel
-            .as_deref()
-            .filter(|panel| Arc::ptr_eq(&ticket, &panel.ticket))
-        else {
+        let Some(panel) = self.recent_panel.as_deref_mut() else {
             return;
         };
+        if let Change::Filter(query) = change {
+            if matches!(panel.detail, Detail::List) && Arc::ptr_eq(&panel.input, &ticket) {
+                panel.filter(query, &self.recent);
+            }
+            return;
+        }
+        if !Arc::ptr_eq(&ticket, &panel.ticket) {
+            return;
+        }
+        let item = |id| self.recent.iter().find(|entry| entry.id == id);
         let detail = match (&panel.detail, change) {
             (_, Change::Close) => {
                 self.recent_panel = None;
                 return;
             }
             (_, Change::List) => Detail::List,
-            (Detail::List, Change::Resume(id)) => return self.resume(id),
+            (Detail::List, Change::Resume(id)) if panel.visible(id) => return self.resume(id),
             (Detail::Preview(entry, ..), Change::Resume(id)) if *entry == id => {
                 return self.resume(id);
             }
@@ -246,19 +307,16 @@ impl PageState {
                 }) else {
                     return;
                 };
-                if self
-                    .item(*entry)
-                    .and_then(|item| item.turns.get(next))
-                    .is_none()
-                {
+                if item(*entry).and_then(|item| item.turns.get(next)).is_none() {
                     return;
                 }
                 Detail::Preview(*entry, next, Default::default())
             }
-            (Detail::Preview(entry, index, _), Change::Attach(id))
-                if *entry == id && self.can_attach() =>
-            {
-                if let Some(turn) = self.item(id).and_then(|item| item.turns.get(*index)) {
+            (Detail::Preview(entry, index, _), Change::Attach(id)) if *entry == id => {
+                let index = *index;
+                if self.can_attach()
+                    && let Some(turn) = self.item(id).and_then(|item| item.turns.get(index))
+                {
                     self.stage_excerpt(Attachment::RecentReply {
                         recent_reply: turn.reply.text.clone(),
                     });
@@ -266,18 +324,25 @@ impl PageState {
                 return;
             }
             (Detail::List, Change::Preview(id))
-                if let Some(last) = self.item(id).and_then(|a| a.turns.len().checked_sub(1)) =>
+                if panel.visible(id)
+                    && let Some(last) = item(id).and_then(|a| a.turns.len().checked_sub(1)) =>
             {
-                Detail::Preview(id, last, Default::default())
+                let index = panel.results.get(&id).map_or(last, |found| found.index);
+                Detail::Preview(id, index, Default::default())
             }
             (Detail::List, Change::Remove(target))
-                if target.is_none_or(|id| self.item(id).is_some()) =>
+                if target.map_or(!panel.filtered(), |id| {
+                    panel.visible(id) && item(id).is_some()
+                }) =>
             {
                 Detail::Remove(target)
             }
             (Detail::Remove(expected), Change::Confirm(target)) if *expected == target => {
                 self.recent
                     .retain(|item| target.is_some_and(|id| item.id != id));
+                if let Some(id) = target {
+                    panel.results.remove(&id);
+                }
                 if self.recent.is_empty() {
                     self.recent_panel = None;
                     return;
@@ -286,10 +351,9 @@ impl PageState {
             }
             _ => return,
         };
-        self.recent_panel = Some(Box::new(Panel {
-            detail,
-            ..Panel::default()
-        }));
+        panel.ticket = Arc::new(());
+        panel.input = Arc::new(());
+        panel.detail = detail;
     }
 }
 
@@ -297,11 +361,8 @@ impl PageState {
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_quote_only_includes_the_visible_answer_and_never_replaces_a_staged_attachment() {
-        let mut page = PageState::default();
-        let ticket = |page: &PageState| page.recent_panel.as_ref().unwrap().ticket.clone();
-        let turn = |text: &str| Turn {
+    fn turn(text: &str) -> Turn {
+        Turn {
             output: None,
             question: "private question".into(),
             attachment: Some(Attachment::Command("private attachment".into())),
@@ -312,7 +373,93 @@ mod tests {
                 usage: None,
             },
             formatted: Default::default(),
-        };
+        }
+    }
+
+    fn ticket(page: &PageState) -> Arc<()> {
+        page.recent_panel.as_ref().unwrap().ticket.clone()
+    }
+
+    #[test]
+    fn recent_search_only_uses_submitted_messages_and_never_changes_the_active_draft() {
+        let mut page = PageState::default();
+        page.evidence = "unsent initial evidence".into();
+        page.input_edited = true;
+        page.switch_away();
+        page.evidence = "original [7]".into();
+        page.turns = vec![turn("a result"), turn("another result")];
+        page.attachment = Some(Attachment::Command("unsent attachment".into()));
+        page.question = "unsent follow-up".into();
+        page.switch_away();
+        page.question = "active draft".into();
+        let mut panel = Panel::default();
+        for query in ["unsent", "active draft", ".*"] {
+            panel.filter(query.into(), &page.recent);
+            assert!(panel.results.is_empty() && panel.error.is_none());
+        }
+        for (query, snippet, index) in [
+            ("[7]", "Original input · original [7]", 0),
+            ("A ReSuLt", "Reply 1 · a result", 0),
+            ("result", "Reply 2 · another result", 1),
+            ("question", "Question 2 · private question", 1),
+            ("attachment", "Attachment 2 · private attachment", 1),
+        ] {
+            panel.filter(query.into(), &page.recent);
+            assert_eq!(panel.results.len(), 1);
+            assert_eq!(panel.results[&2].snippet, snippet);
+            assert_eq!(panel.results[&2].index, index);
+        }
+        panel.filter("x".repeat(1025), &page.recent);
+        assert!(panel.error.is_some() && panel.results.is_empty());
+        assert_eq!(page.question, "active draft");
+    }
+
+    #[test]
+    fn recent_filter_invalidates_old_rows_and_survives_navigation_and_removal() {
+        let mut page = PageState::default();
+        page.turns.push(turn("other"));
+        page.switch_away();
+        page.turns = vec![turn("first"), turn("second")];
+        page.switch_away();
+        page.recent_panel = Some(Box::default());
+        let input = page.recent_panel.as_ref().unwrap().input.clone();
+        let old = ticket(&page);
+        for query in ["f", "first"] {
+            page.recent_action(input.clone(), Change::Filter(query.into()));
+        }
+        page.recent_action(old, Change::Preview(2));
+        for action in [
+            Change::Resume(1),
+            Change::Remove(None),
+            Change::Remove(Some(1)),
+            Change::Preview(1),
+        ] {
+            page.recent_action(ticket(&page), action);
+            assert!(matches!(
+                page.recent_panel.as_ref().unwrap().detail,
+                Detail::List
+            ));
+        }
+        page.recent_action(ticket(&page), Change::Preview(2));
+        assert!(matches!(
+            page.recent_panel.as_ref().unwrap().detail,
+            Detail::Preview(2, 0, _)
+        ));
+        page.recent_action(ticket(&page), Change::List);
+        page.recent_action(input, Change::Filter("late".into()));
+        page.recent_action(ticket(&page), Change::Remove(Some(2)));
+        page.recent_action(ticket(&page), Change::Confirm(Some(2)));
+        let panel = page.recent_panel.as_ref().unwrap();
+        assert_eq!(panel.query, "first");
+        assert!(panel.results.is_empty() && !panel.visible(1));
+        page.recent_action(panel.input.clone(), Change::Filter(String::new()));
+        assert!(page.recent_panel.as_ref().unwrap().visible(1));
+        assert_eq!(page.recent.len(), 1);
+    }
+
+    #[test]
+    fn a_quote_only_includes_the_visible_answer_and_never_replaces_a_staged_attachment() {
+        let mut page = PageState::default();
         page.turns = vec![turn("other reply"), turn("quoted\r\nreply")];
         page.question = "private draft".into();
         page.switch_away();
@@ -366,7 +513,6 @@ mod tests {
         }
         page.question = "current".into();
         page.recent_panel = Some(Box::default());
-        let ticket = |page: &PageState| page.recent_panel.as_ref().unwrap().ticket.clone();
         let list = ticket(&page);
         page.recent_action(list.clone(), Change::Preview(1));
         assert!(Arc::ptr_eq(&list, &ticket(&page)), "no reply to preview");

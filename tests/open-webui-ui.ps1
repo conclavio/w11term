@@ -312,6 +312,32 @@ try {
             }
         }
     }
+    $recent = 'Search recent analyses'
+    Set-Field $recent 'unrelated-evidence'
+    $null = Wait-Until 'the private initial Bash draft cannot be found or cleared through search' {
+        (Find-Element 'No matching messages in recent analyses.') -and
+            !(Find-Element 'Clear recent analyses' $button) -and
+            !(Find-Element "Remove recent analysis $entry" $button)
+    }
+    Set-Field $recent 'SeLeCtEd Excerpt'
+    Click "Preview matching reply $entry"
+    $null = Wait-Until 'search opens at the matching exchange instead of the last one' {
+        (Find-Element 'Selected excerpt reviewed') -and ((Get-NativeTextLabels) -like 'Reply 1 of 2*') -and
+            ((Get-NativeTextLabels) -like 'Reply 1*Selected excerpt reviewed*') -and !(Find-Element 'Compared conversations')
+    }
+    Click 'Back to recent analyses'
+    $null = Wait-Until 'returning from the preview preserves the query' {
+        (Find-Element $recent $edit).GetCurrentPattern($value).Current.Value -ceq 'SeLeCtEd Excerpt' -and
+            (Find-Element "Preview matching reply $entry" $button)
+    }
+    Set-Field $recent 'Earlier check [redacted]'
+    Click "Preview matching reply $entry"
+    $null = Wait-Until 'search also finds the submitted attachment' {
+        (Find-Element 'Compared conversations') -and ((Get-NativeTextLabels) -like 'Attachment 2*Earlier check *redacted*')
+    }
+    Click 'Back to recent analyses'
+    Set-Field $recent ''
+    Assert-Idle 10
     Click "Preview latest answer $entry"
     $null = Wait-Until 'read-only preview excludes the draft and live answer' {
         (Find-Element 'Compared conversations') -and !(Find-Element 'Independent reply') -and
