@@ -88,6 +88,7 @@ pub enum Action {
     AttachLast(FollowUpTarget),
     AttachReviewed(FollowUpTarget),
     AttachReviewedHere(FollowUpTarget),
+    DismissReviewed(TabId, u64, w11term::events::PromptToken),
     AttachSelected(ConversationTarget),
     GoToPane(ConversationTarget),
     ChooseOutput(TabId, u64, u64),
@@ -500,7 +501,7 @@ impl TerminalApp {
                 return None;
             };
             page.terminal().filter(|(source, _)| *source == pane)?;
-            self.reviewed_for_analysis(tab.id, page)
+            self.reviewed_for_analysis(tab.id, page).ok()
         })
     }
 
@@ -508,23 +509,45 @@ impl TerminalApp {
         &self,
         id: TabId,
         page: &PageState,
-    ) -> Option<(FollowUpTarget, Arc<wezterm_term::CompletedCommand>)> {
-        let prompt = page.reviewed_prompt?;
-        let (pane, generation) = page.terminal()?;
-        let (origin, frame) = self.analysis_source(pane, generation)?;
-        let conversation = page.conversation_target(id, origin)?;
-        let (_, live) = self.suggestion_source(Some((pane, generation)))?;
-        let link = live.session.events.reviewed_result(prompt)?;
-        let entry = frame.command_for_link(link)?;
-        command_history::can_analyze(entry).then(|| {
-            (
-                FollowUpTarget {
-                    conversation,
-                    command: link.id,
-                },
-                entry.clone(),
-            )
-        })
+    ) -> Result<(FollowUpTarget, Arc<wezterm_term::CompletedCommand>), &'static str> {
+        use w11term::events::ReviewedCommand;
+        let unavailable = "Original SSH connection unavailable";
+        let prompt = page.reviewed_prompt.ok_or(unavailable)?;
+        let (pane, generation) = page.terminal().ok_or(unavailable)?;
+        let (_, live) = self
+            .suggestion_source(Some((pane, generation)))
+            .ok_or(unavailable)?;
+        let (origin, frame) = self
+            .analysis_source(pane, generation)
+            .ok_or("Original SSH pane busy")?;
+        let conversation = page
+            .conversation_target(id, origin)
+            .ok_or("Finish the current draft first")?;
+        let link = match live.session.events.reviewed_command(prompt) {
+            ReviewedCommand::AwaitingStart => {
+                return Err("Inserted without Enter · Waiting for the shell to start a command");
+            }
+            ReviewedCommand::AwaitingCompletion => {
+                return Err("Waiting for the shell to report completion");
+            }
+            ReviewedCommand::Unmatched => {
+                return Err("No exact result for the reviewed line · Check command history");
+            }
+            ReviewedCommand::Completed(link) => link,
+        };
+        let entry = frame
+            .command_for_link(link)
+            .ok_or("Reviewed result unavailable · Check command history")?;
+        if !command_history::can_analyze(entry) {
+            return Err("Reviewed command has no usable capture");
+        }
+        Ok((
+            FollowUpTarget {
+                conversation,
+                command: link.id,
+            },
+            entry.clone(),
+        ))
     }
 
     pub(super) fn selection_follow_up(&self) -> Option<ConversationTarget> {
@@ -1053,7 +1076,7 @@ impl TerminalApp {
                     if self.tabs.active_id() != Some(id) {
                         return;
                     }
-                    self.reviewed_for_analysis(id, page)
+                    self.reviewed_for_analysis(id, page).ok()
                 } else {
                     self.reviewed_capture()
                 };
@@ -1201,6 +1224,7 @@ impl TerminalApp {
             | Action::WebUi(id, _)
             | Action::Question(id, ..)
             | Action::CommandLine(id, ..)
+            | Action::DismissReviewed(id, ..)
             | Action::TrimLog(id, _)
             | Action::Detach(id)
             | Action::Restart(id)
@@ -1233,6 +1257,7 @@ impl TerminalApp {
                 | Action::Opinion(..)
                 | Action::Catalog(..)
                 | Action::ContinueReply(..)
+                | Action::DismissReviewed(..)
                 | Action::Library(..)
                 | Action::WebUi(..)
                 | Action::CopyCode(..)
@@ -1543,7 +1568,6 @@ impl PageState {
         match result {
             Ok(Outcome::Inserted(target)) => {
                 self.reviewed_prompt = Some(target.prompt);
-                self.status = Some("Inserted without Enter. After you run the line, return here to attach its result.".into());
             }
             Ok(Outcome::Library(change)) => self.finish_library(change),
             Ok(Outcome::WebUi(change)) => self.finish_web(change),
@@ -1705,6 +1729,14 @@ impl PageState {
             {
                 self.question = question;
                 self.review = None;
+            }
+            Action::DismissReviewed(_, sequence, prompt)
+                if self.sequence == sequence
+                    && self.reviewed_prompt == Some(prompt)
+                    && self.conversation_visible()
+                    && self.can_attach() =>
+            {
+                self.reviewed_prompt = None;
             }
             Action::Detach(_) if self.attachment.is_some() => self.detach(),
             Action::TrimLog(_, trim) => self.trim_log(trim),
@@ -1980,12 +2012,12 @@ impl PageState {
             };
             let latest = "Attach latest command output";
             let attach = ctx.callback(move |_| message(Action::Attach(id, pane, generation)));
-            let (primary, alternate) =
-                if let Some((target, entry)) = app.reviewed_for_analysis(id, self) {
-                    let label = "Attach reviewed result";
-                    let status = command_history::command_status(&entry);
-                    let detail = command_history::timing_label(&entry);
-                    (
+            let (primary, alternate) = if let Some(prompt) = self.reviewed_prompt.filter(|_| idle) {
+                let primary = match app.reviewed_for_analysis(id, self) {
+                    Ok((target, entry)) => {
+                        let label = "Attach reviewed result";
+                        let status = command_history::command_status(&entry);
+                        let detail = command_history::timing_label(&entry);
                         Button::new()
                             .automation_name(label)
                             .on_click(
@@ -1998,22 +2030,50 @@ impl PageState {
                                         "Command {} · {detail}",
                                         entry.id
                                     ))),
-                            ),
-                        title_tools::button(latest).on_click(attach).content(
-                            FontIcon::new()
-                                .glyph("\u{e896}")
-                                .tooltip_with(title_tools::below(latest)),
-                        ),
-                    )
-                } else {
-                    (
-                        Button::new()
-                            .is_enabled(idle)
-                            .on_click(attach)
-                            .content(latest),
-                        View::empty(),
-                    )
+                            )
+                    }
+                    Err(reason) => {
+                        let dismiss = "Stop tracking this reviewed command";
+                        let sequence = self.sequence;
+                        Grid::new()
+                            .columns([GridLength::STAR, GridLength::Auto])
+                            .column_spacing(4.0)
+                            .max_width(430.0)
+                            .children((
+                                TextBlock::new()
+                                    .text(reason)
+                                    .vertical_alignment(VerticalAlignment::Center)
+                                    .text_wrapping(TextWrapping::Wrap),
+                                title_tools::button(dismiss)
+                                    .grid_column(1)
+                                    .on_click(ctx.callback(move |_| {
+                                        message(Action::DismissReviewed(id, sequence, prompt))
+                                    }))
+                                    .content(
+                                        FontIcon::new()
+                                            .glyph("\u{e711}")
+                                            .tooltip_with(title_tools::below(dismiss)),
+                                    ),
+                            ))
+                    }
                 };
+                (
+                    primary,
+                    title_tools::button(latest).on_click(attach).content(
+                        FontIcon::new()
+                            .glyph("\u{e896}")
+                            .tooltip_with(title_tools::below(latest)),
+                    ),
+                )
+            } else {
+                (
+                    Button::new()
+                        .is_enabled(idle)
+                        .on_click(attach)
+                        .content(latest),
+                    View::empty(),
+                )
+            };
             let sequence = self.sequence;
             let turns = self.turns.len();
             let control =

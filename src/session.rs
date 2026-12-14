@@ -1254,6 +1254,9 @@ async fn run(
                     connection: connection_generation,
                 },
             );
+            if live_commands && !terminal.synchronized_output() {
+                events.publish_review_change();
+            }
             if prompt_id != published_prompt {
                 published_prompt = prompt_id;
                 events.ssh_prompt_changed();

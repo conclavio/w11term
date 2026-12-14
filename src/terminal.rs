@@ -1325,16 +1325,62 @@ mod tests {
         let Some(ShellPrompt::Ready(prompt)) = events.shell_prompt() else {
             panic!()
         };
+        use crate::events::ReviewedCommand;
         assert!(events.claim_reviewed_prompt(prompt, "id -u"));
+        assert_eq!(
+            events.reviewed_command(prompt),
+            ReviewedCommand::AwaitingStart
+        );
         term.advance_bytes(b"id -u\r\n\x1b]133;C\x07first\r\n");
+        assert_eq!(
+            events.reviewed_command(prompt),
+            ReviewedCommand::AwaitingCompletion
+        );
         assert!(events.reviewed_result(prompt).is_none());
         term.advance_bytes(b"\x1b]133;D;0\x07\x1b]133;A\x07$ \x1b]133;B\x07id -u\r\n\x1b]133;C\x07second\r\n\x1b]133;D;0\x07");
         let link = events.reviewed_result(prompt).unwrap();
+        assert_eq!(
+            events.reviewed_command(prompt),
+            ReviewedCommand::Completed(link)
+        );
         assert_eq!(link.generation, 7);
         assert_eq!(link.id, term.command_history()[0].id);
         assert_ne!(link.id, term.command_history()[1].id);
         events.command_stream(Some(8));
+        assert_eq!(events.reviewed_command(prompt), ReviewedCommand::Unmatched);
         assert!(events.reviewed_result(prompt).is_none());
+    }
+
+    #[test]
+    fn reviewed_command_refresh_is_deferred_coalesced_and_silent_for_ordinary_commands() {
+        use crate::events::{Inbox, ShellPrompt};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = calls.clone();
+        let inbox = Inbox::new(move || {
+            counter.fetch_add(1, Ordering::Relaxed);
+        });
+        let (mut term, events) = watched_terminal();
+        events.command_stream(Some(1));
+        term.advance_bytes(b"\x1b]133;A\x07$ \x1b]133;B\x07");
+        events.connect_inbox(1, "Loopback", &inbox);
+        inbox.acknowledge_wake();
+        let Some(ShellPrompt::Ready(prompt)) = events.shell_prompt() else {
+            panic!()
+        };
+        assert!(events.claim_reviewed_prompt(prompt, "check"));
+        let before = calls.load(Ordering::Relaxed);
+        term.advance_bytes(b"check\r\n\x1b]133;C\x07first\r\n\x1b]133;D;0\x07");
+        assert_eq!(calls.load(Ordering::Relaxed), before);
+        events.publish_review_change();
+        let wake = inbox.acknowledge_wake();
+        assert!(!wake.flash_taskbar && !wake.watches_changed && wake.bells.is_empty());
+        assert_eq!(calls.load(Ordering::Relaxed), before + 1);
+        term.advance_bytes(
+            b"\x1b]133;A\x07$ \x1b]133;B\x07next\r\n\x1b]133;C\x07other\r\n\x1b]133;D;0\x07",
+        );
+        events.publish_review_change();
+        assert_eq!(calls.load(Ordering::Relaxed), before + 1);
     }
 
     #[test]
@@ -1355,6 +1401,11 @@ mod tests {
             assert!(events.claim_reviewed_prompt(prompt, "check"));
             term.advance_bytes(input.as_bytes());
             term.advance_bytes(b"result\r\n\x1b]133;D;0\x07\x1b]133;A\x07$ \x1b]133;B\x07check\r\n\x1b]133;C\x07later\r\n\x1b]133;D;0\x07");
+            assert_eq!(
+                events.reviewed_command(prompt),
+                crate::events::ReviewedCommand::Unmatched,
+                "{input:?}"
+            );
             assert!(events.reviewed_result(prompt).is_none(), "{input:?}");
         }
     }

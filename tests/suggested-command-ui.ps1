@@ -80,8 +80,24 @@ try {
     if ((Control @('get-text','--pane',"$neighbor")).text.Contains('whoami') -or (Test-Path -LiteralPath $env:W11TERM_TEST_COPY_FILE)) {
         throw 'Input leaked to the neighboring pane or clipboard'
     }
+    $analysisTab = Wait-Until 'return to the analysis while the inserted line waits at the prompt' {
+        Find-Element 'OpenRouter assistance' ([System.Windows.Automation.ControlType]::TabItem)
+    }
+    $analysisTab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    $null = Wait-Until 'the latest unrelated output is distinct from the pending insertion' {
+        ((Get-NativeTextLabels) -like 'Inserted without Enter*Waiting for the shell*') -and
+            (Find-Element 'Stop tracking this reviewed command' $button) -and
+            (Find-Element 'Attach latest command output' $button) -and !(Find-Element 'Attach reviewed result' $button)
+    }
     # Only the test operator supplies Enter. The echo fixture returns canned OSC output.
     $null = Control @('send-text','--pane',"$ssh",'--no-paste','--base64','DQ==')
+    $null = Wait-Until 'the hidden SSH pane updates the analysis without switching tabs' {
+        (Find-Element 'Attach reviewed result' $button) -and !(Find-Element 'Stop tracking this reviewed command' $button) -and
+            (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -ceq 'lifetime of the task?' -and
+            !(Find-Element 'Send reviewed request' $button)
+    }
+    Click "Go to source pane $ssh"
+    Wait-Focus $ssh
     Wait-Text $ssh 'check-three$'
     Press-Key 0x76
     $attach = 'Attach last command output to OpenRouter follow-up'

@@ -7,7 +7,10 @@ use serde_json::Value;
 use std::{
     collections::VecDeque,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tokio::sync::Notify;
@@ -308,6 +311,16 @@ pub struct PromptToken {
     serial: u64,
 }
 
+/// A local observation of one insertion. A start marker alone cannot establish
+/// which command actually ran. Only completion checks the line's digest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReviewedCommand {
+    AwaitingStart,
+    AwaitingCompletion,
+    Completed(CommandLink),
+    Unmatched,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShellPrompt {
     Unverified,
@@ -462,6 +475,7 @@ pub struct Events {
     state: Arc<Mutex<State>>,
     changed: Arc<Notify>,
     activity_changed: Arc<Notify>,
+    review_changed: Arc<AtomicBool>,
 }
 impl Events {
     pub(crate) fn with_group_prompt_pattern(pattern: Option<GroupPromptPattern>) -> Self {
@@ -472,6 +486,7 @@ impl Events {
             })),
             changed: Arc::new(Notify::new()),
             activity_changed: Arc::new(Notify::new()),
+            review_changed: Arc::default(),
         }
     }
 
@@ -963,14 +978,53 @@ impl Events {
 
     /// Local navigation only. The caller must still resolve the capture in
     /// this pane's current history. No input or digest enters the event journal.
-    pub fn reviewed_result(&self, prompt: PromptToken) -> Option<CommandLink> {
+    pub fn reviewed_command(&self, prompt: PromptToken) -> ReviewedCommand {
         let state = self.state.lock().unwrap();
-        let watch = state.command_watch.as_ref()?;
+        let Some(watch) = &state.command_watch else {
+            return ReviewedCommand::Unmatched;
+        };
+        if watch
+            .reviewed_input
+            .as_ref()
+            .is_some_and(|input| input.prompt == prompt)
+        {
+            return ReviewedCommand::AwaitingStart;
+        }
+        if let Some(running) = &watch.running
+            && running.linkable
+            && running
+                .reviewed
+                .as_ref()
+                .is_some_and(|input| input.prompt == prompt)
+        {
+            return ReviewedCommand::AwaitingCompletion;
+        }
         watch
             .reviewed_results
             .iter()
             .rev()
-            .find_map(|(token, link)| (*token == prompt).then_some(*link))
+            .find_map(|(token, link)| {
+                (*token == prompt).then_some(ReviewedCommand::Completed(*link))
+            })
+            .unwrap_or(ReviewedCommand::Unmatched)
+    }
+
+    pub fn reviewed_result(&self, prompt: PromptToken) -> Option<CommandLink> {
+        match self.reviewed_command(prompt) {
+            ReviewedCommand::Completed(link) => Some(link),
+            _ => None,
+        }
+    }
+
+    // The parser sees OSC 133 before the corresponding frame is readable.
+    // Coalesce changes and refresh the owning window only after publication.
+    pub(crate) fn publish_review_change(&self) {
+        if self.review_changed.load(Ordering::Relaxed)
+            && self.review_changed.swap(false, Ordering::Relaxed)
+            && let Some((_, _, inbox)) = &self.state.lock().unwrap().inbox
+        {
+            inbox.refresh();
+        }
     }
 
     pub(crate) fn observe_group_command(
@@ -1203,6 +1257,12 @@ impl Events {
                 .send(Err("terminal reset before command completion"));
         }
         if let Some(watch) = &mut state.command_watch {
+            if watch.reviewed_input.is_some()
+                || !watch.reviewed_results.is_empty()
+                || watch.running.as_ref().is_some_and(|r| r.reviewed.is_some())
+            {
+                self.review_changed.store(true, Ordering::Relaxed);
+            }
             watch.reset();
         }
         state.refresh_watch(previous);
@@ -1309,6 +1369,11 @@ impl Events {
         let Some(watch) = command_watch else {
             return;
         };
+        if watch.reviewed_input.is_some()
+            || watch.running.as_ref().is_some_and(|r| r.reviewed.is_some())
+        {
+            self.review_changed.store(true, Ordering::Relaxed);
+        }
         watch.observe_prompt(marker, next_prompt);
         let (aid, exit_code) = match marker {
             MarkEndOfInputAndStartOfOutput { aid, .. } => {
