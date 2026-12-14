@@ -211,6 +211,11 @@ mod tests {
         let snapshot = restored.turns[1].attachment.as_ref().unwrap();
         assert_eq!(snapshot.label(), "Attached pane snapshot");
         assert_eq!(serde_json::to_value(restored)?, data);
+        data["turns"][1]["attachment"] = serde_json::json!({"web_chat": "Assistant\nprior check"});
+        let restored: Transcript = serde_json::from_value(data.clone())?;
+        let chat = restored.turns[1].attachment.as_ref().unwrap();
+        assert_eq!(chat.label(), "Attached Open WebUI excerpt");
+        assert_eq!(serde_json::to_value(restored)?, data);
         Ok(())
     }
 

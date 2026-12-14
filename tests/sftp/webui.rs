@@ -26,6 +26,9 @@ fn serve_history(listener: TcpListener, root: &Path) {
         "GET /local/api/v1/chats/history-1 HTTP/1.1",
         "POST /api/v1/chat/completions HTTP/1.1",
         "POST /local/api/v1/chats/new HTTP/1.1",
+        "GET /local/api/v1/chats/?page=1 HTTP/1.1",
+        "GET /local/api/v1/chats/untouched HTTP/1.1",
+        "POST /api/v1/chat/completions HTTP/1.1",
     ]
     .iter()
     .enumerate()
@@ -78,7 +81,7 @@ fn serve_history(listener: TcpListener, root: &Path) {
             ] {
                 assert!(!request.to_string().contains(omitted));
             }
-        } else if index < 3 {
+        } else if index < 3 || (5..=6).contains(&index) {
             assert!(headers.contains("authorization: bearer webui-test-7\r\n"));
             assert!(body.is_empty() && !headers.contains("w11term-fixture-key"));
         } else {
@@ -86,7 +89,36 @@ fn serve_history(listener: TcpListener, root: &Path) {
             assert!(!headers.contains("webui-test-7"));
             let request: Value = serde_json::from_slice(&body).unwrap();
             let messages = request["messages"].as_array().unwrap();
-            assert_eq!(messages.len(), 3);
+            assert_eq!(messages.len(), if index == 7 { 6 } else { 3 });
+            if index == 7 {
+                assert!(root.join("excerpt-approved").is_file());
+                assert_eq!(
+                    messages[3],
+                    json!({"role":"assistant","content":"Selected excerpt reviewed"})
+                );
+                assert_eq!(messages[4]["role"], "user");
+                let excerpt = messages[4]["content"].as_str().unwrap();
+                assert!(
+                    excerpt.starts_with("Quoted excerpts from a separate Open WebUI conversation")
+                );
+                assert!(
+                    excerpt
+                        .trim_end()
+                        .ends_with("Assistant\nEarlier check [redacted]")
+                );
+                assert_eq!(
+                    messages[5],
+                    json!({"role":"user","content":"unsent-local-draft"})
+                );
+                for private in [
+                    "private-host",
+                    "private-other",
+                    "Unrelated history",
+                    "untouched",
+                ] {
+                    assert!(!request.to_string().contains(private));
+                }
+            }
             assert!(
                 messages[0]["content"]
                     .as_str()
@@ -114,7 +146,12 @@ fn serve_history(listener: TcpListener, root: &Path) {
         }
         let reply = match index {
             4 => json!({"id":"fresh-chat","title":"Reviewed copy"}),
-            0 => json!([{"id":"untouched","title":"Unrelated history","updated_at":1760000000}]),
+            0 | 5 => json!([{"id":"untouched","title":"Unrelated history","updated_at":1760000000}]),
+            6 => json!({"id":"untouched","chat":{"history":{"currentId":"reply","messages":{
+                "u":{"id":"u","parentId":null,"role":"user","content":"private-other"},
+                "reply":{"id":"reply","parentId":"u","role":"assistant","content":"Earlier check private-host"}
+            }}}}),
+            7 => json!({"choices":[{"message":{"content":"Compared conversations"}}]}),
             1 => json!([{"id":"history-1","title":"Secret title"}]),
             2 => json!({"id":"history-1","chat":{"history":{"currentId":"b","messages":{
                 "u":{"id":"u","parentId":null,"role":"user","content":"private-question"},

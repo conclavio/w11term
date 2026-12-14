@@ -4593,6 +4593,8 @@ In **Model settings** or **Saved analyses**, choose **Open WebUI history…**. G
 
 Check which messages to quote. **Draft with selected messages** starts an editable OpenRouter draft with the selected text in chronological order. This replaces an unsent draft. The last two messages are checked initially if they fit the 16 KiB limit. Selections persist across pages. Review the plain text carefully, including any Markdown destinations. Redact it as needed and add your question. Only **Send reviewed request** sends the new analysis to OpenRouter. It has no link to a terminal pane. Browsing or continuing here makes no changes to the server chat.
 
+To compare a past chat with your current analysis, open **Saved analyses → Open WebUI history…**, check the relevant messages and choose **Attach to follow-up**. This option appears after the first reply when no other attachment is staged. It keeps your unsent question, conversation and any live terminal link. Edit or redact the excerpt, or choose **Remove chat excerpt**. The request labels the excerpt as untrusted text from a separate conversation, with the checked messages in order. It omits the chat title, connection settings and identifiers. Review the excerpt and your question together before sending. The chat on the server stays unchanged.
+
 **Forget connection…** removes the local Open WebUI connection after confirmation. It leaves your OpenRouter key, saved local analyses and server chats intact.
 
 ### Save a new chat on Open WebUI

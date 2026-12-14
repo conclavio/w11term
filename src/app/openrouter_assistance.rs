@@ -1762,7 +1762,12 @@ impl PageState {
         fields: &mut Vec<KeyedView>,
     ) {
         let button = panel_button(id, ctx);
-        if let Some((pane, generation)) = self.pane.filter(|_| !self.turns.is_empty()) {
+        if let Some(Attachment::WebChat { .. }) = &self.attachment {
+            fields.push(KeyedView::new(
+                "attach",
+                button("Remove chat excerpt", idle, Action::Detach),
+            ));
+        } else if let Some((pane, generation)) = self.pane.filter(|_| !self.turns.is_empty()) {
             let control =
                 if self.attachment.is_some() {
                     button("Remove attached output", idle, Action::Detach)
@@ -1812,6 +1817,7 @@ impl PageState {
                 Some(Attachment::Viewport { .. }) => Task::Viewport,
                 Some(Attachment::Selection { .. }) => Task::Explain,
                 Some(Attachment::Command(_)) => Task::CommandOutput,
+                Some(Attachment::WebChat { .. }) => Task::WebChat,
                 None => self.task.unwrap_or(Task::Draft),
             };
             if self.command.is_some() {

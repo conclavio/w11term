@@ -128,7 +128,7 @@ impl Panel {
                     "back",
                     button("Back to chat titles", || Action::Back),
                 ));
-                reader.fields(&mut fields, id, idle, ctx);
+                reader.fields(&mut fields, id, idle, page.can_attach(), ctx);
             } else {
                 fields.push(KeyedView::new(
                     "tools",
@@ -263,11 +263,16 @@ impl Reader {
         fields: &mut Vec<KeyedView>,
         id: TabId,
         idle: bool,
+        can_attach: bool,
         ctx: &ViewContext<TerminalApp>,
     ) {
         let (selected, bytes) = self.selection();
         fields.push(line("title", approval_text_preview(&self.title, 180)));
-        fields.push(line("reader-info","Current branch · Only checked message text goes into a new editable draft. This replaces any unsent draft. The chat remains unchanged. Nothing is sent to OpenRouter until you review and send."));
+        fields.push(line("reader-info", if can_attach {
+            "Attach checked messages to keep your current analysis and question. Starting a new draft replaces them. Both options require review before sending to OpenRouter."
+        } else {
+            "A new editable draft replaces any unsent draft. Only checked messages are included. Nothing is sent to OpenRouter until you review and send."
+        }));
         if self.omitted {
             fields.push(line(
                 "skipped",
@@ -275,6 +280,8 @@ impl Reader {
             ));
         }
         let ticket = self.ticket.clone();
+        let attach_ticket = self.ticket.clone();
+        let ready = idle && (1..=openrouter::MAX_INPUT).contains(&bytes);
         let reason = if bytes == 0 {
             "Check at least one message."
         } else if bytes > openrouter::MAX_INPUT {
@@ -290,10 +297,27 @@ impl Reader {
                     self.messages.len(),
                     openrouter::MAX_INPUT
                 )),
-                Button::new()
-                    .is_enabled(idle && (1..=openrouter::MAX_INPUT).contains(&bytes))
-                    .on_click(ctx.callback(move |_| event(id, Action::Import(ticket.clone()))))
-                    .content("Draft with selected messages"),
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(8.0)
+                    .children((
+                        if can_attach {
+                            Button::new()
+                                .is_enabled(ready)
+                                .on_click(ctx.callback(move |_| {
+                                    event(id, Action::Attach(attach_ticket.clone()))
+                                }))
+                                .content("Attach to follow-up")
+                        } else {
+                            View::empty()
+                        },
+                        Button::new()
+                            .is_enabled(ready)
+                            .on_click(
+                                ctx.callback(move |_| event(id, Action::Import(ticket.clone()))),
+                            )
+                            .content("Draft with selected messages"),
+                    )),
             )),
         ));
         let visible = self.visible();

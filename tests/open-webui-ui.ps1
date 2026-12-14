@@ -100,6 +100,39 @@ try {
     if (Test-Path -LiteralPath (Join-Path $env:W11TERM_DATA_DIR 'openrouter-analyses.dpapi')) {
         throw 'Remote copy also created a local archive'
     }
+    Click 'Review follow-up'
+    $null = Wait-Until 'existing question reviewed' { Find-Element 'Send reviewed request' $button }
+    Click 'Saved analyses'
+    Click $history
+    Click 'Browse chats'
+    Click 'Open chat Unrelated history'
+    (Wait-CheckBox 'Include chat message 1' On).Toggle()
+    $null = Wait-CheckBox 'Include chat message 1' Off
+    Click 'Attach to follow-up'
+    $null = Wait-Until 'only checked text is staged in the original analysis' {
+        $field = Find-Element $preview $edit
+        if (!$field) { return $false }
+        $text = $field.GetCurrentPattern($value).Current.Value
+        $text.Contains('Earlier check private-host') -and !$text.Contains('private-other') -and
+            (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -ceq 'unsent-local-draft' -and
+            (Find-Element 'Selected excerpt reviewed') -and (Find-Element 'Remove chat excerpt' $button) -and
+            !(Find-Element 'Send reviewed request' $button)
+    }
+    Click ('Redact text' + [char]0x2026)
+    Set-Field 'Text to redact' 'private-host'
+    Click 'Replace all'
+    $null = Wait-Until 'only edited chat text is staged' {
+        (Find-Element $preview $edit).GetCurrentPattern($value).Current.Value.Contains('Earlier check [redacted]')
+    }
+    Click 'Done redacting'
+    Click 'Review follow-up'
+    $null = Wait-Until 'separate review of the edited quote' { Find-Element 'Send reviewed request' $button }
+    Assert-Idle 7
+    [IO.File]::WriteAllText((Join-Path $State 'excerpt-approved'), '')
+    Click 'Send reviewed request'
+    $null = Wait-Until 'the two analyses remain in one conversation' {
+        (Find-Element 'Compared conversations') -and (Find-Element 'Attached Open WebUI excerpt')
+    }
     Click 'Model settings'
     Click $history
     Click ('Forget connection' + [char]0x2026)

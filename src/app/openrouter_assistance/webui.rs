@@ -129,6 +129,7 @@ pub enum Action {
     Include(Arc<()>, usize, bool),
     BrowseMessages(Arc<()>, usize),
     Import(Arc<()>),
+    Attach(Arc<()>),
 }
 
 pub enum Change {
@@ -142,6 +143,32 @@ fn event(id: TabId, action: Action) -> Message {
 }
 
 impl PageState {
+    fn attach_chat(&mut self, ticket: &Arc<()>) {
+        if !self.can_attach() {
+            return;
+        }
+        let Some(quote) = self
+            .web
+            .as_ref()
+            .and_then(|panel| panel.reader.as_ref())
+            .filter(|reader| Arc::ptr_eq(ticket, &reader.ticket))
+            .and_then(Reader::quoted)
+        else {
+            return;
+        };
+        self.web = None;
+        self.library = library::Panel::Closed;
+        self.show_history = false;
+        self.show_settings = false;
+        self.detach();
+        self.attachment = Some(Attachment::WebChat {
+            web_chat: quote.replace('\n', "\r"),
+        });
+        self.status = Some(
+            "Chat excerpt staged. Check the text for sensitive details before sending.".into(),
+        );
+    }
+
     fn web_job(
         &mut self,
         id: TabId,
@@ -282,6 +309,7 @@ impl PageState {
                     m.include = include;
                 }
             }
+            Action::Attach(ticket) => self.attach_chat(&ticket),
             Action::Import(ticket) => {
                 let Some(text) = web
                     .reader
@@ -389,6 +417,57 @@ impl PageState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn attaching_to_a_live_analysis_requires_the_current_reader_and_an_empty_slot() {
+        let mut page = PageState::default();
+        page.pane = Some((3, 7));
+        page.question.push_str("compare results");
+        page.turns.push(Turn {
+            question: "earlier question".into(),
+            attachment: None,
+            reply: Reply {
+                text: "earlier answer".into(),
+                model: None,
+                truncated: false,
+                usage: None,
+            },
+            formatted: Default::default(),
+        });
+        let reader = Reader::new(
+            "private title".into(),
+            Chat {
+                messages: vec![api::Message {
+                    user: false,
+                    text: "first\r\nsecond".into(),
+                }],
+                omitted: false,
+            },
+        );
+        let ticket = reader.ticket.clone();
+        page.web = Some(Box::new(Panel {
+            reader: Some(reader),
+            ..Default::default()
+        }));
+        page.attachment = Some(Attachment::Command("in progress".into()));
+        page.attach_chat(&ticket);
+        assert_eq!(page.attachment.as_deref(), Some("in progress"));
+        page.detach();
+        page.attach_chat(&Arc::new(()));
+        assert!(page.attachment.is_none());
+        page.attach_chat(&ticket);
+        assert!(page.web.is_none() && page.bound_to(3, 7));
+        assert_eq!(page.question, "compare results");
+        assert_eq!(page.turns.len(), 1);
+        assert_eq!(
+            page.attachment.as_deref(),
+            Some("Assistant\rfirst\rsecond\r\r")
+        );
+        assert_eq!(
+            page.attachment.as_ref().unwrap().label(),
+            "Attached Open WebUI excerpt"
+        );
+    }
 
     #[test]
     fn selections_across_pages_are_quoted_in_order_with_a_byte_limit() {
