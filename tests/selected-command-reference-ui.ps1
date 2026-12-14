@@ -11,6 +11,9 @@ foreach ($platform in 'linux','windows') {
     [IO.File]::WriteAllText((Join-Path $pages 'fleet-report.md'), "# $label fleet runbook`n`n> Investigate a fleet outage.`n")
 }
 
+foreach ($cmdlet in 'write-output','sort-object','select-object') {
+    [IO.File]::WriteAllText((Join-Path $catalog "windows/$cmdlet.md"), "# Windows $cmdlet reference`n`n> Read a pipeline.`n")
+}
 $edit = [System.Windows.Automation.ControlType]::Edit
 $value = [System.Windows.Automation.ValuePattern]::Pattern
 $command = 'sudo -n /usr/bin/git log -5 --note=' + ('r' * 108) + '/end'
@@ -25,7 +28,7 @@ function Reference-Query {
     if ($field) { $field.GetCurrentPattern($value).Current.Value }
 }
 
-$app = Start-Process -FilePath $Gui -ArgumentList @('--profiles', ('"' + $profiles + '"'), '--profile','palette-ssh','--cols','120') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
+$app = Start-Process -FilePath $Gui -ArgumentList @('--profiles', ('"' + $profiles + '"'), '--profile','palette-ssh','--cols','160') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
     $window = Wait-InputWindow
     $remote = (Sessions | Where-Object label -eq 'palette-ssh').id
@@ -51,6 +54,32 @@ try {
     Lookup-Selection 'fleet outage'
     $null = Wait-Until 'selected task text still searches the chosen platform' {
         (Find-Element 'Windows fleet runbook') -and (Reference-Query) -ceq 'fleet outage'
+    }
+
+    Invoke-Button (Find-Element 'Close command reference' $button)
+    $local = (Control @('open','--profile','Palette PowerShell','--activate')).pane
+    Wait-Text $local 'PS '
+    Wait-Focus $local
+    # Leave the command on the input line without pressing Enter.
+    $pipeline = 'Write-Output 1 | Sort-Object | Select-Object'
+    $null = Control @('send-text','--pane',"$local",'--no-paste',$pipeline)
+    try { Wait-Text $local $pipeline } catch {
+        $screen = (Control @('get-text','--pane',"$local")).text.TrimEnd()
+        throw "Could not find a single-line PowerShell command. Screen was $screen"
+    }
+    Select-NativeTerminalText 'Palette PowerShell' $pipeline
+    Invoke-NativeMenuAction 'Tab menu' 'Look up selected command' -Submenu 'Terminal'
+    $null = Wait-Until 'a local PowerShell selection resolves Windows pipeline pages' {
+        (Find-Element 'Windows write-output reference') -and (Reference-Query) -ceq 'write-output'
+    }
+    foreach ($stage in 'select-object','sort-object','write-output') {
+        Select-NativeComboItem 'Manuals on this line' ($stage + ' ' + [char]0xb7 + ' Windows')
+        $null = Wait-Until 'the selected PowerShell manual and query agree' {
+            (Find-Element "Windows $stage reference") -and (Reference-Query) -ceq $stage
+        }
+    }
+    if (!(Control @('get-text','--pane',"$local")).text.Contains($pipeline)) {
+        throw 'Lookup changed the local shell input line'
     }
 } finally {
     Close-FixtureApp $app

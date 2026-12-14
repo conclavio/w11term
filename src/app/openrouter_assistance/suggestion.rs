@@ -1,8 +1,8 @@
 //! One reviewed line, one pane and one semantic prompt. No key simulation,
 //! clipboard write, group broadcast or automatic Enter.
 use super::*;
+use command_reference::ManualShell;
 use w11term::{
-    command_reference::{LINUX, Platform, WINDOWS},
     diagnostic_text::{approval_multiline_text, ssh_endpoint},
     events::{PromptToken, ShellPrompt},
     session::ClipboardPaste,
@@ -15,7 +15,7 @@ pub enum Action {
     Review(Arc<str>),
     Manual {
         code: Arc<str>,
-        platform: Platform,
+        shell: ManualShell,
         edit: Option<Arc<()>>,
     },
     Edit(Arc<()>, String),
@@ -54,16 +54,24 @@ pub(super) fn eligible(language: Option<&str>, code: &str) -> bool {
     }) && ClipboardPaste::reviewable_line(code)
 }
 
-fn manual_platform(language: Option<&str>, code: &str) -> Option<Platform> {
+fn manual_shell(language: Option<&str>, code: &str) -> Option<ManualShell> {
     if eligible(language, code) {
-        return Some(LINUX);
+        return Some(ManualShell::Unix);
     }
     let lang = language?;
-    (["powershell", "pwsh", "ps1", "cmd", "bat", "batch"]
+    if !ClipboardPaste::reviewable_line(code) {
+        return None;
+    }
+    if ["powershell", "pwsh", "ps1"]
         .iter()
         .any(|s| lang.eq_ignore_ascii_case(s))
-        && ClipboardPaste::reviewable_line(code))
-    .then_some(WINDOWS)
+    {
+        return Some(ManualShell::PowerShell);
+    }
+    ["cmd", "bat", "batch"]
+        .iter()
+        .any(|s| lang.eq_ignore_ascii_case(s))
+        .then_some(ManualShell::Windows)
 }
 
 pub(super) fn manual_button(
@@ -73,10 +81,10 @@ pub(super) fn manual_button(
     code: Arc<str>,
     edit: Option<Arc<()>>,
 ) -> View {
-    let Some(platform) = manual_platform(language, &code) else {
+    let Some(shell) = manual_shell(language, &code) else {
         return View::empty();
     };
-    let Some(lookup) = command_reference::Lookup::new(&code, platform, platform) else {
+    let Some(lookup) = command_reference::Lookup::new(&code, shell, shell.platform()) else {
         return View::empty();
     };
     let label = format!("Look up {} manual", lookup.executable());
@@ -86,7 +94,7 @@ pub(super) fn manual_button(
                 id,
                 Action::Manual {
                     code: code.clone(),
-                    platform,
+                    shell,
                     edit: edit.clone(),
                 },
             )
@@ -193,11 +201,7 @@ impl TerminalApp {
             return;
         };
         match action {
-            Action::Manual {
-                code,
-                platform,
-                edit,
-            } => {
+            Action::Manual { code, shell, edit } => {
                 // Revalidate the exact revision shown when the user clicked.
                 // A manual has no dependency on an SSH connection or prompt.
                 let current = match edit {
@@ -207,7 +211,8 @@ impl TerminalApp {
                     None => page.conversation_visible() && page.has_snippet(&code),
                 };
                 if current
-                    && let Some(lookup) = command_reference::Lookup::new(&code, platform, platform)
+                    && let Some(lookup) =
+                        command_reference::Lookup::new(&code, shell, shell.platform())
                 {
                     self.open_recorded_reference(lookup, ctx);
                 }
@@ -503,13 +508,23 @@ mod tests {
     #[test]
     fn manual_lookup_supports_windows_without_enabling_shell_insertion() {
         for name in ["PowerShell", "pwsh", "CMD", "ps1", "bat", "batch"] {
-            assert_eq!(manual_platform(Some(name), "git.exe log"), Some(WINDOWS));
+            assert_eq!(
+                manual_shell(Some(name), "git.exe log"),
+                Some(if ["CMD", "bat", "batch"].contains(&name) {
+                    ManualShell::Windows
+                } else {
+                    ManualShell::PowerShell
+                })
+            );
             assert!(!eligible(Some(name), "git.exe log"));
         }
-        assert_eq!(manual_platform(Some("bash"), "sudo uptime"), Some(LINUX));
-        assert_eq!(manual_platform(Some("text"), "uptime"), None);
-        assert_eq!(manual_platform(Some("sh"), "uptime\nwhoami"), None);
-        assert_eq!(manual_platform(Some("pwsh"), "a\u{200e}b"), None);
+        assert_eq!(
+            manual_shell(Some("bash"), "sudo uptime"),
+            Some(ManualShell::Unix)
+        );
+        assert_eq!(manual_shell(Some("text"), "uptime"), None);
+        assert_eq!(manual_shell(Some("sh"), "uptime\nwhoami"), None);
+        assert_eq!(manual_shell(Some("pwsh"), "a\u{200e}b"), None);
     }
 
     #[test]

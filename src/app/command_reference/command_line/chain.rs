@@ -1,11 +1,24 @@
-//! Find literal command heads on a single Unix shell line for manual lookup.
+//! Find literal command heads on a single Unix or PowerShell line for manual lookup.
 //! This is deliberately conservative. If splitting is ambiguous, keep the
 //! ordinary first-command lookup. Nothing is evaluated or expanded.
 
+use super::ManualShell;
+
 const MAX_COMMANDS: usize = 16;
 
-pub(super) fn commands(line: &str) -> Option<Vec<&str>> {
+pub(super) fn commands(line: &str, shell: ManualShell) -> Option<Vec<&str>> {
     if line.len() > 4096 || line.contains(['\r', '\n']) {
+        return None;
+    }
+    let powershell = shell == ManualShell::PowerShell;
+    let escape = if powershell { '\u{60}' } else { '\\' };
+    // Stop-parsing tokens, block comments and smart quote delimiters
+    // need the full PowerShell lexer. Keep one-command lookup for these.
+    if powershell
+        && (line.contains("--%")
+            || line.contains("<#")
+            || line.contains(['\u{2018}', '\u{2019}', '\u{201c}', '\u{201d}']))
+    {
         return None;
     }
     let mut cursor = line.char_indices().peekable();
@@ -21,7 +34,7 @@ pub(super) fn commands(line: &str) -> Option<Vec<&str>> {
             }
             continue;
         }
-        if ch == '\\' {
+        if ch == escape {
             cursor.next()?;
             boundary = false;
             continue;
@@ -48,6 +61,11 @@ pub(super) fn commands(line: &str) -> Option<Vec<&str>> {
                 break;
             }
             '(' | ')' | '{' | '}' => return None,
+            // PowerShell allows an invocation operator before a literal
+            // executable, including after a pipe.
+            '&' if powershell
+                && line[start..index].trim().is_empty()
+                && !line[index + 1..].starts_with('&') => {}
             '|' | '&' | ';' => {
                 // Redirections such as 2>&1, &>file and >|file.
                 if (ch != ';' && line[..index].ends_with(['>', '<']))
@@ -62,7 +80,11 @@ pub(super) fn commands(line: &str) -> Option<Vec<&str>> {
                 }
                 parts.push(part);
                 start = index + 1;
-                if ch == '|' && cursor.next_if(|(_, c)| matches!(c, '&' | '|')).is_some() {
+                if ch == '|'
+                    && cursor
+                        .next_if(|(_, c)| *c == '|' || (!powershell && *c == '&'))
+                        .is_some()
+                {
                     start += 1;
                 } else if ch == '&' {
                     cursor.next_if(|(_, c)| *c == '&')?;
@@ -90,6 +112,37 @@ pub(super) fn commands(line: &str) -> Option<Vec<&str>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn commands(line: &str) -> Option<Vec<&str>> {
+        super::commands(line, ManualShell::Unix)
+    }
+
+    #[test]
+    fn powershell_escapes_pipes_with_a_backtick_and_accepts_a_literal_call_operator() {
+        let stages = |line| super::commands(line, ManualShell::PowerShell);
+        assert_eq!(
+            stages(
+                r#"Write-Output a`|b | & 'C:\bin\sort.exe' | Select-String 'it''s|ok' # | ignored"#
+            )
+            .unwrap(),
+            [
+                "Write-Output a`|b",
+                r#"& 'C:\bin\sort.exe'"#,
+                "Select-String 'it''s|ok'"
+            ]
+        );
+        assert_eq!(
+            stages(r#"Get-Item C:\ | Sort-Object; Get-Date"#).unwrap(),
+            [r"Get-Item C:\", "Sort-Object", "Get-Date"]
+        );
+        assert_eq!(
+            stages("Get-Date 2>&1 | Out-String && Get-Item").unwrap(),
+            ["Get-Date 2>&1", "Out-String", "Get-Item"]
+        );
+        assert!(stages("Get-Item | Where-Object { $_.Length } | Sort-Object").is_none());
+        assert!(stages("echo --% e | foo").is_none());
+        assert!(stages("foo <# | comment #> | bar").is_none());
+    }
 
     #[test]
     fn quoted_separators_escapes_comments_and_redirections_remain_arguments() {

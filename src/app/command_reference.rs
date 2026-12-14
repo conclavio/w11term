@@ -1,5 +1,7 @@
 use super::*;
-use catalog::{COMMON, Key, LINUX, Loaded, PLATFORMS, PageSource, Platform, WINDOWS};
+#[cfg(test)]
+use catalog::WINDOWS;
+use catalog::{COMMON, Key, LINUX, Loaded, PLATFORMS, PageSource, Platform};
 use std::collections::VecDeque;
 use w11term::command_reference as catalog;
 use w11term::events::{
@@ -8,7 +10,7 @@ use w11term::events::{
 use w11term::sftp::{InstalledTools, Job, Operation, TransferCancel};
 
 mod command_line;
-pub(super) use command_line::Lookup;
+pub(super) use command_line::{Lookup, ManualShell};
 pub(super) mod dotfiles;
 mod download;
 mod example;
@@ -151,9 +153,9 @@ pub(super) struct Panel {
     dotfiles: Option<dotfiles::Installer>,
 }
 
-fn pane_platform(source: Option<&Source>) -> Platform {
+fn pane_shell(source: Option<&Source>) -> ManualShell {
     match source {
-        Some(Source::Ssh(_)) => LINUX,
+        Some(Source::Ssh(_)) => ManualShell::Unix,
         Some(Source::Local(local))
             if local.wsl_distribution().is_some()
                 || local
@@ -162,10 +164,19 @@ fn pane_platform(source: Option<&Source>) -> Platform {
                     .and_then(|stem| stem.to_str())
                     .is_some_and(|stem| stem.eq_ignore_ascii_case("wsl")) =>
         {
-            LINUX
+            ManualShell::Unix
         }
-        Some(Source::Local(_)) => WINDOWS,
-        _ => COMMON,
+        Some(Source::Local(local))
+            if local.executable.file_name().is_some_and(|name| {
+                ["powershell", "powershell.exe", "pwsh", "pwsh.exe"]
+                    .iter()
+                    .any(|exe| name.eq_ignore_ascii_case(exe))
+            }) =>
+        {
+            ManualShell::PowerShell
+        }
+        Some(Source::Local(_)) => ManualShell::Windows,
+        _ => ManualShell::Other,
     }
 }
 
@@ -898,8 +909,8 @@ impl TerminalApp {
         let Page::Terminal(tab) = &self.tabs.get(self.tab_for_pane(pane)?)?.page else {
             return None;
         };
-        let platform = pane_platform(Some(&tab.source));
-        command_line::Lookup::new(text, platform, platform)
+        let shell = pane_shell(Some(&tab.source));
+        command_line::Lookup::new(text, shell, shell.platform())
             .filter(|_| !self.command_reference.has_work())
     }
 
@@ -1035,7 +1046,11 @@ impl TerminalApp {
     }
 
     fn reference_platform(&self) -> Platform {
-        pane_platform(self.tabs.active().and_then(|tab| match &tab.page {
+        self.reference_shell().platform()
+    }
+
+    fn reference_shell(&self) -> ManualShell {
+        pane_shell(self.tabs.active().and_then(|tab| match &tab.page {
             Page::Terminal(live) => Some(&live.source),
             _ => None,
         }))
@@ -1184,7 +1199,8 @@ impl TerminalApp {
             return;
         }
         let origin = self.reference_origin();
-        let auto = self.reference_platform();
+        let shell = self.reference_shell();
+        let auto = shell.platform();
         let tool_pane = self.reference_tool_target().map(|(target, _)| target);
         let selected = match action {
             Action::Selection(target) => target
@@ -1211,7 +1227,7 @@ impl TerminalApp {
                     panel.related_history.clear();
                     panel.fuzzy_search = false;
                     let lookup =
-                        command_line::Lookup::new(&text, auto, panel.platform.unwrap_or(auto));
+                        command_line::Lookup::new(&text, shell, panel.platform.unwrap_or(auto));
                     panel.set_query(text);
                     panel.mode = SearchMode::Search;
                     panel.selected = 0;

@@ -2,6 +2,26 @@ use super::catalog::{Catalog, Key, LINUX, Platform, WINDOWS};
 
 mod chain;
 
+/// The source shell controls quoting even when a user chooses a different
+/// platform in the manual panel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ManualShell {
+    Unix,
+    PowerShell,
+    Windows,
+    Other,
+}
+
+impl ManualShell {
+    pub(in crate::app) fn platform(self) -> Platform {
+        match self {
+            Self::Unix => LINUX,
+            Self::PowerShell | Self::Windows => WINDOWS,
+            Self::Other => super::COMMON,
+        }
+    }
+}
+
 pub(in crate::app) struct Lookup {
     platform: Platform,
     names: Vec<String>,
@@ -9,14 +29,12 @@ pub(in crate::app) struct Lookup {
 }
 
 impl Lookup {
-    pub(in crate::app) fn new(
-        line: &str,
-        shell_platform: Platform,
-        platform: Platform,
-    ) -> Option<Self> {
-        let stages = (shell_platform == LINUX)
-            .then(|| chain::commands(line))
-            .flatten();
+    pub(in crate::app) fn new(line: &str, shell: ManualShell, platform: Platform) -> Option<Self> {
+        let shell_platform = shell.platform();
+        let stages = match shell {
+            ManualShell::Unix | ManualShell::PowerShell => chain::commands(line, shell),
+            ManualShell::Windows | ManualShell::Other => None,
+        };
         let mut parts = stages.iter().flatten().copied();
         let names = Self::prefixes(parts.next().unwrap_or(line), shell_platform)?;
         let following = parts
@@ -212,19 +230,19 @@ mod tests {
     #[test]
     fn each_literal_stage_has_its_own_subcommand_candidates() {
         let line = "sudo -n git log -5 | rg 'a|b' && env MODE=1 git status; /usr/bin/head -n 5";
-        let lookup = Lookup::new(line, LINUX, LINUX).unwrap();
+        let lookup = Lookup::new(line, ManualShell::Unix, LINUX).unwrap();
         assert_eq!(lookup.names, ["git", "git-log"]);
         assert_eq!(lookup.following[0], ["rg"]);
         assert_eq!(lookup.following[1], ["git", "git-status"]);
         assert_eq!(lookup.following[2], ["head"]);
         assert!(
-            Lookup::new(line, WINDOWS, WINDOWS)
+            Lookup::new(line, ManualShell::Windows, WINDOWS)
                 .unwrap()
                 .following
                 .is_empty()
         );
         assert!(
-            Lookup::new("git log | sed 'open", LINUX, LINUX)
+            Lookup::new("git log | sed 'open", ManualShell::Unix, LINUX)
                 .unwrap()
                 .following
                 .is_empty()
@@ -235,32 +253,53 @@ mod tests {
     fn extracts_literal_linux_prefixes_and_stops_at_shell_punctuation() {
         let lookup = Lookup::new(
             r#"LANG="C UTF-8" sudo -n -u operator env -i MODE=plain "/usr/bin/git" log -5 | sed argument"#,
-            LINUX,
+            ManualShell::Unix,
             WINDOWS,
         )
         .unwrap();
         assert_eq!(lookup.names, ["git", "git-log"]);
         assert_eq!(lookup.platform(), WINDOWS);
-        let lookup = Lookup::new("git log; curl example.com", LINUX, LINUX).unwrap();
+        let lookup = Lookup::new("git log; curl example.com", ManualShell::Unix, LINUX).unwrap();
         assert_eq!(lookup.names, ["git", "git-log"]);
-        let lookup = Lookup::new("sudo --unknown command", LINUX, LINUX).unwrap();
+        let lookup = Lookup::new("sudo --unknown command", ManualShell::Unix, LINUX).unwrap();
         assert_eq!(lookup.names, ["sudo"]);
+    }
+
+    #[test]
+    fn powershell_pipelines_keep_windows_executable_rules_with_a_platform_override() {
+        let line =
+            r#"& 'C:\Program Files\git.exe' log | Select-String 'a|b' | Sort-Object -Unique"#;
+        let lookup = Lookup::new(line, ManualShell::PowerShell, LINUX).unwrap();
+        assert_eq!(lookup.platform(), LINUX);
+        assert_eq!(lookup.names, ["git", "git-log"]);
+        assert_eq!(lookup.following[0], ["select-string"]);
+        assert_eq!(lookup.following[1], ["sort-object"]);
+        assert!(
+            Lookup::new(line, ManualShell::Windows, WINDOWS)
+                .unwrap()
+                .following
+                .is_empty()
+        );
     }
 
     #[test]
     fn handles_windows_call_operator_and_literal_paths() {
         let lookup = Lookup::new(
             r#"& "C:\Program Files\Git\bin\git.EXE" worktree list"#,
-            WINDOWS,
+            ManualShell::PowerShell,
             WINDOWS,
         )
         .unwrap();
         assert_eq!(lookup.names, ["git", "git-worktree", "git-worktree-list"]);
-        let lookup =
-            Lookup::new("Get-ChildItem -LiteralPath 'C:\\report'", WINDOWS, WINDOWS).unwrap();
+        let lookup = Lookup::new(
+            "Get-ChildItem -LiteralPath 'C:\\report'",
+            ManualShell::Windows,
+            WINDOWS,
+        )
+        .unwrap();
         assert_eq!(lookup.names, ["get-childitem"]);
-        assert!(Lookup::new("& $tool script", WINDOWS, WINDOWS).is_none());
-        assert!(Lookup::new("\"unterminated", WINDOWS, WINDOWS).is_none());
-        assert!(Lookup::new("git'log' arg", LINUX, LINUX).is_none());
+        assert!(Lookup::new("& $tool script", ManualShell::Windows, WINDOWS).is_none());
+        assert!(Lookup::new("\"unterminated", ManualShell::Windows, WINDOWS).is_none());
+        assert!(Lookup::new("git'log' arg", ManualShell::Unix, LINUX).is_none());
     }
 }
