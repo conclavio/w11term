@@ -330,6 +330,68 @@ fn native_packet_ranges_keep_coverage_and_follow_the_reviewed_selection() {
     );
 }
 
+#[test]
+#[ignore = "reviews an aggregate interval from one saved recording with a loopback provider"]
+fn native_packet_interval_review_stays_bound_to_one_recording() {
+    let state = tempfile::tempdir().unwrap();
+    let dir = state.path();
+    fs::write(dir.join("profiles.json"), br#"{"profiles":{}}"#).unwrap();
+    for name in ["private single.pcap", "replacement.pcap"] {
+        write_packet_capture(&dir.join(name), &[10, 10, 11, 12]);
+    }
+    drive_approved_reviews(
+        dir,
+        "packet-interval-analysis-ui.ps1",
+        [
+            "See [packet-range:1-32] [packet-range:1-33]",
+            "Compare [packet-range:1-32] to [packet-range:1-2]",
+        ],
+        |i, request| {
+            let turns = request["messages"].as_array().unwrap();
+            let sent = request["messages"].to_string();
+            for excluded in [
+                "private single",
+                "replacement.pcap",
+                "192.0.2.41",
+                "198.51.100.72",
+                "49152",
+                "4321",
+                "private fixture packet payload",
+                "1970-",
+                "232 captured bytes",
+            ] {
+                assert!(!sent.contains(excluded), "{excluded}");
+            }
+            assert!(
+                turns[0]["content"]
+                    .as_str()
+                    .unwrap()
+                    .contains("single saved packet capture")
+            );
+            let evidence = turns[turns.len() - 2]["content"].as_str().unwrap();
+            let (tag, totals, coverage) = if i == 0 {
+                (
+                    "[packet-range:1-32] +0.000 to +1.048576 s",
+                    "3 packets · 174 captured bytes",
+                    "2 of 32",
+                )
+            } else {
+                (
+                    "[packet-range:1-2] +0.000 to +0.065536 s",
+                    "2 packets · 116 captured bytes",
+                    "1 of 2",
+                )
+            };
+            for expected in [tag, totals, coverage, "0.032768 s per bin"] {
+                assert!(
+                    evidence.contains(expected),
+                    "Missing {expected} in {evidence}"
+                );
+            }
+        },
+    );
+}
+
 fn serve(listener: TcpListener, directory: &Path) {
     listener.set_nonblocking(true).unwrap();
     let deadline = std::time::Instant::now() + Duration::from_secs(90);

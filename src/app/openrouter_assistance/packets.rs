@@ -1,4 +1,4 @@
-//! Only the originally reviewed, ordered pair of files owns these chart positions.
+//! Chart positions belong to one recording or one ordered comparison.
 use super::*;
 use std::{ops::RangeInclusive, sync::Weak};
 
@@ -39,6 +39,11 @@ impl Reading {
         }
     }
 
+    fn range(span: Span, label: String, counts: &str) -> Self {
+        let token = format!("[packet-range:{}-{}]", span.first + 1, span.last + 1);
+        Self::new(span, label, token, counts)
+    }
+
     pub(super) fn approve(&mut self, text: &str) {
         let mut matching = text
             .split(['\r', '\n'])
@@ -49,17 +54,52 @@ impl Reading {
 }
 
 #[derive(Clone)]
+pub(in crate::app) enum Origin {
+    Compared(Weak<()>),
+    Local(Weak<w11term::ssh::LocalPacketCapture>),
+}
+
+#[derive(Clone)]
 pub(in crate::app) struct Source {
-    revision: Weak<()>,
+    revision: Origin,
     highlights: Vec<Reading>,
 }
 
 impl Source {
     pub(in crate::app) fn new(revision: &Arc<()>) -> Self {
         Self {
-            revision: Arc::downgrade(revision),
+            revision: Origin::Compared(Arc::downgrade(revision)),
             highlights: Vec::new(),
         }
+    }
+
+    pub(super) fn task(&self) -> Task {
+        match self.revision {
+            Origin::Compared(_) => Task::PacketComparison,
+            Origin::Local(_) => Task::PacketInterval,
+        }
+    }
+
+    pub(in crate::app) fn interval(
+        capture: &Arc<w11term::ssh::LocalPacketCapture>,
+        range: RangeInclusive<usize>,
+        label: String,
+        counts: &str,
+    ) -> (Self, String) {
+        let row = Reading::range(
+            Span {
+                first: *range.start(),
+                last: *range.end(),
+            },
+            label,
+            counts,
+        );
+        let text = format!("Saved packet capture · Selected interval\n{}\n", row.line);
+        let source = Self {
+            revision: Origin::Local(Arc::downgrade(capture)),
+            highlights: vec![row],
+        };
+        (source, text)
     }
 
     pub(in crate::app) fn highlight(
@@ -117,7 +157,7 @@ impl PageState {
         let (Some(source), Some(last)) = (&self.packet_source, self.turns.last()) else {
             return Vec::new();
         };
-        if self.task != Some(Task::PacketComparison)
+        if self.task != Some(source.task())
             || !self.conversation_visible()
             || !app.reviewed_packets_available(&source.revision)
         {
@@ -168,13 +208,10 @@ impl TerminalApp {
         let Page::OpenRouter(page) = &self.tabs.active()?.page else {
             return None;
         };
-        if page.task != Some(Task::PacketComparison)
-            || !page.conversation_visible()
-            || !page.can_attach()
-        {
+        let source = page.packet_source.as_ref()?;
+        if page.task != Some(source.task()) || !page.conversation_visible() || !page.can_attach() {
             return None;
         }
-        let source = page.packet_source.as_ref()?;
         let range = self.selected_packet_range(&source.revision)?;
         let span = Span {
             first: *range.start(),
@@ -217,12 +254,7 @@ impl TerminalApp {
             && let Some((label, counts)) = self.packet_range_summary(target.span.range())
             && let Some(page) = self.openrouter_page(target.tab)
         {
-            let token = format!(
-                "[packet-range:{}-{}]",
-                target.span.first + 1,
-                target.span.last + 1
-            );
-            let reading = Reading::new(target.span, label, token, &counts);
+            let reading = Reading::range(target.span, label, &counts);
             page.stage_excerpt(Attachment::PacketRange {
                 packet_range: reading.line.clone(),
             });

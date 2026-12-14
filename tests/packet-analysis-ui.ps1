@@ -1,23 +1,6 @@
 param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
-. (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
-. (Join-Path $PSScriptRoot 'support/analysis.ps1')
-$edit = [System.Windows.Automation.ControlType]::Edit
-$value = [System.Windows.Automation.ValuePattern]::Pattern
-$providerKey = 'sk-or-v1-w11term-fixture'
-$env:W11TERM_OPENROUTER_FIXTURE_PORT = [IO.File]::ReadAllText((Join-Path $State 'port'))
-$dot = ' ' + [char]0xb7 + ' '
-$preview = 'OpenRouter request preview'
-$attach = 'Attach selected packet interval'
-function Send-Evidence([int]$Index) {
-    $null = Wait-Until 'review before sending' { Find-Element 'Send reviewed request' $button }
-    [IO.File]::WriteAllText((Join-Path $State "approved-$Index"), 'yes')
-    Click 'Send reviewed request'
-}
-function Get-Draft {
-    $field = Find-Element $preview $edit
-    if ($field) { $field.GetCurrentPattern($value).Current.Value }
-}
+. (Join-Path $PSScriptRoot 'support/packet-analysis.ps1')
 
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles', ('"' + $profiles + '"'), '--demo', '--cols', '150', '--rows', '40') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
@@ -26,10 +9,7 @@ try {
     $null = Control @('open-diagnostic','--window',"$windowId",'--kind','packet-capture','--file',(Join-Path $State 'private before.pcap'),'--compare-with',(Join-Path $State 'private after.pcap'))
     Click ('Review comparison with OpenRouter' + [char]0x2026)
     $null = Wait-Until 'initial chart review' { (Get-Draft) -match 'packet-bin:1' }
-    Set-MaskedKey
-    Click 'Save OpenRouter key'
-    $null = Wait-Until 'protected provider key saved' { Find-Element 'OpenRouter API key saved' }
-    Set-Field 'OpenRouter model ID' 'fixture/model'
+    Set-PacketProvider
     Set-Field 'Question or context (optional)' 'Where should I look?'
     Click 'Review OpenRouter request'
     Send-Evidence 0

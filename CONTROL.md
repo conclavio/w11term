@@ -3882,7 +3882,7 @@ Expand **Packet timeline** to see packet activity across the whole capture, with
 
 Hover to read packet and captured byte counts. Click one interval or drag in either direction to select a range. The highlight previews your selection until you release the pointer. For keyboard selection, choose **Start interval** and then **Range ends at**. Changing the start resets the selection to that one interval. The default selection is the earliest interval with the most packets.
 
-Switch between **Packets** and **Captured bytes** to rescale the chart without moving the selection. **Go to peak** selects the earliest interval with the highest value for that measure. If all values are zero, the button is disabled.
+Switch between **Packets** and **Captured bytes** to rescale the chart without moving the selection. **Go to peak** selects the earliest interval with the highest value for that measure. If all values are zero, the button is disabled. To ask about the selection, choose **Review interval with OpenRouter…** and [review the aggregate figures](#review-terminal-text-with-openrouter) before sending.
 
 The selection includes any empty intervals between its endpoints and skips packets without usable timestamps. A range with zero packets disables opening and saving that range. **Open interval in Wireshark** uses a UTC display filter with the exact start and exclusive end. **Open in Wireshark** opens the full capture. [Wireshark display filters](https://www.wireshark.org/docs/man-pages/wireshark-filter.html)
 
@@ -4614,6 +4614,10 @@ Links belong to the original ranking. A stack must still match the applied filte
 To investigate a specific caller after reviewing an aggregate symbol, choose **Compare caller paths**, select the path, then **Attach selected CPU caller path** in the analysis. The same option is available for a selected stack or symbol that was outside the earlier review in its ranking. The attachment freezes one row from the same pair of profiles. Switching rows leaves it unchanged. Use **Remove CPU change** to replace it. Review the excerpt and question together before sending.
 
 Editing CPU evidence, including a redaction, withholds names from later CPU attachments in that conversation. Counts and sample shares remain available. Keep the tagged metric line intact if you want to inspect a cited `[cpu-extra:N]` in its original ranking. The links available under **Cited evidence** follow the active comparison view. Changes to the profile pair end the link.
+
+For one saved recording, select a range in **Packet timeline** and choose **Review interval with OpenRouter…**. The editable draft describes the time relative to the chart start, packet count, captured bytes, interval width and how many intervals contained packets. It flags partial scans, ranges extending past the recorded timestamps, and files with untimed or truncated packets. It leaves out the filename, absolute times, addresses, ports and packet contents. A zero means no timestamped packets were observed in that range.
+
+Add a question and review the request before sending. To compare another part of the same recording, select it and choose **Attach selected packet interval** in the conversation. A cited `[packet-range:F-L]` under **Cited evidence** restores the reviewed selection even if the chart is collapsed. The link requires the original recording to remain loaded. Opening another file, even an identical copy, disconnects the old links.
 
 In a packet capture comparison, choose **Review comparison with OpenRouter…** to draft a summary of the whole captures or the elapsed interval currently being compared. The draft includes packet counts, rates, coverage, and the largest recorded protocol changes. Selecting a conversation adds directional counts and, for TCP or UDP, the two port numbers. IP addresses, filenames, and packet contents stay in the local files and viewer. The original comparison remains beside the editable draft.
 

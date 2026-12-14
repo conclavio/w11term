@@ -840,16 +840,12 @@ impl TerminalApp {
         );
     }
 
-    pub(super) fn review_packet_comparison_with_openrouter(
+    pub(super) fn review_packets_with_openrouter(
         &mut self,
         (source, evidence): (packets::Source, String),
         ctx: &ComponentContext<Self>,
     ) {
-        self.show_openrouter(
-            Task::PacketComparison,
-            Evidence::Packets(source, evidence),
-            ctx,
-        );
+        self.show_openrouter(source.task(), Evidence::Packets(source, evidence), ctx);
     }
 
     pub(super) fn review_cpu_profile_with_openrouter(
@@ -948,7 +944,9 @@ impl TerminalApp {
         self.set_diagnostics_drawer(match task {
             Task::Triage | Task::TriageComparison => Some(diagnostics::Drawer::Triage),
             Task::CpuProfile | Task::CpuComparison => Some(diagnostics::Drawer::FlameGraph),
-            Task::PacketComparison => Some(diagnostics::Drawer::PacketCapture),
+            Task::PacketComparison | Task::PacketInterval => {
+                Some(diagnostics::Drawer::PacketCapture)
+            }
             _ => None,
         });
         self.command_reference.close();
@@ -2317,6 +2315,7 @@ impl PageState {
             Task::CpuComparison => "Review CPU profile changes",
             Task::CpuProfile => "Review the selected CPU call path",
             Task::PacketComparison => "Review packet capture changes",
+            Task::PacketInterval => "Explain selected packet interval",
             Task::LogEntry => "Review the log excerpt for secrets before sharing it",
             Task::LogComparison => "Review SSH log changes",
             Task::WatchComparison => "Review SSH Health watch changes",

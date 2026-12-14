@@ -143,23 +143,8 @@ pub(in crate::app::packet_capture::compare) fn range_summary(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::packet_capture::LocalPacketCapture;
-    use std::{fs, path::Path, sync::Arc};
-
-    fn fixture(path: &Path, timestamps: &[u32]) -> LocalPacketCapture {
-        // A tiny synthetic classic pcap with one-byte records.
-        let mut file = vec![
-            0xd4, 0xc3, 0xb2, 0xa1, 2, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 128, 0, 0, 0, 101, 0, 0, 0,
-        ];
-        for &micros in timestamps {
-            for field in [123456789, micros, 1, 1] {
-                file.extend(field.to_le_bytes());
-            }
-            file.push(0);
-        }
-        fs::write(path, file).unwrap();
-        LocalPacketCapture::open(path.to_owned()).unwrap()
-    }
+    use crate::app::packet_capture::timeline_fixture as fixture;
+    use std::sync::Arc;
 
     fn preview(before: &[u32], after: &[u32], scope: Option<RangeInclusive<usize>>) -> String {
         let dir = tempfile::tempdir().unwrap();

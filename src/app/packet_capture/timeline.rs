@@ -2,9 +2,12 @@
 //! at the viewer and export boundary, and never fall back to the whole file.
 use super::*;
 
+pub(super) mod review;
+
 pub enum Change {
     Expanded(bool),
     Metric(plot::Metric),
+    Review(RangeInclusive<usize>),
     Pick(RangeInclusive<usize>),
     End { first: usize, last: usize },
     Open(Range<i128>),
@@ -17,6 +20,21 @@ pub(super) fn packets(count: u32) -> String {
 }
 
 impl Panel {
+    pub(super) fn local_recording(&self) -> Option<&Arc<LocalPacketCapture>> {
+        match &self.loaded {
+            Some(LoadedCapture::Local(capture)) if self.comparison.is_none() => Some(capture),
+            _ => None,
+        }
+    }
+
+    pub(super) fn selected_local_bins(&self) -> Option<RangeInclusive<usize>> {
+        if !self.timeline_expanded {
+            return None;
+        }
+        let chart = self.local_recording()?.summary.timeline.as_ref()?;
+        Some(chart.selection(self.timeline_range.clone())?.bins)
+    }
+
     pub(super) fn local_interval(&self, capture: &LocalPacketCapture) -> Option<Range<i128>> {
         let selected = capture
             .summary
@@ -123,6 +141,23 @@ impl Panel {
             if let Some(times) = packet_interval_times(selected.bounds.clone(), &Local) {
                 fields.push(text("time", format!("Selected interval · {times}")));
             }
+            let source = capture.clone();
+            let bins = selected.bins;
+            fields.push(KeyedView::new(
+                "review",
+                Button::new()
+                    .is_enabled(idle)
+                    .on_click(ctx.callback(move |_| {
+                        message(Action::LocalTimeline(
+                            source.clone(),
+                            Change::Review(bins.clone()),
+                        ))
+                    }))
+                    .content("Review interval with OpenRouter…")
+                    .tooltip_with(title_tools::below(
+                        "Preview relative times and counts only. No packet contents or addresses.",
+                    )),
+            ));
             for (key, label, save) in [
                 ("open", "Open interval in Wireshark", false),
                 ("save", "Save capture excerpt…", true),
@@ -161,7 +196,9 @@ impl Panel {
                 .slots([
                     SlotView::new(
                         ExpanderSlot::Header,
-                        TextBlock::new().text("Packet timeline"),
+                        Grid::new()
+                            .element_ref(&self.timeline_anchor)
+                            .children((TextBlock::new().text("Packet timeline"),)),
                     ),
                     SlotView::new(
                         ExpanderSlot::Content,
@@ -180,8 +217,9 @@ impl TerminalApp {
         ctx: &ComponentContext<Self>,
     ) {
         let panel = &mut self.packet_capture;
-        if panel.comparison.is_some()
-            || !matches!(&panel.loaded, Some(LoadedCapture::Local(current)) if Arc::ptr_eq(current, &capture))
+        if !panel
+            .local_recording()
+            .is_some_and(|current| Arc::ptr_eq(current, &capture))
         {
             return;
         }
@@ -192,6 +230,13 @@ impl TerminalApp {
             Change::Expanded(expanded) => panel.timeline_expanded = expanded,
             _ if !panel.timeline_expanded => (),
             Change::Metric(metric) => panel.timeline_metric = metric,
+            Change::Review(range) => {
+                if panel.selected_local_bins().as_ref() == Some(&range)
+                    && let Some(evidence) = review::preview(&capture, range)
+                {
+                    self.review_packets_with_openrouter(evidence, ctx);
+                }
+            }
             Change::Pick(bins) => {
                 if let Some(selection) = timeline.selection(Some(bins)) {
                     panel.timeline_range = Some(selection.bins);

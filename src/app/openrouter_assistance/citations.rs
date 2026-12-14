@@ -156,7 +156,10 @@ impl PageState {
                     ctx.callback(move |_| message(Action::InspectSyscall(citation))),
                 );
             }
-        } else if self.task == Some(Task::PacketComparison) {
+        } else if matches!(
+            self.task,
+            Some(Task::PacketComparison | Task::PacketInterval)
+        ) {
             for (citation, label) in self.packet_citations(id, app) {
                 add(
                     label,
@@ -248,6 +251,8 @@ impl PageState {
             "Open the original comparison at this change. A pair link selects the reviewed calls. Local records can include details removed from the request."
         } else if self.task == Some(Task::PacketComparison) {
             "Show this interval in the original chart. The compared scope and conversation filter stay in place."
+        } else if self.task == Some(Task::PacketInterval) {
+            "Show the selected interval in the original recording. The chart stays on the current scale."
         } else if self.task == Some(Task::WatchComparison) {
             "Open the local host history or the cited watch round. Host numbers follow the reviewed order. Local records include names and addresses omitted from the request."
         } else if self.task == Some(Task::TriageComparison) {

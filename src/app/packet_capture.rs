@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::openrouter_assistance::packets::Origin as PacketOrigin;
 use chrono::{DateTime, Local, TimeZone};
 use std::{
     num::NonZeroU64,
@@ -326,6 +327,7 @@ pub(super) struct Panel {
     comparison: Option<compare::Comparison>,
     saved_interface: usize,
     timeline_expanded: bool,
+    timeline_anchor: ElementRef<Grid>,
     timeline_range: Option<RangeInclusive<usize>>,
     timeline_metric: plot::Metric,
     protocols_expanded: bool,
@@ -1183,6 +1185,22 @@ impl Panel {
     }
 }
 
+#[cfg(test)]
+fn timeline_fixture(path: &Path, timestamps: &[u32]) -> LocalPacketCapture {
+    // A tiny synthetic classic pcap with one-byte records.
+    let mut file = vec![
+        0xd4, 0xc3, 0xb2, 0xa1, 2, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 128, 0, 0, 0, 101, 0, 0, 0,
+    ];
+    for &micros in timestamps {
+        for field in [123456789, micros, 1, 1] {
+            file.extend(field.to_le_bytes());
+        }
+        file.push(0);
+    }
+    std::fs::write(path, file).unwrap();
+    LocalPacketCapture::open(path.to_owned()).unwrap()
+}
+
 fn seconds_text(ns: u128) -> String {
     let fraction = format!("{:09}", ns % 1_000_000_000);
     let digits = fraction.trim_end_matches('0').len().max(3);
@@ -1272,44 +1290,66 @@ impl TerminalApp {
         true
     }
 
-    pub(super) fn reviewed_packets_available(&self, revision: &std::sync::Weak<()>) -> bool {
-        self.packet_capture.open
-            && self.packet_capture.pending.is_none()
-            && self
-                .packet_capture
-                .comparison
-                .as_ref()
-                .is_some_and(|view| view.matches_review(revision))
+    pub(super) fn reviewed_packets_available(&self, revision: &PacketOrigin) -> bool {
+        let panel = &self.packet_capture;
+        panel.open
+            && panel.pending.is_none()
+            && match revision {
+                PacketOrigin::Compared(revision) => panel
+                    .comparison
+                    .as_ref()
+                    .is_some_and(|view| view.matches_review(revision)),
+                PacketOrigin::Local(source) => panel
+                    .local_recording()
+                    .is_some_and(|capture| source.ptr_eq(&Arc::downgrade(capture))),
+            }
     }
 
     pub(super) fn selected_packet_range(
         &self,
-        revision: &std::sync::Weak<()>,
+        revision: &PacketOrigin,
     ) -> Option<RangeInclusive<usize>> {
         if !self.reviewed_packets_available(revision) {
             return None;
         }
-        self.packet_capture.comparison.as_ref()?.review_range()
+        let panel = &self.packet_capture;
+        if let Some(view) = &panel.comparison {
+            return view.review_range();
+        }
+        panel.selected_local_bins()
     }
 
     pub(super) fn packet_range_summary(
         &self,
         range: RangeInclusive<usize>,
     ) -> Option<(String, String)> {
-        self.packet_capture
-            .comparison
-            .as_ref()?
-            .range_summary(range)
+        let panel = &self.packet_capture;
+        if let Some(view) = &panel.comparison {
+            return view.range_summary(range);
+        }
+        if panel.selected_local_bins()? != range {
+            return None;
+        }
+        timeline::review::summary(panel.local_recording()?, range)
     }
 
     pub(super) fn inspect_packet_range(&mut self, range: RangeInclusive<usize>) {
-        if let Some(view) = self.packet_capture.comparison.as_mut() {
+        let panel = &mut self.packet_capture;
+        if let Some(view) = panel.comparison.as_mut() {
             view.inspect_range(range);
+        } else if let Some(capture) = panel.local_recording()
+            && let Some(chart) = &capture.summary.timeline
+            && let Some(selection) = chart.selection(Some(range))
+        {
+            panel.timeline_expanded = true;
+            panel.timeline_range = Some(selection.bins);
+            let _ = panel.timeline_anchor.request_bring_into_view();
         }
     }
 
     pub(super) fn with_packet_capture(&self, content: View, ctx: &ViewContext<Self>) -> View {
-        let review_visible = self.packet_capture.comparison.is_some()
+        let review_visible = (self.packet_capture.comparison.is_some()
+            || self.packet_capture.local_recording().is_some())
             && self
                 .tabs
                 .active()
@@ -1541,7 +1581,7 @@ impl TerminalApp {
                     .as_ref()
                     .and_then(|comparison| comparison.openrouter_preview(&revision))
                 {
-                    self.review_packet_comparison_with_openrouter(evidence, ctx);
+                    self.review_packets_with_openrouter(evidence, ctx);
                 }
             }
             Action::Comparison(revision, compare::Change::Export) => {
