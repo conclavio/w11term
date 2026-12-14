@@ -275,7 +275,9 @@ impl Comparison {
                 .slots([
                     SlotView::new(
                         ExpanderSlot::Header,
-                        TextBlock::new().text("Elapsed packet timeline"),
+                        Grid::new()
+                            .element_ref(&self.timeline_anchor)
+                            .children((TextBlock::new().text("Elapsed packet timeline"),)),
                     ),
                     SlotView::new(
                         ExpanderSlot::Content,

@@ -72,7 +72,7 @@ async fn native_openrouter_requires_an_explicit_review_and_never_submits_the_rep
     let wire = remote.path().join("keyboard-input.bin");
     fs::write(&wire, []).unwrap();
     let state = tempfile::tempdir().unwrap();
-    write_packet_capture(&state.path().join("private before.pcap"), &[10]);
+    write_packet_capture(&state.path().join("private before.pcap"), &[10, 11, 12]);
     write_packet_capture(&state.path().join("private after.pcap"), &[900, 902]);
     write_watch_review_archive(&state.path().join("private rollout comparison.json"));
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
@@ -351,7 +351,9 @@ fn serve(listener: TcpListener, directory: &Path) {
                 assert_eq!(text, expected);
                 assert!(text.contains("Scope · Whole captures"));
                 assert!(text.contains("Selected UDP pair · Endpoint A port [redacted]"));
-                assert!(text.contains("Before · A to B 1 packets"));
+                assert!(text.contains("Before · A to B 3 packets"));
+                assert!(text.contains("[packet-bin:31] +0.98304 to +1.015808 s"));
+                assert!(text.contains("largest packet drop"));
                 assert!(text.contains("After · A to B 2 packets"));
                 for excluded in [
                     "192.0.2.41",
@@ -366,6 +368,7 @@ fn serve(listener: TcpListener, directory: &Path) {
                 let prompt = request["messages"][0]["content"].as_str().unwrap();
                 assert!(prompt.contains("quoted diagnostic evidence"));
                 assert!(prompt.contains("unequal durations, truncation, and incomplete coverage"));
+                assert!(prompt.contains("[packet-bin:N]"));
             } else if index == 9 {
                 let expected =
                     fs::read_to_string(directory.join("approved-log-comparison")).unwrap();
@@ -572,7 +575,7 @@ fn serve(listener: TcpListener, directory: &Path) {
             ),
             8 => (
                 "200 OK",
-                json!({"choices": [{"message": {"content": "reviewed the packet capture changes"}}]}),
+                json!({"choices": [{"message": {"content": "Review [packet-bin:31] [packet-bin:31] [packet-bin:999] [packet-bin:1]"}}]}),
             ),
             9 => (
                 "200 OK",

@@ -1,3 +1,6 @@
+mod highlights;
+pub(super) use highlights::append as append_highlights;
+
 use super::{seconds_text, timeline};
 use std::fmt::Write as _;
 use w11term::ssh::{

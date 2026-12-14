@@ -1394,6 +1394,22 @@ impl TerminalApp {
         true
     }
 
+    pub(super) fn reviewed_packets_available(&self, revision: &std::sync::Weak<()>) -> bool {
+        self.packet_capture.open
+            && self.packet_capture.pending.is_none()
+            && self
+                .packet_capture
+                .comparison
+                .as_ref()
+                .is_some_and(|view| view.matches_review(revision))
+    }
+
+    pub(super) fn inspect_packet_range(&mut self, range: RangeInclusive<usize>) {
+        if let Some(view) = self.packet_capture.comparison.as_mut() {
+            view.inspect_range(range);
+        }
+    }
+
     pub(super) fn with_packet_capture(&self, content: View, ctx: &ViewContext<Self>) -> View {
         let review_visible = self.packet_capture.comparison.is_some()
             && self

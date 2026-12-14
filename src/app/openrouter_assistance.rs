@@ -29,6 +29,7 @@ mod matches;
 mod models;
 mod opinion;
 mod output;
+pub(super) mod packets;
 mod passage;
 mod performance;
 mod provider;
@@ -93,6 +94,7 @@ pub enum Action {
     InspectCpuChange(cpu_comparison::Citation),
     InspectTriageChange(triage_changes::Citation),
     InspectWatch(watch::Citation),
+    InspectPacket(packets::Citation),
     InspectComparedLog(log_comparison::Citation),
     AttachLogChange(log_comparison::Target),
     AttachCpuChange(cpu_comparison::Target),
@@ -271,6 +273,7 @@ enum Evidence {
     CpuComparison(cpu_comparison::Source, String),
     TriageComparison(triage_changes::Source, String),
     Watch(watch::Source, String),
+    Packets(packets::Source, String),
     LogComparison(log_comparison::Source, String),
     Text(String),
     Command {
@@ -307,6 +310,7 @@ impl Evidence {
             | Self::CpuComparison(_, text)
             | Self::TriageComparison(_, text)
             | Self::Watch(_, text)
+            | Self::Packets(_, text)
             | Self::LogComparison(_, text)
             | Self::Report(_, text)
             | Self::Interval(_, _, text)
@@ -461,6 +465,7 @@ pub(super) struct PageState {
     cpu_comparison: Option<cpu_comparison::Source>,
     triage_changes: Option<triage_changes::Source>,
     watch_source: Option<watch::Source>,
+    packet_source: Option<packets::Source>,
     cpu_source: Option<cpu::Source>,
     log_source: Option<u64>,
     output_source: Option<output::Source>,
@@ -835,10 +840,14 @@ impl TerminalApp {
 
     pub(super) fn review_packet_comparison_with_openrouter(
         &mut self,
-        evidence: String,
+        (source, evidence): (packets::Source, String),
         ctx: &ComponentContext<Self>,
     ) {
-        self.show_openrouter(Task::PacketComparison, Evidence::Text(evidence), ctx);
+        self.show_openrouter(
+            Task::PacketComparison,
+            Evidence::Packets(source, evidence),
+            ctx,
+        );
     }
 
     pub(super) fn review_cpu_profile_with_openrouter(
@@ -996,6 +1005,10 @@ impl TerminalApp {
         page.source_tab = match &mut evidence {
             Evidence::CpuProfile(profile, _) => {
                 page.cpu_source = Some(cpu::Source::new(profile));
+                None
+            }
+            Evidence::Packets(source, _) => {
+                page.packet_source = Some(source.clone());
                 None
             }
             Evidence::Watch(source, _) => {
@@ -1244,6 +1257,10 @@ impl TerminalApp {
             }
             Action::AttachLogChange(target) => {
                 self.attach_log_change(*target);
+                return;
+            }
+            Action::InspectPacket(citation) => {
+                self.inspect_packet_citation(*citation);
                 return;
             }
             Action::InspectWatch(citation) => {

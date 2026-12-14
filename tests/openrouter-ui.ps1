@@ -768,23 +768,37 @@ function Review-PacketComparison {
             $text = $field.GetCurrentPattern($value).Current.Value
             if ($text.Contains("Scope${dot}Whole captures") -and
                 $text.Contains("Selected UDP pair${dot}Endpoint A port 49152${dot}Endpoint B port 4321") -and
-                $text.Contains("Before${dot}A to B 1 packets") -and $text.Contains("After${dot}A to B 2 packets")) { $text }
+                $text.Contains("Before${dot}A to B 3 packets") -and $text.Contains("After${dot}A to B 2 packets")) { $text }
         }
     }
     foreach ($excluded in @('192.0.2.41','198.51.100.72','private before.pcap','private after.pcap','private fixture packet payload')) {
         if ($seed.Contains($excluded)) { throw "Packet review unexpectedly included '$excluded'" }
     }
     Confirm-NoRequest 8
-    $edited = $seed.Replace("`r`n", "`r").Replace("`n", "`r").Replace('49152', '[redacted]')
+    $edited = $seed.Replace("`r`n", "`r").Replace("`n", "`r").Replace('49152', '[redacted]').Replace('busiest combined', '[removed]')
     Set-Field $preview $edited
     Click 'Review OpenRouter request'
     $null = Wait-Until 'the edited packet evidence is ready to send' { Find-Element 'Send reviewed request' $button }
     Confirm-NoRequest 8
     [IO.File]::WriteAllText((Join-Path $State 'approved-packets'), $edited.Replace("`r", "`n"))
     Click 'Send reviewed request'
-    $null = Wait-Until 'the packet response and source comparison are both visible' {
-        (Find-Element 'reviewed the packet capture changes') -and (Find-Element $pairLabel)
+    $null = Wait-Until 'only the unchanged packet interval has a citation' {
+        (Find-Element "Cited evidence${dot}1") -and (Find-Element $pairLabel)
     }
+    Set-Field 'Ask a follow-up' 'Preserve this packet question'
+    Set-NativeExpansion 'Cited evidence' $true
+    Click 'Inspect packet interval +0.98304 to +1.015808 s'
+    $null = Wait-Until 'the cited chart interval opens with the filter and question intact' {
+        (Find-Element "Before interval${dot}1 packets${dot}58 captured bytes") -and
+        (Find-Element "After interval${dot}0 packets${dot}0 captured bytes") -and
+        (Find-Element 'Filter conversations' $edit).GetCurrentPattern($value).Current.Value -ceq '192.0.2.41' -and
+        (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -ceq 'Preserve this packet question'
+    }
+    Click 'Swap captures'
+    $null = Wait-Until 'swapping the source files retires the old chart references' {
+        !(Find-Element "Cited evidence${dot}1") -and (Find-Element 'Swap captures' $button).Current.IsEnabled
+    }
+    Confirm-NoRequest 9
 }
 
 function Review-LogComparison {

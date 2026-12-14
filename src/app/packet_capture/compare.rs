@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::openrouter_assistance::packets::Source as PacketReview;
 use w11term::ssh::{PacketConversationChange, PacketConversationQuery};
 
 mod review;
@@ -121,6 +122,7 @@ pub(super) struct Comparison {
     source: usize,
     protocols_expanded: bool,
     timeline_expanded: bool,
+    timeline_anchor: ElementRef<Grid>,
     timeline_range: Option<RangeInclusive<usize>>,
     limit_elapsed_interval: bool,
 }
@@ -147,6 +149,7 @@ impl Comparison {
             source: 1,
             protocols_expanded: false,
             timeline_expanded: false,
+            timeline_anchor: ElementRef::new(),
             timeline_range: None,
             limit_elapsed_interval: false,
         }
@@ -271,14 +274,40 @@ impl Comparison {
             .map_or(&self.model, |(_, model)| model)
     }
 
-    pub(super) fn openrouter_preview(&self, revision: &Arc<()>) -> Option<String> {
+    pub(super) fn openrouter_preview(&self, revision: &Arc<()>) -> Option<(PacketReview, String)> {
         if !Arc::ptr_eq(revision, &self.revision) {
             return None;
         }
         let selected = self
             .selected
             .and_then(|row| self.row(self.page * ROWS_PER_PAGE + row));
-        Some(review::preview(self.visible_model(), selected))
+        let mut text = review::preview(self.visible_model(), selected);
+        let mut source = PacketReview::new(revision);
+        review::append_highlights(
+            &mut text,
+            &mut source,
+            &self.model,
+            self.elapsed_model.as_ref().map(|(range, _)| range.clone()),
+        );
+        Some((source, text))
+    }
+
+    pub(super) fn matches_review(&self, revision: &std::sync::Weak<()>) -> bool {
+        revision.ptr_eq(&Arc::downgrade(&self.revision))
+    }
+
+    pub(super) fn inspect_range(&mut self, range: RangeInclusive<usize>) {
+        if self
+            .model
+            .timeline
+            .as_ref()
+            .and_then(|chart| chart.offset_range(range.clone()))
+            .is_some()
+        {
+            self.timeline_expanded = true;
+            self.timeline_range = Some(range);
+            let _ = self.timeline_anchor.request_bring_into_view();
+        }
     }
 
     pub(super) fn elapsed_request(
