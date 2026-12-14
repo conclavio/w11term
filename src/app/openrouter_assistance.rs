@@ -34,6 +34,7 @@ mod recent;
 mod redaction;
 mod source;
 mod suggestion;
+pub(super) mod syscalls;
 mod webui;
 
 pub(super) const LABEL: &str = "OpenRouter assistance";
@@ -84,6 +85,7 @@ pub enum Action {
     InspectCpu(cpu::Citation),
     AttachCpu(cpu::Target),
     InspectOutput(output::Target),
+    InspectSyscall(syscalls::Citation),
     Opinion(TabId, opinion::Action),
     Context(TabId, context::Action),
     Find(TabId, find::Action),
@@ -265,8 +267,9 @@ enum Evidence {
         capture: Arc<output::Comparison>,
         text: String,
     },
-    FromTab {
+    Syscalls {
         source: TabId,
+        capture: syscalls::Source,
         text: String,
     },
     MissingSelection,
@@ -287,7 +290,7 @@ impl Evidence {
             | Self::Interval(_, _, text)
             | Self::Command { text, .. }
             | Self::Comparison { text, .. }
-            | Self::FromTab { text, .. } => Ok(text),
+            | Self::Syscalls { text, .. } => Ok(text),
             Self::MissingSelection => {
                 Err("Select terminal text or paste an excerpt into the preview.")
             }
@@ -426,6 +429,7 @@ pub(super) struct PageState {
     report: std::sync::Weak<TriageReport>,
     health_history: std::sync::Weak<()>,
     interval_source: Option<health_interval::Source>,
+    syscall_source: Option<syscalls::Source>,
     cpu_source: Option<cpu::Source>,
     log_source: Option<u64>,
     output_source: Option<output::Source>,
@@ -766,11 +770,16 @@ impl TerminalApp {
         &mut self,
         source: TabId,
         text: String,
+        capture: syscalls::Source,
         ctx: &ComponentContext<Self>,
     ) {
         self.show_openrouter(
             Task::SyscallComparison,
-            Evidence::FromTab { source, text },
+            Evidence::Syscalls {
+                source,
+                text,
+                capture,
+            },
             ctx,
         );
     }
@@ -964,7 +973,12 @@ impl TerminalApp {
                 page.comparison = Some(capture.clone());
                 Some(*source)
             }
-            Evidence::FromTab { source, .. } => Some(*source),
+            Evidence::Syscalls {
+                source, capture, ..
+            } => {
+                page.syscall_source = Some(capture.clone());
+                Some(*source)
+            }
             _ => None,
         };
         page.evidence.clear();
@@ -1139,6 +1153,10 @@ impl TerminalApp {
             }
             Action::InspectInterval(citation) => {
                 self.inspect_interval_citation(*citation);
+                return;
+            }
+            Action::InspectSyscall(citation) => {
+                self.inspect_syscall_citation(*citation, ctx);
                 return;
             }
             Action::InspectProcess(citation) => {

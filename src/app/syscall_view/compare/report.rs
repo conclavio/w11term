@@ -2,7 +2,7 @@ use super::{
     Comparison, ComparisonKind, ComparisonRow, ComparisonScope, ComparisonTimingAnchor, ViewState,
     delta, evidence_text, limit_notice, process_scope, safe_text, time_window, timing_text,
 };
-use crate::app::openrouter_assistance::clip;
+use crate::app::openrouter_assistance::{clip, syscalls};
 use std::{
     fmt::Write as _,
     io::{self, BufWriter, Write},
@@ -14,9 +14,10 @@ const SIDES: [&str; 2] = ["Working", "Failing"];
 const REVIEW_OTHER_ROWS: usize = 12;
 
 impl ViewState {
-    pub(super) fn openrouter_preview(&self) -> Option<String> {
+    pub(super) fn openrouter_preview(&self) -> Option<(String, syscalls::Source)> {
         let selected = self.selected?;
         let (comparison, row) = self.current()?;
+        let mut source = syscalls::Source::new(self.compare.as_ref()?);
         let first = comparison.first_divergence();
         let mut preview = String::from("Syscall trace comparison\n");
         for (label, trace) in SIDES.into_iter().zip(comparison.traces()) {
@@ -74,6 +75,7 @@ impl ViewState {
             let _ = writeln!(preview, "{notice}");
         }
         preview.push_str("\nSelected change\n");
+        preview.push_str(&source.tag(selected, self.sample, true));
         review_row(&mut preview, row, first == Some(selected));
         let _ = writeln!(
             preview,
@@ -131,6 +133,10 @@ impl ViewState {
                 .filter(|&&index| index != selected)
                 .take(REVIEW_OTHER_ROWS)
             {
+                let sample = self
+                    .match_sample(index)
+                    .unwrap_or(comparison.rows()[index].sample);
+                preview.push_str(&source.tag(index, sample, false));
                 review_row(
                     &mut preview,
                     &comparison.rows()[index],
@@ -142,7 +148,7 @@ impl ViewState {
                 let _ = writeln!(preview, "{omitted} additional matching changes omitted.");
             }
         }
-        Some(preview)
+        Some((preview, source))
     }
 }
 
@@ -498,7 +504,10 @@ mod tests {
         assert!(text.contains("Failing · OK · failing.strace line 46"));
         assert!(text.contains("Evidence for change 1 · pair 1 of 1"));
 
-        let preview = state.openrouter_preview().unwrap();
+        let (preview, _) = state.openrouter_preview().unwrap();
+        assert!(preview.contains("[change:1:1] Added call"));
+        assert!(preview.contains("[change:13] Added call"));
+        assert!(!preview.contains("[change:14]"));
         assert!(preview.len() < w11term::openrouter::MAX_INPUT);
         assert!(preview.contains("45 of 45 change rows are shown"));
         assert!(preview.contains("32 additional matching changes omitted"));

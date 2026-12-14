@@ -414,11 +414,11 @@ impl TerminalApp {
             }
             Action::OpenRouter(tab) => {
                 if self.tabs.active_id() == Some(tab)
-                    && let Some(text) = self
+                    && let Some((text, source)) = self
                         .comparison_input(tab)
                         .and_then(|state| state.openrouter_preview())
                 {
-                    self.review_syscall_comparison_with_openrouter(tab, text, ctx);
+                    self.review_syscall_comparison_with_openrouter(tab, text, source, ctx);
                 }
             }
         }
@@ -426,6 +426,50 @@ impl TerminalApp {
 
     fn comparison_input(&mut self, tab: TabId) -> Option<&mut ViewState> {
         self.comparison_page(tab).map(|page| &mut page.comparison)
+    }
+
+    pub(in crate::app) fn reviewed_syscall_page(
+        &self,
+        tab: TabId,
+        expected: &std::sync::Weak<Comparison>,
+        index: usize,
+        sample: usize,
+    ) -> Option<usize> {
+        let Page::SyscallTrace(page) = &self.tabs.get(tab)?.page else {
+            return None;
+        };
+        let state = &page.comparison;
+        if page.pending.is_some() || !state.open || state.aggregate.open || state.timing_picker.open
+        {
+            return None;
+        }
+        let current = state.compare.as_ref()?;
+        if !std::sync::Weak::ptr_eq(&Arc::downgrade(current), expected)
+            || sample >= current.rows().get(index)?.evidence_count()
+        {
+            return None;
+        }
+        Some(state.visible.binary_search(&index).ok()? / ROWS)
+    }
+
+    pub(in crate::app) fn show_reviewed_syscall(
+        &mut self,
+        tab: TabId,
+        expected: &std::sync::Weak<Comparison>,
+        index: usize,
+        sample: usize,
+        ctx: &ComponentContext<Self>,
+    ) {
+        if let Some(page) = self.reviewed_syscall_page(tab, expected, index, sample)
+            && let Some(state) = self.comparison_input(tab)
+        {
+            state.page = page;
+            state.selected = Some(index);
+            state.sample = sample;
+            self.tabs.select(tab);
+            self.sync_selection(ctx);
+            self.activate(ctx);
+        }
     }
 
     fn comparison_page(&mut self, tab: TabId) -> Option<&mut PageState> {

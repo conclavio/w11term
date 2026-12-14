@@ -131,6 +131,9 @@ impl PageState {
             if let Some(source) = &mut self.interval_source {
                 source.retain_reviewed(&self.evidence);
             }
+            if let Some(source) = &mut self.syscall_source {
+                source.retain_reviewed(&self.evidence);
+            }
             if let Some(source) = &mut self.output_source {
                 source.retain_reviewed(&self.evidence);
             }

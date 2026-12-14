@@ -13,6 +13,8 @@ mod sftp_log_analysis;
 mod streamed_analysis;
 #[path = "suggested_command.rs"]
 mod suggested_command;
+#[path = "syscall_analysis.rs"]
+mod syscall_analysis;
 #[path = "triage_analysis.rs"]
 mod triage_analysis;
 #[path = "webui.rs"]

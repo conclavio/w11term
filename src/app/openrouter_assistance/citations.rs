@@ -142,6 +142,13 @@ impl PageState {
                     ctx.callback(move |_| message(Action::InspectLog(citation))),
                 );
             }
+        } else if self.task == Some(Task::SyscallComparison) {
+            for citation in self.syscall_citations(id, app) {
+                add(
+                    citation.label(),
+                    ctx.callback(move |_| message(Action::InspectSyscall(citation))),
+                );
+            }
         } else if self.task == Some(Task::CpuProfile) {
             for citation in self.cpu_citations(id, app) {
                 add(
@@ -200,6 +207,8 @@ impl PageState {
         let title = format!("Cited evidence · {}", buttons.len());
         let hint = if interval_log {
             "Inspect the original log locally, including any text removed before sending. Choose Back to interval to see chart citations."
+        } else if self.task == Some(Task::SyscallComparison) {
+            "Open the original comparison at this change. A pair link selects the reviewed calls. Local records can include details removed from the request."
         } else if self.task == Some(Task::CpuProfile) {
             "Zoom to the original call path. The local graph includes names you may have redacted."
         } else if self.task == Some(Task::HealthInterval) {
