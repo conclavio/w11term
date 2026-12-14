@@ -10,7 +10,6 @@ use std::{
     time::Duration,
 };
 use windows::{
-    Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION},
     Win32::Graphics::DirectWrite::{
         DWRITE_FACTORY_TYPE_SHARED, DWriteCreateFactory, IDWriteFactory,
     },
@@ -281,33 +280,24 @@ fn merge_fields(
 }
 
 fn persist_settings(
-    mut file: tempfile::NamedTempFile,
+    file: tempfile::NamedTempFile,
     path: &Path,
     original: Option<&[u8]>,
-    mut wait: impl FnMut(Duration),
+    wait: impl FnMut(Duration),
 ) -> Result<()> {
-    // Windows can report either code while another process has the destination
-    // open. Keep the synced replacement while the original bytes still match.
-    let mut delays_ms = [10, 25, 50].into_iter();
-    loop {
-        ensure!(
-            read_settings(path)?.as_deref() == original,
-            "Appearance settings changed while saving. Try again."
-        );
-        match file.persist(path) {
-            Ok(_) => return Ok(()),
-            Err(error) => {
-                let retryable = error.error.raw_os_error().is_some_and(|code| {
-                    code == ERROR_ACCESS_DENIED.0 as i32 || code == ERROR_SHARING_VIOLATION.0 as i32
-                });
-                let Some(delay) = delays_ms.next().filter(|_| retryable) else {
-                    return Err(error).context("Saving appearance settings");
-                };
-                file = error.file;
-                wait(Duration::from_millis(delay));
-            }
-        }
-    }
+    crate::stored_json::persist_with_retry(
+        file,
+        path,
+        "appearance settings",
+        || {
+            ensure!(
+                read_settings(path)?.as_deref() == original,
+                "Appearance settings changed while saving. Try again."
+            );
+            Ok(())
+        },
+        wait,
+    )
 }
 
 fn default_text_scale() -> f32 {
