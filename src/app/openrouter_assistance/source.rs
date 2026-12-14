@@ -1,15 +1,43 @@
-//! Two local previews for one initial question. Only the selected one enters
+//! Local terminal previews for one initial question. Only the selected one enters
 //! a review, a completed conversation, or a saved/exported transcript.
 use super::*;
+use w11term::events::CommandLink;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Choice {
+    Viewport,
+    Latest,
+    InView,
+}
+
+// Keep the original identity only. Read the output lazily and never fall
+// back to the latest command if this capture is evicted or the pane reconnects.
+#[derive(Clone, Copy)]
+pub(super) struct Scrollback {
+    link: CommandLink,
+    active: bool,
+}
+
+impl Scrollback {
+    pub(super) fn older(frame: &Snapshot) -> Option<Self> {
+        let link = frame.command_in_view()?;
+        (frame.command_history.back()?.id != link.id
+            && command_history::can_analyze(frame.command_for_link(link)?))
+        .then_some(Self {
+            link,
+            active: false,
+        })
+    }
+}
 
 #[derive(Clone, Copy)]
 pub enum Request {
-    Switch(Task),
+    Switch(Choice),
     Refresh { replace_edits: bool },
 }
 
 pub(super) struct Draft {
-    task: Task,
+    choice: Choice,
     evidence: String,
     edited: bool,
     command: Option<command::Line>,
@@ -30,7 +58,7 @@ impl TerminalApp {
         let Some(page) = self.openrouter_page(id) else {
             return;
         };
-        let Some(task) = page.requested_source(sequence, request) else {
+        let Some(choice) = page.requested_source(sequence, request) else {
             return;
         };
         page.review = None;
@@ -38,7 +66,7 @@ impl TerminalApp {
         // Switching back is local, even if the original session has since ended.
         // Never silently replace a preview the user has seen or redacted.
         if matches!(request, Request::Switch(_))
-            && let Some(draft) = page.alternate.take()
+            && let Some(draft) = page.take_preview(choice)
         {
             page.exchange_preview(draft);
             return;
@@ -57,22 +85,34 @@ impl TerminalApp {
             );
             return;
         };
-        if task == Task::Viewport {
+        if choice == Choice::Viewport {
             let (ticket, _) = page.begin("Preparing visible terminal text…", false);
             run(ctx, id, ticket, move |_| {
                 Ok(Outcome::SourceViewport(Evidence::Viewport(frame).read()))
             });
-        } else if let Some(entry) = frame.command_history.back()
+            return;
+        }
+        let entry = if choice == Choice::InView {
+            page.scrollback.and_then(|s| frame.command_for_link(s.link))
+        } else {
+            frame.command_history.back()
+        };
+        if let Some(entry) = entry
             && let Some(excerpt) = command_history::analysis_excerpt(entry, None)
         {
             let evidence = page.prepare_text(&excerpt.text);
-            page.exchange_preview(Box::new(Draft {
-                task,
+            page.exchange_preview(Draft {
+                choice,
                 evidence,
                 edited: false,
                 command: command::Line::from_capture(entry),
                 output: Some(output::Source::new(entry.id, excerpt.offsets)),
-            }));
+            });
+        } else if choice == Choice::InView {
+            page.status = Some(
+                "The command originally in view is no longer available. Your preview is unchanged."
+                    .into(),
+            );
         } else {
             page.status = Some("No completed command is available. Enable OSC 133 shell integration and run a command in the original pane.".into());
         }
@@ -81,23 +121,35 @@ impl TerminalApp {
 
 impl PageState {
     pub(super) fn restart_evidence(&mut self) {
+        let scrollback = self.scrollback;
         self.switch_away();
+        self.scrollback = scrollback;
         // Reviewed evidence can contain deliberate omissions and masks.
         // Never treat it like a fresh, untouched capture after a restart.
         self.input_edited = self.initial_source().is_some();
     }
 
-    fn initial_source(&self) -> Option<Task> {
+    fn current_choice(&self) -> Option<Choice> {
+        match self.task? {
+            Task::Viewport => Some(Choice::Viewport),
+            Task::CommandOutput if self.scrollback.is_some_and(|s| s.active) => {
+                Some(Choice::InView)
+            }
+            Task::CommandOutput => Some(Choice::Latest),
+            _ => None,
+        }
+    }
+
+    fn initial_source(&self) -> Option<Choice> {
         self.pane?;
         // History pages may refer to older commands or a filtered subset.
         if !self.turns.is_empty() || self.attachment.is_some() || self.source_tab.is_some() {
             return None;
         }
-        self.task
-            .filter(|task| matches!(task, Task::Viewport | Task::CommandOutput))
+        self.current_choice()
     }
 
-    fn requested_source(&self, sequence: u64, request: Request) -> Option<Task> {
+    fn requested_source(&self, sequence: u64, request: Request) -> Option<Choice> {
         if !self.loaded
             || self.sequence != sequence
             || !self.conversation_visible()
@@ -107,10 +159,10 @@ impl PageState {
         }
         let current = self.initial_source()?;
         match request {
-            Request::Switch(task)
-                if task != current && matches!(task, Task::Viewport | Task::CommandOutput) =>
+            Request::Switch(choice)
+                if choice != current && (choice != Choice::InView || self.scrollback.is_some()) =>
             {
-                Some(task)
+                Some(choice)
             }
             // A click queued before the first edit cannot discard it.
             Request::Refresh { replace_edits } if replace_edits == self.input_edited => {
@@ -120,7 +172,18 @@ impl PageState {
         }
     }
 
-    fn exchange_preview(&mut self, mut draft: Box<Draft>) {
+    fn take_preview(&mut self, choice: Choice) -> Option<Draft> {
+        let index = self
+            .alternates
+            .iter()
+            .position(|draft| draft.choice == choice)?;
+        Some(self.alternates.remove(index))
+    }
+
+    fn exchange_preview(&mut self, mut draft: Draft) {
+        let Some(previous) = self.current_choice() else {
+            return;
+        };
         // Retire queued edits and the original TextBox's native undo history.
         self.sequence += 1;
         self.review = None;
@@ -132,12 +195,16 @@ impl PageState {
         std::mem::swap(&mut self.input_edited, &mut draft.edited);
         // Refresh replaces just this source. The displaced text, including
         // any old command line, must never become the other tab's preview.
-        if self.task != Some(draft.task) {
-            draft.task = self
-                .task
-                .replace(draft.task)
-                .expect("initial terminal source");
-            self.alternate = Some(draft);
+        if draft.choice != previous {
+            self.task = Some(match draft.choice {
+                Choice::Viewport => Task::Viewport,
+                Choice::Latest | Choice::InView => Task::CommandOutput,
+            });
+            if let Some(scroll) = &mut self.scrollback {
+                scroll.active = draft.choice == Choice::InView;
+            }
+            draft.choice = previous;
+            self.alternates.push(draft);
         }
     }
 
@@ -155,25 +222,29 @@ impl PageState {
             }
         };
         let evidence = self.prepare_text(&text);
-        self.exchange_preview(Box::new(Draft {
-            task: Task::Viewport,
+        self.exchange_preview(Draft {
+            choice: Choice::Viewport,
             evidence,
             edited: false,
             command: None,
             output: None,
-        }));
+        });
     }
 
-    pub(super) fn take_edited_alternate(&mut self) -> Option<Box<Draft>> {
-        let alternate = self.alternate.take().filter(|d| d.edited)?;
-        if self.input_edited || !self.question.is_empty() || self.redaction_pending() {
-            return Some(alternate);
+    pub(super) fn take_edited_alternates(&mut self) -> Vec<Draft> {
+        let mut edits = std::mem::take(&mut self.alternates);
+        edits.retain(|draft| draft.edited);
+        if !self.input_edited
+            && self.question.is_empty()
+            && !self.redaction_pending()
+            && self.attachment.is_none()
+            && let Some(draft) = edits.pop()
+        {
+            // Archive an edited preview in place of an untouched capture.
+            self.exchange_preview(draft);
+            self.alternates.clear();
         }
-        // Only the other side was edited. Archive that draft alone rather
-        // than retaining an untouched capture that could contain secrets.
-        self.exchange_preview(alternate);
-        self.alternate = None;
-        None
+        edits
     }
 
     pub(super) fn source_picker(
@@ -216,13 +287,15 @@ impl PageState {
         let replace_edits = self.input_edited;
         let note = if replace_edits {
             "Refresh from the original pane. This replaces edits and redactions."
-        } else if source == Task::CommandOutput {
+        } else if source == Choice::InView {
+            "Read the same command again from its original capture"
+        } else if source == Choice::Latest {
             "Capture the latest completed command from the original pane"
         } else {
             "Capture the visible text in the original pane again"
         };
         let refresh = title_tools::button("Refresh analysis preview")
-            .grid_column(2)
+            .grid_column(3)
             .is_enabled(idle && self.redaction.is_none());
         let icon = FontIcon::new()
             .glyph("\u{e72c}")
@@ -273,15 +346,16 @@ impl PageState {
                 .corner_radius(6.0)
                 .background(Color::rgb(29, 31, 35))
                 .padding(2.0)
-                .content(
-                    Grid::new()
-                        .columns([GridLength::Auto, GridLength::Auto, GridLength::Auto])
-                        .children((
-                            tab(0, Task::Viewport, "Visible pane"),
-                            tab(1, Task::CommandOutput, "Last command output"),
-                            refresh,
-                        )),
-                ),
+                .content(Grid::new().columns([GridLength::Auto; 4]).children((
+                    tab(0, Choice::Viewport, "Visible pane"),
+                    if self.scrollback.is_some() {
+                        tab(1, Choice::InView, "Command in view")
+                    } else {
+                        View::empty()
+                    },
+                    tab(2, Choice::Latest, "Last command output"),
+                    refresh,
+                ))),
         ))
     }
 }
@@ -319,7 +393,7 @@ mod tests {
         );
         let initial = page.sequence;
         assert!(
-            page.requested_source(initial, Request::Switch(Task::Viewport))
+            page.requested_source(initial, Request::Switch(Choice::Viewport))
                 .is_some()
         );
         page.receive_viewport(Ok("private viewport\r\nnext row".into()));
@@ -331,17 +405,17 @@ mod tests {
                 && page.output_source.is_none()
         );
         assert!(
-            page.requested_source(initial, Request::Switch(Task::CommandOutput))
+            page.requested_source(initial, Request::Switch(Choice::Latest))
                 .is_none()
         );
         assert!(
-            page.requested_source(page.sequence, Request::Switch(Task::CommandOutput))
+            page.requested_source(page.sequence, Request::Switch(Choice::Latest))
                 .is_some()
         );
         page.redact(redaction::Edit::Toggle);
         page.redact(redaction::Edit::Find("private".into()));
         assert!(
-            page.requested_source(page.sequence, Request::Switch(Task::CommandOutput))
+            page.requested_source(page.sequence, Request::Switch(Choice::Latest))
                 .is_none()
         );
         page.redact(redaction::Edit::Apply);
@@ -350,12 +424,107 @@ mod tests {
         let id = page.sequence;
         page.resume(id);
         assert_eq!(page.evidence, "[redacted] viewport\rnext row");
-        let other = page.alternate.take().unwrap();
+        let other = page.take_preview(Choice::Latest).unwrap();
         page.exchange_preview(other);
         assert_eq!(page.evidence, "edited [redacted]");
         assert!(page.task == Some(Task::CommandOutput) && page.output_source.is_some());
         assert_eq!(page.command.as_ref().unwrap().omitted(), "private command");
         assert_eq!(page.question, "Which warning matters?");
+    }
+
+    #[test]
+    fn scrollback_latest_and_viewport_are_independent_even_after_resuming() {
+        let mut page = command();
+        let link = CommandLink {
+            generation: 22,
+            id: 3,
+        };
+        assert!(
+            page.requested_source(page.sequence, Request::Switch(Choice::InView))
+                .is_none()
+        );
+        page.scrollback = Some(Scrollback {
+            link,
+            active: false,
+        });
+        page.question = "What went wrong?".into();
+        page.receive_viewport(Ok("viewport".into()));
+        page.input_edited = true;
+        let revision = page.sequence;
+        page.exchange_preview(Draft {
+            choice: Choice::InView,
+            evidence: "older [redacted]".into(),
+            edited: true,
+            command: Some(command::Line::Omitted(Zeroizing::new("earlier".into()))),
+            output: Some(output::Source::new(link.id, Default::default())),
+        });
+        assert!(
+            page.requested_source(revision, Request::Switch(Choice::Latest))
+                .is_none()
+        );
+        assert_eq!(page.initial_source(), Some(Choice::InView));
+        assert_eq!(page.alternates.len(), 2);
+        page.switch_away();
+        assert!(page.alternates.is_empty() && page.scrollback.is_none());
+        page.resume(page.sequence);
+        assert_eq!(page.initial_source(), Some(Choice::InView));
+        assert_eq!(page.scrollback.unwrap().link, link);
+        for (choice, text, line) in [
+            (Choice::Latest, "edited [redacted]", Some("private command")),
+            (Choice::Viewport, "viewport", None),
+            (Choice::InView, "older [redacted]", Some("earlier")),
+        ] {
+            let other = page.take_preview(choice).unwrap();
+            page.exchange_preview(other);
+            assert_eq!(page.evidence, text);
+            assert_eq!(page.initial_source(), Some(choice));
+            assert_eq!(page.command.as_ref().map(|c| c.omitted()), line);
+            assert_eq!(page.alternates.len(), 2);
+            assert_eq!(page.question, "What went wrong?");
+        }
+        let (ticket, _) = page.begin("waiting", false);
+        page.finish(
+            ticket,
+            Ok(Outcome::Reply(Reply {
+                text: "answer".into(),
+                model: None,
+                usage: None,
+                truncated: false,
+            })),
+        );
+        assert!(page.alternates.is_empty());
+        page.restart_evidence();
+        assert_eq!(page.initial_source(), Some(Choice::InView));
+        assert_eq!(page.scrollback.unwrap().link, link);
+    }
+
+    #[test]
+    fn archiving_two_edited_outputs_discards_an_untouched_viewport() {
+        let mut page = command();
+        page.scrollback = Some(Scrollback {
+            link: CommandLink {
+                generation: 22,
+                id: 3,
+            },
+            active: false,
+        });
+        page.exchange_preview(Draft {
+            choice: Choice::InView,
+            evidence: "old edit".into(),
+            edited: true,
+            command: None,
+            output: Some(output::Source::new(3, Default::default())),
+        });
+        page.receive_viewport(Ok("untouched sensitive text".into()));
+        page.switch_away();
+        page.resume(page.sequence);
+        assert_eq!(page.initial_source(), Some(Choice::InView));
+        assert_eq!(page.evidence, "old edit");
+        assert!(page.take_preview(Choice::Viewport).is_none());
+        assert_eq!(
+            page.take_preview(Choice::Latest).unwrap().evidence,
+            "edited [redacted]"
+        );
     }
 
     #[test]
@@ -365,11 +534,11 @@ mod tests {
         page.switch_away();
         page.resume(page.sequence);
         assert_eq!(page.evidence, "edited [redacted]");
-        assert!(page.task == Some(Task::CommandOutput) && page.alternate.is_none());
+        assert!(page.task == Some(Task::CommandOutput) && page.alternates.is_empty());
         page.input_edited = false;
         page.receive_viewport(Ok("another untouched screen".into()));
         page.switch_away();
-        assert!(page.recent.is_empty() && page.alternate.is_none());
+        assert!(page.recent.is_empty() && page.alternates.is_empty());
     }
 
     #[test]
@@ -377,7 +546,7 @@ mod tests {
         let mut page = command();
         let (ticket, _) = page.begin("capturing", false);
         assert!(
-            page.requested_source(page.sequence, Request::Switch(Task::Viewport))
+            page.requested_source(page.sequence, Request::Switch(Choice::Viewport))
                 .is_none()
         );
         page.finish(
@@ -388,7 +557,7 @@ mod tests {
         page.finish(ticket, Ok(Outcome::SourceViewport(Err("no text"))));
         assert_eq!(page.status.as_deref(), Some("no text"));
         assert_eq!(page.evidence, "edited [redacted]");
-        assert!(page.alternate.is_none() && page.command.is_some());
+        assert!(page.alternates.is_empty() && page.command.is_some());
         page.source_tab = Some(23);
         assert!(page.initial_source().is_none());
         page.source_tab = None;
@@ -408,12 +577,12 @@ mod tests {
         let replace = Request::Refresh {
             replace_edits: true,
         };
-        assert!(page.requested_source(old, refresh) == Some(Task::Viewport));
+        assert!(page.requested_source(old, refresh) == Some(Choice::Viewport));
         assert!(page.requested_source(old, replace).is_none());
         page.evidence = "old [redacted]".into();
         page.input_edited = true;
         assert!(page.requested_source(old, refresh).is_none());
-        assert!(page.requested_source(old, replace) == Some(Task::Viewport));
+        assert!(page.requested_source(old, replace) == Some(Choice::Viewport));
         page.redact(redaction::Edit::Toggle);
         assert!(page.requested_source(old, replace).is_none());
         page.redact(redaction::Edit::Toggle);
@@ -424,12 +593,12 @@ mod tests {
         assert_eq!(page.evidence, "new screen");
         assert!(!page.input_edited && page.command.is_none());
         assert!(page.requested_source(old, refresh).is_none());
-        let other = page.alternate.take().unwrap();
+        let other = page.take_preview(Choice::Latest).unwrap();
         page.exchange_preview(other);
         assert_eq!(page.evidence, "edited [redacted]");
         assert_eq!(page.command.as_ref().unwrap().omitted(), "private command");
         assert_eq!(page.question, "What changed?");
-        assert!(page.requested_source(page.sequence, replace) == Some(Task::CommandOutput));
+        assert!(page.requested_source(page.sequence, replace) == Some(Choice::Latest));
     }
 
     #[test]
@@ -462,7 +631,7 @@ mod tests {
                 Request::Refresh {
                     replace_edits: true
                 }
-            ) == Some(Task::CommandOutput)
+            ) == Some(Choice::Latest)
         );
     }
 
@@ -480,7 +649,7 @@ mod tests {
                 truncated: false,
             })),
         );
-        assert!(page.alternate.is_none() && page.initial_source().is_none());
+        assert!(page.alternates.is_empty() && page.initial_source().is_none());
         assert_eq!(page.evidence, "approved");
         assert!(page.turns[0].attachment.is_none());
     }

@@ -500,7 +500,8 @@ pub(super) struct PageState {
     cpu_source: Option<cpu::Source>,
     log_source: Option<u64>,
     output_source: Option<output::Source>,
-    alternate: Option<Box<source::Draft>>,
+    alternates: Vec<source::Draft>,
+    scrollback: Option<source::Scrollback>,
     comparison: Option<Arc<output::Comparison>>,
     last_result: u32,
     staged_output: Option<CapturedOutput>,
@@ -1025,6 +1026,17 @@ impl TerminalApp {
         mut evidence: Evidence,
         ctx: &ComponentContext<Self>,
     ) {
+        let scrollback = match &evidence {
+            Evidence::Viewport(frame) => source::Scrollback::older(frame),
+            Evidence::Command {
+                pane: (pane, generation),
+                source: None,
+                ..
+            } => self
+                .analysis_source(*pane, *generation)
+                .and_then(|(_, frame)| source::Scrollback::older(&frame)),
+            _ => None,
+        };
         let pane = match &evidence {
             Evidence::LogEntry { pane, .. } => *pane,
             Evidence::Command { pane, .. } => Some(*pane),
@@ -1092,6 +1104,7 @@ impl TerminalApp {
         }
         page.switch_away();
         page.pane = pane;
+        page.scrollback = scrollback;
         page.command = None;
         page.question.clear();
         page.task = Some(task);
@@ -2130,7 +2143,7 @@ impl PageState {
                     return;
                 }
                 self.command = None;
-                self.alternate = None;
+                self.alternates.clear();
                 self.edit_primary = false;
                 if std::mem::take(&mut self.staged_review) {
                     self.reviewed_prompt = None;

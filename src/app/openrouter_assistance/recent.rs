@@ -108,6 +108,7 @@ pub(super) struct Analysis {
     cpu_source: Option<cpu::Source>,
     log_source: Option<u64>,
     output_source: Option<output::Source>,
+    scrollback: Option<source::Scrollback>,
     comparison: Option<Arc<output::Comparison>>,
     last_result: u32,
     switched_at: chrono::DateTime<chrono::Local>,
@@ -123,7 +124,7 @@ pub(super) struct Analysis {
 }
 
 struct Draft {
-    alternate: Option<Box<source::Draft>>,
+    alternates: Vec<source::Draft>,
     staged_output: Option<CapturedOutput>,
     input_edited: bool,
     staged_review: bool,
@@ -187,7 +188,7 @@ impl Analysis {
 
 impl PageState {
     pub(super) fn switch_away(&mut self) {
-        let alternate = self.take_edited_alternate();
+        let alternates = self.take_edited_alternates();
         // Untouched captures can contain secrets. Only retain an initial
         // request when the user has worked on it.
         let draft = (self.input_edited
@@ -201,7 +202,7 @@ impl PageState {
                 editor.clear_undo();
             }
             Draft {
-                alternate,
+                alternates,
                 staged_output: self.staged_output.take(),
                 input_edited: std::mem::take(&mut self.input_edited),
                 staged_review: std::mem::take(&mut self.staged_review),
@@ -227,6 +228,7 @@ impl PageState {
         self.cpu_source = None;
         self.log_source = None;
         self.output_source = None;
+        self.scrollback = None;
         self.comparison = None;
         self.last_result = 0;
         self.reviewed_prompt = None;
@@ -280,6 +282,7 @@ impl PageState {
                 cpu_source: self.cpu_source.clone(),
                 log_source: self.log_source,
                 output_source: self.output_source.clone(),
+                scrollback: self.scrollback,
                 comparison: self.comparison.clone(),
                 last_result: self.last_result,
                 switched_at: chrono::Local::now(),
@@ -322,6 +325,7 @@ impl PageState {
         self.cpu_source = saved.cpu_source;
         self.log_source = saved.log_source;
         self.output_source = saved.output_source;
+        self.scrollback = saved.scrollback;
         self.comparison = saved.comparison;
         self.last_result = saved.last_result;
         self.reviewed_prompt = saved.reviewed_prompt;
@@ -329,7 +333,7 @@ impl PageState {
         self.evidence = saved.evidence;
         self.turns = saved.turns;
         if let Some(draft) = saved.draft {
-            self.alternate = draft.alternate;
+            self.alternates = draft.alternates;
             self.staged_output = draft.staged_output;
             self.input_edited = draft.input_edited;
             self.staged_review = draft.staged_review;
