@@ -36,10 +36,11 @@ try {
     }
     Click 'Previous comparison evidence'
     $null = Wait-Until 'first comparison pair' { Find-Element 'Evidence 1 of 2' }
-    Click $review
+    Click ('Review comparison with aliases' + [char]0x2026)
     $null = Wait-Until 'numbered change with the chosen pair' {
         $draft = Read-Draft
-        $draft -and $draft.Contains('[change:2:1]') -and !$draft.Contains('private-payload')
+        $draft -and $draft.Contains('[change:2:1]') -and $draft.Contains('Resource R1') -and
+            $draft -notmatch 'private-|/tmp/|/bin/|PID 21|PID 77'
     }
     Set-MaskedKey
     Click 'Save OpenRouter key'
@@ -72,7 +73,7 @@ try {
     Click $attach
     $null = Wait-Until 'private values excluded from a removable pair attachment' {
         $text = Read-Draft
-        $text -and $text.Contains('[change:1:1]') -and $text.Contains('ENOENT') -and
+        $text -and $text.Contains('[change:1:1]') -and $text.Contains('ENOENT') -and $text.Contains('Resource R2') -and
             $text -notmatch 'private-|/tmp/|/bin/|PID 21|PID 77' -and
             (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -eq $question
     }

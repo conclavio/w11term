@@ -50,7 +50,16 @@ fn native_syscall_analysis_links_only_reviewed_pairs_in_the_original_comparison(
         let text = messages[1]["content"].as_str().unwrap();
         assert!(text.contains("[change:2:1] Changed count · read"));
         assert!(text.contains("Source 1 line 4"));
+        assert!(
+            text.contains("Resource R1 · Executable E1 · Working process W1 · Failing process F1"),
+            "{text}"
+        );
         for hidden in [
+            "/tmp/",
+            "/bin/",
+            "PID 21",
+            "PID 77",
+            "chart",
             "private-payload",
             "private-extra",
             "other",
@@ -81,6 +90,10 @@ fn native_syscall_analysis_links_only_reviewed_pairs_in_the_original_comparison(
             extra.contains("openat")
                 && extra.contains("ENOENT")
                 && extra.contains("Source 1 line 2")
+        );
+        assert!(
+            extra.contains("Resource R2 · Executable E1 · Working process W1 · Failing process F1"),
+            "{extra}"
         );
         for secret in [
             "/tmp/",

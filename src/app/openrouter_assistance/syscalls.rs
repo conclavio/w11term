@@ -4,6 +4,8 @@ use super::*;
 use std::{collections::BTreeMap, sync::Weak};
 use w11term::syscall_trace::Comparison;
 
+mod aliases;
+
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 struct Reference {
     change: usize,
@@ -27,14 +29,32 @@ impl Reference {
 pub(in crate::app) struct Source {
     comparison: Weak<Comparison>,
     links: BTreeMap<Reference, usize>,
+    aliases: Option<Arc<aliases::Aliases>>,
 }
 
 impl Source {
-    pub(in crate::app) fn new(comparison: &Arc<Comparison>) -> Self {
+    pub(in crate::app) fn new(comparison: &Arc<Comparison>, use_aliases: bool) -> Self {
         Self {
             comparison: Arc::downgrade(comparison),
+            aliases: use_aliases.then(Arc::default),
             ..Default::default()
         }
+    }
+
+    pub(in crate::app) fn attachment(&self, comparison: &Arc<Comparison>) -> Option<Self> {
+        Weak::ptr_eq(&self.comparison, &Arc::downgrade(comparison)).then(|| Self {
+            aliases: self.aliases.clone(),
+            ..Self::new(comparison, false)
+        })
+    }
+
+    pub(in crate::app) fn aliased_identity(
+        &mut self,
+        comparison: &Comparison,
+        index: usize,
+    ) -> Option<String> {
+        let aliases = Arc::make_mut(self.aliases.as_mut()?);
+        Some(aliases.identity(comparison, index))
     }
 
     pub(in crate::app) fn tag(&mut self, index: usize, sample: usize, paired: bool) -> String {
@@ -106,6 +126,7 @@ impl PageState {
                 && Weak::ptr_eq(&source.comparison, &capture.comparison)
             {
                 capture.links.extend(&source.links);
+                capture.aliases.clone_from(&source.aliases);
             }
         }
         Some(capture)
@@ -232,7 +253,11 @@ impl TerminalApp {
 
     pub(super) fn attach_syscall_pair(&mut self, target: Target, ctx: &ComponentContext<Self>) {
         if self.syscall_follow_up(target.source) == Some(target)
-            && let Some((syscall_pair, source)) = self.syscall_pair_attachment(target.source)
+            && let Some(earlier) = self
+                .openrouter_page(target.analysis)
+                .and_then(|page| page.reviewed_syscalls())
+            && let Some((syscall_pair, source)) =
+                self.syscall_pair_attachment(target.source, &earlier)
             && let Some(page) = self.openrouter_page(target.analysis)
         {
             page.stage_excerpt(Attachment::SyscallPair { syscall_pair });

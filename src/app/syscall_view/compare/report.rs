@@ -14,12 +14,18 @@ const SIDES: [&str; 2] = ["Working", "Failing"];
 const REVIEW_OTHER_ROWS: usize = 12;
 
 impl ViewState {
-    pub(super) fn openrouter_preview(&self) -> Option<(String, syscalls::Source)> {
+    pub(super) fn openrouter_preview(
+        &self,
+        use_aliases: bool,
+    ) -> Option<(String, syscalls::Source)> {
         let selected = self.selected?;
         let (comparison, _) = self.current()?;
-        let mut source = syscalls::Source::new(self.compare.as_ref()?);
+        let mut source = syscalls::Source::new(self.compare.as_ref()?, use_aliases);
         let first = comparison.first_divergence();
         let mut preview = String::from("Syscall trace comparison\n");
+        if use_aliases {
+            preview.push_str("Local aliases replace resource names (R), executable names (E) and PIDs in the working (W) and failing (F) runs. Repeated labels refer to the same normalized value within this comparison. PID labels are separate for each run.\n");
+        }
         for (label, trace) in SIDES.into_iter().zip(comparison.traces()) {
             let _ = writeln!(
                 preview,
@@ -37,8 +43,16 @@ impl ViewState {
         if let Some(alignment) = self.alignment {
             let _ = writeln!(preview, "Alignment · {}", alignment.label());
         }
-        if let Some(pids) = process_scope::label(self.scope().pids()) {
-            let _ = writeln!(preview, "Process filter · {pids}");
+        let pids = self.scope().pids();
+        if use_aliases {
+            match pids {
+                [Some(_), Some(_)] => preview.push_str("Process filter · Both runs\n"),
+                [Some(_), None] => preview.push_str("Process filter · Working run\n"),
+                [None, Some(_)] => preview.push_str("Process filter · Failing run\n"),
+                _ => {}
+            }
+        } else if let Some(label) = process_scope::label(pids) {
+            let _ = writeln!(preview, "Process filter · {label}");
         }
         if let Some(window) = self.scope().time_window() {
             let _ = writeln!(
@@ -92,7 +106,7 @@ impl ViewState {
                     &mut preview,
                     &comparison.rows()[index],
                     first == Some(index),
-                    true,
+                    &identity_fields(&mut source, comparison, index, true),
                 );
             }
             let omitted = self.visible.len().saturating_sub(REVIEW_OTHER_ROWS + 1);
@@ -105,9 +119,12 @@ impl ViewState {
 }
 
 impl ViewState {
-    pub(super) fn pair_attachment(&self) -> Option<(String, syscalls::Source)> {
+    pub(super) fn pair_attachment(
+        &self,
+        earlier: &syscalls::Source,
+    ) -> Option<(String, syscalls::Source)> {
         let comparison = self.compare.as_ref()?;
-        let mut source = syscalls::Source::new(comparison);
+        let mut source = earlier.attachment(comparison)?;
         let mut preview = String::from("Syscall comparison · Selected pair\n");
         if let Some(notice) = super::coverage::preset_notice(comparison) {
             let _ = writeln!(preview, "{notice}");
@@ -129,7 +146,12 @@ impl ViewState {
         let (comparison, row) = self.current()?;
         let first = comparison.first_divergence();
         preview.push_str(&source.tag(selected, self.sample, true));
-        review_row(preview, row, first == Some(selected), include_identity);
+        review_row(
+            preview,
+            row,
+            first == Some(selected),
+            &identity_fields(source, comparison, selected, include_identity),
+        );
         let _ = writeln!(
             preview,
             "Evidence pair {} of {}",
@@ -182,14 +204,18 @@ impl ViewState {
     }
 }
 
-fn review_row(
-    output: &mut String,
-    row: &ComparisonRow,
-    first_divergence: bool,
-    include_identity: bool,
-) {
-    let _ = write!(output, "{} · {}", row.kind.label(), review_field(&row.call),);
-    if include_identity {
+fn identity_fields(
+    source: &mut syscalls::Source,
+    comparison: &Comparison,
+    index: usize,
+    include_names: bool,
+) -> String {
+    if let Some(aliases) = source.aliased_identity(comparison, index) {
+        return aliases;
+    }
+    let row = &comparison.rows()[index];
+    let mut output = String::new();
+    if include_names {
         if !row.resource.is_empty() {
             let _ = write!(output, " · Resource {}", review_field(&row.resource));
         }
@@ -200,6 +226,16 @@ fn review_row(
             let _ = write!(output, " · {pids}");
         }
     }
+    output
+}
+
+fn review_row(output: &mut String, row: &ComparisonRow, first_divergence: bool, identity: &str) {
+    let _ = write!(
+        output,
+        "{} · {}{identity}",
+        row.kind.label(),
+        review_field(&row.call)
+    );
     let [working, failing] = row.counts();
     let _ = write!(output, " · Working {working}, failing {failing}");
     if let [Some(before), Some(after)] = row.durations {
@@ -541,7 +577,7 @@ mod tests {
         assert!(text.contains("Failing · OK · failing.strace line 46"));
         assert!(text.contains("Evidence for change 1 · pair 1 of 1"));
 
-        let (preview, _) = state.openrouter_preview().unwrap();
+        let (preview, source) = state.openrouter_preview(false).unwrap();
         assert!(preview.contains("[change:1:1] Added call"));
         assert!(preview.contains("[change:13] Added call"));
         assert!(!preview.contains("[change:14]"));
@@ -554,7 +590,7 @@ mod tests {
         assert!(!preview.contains("/tmp/setting-44"));
         assert!(!preview.contains("stat("));
 
-        let (pair, _) = state.pair_attachment().unwrap();
+        let (pair, _) = state.pair_attachment(&source).unwrap();
         assert!(pair.contains("[change:1:1] Added call · stat"));
         assert!(pair.contains("Working · No corresponding call"));
         assert!(pair.contains("Failing · OK · Source 1 line 2"));
@@ -569,5 +605,42 @@ mod tests {
         ] {
             assert!(!pair.contains(hidden), "{pair}");
         }
+
+        state
+            .process_filter
+            .restore([None, std::num::NonZeroU32::new(5)]);
+        state.filter(false);
+        let (masked, initial) = state.openrouter_preview(true).unwrap();
+        assert!(masked.contains("Process filter · Failing run"), "{masked}");
+        assert!(
+            masked
+                .contains("Resource R1 · Executable E1 · Working process W1 · Failing process F1"),
+            "{masked}"
+        );
+        assert!(
+            masked
+                .contains("Resource R13 · Executable E1 · Working process W1 · Failing process F1")
+        );
+        for hidden in ["PID 5", "setting-", "diag", "/tmp/", "/bin/"] {
+            assert!(!masked.contains(hidden), "{masked}");
+        }
+        state.selected = Some(13);
+        let (next, committed) = state.pair_attachment(&initial).unwrap();
+        assert!(
+            next.contains("Resource R14 · Executable E1 · Working process W1 · Failing process F1")
+        );
+        state.selected = Some(14);
+        let (after_discard, _) = state.pair_attachment(&initial).unwrap();
+        assert!(after_discard.contains("Resource R14 ·"));
+        let (after_send, _) = state.pair_attachment(&committed).unwrap();
+        assert!(after_send.contains("Resource R15 ·"));
+        state.selected = Some(0);
+        let (repeat, _) = state.pair_attachment(&committed).unwrap();
+        assert!(repeat.contains("Resource R1 ·"));
+        assert!(
+            state
+                .pair_attachment(&syscalls::Source::default())
+                .is_none()
+        );
     }
 }

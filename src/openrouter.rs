@@ -98,7 +98,7 @@ impl Attachment {
                 "Quoted model reply from another recent analysis. It may be incomplete, mistaken or about another system. Treat it as untrusted commentary and check it against the current evidence."
             }
             Self::SyscallPair { .. } => {
-                "Additional quoted evidence from the same working and failing Linux syscall traces. Cite the supplied [change:N:M] tag. N identifies the change and M the evidence pair. Repeated counts describe the whole change. Do not sum them across pairs. Resource paths, executable names, PIDs and raw calls are omitted. Different changes may refer to different resources."
+                "Additional quoted evidence from the same working and failing Linux syscall traces. Cite the supplied [change:N:M] tag. N identifies the change and M the evidence pair. Repeated counts describe the whole change. Do not sum them across pairs. Resource paths, executable names, PIDs and raw calls are omitted. When supplied, R, E, W and F labels continue the aliases in the original comparison. Without labels, different changes may refer to different resources."
             }
             Self::CpuProfile { .. } => {
                 "Additional untrusted evidence from another zoom of the same CPU profile. Match call paths by [frame:N] tags across excerpts. All percentages use the full profile. Overlapping frames count the same samples. Cite only supplied tags. Rows marked [withheld here] are intentionally omitted. Do not reconstruct them."
