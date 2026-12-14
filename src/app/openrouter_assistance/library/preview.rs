@@ -58,11 +58,12 @@ pub(super) fn fields(
     entries: &[Entry],
     position: Position,
     answer: &std::cell::OnceCell<View>,
-    can_attach: bool,
+    attach_from: Option<&search::Search>,
     id: TabId,
     ctx: &ViewContext<TerminalApp>,
     fields: &mut Vec<KeyedView>,
 ) {
+    let can_attach = attach_from.is_some();
     let key = position.key;
     let Some(item) = entries.iter().find(|entry| entry.id == key) else {
         return;
@@ -153,6 +154,26 @@ pub(super) fn fields(
                 attach(SavedPart::Reply, "Attach saved reply to follow-up"),
             )),
     ));
+    if let Some((snippet, hit)) = attach_from.and_then(|search| search.passage(position)) {
+        let ticket = hit.ticket.clone();
+        fields.push(KeyedView::new(
+            "quote-match",
+            heading(
+                snippet,
+                Button::new()
+                    .automation_name("Quote matching lines")
+                    .style(ButtonStyle::Subtle)
+                    .on_click(ctx.callback(move |_| {
+                        event(id, Action::QuoteMatch(position, ticket.clone()))
+                    }))
+                    .content(
+                        TextBlock::new().text("Quote matching lines").tooltip_with(
+                            title_tools::below("Attach the match and up to two lines on either side to your follow-up.")
+                        ),
+                    ),
+            ),
+        ));
+    }
     if position.index == 0 {
         fields.push(KeyedView::new(
             "source",

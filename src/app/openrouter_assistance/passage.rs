@@ -1,5 +1,4 @@
-//! Select a bounded portion of a WebUI message without changing the search source.
-use super::*;
+//! Build a bounded, line-numbered quote around a local search match.
 use std::ops::Range;
 
 // Take up to two neighboring lines per side. An unbroken log line can
@@ -19,7 +18,7 @@ pub(super) fn bounds(text: &str, hit: Range<usize>) -> Option<Range<usize>> {
     (start != 0 || !matches!(&text[end..], "" | "\n")).then_some(start..end)
 }
 
-fn around(text: &str, hit: Range<usize>) -> Option<String> {
+pub(super) fn around(text: &str, hit: Range<usize>) -> Option<String> {
     let Range { start, end } = bounds(text, hit)?;
     let before = start != 0;
     let after = !matches!(&text[end..], "" | "\n");
@@ -42,21 +41,6 @@ fn around(text: &str, hit: Range<usize>) -> Option<String> {
         body.push_str("\n[Later text omitted]");
     }
     Some(body)
-}
-
-impl Reader {
-    pub(super) fn quote_hit(&mut self, index: usize, span: Range<usize>) {
-        let Some(body) = around(&self.messages[index].text, span) else {
-            return;
-        };
-        self.messages[index].quote = Quote::Excerpt(body);
-        let prior = self.messages[..index]
-            .iter()
-            .filter(|m| m.included())
-            .count();
-        self.review_page = Some(prior / Self::PER_PAGE);
-        self.ticket = Arc::new(());
-    }
 }
 
 #[cfg(test)]
@@ -88,6 +72,6 @@ mod tests {
         assert!(body.contains(&needle));
         assert!(body.starts_with("[Excerpt from line 1]\n[Earlier text omitted]\n"));
         assert!(body.ends_with("[Later text omitted]"));
-        assert!(body.len() < openrouter::MAX_INPUT);
+        assert!(body.len() < w11term::openrouter::MAX_INPUT);
     }
 }

@@ -2,7 +2,6 @@ use super::*;
 use openrouter::webui::{self as api, Chat, Server, Title};
 
 mod branches;
-mod excerpt;
 mod find;
 mod selection;
 mod view;

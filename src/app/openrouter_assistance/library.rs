@@ -39,6 +39,7 @@ pub enum Action {
     Preview(u64),
     Step(preview::Position, bool),
     Attach(preview::Position, SavedPart),
+    QuoteMatch(preview::Position, Arc<()>),
     Resume(preview::Position),
     Delete(u64),
     Confirm(u64),
@@ -58,6 +59,36 @@ fn event(id: TabId, action: Action) -> Message {
 }
 
 impl PageState {
+    fn quote_saved_match(&mut self, position: preview::Position, ticket: &Arc<()>) {
+        let Panel::List {
+            entries,
+            search,
+            detail: Some(Detail::Read(current, _)),
+        } = &self.library
+        else {
+            return;
+        };
+        if *current != position || !self.can_attach() {
+            return;
+        }
+        let Some((_, hit)) = search.passage(position) else {
+            return;
+        };
+        if !Arc::ptr_eq(ticket, &hit.ticket) {
+            return;
+        }
+        let Some(body) = position
+            .excerpt(entries, hit.saved)
+            .and_then(|text| passage::around(text, hit.range.clone()))
+        else {
+            return;
+        };
+        self.stage_excerpt(Attachment::Saved {
+            saved: hit.saved,
+            excerpt: body,
+        });
+    }
+
     fn attach_saved(&mut self, position: preview::Position, saved: SavedPart) {
         let Panel::List {
             entries,
@@ -186,6 +217,7 @@ impl PageState {
     ) {
         match (&mut self.library, action) {
             (_, Action::Attach(position, part)) => self.attach_saved(position, part),
+            (_, Action::QuoteMatch(position, ticket)) => self.quote_saved_match(position, &ticket),
             (Panel::Closed, Action::Browse) => self.open_library(id, ctx),
             (Panel::Closed, Action::Name) if !self.turns.is_empty() => {
                 self.review = None;
@@ -445,13 +477,13 @@ impl PageState {
             Panel::List {
                 entries,
                 detail: Some(Detail::Read(position, answer)),
-                ..
+                search,
             } => {
                 preview::fields(
                     entries,
                     *position,
                     answer,
-                    self.can_attach(),
+                    self.can_attach().then_some(search),
                     id,
                     ctx,
                     &mut fields,
@@ -674,6 +706,78 @@ mod tests {
         page.detach();
         page.attach_saved(position, SavedPart::Reply);
         assert!(page.attachment.is_none());
+    }
+
+    #[test]
+    fn saved_match_after_the_preview_limit_needs_the_current_search_and_an_empty_slot() {
+        let mut page = PageState::default();
+        page.pane = Some((42, 7));
+        page.question = "Compare these readings".into();
+        page.task = Some(Task::Viewport);
+        page.turns.push(Turn {
+            output: None,
+            question: String::new(),
+            attachment: None,
+            reply: Reply {
+                text: "current".into(),
+                model: None,
+                truncated: false,
+                usage: None,
+            },
+            formatted: Default::default(),
+        });
+        let mut transcript = page.completed().unwrap();
+        transcript.turns[0].reply.text = format!(
+            "private-before {}\na\nb\nneedle[1] 雪\nc\nd\nprivate-after",
+            "y".repeat(openrouter::MAX_INPUT)
+        );
+        let position = preview::Position { key: 5, index: 0 };
+        let entries = vec![Entry {
+            id: 5,
+            title: "saved".into(),
+            saved_at: 0,
+            transcript,
+        }];
+        let mut search = search::Search::default();
+        search.inside = true;
+        search.text = "needle".into();
+        search.refresh(&entries);
+        let old = search.passage(position).unwrap().1.ticket.clone();
+        search.text = "NEEDLE[1]".into();
+        search.refresh(&entries);
+        let ticket = search.passage(position).unwrap().1.ticket.clone();
+        page.library = Panel::List {
+            entries,
+            detail: Some(Detail::Read(position, Default::default())),
+            search,
+        };
+        page.quote_saved_match(position, &old);
+        page.quote_saved_match(
+            preview::Position {
+                index: 1,
+                ..position
+            },
+            &ticket,
+        );
+        assert!(page.attachment.is_none());
+        page.attachment = Some(Attachment::Command("existing".into()));
+        page.quote_saved_match(position, &ticket);
+        assert_eq!(page.draft_text(), "existing");
+        page.detach();
+        page.quote_saved_match(position, &ticket);
+        assert!(matches!(
+            page.attachment,
+            Some(Attachment::Saved {
+                saved: SavedPart::Reply,
+                ..
+            })
+        ));
+        assert_eq!(
+            page.draft_text(),
+            "[Excerpt from lines 2–6]\r[Earlier text omitted]\ra\rb\rneedle[1] 雪\rc\rd\r[Later text omitted]"
+        );
+        assert!(page.bound_to(42, 7) && page.review.is_none());
+        assert_eq!(page.question, "Compare these readings");
     }
 
     #[test]

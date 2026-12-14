@@ -1,19 +1,40 @@
 //! Search transcript bodies only on request. Keep snippets local to the
 //! open library and never add them to a resumed conversation.
-use super::{Entry, Query, Transcript};
+use super::{Entry, Query, SavedPart, Transcript, match_preview, passage, preview::Position};
+use std::{ops::Range, sync::Arc};
+
+struct Found {
+    index: usize,
+    snippet: String,
+    passage: Option<Passage>,
+}
+
+pub(super) struct Passage {
+    pub saved: SavedPart,
+    pub range: Range<usize>,
+    pub ticket: Arc<()>,
+}
 
 #[derive(Default)]
 pub(in crate::app::openrouter_assistance) struct Search {
     pub text: String,
     pub inside: bool,
     // The library can hold 8 MiB. Scan at most once per edit, never on redraw.
-    matches: std::collections::BTreeMap<u64, (usize, String)>,
+    matches: std::collections::BTreeMap<u64, Found>,
     pub error: Option<&'static str>,
 }
 
 impl Search {
     pub fn matching_turn(&self, id: u64) -> Option<usize> {
-        self.matches.get(&id).map(|(index, _)| *index)
+        self.matches.get(&id).map(|found| found.index)
+    }
+
+    pub(super) fn passage(&self, position: Position) -> Option<(&str, &Passage)> {
+        let found = self.matches.get(&position.key)?;
+        if position.index != found.index {
+            return None;
+        }
+        Some((&found.snippet, found.passage.as_ref()?))
     }
 
     pub fn refresh(&mut self, entries: &[Entry]) {
@@ -46,7 +67,7 @@ impl Search {
                 .filter_map(|entry| {
                     self.matches
                         .get(&entry.id)
-                        .map(|(_, text)| (entry, Some(text.as_str())))
+                        .map(|found| (entry, Some(found.snippet.as_str())))
                 })
                 .collect();
         }
@@ -70,26 +91,45 @@ impl Search {
     }
 }
 
-fn excerpt(transcript: &Transcript, pattern: &regex::Regex) -> Option<(usize, String)> {
+fn excerpt(transcript: &Transcript, pattern: &regex::Regex) -> Option<Found> {
+    let inspect = |index, label: String, text: &str, part: Option<SavedPart>| {
+        let range = pattern.find(text)?.range();
+        let snippet = format!("{label} · {}", match_preview(text, range.start));
+        let passage = part.and_then(|saved| {
+            passage::bounds(text, range.clone())?;
+            Some(Passage {
+                saved,
+                range,
+                ticket: Arc::new(()),
+            })
+        });
+        Some(Found {
+            index,
+            snippet,
+            passage,
+        })
+    };
     for (index, turn) in transcript.turns.iter().enumerate().rev() {
-        for (label, text) in [
-            ("Reply", turn.reply.text.as_str()),
-            ("Question", turn.question.as_str()),
-            ("Attachment", turn.attachment.as_deref().unwrap_or_default()),
+        for (label, text, part) in [
+            ("Reply", turn.reply.text.as_str(), Some(SavedPart::Reply)),
+            ("Question", turn.question.as_str(), None),
+            (
+                "Attachment",
+                turn.attachment.as_deref().unwrap_or_default(),
+                Some(SavedPart::Attachment),
+            ),
         ] {
-            if let Some(snippet) = snippet(text, pattern) {
-                return Some((index, format!("{label} {} · {snippet}", index + 1)));
+            if let Some(found) = inspect(index, format!("{label} {}", index + 1), text, part) {
+                return Some(found);
             }
         }
     }
-    snippet(&transcript.evidence, pattern).map(|s| (0, format!("Original input · {s}")))
-}
-
-fn snippet(text: &str, pattern: &regex::Regex) -> Option<String> {
-    Some(super::super::match_preview(
-        text,
-        pattern.find(text)?.start(),
-    ))
+    inspect(
+        0,
+        "Original input".into(),
+        &transcript.evidence,
+        Some(SavedPart::Input),
+    )
 }
 
 #[cfg(test)]
@@ -185,13 +225,49 @@ mod tests {
     }
 
     #[test]
+    fn passage_belongs_to_the_matching_input_or_attachment_and_excludes_questions() {
+        let mut item = entry();
+        item.transcript.evidence = "start\none\ntwo\npreamble".into();
+        item.transcript.turns[0].question = "first\none\ntwo\nprivate".into();
+        item.transcript.turns[1].attachment = Some(w11term::openrouter::Attachment::Command(
+            "record\nline\nline\nobservation".into(),
+        ));
+        let mut search = Search {
+            inside: true,
+            ..Default::default()
+        };
+        let entries = [item];
+        let initial = Position { key: 1, index: 0 };
+        let second = Position { key: 1, index: 1 };
+        search.text = "preamble".into();
+        search.refresh(&entries);
+        assert!(matches!(
+            search.passage(initial).unwrap().1.saved,
+            SavedPart::Input
+        ));
+        assert!(search.passage(second).is_none());
+        search.text = "observation".into();
+        search.refresh(&entries);
+        assert!(matches!(
+            search.passage(second).unwrap().1.saved,
+            SavedPart::Attachment
+        ));
+        for text in ["private", "earlier"] {
+            search.text = text.into();
+            search.refresh(&entries);
+            assert_eq!(search.matching_turn(1), Some(0));
+            assert!(search.passage(initial).is_none());
+        }
+    }
+
+    #[test]
     fn snippets_stay_on_one_line_escape_controls_and_keep_the_match_in_view() {
         let source = format!(
             "private\n{}\u{202e}needle{}\r\nprivate",
             "雪".repeat(400),
             "x".repeat(200)
         );
-        let result = snippet(&source, &regex::Regex::new("needle").unwrap()).unwrap();
+        let result = match_preview(&source, source.find("needle").unwrap());
         assert!(result.starts_with('…') && result.ends_with('…'));
         assert!(result.contains(r"\u{202e}needle"));
         assert!(!result.contains("private") && !result.contains('\u{202e}'));

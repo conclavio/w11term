@@ -4641,6 +4641,8 @@ Choose the **Preview** icon beside a saved analysis to read one exchange at a ti
 
 To compare with earlier work, open **Saved analyses** from a conversation with a completed reply and no pending attachment. Preview the saved analysis. Use the paperclip beside the reply counter, original input on the first exchange, or attached evidence to quote only that item. Your current question, completed exchanges and live pane link stay in place. The preview uses the first 16 KiB if the item is longer. Check the editable text for secrets and quoted details, or use **Remove saved excerpt**. Review the follow-up before sending. The model sees the kind of saved material you chose. The saved title, unselected fields and file metadata stay local.
 
+For a long saved input, attachment or answer, enable **Search transcript text** and open the result with **Preview**. Choose **Quote matching lines** beside the matching passage. This attaches the match and up to two surrounding lines on each side, even if the phrase is beyond the first 16 KiB. Each side is limited to 1,536 bytes. The editable excerpt identifies its original lines and marks earlier or later omissions. The option appears only when it would shorten the item. A match in a question is for navigation only. Review and redact the excerpt before sending.
+
 w11term encrypts the names and transcripts together using Windows user protection (DPAPI). The file defaults to `%LOCALAPPDATA%\w11term\openrouter-analyses.dpapi`. Keep up to 32 copies within 8 MiB of serialized data. The trash button asks before deleting a saved copy. Deletion leaves open conversations and recent analyses in memory.
 
 ### Read Open WebUI chats

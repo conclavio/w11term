@@ -22,6 +22,7 @@ mod logs;
 mod models;
 mod opinion;
 mod output;
+mod passage;
 mod performance;
 mod recent;
 mod redaction;

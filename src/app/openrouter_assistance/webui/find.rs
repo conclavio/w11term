@@ -167,7 +167,7 @@ impl Reader {
             return;
         };
         let item = &self.messages[hit.index()];
-        let excerpt = if excerpt::bounds(&item.text, hit.span()).is_some() {
+        let excerpt = if passage::bounds(&item.text, hit.span()).is_some() {
             let ticket = self.ticket.clone();
             let revision = find.revision.clone();
             Button::new().style(ButtonStyle::Subtle).grid_column(1).is_enabled(idle)
@@ -244,6 +244,21 @@ fn snippet(text: &str, hit: Hit) -> [RichTextRun; 3] {
         },
         RichTextRun::plain(format!("{}{right}", &after[..end])),
     ]
+}
+
+impl Reader {
+    fn quote_hit(&mut self, index: usize, span: std::ops::Range<usize>) {
+        let Some(body) = passage::around(&self.messages[index].text, span) else {
+            return;
+        };
+        self.messages[index].quote = Quote::Excerpt(body);
+        let prior = self.messages[..index]
+            .iter()
+            .filter(|m| m.included())
+            .count();
+        self.review_page = Some(prior / Self::PER_PAGE);
+        self.ticket = Arc::new(());
+    }
 }
 
 #[cfg(test)]

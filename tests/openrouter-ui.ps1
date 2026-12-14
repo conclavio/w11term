@@ -1054,6 +1054,36 @@ try {
         $field -and $field.GetCurrentPattern($value).Current.Value -ceq 'Summarize the saved results'
     }
     Click 'Review follow-up'
+    $null = Wait-Until 'pending review before quoting a local match' { Find-Element 'Send reviewed request' $button }
+    Click 'Saved analyses'
+    (Wait-CheckBox 'Search transcript text' Off).Toggle()
+    $null = Wait-CheckBox 'Search transcript text' On
+    Set-Field 'Search saved analyses' '3 MiB'
+    Click 'Preview saved analysis Retry investigation'
+    $null = Wait-Until 'the matching table row can be quoted separately' {
+        (Find-Element 'Reply 1 of 3') -and (Find-Element 'Quote matching lines' $button)
+    }
+    Click 'Next saved reply'
+    $null = Wait-Until 'other replies do not inherit the quote action' {
+        (Find-Element 'Reply 2 of 3') -and !(Find-Element 'Quote matching lines' $button)
+    }
+    Click 'Previous saved reply'
+    Click 'Quote matching lines'
+    $null = Wait-Until 'only the matching passage is attached with omission markers and the unsent question' {
+        $field = Find-Element $preview $edit
+        if ($field) {
+            $text = $field.GetCurrentPattern($value).Current.Value
+            $text.Contains('[Excerpt from lines 5' + [char]0x2013 + '9]') -and
+                $text.Contains('[Earlier text omitted]') -and $text.Contains('[Later text omitted]') -and
+                $text.Contains('| 22 | 3 MiB |') -and $text -notmatch 'Exit status|probe failed|private retry' -and
+                (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -ceq 'Summarize the saved results' -and
+                !(Find-Element 'Send reviewed request' $button)
+        }
+    }
+    Confirm-NoRequest 16
+    Click 'Remove saved excerpt'
+    $null = Wait-Until 'removing the excerpt restores the original question alone' { !(Find-Element $preview $edit) }
+    Click 'Review follow-up'
     Confirm-NoRequest 16
     Click 'Send reviewed request'
     $null = Wait-Until 'continued the same analysis after restarting' { Find-Element 'saved results summarized' }
