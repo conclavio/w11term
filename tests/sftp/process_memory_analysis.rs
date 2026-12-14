@@ -54,6 +54,23 @@ async fn native_process_memory_analysis_omits_paths_and_process_identity() {
         .to_string(),
     )
     .unwrap();
+    let sample = |time, reading| {
+        json!({
+            "kind":"w11term-ssh-process-memory","schema_version":1,
+            "endpoint":{"host":"private-host","user":"private-user","port":2222},
+            "process":{"pid":91827,"start_time_ticks":51923},
+            "sampled_at":time,"stale":false,"reading":reading,
+        })
+    };
+    fs::write(dir.join("private-history.json"), json!({
+        "kind":"w11term-ssh-process-memory-history","schema_version":1,
+        "recording_seconds":10,"bucket_seconds":5,
+        "buckets":[
+            sample("2025-04-05T12:00:00Z","w11term-health-process-memory-v1\nVmRSS\t4096\nVmSwap\t0\nPss\t1536\ncgroup.path\tL3N5c3RlbS5zbGljZS90ZXN0LXdvcmtlci5zZXJ2aWNl\nend\n"),
+            null,
+            sample("2025-04-05T12:00:10Z","w11term-health-process-memory-v1\nVmRSS\t8192\nVmSwap\t0\ncgroup.path\tL290aGVy\nend\n")
+        ],
+    }).to_string()).unwrap();
     drive_approved_reviews(
         dir,
         "process-memory-analysis-ui.ps1",

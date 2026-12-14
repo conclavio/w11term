@@ -186,6 +186,62 @@ mod tests {
     use std::{num::NonZeroU32, sync::Arc};
 
     #[test]
+    fn analysis_tracks_measured_zero_gaps_and_process_group_changes_without_names() {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        let report = |path: &str, rss: u64| {
+            let encoded = STANDARD.encode(path);
+            let probe = format!(
+                "w11term-health-process-memory-v1\nVmRSS\t{rss}\nVmSwap\t0\n\
+                cgroup.path\t{encoded}\ncgroup.memory.current\t1000\ncgroup.memory.swap.current\t0\nend\n"
+            );
+            Report::new(
+                ("secret-host", "operator", 22),
+                (NonZeroU32::new(17773).unwrap(), 91827),
+                DateTime::parse_from_rfc3339("2025-04-05T11:59:58-07:00").unwrap(),
+                false,
+                Arc::new(super::super::parse(probe.as_bytes()).unwrap()),
+            )
+        };
+        let first = report("/private.slice", 4);
+        let other = report("/another.slice", 5);
+        let history = History::new(
+            15,
+            vec![Some(first.clone()), None, Some(other), Some(first)],
+            None,
+        )
+        .unwrap();
+        let preview = history.analysis(2).unwrap();
+        for expected in [
+            "Selected sample at +10 s",
+            "+0 s | 4096 | ? | 0 | G1 | 1000 | 0",
+            "+5 s | Missing sample",
+            "+10 s | 5120 | ? | 0 | G2 | 1000 | 0",
+            "+15 s | 4096 | ? | 0 | G1 | 1000 | 0",
+            "Resident (RSS) = 5120",
+        ] {
+            assert!(
+                preview.contains(expected),
+                "{expected} missing from {preview}"
+            );
+        }
+        for hidden in [
+            "secret-host",
+            "operator",
+            "17773",
+            "91827",
+            "2025-04-05",
+            "private.slice",
+            "another.slice",
+            "Resident (RSS) = 4096",
+        ] {
+            assert!(!preview.contains(hidden));
+        }
+        assert!(history.analysis(1).is_none());
+        assert!(history.analysis(4).is_none());
+        assert!(preview.len() < crate::openrouter::MAX_INPUT);
+    }
+
+    #[test]
     fn early_termination_preserves_memory_readings_and_scheduled_gaps() {
         let reading = Report::new(
             ("host", "user", 22),
@@ -208,6 +264,9 @@ mod tests {
         let opened = History::from_file_history(file).unwrap();
         assert_eq!(opened.termination(), Some(end));
         assert!(opened.coverage_label().contains(&end.label()));
+        let preview = opened.analysis(0).unwrap();
+        assert!(preview.contains(&end.label()));
+        assert!(!preview.contains("Missing sample"));
         assert_eq!(
             opened
                 .buckets()

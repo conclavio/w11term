@@ -76,6 +76,28 @@ try {
         (Find-Element 'Send reviewed request' $button) -and
             ((Get-NativeTextLabels) -like '*Compare the Before and After Linux process memory samples*')
     }
+    $recording = Join-Path $State 'private-history.json'
+    $null = Control @('open-diagnostic','--window',"$windowId",'--kind','health-process-memory-history','--file',$recording)
+    $null = Wait-Until 'recorded memory analysis starts at the peak' {
+        (Find-Element 'Saved SSH process memory history') -and (Find-Element '8.0 MiB')
+    }
+    $timeline = 'Review memory recording with OpenRouter' + [char]0x2026
+    $dot = ' ' + [char]0xb7 + ' '
+    Select-NativeComboItem 'Process memory history sample' "+5 s${dot}No reading" -Close
+    $null = Wait-Until 'a gap cannot be submitted as the selected measurement' {
+        (Find-Element 'No reading was recorded for this sample.') -and !(Find-Element $timeline $button)
+    }
+    Select-NativeComboItem 'Process memory history sample' "+0 s${dot}RSS 4.0 MiB" -Close
+    Click $timeline
+    $null = Wait-Until 'selected detail travels with all scheduled rows and the missing interval' {
+        $text = Read-AnalysisField $preview
+        $text.Contains('Selected sample at +0 s') -and $text.Contains('+5 s | Missing sample') -and
+            $text.Contains('+10 s | 8388608 | ? | 0 | G2') -and
+            $text.Contains('+0 s | 4194304 | 1572864 | 0 | G1') -and
+            $text.Contains('Resident (RSS) = 4194304') -and
+            $text -notmatch 'private-|other-host|17773|91827|2025-|test-worker|system.slice|Resident \(RSS\) = 8388608' -and
+            !(Find-Element 'Send reviewed request' $button)
+    }
     if (Test-Path -LiteralPath $env:W11TERM_TEST_COPY_FILE) { throw 'Review wrote to clipboard' }
 } finally {
     Close-FixtureApp $app

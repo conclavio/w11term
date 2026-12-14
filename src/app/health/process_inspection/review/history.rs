@@ -65,7 +65,19 @@ impl Review {
         }
     }
 
-    pub(super) fn view(&self, visit: &Arc<()>, ctx: &ViewContext<TerminalApp>) -> View {
+    pub(super) fn analysis(&self, index: usize) -> Option<String> {
+        if index != self.selected || !self.baseline.idle() {
+            return None;
+        }
+        self.history.analysis(index)
+    }
+
+    pub(super) fn view(
+        &self,
+        visit: &Arc<()>,
+        export_idle: bool,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> View {
         let source = self
             .path
             .as_ref()
@@ -169,7 +181,15 @@ impl Review {
                 })),
         ));
         if let Some(report) = &self.history.buckets()[self.selected] {
-            rows.push(sample_time(report.sampled_at));
+            let target = visit.clone();
+            let selected = self.selected;
+            let review = saved::comparison_button(
+                "Review memory recording with OpenRouter…",
+                "\u{e8f2}",
+                export_idle && self.baseline.idle(),
+                ctx.callback(move |_| dispatch(Action::ReviewRecording(target.clone(), selected))),
+            );
+            rows.push(sample_time_with_action(report.sampled_at, Some(review)));
             rows.extend(memory_rows(&report.memory, self.expanded, |section| {
                 let visit = visit.clone();
                 ctx.callback(move |value| dispatch(Action::Expand(visit.clone(), section, value)))

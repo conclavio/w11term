@@ -1,6 +1,7 @@
 use super::*;
 use chrono::{DateTime, FixedOffset, Local};
 use std::{cmp::Ordering, num::NonZeroU32};
+use w11term::openrouter::Task as AnalysisTask;
 use w11term::ssh::health::{
     Target,
     process_io::{IoSnapshot, StorageSample},
@@ -229,7 +230,7 @@ impl Browser {
         }
     }
 
-    pub(super) fn view(&self, ctx: &ViewContext<TerminalApp>) -> Vec<KeyedView> {
+    pub(super) fn view(&self, can_review: bool, ctx: &ViewContext<TerminalApp>) -> Vec<KeyedView> {
         let visit = self.visit.clone();
         let mut views = vec![
             KeyedView::new(
@@ -269,7 +270,7 @@ impl Browser {
                 let memory = memory.clone();
                 let stale = self.error.is_some();
                 Some(review_memory_button(
-                    self.pending.is_none(),
+                    can_review && self.pending.is_none(),
                     ctx.callback(move |_| {
                         dispatch(Action::ReviewMemory(visit.clone(), memory.clone(), stale))
                     }),
@@ -605,7 +606,11 @@ impl TerminalApp {
                         && session.ssh_connection_generation() == Some(current.source.generation)
                 })
             {
-                self.review_process_memory(analysis::snapshot(&memory, stale), ctx);
+                self.review_detached_text(
+                    AnalysisTask::ProcessMemory,
+                    analysis::snapshot(&memory, stale),
+                    ctx,
+                );
             }
             return;
         }

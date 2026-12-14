@@ -21,6 +21,7 @@ pub enum Action {
     Expand(Arc<()>, MemorySection, bool),
     ReviewMemory(Arc<()>),
     ReviewComparison(Arc<()>, Arc<()>),
+    ReviewRecording(Arc<()>, usize),
     ExpandGroups(Arc<()>, bool),
     SelectSample(Arc<()>, usize),
     Compare(Arc<()>, compare::Action),
@@ -146,6 +147,7 @@ impl State {
     pub(in crate::app::health) fn view(
         &self,
         export_idle: bool,
+        can_review: bool,
         session: Option<&Session>,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
@@ -202,7 +204,7 @@ impl State {
                 } => {
                     let target = visit.clone();
                     actions = Some(review_memory_button(
-                        export_idle,
+                        export_idle && can_review,
                         ctx.callback(move |_| dispatch(Action::ReviewMemory(target.clone()))),
                     ));
                     let mut rows = metadata(&path.to_string_lossy(), report);
@@ -216,9 +218,9 @@ impl State {
                 }
                 Loaded::Pair(pair) => {
                     actions = Some(pair.actions(visit, export_idle, ctx));
-                    pair.view(visit, export_idle, ctx)
+                    pair.view(visit, export_idle && can_review, ctx)
                 }
-                Loaded::History(history) => history.view(visit, ctx),
+                Loaded::History(history) => history.view(visit, export_idle && can_review, ctx),
                 Loaded::HistoryPair(pair) => {
                     actions = Some(pair.actions(visit, export_idle, ctx));
                     if matches!(pair.source, history_comparison::Source::Recording { .. }) {
@@ -414,7 +416,7 @@ impl TerminalApp {
                     && Arc::ptr_eq(active, &visit) =>
             {
                 let text = analysis::snapshot(&report.memory, report.stale);
-                self.review_process_memory(text, ctx);
+                self.review_detached_text(AnalysisTask::ProcessMemory, text, ctx);
             }
             (Action::Expand(visit, section, value), Loaded::Single { expanded, .. })
                 if Arc::ptr_eq(active, &visit) =>
@@ -431,6 +433,15 @@ impl TerminalApp {
             {
                 history.groups_expanded = value;
             }
+            (Action::ReviewRecording(visit, index), Loaded::History(history))
+                if self.health.open
+                    && self.export.pending.is_none()
+                    && Arc::ptr_eq(active, &visit) =>
+            {
+                if let Some(text) = history.analysis(index) {
+                    self.review_detached_text(AnalysisTask::ProcessMemoryHistory, text, ctx);
+                }
+            }
             (Action::SelectSample(visit, index), Loaded::History(history))
                 if Arc::ptr_eq(active, &visit) =>
             {
@@ -442,7 +453,7 @@ impl TerminalApp {
                     && Arc::ptr_eq(active, &visit) =>
             {
                 if let Some(text) = pair.analysis(&revision) {
-                    self.review_memory_comparison(text, ctx);
+                    self.review_detached_text(AnalysisTask::ProcessMemoryComparison, text, ctx);
                 }
             }
             (Action::Compare(visit, action), Loaded::Pair(pair)) if Arc::ptr_eq(active, &visit) => {

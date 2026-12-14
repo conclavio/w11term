@@ -920,19 +920,21 @@ impl TerminalApp {
         }
     }
 
-    pub(super) fn review_memory_comparison(&mut self, text: String, ctx: &ComponentContext<Self>) {
-        if self.can_start_detached_analysis() {
-            self.show_openrouter(Task::ProcessMemoryComparison, Evidence::Text(text), ctx);
+    pub(super) fn review_detached_text(
+        &mut self,
+        task: Task,
+        text: String,
+        ctx: &ComponentContext<Self>,
+    ) -> bool {
+        if !self.can_start_detached_analysis() {
+            return false;
         }
+        // No inherited terminal capture, SSH connection or command approval.
+        self.show_openrouter(task, Evidence::Text(text), ctx);
+        true
     }
 
-    pub(super) fn review_process_memory(&mut self, sample: String, ctx: &ComponentContext<Self>) {
-        if self.can_start_detached_analysis() {
-            self.show_openrouter(Task::ProcessMemory, Evidence::Text(sample), ctx);
-        }
-    }
-
-    fn can_start_detached_analysis(&self) -> bool {
+    pub(super) fn can_start_detached_analysis(&self) -> bool {
         self.can_open_window_dialog() && self.picker.is_none() && self.switcher.is_none()
             && !self.tabs.entries().iter().any(|tab| {
                 matches!(&tab.value.page, Page::OpenRouter(page)
@@ -945,13 +947,7 @@ impl TerminalApp {
         example: String,
         ctx: &ComponentContext<Self>,
     ) -> bool {
-        if !self.can_start_detached_analysis() {
-            return false;
-        }
-        // Only the chosen line and its platform. Never inherit a pane,
-        // prompt, command insertion permission or terminal capture.
-        self.show_openrouter(Task::ManualExample, Evidence::Text(example), ctx);
-        true
+        self.review_detached_text(Task::ManualExample, example, ctx)
     }
 
     pub(super) fn review_log_entry_with_openrouter(
@@ -2488,6 +2484,7 @@ impl PageState {
             Task::ManualExample => "Explain a manual example",
             Task::ProcessMemory => "Review process memory",
             Task::ProcessMemoryComparison => "Compare process memory",
+            Task::ProcessMemoryHistory => "Review process memory recording",
             Task::CommandOutput => "Explain completed command output",
             Task::CommandComparison => "Review command output differences",
             Task::Draft => "Describe the Bash task",
