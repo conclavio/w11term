@@ -109,6 +109,7 @@ function Review-VisibleSshPane {
     $expectedSnapshot = $approved.Replace('\', '\\').Replace("`t", '\t').Replace($formatting, 'format=\u{200b}\u{e0061}')
     $byteCount = [Text.Encoding]::UTF8.GetByteCount($approved)
     Set-Field $preview $edited
+    Set-Field 'Question or context (optional)' 'Which endpoint is repeated?'
     Confirm-NoRequest 4
     Click 'Review OpenRouter request'
     $null = Wait-Until 'the read-only viewport approval exposes invisible formatting and shows the original byte count' {
@@ -122,9 +123,46 @@ function Review-VisibleSshPane {
         }
     }
     Confirm-NoRequest 4
+    Click 'Last command output'
+    $null = Wait-Until 'switching sources revokes approval and reads only the last command in the SSH split' {
+        $field = Find-Element $preview $edit
+        $question = Find-Element 'Question or context (optional)' $edit
+        if ($field -and $question) {
+            $text = $field.GetCurrentPattern($value).Current.Value
+            $text.Contains('exit 17') -and $text.Contains('probe failed') -and
+                $text -notmatch 'private|ssh-visible-issue|neighbor|secret42|probe ready' -and
+                $question.GetCurrentPattern($value).Current.Value -ceq 'Which endpoint is repeated?' -and
+                (Find-Element 'Include command line' $button) -and !(Get-ReviewedInput)
+        }
+    }
+    Set-Field $preview 'local-only alternate edit'
+    Click 'Visible pane'
+    $null = Wait-Until 'switching back preserves the exact edited, masked screen' {
+        $field = Find-Element $preview $edit
+        $field -and $field.GetCurrentPattern($value).Current.Value -ceq $edited -and
+            !(Find-Element 'Include command line' $button)
+    }
+    Click 'Last command output'
+    $null = Wait-Until 'the other draft also retained its own edits' {
+        $field = Find-Element $preview $edit
+        $field -and $field.GetCurrentPattern($value).Current.Value -ceq 'local-only alternate edit'
+    }
+    Click 'Visible pane'
+    $null = Wait-Until 'the final choice requires a fresh review' {
+        $field = Find-Element $preview $edit
+        $field -and $field.GetCurrentPattern($value).Current.Value -ceq $edited -and !(Get-ReviewedInput)
+    }
+    Click 'Review OpenRouter request'
+    $null = Wait-Until 'only the active source is reviewed' {
+        $field = Get-ReviewedInput
+        $field -and $field.Current.Name.Contains('ip-1') -and !(Find-Element 'Include command line' $button)
+    }
+    Confirm-NoRequest 4
     [IO.File]::WriteAllText((Join-Path $State 'approved-viewport'), $approved)
     Click 'Send reviewed request'
-    $null = Wait-Until 'reviewed viewport response' { Find-Element 'explained the reviewed viewport' }
+    $null = Wait-Until 'reviewed viewport response' {
+        (Find-Element 'explained the reviewed viewport') -and !(Find-Element 'Last command output' $button)
+    }
     Click 'Attach latest command output'
     $null = Wait-Until 'the attached block belongs to the SSH source, omits its command and skips hidden cells' {
         $field = Find-Element $preview $edit
@@ -303,6 +341,20 @@ function Review-LastCommand {
         !(Get-ReviewedInput) -and (Find-Element $preview $edit).GetCurrentPattern($value).Current.Value.Contains('private retry')
     }
     Set-Field 'Question or context (optional)' 'Why did this retry fail?'
+    Click 'Visible pane'
+    $null = Wait-Until 'a pane snapshot can also be taken from a command draft' {
+        $field = Find-Element $preview $edit
+        $field -and $field.Current.IsEnabled -and
+            $field.GetCurrentPattern($value).Current.Value.Length -gt 0 -and
+            !$field.GetCurrentPattern($value).Current.Value.Contains('Command line (quoted)')
+    }
+    Click 'Last command output'
+    $null = Wait-Until 'returning restores the opted-in command and question' {
+        $field = Find-Element $preview $edit
+        $field -and $field.GetCurrentPattern($value).Current.Value.Contains('private retry') -and
+            (Find-Element 'Question or context (optional)' $edit).GetCurrentPattern($value).Current.Value -ceq 'Why did this retry fail?' -and
+            !(Find-Element 'Include command line' $button)
+    }
     Click 'Review OpenRouter request'
     Confirm-NoRequest 13
     Click 'Send reviewed request'

@@ -24,6 +24,7 @@ mod output;
 mod performance;
 mod recent;
 mod redaction;
+mod source;
 mod suggestion;
 mod webui;
 
@@ -76,13 +77,14 @@ pub enum Action {
     Show(Task),
     ExplainViewport(clipboard_paste::Origin),
     ExplainLast(CommandTarget),
+    SwitchSource(TabId, u64, Task),
     AttachLast(FollowUpTarget),
     AttachReviewed(FollowUpTarget),
     AttachReviewedHere(FollowUpTarget),
     AttachSelected(ConversationTarget),
     GoToPane(ConversationTarget),
     ChooseOutput(TabId, u64, u64),
-    InsertCommand(TabId),
+    InsertCommand(TabId, u64),
     Attach(TabId, u64, u64),
     AttachViewport(TabId, u64, u64, u64, usize),
     Detach(TabId),
@@ -127,6 +129,7 @@ pub enum Outcome {
     Models(ModelCatalog),
     Reply(Reply),
     Captured(Result<Attachment, &'static str>),
+    SourceViewport(Result<String, &'static str>),
 }
 
 struct Pending {
@@ -380,6 +383,7 @@ pub(super) struct PageState {
     report: std::sync::Weak<TriageReport>,
     log_source: Option<u64>,
     output_source: Option<output::Source>,
+    alternate: Option<Box<source::Draft>>,
     comparison: Option<Arc<output::Comparison>>,
     last_result: u32,
     staged_output: Option<output::Source>,
@@ -647,11 +651,7 @@ impl TerminalApp {
         entry: &wezterm_term::CompletedCommand,
         ctx: &ComponentContext<Self>,
     ) {
-        let command = entry
-            .command
-            .as_deref()
-            .filter(|s| !s.trim().is_empty())
-            .map(|s| Zeroizing::new(display_safe(s)));
+        let command = source::command_line(entry);
         self.show_openrouter(
             Task::CommandOutput,
             Evidence::Command {
@@ -1042,6 +1042,10 @@ impl TerminalApp {
                 self.go_to_analysis_pane(*target, ctx);
                 return;
             }
+            Action::SwitchSource(id, sequence, task) => {
+                self.switch_analysis_source(*id, *sequence, *task, ctx);
+                return;
+            }
             Action::Attach(id, pane, generation)
             | Action::ChooseOutput(id, pane, generation)
             | Action::AttachViewport(id, pane, generation, ..) => {
@@ -1154,7 +1158,7 @@ impl TerminalApp {
             | Action::Library(id, _)
             | Action::WebUi(id, _)
             | Action::Question(id, ..)
-            | Action::InsertCommand(id)
+            | Action::InsertCommand(id, _)
             | Action::TrimLog(id, _)
             | Action::Detach(id)
             | Action::Restart(id)
@@ -1392,11 +1396,7 @@ impl PageState {
         };
         self.staged_output = Some(output::Source::result(entry.id, ordinal, &mut excerpt));
         self.review = None;
-        self.command = entry
-            .command
-            .as_deref()
-            .filter(|s| !s.trim().is_empty())
-            .map(|s| Zeroizing::new(display_safe(s)));
+        self.command = source::command_line(entry);
         self.attachment = Some(Attachment::Command(
             excerpt.text.replace("\r\n", "\r").replace('\n', "\r"),
         ));
@@ -1550,6 +1550,7 @@ impl PageState {
                 }
             }
             Ok(Outcome::Captured(Err(error))) => self.status = Some(error.into()),
+            Ok(Outcome::SourceViewport(capture)) => self.receive_viewport(capture),
             Ok(Outcome::Reply(mut reply)) => {
                 reply.text = display_safe(&reply.text);
                 if let Some(panel) = &mut self.opinion {
@@ -1557,6 +1558,7 @@ impl PageState {
                     return;
                 }
                 self.command = None;
+                self.alternate = None;
                 if std::mem::take(&mut self.staged_review) {
                     self.reviewed_prompt = None;
                 }
@@ -1646,7 +1648,9 @@ impl PageState {
             }
             Action::Detach(_) if self.attachment.is_some() => self.detach(),
             Action::TrimLog(_, trim) => self.trim_log(trim),
-            Action::InsertCommand(_) if self.editable() => {
+            Action::InsertCommand(_, sequence)
+                if self.sequence == sequence && self.editable() && self.redaction.is_none() =>
+            {
                 if let Some(command) = self.command.take() {
                     self.input_edited |= self.turns.is_empty();
                     self.review = None;
@@ -2000,34 +2004,40 @@ impl PageState {
         }
         if self.editable() {
             let sequence = self.sequence;
+            let picker = self.source_picker(id, ctx, idle);
+            if let Some(picker) = picker {
+                fields.push(picker);
+            } else {
+                fields.push(
+                    self.log_trim_heading(id, ctx, idle)
+                        .unwrap_or_else(|| line("task", self.evidence_label())),
+                );
+            }
             if self.command.is_some() {
                 fields.push(KeyedView::new(
                     "include",
-                    button(
-                        "Include command line",
-                        idle && self.redaction.is_none(),
-                        Action::InsertCommand,
-                    ),
+                    Button::new()
+                        .is_enabled(idle && self.redaction.is_none())
+                        .on_click(
+                            ctx.callback(move |_| message(Action::InsertCommand(id, sequence))),
+                        )
+                        .content("Include command line"),
                 ));
                 fields.push(line("command-tip","Arguments may contain secrets. The command is excluded unless you add it to the editable preview."));
             }
-            fields.extend([
-                self.log_trim_heading(id, ctx, idle)
-                    .unwrap_or_else(|| line("task", self.evidence_label())),
-                KeyedView::new(
-                    "evidence",
-                    TextBox::new()
-                        .automation_name("OpenRouter request preview")
-                        .height(170.0)
-                        .accepts_return(true)
-                        .text_wrapping(TextWrapping::Wrap)
-                        .is_enabled(idle)
-                        .text(self.draft_text())
-                        .on_text_changed(
-                            ctx.callback(move |text| message(Action::Edit(id, sequence, text))),
-                        ),
-                ),
-            ]);
+            fields.push(KeyedView::new(
+                format!("evidence-{sequence}"),
+                TextBox::new()
+                    .automation_name("OpenRouter request preview")
+                    .height(170.0)
+                    .accepts_return(true)
+                    .text_wrapping(TextWrapping::Wrap)
+                    .is_enabled(idle)
+                    .text(self.draft_text())
+                    .on_text_changed(
+                        ctx.callback(move |text| message(Action::Edit(id, sequence, text))),
+                    ),
+            ));
             if let Some(editor) = &self.redaction {
                 fields.push(editor.view(id, ctx, self.draft_text(), idle));
             }

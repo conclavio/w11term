@@ -46,6 +46,7 @@ pub(super) struct Analysis {
 }
 
 struct Draft {
+    alternate: Option<Box<source::Draft>>,
     staged_output: Option<output::Source>,
     input_edited: bool,
     staged_review: bool,
@@ -101,6 +102,7 @@ impl Analysis {
 
 impl PageState {
     pub(super) fn switch_away(&mut self) {
+        let alternate = self.take_edited_alternate();
         // Untouched captures can contain secrets. Only retain an initial
         // request when the user has worked on it.
         let draft = (self.input_edited
@@ -114,6 +116,7 @@ impl PageState {
                 editor.clear_undo();
             }
             Draft {
+                alternate,
                 staged_output: self.staged_output.take(),
                 input_edited: std::mem::take(&mut self.input_edited),
                 staged_review: std::mem::take(&mut self.staged_review),
@@ -193,6 +196,7 @@ impl PageState {
         self.evidence = saved.evidence;
         self.turns = saved.turns;
         if let Some(draft) = saved.draft {
+            self.alternate = draft.alternate;
             self.staged_output = draft.staged_output;
             self.input_edited = draft.input_edited;
             self.staged_review = draft.staged_review;

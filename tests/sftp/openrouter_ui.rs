@@ -252,6 +252,12 @@ fn serve(listener: TcpListener, directory: &Path) {
                 let prompt = request["messages"][0]["content"].as_str().unwrap();
                 assert!(prompt.contains("Visible terminal snapshot"));
                 assert!(prompt.contains("ip-1") && prompt.contains("[redacted]"));
+                assert_eq!(request["messages"].as_array().unwrap().len(), 3);
+                assert_eq!(
+                    request["messages"][2]["content"],
+                    "Which endpoint is repeated?"
+                );
+                assert!(!request.to_string().contains("local-only alternate edit"));
                 let expected = fs::read_to_string(directory.join("approved-viewport")).unwrap();
                 assert_eq!(text, expected);
                 assert!(text.contains("ssh-visible-issue [redacted]"));
