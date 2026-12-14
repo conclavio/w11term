@@ -1742,7 +1742,7 @@ Choose **Export history comparison as Markdown…** to share the peak values, sa
 
 Expand **Inspect interval** and choose one of the five-second buckets to see its CPU, RAM, swap, pressure, network, and disk readings together. Each value is that metric’s peak within the bucket. The chooser starts on the latest interval and keeps gaps selectable, so a missing sample stays distinct from an idle interval.
 
-Use **Jump to peak** beside the interval selector to find the highest recorded reading for a metric. The menu includes the busiest logical CPU and the leading interface or disk for each device metric. Equal peaks open the most recent matching interval.
+Use **Jump to peak** beside the interval selector to find the highest recorded reading for a metric. The menu includes the busiest logical CPU and the leading interface or disk for each device metric. A device peak also selects that exact interface or drive on the timeline. Equal peaks open the most recent matching interval.
 
 Choose **Use interval as baseline** on a sampled bucket, then choose another bucket to see both readings and the change from the baseline. Percentages use percentage points for the change. Missing readings and replacement devices have no numeric delta. Use **Clear interval baseline** to return to a single interval.
 

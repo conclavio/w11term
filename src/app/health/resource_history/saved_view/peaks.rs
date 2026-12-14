@@ -4,10 +4,15 @@ const LABEL: &str = "Jump to peak";
 
 pub(super) struct Jump {
     label: String,
-    interval: usize,
+    pub(super) interval: usize,
+    pub(super) source: Option<ChartSource>,
 }
 
-pub(super) fn catalog(window: &Window) -> Arc<[Jump]> {
+pub(super) fn catalog(
+    window: &Window,
+    links: &[network::InterfaceId],
+    disks: &[disk::Device],
+) -> Arc<[Jump]> {
     let mut peaks = Vec::new();
     peaks.extend(
         [
@@ -20,7 +25,7 @@ pub(super) fn catalog(window: &Window) -> Arc<[Jump]> {
                         .map(|(&core, &value)| (u64::from(value), core))
                         .max_by_key(|&(value, _)| value)
                 },
-                |value, core| format!("CPU {core} · {value}%"),
+                |value, core| (format!("CPU {core} · {value}%"), None),
             ),
             percent_peak(window, "RAM used", |slot| slot.memory.ram),
             percent_peak(window, "Swap used", |slot| slot.memory.swap),
@@ -35,7 +40,12 @@ pub(super) fn catalog(window: &Window) -> Arc<[Jump]> {
                 peak(
                     window,
                     |slot| slot.memory_activity.get(metric).map(|value| (value, ())),
-                    |value, ()| format!("{} · {}", metric.label(), metric.format(value)),
+                    |value, ()| {
+                        (
+                            format!("{} · {}", metric.label(), metric.format(value)),
+                            None,
+                        )
+                    },
                 )
             }),
     );
@@ -47,46 +57,52 @@ pub(super) fn catalog(window: &Window) -> Arc<[Jump]> {
                 peak(
                     window,
                     |slot| slot.pressure[metric].map(|value| (u64::from(value), ())),
-                    |value, ()| format!("{name} · {}", pressure_percent(value)),
+                    |value, ()| (format!("{name} · {}", pressure_percent(value)), None),
                 )
             }),
     );
     peaks.extend(
         [
-            link_peak(window, "RX", |(receive, _)| receive),
-            link_peak(window, "TX", |(_, transmit)| transmit),
+            link_peak(window, links, "RX", |(receive, _)| receive),
+            link_peak(window, links, "TX", |(_, transmit)| transmit),
             disk_peak(
                 window,
+                disks,
                 "Busy",
                 |usage| Some(u64::from(usage.busy_percent)),
                 |value| format!("{value}%"),
             ),
             disk_peak(
                 window,
+                disks,
                 "Read",
                 |usage| Some(usage.read_bytes_per_second),
                 bytes_per_second,
             ),
             disk_peak(
                 window,
+                disks,
                 "Write",
                 |usage| Some(usage.write_bytes_per_second),
                 bytes_per_second,
             ),
             disk_peak(
                 window,
+                disks,
                 "Read wait",
                 |usage| usage.timing.read_wait_micros,
                 BlockIoTiming::format_wait,
             ),
             disk_peak(
                 window,
+                disks,
                 "Write wait",
                 |usage| usage.timing.write_wait_micros,
                 BlockIoTiming::format_wait,
             ),
             disk_peak(
                 window,
+                disks,
                 "Avg queue",
                 |usage| usage.timing.average_queue_thousandths,
                 BlockIoTiming::format_queue,
@@ -101,7 +117,7 @@ pub(super) fn catalog(window: &Window) -> Arc<[Jump]> {
 fn peak<'a, T>(
     window: &'a Window,
     measurement: impl Fn(&'a Slot) -> Option<(u64, T)>,
-    label: impl FnOnce(u64, T) -> String,
+    label: impl FnOnce(u64, T) -> (String, Option<ChartSource>),
 ) -> Option<Jump> {
     let (interval, value, source) = window
         .intervals()
@@ -111,9 +127,11 @@ fn peak<'a, T>(
             Some((interval, value, source))
         })
         .max_by_key(|&(interval, value, _)| (value, interval))?;
+    let (label, source) = label(value, source);
     Some(Jump {
-        label: label(value, source),
+        label,
         interval,
+        source,
     })
 }
 
@@ -121,11 +139,16 @@ fn percent_peak(window: &Window, name: &str, measurement: fn(&Slot) -> Option<u8
     peak(
         window,
         |slot| measurement(slot).map(|value| (u64::from(value), ())),
-        |value, ()| format!("{name} · {value}%"),
+        |value, ()| (format!("{name} · {value}%"), None),
     )
 }
 
-fn link_peak(window: &Window, direction: &str, measurement: fn((u64, u64)) -> u64) -> Option<Jump> {
+fn link_peak(
+    window: &Window,
+    links: &[network::InterfaceId],
+    direction: &str,
+    measurement: fn((u64, u64)) -> u64,
+) -> Option<Jump> {
     peak(
         window,
         |slot| {
@@ -136,13 +159,24 @@ fn link_peak(window: &Window, direction: &str, measurement: fn((u64, u64)) -> u6
         },
         |value, link| {
             let name = display(&String::from_utf8_lossy(&link.name));
-            format!("{direction} {name} · {}", bytes_per_second(value))
+            let mut label = format!("{direction} {name} · {}", bytes_per_second(value));
+            if links
+                .iter()
+                .any(|other| other != link && other.name == link.name)
+            {
+                label.push_str(&format!(" · Interface index {}", link.index));
+            }
+            (
+                label,
+                links.binary_search(link).ok().map(ChartSource::Network),
+            )
         },
     )
 }
 
 fn disk_peak(
     window: &Window,
+    disks: &[disk::Device],
     activity: &str,
     measurement: fn(&BlockIoUsage) -> Option<u64>,
     format_value: impl FnOnce(u64) -> String,
@@ -157,7 +191,15 @@ fn disk_peak(
         },
         |value, disk| {
             let name = display(&String::from_utf8_lossy(&disk.name));
-            format!("{activity} {name} · {}", format_value(value))
+            let mut label = format!("{activity} {name} · {}", format_value(value));
+            if disks
+                .iter()
+                .any(|other| other != disk && other.name == disk.name)
+            {
+                let (major, minor) = disk.number;
+                label.push_str(&format!(" · {major}:{minor} · Sequence {}", disk.sequence));
+            }
+            (label, disks.binary_search(disk).ok().map(ChartSource::Disk))
         },
     )
 }
@@ -221,15 +263,12 @@ impl Component for PeakMenu {
             .menu(Menu::new(
                 items,
                 input.sender.callback(move |label: String| {
-                    peaks.iter().find(|peak| peak.label == label).map_or(
-                        Message::ControlIdle,
-                        |peak| {
-                            Message::Health(Action::SavedHistoryInterval(
-                                visit.clone(),
-                                peak.interval,
-                            ))
-                        },
-                    )
+                    peaks
+                        .iter()
+                        .position(|peak| peak.label == label)
+                        .map_or(Message::ControlIdle, |index| {
+                            Message::Health(Action::SavedHistoryPeak(visit.clone(), index))
+                        })
                 }),
             ))
     }
@@ -267,7 +306,7 @@ mod tests {
             .current_slot()
             .unwrap()
             .add_network([(&sender, (0, 8192))].into_iter());
-        let peaks = catalog(&history.window());
+        let peaks = catalog(&history.window(), &[receiver, sender], &[]);
         let index = |label| {
             peaks
                 .iter()
@@ -280,6 +319,94 @@ mod tests {
         assert_eq!(index("I/O some · 0.25%"), Some(SLOTS - 3));
         assert_eq!(index("RX eth0 · 4.0 KiB/s"), Some(SLOTS - 3));
         assert_eq!(index("TX eth1 · 8.0 KiB/s"), Some(SLOTS - 1));
+        let source = |name: &str| {
+            peaks
+                .iter()
+                .find(|peak| peak.label.starts_with(name))
+                .unwrap()
+                .source
+        };
+        assert_eq!(source("RX "), Some(ChartSource::Network(0)));
+        assert_eq!(source("TX "), Some(ChartSource::Network(1)));
+        assert_eq!(source("Total CPU"), None);
         assert!(!peaks.iter().any(|peak| peak.label.starts_with("Swap used")));
+    }
+
+    #[test]
+    fn identical_names_keep_the_interface_index_and_disk_sequence_on_each_peak() {
+        let links = [12, 35].map(|index| network::InterfaceId {
+            name: (&b"eth0"[..]).into(),
+            index,
+        });
+        let disks = [21, 22].map(|sequence| disk::Device {
+            number: (259, 0),
+            sequence,
+            name: b"nvme0n1".to_vec(),
+        });
+        let mut history = History::default();
+        let now = Instant::now();
+        for (i, (link, disk)) in links.iter().zip(&disks).enumerate() {
+            history.advance(now + POLL * i as u32, 100 + i as u64 * 5);
+            history.add(
+                Some(40),
+                std::iter::empty(),
+                MemoryUsage {
+                    ram: Some(45),
+                    swap: None,
+                },
+            );
+            let slot = history.current_slot().unwrap();
+            let (rx, tx) = if i == 0 { (100, 5) } else { (25, 75) };
+            slot.add_network([(link, (rx, tx))].into_iter());
+            slot.add_block(
+                [(
+                    disk,
+                    BlockIoUsage {
+                        busy_percent: 50,
+                        read_bytes_per_second: tx,
+                        write_bytes_per_second: rx,
+                        timing: BlockIoTiming {
+                            read_wait_micros: Some(rx),
+                            write_wait_micros: Some(tx),
+                            average_queue_thousandths: Some(tx),
+                        },
+                    },
+                )]
+                .into_iter(),
+            );
+        }
+        let peaks = catalog(&history.window(), &links, &disks);
+        for (metric, source, suffix, interval) in [
+            (
+                "RX ",
+                ChartSource::Network(0),
+                "Interface index 12",
+                SLOTS - 2,
+            ),
+            (
+                "TX ",
+                ChartSource::Network(1),
+                "Interface index 35",
+                SLOTS - 1,
+            ),
+            ("Busy ", ChartSource::Disk(1), "Sequence 22", SLOTS - 1),
+            ("Read nvme", ChartSource::Disk(1), "Sequence 22", SLOTS - 1),
+            ("Write nvme", ChartSource::Disk(0), "Sequence 21", SLOTS - 2),
+            ("Read wait ", ChartSource::Disk(0), "Sequence 21", SLOTS - 2),
+            (
+                "Write wait ",
+                ChartSource::Disk(1),
+                "Sequence 22",
+                SLOTS - 1,
+            ),
+            ("Avg queue ", ChartSource::Disk(1), "Sequence 22", SLOTS - 1),
+        ] {
+            let peak = peaks
+                .iter()
+                .find(|peak| peak.label.starts_with(metric))
+                .unwrap();
+            assert!(peak.label.ends_with(suffix), "{}", peak.label);
+            assert_eq!((peak.interval, peak.source), (interval, Some(source)));
+        }
     }
 }

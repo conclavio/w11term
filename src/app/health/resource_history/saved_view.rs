@@ -124,7 +124,7 @@ impl Loaded {
         let links = unique(slots.clone().flat_map(|slot| slot.network.keys()));
         let disks = unique(slots.flat_map(|slot| slot.block.keys()));
         let sources = timeline::Sources::busiest(&doc.window, &links, &disks);
-        let peaks = peaks::catalog(&doc.window);
+        let peaks = peaks::catalog(&doc.window, &links, &disks);
         let oom = oom::Evidence::new(
             doc.endpoint.label(),
             doc.window.boot_id.as_deref(),
@@ -652,6 +652,33 @@ impl TerminalApp {
             && let Some(flag) = expanded.get_mut(section)
         {
             *flag = open;
+        }
+    }
+
+    pub(in crate::app::health) fn jump_to_saved_health_peak(
+        &mut self,
+        visit: &Arc<()>,
+        index: usize,
+    ) {
+        if let Some(saved::ViewState::History(State::Ready {
+            visit: current,
+            loaded,
+            inspection,
+            expanded,
+            ..
+        })) = &mut self.health.saved
+            && Arc::ptr_eq(current, visit)
+            && expanded[0]
+            && let Some(peak) = loaded.peaks.get(index)
+        {
+            // Resolve the interval and the device together from this frozen
+            // catalog. Neither a sample click nor a host peak switches devices.
+            inspection.selected = peak.interval;
+            if let Some(source) = peak.source {
+                loaded
+                    .sources
+                    .choose(source, loaded.links.len(), loaded.disks.len());
+            }
         }
     }
 

@@ -576,6 +576,8 @@ try {
     $older.peaks.pressure.io_some_percent = 9.75
     $older.peaks.network.interfaces = @([pscustomobject]@{
         name = 'eth0'; ifindex = 12; receive_bytes_per_second = 4096; transmit_bytes_per_second = 0
+    }, [pscustomobject]@{
+        name = 'eth1'; ifindex = 24; receive_bytes_per_second = 0; transmit_bytes_per_second = 2048
     })
     $older.peaks.block_io.devices = @([pscustomobject]@{
         name = 'nvme0n1'; device_number = '259:0'; device_sequence = 21
@@ -645,9 +647,14 @@ try {
             (Find-Element ($diskChart + $disk21 + "${dot}Read $gap${dot}Write $gap")) -and
         (Find-Element 'No readings were recorded in this interval.') -and !(Find-Element "RAM used${dot}74%")
     }
-    Invoke-Button (Get-NativeMenuAction 'Jump to peak' "Read wait nvme0n1${dot}20.000 ms" -VisibleItem)
+    Select-NativeComboItem 'Timeline disk device' $disk22 -Close
+    $null = Wait-Until 'the newer device is selected before jumping to the older device' {
+        Find-Element ($diskChart + $disk22 + "${dot}Read $gap${dot}Write $gap")
+    }
+    Invoke-Button (Get-NativeMenuAction 'Jump to peak' "Read wait nvme0n1${dot}20.000 ms${dot}259:0${dot}Sequence 21" -VisibleItem)
     try {
-        $null = Wait-Until 'jumping to a peak restores its recorded interval and other readings' {
+        $null = Wait-Until 'jumping to a peak restores its recorded device, interval and other readings' {
+            (Find-Element ($diskChart + $disk21 + "${dot}Read 2.0 KiB/s${dot}Write 0 B/s")) -and
             (Find-Element "Last sample in interval${dot}$olderStamp") -and
                 (Find-Element "RAM used${dot}74%") -and (Find-Element "I/O some${dot}9.75%")
         }
@@ -659,11 +666,21 @@ try {
     Click-HealthSnapshot 'Use interval as baseline'
     $latestLabel = $latestTime.ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz', $invariant)
     Select-NativeComboItem $selector "Latest${dot}$latestLabel" -Close
+    Invoke-Button (Get-NativeMenuAction 'Jump to peak' "TX eth1${dot}2.0 KiB/s" -VisibleItem)
+    $null = Wait-Until 'the transmit peak switches the network chart without changing the disk or baseline' {
+        (Find-Element "Network interval history${dot}eth1${dot}Interface index 24${dot}RX 0 B/s${dot}TX 2.0 KiB/s") -and
+            (Find-Element ($diskChart + $disk21 + "${dot}Read 2.0 KiB/s${dot}Write 0 B/s")) -and
+            (Find-Element "Baseline${dot}$olderStamp")
+    }
+    Invoke-Button (Get-NativeMenuAction 'Jump to peak' "RX eth0${dot}8.0 KiB/s" -VisibleItem)
+    $null = Wait-Until 'the receive peak is on the other interface at a later time' {
+        Find-Element ($linkChart + "RX 8.0 KiB/s${dot}TX 0 B/s")
+    }
     Select-NativeComboItem 'Timeline disk device' $disk22 -Close
     $minus = [char]0x2212
     $null = Wait-Until 'an interval baseline shows signed percentage point and throughput changes' {
         (Find-Element ($diskChart + $disk22 + "${dot}Read 4.0 KiB/s${dot}Write 0 B/s")) -and
-        (Find-Element "Baseline${dot}$olderStamp") -and
+            (Find-Element "Baseline${dot}$olderStamp") -and
             (Find-Element "RAM used${dot}Before 74%${dot}After 25%${dot}Change ${minus}49 pp") -and
             (Find-Element "I/O some${dot}Before 9.75%${dot}After 2.50%${dot}Change ${minus}7.25 pp") -and
             (Find-Element "RX Before 4.0 KiB/s${dot}After 8.0 KiB/s${dot}Change +4.0 KiB/s${dot}TX Before 0 B/s${dot}After 0 B/s${dot}Change 0 B/s")

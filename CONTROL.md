@@ -4184,6 +4184,8 @@ Hover over any plot to see all the values for a column and the local time of its
 
 The viewer starts with the interface and disk that recorded the highest rate in either direction. If there are several, use the selector above each plot to switch sources. Interface indexes and disk sequences distinguish devices that reused a name. Switching keeps your selected interval and baseline. The measurements below the plots still cover every recorded source.
 
+**Jump to peak** selects the interval and the device that produced the peak. For example, choosing a disk read wait switches the disk plot to that drive and keeps the current network interface. The menu includes the interface index or disk number and sequence when names repeat. A CPU, memory or pressure jump keeps both device choices. The baseline stays pinned.
+
 In **Inspect interval**, **Logs around sample…** opens a five-minute window around the selected measurement on the matching SSH pane. System and service journals use the history's `boot_id` when it was recorded, and their saved log snapshots include that boot ID. Older histories use the time window across available boots. Docker logs use the same time window.
 
 **Service journal** lists exact service instances found in up to 2,048 available journal entries in the window. The picker shows when it reached that limit. **Current services** switches to the live inventory and keeps the original time and boot filters when you open a unit's journal.
