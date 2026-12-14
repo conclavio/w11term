@@ -179,26 +179,30 @@ function Find-OwnedDialog([string]$Title) {
     if ($hwnd -ne [IntPtr]::Zero) { return $hwnd }
 }
 function Open-SharedFolderPicker([string]$IdentityLabel) {
-    $add = 'Add folder' + [char]0x2026
+    Open-VerifiedPicker ('Add folder' + [char]0x2026) 'Choose a folder to share' {
+        Find-Element $IdentityLabel
+    }
+}
+function Open-VerifiedPicker([string]$TriggerName, [string]$PickerTitle, [scriptblock]$Ready, [switch]$Visible) {
     $button = [System.Windows.Automation.ControlType]::Button
     $timer = [Diagnostics.Stopwatch]::new()
     $state = @{ pending = $false; attempts = 0 }
     try {
-        Wait-Until 'owned folder picker for the verified SSH profile' {
-            $dialog = Find-OwnedDialog 'Choose a folder to share'
+        Wait-Until "owned picker '$PickerTitle' from '$TriggerName'" {
+            $dialog = Find-OwnedDialog $PickerTitle
             if ($dialog) { return $dialog }
             if ($state.pending -or $state.attempts -ge 3) { return }
             try {
-                if (!(Find-Element $IdentityLabel)) { return }
-                $item = Find-Element $add $button
+                $item = Find-Element $TriggerName $button -Visible:$Visible
                 if (!$item) { return }
-                # A disabled Add button means the picker request was accepted.
-                # Only reissue an invocation lost during the WinUI tab transition.
+                # Both flows disable the button while a picker request is in
+                # flight. Do not invoke a second time after acknowledgement.
                 if (!$item.Current.IsEnabled) {
                     if ($timer.IsRunning) { $state.pending = $true }
                     return
                 }
                 if ($timer.IsRunning -and $timer.ElapsedMilliseconds -lt 500) { return }
+                if (!(& $Ready)) { return }
                 $timer.Restart()
                 $state.attempts++
                 Invoke-Button $item

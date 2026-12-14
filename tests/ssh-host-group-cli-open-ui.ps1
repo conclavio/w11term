@@ -14,13 +14,13 @@ $launch = @('--profiles',('"' + $profiles + '"'),'--demo','--cols','95','--rows'
 $app = Start-Process -FilePath $Gui -ArgumentList $launch -WindowStyle Hidden -PassThru `
     -RedirectStandardError (Join-Path $State 'gui.log')
 function Choose-DeploymentFile([string]$ButtonName, [string]$DialogTitle, [string]$Path) {
-    Invoke-Button (Wait-Until $ButtonName {
-        $choose = Find-Element $ButtonName ([System.Windows.Automation.ControlType]::Button) -Visible
-        if ($choose -and $choose.Current.IsEnabled) { $choose }
-    })
-    $dialog = Wait-OwnedDialog $DialogTitle
+    $dialog = Open-VerifiedPicker $ButtonName $DialogTitle -Visible -Ready {
+        $root = Find-Element 'Deployment remote folder' ([System.Windows.Automation.ControlType]::Edit) -Visible
+        $root -and $root.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq '/deployment'
+    }
     Enter-OpenDialogPath $dialog $Path
     $null = Wait-Until "accept '$Path'" { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until "the roster shows the selected file '$Path'" { Find-Element $Path }
 }
 function Open-DeploymentComparison([string]$Before, [string]$After) {
     Run-PaletteAfterDialog "Compare deployment evidence$ellipsis"
