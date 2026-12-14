@@ -73,6 +73,20 @@ try {
     $null = Wait-Until 'a match on the earlier page' { Find-Element ('Match 1 of 3' + $dot + 'Message 1 of 15') }
     (Wait-CheckBox 'Include chat message 1' Off).Toggle()
     $null = Wait-CheckBox 'Include chat message 1' On
+    Click 'Review checked messages'
+    $null = Wait-Until 'review includes checked messages across pages in plain text' {
+        (Find-Element 'First queue[1] observation') -and (Find-Element 'private-question') -and
+            (Find-Element '**Check the queue**') -and !(Find-Element 'Older measurement 2')
+    }
+    Click 'Remove chat message 14 from selection'
+    $null = Wait-Until 'remove only the hidden question' {
+        !(Find-Element 'private-question') -and (Find-Element '2 selected')
+    }
+    Click 'Back to chat messages'
+    $null = Wait-Until 'same occurrence after reviewing the entire selection' {
+        (Find-Element ('Match 1 of 3' + $dot + 'Message 1 of 15')) -and
+            (Find-Element $find $edit).GetCurrentPattern($value).Current.Value -ceq 'queue[1]'
+    }
     Click 'Previous chat match'
     $null = Wait-Until 'wrap to latest' { Find-Element ('Match 3 of 3' + $dot + 'Message 10 of 15') }
     Click 'Next chat match'
@@ -85,9 +99,17 @@ try {
     $null = Wait-CheckBox 'Include chat message 1' Off
     Click 'Later messages'
     Assert-Idle 3
-    $box = Wait-CheckBox 'Include chat message 14' 'On'
-    $box.Toggle()
     $null = Wait-CheckBox 'Include chat message 14' 'Off'
+    $null = Wait-CheckBox 'Include chat message 15' 'On'
+    Click 'Review checked messages'
+    Click 'Clear all checked messages'
+    $null = Wait-CheckBox 'Include chat message 15' 'Off'
+    $null = Wait-Until 'empty selection cannot create a draft' {
+        $draftButton = Find-Element 'Draft with selected messages' $button
+        $draftButton -and !$draftButton.Current.IsEnabled
+    }
+    (Wait-CheckBox 'Include chat message 15' Off).Toggle()
+    $null = Wait-CheckBox 'Include chat message 15' On
     Click 'Draft with selected messages'
     $null = Wait-Until 'only checked text and no prior approval' {
         $field = Find-Element $preview $edit

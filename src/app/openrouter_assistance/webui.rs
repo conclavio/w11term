@@ -2,6 +2,7 @@ use super::*;
 use openrouter::webui::{self as api, Chat, Server, Title};
 
 mod find;
+mod selection;
 mod view;
 pub(super) use view::entry;
 
@@ -32,6 +33,7 @@ pub struct List {
 struct Reader {
     page: usize,
     find: find::Find,
+    review_page: Option<usize>,
     title: String,
     messages: Vec<Quoted>,
     omitted: bool,
@@ -83,6 +85,7 @@ impl Reader {
         Self {
             page: 0,
             find: Default::default(),
+            review_page: None,
             title,
             messages,
             omitted: chat.omitted,
@@ -137,6 +140,7 @@ pub enum Action {
     Read(Arc<()>, usize),
     Include(Arc<()>, usize, bool),
     Find(Arc<()>, find::Edit),
+    Selection(Arc<()>, selection::Edit),
     BrowseMessages(Arc<()>, usize),
     Import(Arc<()>),
     Attach(Arc<()>),
@@ -288,9 +292,15 @@ impl PageState {
                     },
                 );
             }
+            Action::Selection(ticket, edit) => {
+                if let Some(reader) = &mut web.reader {
+                    reader.review_checked(&ticket, edit);
+                }
+            }
             Action::Find(ticket, edit) => {
                 if let Some(reader) = &mut web.reader
                     && Arc::ptr_eq(&ticket, &reader.ticket)
+                    && reader.review_page.is_none()
                 {
                     reader.find_message(edit);
                 }
@@ -299,6 +309,7 @@ impl PageState {
                 if let Some(reader) = &mut web.reader
                     && Arc::ptr_eq(&ticket, &reader.ticket)
                     && !reader.find.active()
+                    && reader.review_page.is_none()
                     && page < reader.messages.len().div_ceil(Reader::PER_PAGE)
                 {
                     let visible = reader.visible();
@@ -311,6 +322,7 @@ impl PageState {
             Action::Include(ticket, index, include) => {
                 if let Some(reader) = &mut web.reader
                     && Arc::ptr_eq(&ticket, &reader.ticket)
+                    && reader.review_page.is_none()
                     && reader.visible().contains(&index)
                     && let Some(m) = reader.messages.get_mut(index)
                 {

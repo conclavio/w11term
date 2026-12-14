@@ -282,31 +282,10 @@ impl Reader {
         let ticket = self.ticket.clone();
         let attach_ticket = self.ticket.clone();
         let ready = idle && (1..=openrouter::MAX_INPUT).contains(&bytes);
-        let outside = selected
-            - self.messages[self.visible()]
-                .iter()
-                .filter(|m| m.include)
-                .count();
-        let hidden = if outside == 0 {
-            String::new()
-        } else {
-            format!(" · {outside} selected outside this view")
-        };
-        let reason = if bytes == 0 {
-            "Check at least one message."
-        } else if bytes > openrouter::MAX_INPUT {
-            "Uncheck messages to fit the 16 KiB limit."
-        } else {
-            "Up to two recent messages are checked initially."
-        };
         fields.push(KeyedView::new(
             "import",
             StackPanel::new().spacing(6.0).children((
-                label(&format!(
-                    "{selected} of {} selected{hidden} · {bytes} of {} bytes · {reason}",
-                    self.messages.len(),
-                    openrouter::MAX_INPUT
-                )),
+                self.selection_header(id, selected, bytes, ctx),
                 StackPanel::new()
                     .orientation(Orientation::Horizontal)
                     .spacing(8.0)
@@ -330,6 +309,10 @@ impl Reader {
                     )),
             )),
         ));
+        if let Some(page) = self.review_page {
+            self.selection_fields(page, id, ctx, fields);
+            return;
+        }
         self.find_fields(fields, id, idle, ctx);
         let visible = self.visible();
         if !self.find.active() && self.messages.len() > Reader::PER_PAGE {
