@@ -22,7 +22,7 @@ mod logs;
 pub(in crate::app::health) mod oom_budget;
 mod peaks;
 mod processes;
-pub use processes::TraceAction;
+pub use processes::{SearchAction, TraceAction};
 mod timeline;
 pub use timeline::{ChartSource, Pick};
 mod victims_view;
@@ -58,6 +58,7 @@ pub struct Loaded {
     sources: timeline::Sources,
     process_review: Option<Inspection>,
     tracked_process: Option<(u32, u64)>,
+    process_search: processes::Search,
     return_range: Option<IntervalReview>,
     peaks: Arc<[peaks::Jump]>,
     oom: oom::Evidence,
@@ -180,6 +181,7 @@ impl Loaded {
             sources,
             process_review: None,
             tracked_process: None,
+            process_search: Default::default(),
             return_range: None,
             peaks,
             oom,

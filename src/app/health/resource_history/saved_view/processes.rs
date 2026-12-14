@@ -5,9 +5,12 @@ use process_peaks::{Peaks, Ranking};
 mod citation;
 mod compare;
 mod review;
+mod search;
 mod trace;
 use review::Aliases;
 pub(super) use review::{append_review, available, review_option};
+pub(super) use search::Search;
+pub use search::SearchAction;
 use trace::Controls;
 pub use trace::TraceAction;
 
@@ -27,6 +30,26 @@ fn samples(peaks: [Option<&Peaks>; 2], cpu: bool) -> [Option<&Ranking>; 2] {
 }
 
 pub(super) fn view(
+    loaded: &Loaded,
+    inspection: Inspection,
+    visit: &Arc<()>,
+    ctx: &ViewContext<TerminalApp>,
+) -> View {
+    let search = &loaded.process_search;
+    let body = if search.active() {
+        search.results(visit, ctx)
+    } else {
+        rankings_view(loaded, inspection, visit, ctx)
+    };
+    if !search::available(loaded) {
+        return body;
+    }
+    StackPanel::new()
+        .spacing(5.)
+        .children((search.field(visit, ctx), body))
+}
+
+fn rankings_view(
     loaded: &Loaded,
     inspection: Inspection,
     visit: &Arc<()>,

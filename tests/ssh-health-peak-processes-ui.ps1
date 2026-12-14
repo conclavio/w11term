@@ -52,6 +52,27 @@ try {
     $null = Wait-Until 'the latest column has only the post-spike sample' {
         (Find-Element 'after-load') -and !(Find-Element 'private-peak')
     }
+    $search = 'Search recent process rankings'
+    Set-Field $search '4'
+    $null = Wait-Until 'PID search is exact' {
+        Find-Element 'No matching process in the recorded rankings.'
+    }
+    Set-Field $search '42'
+    $null = Wait-Until 'one process across both rankings and names' {
+        (Find-Element "Open ranked process after-load${dot}PID 42" $button) -and
+            !(Find-Element "Open ranked process private-peak${dot}PID 42" $button)
+    }
+    Set-Field $search 'PEAK priv'
+    Click-Peak "Open ranked process private-peak${dot}PID 42"
+    $null = Wait-Until 'a historical name opens its matching interval and process' {
+        (Find-Element "CPU${dot}160.0%${dot}Peak 160.0%") -and (Find-Element 'private-peak') -and
+            ((Find-Element $search $edit).GetCurrentPattern($value).Current.Value -eq '')
+    }
+    Click-Peak 'Next ranked interval'
+    $null = Wait-Until 'current name and readings restored' {
+        (Find-Element "CPU${dot}10.0%${dot}Peak 160.0%") -and (Find-Element 'after-load')
+    }
+    Click-Peak 'Close process history'
     Invoke-Button (Get-ScrollableMenuAction 'Jump to peak' "Total CPU${dot}90%" -VisibleItem)
     $null = Wait-Until 'the CPU peak selects its historical process table' {
         (Find-Element "CPU peak${dot}90%") -and (Find-Element "RAM peak${dot}75%") -and

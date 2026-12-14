@@ -130,6 +130,7 @@ pub enum Action {
     SavedHistoryChangesOnly(Arc<()>, bool),
     SavedHistoryProcessReview(Arc<()>, IntervalReview, bool),
     SavedHistoryTrace(Arc<()>, resource_history::saved_view::TraceAction),
+    SavedProcessSearch(Arc<()>, resource_history::saved_view::SearchAction),
     SavedHistoryFullRange(Arc<()>, bool),
     ExportSavedHistoryIntervals(Arc<()>),
     SavedHistoryOomBudget(
@@ -288,7 +289,8 @@ impl Panel {
             Some(saved::ViewState::HistoryComparison(
                 history_comparison::State::Ready(_)
             ))
-        ) || matches!(&self.saved, Some(saved::ViewState::DockerUsage(state)) if state.has_filter())
+        ) || matches!(&self.saved, Some(saved::ViewState::History(state)) if state.has_process_filter())
+            || matches!(&self.saved, Some(saved::ViewState::DockerUsage(state)) if state.has_filter())
             || matches!(
                 &self.saved,
                 Some(saved::ViewState::Handles(
@@ -1223,6 +1225,9 @@ impl TerminalApp {
                 self.toggle_process_review(&visit, review, enabled)
             }
             Action::SavedHistoryTrace(visit, action) => self.trace_saved_process(&visit, action),
+            Action::SavedProcessSearch(visit, action) => {
+                self.search_saved_processes(&visit, action)
+            }
             Action::SavedHistoryFullRange(visit, enabled) => {
                 self.set_saved_history_filter(&visit, |inspection| inspection.full_range = enabled)
             }

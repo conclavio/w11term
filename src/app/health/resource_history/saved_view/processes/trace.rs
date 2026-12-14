@@ -109,6 +109,7 @@ impl TerminalApp {
             return;
         };
         if !Arc::ptr_eq(visit, current)
+            || loaded.process_search.active()
             || loaded.source.kind() != SourceKind::Recent
             || !expanded[PROCESSES_SECTION]
             || action.current != loaded.tracked_process
