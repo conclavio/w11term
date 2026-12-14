@@ -43,6 +43,7 @@ pub enum Change {
     Source(usize),
     ProtocolsExpanded(bool),
     TimelineExpanded(bool),
+    TimelineMetric(plot::Metric),
     TimelineInterval(usize),
     PickTimeline(RangeInclusive<usize>),
     TimelineEnd { first: usize, last: usize },
@@ -126,6 +127,7 @@ pub(super) struct Comparison {
     timeline_expanded: bool,
     timeline_anchor: ElementRef<Grid>,
     timeline_range: Option<RangeInclusive<usize>>,
+    timeline_metric: plot::Metric,
     limit_elapsed_interval: bool,
 }
 
@@ -153,6 +155,7 @@ impl Comparison {
             timeline_expanded: false,
             timeline_anchor: ElementRef::new(),
             timeline_range: None,
+            timeline_metric: plot::Metric::default(),
             limit_elapsed_interval: false,
         }
     }
@@ -543,6 +546,9 @@ impl Comparison {
             Change::Source(source) if source < self.captures.len() => self.source = source,
             Change::ProtocolsExpanded(expanded) => self.protocols_expanded = expanded,
             Change::TimelineExpanded(expanded) => self.timeline_expanded = expanded,
+            Change::TimelineMetric(metric) if self.timeline_expanded => {
+                self.timeline_metric = metric;
+            }
             Change::CompareWholeCaptures if self.elapsed_model.take().is_some() => {
                 self.apply_filter();
             }

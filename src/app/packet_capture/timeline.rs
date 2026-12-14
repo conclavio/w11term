@@ -4,13 +4,14 @@ use super::*;
 
 pub enum Change {
     Expanded(bool),
+    Metric(plot::Metric),
     Pick(RangeInclusive<usize>),
     End { first: usize, last: usize },
     Open(Range<i128>),
     Save(Range<i128>),
 }
 
-fn packets(count: u32) -> String {
+pub(super) fn packets(count: u32) -> String {
     let unit = if count == 1 { "packet" } else { "packets" };
     format!("{count} {unit}")
 }
@@ -32,7 +33,6 @@ impl Panel {
         ctx: &ViewContext<TerminalApp>,
     ) -> Option<KeyedView> {
         let timeline = capture.summary.timeline.as_ref()?;
-        let (peak_index, peak) = timeline.peak()?;
         let selected = timeline.selection(self.timeline_range.clone())?;
         let first = *selected.bins.start();
         let last = *selected.bins.end();
@@ -57,18 +57,10 @@ impl Panel {
                     "plot",
                     plot::view(
                         plot::Source::Local(capture.clone()),
+                        self.timeline_metric,
                         selected.bins.clone(),
                         idle,
                         ctx,
-                    ),
-                ),
-                text(
-                    "peak",
-                    format!(
-                        "Peak {} · {} bytes · +{} s from timeline start",
-                        packets(peak.packets),
-                        peak.captured_bytes,
-                        offset(peak_index)
                     ),
                 ),
                 KeyedView::new(
@@ -199,6 +191,7 @@ impl TerminalApp {
         match change {
             Change::Expanded(expanded) => panel.timeline_expanded = expanded,
             _ if !panel.timeline_expanded => (),
+            Change::Metric(metric) => panel.timeline_metric = metric,
             Change::Pick(bins) => {
                 if let Some(selection) = timeline.selection(Some(bins)) {
                     panel.timeline_range = Some(selection.bins);

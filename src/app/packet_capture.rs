@@ -327,6 +327,7 @@ pub(super) struct Panel {
     saved_interface: usize,
     timeline_expanded: bool,
     timeline_range: Option<RangeInclusive<usize>>,
+    timeline_metric: plot::Metric,
     protocols_expanded: bool,
     ip_conversations: conversations::List,
     transport_conversations: conversations::List,
@@ -478,6 +479,7 @@ impl Panel {
         self.saved_interface = 0;
         self.timeline_expanded = false;
         self.timeline_range = None;
+        self.timeline_metric = plot::Metric::default();
         self.protocols_expanded = false;
         self.ip_conversations = conversations::List::default();
         self.transport_conversations = conversations::List::default();

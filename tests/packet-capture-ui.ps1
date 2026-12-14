@@ -518,6 +518,15 @@ try {
         $bothReport.captured_bytes -ne 8 -or $bothReport.timeline.buckets.Count -ne 62) {
         throw 'Selected range lost a timestamped packet or included an untimed record'
     }
+    Select-NativeComboItem 'Packet timeline metric' 'Captured bytes' -Close
+    $null = Wait-Until 'rescaling keeps the selected range and updates the peak units' {
+        (Find-Element "Packet timeline chart${dot}selected +0.000 to +0.507904 s") -and
+            (Find-Element "Peak 4 bytes${dot}1 packet${dot}+0.000 s from timeline start")
+    }
+    Click 'Go to peak'
+    $null = Wait-Until 'the first of two tied volume peaks is selected' {
+        Find-Element "Packet timeline chart${dot}selected +0.000 s"
+    }
     $expander.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Collapse()
     Click 'Open in Wireshark'
     $null = Wait-Until 'the local capture reaches Wireshark without an SSH pane' {
@@ -776,7 +785,19 @@ try {
     $afterTimeFilter = 'frame.time >= "1970-01-01T00:00:02.262144000Z" && frame.time < "1970-01-01T00:00:02.524288000Z"'
     Open-BothInWireshark $openBoth $conversationCapture "($ipv4Filter) && ($beforeTimeFilter)" $slowerCapture "($ipv4Filter) && ($afterTimeFilter)"
     $expander = Open-PacketSection 'comparison-packet-timeline'
+    Select-NativeComboItem 'Packet timeline metric' 'Captured bytes' -Close
     Open-BothInWireshark 'Open both intervals in Wireshark' $conversationCapture $beforeTimeFilter $slowerCapture $afterTimeFilter
+    Click 'Combined peak'
+    $null = Wait-Until 'the combined byte peak at six seconds differs from the initial count peak' {
+        (Find-Element "Before interval${dot}1 packets${dot}54 captured bytes") -and
+        (Find-Element "After interval${dot}1 packets${dot}54 captured bytes")
+    }
+    Select-NativeComboItem 'Packet timeline metric' 'Packets' -Close
+    Click 'Combined peak'
+    $null = Wait-Until 'jumping back to the earliest combined packet peak' {
+        (Find-Element "Before interval${dot}1 packets${dot}34 captured bytes") -and
+        (Find-Element "After interval${dot}1 packets${dot}34 captured bytes")
+    }
     $intervals = Wait-CaptureCombo 'Compared timeline intervals'
     $intervals.SetFocus()
     $intervals.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()

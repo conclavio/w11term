@@ -54,6 +54,7 @@ impl Comparison {
                     "charts",
                     plot::view(
                         plot::Source::Compared(self.revision.clone(), self.model.clone()),
+                        self.timeline_metric,
                         selected.clone(),
                         idle,
                         ctx,

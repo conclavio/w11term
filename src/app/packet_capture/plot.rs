@@ -7,7 +7,10 @@ use windows_canvas::{
 };
 
 mod gesture;
+mod metric;
 use gesture::{Event, Gesture};
+pub(super) use metric::Metric;
+use metric::Series;
 
 const HEADER: f32 = 21.;
 const HEIGHT: f32 = 69.;
@@ -38,6 +41,17 @@ impl Source {
         }
     }
 
+    fn change_metric(&self, metric: Metric) -> Action {
+        match self {
+            Self::Local(capture) => {
+                Action::LocalTimeline(capture.clone(), timeline::Change::Metric(metric))
+            }
+            Self::Compared(revision, _) => {
+                Action::Comparison(revision.clone(), compare::Change::TimelineMetric(metric))
+            }
+        }
+    }
+
     fn label(&self, side: usize, range: &RangeInclusive<usize>) -> String {
         match self {
             Self::Local(capture) => {
@@ -60,25 +74,38 @@ impl Source {
         }
     }
 
-    fn bins(&self) -> Vec<[Option<u32>; 2]> {
-        match self {
+    fn series(&self, metric: Metric) -> Series {
+        Series::new(match self {
             Self::Local(capture) => capture
                 .summary
                 .timeline
                 .iter()
                 .flat_map(|t| t.buckets())
-                .map(|counts| [Some(counts.packets), None])
+                .map(|counts| {
+                    [
+                        Some(metric.value(counts.packets, counts.captured_bytes)),
+                        None,
+                    ]
+                })
                 .collect(),
             Self::Compared(_, model) => model
                 .timeline
                 .iter()
                 .flat_map(|t| &t.buckets)
-                .map(|row| [row.before, row.after].map(|counts| counts.map(|v| v.packets)))
+                .map(|row| {
+                    [row.before, row.after]
+                        .map(|counts| counts.map(|v| metric.value(v.packets, v.captured_bytes)))
+                })
                 .collect(),
-        }
+        })
     }
 
-    fn readout(&self, side: usize, range: RangeInclusive<usize>) -> Option<(String, String)> {
+    fn readout(
+        &self,
+        metric: Metric,
+        side: usize,
+        range: RangeInclusive<usize>,
+    ) -> Option<(String, String)> {
         let (time, totals) = match self {
             Self::Local(capture) => {
                 let chart = capture.summary.timeline.as_ref()?;
@@ -105,7 +132,14 @@ impl Source {
             || "No coverage".to_string(),
             |(total, partial)| {
                 let suffix = if partial { " · partial" } else { "" };
-                format!("{} pkt · {} B{suffix}", total.packets, total.captured_bytes)
+                match metric {
+                    Metric::Packets => {
+                        format!("{} pkt · {} B{suffix}", total.packets, total.captured_bytes)
+                    }
+                    Metric::CapturedBytes => {
+                        format!("{} B · {} pkt{suffix}", total.captured_bytes, total.packets)
+                    }
+                }
             },
         );
         Some((compare::interval_label(time), count))
@@ -114,12 +148,14 @@ impl Source {
 
 pub(super) fn view(
     source: Source,
+    metric: Metric,
     selected: RangeInclusive<usize>,
     idle: bool,
     ctx: &ViewContext<TerminalApp>,
 ) -> View {
     View::component::<Charts>(Input {
         source,
+        metric,
         selected,
         idle,
         sender: ctx.sender(),
@@ -129,6 +165,7 @@ pub(super) fn view(
 #[derive(Clone)]
 struct Input {
     source: Source,
+    metric: Metric,
     selected: RangeInclusive<usize>,
     idle: bool,
     sender: LocalSender<Message>,
@@ -137,6 +174,7 @@ struct Input {
 impl PartialEq for Input {
     fn eq(&self, other: &Self) -> bool {
         self.source.same(&other.source)
+            && self.metric == other.metric
             && self.selected == other.selected
             && self.idle == other.idle
     }
@@ -144,11 +182,11 @@ impl PartialEq for Input {
 
 struct Scene {
     source: Source,
-    bins: Vec<[Option<u32>; 2]>,
+    metric: Metric,
+    series: Series,
     selected: RangeInclusive<usize>,
     widths: [f32; 2],
     gesture: Gesture,
-    peak: u32,
 }
 
 struct Charts {
@@ -162,22 +200,13 @@ impl Component for Charts {
     type Message = ();
 
     fn create(input: &Input, _: &ComponentContext<Self>) -> Self {
-        let bins = input.source.bins();
-        let peak = bins
-            .iter()
-            .flatten()
-            .flatten()
-            .copied()
-            .max()
-            .unwrap_or(1)
-            .max(1);
         let scene = Rc::new(RefCell::new(Scene {
             source: input.source.clone(),
-            bins,
+            metric: input.metric,
+            series: input.source.series(input.metric),
             selected: input.selected.clone(),
             widths: [0.; 2],
             gesture: Gesture::default(),
-            peak,
         }));
         let redraw: Rc<[Invalidator; 2]> = Rc::default();
         let canvases = std::array::from_fn(|side| {
@@ -220,6 +249,10 @@ impl Component for Charts {
         }
         {
             let mut state = self.scene.borrow_mut();
+            if state.metric != input.metric {
+                state.metric = input.metric;
+                state.series = input.source.series(input.metric);
+            }
             state.selected = input.selected.clone();
             state.gesture = Gesture::default();
         }
@@ -237,9 +270,14 @@ impl Component for Charts {
                 .text_wrapping(TextWrapping::Wrap)
         };
         let Source::Compared(_, model) = &input.source else {
-            return self.chart(input, 0);
+            return StackPanel::new().spacing(5.).children((
+                self.controls(input),
+                self.chart(input, 0),
+                self.local_peak(input),
+            ));
         };
         StackPanel::new().spacing(5.).children((
+            self.controls(input),
             caption(
                 "Before",
                 model.before.timestamped_packets,
@@ -262,13 +300,81 @@ impl Component for Charts {
 }
 
 impl Charts {
+    fn controls(&self, input: &Input) -> View {
+        let peak = self.scene.borrow().series.peak;
+        let (picker, jump) = (input.source.clone(), input.source.clone());
+        let (change, select) = (input.sender.clone(), input.sender.clone());
+        let metric = input.metric;
+        let (label, tip) = match input.source {
+            Source::Local(_) => (
+                "Go to peak",
+                "Select the earliest interval with the highest value",
+            ),
+            Source::Compared(..) => (
+                "Combined peak",
+                "Select the earliest interval with the highest Before and After total",
+            ),
+        };
+        Grid::new()
+            .columns([GridLength::STAR, GridLength::Auto])
+            .column_spacing(4.)
+            .children((
+                ComboBox::new()
+                    .automation_name("Packet timeline metric")
+                    .horizontal_alignment(HorizontalAlignment::Stretch)
+                    .items_source(Metric::ALL.map(|m| m.label().to_string()).to_vec())
+                    .selected_index(Metric::ALL.iter().position(|m| *m == metric))
+                    .is_enabled(input.idle)
+                    .on_selection_changed(move |index: Option<usize>| {
+                        if let Some(&choice) = index.and_then(|i| Metric::ALL.get(i))
+                            && choice != metric
+                        {
+                            change.send(message(picker.change_metric(choice)));
+                        }
+                    }),
+                Button::new()
+                    .grid_column(1)
+                    .style(ButtonStyle::Subtle)
+                    .is_enabled(input.idle && peak.is_some())
+                    .on_click(move || {
+                        if let Some(i) = peak {
+                            select.send(message(jump.pick(i..=i)));
+                        }
+                    })
+                    .content(label)
+                    .tooltip_with(title_tools::below(tip)),
+            ))
+    }
+
+    fn local_peak(&self, input: &Input) -> View {
+        let Source::Local(capture) = &input.source else {
+            return View::empty();
+        };
+        let peak = self.scene.borrow().series.peak.and_then(|i| {
+            let series = capture.summary.timeline.as_ref()?;
+            let bin = series.buckets().nth(i)?;
+            let offset = seconds_text(series.bucket_width_ns() * i as u128);
+            let packets = timeline::packets(bin.packets);
+            let bytes = bin.captured_bytes;
+            let units = match input.metric {
+                Metric::Packets => format!("{packets} · {bytes} bytes"),
+                Metric::CapturedBytes => format!("{bytes} bytes · {packets}"),
+            };
+            Some(format!("Peak {units} · +{offset} s from timeline start"))
+        });
+        TextBlock::new()
+            .text_wrapping(TextWrapping::Wrap)
+            .text(peak.unwrap_or_else(|| "No captured bytes in timestamped packets".into()))
+            .into()
+    }
+
     fn chart(&self, input: &Input, side: usize) -> View {
         let route = || {
             let scene = self.scene.clone();
             let redraw = self.redraw.clone();
             let source = input.source.clone();
             let sender = input.sender.clone();
-            let count = scene.borrow().bins.len();
+            let count = scene.borrow().series.bins.len();
             let idle = input.idle;
             move |event| {
                 if !idle {
@@ -324,7 +430,7 @@ impl Scene {
     ) -> windows_canvas::Result<()> {
         ctx.clear(rgb(25, 28, 33));
         let width = self.widths[side];
-        if width <= 2. || self.bins.is_empty() {
+        if width <= 2. || self.series.bins.is_empty() {
             return Ok(());
         }
         let preview = self.gesture.preview();
@@ -335,11 +441,11 @@ impl Scene {
             .filter(|_| preview.is_none())
             .map(|index| index..=index);
         let display = read.as_ref().unwrap_or(selected);
-        let Some((time, count)) = self.source.readout(side, display.clone()) else {
+        let Some((time, count)) = self.source.readout(self.metric, side, display.clone()) else {
             return Ok(());
         };
         let label = format!("{time}  ·  {count}");
-        let step = width / self.bins.len() as f32;
+        let step = width / self.series.bins.len() as f32;
         let color = [rgb(109, 184, 246), rgb(111, 205, 169)][side];
         let brush = ctx.create_solid_brush(color)?;
         let header = if label.chars().count() as f32 * 6.6 > width {
@@ -354,7 +460,7 @@ impl Scene {
             &brush,
         );
         let bar = (step - 1.).max(step * 0.55);
-        for (index, row) in self.bins.iter().enumerate() {
+        for (index, row) in self.series.bins.iter().enumerate() {
             let left = step * index as f32;
             let cursor = self.gesture.hover == Some(index);
             if selected.contains(&index) || cursor {
@@ -370,7 +476,9 @@ impl Scene {
             }
             match row[side] {
                 Some(value) if value > 0 => {
-                    let height = (value as f32 / self.peak as f32 * (HEIGHT - HEADER - 7.)).max(1.);
+                    let height = (value as f32 / self.series.ceiling as f32
+                        * (HEIGHT - HEADER - 7.))
+                        .max(1.);
                     brush.set_color(color);
                     ctx.fill_rect(
                         &Rect::from_xywh(left, HEIGHT - 4. - height, bar, height),
