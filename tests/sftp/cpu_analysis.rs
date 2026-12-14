@@ -44,7 +44,8 @@ fn native_cpu_profile_analysis_reviews_the_zoomed_call_path() {
         for hidden in ["private_function", "private-host", "unrelated", ".folded"] {
             assert!(!request.to_string().contains(hidden), "{hidden}");
         }
-        let answer = "Check the decoder [frame:4] and the focus [frame:3].";
+        assert!(!profile.contains("[frame:6]"));
+        let answer = "Check the decoder [frame:4] and the focus [frame:3]. Again [frame:4]. Ignore [frame:06] [frame:6] [frame:7] [frame:99].";
         let reply = json!({"choices":[{"message":{"content":answer}}]}).to_string();
         write!(client,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len()).unwrap();
     });

@@ -242,6 +242,29 @@ impl Panel {
         }
     }
 
+    fn review_graph(&self) -> Option<&Loaded> {
+        if !self.open || self.pending.is_some() {
+            return None;
+        }
+        self.visible_graph()
+            .filter(|graph| !graph.hotspots.open && graph.differential.is_none())
+    }
+
+    pub(super) fn review_profile(&self) -> Option<(&Arc<Profile>, usize)> {
+        self.review_graph()
+            .map(|graph| (&graph.profile, graph.zoom))
+    }
+
+    pub(super) fn inspect_frame(&mut self, id: usize) {
+        if let Some(ticket) = self.review_graph().map(|graph| graph.ticket.clone())
+            && let Some(graph) = self.graph_input(&ticket)
+            && graph.profile.has_frame(id)
+        {
+            graph.current_match = None;
+            graph.zoom(id);
+        }
+    }
+
     fn graph_input(&mut self, ticket: &Arc<()>) -> Option<&mut Loaded> {
         if !self.open {
             return None;
@@ -878,11 +901,7 @@ impl TerminalApp {
         let panel = &mut self.flame_graph;
         match action {
             Action::ReviewProfile(ticket, zoom) => {
-                if self.flame_graph.open
-                    && self.flame_graph.pending.is_none()
-                    && let Some(graph) = self.flame_graph.visible_graph()
-                    && !graph.hotspots.open
-                    && graph.differential.is_none()
+                if let Some(graph) = self.flame_graph.review_graph()
                     && Arc::ptr_eq(&ticket, &graph.ticket)
                     && zoom == graph.zoom
                 {

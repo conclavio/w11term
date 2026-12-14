@@ -141,6 +141,13 @@ impl PageState {
                     ctx.callback(move |_| message(Action::InspectLog(citation))),
                 );
             }
+        } else if self.task == Some(Task::CpuProfile) {
+            for citation in self.cpu_citations(id, app) {
+                add(
+                    format!("CPU frame {}", citation.number),
+                    ctx.callback(move |_| message(Action::InspectCpu(citation))),
+                );
+            }
         } else if self.task == Some(Task::HealthInterval) {
             for (citation, label) in self.interval_citations(id, app) {
                 add(
@@ -182,6 +189,8 @@ impl PageState {
         let title = format!("Cited evidence · {}", buttons.len());
         let hint = if interval_log {
             "Inspect the original log locally, including any text removed before sending. Choose Back to interval to see chart citations."
+        } else if self.task == Some(Task::CpuProfile) {
+            "Zoom to the original call path. The local graph includes names you may have redacted."
         } else if self.task == Some(Task::HealthInterval) {
             "Open the interval with its most recently shared charts. Your current baseline stays pinned. The local view includes readings omitted from the request."
         } else {

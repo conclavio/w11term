@@ -125,6 +125,9 @@ impl PageState {
 
     pub(super) fn commit_output(&mut self) -> Option<CapturedOutput> {
         if self.turns.is_empty() {
+            if let Some(source) = &mut self.cpu_source {
+                source.retain_reviewed(&self.evidence);
+            }
             if let Some(source) = &mut self.interval_source {
                 source.retain_reviewed(&self.evidence);
             }

@@ -17,6 +17,7 @@ use zeroize::Zeroizing;
 mod citations;
 mod command;
 mod context;
+mod cpu;
 mod find;
 mod health_interval;
 mod library;
@@ -79,6 +80,7 @@ pub enum Action {
     RelativeLogTime(logs::RelativeTime),
     TrimLog(TabId, logs::Trim),
     InspectLog(logs::Citation),
+    InspectCpu(cpu::Citation),
     InspectOutput(output::Target),
     Opinion(TabId, opinion::Action),
     Context(TabId, context::Action),
@@ -421,6 +423,7 @@ pub(super) struct PageState {
     report: std::sync::Weak<TriageReport>,
     health_history: std::sync::Weak<()>,
     interval_source: Option<health_interval::Source>,
+    cpu_source: Option<cpu::Source>,
     log_source: Option<u64>,
     output_source: Option<output::Source>,
     alternate: Option<Box<source::Draft>>,
@@ -924,6 +927,10 @@ impl TerminalApp {
         page.question.clear();
         page.task = Some(task);
         page.source_tab = match &mut evidence {
+            Evidence::CpuProfile(profile, _) => {
+                page.cpu_source = Some(cpu::Source::new(profile));
+                None
+            }
             Evidence::LogEntry { view, .. } => {
                 page.log_source = Some(*view);
                 None
@@ -1096,6 +1103,10 @@ impl TerminalApp {
             }
             Action::InspectLog(target) => {
                 self.inspect_log_citation(*target, ctx);
+                return;
+            }
+            Action::InspectCpu(target) => {
+                self.inspect_cpu_citation(*target);
                 return;
             }
             Action::InspectOutput(target) => {
@@ -1652,7 +1663,12 @@ impl PageState {
 
     fn set_evidence(&mut self, evidence: Result<String, &'static str>) {
         match evidence {
-            Ok(text) => self.evidence = self.prepare_text(&text),
+            Ok(text) => {
+                if let Some(source) = &mut self.cpu_source {
+                    source.capture(&text);
+                }
+                self.evidence = self.prepare_text(&text);
+            }
             Err(error) => self.status = Some(error.into()),
         }
     }

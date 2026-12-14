@@ -44,12 +44,33 @@ try {
     Set-Field 'Text to redact' 'private_function'
     Click 'Replace all'
     $null = Wait-Until 'the private symbol was masked' { (Get-Draft).Contains("self 45 (45.00%)${dot}[redacted]") }
+    Set-Field 'Text to redact' '[frame:6]'
+    Click 'Replace all'
+    $null = Wait-Until 'another row is no longer numbered' { !(Get-Draft).Contains('[frame:6]') }
     Click 'Review OpenRouter request'
     $null = Wait-Until 'ready for approval' { Find-Element 'Send reviewed request' $button }
     [IO.File]::WriteAllText((Join-Path $State 'approved'), 'yes')
     Click 'Send reviewed request'
     $null = Wait-Until 'a conversation alongside the graph' {
         (Find-Element 'Ask a follow-up' $edit) -and (Find-Element 'CPU flame graph chart')
+    }
+    Set-NativeExpansion 'Cited evidence' $true
+    $null = Wait-Until 'only distinct approved frame references' {
+        (Find-Element "Cited evidence${dot}2") -and (Find-Element 'Inspect CPU frame 4' $button) -and
+            (Find-Element 'Inspect CPU frame 3' $button) -and !(Find-Element 'Inspect CPU frame 6' $button) -and
+            !(Find-Element 'Inspect CPU frame 7' $button)
+    }
+    Set-Field 'Ask a follow-up' 'Keep this question'
+    Click 'Inspect CPU frame 4'
+    $null = Wait-Until 'the decoder and the unfinished question' {
+        $question = Find-Element 'Ask a follow-up' $edit
+        (Find-Element 'Zoomed to decode') -and $question -and $question.GetCurrentPattern($value).Current.Value -ceq 'Keep this question'
+    }
+    Click 'Inspect CPU frame 3'
+    $null = Wait-Until 'the original focus' { Find-Element 'Zoomed to batch' }
+    Open-Profile
+    $null = Wait-Until 'reopening the same file does not relink citations' {
+        (Find-Element 'CPU flame graph chart') -and (Find-Element 'Ask a follow-up' $edit) -and !(Find-Element 'Cited evidence')
     }
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"
