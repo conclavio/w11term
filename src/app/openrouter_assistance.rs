@@ -12,6 +12,7 @@ use w11term::{
 };
 use zeroize::Zeroizing;
 
+mod context;
 mod library;
 mod redaction;
 mod suggestion;
@@ -1333,7 +1334,7 @@ impl PageState {
         if self.sequence != sequence || self.turns.len() != turns || !self.can_continue() {
             return false;
         }
-        self.question = "Continue where your previous answer stopped. Skip the sections already covered. If a command, code block or table was cut off, repeat it in full.".into();
+        self.question = context::CONTINUATION.into();
         true
     }
 
@@ -2060,10 +2061,16 @@ impl PageState {
                     .on_text_changed(ctx.callback(move |text| message(Action::Question(id, text)))),
             ));
         }
-        if !self.turns.is_empty() {
-            fields.push(line("scope","Follow-ups include the original input, prior replies and any output you explicitly attach."));
+        let usage = self.context_usage();
+        let warning = usage.warning();
+        if !self.turns.is_empty() || warning.is_some() {
+            fields.push(line("scope", usage.caption()));
+        }
+        if let Some(reason) = &warning {
+            fields.push(line("context-warning", reason.clone()));
         }
         let pending = self.redaction_pending();
+        let can_review = idle && !pending && warning.is_none();
         let redact = if pending {
             "Cancel redaction"
         } else if self.redaction.is_some() {
@@ -2081,7 +2088,7 @@ impl PageState {
                         let sequence = self.sequence;
                         let turns = self.turns.len();
                         Button::new()
-                            .is_enabled(idle && !pending)
+                            .is_enabled(can_review)
                             .on_click(ctx.callback(move |_| {
                                 message(Action::ContinueReply(id, sequence, turns))
                             }))
@@ -2093,7 +2100,7 @@ impl PageState {
                             } else {
                                 "Review follow-up"
                             },
-                            idle && !pending
+                            can_review
                                 && !self.draft_text().trim().is_empty()
                                 && (self.turns.is_empty() || !self.question.trim().is_empty()),
                             Action::Review,

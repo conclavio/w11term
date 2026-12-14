@@ -19,6 +19,8 @@ const CHAT: &str = "https://openrouter.ai/api/v1/chat/completions";
 const CATALOG: &str = "https://openrouter.ai/api/v1/models";
 const KEY_MAGIC: &[u8] = b"W11TERM-OPENROUTER-DPAPI-V1\n";
 pub const MAX_INPUT: usize = 16 * 1024;
+pub const MAX_CONTEXT: usize = 64 * 1024;
+pub const MAX_HISTORY: usize = 12;
 const MAX_KEY: usize = 512;
 const MAX_CATALOG_MODELS: usize = 512;
 
@@ -33,6 +35,13 @@ pub enum Attachment {
 }
 
 impl Attachment {
+    const PREFIX: &str = "Additional quoted terminal evidence from ";
+
+    /// Bytes in the user message, including the source label and line break.
+    pub fn quoted_bytes(&self) -> usize {
+        Self::PREFIX.len() + self.source().len() + 1 + self.len()
+    }
+
     pub fn label(&self) -> &'static str {
         match self {
             Self::Command(_) => "Attached command output",
@@ -460,18 +469,15 @@ impl Review {
                     !text.trim().is_empty() && text.len() <= MAX_INPUT,
                     "Include between 1 byte and 16 KiB of additional output or remove it"
                 );
-                let content = format!(
-                    "Additional quoted terminal evidence from {}\n{}",
-                    text.source(),
-                    &**text
-                );
-                let bytes = content.len();
+                let content = format!("{}{}\n{}", Attachment::PREFIX, text.source(), &**text);
+                let bytes = text.quoted_bytes();
+                debug_assert_eq!(content.len(), bytes);
                 turns.push(("user", content));
                 Ok(bytes)
             };
         for (i, (prompt, extra, answer)) in history.into_iter().enumerate() {
             ensure!(
-                i < 12,
+                i < MAX_HISTORY,
                 "Conversation limit reached. Start a new analysis with this evidence."
             );
             if let Some(extra) = extra {
@@ -496,7 +502,7 @@ impl Review {
         }
         ensure!(question.len() <= MAX_INPUT, "Limit the question to 16 KiB");
         ensure!(
-            bytes + question.len() <= 64 * 1024,
+            bytes + question.len() <= MAX_CONTEXT,
             "This conversation exceeds 64 KiB. Start a new analysis with this evidence."
         );
         if !question.trim().is_empty() {
