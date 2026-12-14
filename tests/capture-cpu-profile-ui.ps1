@@ -58,7 +58,7 @@ try {
     $duration.GetCurrentPattern($valuePattern).SetValue('2')
     Click-CaptureButton 'Review CPU profile'
     $null = Wait-Until 'live process identity and recording approval' {
-        (Find-Element ('PID 42' + $dot + 'worker')) -and (Find-Element 'Record CPU profile' $button)
+        (Find-Element ('PID 42' + $dot + 'worker') -Visible) -and (Find-Element 'Record CPU profile' $button -Visible)
     }
     Click-CaptureButton ('Save settings' + [char]0x2026)
     $dialog = Wait-OwnedDialog 'Save CPU capture settings'
@@ -110,6 +110,10 @@ try {
     if ([IO.File]::Exists($marker)) { throw 'Recording started before choosing a destination' }
     $null = Wait-Until 'confirm the new profile file' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'recording started on the reviewed process' { [IO.File]::Exists($marker) }
+    $null = Wait-Until 'progress and Stop remain visible during recording' {
+        (Find-Element 'Stop and save profile' $button -Visible) -and
+            (Find-Element 'CPU capture progress' -Visible)
+    }
     Click-CaptureButton 'Return to diagnostics overview'
     $null = Control @('focus-pane','--pane',"$localPane")
     Wait-Focus $localPane

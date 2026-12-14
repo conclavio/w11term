@@ -339,13 +339,33 @@ impl Panel {
             back,
             ctx,
         );
+        let mut bar = Vec::new();
         let mut fields = Vec::new();
         if let Some(status) = &self.status {
-            fields.push(text("status", status));
+            if self.capture.is_some() {
+                bar.push(KeyedView::new(
+                    "status",
+                    ScrollViewer::new().max_height(74.0).content(
+                        TextBlock::new()
+                            .text(status)
+                            .text_wrapping(TextWrapping::Wrap),
+                    ),
+                ));
+            } else {
+                fields.push(text("status", status));
+            }
+        }
+        if !idle && self.capture.is_some() {
+            bar.push(KeyedView::new(
+                "progress",
+                ProgressBar::new()
+                    .automation_name("CPU capture progress")
+                    .is_indeterminate(true),
+            ));
         }
         if let Some((stop, ticket)) = self.stop.as_ref().zip(self.pending.as_ref()) {
             let ticket = ticket.clone();
-            fields.push(KeyedView::new(
+            bar.push(KeyedView::new(
                 "stop",
                 Button::new()
                     .is_enabled(!stop.is_requested())
@@ -354,7 +374,7 @@ impl Panel {
             ));
         }
         if let Some(capture) = &self.capture {
-            fields.extend(capture.fields(active, idle, ctx));
+            fields.extend(capture.fields(&mut bar, active, idle, ctx));
         } else if let Some(source) = self.visible_graph().filter(|graph| graph.hotspots.open) {
             fields.extend(source.hotspots.fields(source, idle, ctx));
         } else if let Some(inspection) = &self.inspection {
@@ -459,18 +479,31 @@ impl Panel {
                 ));
             }
         }
+        let stage = self.capture.as_ref().map_or_else(
+            || "graph-body".to_owned(),
+            |form| format!("capture-body-{}", form.scroll_revision),
+        );
         Grid::new()
             .rows([GridLength::Auto, GridLength::STAR])
-            .children((
-                Border::new()
-                    .margin(Thickness::new(12., 8., 12., 0.))
-                    .content(heading),
-                ScrollViewer::new().grid_row(1).content(
+            .keyed_children([
+                KeyedView::new(
+                    "heading",
                     Border::new()
-                        .padding(12.0)
-                        .content(StackPanel::new().spacing(8.0).keyed_children(fields)),
+                        .margin(Thickness::new(12., 8., 12., 0.))
+                        .content(StackPanel::new().spacing(5.0).children((
+                            heading,
+                            StackPanel::new().spacing(5.0).keyed_children(bar),
+                        ))),
                 ),
-            ))
+                KeyedView::new(
+                    stage,
+                    ScrollViewer::new().grid_row(1).content(
+                        Border::new()
+                            .padding(12.0)
+                            .content(StackPanel::new().spacing(8.0).keyed_children(fields)),
+                    ),
+                ),
+            ])
     }
 }
 
@@ -1388,7 +1421,7 @@ impl TerminalApp {
                     }
                     Ok(Some(Outcome::Reviewed(review))) => {
                         if let Some(form) = &mut panel.capture {
-                            form.review = Some(*review);
+                            form.reviewed(*review);
                         }
                     }
                     Ok(Some(Outcome::Captured(profile, path, capture))) => {

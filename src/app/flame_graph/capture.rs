@@ -99,7 +99,8 @@ pub(super) struct Form {
     source: Option<(Connection, ProcessOrigin)>,
     expected_process: Option<(Connection, u64)>,
     original: Option<ProfileSource>,
-    pub review: Option<Review>,
+    review: Option<Review>,
+    pub(super) scroll_revision: u64,
 }
 
 impl Form {
@@ -114,6 +115,7 @@ impl Form {
             expected_process: None,
             original: None,
             review: None,
+            scroll_revision: 0,
         }
     }
 
@@ -165,6 +167,12 @@ impl Form {
         self.source = None;
         self.expected_process = None;
         self.review = None;
+        self.scroll_revision = self.scroll_revision.wrapping_add(1);
+    }
+
+    pub(super) fn reviewed(&mut self, review: Review) {
+        self.review = Some(review);
+        self.scroll_revision = self.scroll_revision.wrapping_add(1);
     }
 
     fn from_report(report: &CpuProfileCaptureReport, original: ProfileSource) -> Self {
@@ -278,6 +286,7 @@ impl Form {
 
     pub fn fields(
         &self,
+        bar: &mut Vec<KeyedView>,
         active: Option<Connection>,
         idle: bool,
         ctx: &ViewContext<TerminalApp>,
@@ -376,16 +385,51 @@ impl Form {
                         })),
                 )),
             ),
-            KeyedView::new(
-                "profile-review",
-                Button::new()
-                    .is_enabled(idle && self.available(active) && has_target)
-                    .on_click(ctx.callback(|_| send(Action::Review)))
-                    .content("Review CPU profile"),
-            ),
         ]);
-        if !self.available(active) {
-            fields.push(text(
+        let mut controls = fields;
+        let mut fields = Vec::new();
+        let available = self.available(active);
+        if idle {
+            let name = "Review CPU profile";
+            let review = Button::new()
+                .automation_name(name)
+                .is_enabled(available && has_target)
+                .on_click(ctx.callback(|_| send(Action::Review)))
+                .content(if self.review.is_some() {
+                    "Review"
+                } else {
+                    name
+                });
+            let mut actions = vec![KeyedView::new("profile-review", review)];
+            if let Some(review) = &self.review {
+                actions.push(KeyedView::new(
+                    "record",
+                    Button::new()
+                        .is_enabled(Some(review.connection) == active)
+                        .on_click(ctx.callback(|_| send(Action::Record)))
+                        .content("Record CPU profile"),
+                ));
+            }
+            bar.push(KeyedView::new(
+                "profile-actions",
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(6.0)
+                    .keyed_children(actions),
+            ));
+            if available && !has_target {
+                bar.push(text(
+                    "needed",
+                    if self.launches() {
+                        "Enter the executable to review."
+                    } else {
+                        "Enter the process ID to review."
+                    },
+                ));
+            }
+        }
+        if idle && !available {
+            bar.push(text(
                 "connection-needed",
                 if self.health_start_ticks().is_some() {
                     "Return to the SSH connection where you selected the process."
@@ -401,38 +445,28 @@ impl Form {
         if let Some(review) = &self.review {
             let ready = Some(review.connection) == active;
             review.plan.describe(&mut fields);
-            fields.extend([
-                KeyedView::new(
-                    "keep-raw",
-                    CheckBox::new()
-                        .is_enabled(idle)
-                        .is_checked(self.keep_raw)
-                        .on_is_checked_changed(
-                            ctx.callback(|checked| send(Action::KeepRaw(checked))),
-                        )
-                        .content("Keep raw perf recording"),
-                ),
-                KeyedView::new(
-                    "record",
-                    Button::new()
-                        .is_enabled(idle && ready)
-                        .on_click(ctx.callback(|_| send(Action::Record)))
-                        .content("Record CPU profile"),
-                ),
-            ]);
+            fields.push(KeyedView::new(
+                "keep-raw",
+                CheckBox::new()
+                    .is_enabled(idle)
+                    .is_checked(self.keep_raw)
+                    .on_is_checked_changed(ctx.callback(|checked| send(Action::KeepRaw(checked))))
+                    .content("Keep raw perf recording"),
+            ));
             if self.keep_raw {
                 fields.push(text("raw-destination", format!(
                     "Saves a .perf.data file next to the folded profile. The transfer can take up to {} additional seconds.",
                     w11term::ssh::PERF_DATA_TRANSFER_SECONDS,
                 )));
             }
-            if !ready {
-                fields.push(text(
+            if idle && available && !ready {
+                bar.push(text(
                     "review-stale",
                     "Return to the reviewed SSH connection or review the target again.",
                 ));
             }
         }
+        fields.append(&mut controls);
         fields
     }
 }
