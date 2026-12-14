@@ -99,6 +99,12 @@ impl Reader {
         Some(reader)
     }
 
+    pub(super) fn active_path(&self) -> bool {
+        self.browser
+            .as_ref()
+            .is_none_or(|browser| browser.selected == 0)
+    }
+
     pub(super) fn choosing(&self) -> bool {
         self.browser.as_ref().is_some_and(|b| b.page.is_some())
     }

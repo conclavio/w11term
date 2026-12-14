@@ -14,7 +14,7 @@ pub enum Updates {
 #[derive(Default)]
 pub(super) struct Baseline(Vec<[u8; 32]>);
 
-fn stamp(id: &str, user: bool, text: &str) -> [u8; 32] {
+pub(super) fn stamp(id: &str, user: bool, text: &str) -> [u8; 32] {
     Sha256::new()
         .chain_update((id.len() as u64).to_le_bytes())
         .chain_update(id.as_bytes())
@@ -36,8 +36,7 @@ impl Baseline {
         let response: Response =
             serde_json::from_slice(body).map_err(|_| anyhow::anyhow!(INVALID))?;
         ensure!(response.id == id, INVALID);
-        if !response.run_ids.is_null() && !response.run_ids.as_array().context(INVALID)?.is_empty()
-        {
+        if response.generating()? {
             return Ok(Updates::Generating);
         }
         // Follow parents from currentId only. Bound the walk before expanding

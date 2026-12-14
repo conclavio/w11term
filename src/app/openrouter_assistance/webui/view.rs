@@ -124,14 +124,16 @@ impl Panel {
                 ));
             }
         } else if let Some(server) = &self.server {
-            fields.push(line(
-                "server",
-                format!(
-                    "{} · {}",
-                    approval_text_preview(&server.name, 64),
-                    server.address
-                ),
-            ));
+            if self.reader.is_none() {
+                fields.push(line(
+                    "server",
+                    format!(
+                        "{} · {}",
+                        approval_text_preview(&server.name, 64),
+                        server.address
+                    ),
+                ));
+            }
             if self.confirm {
                 fields.push(line("confirm","Remove this connection and API key from this PC? Server chats and saved local analyses will stay in place."));
                 fields.push(KeyedView::new(
@@ -145,11 +147,12 @@ impl Panel {
                         )),
                 ));
             } else if let Some(reader) = &self.reader {
-                fields.push(KeyedView::new(
-                    "back",
-                    button("Back to chat titles", || Action::Back),
-                ));
-                reader.fields(&mut fields, id, idle, page.can_attach(), ctx);
+                if let Some(location) = &self.location {
+                    location.controls(&mut fields, reader, id, idle, ctx);
+                    if !location.confirming() {
+                        reader.fields(&mut fields, id, idle, page.can_attach(), ctx);
+                    }
+                }
             } else {
                 let target = server.clone();
                 fields.push(KeyedView::new(

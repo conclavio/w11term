@@ -27,17 +27,12 @@ impl CreatedChat {
             .ok()
             .filter(|c| valid_id(&c.id))
             .context("Missing chat confirmation. Check Open WebUI before retrying.")?;
-        let mut url = super::connection::base(&server.address)?;
-        url.path_segments_mut()
-            .map_err(|_| anyhow::anyhow!("Invalid Open WebUI base URL"))?
-            .pop_if_empty()
-            .push("c")
-            .push(&created.id);
+        let url = super::chat_url(server, &created.id)?;
         Ok(Self {
             server: server.clone(),
             id: created.id,
             baseline,
-            url: url.into(),
+            url,
         })
     }
 

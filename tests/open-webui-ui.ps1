@@ -61,6 +61,45 @@ try {
     $dot = ' ' + [char]0xb7 + ' '
     $find = 'Find in this chat'
     $across = 'Find across branches'
+    $address = "http://127.0.0.1:$env:W11TERM_OPENROUTER_FIXTURE_PORT/local/c/history-1"
+    $null = Wait-Until 'browser action for the selected history on the configured server' {
+        (Find-Element $address) -and (Find-Element 'Open active chat in browser' $button)
+    }
+    function Refresh-SelectedChat([int]$Step) {
+        [IO.File]::WriteAllText((Join-Path $State "refresh-history-$Step"), '')
+        Click 'Refresh chat'
+    }
+    (Wait-CheckBox 'Include chat message 14' On).Toggle()
+    $null = Wait-CheckBox 'Include chat message 14' Off
+    Set-Field $find 'private-question'
+    Refresh-SelectedChat 0
+    $null = Wait-Until 'unchanged refresh preserves the search' {
+        (Find-Element 'No new messages on the active branch.') -and
+            (Find-Element $find $edit).GetCurrentPattern($value).Current.Value -ceq 'private-question'
+    }
+    Refresh-SelectedChat 1
+    $null = Wait-Until 'new messages preserve prior checks' {
+        (Find-Element '1 new message. Your selection is unchanged.') -and (Find-Element 'Later question')
+    }
+    $null = Wait-CheckBox 'Include chat message 14' Off
+    $null = Wait-CheckBox 'Include chat message 15' On
+    $null = Wait-CheckBox 'Include chat message 16' Off
+    Set-Field $find 'Later question'
+    Refresh-SelectedChat 2
+    Click 'Keep reading'
+    $null = Wait-Until 'declining a changed branch retains the previous search' {
+        (Find-Element $find $edit).GetCurrentPattern($value).Current.Value -ceq 'Later question' -and
+            !(Find-Element 'Load active branch' $button)
+    }
+    Refresh-SelectedChat 3
+    Click 'Load active branch'
+    $null = Wait-Until 'replacing a branch clears the search' {
+        (Find-Element $find $edit).GetCurrentPattern($value).Current.Value -ceq '' -and
+            !(Find-Element 'Include chat message 16')
+    }
+    $null = Wait-CheckBox 'Include chat message 14' Off
+    $null = Wait-CheckBox 'Include chat message 15' Off
+    Assert-Idle 3
     Set-Field $find 'discarded-branch'
     $null = Wait-Until 'other generations stay out of search' { Find-Element 'No matches in this chat' }
     Click 'Browse chat branches'

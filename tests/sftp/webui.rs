@@ -98,6 +98,27 @@ fn serve_updates(
     }
 }
 
+fn serve_refresh(listener: &TcpListener, deadline: std::time::Instant, root: &Path) {
+    let expected = "GET /local/api/v1/chats/history-1 HTTP/1.1";
+    for step in 0..4 {
+        let mut client = next_request(listener, deadline, expected);
+        let (method, headers, body) = receive(&mut client);
+        assert_eq!(method, expected);
+        assert!(root.join(format!("refresh-history-{step}")).is_file());
+        assert!(headers.contains("authorization: bearer webui-test-7\r\n"));
+        assert!(body.is_empty() && !headers.contains("w11term-fixture-key"));
+        let mut chat = multi_page_chat();
+        if step == 1 {
+            let history = &mut chat["chat"]["history"];
+            history["currentId"] = json!("later");
+            history["messages"]["later"] = json!({
+                "id":"later", "parentId":"b", "role":"user", "content":"Later question"
+            });
+        }
+        respond(client, chat);
+    }
+}
+
 fn serve_history(listener: TcpListener, root: &Path) {
     listener.set_nonblocking(true).unwrap();
     let mut first_request = None;
@@ -297,7 +318,9 @@ fn serve_history(listener: TcpListener, root: &Path) {
             _ => json!({"choices":[{"message":{"content":"Selected excerpt reviewed"}}]}),
         };
         respond(client, reply);
-        if index == 4 {
+        if index == 2 {
+            serve_refresh(&listener, deadline, root);
+        } else if index == 4 {
             serve_updates(&listener, deadline, root, &body);
         }
     }

@@ -3,6 +3,7 @@ use openrouter::webui::{self as api, Chat, Server, Title};
 
 mod branches;
 mod find;
+mod refresh;
 mod selection;
 mod view;
 pub(super) use view::entry;
@@ -17,6 +18,7 @@ pub(super) struct Panel {
     confirm: bool,
     query: String,
     list: Option<List>,
+    location: Option<refresh::Location>,
     reader: Option<Reader>,
 }
 
@@ -181,6 +183,9 @@ pub enum Action {
     Search,
     Page(Arc<()>, usize),
     Read(Arc<()>, usize),
+    Browser(Arc<()>),
+    Reload(Arc<()>),
+    DecideReload(Arc<()>, bool),
     Branch(Arc<()>, branches::Edit),
     Include(Arc<()>, usize, bool),
     Find(Arc<()>, find::Edit),
@@ -194,7 +199,13 @@ pub enum Change {
     Connection(Option<api::Profile>),
     Preference(api::Profile),
     Titles(List),
-    Chat(String, api::Branches),
+    Chat {
+        title: String,
+        key: String,
+        url: String,
+        history: api::Branches,
+    },
+    Refreshed(Arc<()>, api::Branches),
     Updates(api::Updates),
 }
 
@@ -296,8 +307,16 @@ impl PageState {
                     }
                 }
             }
-            Change::Chat(title, history) => {
+            Change::Refreshed(ticket, history) => self.refreshed_chat(ticket, history),
+            Change::Chat {
+                title,
+                key,
+                url,
+                history,
+            } => {
                 if let Some(web) = &mut self.web {
+                    web.location =
+                        Some(refresh::Location::new(key, url, history.version().clone()));
                     web.reader = Reader::from_history(title, history);
                 }
             }
@@ -399,9 +418,24 @@ impl PageState {
                 self.web = None;
                 self.status = None;
             }
+            Action::DecideReload(ticket, replace) => {
+                if let Some(location) = &mut web.location
+                    && let Some(reader) = &mut web.reader
+                    && location.decide(reader, ticket, replace)
+                {
+                    self.status = None;
+                }
+            }
+            _ if web
+                .location
+                .as_ref()
+                .is_some_and(refresh::Location::confirming) => {}
+            Action::Browser(ticket) => self.history_tool(id, ticket, false, ctx),
+            Action::Reload(ticket) => self.history_tool(id, ticket, true, ctx),
             Action::Back => {
                 if web.reader.is_some() {
                     web.reader = None;
+                    web.location = None;
                 } else if web.confirm {
                     web.confirm = false;
                 } else if web.server.is_some() {
@@ -554,10 +588,12 @@ impl PageState {
                     "Fetching selected conversation…",
                     true,
                     move |stop| {
-                        Ok(Change::Chat(
+                        Ok(Change::Chat {
                             title,
-                            api::open_branches(&server, &key, stop)?,
-                        ))
+                            url: api::chat_url(&server, &key)?,
+                            history: api::open_branches(&server, &key, stop)?,
+                            key,
+                        })
                     },
                 );
             }

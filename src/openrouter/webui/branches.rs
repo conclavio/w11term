@@ -25,7 +25,22 @@ pub struct Summary<'a> {
     pub last: &'a Message,
 }
 
+/// The readable active path only. New messages can be appended without
+/// reusing checked text from a different path or a rewritten message.
+#[derive(Clone)]
+pub struct Version {
+    stamps: Vec<[u8; 32]>,
+    pub generating: bool,
+}
+
+impl Version {
+    pub fn extends(&self, previous: &Self) -> bool {
+        self.stamps.starts_with(&previous.stamps)
+    }
+}
+
 pub struct Branches {
+    version: Version,
     nodes: Vec<Node>,
     tips: Vec<Tip>,
 }
@@ -66,6 +81,7 @@ impl Branches {
         let response: Response =
             serde_json::from_slice(bytes).map_err(|_| anyhow::anyhow!(INVALID))?;
         ensure!(response.id == id, INVALID);
+        let mut generating = response.generating()?;
         let history = response.chat.history;
         // Parent pointers are authoritative. Visiting only from roots excludes
         // cycles, dangling links and mismatched IDs without recursive descent.
@@ -82,6 +98,7 @@ impl Branches {
             children.entry(parent).or_default().push(key);
         }
         let mut nodes = Vec::new();
+        let mut keys = Vec::new();
         let mut tips = Vec::new();
         let mut active = None;
         let mut pending = vec![(None, None, 0usize, 0usize, 0usize)];
@@ -113,6 +130,7 @@ impl Branches {
                 } else if leaf && message.is_some() {
                     tips.push((key, tip));
                 }
+                keys.push(key);
                 nodes.push(Node {
                     parent,
                     message,
@@ -125,13 +143,34 @@ impl Branches {
         }
         // Never silently fall back to a different answer.
         let active = active.context("Open WebUI active branch is invalid, missing, or exceeds 512 messages or 512 KiB of text")?;
+        let mut stamps = Vec::with_capacity(active.count);
+        let mut last = Some(active.node);
+        while let Some(index) = last {
+            let key = keys[index];
+            let raw = &history.messages[key];
+            generating |= raw["role"] == "assistant" && raw["done"] == false;
+            if let Some(message) = &nodes[index].message {
+                stamps.push(updates::stamp(key, message.user, &message.text));
+            }
+            last = nodes[index].parent;
+        }
+        stamps.reverse();
+        let version = Version { stamps, generating };
         tips.sort_unstable_by(|(a, left), (b, right)| {
             right.timestamp.cmp(&left.timestamp).then_with(|| a.cmp(b))
         });
         let tips = std::iter::once(active)
             .chain(tips.into_iter().map(|(_, tip)| tip))
             .collect();
-        Ok(Self { nodes, tips })
+        Ok(Self {
+            nodes,
+            tips,
+            version,
+        })
+    }
+
+    pub fn version(&self) -> &Version {
+        &self.version
     }
 
     pub fn count(&self) -> usize {
@@ -200,6 +239,32 @@ mod tests {
         let data =
             json!({"id":"chat","chat":{"history":{"currentId": current, "messages": messages}}});
         Branches::parse("chat", &serde_json::to_vec(&data)?)
+    }
+
+    #[test]
+    fn refresh_matches_only_unchanged_message_ids_roles_and_text() -> Result<()> {
+        let original = json!({
+            "u":{"id":"u","parentId":null,"role":"user","content":"question"},
+            "a":{"id":"a","parentId":"u","role":"assistant","content":"answer"},
+            "b":{"id":"b","parentId":"u","role":"assistant","content":"answer"},
+            "c":{"id":"c","parentId":"a","role":"user","content":"next"}
+        });
+        let old = parse("a", original.clone())?;
+        let version = old.version();
+        assert!(!version.generating);
+        assert!(parse("c", original.clone())?.version().extends(version));
+        assert!(!parse("u", original.clone())?.version().extends(version));
+        assert!(!parse("b", original.clone())?.version().extends(version));
+        for (field, changed) in [("role", "assistant"), ("content", "edited")] {
+            let mut edited = original.clone();
+            edited["u"][field] = json!(changed);
+            assert!(!parse("c", edited)?.version().extends(version));
+        }
+        let mut partial = original;
+        partial["b"]["done"] = json!(false);
+        assert!(!parse("a", partial.clone())?.version().generating);
+        assert!(parse("b", partial)?.version().generating);
+        Ok(())
     }
 
     #[test]

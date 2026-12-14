@@ -3,7 +3,7 @@ mod branches;
 pub(crate) mod catalog;
 pub use catalog::models;
 pub(crate) mod completions;
-pub use branches::{Branches, Summary};
+pub use branches::{Branches, Summary, Version};
 mod connection;
 mod updates;
 mod upload;
@@ -39,6 +39,19 @@ fn valid_id(id: &str) -> bool {
         && id
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || b"-_".contains(&c))
+}
+
+/// Browser links are derived from the configured origin and the same opaque
+/// identifier we use for authenticated API reads. Never accept a returned URL.
+pub fn chat_url(server: &Server, id: &str) -> Result<String> {
+    ensure!(valid_id(id), "Invalid chat identifier");
+    let mut url = connection::base(&server.address)?;
+    url.path_segments_mut()
+        .map_err(|_| anyhow::anyhow!("Invalid Open WebUI base URL"))?
+        .pop_if_empty()
+        .push("c")
+        .push(id);
+    Ok(url.into())
 }
 
 fn request(
@@ -135,6 +148,17 @@ struct Response {
     run_ids: serde_json::Value,
     chat: Data,
 }
+impl Response {
+    fn generating(&self) -> Result<bool> {
+        Ok(!self.run_ids.is_null()
+            && !self
+                .run_ids
+                .as_array()
+                .context("Invalid Open WebUI generation status")?
+                .is_empty())
+    }
+}
+
 #[derive(Deserialize)]
 struct Data {
     history: History,
