@@ -62,7 +62,14 @@ pub(super) fn catalog(
                 peak(
                     window,
                     |slot| slot.pressure[metric].map(|value| (u64::from(value), ())),
-                    |value, ()| (format!("{name} · {}", pressure_percent(value)), None),
+                    |value, ()| {
+                        (
+                            format!("{name} · {}", pressure_percent(value)),
+                            Some(ChartSource::Stalls(Some(timeline::Stalls::from_metric(
+                                metric,
+                            )))),
+                        )
+                    },
                 )
             }),
     );
@@ -334,6 +341,10 @@ mod tests {
         assert_eq!(source("RX "), Some(ChartSource::Network(0)));
         assert_eq!(source("TX "), Some(ChartSource::Network(1)));
         assert_eq!(source("Total CPU"), None);
+        assert_eq!(
+            source("I/O some"),
+            Some(ChartSource::Stalls(Some(timeline::Stalls::Io)))
+        );
         assert_eq!(source("CPU 2 "), Some(ChartSource::Core(Some(2))));
         assert!(!peaks.iter().any(|peak| peak.label.starts_with("Swap used")));
     }

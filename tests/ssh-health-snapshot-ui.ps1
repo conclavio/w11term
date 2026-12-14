@@ -15,9 +15,15 @@ $selectedPath = Join-Path $State 'selected-health.json'
 $stalePath = Join-Path $State 'stale-health.json'
 
 function Click-HealthSnapshot([string]$Name) {
+    $search = @{ scroll = $null }
     Invoke-Button (Wait-Until "enabled '$Name'" {
-        $item = Find-Element $Name $button -Visible
-        if ($item -and $item.Current.IsEnabled) { $item }
+        $item = Find-Element $Name $button
+        if (!$item -or !$item.Current.IsEnabled) { return }
+        if ($item.Current.IsOffscreen) {
+            Move-NativeControlIntoView $item $search
+            return
+        }
+        $item
     })
 }
 
@@ -581,6 +587,9 @@ try {
     )
     $older.peaks.memory.ram_used_percent = 74
     $older.peaks.pressure.io_some_percent = 9.75
+    $older.peaks.pressure.io_full_percent = 1.25
+    $inspection.buckets[-1].peaks.pressure.io_full_percent = 0.0
+    $inspection.buckets[-1].peaks.pressure.cpu_some_percent = 0.01
     $older.peaks.network.interfaces = @([pscustomobject]@{
         name = 'eth0'; ifindex = 12; receive_bytes_per_second = 4096; transmit_bytes_per_second = 0
     }, [pscustomobject]@{
@@ -656,6 +665,21 @@ try {
         Find-Element ($coreChart + "3${dot}$gap${dot}Host 50%")
     }
     Click-HealthSnapshot 'Hide CPU cores'
+    Click-HealthSnapshot 'Show pressure stalls'
+    $ioPlot = "Pressure interval history${dot}I/O${dot}"
+    $null = Wait-Until 'one CPU pressure series shares the time axis but takes less height' {
+        $total = Find-Element 'CPU and RAM interval history'
+        $psi = Find-Element "Pressure interval history${dot}CPU${dot}Some 0.01%"
+        if (!$total -or !$psi) { return $false }
+        $a = $total.Current.BoundingRectangle
+        $b = $psi.Current.BoundingRectangle
+        $b.Height -gt 0 -and $b.Height -lt $a.Height -and
+            [Math]::Abs($a.Left - $b.Left) -le 1 -and [Math]::Abs($a.Width - $b.Width) -le 1
+    }
+    Select-NativeComboItem 'Timeline pressure resource' 'I/O pressure' -Close
+    $null = Wait-Until 'pressure keeps sub-percent precision and known zero' {
+        Find-Element ($ioPlot + "Some 2.50%${dot}Full 0.00%")
+    }
     Select-NativeComboItem 'Timeline disk device' $disk21 -Close
     $null = Wait-Until 'a different device at the same number has a gap in the latest interval' {
         (Find-Element ($diskChart + $disk21 + "${dot}Read $gap${dot}Write $gap")) -and
@@ -668,7 +692,8 @@ try {
     $null = Wait-Until 'the older interval shows its local timestamp, idle CPU, memory and pressure' {
         (Find-Element "Last sample in interval${dot}$olderStamp") -and
             (Find-Element "Total CPU${dot}0%") -and (Find-Element "RAM used${dot}74%") -and
-            (Find-Element "I/O some${dot}9.75%")
+            (Find-Element "I/O some${dot}9.75%") -and
+            (Find-Element ($ioPlot + "Some 9.75%${dot}Full 1.25%"))
     }
     $null = Wait-Until 'the same interval distinguishes device identities and known zero rates' {
         (Find-Element ($linkChart + "RX 4.0 KiB/s${dot}TX 0 B/s")) -and
@@ -680,6 +705,7 @@ try {
     }
     Select-NativeComboItem $selector "5 s before latest${dot}No sample" -Close
     $null = Wait-Until 'a missing interval clears earlier metrics' {
+        (Find-Element ($ioPlot + "Some $gap${dot}Full $gap")) -and
         (Find-Element ($linkChart + "RX $gap${dot}TX $gap")) -and
             (Find-Element ($diskChart + $disk21 + "${dot}Read $gap${dot}Write $gap")) -and
         (Find-Element 'No readings were recorded in this interval.') -and !(Find-Element "RAM used${dot}74%")
@@ -688,7 +714,7 @@ try {
     $null = Wait-Until 'the newer device is selected before jumping to the older device' {
         Find-Element ($diskChart + $disk22 + "${dot}Read $gap${dot}Write $gap")
     }
-    Invoke-Button (Get-NativeMenuAction 'Jump to peak' "Read wait nvme0n1${dot}20.000 ms${dot}259:0${dot}Sequence 21" -VisibleItem)
+    Invoke-Button (Get-ScrollableMenuAction 'Jump to peak' "Read wait nvme0n1${dot}20.000 ms${dot}259:0${dot}Sequence 21" -VisibleItem)
     try {
         $null = Wait-Until 'jumping to a peak restores its recorded device, interval and other readings' {
             (Find-Element ($diskChart + $disk21 + "${dot}Read 2.0 KiB/s${dot}Write 0 B/s")) -and
@@ -703,13 +729,13 @@ try {
     Click-HealthSnapshot 'Use interval as baseline'
     $latestLabel = $latestTime.ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz', $invariant)
     Select-NativeComboItem $selector "Latest${dot}$latestLabel" -Close
-    Invoke-Button (Get-NativeMenuAction 'Jump to peak' "TX eth1${dot}2.0 KiB/s" -VisibleItem)
+    Invoke-Button (Get-ScrollableMenuAction 'Jump to peak' "TX eth1${dot}2.0 KiB/s" -VisibleItem)
     $null = Wait-Until 'the transmit peak switches the network chart without changing the disk or baseline' {
         (Find-Element "Network interval history${dot}eth1${dot}Interface index 24${dot}RX 0 B/s${dot}TX 2.0 KiB/s") -and
             (Find-Element ($diskChart + $disk21 + "${dot}Read 2.0 KiB/s${dot}Write 0 B/s")) -and
             (Find-Element "Baseline${dot}$olderStamp")
     }
-    Invoke-Button (Get-NativeMenuAction 'Jump to peak' "CPU 12${dot}99%" -VisibleItem)
+    Invoke-Button (Get-ScrollableMenuAction 'Jump to peak' "CPU 12${dot}99%" -VisibleItem)
     $null = Wait-Until 'a CPU peak opens the right core and keeps both devices and the baseline' {
         (Find-Element ($coreChart + "12${dot}99%${dot}Host 50%")) -and
             (Find-Element "Network interval history${dot}eth1${dot}Interface index 24${dot}RX $gap${dot}TX $gap") -and
@@ -717,7 +743,13 @@ try {
             (Find-Element "Baseline${dot}$olderStamp")
     }
     Click-HealthSnapshot 'Hide CPU cores'
-    Invoke-Button (Get-NativeMenuAction 'Jump to peak' "RX eth0${dot}8.0 KiB/s" -VisibleItem)
+    Click-HealthSnapshot 'Hide pressure stalls'
+    $null = Wait-Until 'the pressure chart closes' { Find-Element 'Show pressure stalls' $button }
+    Invoke-Button (Get-ScrollableMenuAction 'Jump to peak' "I/O some${dot}9.75%" -VisibleItem)
+    $null = Wait-Until 'the pressure peak opens its resource and preserves the pinned baseline' {
+        (Find-Element ($ioPlot + "Some 9.75%${dot}Full 1.25%")) -and (Find-Element "Baseline${dot}$olderStamp")
+    }
+    Invoke-Button (Get-ScrollableMenuAction 'Jump to peak' "RX eth0${dot}8.0 KiB/s" -VisibleItem)
     $null = Wait-Until 'the receive peak is on the other interface at a later time' {
         Find-Element ($linkChart + "RX 8.0 KiB/s${dot}TX 0 B/s")
     }

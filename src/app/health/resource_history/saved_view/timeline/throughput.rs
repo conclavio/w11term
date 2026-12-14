@@ -39,6 +39,7 @@ impl Sources {
             link,
             disk,
             core: None,
+            stalls: None,
         }
     }
 }
@@ -46,7 +47,7 @@ impl Sources {
 pub(super) fn network_plot(input: &Input) -> Option<Plot> {
     let id = input.links.get(input.sources.link?)?;
     Some(Plot::rates(
-        ["RX", "TX"],
+        &["RX", "TX"],
         [[119, 199, 254], [255, 190, 110]],
         input.window.network_series(id),
     ))
@@ -55,7 +56,7 @@ pub(super) fn network_plot(input: &Input) -> Option<Plot> {
 pub(super) fn disk_plot(input: &Input) -> Option<Plot> {
     let id = input.disks.get(input.sources.disk?)?;
     Some(Plot::rates(
-        ["Read", "Write"],
+        &["Read", "Write"],
         [[172, 161, 245], [102, 213, 194]],
         input
             .window
@@ -77,7 +78,7 @@ pub(super) fn picker(
     names: &[String],
     label: &str,
     index: usize,
-    choose: fn(usize) -> ChartSource,
+    choose: impl Fn(usize) -> ChartSource + 'static,
 ) -> View {
     if names.len() == 1 {
         return caption(&names[0]).into();
@@ -161,15 +162,15 @@ mod tests {
     fn both_directions_share_one_scale_and_keep_measured_zero_distinct_from_gaps() {
         let mut rates = [None; SLOTS];
         rates[0] = Some((0, 0));
-        let idle = Plot::rates(["RX", "TX"], [[0; 3]; 2], rates);
+        let idle = Plot::rates(&["RX", "TX"], [[0; 3]; 2], rates);
         assert_eq!(idle.height(0), 1.);
-        assert_eq!(idle.readings(0), ["RX 0 B/s", "TX 0 B/s"]);
-        assert_eq!(idle.readings(1), ["RX –", "TX –"]);
+        assert_eq!(idle.readings(0, " · "), "RX 0 B/s · TX 0 B/s");
+        assert_eq!(idle.readings(1, " · "), "RX – · TX –");
         rates[2] = Some((1024, 2048));
         rates[3] = Some((1, 0));
-        let busy = Plot::rates(["RX", "TX"], [[0; 3]; 2], rates);
+        let busy = Plot::rates(&["RX", "TX"], [[0; 3]; 2], rates);
         assert_eq!(busy.height(1024), busy.height(2048) / 2.);
         assert!(busy.height(1) > busy.height(0));
-        assert_eq!(busy.readings(2), ["RX 1.0 KiB/s", "TX 2.0 KiB/s"]);
+        assert_eq!(busy.readings(2, " · "), "RX 1.0 KiB/s · TX 2.0 KiB/s");
     }
 }

@@ -7,11 +7,14 @@ use windows_canvas::{
 };
 
 mod cores;
+mod stalls;
 mod throughput;
+pub use stalls::Stalls;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChartSource {
     Core(Option<u32>),
+    Stalls(Option<Stalls>),
     Network(usize),
     Disk(usize),
 }
@@ -19,6 +22,7 @@ pub enum ChartSource {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Sources {
     pub(super) core: Option<u32>,
+    pub(super) stalls: Option<Stalls>,
     pub(super) link: Option<usize>,
     pub(super) disk: Option<usize>,
 }
@@ -41,6 +45,7 @@ impl Sources {
             ChartSource::Core(id) if id.is_none_or(|id| cores.binary_search(&id).is_ok()) => {
                 self.core = id
             }
+            ChartSource::Stalls(resource) => self.stalls = resource,
             ChartSource::Network(i) if i < links => self.link = Some(i),
             ChartSource::Disk(i) if i < disks => self.disk = Some(i),
             _ => (),
@@ -48,37 +53,43 @@ impl Sources {
     }
 }
 
-const CORE_BAND: usize = 3;
+const STALL_BAND: usize = 3;
+const CORE_BAND: usize = STALL_BAND + 1;
 const BANDS: usize = CORE_BAND + 1;
 const LABEL: &str = "CPU and RAM interval history";
 const LEFT: f32 = 36.0;
 const HEADER: f32 = 20.0;
 const ROW: f32 = 24.0;
-const HEIGHT: f32 = HEADER + 2.0 * ROW + 4.0;
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Measure {
+    Percent,
+    BytesPerSecond,
+    Pressure,
+}
 
 struct Plot {
-    labels: [&'static str; 2],
+    labels: &'static [&'static str],
     colors: [[u8; 3]; 2],
     values: [[Option<u64>; 2]; SLOTS],
     peak: u64,
-    percent: bool,
+    measure: Measure,
 }
 
 impl Plot {
     fn utilization(window: &Window) -> Self {
         Self {
-            labels: ["CPU", "RAM"],
+            labels: &["CPU", "RAM"],
             colors: [[137, 195, 240], [93, 212, 178]],
             values: window
                 .series(|s| Some([s.total.map(u64::from), s.memory.ram.map(u64::from)]))
                 .map(|point| point.unwrap_or_default()),
             peak: 100,
-            percent: true,
+            measure: Measure::Percent,
         }
     }
 
     fn rates(
-        labels: [&'static str; 2],
+        labels: &'static [&'static str; 2],
         colors: [[u8; 3]; 2],
         rates: [Option<(u64, u64)>; SLOTS],
     ) -> Self {
@@ -95,30 +106,42 @@ impl Plot {
             colors,
             values,
             peak,
-            percent: false,
+            measure: Measure::BytesPerSecond,
         }
     }
 
-    fn readings(&self, index: usize) -> [String; 2] {
-        std::array::from_fn(|i| {
-            let value = match self.values[index][i] {
-                None => "–".into(),
-                Some(n) if self.percent => format!("{n}%"),
-                Some(n) => format!("{}/s", bytes(n)),
-            };
-            format!("{} {value}", self.labels[i])
-        })
+    fn readings(&self, index: usize, separator: &str) -> String {
+        self.labels
+            .iter()
+            .zip(self.values[index])
+            .map(|(label, value)| {
+                let value = match value {
+                    None => "–".into(),
+                    Some(n) => match self.measure {
+                        Measure::Percent => format!("{n}%"),
+                        Measure::BytesPerSecond => format!("{}/s", bytes(n)),
+                        Measure::Pressure => pressure_percent(n),
+                    },
+                };
+                format!("{label} {value}")
+            })
+            .collect::<Vec<_>>()
+            .join(separator)
     }
 
     fn readout(&self, time: &str, index: usize, width: f32) -> String {
-        let [left, right] = self.readings(index);
+        let readings = self.readings(index, "    ");
+        let text = format!("{time}    {readings}");
         // On narrow sidebars the common timestamp is already above the CPU plot.
-        let text = format!("{time}    {left}    {right}");
-        if !self.percent && text.chars().count() as f32 * 6.5 > width {
-            format!("{left}    {right}")
+        if self.measure != Measure::Percent && text.chars().count() as f32 * 6.5 > width {
+            readings
         } else {
             text
         }
+    }
+
+    fn canvas_height(&self) -> f32 {
+        HEADER + ROW * self.labels.len() as f32 + 4.0
     }
 
     fn height(&self, value: u64) -> f32 {
@@ -131,7 +154,7 @@ impl Plot {
 
 struct Scene {
     times: Vec<String>,
-    plots: [Option<Plot>; 3],
+    plots: [Option<Plot>; CORE_BAND],
     widths: [f32; BANDS],
     cores: Option<cores::Page>,
     hover_row: Option<usize>,
@@ -190,6 +213,7 @@ struct Timeline {
     sources: Sources,
     link_names: Vec<String>,
     disk_names: Vec<String>,
+    stalls: Vec<Stalls>,
     scene: Rc<RefCell<Scene>>,
     invalidators: Rc<[Invalidator; BANDS]>,
     canvases: [View; BANDS],
@@ -225,6 +249,7 @@ impl Component for Timeline {
                 Some(Plot::utilization(&input.window)),
                 throughput::network_plot(input),
                 throughput::disk_plot(input),
+                stalls::plot(input),
             ],
             widths: [0.; BANDS],
             cores: cores::Page::new(input),
@@ -235,11 +260,12 @@ impl Component for Timeline {
             hover: None,
         }));
         let invalidators: Rc<[Invalidator; BANDS]> = Rc::default();
+        let stalls = stalls::available(&input.window);
         let canvases = std::array::from_fn(|band| {
-            let empty = if band == CORE_BAND {
-                input.cores.is_empty()
-            } else {
-                scene.borrow().plots[band].is_none()
+            let empty = match band {
+                CORE_BAND => input.cores.is_empty(),
+                STALL_BAND => stalls.is_empty(),
+                _ => scene.borrow().plots[band].is_none(),
             };
             if empty {
                 return View::empty();
@@ -268,6 +294,7 @@ impl Component for Timeline {
             sources: input.sources,
             link_names: input.links.iter().map(throughput::link_name).collect(),
             disk_names: input.disks.iter().map(throughput::disk_name).collect(),
+            stalls,
             scene,
             invalidators,
             canvases,
@@ -288,6 +315,9 @@ impl Component for Timeline {
             state.hover_row = None;
             if self.sources.core != input.sources.core {
                 state.cores = cores::Page::new(input);
+            }
+            if self.sources.stalls != input.sources.stalls {
+                state.plots[STALL_BAND] = stalls::plot(input);
             }
             if self.sources.link != input.sources.link {
                 state.plots[1] = throughput::network_plot(input);
@@ -313,8 +343,8 @@ impl Component for Timeline {
             let Some(plot) = &state.plots[band] else {
                 return View::empty();
             };
-            let [a, b] = plot.readings(input.selected);
-            let label = format!("{kind} interval history · {} · {a} · {b}", names[index]);
+            let values = plot.readings(input.selected, " · ");
+            let label = format!("{kind} interval history · {} · {values}", names[index]);
             StackPanel::new().spacing(3.).children((
                 throughput::picker(input, names, picker, index, choose),
                 self.chart(input, band, &label),
@@ -323,6 +353,7 @@ impl Component for Timeline {
         StackPanel::new().spacing(5.).children((
             self.chart(input, 0, LABEL),
             self.core_view(input),
+            self.stall_view(input),
             input.sources.link.map_or_else(View::empty, |i| {
                 rates(
                     1,
@@ -372,9 +403,10 @@ impl Timeline {
         let exit = inspect();
         let scene = self.scene.clone();
         let visit = input.visit.clone();
-        let height = match &scene.borrow().cores {
-            Some(page) if band == CORE_BAND => page.height(),
-            _ => HEIGHT,
+        let height = if band == CORE_BAND {
+            scene.borrow().cores.as_ref().unwrap().height()
+        } else {
+            scene.borrow().plots[band].as_ref().unwrap().canvas_height()
         };
         Border::new()
             .height(f64::from(height))
@@ -484,9 +516,9 @@ fn draw(
             |y: f32, height: f32| Rect::from_xywh(left, y, (step - 1.).max(step * 0.5), height);
         if i == highlight || i == scene.selected {
             brush.set_color(rgb(52, 63, 76));
-            ctx.fill_rect(&rect(HEADER, ROW * 2.), &brush);
+            ctx.fill_rect(&rect(HEADER, ROW * plot.labels.len() as f32), &brush);
         }
-        for (row, &metric) in point.iter().enumerate() {
+        for (row, &metric) in point.iter().take(plot.labels.len()).enumerate() {
             let top = HEADER + ROW * row as f32;
             if let Some(value) = metric {
                 let height = plot.height(value);
@@ -507,7 +539,7 @@ fn draw(
         }
         if i == scene.selected {
             brush.set_color(ColorF::WHITE);
-            ctx.fill_rect(&rect(HEIGHT - 3., 2.), &brush);
+            ctx.fill_rect(&rect(plot.canvas_height() - 3., 2.), &brush);
         }
     }
     Ok(())
@@ -553,7 +585,7 @@ mod tests {
             hover_row: None,
             plots: [
                 Some(Plot {
-                    labels: ["CPU", "RAM"],
+                    labels: &["CPU", "RAM"],
                     colors: [[137, 195, 240], [93, 212, 178]],
                     values: std::array::from_fn(|i| {
                         [
@@ -562,18 +594,30 @@ mod tests {
                         ]
                     }),
                     peak: 100,
-                    percent: true,
+                    measure: Measure::Percent,
                 }),
                 Some(Plot::rates(
-                    ["RX", "TX"],
+                    &["RX", "TX"],
                     [[119, 199, 254], [255, 190, 110]],
                     rates,
                 )),
                 Some(Plot::rates(
-                    ["Read", "Write"],
+                    &["Read", "Write"],
                     [[172, 161, 245], [102, 213, 194]],
                     rates,
                 )),
+                Some(Plot {
+                    labels: &["Some", "Full"],
+                    colors: stalls::COLORS,
+                    values: std::array::from_fn(|i| {
+                        [
+                            (i != 1).then_some(975),
+                            (i != 1).then_some(if i == 0 { 0 } else { 790 }),
+                        ]
+                    }),
+                    peak: 975,
+                    measure: Measure::Pressure,
+                }),
             ],
             selected: SLOTS - 1,
             baseline: Some(0),

@@ -1746,6 +1746,8 @@ Expand **Inspect interval** and choose one of the five-second buckets to see its
 
 Use **Jump to peak** beside the interval selector to find the highest recorded reading for a metric. The menu includes the busiest logical CPU and the leading interface or disk for each device metric. A device peak also selects that exact interface or drive on the timeline. Equal peaks open the most recent matching interval.
 
+Expand **Pressure stalls** in the timeline to compare CPU, memory or I/O delays with demand. A jump to a pressure peak opens the matching plot. **Some** means at least one task was stalled. **Full** means all non-idle tasks were stalled. Each column shows the highest recorded 10-second average in that interval.
+
 Choose **Use interval as baseline** on a sampled bucket, then choose another bucket to see both readings and the change from the baseline. Percentages use percentage points for the change. Missing readings and replacement devices have no numeric delta. Use **Clear interval baseline** to return to a single interval.
 
 Check **Full range** to catch spikes between those two readings. A gold line marks the included columns. The table shows each plotted metric’s median and highest interval peak, the offset of that peak and the number of readings. Hover over an offset for the local timestamp. The Markdown export includes this table. **Review full range with OpenRouter…** and **Attach full range** include the plotted series in chronological order in your editable preview. The model can cite an intermediate column and you can open it under **Cited evidence**.
