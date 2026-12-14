@@ -2,7 +2,7 @@ use super::{
     Browser, Capture, Comparison, ComponentContext, EntryTarget, Group, Row, Scope, State,
     TerminalApp, inventory, saved,
 };
-use crate::app::openrouter_assistance::clip;
+use crate::app::openrouter_assistance::{clip, log_comparison::Selection};
 use std::fmt::Write as _;
 use std::sync::{Arc, Weak};
 use w11term::diagnostic_text::safe_text;
@@ -54,7 +54,7 @@ impl Browser {
                 &mut evidence,
                 row,
                 sides,
-                page.first + index + 1,
+                Some(page.first + index + 1),
                 self.expanded
                     .filter(|_| selected == Some(index))
                     .map(|row| row.last),
@@ -98,7 +98,7 @@ fn write_row(
     output: &mut String,
     row: &Row,
     [before, after]: [usize; 2],
-    position: usize,
+    position: Option<usize>,
     selected_last: Option<bool>,
     timing: bool,
 ) {
@@ -111,7 +111,10 @@ fn write_row(
         Some(false) => " · Expanded · First occurrence selected",
         Some(true) => " · Expanded · Last occurrence selected",
     };
-    let _ = writeln!(output, "Row {position} · {change}{expanded}");
+    if let Some(position) = position {
+        let _ = write!(output, "Row {position} · ");
+    }
+    let _ = writeln!(output, "{change}{expanded}");
     let _ = write!(output, "Before {before_count} · After {after_count} · ");
     write_lines(output, row, [before, after], false);
     if before_count > 1 || after_count > 1 {
@@ -169,6 +172,50 @@ impl TerminalApp {
             && browser.pending.is_none()
             && Weak::ptr_eq(model, &Arc::downgrade(&browser.model)))
         .then_some(browser)
+    }
+
+    fn selected_review_row(&self, model: &Weak<Comparison>) -> Option<(&Browser, &Row, bool)> {
+        let browser = self.reviewed_log_browser(model)?;
+        let expanded = browser.expanded?;
+        let row = browser
+            .page
+            .rows
+            .get(expanded.index.checked_sub(browser.page.first)?)?;
+        Some((browser, row, expanded.last))
+    }
+
+    pub(in crate::app) fn selected_log_change(
+        &self,
+        model: &Weak<Comparison>,
+        sides: [usize; 2],
+    ) -> Option<Selection> {
+        let (browser, row, last) = self.selected_review_row(model)?;
+        Some(Selection {
+            first: sides.map(|side| row.occurrences.first[side]),
+            last,
+            timing: browser.page.selection.group == Group::Timing,
+        })
+    }
+
+    pub(in crate::app) fn expanded_log_evidence(
+        &self,
+        model: &Weak<Comparison>,
+        sides: [usize; 2],
+    ) -> Option<String> {
+        let (browser, row, last) = self.selected_review_row(model)?;
+        let mut text = String::from("SSH log comparison · Additional message\n");
+        if browser.model.grouping.is_some() {
+            text.push_str("Messages are grouped by the applied normalization rule.\n");
+        }
+        write_row(
+            &mut text,
+            row,
+            sides,
+            None,
+            Some(last),
+            browser.page.selection.group == Group::Timing,
+        );
+        Some(text)
     }
 
     pub(in crate::app) fn has_reviewed_logs(&self, model: &Weak<Comparison>) -> bool {

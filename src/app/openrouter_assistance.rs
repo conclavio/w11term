@@ -22,7 +22,7 @@ mod find;
 mod health_interval;
 mod library;
 mod link;
-mod log_comparison;
+pub(super) mod log_comparison;
 mod logs;
 mod matches;
 mod models;
@@ -88,6 +88,7 @@ pub enum Action {
     AttachCpu(cpu::Target),
     InspectOutput(output::Target),
     InspectComparedLog(log_comparison::Citation),
+    AttachLogChange(log_comparison::Target),
     InspectSyscall(syscalls::Citation),
     AttachSyscall(syscalls::Target),
     Opinion(TabId, opinion::Action),
@@ -324,6 +325,7 @@ enum CapturedOutput {
     HealthLog(logs::HealthLog),
     Cpu(cpu::Rows),
     Syscall(syscalls::Source),
+    LogChange(log_comparison::Source),
 }
 
 struct Turn {
@@ -1172,6 +1174,10 @@ impl TerminalApp {
             }
             Action::InspectInterval(citation) => {
                 self.inspect_interval_citation(*citation);
+                return;
+            }
+            Action::AttachLogChange(target) => {
+                self.attach_log_change(*target);
                 return;
             }
             Action::InspectComparedLog(citation) => {
@@ -2183,6 +2189,7 @@ impl PageState {
                 Attachment::WebChat { .. } => return self.quoted_chat_label(),
                 Attachment::Saved { .. }
                 | Attachment::SyscallPair { .. }
+                | Attachment::LogChange { .. }
                 | Attachment::CpuProfile { .. }
                 | Attachment::HealthLog { .. }
                 | Attachment::LogEntry { .. }
@@ -2232,6 +2239,7 @@ impl PageState {
                 Attachment::HealthLog { .. } => "Remove Health log excerpt",
                 Attachment::CpuProfile { .. } => "Remove CPU call path",
                 Attachment::SyscallPair { .. } => "Remove syscall evidence pair",
+                Attachment::LogChange { .. } => "Remove log change",
                 _ => "Remove attached output",
             };
             fields.push(KeyedView::new(
@@ -3000,6 +3008,9 @@ impl PageState {
         self.citation_fields(id, app, ctx, &mut fields);
         self.syscall_alias_fields(id, app, ctx, &mut fields);
         self.evidence_fields(id, app, ctx, idle, &mut fields);
+        if let Some(target) = app.log_change_target() {
+            fields.push(target.button(ctx));
+        }
         if let Some(target) = app.interval_attachment_target() {
             fields.push(target.button(ctx));
         }

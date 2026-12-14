@@ -88,6 +88,7 @@ impl PageState {
                         CapturedOutput::Interval(source) => Some(source),
                         CapturedOutput::Command(_)
                         | CapturedOutput::Syscall(_)
+                        | CapturedOutput::LogChange(_)
                         | CapturedOutput::Cpu(_)
                         | CapturedOutput::HealthLog(_) => None,
                     }),

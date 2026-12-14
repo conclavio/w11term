@@ -38,6 +38,10 @@ impl PageState {
                 "Review selected text",
                 "How does this selection relate to the issue? Point out which details matter and why.",
             ),
+            Attachment::LogChange { .. } => (
+                "Compare log changes",
+                "How does this additional message change the diagnosis? Compare its frequency with the earlier evidence, accounting for the coverage of each log.",
+            ),
             Attachment::SyscallPair { .. } => (
                 "Compare syscall pairs",
                 "How does this evidence pair change the diagnosis? Compare the working and failing runs, and distinguish the earliest difference from later symptoms or successful fallbacks.",

@@ -7,6 +7,8 @@ mod interval_analysis;
 mod interval_log_analysis;
 #[path = "log_analysis.rs"]
 mod log_analysis;
+#[path = "log_change_analysis.rs"]
+mod log_change_analysis;
 #[path = "sftp_log_analysis.rs"]
 mod sftp_log_analysis;
 #[path = "streamed_analysis.rs"]

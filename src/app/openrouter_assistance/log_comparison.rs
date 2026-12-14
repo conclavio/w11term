@@ -65,14 +65,17 @@ pub(super) struct Source {
     model: Weak<Comparison>,
     sides: [usize; 2],
     links: BTreeSet<Reference>,
+    included: BTreeSet<Reference>,
 }
 
 impl Source {
     pub(super) fn new(model: &Arc<Comparison>, sides: [usize; 2], evidence: &str) -> Self {
+        let links = reviewed(evidence);
         Self {
             model: Arc::downgrade(model),
             sides,
-            links: reviewed(evidence),
+            included: links.clone(),
+            links,
         }
     }
 
@@ -117,7 +120,7 @@ impl PageState {
         if self.task != Some(Task::LogComparison) || !self.conversation_visible() {
             return Vec::new();
         }
-        let (Some(source), Some(last)) = (&self.compared_logs, self.turns.last()) else {
+        let (Some(source), Some(last)) = (self.reviewed_logs(), self.turns.last()) else {
             return Vec::new();
         };
         if !app.has_reviewed_logs(&source.model) {
@@ -157,9 +160,152 @@ impl TerminalApp {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::app) struct Selection {
+    pub(in crate::app) first: [usize; 2],
+    pub(in crate::app) last: bool,
+    pub(in crate::app) timing: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Target {
+    tab: TabId,
+    sequence: u64,
+    turns: usize,
+    selection: Selection,
+}
+
+impl Target {
+    pub(super) fn button(self, ctx: &ViewContext<TerminalApp>) -> KeyedView {
+        KeyedView::new(
+            "attach-log-change",
+            Button::new()
+                .horizontal_alignment(HorizontalAlignment::Left)
+                .on_click(ctx.callback(move |_| message(Action::AttachLogChange(self))))
+                .content("Attach expanded log change"),
+        )
+    }
+}
+
+impl Source {
+    // A line belongs to one group in this immutable comparison. Include the
+    // pre-edit references so a redacted message cannot silently return.
+    fn includes(&self, first: [usize; 2]) -> bool {
+        first
+            .into_iter()
+            .enumerate()
+            .any(|(side, line)| self.included.contains(&Reference { side, line }))
+    }
+}
+
+impl PageState {
+    fn reviewed_logs(&self) -> Option<Source> {
+        let mut source = self.compared_logs.clone()?;
+        for turn in &self.turns {
+            if let Some(CapturedOutput::LogChange(change)) = &turn.output
+                && Weak::ptr_eq(&change.model, &source.model)
+                && change.sides == source.sides
+            {
+                source.links.extend(&change.links);
+                source.included.extend(&change.included);
+            }
+        }
+        Some(source)
+    }
+}
+
+impl TerminalApp {
+    fn expanded_log_change(&self) -> Option<(Target, Source)> {
+        let Page::OpenRouter(page) = &self.tabs.active()?.page else {
+            return None;
+        };
+        if page.task != Some(Task::LogComparison)
+            || !page.conversation_visible()
+            || !page.can_attach()
+        {
+            return None;
+        }
+        let source = page.reviewed_logs()?;
+        let selection = self.selected_log_change(&source.model, source.sides)?;
+        if source.includes(selection.first) {
+            return None;
+        }
+        Some((
+            Target {
+                tab: self.tabs.active_id()?,
+                sequence: page.sequence,
+                turns: page.turns.len(),
+                selection,
+            },
+            source,
+        ))
+    }
+
+    pub(super) fn log_change_target(&self) -> Option<Target> {
+        self.expanded_log_change().map(|(target, _)| target)
+    }
+
+    pub(super) fn attach_log_change(&mut self, target: Target) {
+        if let Some((current, source)) = self.expanded_log_change()
+            && current == target
+            && let Some(model) = source.model.upgrade()
+            && let Some(log_change) = self.expanded_log_evidence(&source.model, source.sides)
+            && let Some(page) = self.openrouter_page(target.tab)
+        {
+            let capture = Source::new(&model, source.sides, &log_change);
+            page.stage_excerpt(Attachment::LogChange { log_change });
+            page.staged_output = Some(CapturedOutput::LogChange(capture));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn completed_changes_block_recapture_even_when_redacted_and_follow_the_current_branch() {
+        let row = "Before 0 · After 1 · First lines Before —, After 6 · [after:6]";
+        let mut page = PageState::default();
+        page.task = Some(Task::LogComparison);
+        page.compared_logs = Some(Source {
+            model: Weak::new(),
+            sides: [1, 0],
+            links: BTreeSet::new(),
+            included: BTreeSet::new(),
+        });
+        let finish = |page: &mut PageState| {
+            let (ticket, _) = page.begin("test", false);
+            page.finish(
+                ticket,
+                Ok(Outcome::Reply(Reply {
+                    text: "[after:6]".into(),
+                    model: None,
+                    usage: None,
+                    truncated: false,
+                })),
+            );
+        };
+        finish(&mut page);
+        let change = Source {
+            model: Weak::new(),
+            sides: [1, 0],
+            links: reviewed(row),
+            included: reviewed(row),
+        };
+        page.stage_excerpt(Attachment::LogChange {
+            log_change: "[redacted]".to_owned(),
+        });
+        page.staged_output = Some(CapturedOutput::LogChange(change));
+        assert!(!page.reviewed_logs().unwrap().includes([0, 6]));
+        finish(&mut page);
+        let approved = page.reviewed_logs().unwrap();
+        assert!(approved.includes([0, 6]));
+        assert!(!approved.includes([6, 0]));
+        assert!(approved.cited("[after:6]").is_empty());
+        page.keep_turns(|index| index == 0);
+        assert!(!page.reviewed_logs().unwrap().includes([0, 6]));
+    }
+
     #[test]
     fn repeated_messages_keep_distinct_endpoints_without_adding_the_missing_side() {
         let text = "Before 2 · After 0 · First lines Before 9, After — · [before:9]\nLast lines Before 12, After — · [before:12] [after:12]\n\"Last lines Before 42, After — · [before:42]\"";
@@ -181,6 +327,7 @@ mod tests {
             model: Weak::new(),
             sides: [1, 0],
             links: reviewed(&text),
+            included: reviewed(&text),
         };
         let reply =
             "[after:3] [before:5] [before:6] [after:02] [after:2] [after:2] [before:2] [after:6]";

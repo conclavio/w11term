@@ -151,6 +151,9 @@ impl PageState {
                 self.last_result = source.ordinal;
                 source.retain_reviewed(text);
             }
+            (CapturedOutput::LogChange(source), Attachment::LogChange { log_change }) => {
+                source.retain_reviewed(log_change);
+            }
             (CapturedOutput::Syscall(source), Attachment::SyscallPair { syscall_pair }) => {
                 source.retain_reviewed(syscall_pair);
             }
@@ -180,6 +183,7 @@ impl PageState {
                 CapturedOutput::Command(source) => Some(source),
                 CapturedOutput::Interval(_)
                 | CapturedOutput::Syscall(_)
+                | CapturedOutput::LogChange(_)
                 | CapturedOutput::Cpu(_)
                 | CapturedOutput::HealthLog(_) => None,
             });
