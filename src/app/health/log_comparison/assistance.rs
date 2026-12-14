@@ -55,7 +55,9 @@ impl Browser {
                 row,
                 sides,
                 page.first + index + 1,
-                selected == Some(index),
+                self.expanded
+                    .filter(|_| selected == Some(index))
+                    .map(|row| row.last),
                 page.selection.group == Group::Timing,
             );
         }
@@ -97,40 +99,55 @@ fn write_row(
     row: &Row,
     [before, after]: [usize; 2],
     position: usize,
-    selected: bool,
+    selected_last: Option<bool>,
     timing: bool,
 ) {
     let [before_count, after_count] = [before, after].map(|side| row.occurrences.count[side]);
-    let [before_line, after_line] = [before, after].map(|side| match row.occurrences.first[side] {
-        0 => "—".into(),
-        number => number.to_string(),
-    });
     let change = row
         .change_label(before == 1)
         .unwrap_or("First-entry timing changed");
-    let expanded = if selected { " · Expanded" } else { "" };
+    let expanded = match selected_last {
+        None => "",
+        Some(false) => " · Expanded · First occurrence selected",
+        Some(true) => " · Expanded · Last occurrence selected",
+    };
     let _ = writeln!(output, "Row {position} · {change}{expanded}");
-    let _ = write!(
-        output,
-        "Before {before_count} · After {after_count} · First lines Before {before_line}, After {after_line} ·"
-    );
-    for (name, side) in [("before", before), ("after", after)] {
-        let line = row.occurrences.first[side];
-        if line > 0 {
-            let _ = write!(output, " [{name}:{line}]");
-        }
+    let _ = write!(output, "Before {before_count} · After {after_count} · ");
+    write_lines(output, row, [before, after], false);
+    if before_count > 1 || after_count > 1 {
+        write_lines(output, row, [before, after], true);
     }
-    output.push('\n');
     if timing && let Some(first) = row.occurrences.first_timing([before, after]) {
         let _ = writeln!(
             output,
-            "Since window start · Before {} ms · After {} ms · Shift {:+} ms",
+            "First entry since window start · Before {} ms · After {} ms · Shift {:+} ms",
             first.before_ms,
             first.after_ms,
             first.delta_ms(),
         );
     }
     let _ = writeln!(output, "{}", quoted_message(&row.message));
+}
+
+fn write_lines(output: &mut String, row: &Row, sides: [usize; 2], last: bool) {
+    let numbers = if last {
+        row.occurrences.last
+    } else {
+        row.occurrences.first
+    };
+    let [before, after] = sides.map(|side| match numbers[side] {
+        0 => "—".into(),
+        number => number.to_string(),
+    });
+    let label = if last { "Last" } else { "First" };
+    let _ = write!(output, "{label} lines Before {before}, After {after} ·");
+    for (name, side) in ["before", "after"].into_iter().zip(sides) {
+        let line = numbers[side];
+        if line > 0 && (!last || line != row.occurrences.first[side]) {
+            let _ = write!(output, " [{name}:{line}]");
+        }
+    }
+    output.push('\n');
 }
 
 fn quoted_message(message: &str) -> String {
@@ -174,18 +191,17 @@ impl TerminalApp {
         entry.number = Some(line);
         // Preserve occurrence navigation when this message is still on the
         // loaded page. An intervening page or filter change never redirects a link.
-        if let Some(row) = browser
-            .page
-            .rows
-            .iter()
-            .find(|row| row.occurrences.first[side] == line)
+        if let Some(row) =
+            browser.page.rows.iter().find(|row| {
+                row.occurrences.first[side] == line || row.occurrences.last[side] == line
+            })
         {
             entry.occurrence = inventory::saved_log::Position::new(
                 row,
                 side,
                 entry.header.dropped,
                 browser.model.grouping.as_deref(),
-                false,
+                row.occurrences.first[side] != line,
             );
         }
         if let Some(saved::ViewState::LogComparison(State::Ready(browser))) =

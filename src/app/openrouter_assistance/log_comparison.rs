@@ -35,7 +35,9 @@ fn reviewed(text: &str) -> BTreeSet<Reference> {
         let Some((positions, tags)) = line
             .strip_prefix("Before ")
             .and_then(|s| s.split_once(" · First lines Before "))
-            .and_then(|(_, tail)| tail.split_once(" · "))
+            .map(|(_, tail)| tail)
+            .or_else(|| line.strip_prefix("Last lines Before "))
+            .and_then(|tail| tail.split_once(" · "))
         else {
             continue;
         };
@@ -158,6 +160,18 @@ impl TerminalApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn repeated_messages_keep_distinct_endpoints_without_adding_the_missing_side() {
+        let text = "Before 2 · After 0 · First lines Before 9, After — · [before:9]\nLast lines Before 12, After — · [before:12] [after:12]\n\"Last lines Before 42, After — · [before:42]\"";
+        assert_eq!(
+            reviewed(text),
+            BTreeSet::from([
+                Reference { side: 0, line: 9 },
+                Reference { side: 0, line: 12 }
+            ])
+        );
+    }
+
     #[test]
     fn comparison_references_are_unique_reviewed_and_side_specific() {
         let row = "Before 1 · After 1 · First lines Before 2, After 2 · [before:2] [after:2]";

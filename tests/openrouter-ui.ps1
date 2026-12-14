@@ -759,15 +759,19 @@ function Review-LogComparison {
     $null = Wait-Until 'the expanded message brings its source lines into the comparison' {
         Find-Element $firstLines
     }
+    (Wait-CheckBox 'Last occurrence' Off).Toggle()
+    $lastLines = "Last entry${dot}Before line 4${dot}After line 2"
+    $null = Wait-Until 'the last occurrence is selected for review' { Find-Element $lastLines }
     Set-Field 'Filter log messages' 'private-unapplied-query'
     Click ('Review comparison with OpenRouter' + [char]0x2026)
     $seed = Wait-Until 'the review has the filtered page and expanded evidence in swapped order' {
         $field = Find-Element $preview $edit
-        if ($field -and $field.Current.IsEnabled -and (Find-Element $firstLines)) {
+        if ($field -and $field.Current.IsEnabled -and (Find-Element $lastLines)) {
             $text = $field.GetCurrentPattern($value).Current.Value
             if ($text.Contains('SSH log comparison') -and
                 $text.Contains("Rows 1${dash}2 of 2 matching rows") -and
                 $text.Contains("Before 2${dot}After 1${dot}First lines Before 3, After 2") -and
+                $text.Contains("Last lines Before 2, After 1${dot}[before:2]") -and
                 $text.Contains('An applied message filter limits these results.') -and
                 $text.IndexOf($expanded, [StringComparison]::Ordinal) -ge 0 -and
                 $text.IndexOf($expanded, [StringComparison]::Ordinal) -lt
@@ -787,9 +791,22 @@ function Review-LogComparison {
     [IO.File]::WriteAllText((Join-Path $State 'approved-log-comparison'), $edited.Replace("`r", "`n"))
     Click 'Send reviewed request'
     $null = Wait-Until 'the reply leaves the filtered comparison and expanded row visible' {
-        (Find-Element "Cited evidence${dot}2") -and (Find-Element $firstLines) -and (Find-Element $page)
+        (Find-Element "Cited evidence${dot}4") -and (Find-Element $lastLines) -and (Find-Element $page)
     }
     Set-Field 'Ask a follow-up' 'Keep this question while inspecting the source'
+    Set-NativeExpansion 'Cited evidence' $true
+    $null = Wait-Until 'both last occurrences and no removed references' {
+        (Find-Element 'Inspect reviewed Before log line 2' $button) -and
+            !(Find-Element 'Inspect reviewed After log line 1' $button)
+    }
+    Click 'Inspect reviewed Before log line 4'
+    $null = Wait-Until 'last entry links to the end of the occurrence list' {
+        (Find-Element 'Opened at line 4') -and (Find-Element 'Previous occurrence of compared message' $button)
+    }
+    Click 'Previous occurrence of compared message'
+    $null = Wait-Until 'the previous occurrence is available from the cited endpoint' { Find-Element 'Showing line 3' }
+    Click 'Return to SSH log comparison'
+    $null = Wait-Until 'return retains the last occurrence selection' { Find-Element $lastLines }
     Set-NativeExpansion 'Cited evidence' $true
     Click 'Inspect reviewed Before log line 3'
     $null = Wait-Until 'Before opens the first occurrence on the reviewed side' {
@@ -797,7 +814,7 @@ function Review-LogComparison {
     }
     Click 'Return to SSH log comparison'
     $null = Wait-Until 'the filtered log and draft survive inspection' {
-        (Find-Element $firstLines) -and (Find-Element $page) -and
+        (Find-Element $lastLines) -and (Find-Element $page) -and
             (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -eq 'Keep this question while inspecting the source'
     }
     Click 'Swap Before and After logs'

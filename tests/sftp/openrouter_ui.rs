@@ -363,6 +363,9 @@ fn serve(listener: TcpListener, directory: &Path) {
                 assert!(prompt.contains("quoted diagnostic evidence"));
                 assert!(prompt.contains("[before:N]") && prompt.contains("[after:N]"));
                 assert!(text.contains("[before:3] [after:2]") && !text.contains("[after:1]"));
+                assert!(text.contains("Last occurrence selected"));
+                assert!(text.contains("Last lines Before 4, After 2 · [before:4]"));
+                assert_eq!(text.matches("[after:2]").count(), 1);
                 assert!(request.get("tools").is_none());
             } else if index == 10 {
                 let expected =
@@ -538,7 +541,7 @@ fn serve(listener: TcpListener, directory: &Path) {
             ),
             9 => (
                 "200 OK",
-                json!({"choices": [{"message": {"content": "reviewed the SSH log comparison [before:3] [after:2] [before:3] [after:1] [before:2] [before:03]"}}]}),
+                json!({"choices": [{"message": {"content": "reviewed the SSH log comparison [before:3] [after:2] [before:4] [before:3] [after:1] [before:2] [before:03]"}}]}),
             ),
             10 => (
                 "200 OK",
