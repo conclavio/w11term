@@ -34,6 +34,12 @@ fn address(text: &str, found: regex::Match<'_>) -> Option<(usize, usize, IpAddr)
     Some((start, end, text.get(start..end)?.parse().ok()?))
 }
 
+pub(super) fn recognized(text: &str) -> impl Iterator<Item = (usize, usize, IpAddr)> + '_ {
+    CANDIDATES
+        .find_iter(text)
+        .filter_map(move |found| address(text, found))
+}
+
 // Share aliases only within this edit. Reserve names in every selected
 // field up front, including names that occur after the first raw address.
 pub(super) fn mask_fields(inputs: &[(Field, &str)]) -> Result<(Changes, usize), &'static str> {
@@ -46,10 +52,7 @@ pub(super) fn mask_fields(inputs: &[(Field, &str)]) -> Result<(Changes, usize), 
     for &(field, text) in inputs {
         let mut result = Zeroizing::new(String::new());
         let mut from = 0;
-        for found in CANDIDATES.find_iter(text) {
-            let Some((start, end, ip)) = address(text, found) else {
-                continue;
-            };
+        for (start, end, ip) in recognized(text) {
             let alias = aliases.entry(ip).or_insert_with(|| {
                 loop {
                     let name = format!("ip-{next}");

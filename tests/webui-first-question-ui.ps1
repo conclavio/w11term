@@ -74,10 +74,21 @@ try {
     $null = Wait-Until 'the shared edit undoes all fields together' {
         (Read-Preview).EndsWith('192.0.2.7') -and (Find-Element $question $edit).GetCurrentPattern($value).Current.Value.EndsWith('192.0.2.7')
     }
-    Click 'Mask IP addresses'
     Click 'Done redacting'
     Click 'Review OpenRouter request'
-    $null = Wait-Until 'both previews are ready' { Find-Element 'Send reviewed request' $button }
+    $null = Wait-Until 'review counts the same address only once across all three fields' {
+        (Find-Element 'Unmasked IP addresses in draft (1)') -and (Find-Element 'Mask draft IPs' $button)
+    }
+    Click 'Mask draft IPs'
+    $null = Wait-Until 'shortcut revokes approval and keeps the edits reversible' {
+        !(Find-Element 'Send reviewed request' $button) -and (Read-Preview).EndsWith('ip-1') -and
+            (Find-Element 'Undo redaction' $button).Current.IsEnabled
+    }
+    Click 'Done redacting'
+    Click 'Review OpenRouter request'
+    $null = Wait-Until 'both previews are ready and the masked address is gone' {
+        (Find-Element 'Send reviewed request' $button) -and !(Find-Element 'Mask draft IPs' $button)
+    }
     Click 'Edit excerpt'
     $null = Wait-Until 'switch invalidates approval and preserves the chat mask' {
         (Read-Preview).Contains('Check the [redacted]') -and !(Find-Element 'Send reviewed request' $button)
@@ -98,6 +109,11 @@ try {
         (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -ceq 'Why ip-1?'
     }
     Click 'Done redacting'
+    Click 'Review follow-up'
+    $null = Wait-Until 'the earlier answer still contains an address which the draft cannot mask' {
+        (Find-Element 'Unmasked IP addresses in earlier messages (1). This request includes them.') -and
+            (Find-Element 'Send reviewed request' $button) -and !(Find-Element 'Mask draft IPs' $button)
+    }
     Click ('Save analysis' + [char]0x2026)
     Set-Field 'Analysis name' 'Prior comparison'
     Click 'Save protected copy'

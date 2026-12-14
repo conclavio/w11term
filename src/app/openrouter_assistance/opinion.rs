@@ -135,6 +135,7 @@ impl PageState {
                 match review {
                     Ok(checked) => {
                         self.status = None;
+                        self.addresses = redaction::Notice::scan(&checked, true);
                         self.review = Some(checked);
                         panel.approval = Some(Arc::new(()));
                     }

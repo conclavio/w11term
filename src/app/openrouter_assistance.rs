@@ -152,6 +152,7 @@ pub enum Action {
     Redact(TabId, u64, redaction::Edit),
     Review(TabId),
     ReviewSuggested(TabId, u64, usize, context::SuggestedQuestion),
+    MaskDraft(TabId, Arc<()>),
     Send(TabId, Arc<()>),
     Cancel(TabId),
     Copy(TabId),
@@ -504,6 +505,7 @@ pub(super) struct PageState {
     evidence: String,
     redaction: Option<redaction::Editor>,
     review: Option<Review>,
+    addresses: redaction::Notice,
     command: Option<command::Line>,
     question: String,
     turns: Vec<Turn>,
@@ -1507,6 +1509,7 @@ impl TerminalApp {
             | Action::Redact(id, ..)
             | Action::Review(id)
             | Action::ReviewSuggested(id, ..)
+            | Action::MaskDraft(id, _)
             | Action::Send(id, _)
             | Action::Cancel(id)
             | Action::CopyCode(id, _)
@@ -1515,6 +1518,7 @@ impl TerminalApp {
         if matches!(
             action,
             Action::Send(..)
+                | Action::MaskDraft(..)
                 | Action::UseRouter(_)
                 | Action::TrimLog(..)
                 | Action::Context(..)
@@ -2173,10 +2177,14 @@ impl PageState {
                     )
                 });
                 match result {
-                    Ok(review) => self.review = Some(review),
+                    Ok(review) => {
+                        self.addresses = redaction::Notice::scan(&review, false);
+                        self.review = Some(review);
+                    }
                     Err(error) => self.status = Some(format!("{error:#}")),
                 }
             }
+            Action::MaskDraft(_, ticket) => self.mask_reviewed_draft(&ticket),
             Action::Send(_, ticket) => {
                 let Some(review) = self.take_review(&ticket) else {
                     return;
@@ -2978,6 +2986,7 @@ impl PageState {
                     ),
                 ));
             }
+            fields.extend(self.addresses.view(id, ctx, review, idle));
             let send_label = if review.web_server().is_some() {
                 "Send to Open WebUI"
             } else {

@@ -1,6 +1,9 @@
 use super::*;
 
 mod addresses;
+mod notice;
+
+pub(super) use notice::Notice;
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 pub enum Scope {

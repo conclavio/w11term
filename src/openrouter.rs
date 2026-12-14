@@ -791,16 +791,17 @@ impl Review {
         &self.preview
     }
 
+    /// Frozen user and assistant messages in wire order, excluding system instructions.
+    pub fn conversation_messages(&self) -> impl DoubleEndedIterator<Item = (&'static str, &str)> {
+        std::iter::once(("user", self.evidence.as_str()))
+            .chain(self.turns.iter().map(|(role, text)| (*role, text.as_str())))
+    }
+
     fn body(&self) -> Result<Vec<u8>> {
-        let mut messages = vec![
-            serde_json::json!({"role":"system","content":self.system}),
-            serde_json::json!({"role":"user","content":self.evidence}),
-        ];
-        messages.extend(
-            self.turns
-                .iter()
-                .map(|(role, text)| serde_json::json!({"role":role,"content":text})),
-        );
+        let messages: Vec<_> = std::iter::once(("system", self.system.as_str()))
+            .chain(self.conversation_messages())
+            .map(|(role, text)| serde_json::json!({"role":role,"content":text}))
+            .collect();
         let mut body = serde_json::json!({
             "model": self.preferences.model,
             "stream": true,

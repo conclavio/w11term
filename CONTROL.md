@@ -4701,6 +4701,10 @@ When the selected fields contain recognizable IPv4 or IPv6 literals, **Mask IP a
 
 **Review OpenRouter request** shows the destination, model, privacy policy, evidence byte count and read-only text. Expand **Instructions to the model** to see the system message. Invisible formatting and literal backslashes appear as escapes. **Send reviewed request** submits that review. Changing the input, question, model or routing requires a new review. The evidence and each question can contain up to 16 KiB apiece.
 
+Before sending, w11term checks the user and assistant messages in this request for recognizable IPv4 and IPv6 addresses. A notice beside Send counts distinct addresses in the editable draft and in earlier messages separately. It includes only the replies you kept. A second opinion reuses already reviewed text, so all addresses appear under earlier messages.
+
+**Mask draft IPs** returns to the editor and masks all editable fields together. You can undo the edit. Check the result and review again before sending. Earlier messages remain unchanged and can still include addresses. To exclude a prior exchange, use **Choose replies…** when available. To change the original capture, use **Edit evidence and start over**. The check is local and can miss unusual formats. Always review the text for other sensitive details.
+
 While OpenRouter answers, the analysis tab shows the latest lines as plain text. **Stop waiting** discards the preview and leaves the draft available. An interrupted stream never adds a partial answer to the conversation. A request already sent can still finish at OpenRouter.
 
 Replies render Markdown locally, including code, tables and lists. Links are inert and images are never fetched. Use the copy icon on a code block to copy just that block, without Markdown fences or a trailing line break. Internal line breaks stay intact, so review multi-line snippets before pasting into a shell. Copying writes to the clipboard only. **Copy response** copies the latest reply as Markdown. Token usage appears when available.
