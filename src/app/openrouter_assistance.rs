@@ -1662,7 +1662,7 @@ impl PageState {
                 Attachment::WebChat { .. } => {
                     "Review quoted conversation text before sharing with OpenRouter"
                 }
-                Attachment::Saved { .. } => attachment.label(),
+                Attachment::Saved { .. } | Attachment::RecentReply { .. } => attachment.label(),
                 Attachment::Command(_) => "Explain completed command output",
             };
         }
@@ -1696,6 +1696,7 @@ impl PageState {
             let label = match attachment {
                 Attachment::WebChat { .. } => "Remove chat excerpt",
                 Attachment::Saved { .. } => "Remove saved excerpt",
+                Attachment::RecentReply { .. } => "Remove recent reply",
                 _ => "Remove attached output",
             };
             fields.push(KeyedView::new(

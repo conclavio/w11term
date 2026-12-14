@@ -38,9 +38,24 @@ impl Panel {
                     && let Some(last) = entry.turns.last()
                 {
                     fields.push(line("summary", entry.label()));
+                    let quote = if page.can_attach() {
+                        let label = "Attach recent reply to follow-up";
+                        title_tools::button(label)
+                            .on_click(ctx.callback(self.event(id, Change::Attach(*key))))
+                            .content(
+                                FontIcon::new()
+                                    .glyph("\u{e723}")
+                                    .tooltip_with(title_tools::below(label)),
+                            )
+                    } else {
+                        View::empty()
+                    };
                     fields.push(KeyedView::new(
                         "resume",
-                        button("Open conversation", Change::Resume(*key)),
+                        StackPanel::new()
+                            .orientation(Orientation::Horizontal)
+                            .spacing(6.0)
+                            .children((button("Open conversation", Change::Resume(*key)), quote)),
                     ));
                     if !last.question.is_empty() {
                         fields.push(line("last-question", display_safe(&last.question)));

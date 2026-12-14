@@ -187,6 +187,20 @@ try {
         (Find-Element 'Compared conversations') -and !(Find-Element 'Independent reply') -and
             !(Find-Element 'Ask a follow-up' $edit) -and !(Find-Element 'Review command' $button)
     }
+    Click 'Attach recent reply to follow-up'
+    $null = Wait-Until 'only the earlier answer was quoted and the question survived' {
+        (Find-Element 'Independent reply') -and (Find-Element 'Remove recent reply' $button) -and
+            (Find-Element $preview $edit).GetCurrentPattern($value).Current.Value -ceq 'Compared conversations' -and
+            (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -ceq 'private-unsent' -and
+            !(Find-Element 'Send reviewed request' $button)
+    }
+    Assert-Idle 10
+    Set-Field $preview 'Different interpretation [redacted]'
+    Click 'Recent analyses'
+    Click "Preview latest answer $entry"
+    $null = Wait-Until 'the source is unchanged and a second quote cannot replace the pending one' {
+        (Find-Element 'Compared conversations') -and !(Find-Element 'Attach recent reply to follow-up' $button)
+    }
     Click 'Back to recent analyses'
     Click "Remove recent analysis $entry"
     Click 'Cancel'
@@ -199,7 +213,19 @@ try {
     Click 'Back to analysis'
     $null = Wait-Until 'preview and removal preserve the chosen reply and draft' {
         (Find-Element 'Independent reply') -and
+            (Find-Element $preview $edit).GetCurrentPattern($value).Current.Value -ceq 'Different interpretation [redacted]' -and
             (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -ceq 'private-unsent'
+    }
+    Set-Field 'Ask a follow-up' 'Where do these answers disagree?'
+    Click 'Review follow-up'
+    $null = Wait-Until 'a separate review precedes the follow-up with the edited quote' {
+        Find-Element 'Send reviewed request' $button
+    }
+    Assert-Idle 10
+    [IO.File]::WriteAllText((Join-Path $State 'recent-approved'), '')
+    Click 'Send reviewed request'
+    $null = Wait-Until 'provider received the edited excerpt as a quote' {
+        (Find-Element 'Disagreement explained') -and (Find-Element 'Attached recent reply')
     }
     Click 'Model settings'
     $null = Wait-Until 'one-time model selection preserved the default' {

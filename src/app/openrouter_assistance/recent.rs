@@ -23,6 +23,7 @@ pub enum Change {
     List,
     Resume(u64),
     Preview(u64),
+    Attach(u64),
     Remove(Option<u64>),
     Confirm(Option<u64>),
 }
@@ -194,6 +195,16 @@ impl PageState {
             (Detail::Preview(entry, _), Change::Resume(id)) if *entry == id => {
                 return self.resume(id);
             }
+            (Detail::Preview(entry, _), Change::Attach(id))
+                if *entry == id && self.can_attach() =>
+            {
+                if let Some(turn) = self.item(id).and_then(|item| item.turns.last()) {
+                    self.stage_excerpt(Attachment::RecentReply {
+                        recent_reply: turn.reply.text.clone(),
+                    });
+                }
+                return;
+            }
             (Detail::List, Change::Preview(id))
                 if self.item(id).is_some_and(|a| !a.turns.is_empty()) =>
             {
@@ -225,6 +236,49 @@ impl PageState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_quote_only_includes_the_visible_answer_and_never_replaces_a_staged_attachment() {
+        let mut page = PageState::default();
+        let ticket = |page: &PageState| page.recent_panel.as_ref().unwrap().ticket.clone();
+        let turn = |text: &str| Turn {
+            question: "private question".into(),
+            attachment: Some(Attachment::Command("private attachment".into())),
+            reply: Reply {
+                text: text.into(),
+                model: None,
+                truncated: false,
+                usage: None,
+            },
+            formatted: Default::default(),
+        };
+        page.turns = vec![turn("other reply"), turn("quoted\r\nreply")];
+        page.question = "private draft".into();
+        page.switch_away();
+        page.turns.push(turn("active reply"));
+        page.question = "current question".into();
+        page.pane = Some((4, 6));
+        page.recent_panel = Some(Box::default());
+        let list = ticket(&page);
+        page.recent_action(list.clone(), Change::Preview(1));
+        let view = ticket(&page);
+        page.recent_action(list, Change::Attach(1));
+        page.recent_action(view.clone(), Change::Attach(2));
+        assert!(page.attachment.is_none());
+        page.attachment = Some(Attachment::Command("already staged".into()));
+        page.recent_action(view.clone(), Change::Attach(1));
+        assert_eq!(page.draft_text(), "already staged");
+        page.detach();
+        page.recent_action(view, Change::Attach(1));
+        assert!(page.recent_panel.is_none() && page.bound_to(4, 6));
+        assert_eq!(page.turns[0].reply.text, "active reply");
+        assert_eq!(page.question, "current question");
+        assert_eq!(page.draft_text(), "quoted\rreply");
+        assert_eq!(
+            page.recent[0].draft.as_ref().unwrap().question,
+            "private draft"
+        );
+    }
 
     #[test]
     fn only_the_current_confirmation_can_remove_the_requested_entry() {

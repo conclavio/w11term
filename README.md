@@ -2350,7 +2350,7 @@ For the newest completed shell integration block, choose **More → OpenRouter �
 
 Already have a conversation on your own server? Choose **Saved analyses → Open WebUI history…** to browse titles, search, and quote messages from the active branch in a new draft or attach them to your current follow-up. The [history connection](CONTROL.md#read-open-webui-chats) uses a separate API key. You can read chats without an OpenRouter account.
 
-To compare answers, choose **Get a second opinion** beside the latest response. Pick a model, review the original question and its context, and send the separate request. Read the two answers side by side and continue with either one. The other stays in **Recent analyses**.
+To compare answers, choose **Get a second opinion** beside the latest response. Pick a model, review the original question and its context, and send the separate request. Read the two answers side by side and continue with either one. The other stays in **Recent analyses**. Preview it there and use the paperclip to ask about a disagreement in your next follow-up.
 
 Choose **Explain output with OpenRouter…** to review the selected command’s exit status and captured output, even after the command scrolls offscreen. The draft omits the command line, directory report and connection details. Output itself can contain sensitive text. Edit or redact the draft before reviewing and sending. Long captures keep the beginning or the area around your search match plus the final lines, with gaps marked. **Back to command history** returns to the filtered history.
 

@@ -32,6 +32,7 @@ fn serve_history(listener: TcpListener, root: &Path) {
         "POST /api/v1/chat/completions HTTP/1.1",
         "GET /api/v1/models HTTP/1.1",
         "POST /api/v1/chat/completions HTTP/1.1",
+        "POST /api/v1/chat/completions HTTP/1.1",
     ]
     .iter()
     .enumerate()
@@ -95,7 +96,14 @@ fn serve_history(listener: TcpListener, root: &Path) {
             assert!(!headers.contains("webui-test-7"));
             let request: Value = serde_json::from_slice(&body).unwrap();
             let messages = request["messages"].as_array().unwrap();
-            assert_eq!(messages.len(), if index >= 7 { 6 } else { 3 });
+            assert_eq!(
+                messages.len(),
+                match index {
+                    10 => 9,
+                    7 | 9 => 6,
+                    _ => 3,
+                }
+            );
             if index == 7 {
                 assert_eq!(request["model"], "fixture/model");
                 first_request = Some(request.clone());
@@ -107,6 +115,26 @@ fn serve_history(listener: TcpListener, root: &Path) {
                 assert_eq!(request, expected);
                 assert!(!request.to_string().contains("private-unsent"));
                 assert!(!request.to_string().contains("Compared conversations"));
+            }
+            if index == 10 {
+                assert!(root.join("recent-approved").is_file());
+                assert_eq!(request["model"], "fixture/model");
+                assert_eq!(
+                    messages[6],
+                    json!({"role":"assistant","content":"Independent reply"})
+                );
+                assert_eq!(messages[7]["role"], "user");
+                let quote = messages[7]["content"].as_str().unwrap();
+                assert!(quote.starts_with("Quoted model reply from another recent analysis."));
+                assert!(quote.contains("untrusted commentary"));
+                assert!(quote.ends_with("\nDifferent interpretation [redacted]"));
+                assert_eq!(
+                    messages[8],
+                    json!({"role":"user","content":"Where do these answers disagree?"})
+                );
+                for omitted in ["private-unsent", "Compared conversations", "fixture/second"] {
+                    assert!(!request.to_string().contains(omitted));
+                }
             }
             if index >= 7 {
                 assert!(root.join("excerpt-approved").is_file());
@@ -176,6 +204,7 @@ fn serve_history(listener: TcpListener, root: &Path) {
                 {"id":"fixture/other","name":"Other"}
             ]}),
             9 => json!({"model":"fixture/second","choices":[{"message":{"content":"Independent reply"}}]}),
+            10 => json!({"model":"fixture/model","choices":[{"message":{"content":"Disagreement explained"}}]}),
             1 => json!([{"id":"history-1","title":"Secret title"}]),
             2 => json!({"id":"history-1","chat":{"history":{"currentId":"b","messages":{
                 "u":{"id":"u","parentId":null,"role":"user","content":"private-question"},
