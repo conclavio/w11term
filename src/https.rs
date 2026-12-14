@@ -63,6 +63,10 @@ pub fn get(address: &str, max_bytes: usize, cancelled: impl Fn() -> bool) -> Res
 
 pub(crate) enum Request<'a> {
     Download,
+    EventStream {
+        headers: &'a [u16],
+        body: &'a [u8],
+    },
     Json {
         headers: &'a [u16],
         body: Option<&'a [u8]>,
@@ -107,7 +111,7 @@ pub(crate) fn download_into(
     Ok(received)
 }
 
-fn request_into(
+pub(crate) fn request_into(
     url: &Url,
     request: Request<'_>,
     max_bytes: usize,
@@ -116,6 +120,7 @@ fn request_into(
     mut consume: impl FnMut(&[u8]) -> Result<()>,
 ) -> Result<(u32, usize)> {
     let download = matches!(request, Request::Download);
+    let streaming = matches!(request, Request::EventStream { .. });
     let deadline = Instant::now() + timeout;
     let check = || {
         ensure!(!cancelled(), "HTTPS request cancelled");
@@ -164,6 +169,7 @@ fn request_into(
     let (headers, body) = match request {
         Request::Download => (None, None),
         Request::Json { headers, body } => (Some(headers), body),
+        Request::EventStream { headers, body } => (Some(headers), Some(body)),
     };
     let method = if body.is_some() {
         w!("POST")
@@ -228,12 +234,22 @@ fn request_into(
     loop {
         check()?;
         let mut length = 0;
+        let mut size = chunk.len() as u32;
+        if streaming {
+            // A fixed-size synchronous read may wait for subsequent events.
+            // Limit it to bytes already available and still let ReadData
+            // report EOF. Never allocate based on a peer-provided length.
+            let mut available = 0;
+            unsafe { WinHttpQueryDataAvailable(request.as_ptr(), &mut available)? };
+            check()?;
+            size = size.min(available.max(1));
+        }
         // The fixed-size destination remains valid for the synchronous read.
         unsafe {
             WinHttpReadData(
                 request.as_ptr(),
                 chunk.as_mut_ptr().cast(),
-                chunk.len() as u32,
+                size,
                 &mut length,
             )?;
         }

@@ -1,0 +1,239 @@
+//! Incremental Chat Completions decoding. Keep transport fragments separate from
+//! UTF-8 text and publish only assistant content, never reasoning or raw errors.
+use super::{Reply, Usage, parse_reply};
+use anyhow::{Result, ensure};
+use serde::{Deserialize, de::IgnoredAny};
+
+const LIMIT: usize = 256 * 1024;
+const INVALID: &str = "Invalid OpenRouter stream";
+const INCOMPLETE: &str = "OpenRouter did not complete the reply. Partial text was discarded.";
+
+#[derive(Default)]
+pub(super) struct Response {
+    json: Option<bool>,
+    buffer: Vec<u8>,
+    event: Vec<u8>,
+    text: String,
+    model: Option<String>,
+    usage: Option<Usage>,
+    truncated: Option<bool>,
+    done: bool,
+}
+
+#[derive(Deserialize)]
+struct Chunk {
+    model: Option<String>,
+    usage: Option<Usage>,
+    error: Option<IgnoredAny>,
+    #[serde(default)]
+    choices: Vec<Choice>,
+}
+
+#[derive(Deserialize)]
+struct Choice {
+    #[serde(default)]
+    index: usize,
+    delta: Option<Delta>,
+    finish_reason: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Delta {
+    content: Option<String>,
+}
+
+impl Response {
+    pub(super) fn push(&mut self, bytes: &[u8], preview: &mut impl FnMut(&str)) -> Result<()> {
+        // Some compatible endpoints still return a single JSON object. Accept
+        // it on this connection, without retrying a potentially billable POST.
+        if self.json.is_none() {
+            let Some(first) = bytes.iter().find(|byte| !byte.is_ascii_whitespace()) else {
+                return Ok(());
+            };
+            self.json = Some(*first == b'{');
+        }
+        if self.json == Some(true) {
+            ensure!(
+                self.buffer.len() + bytes.len() <= LIMIT,
+                "OpenRouter reply too large"
+            );
+            self.buffer.extend_from_slice(bytes);
+            return Ok(());
+        }
+        let previous = self.text.len();
+        for part in bytes.split_inclusive(|&byte| byte == b'\n') {
+            ensure!(
+                self.buffer.len() + self.event.len() + part.len() <= LIMIT,
+                "OpenRouter event too large"
+            );
+            self.buffer.extend_from_slice(part);
+            if !part.ends_with(b"\n") {
+                continue;
+            }
+            self.buffer.pop();
+            if self.buffer.ends_with(b"\r") {
+                self.buffer.pop();
+            }
+            if self.buffer.is_empty() && !self.event.is_empty() {
+                self.dispatch()?;
+                self.event.clear();
+            } else if let Some(data) = self.buffer.strip_prefix(b"data:") {
+                ensure!(!self.done, "{INVALID}");
+                self.event
+                    .extend_from_slice(data.strip_prefix(b" ").unwrap_or(data));
+                self.event.push(b'\n');
+            } else if !self.buffer.is_empty() && !self.buffer.starts_with(b":") {
+                ensure!(
+                    self.buffer.starts_with(b"id:")
+                        || self.buffer.starts_with(b"retry:")
+                        || matches!(self.buffer.as_slice(), b"event: message" | b"event:message"),
+                    "{INVALID}"
+                );
+            }
+            self.buffer.clear();
+        }
+        if !self.done && previous != self.text.len() {
+            preview(&self.text);
+        }
+        Ok(())
+    }
+
+    fn dispatch(&mut self) -> Result<()> {
+        if self.event == b"[DONE]\n" {
+            ensure!(self.truncated.is_some(), "{INCOMPLETE}");
+            self.done = true;
+            return Ok(());
+        }
+        let chunk: Chunk =
+            serde_json::from_slice(&self.event).map_err(|_| anyhow::anyhow!("{INVALID}"))?;
+        ensure!(chunk.error.is_none(), "{INCOMPLETE}");
+        ensure!(
+            chunk.choices.len() == 1 || (chunk.choices.is_empty() && chunk.usage.is_some()),
+            "{INVALID}"
+        );
+        if let Some(choice) = chunk.choices.into_iter().next() {
+            ensure!(choice.index == 0, "{INVALID}");
+            if let Some(content) = choice
+                .delta
+                .and_then(|delta| delta.content)
+                .filter(|s| !s.is_empty())
+            {
+                ensure!(self.truncated.is_none(), "{INVALID}");
+                ensure!(
+                    self.text.len() + content.len() <= LIMIT,
+                    "OpenRouter reply too large"
+                );
+                self.text.push_str(&content);
+            }
+            if let Some(reason) = choice.finish_reason {
+                ensure!(matches!(reason.as_str(), "stop" | "length"), "{INCOMPLETE}");
+                // OpenRouter can repeat the finish reason in its final usage event.
+                let limited = reason == "length";
+                ensure!(self.truncated.is_none_or(|old| old == limited), "{INVALID}");
+                self.truncated = Some(limited);
+            }
+        }
+        if chunk.usage.is_some() {
+            self.usage = chunk.usage;
+        }
+        if chunk.model.is_some() {
+            self.model = chunk.model;
+        }
+        Ok(())
+    }
+
+    pub(super) fn finish(self) -> Result<Reply> {
+        if self.json == Some(true) {
+            return parse_reply(&self.buffer);
+        }
+        ensure!(
+            self.done && self.buffer.is_empty() && self.event.is_empty(),
+            "{INCOMPLETE}"
+        );
+        ensure!(!self.text.trim().is_empty(), "OpenRouter returned no text");
+        Ok(Reply {
+            text: self.text,
+            model: self.model,
+            usage: self.usage,
+            truncated: self.truncated == Some(true),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const START: &str = "data: {\"choices\":[{\"delta\":{\"content\":\"Hello\"}}]}\n\n";
+    const STOP: &str = "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n";
+    const DONE: &str = "data: [DONE]\n\n";
+
+    fn read(bytes: &[u8]) -> Result<Reply> {
+        let mut reply = Response::default();
+        reply.push(bytes, &mut |_| {})?;
+        reply.finish()
+    }
+
+    #[test]
+    fn fragmented_unicode_content_and_repeated_finish_with_usage() {
+        let data = format!(r#": OPENROUTER PROCESSING
+
+data: {{"model":"fixture","choices":[{{"delta":{{"role":"assistant","reasoning":"hidden"}}}}]}}
+
+{START}data:{{"choices":[
+data: {{"delta":{{"content":" café 雪"}},"finish_reason":"length"}}]}}
+
+data: {{"choices":[{{"delta":{{"content":""}},"finish_reason":"length"}}],"usage":{{"total_tokens":42}}}}
+
+{DONE}"#).replace('\n', "\r\n");
+        let mut reply = Response::default();
+        let mut seen = Vec::new();
+        for byte in data.as_bytes().chunks(1) {
+            reply
+                .push(byte, &mut |text| seen.push(text.to_owned()))
+                .unwrap();
+        }
+        assert_eq!(seen, ["Hello", "Hello café 雪"]);
+        let answer = reply.finish().unwrap();
+        assert_eq!(answer.text, "Hello café 雪");
+        assert!(answer.truncated);
+        assert_eq!(answer.model.as_deref(), Some("fixture"));
+        assert_eq!(answer.usage.unwrap().total_tokens, Some(42));
+    }
+
+    #[test]
+    fn accepts_empty_choice_usage_and_whole_json_on_the_same_request() {
+        let usage = "data: {\"choices\":[],\"usage\":{\"total_tokens\":81}}\n\n";
+        let reply = read(format!("{START}{STOP}{usage}{DONE}").as_bytes()).unwrap();
+        assert_eq!(reply.usage.unwrap().total_tokens, Some(81));
+        assert!(!reply.truncated);
+        let reply = read(br#" {"choices":[{"message":{"content":"complete"}}]}"#).unwrap();
+        assert_eq!(reply.text, "complete");
+    }
+
+    #[test]
+    fn interrupted_invalid_or_failed_streams_never_commit_the_preview() {
+        for suffix in [
+            "".into(),
+            STOP.into(),
+            DONE.into(),
+            format!("{STOP}{START}{DONE}"),
+            format!("{STOP}{DONE}data: leaked"),
+            format!("data: leaked\n\n{STOP}{DONE}"),
+            format!("data: {{\"error\":{{\"message\":\"leaked\"}}}}\n\n{STOP}{DONE}"),
+            format!("data: {{\"choices\":[{{\"finish_reason\":\"error\"}}]}}\n\n{DONE}"),
+        ] {
+            let err = read(format!("{START}{suffix}").as_bytes())
+                .err()
+                .expect("invalid stream");
+            assert!(!format!("{err:#}").contains("leaked"));
+        }
+        assert!(read(&vec![b'x'; LIMIT + 1]).is_err());
+        assert!(read(&vec![b'{'; LIMIT + 1]).is_err());
+        let mut response = Response {
+            text: "a".repeat(LIMIT),
+            ..Default::default()
+        };
+        assert!(response.push(START.as_bytes(), &mut |_| {}).is_err());
+    }
+}

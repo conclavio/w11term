@@ -1,6 +1,8 @@
 use super::{Source, drive_mixed_gui, fixture_connections};
 #[path = "interval_analysis.rs"]
 mod interval_analysis;
+#[path = "streamed_analysis.rs"]
+mod streamed_analysis;
 #[path = "suggested_command.rs"]
 mod suggested_command;
 #[path = "webui.rs"]

@@ -80,6 +80,7 @@ pub enum Action {
     Copy(TabId),
     CopyCode(TabId, Arc<str>),
     BackToSource(TabId),
+    Preview(TabId, Arc<()>, String),
     Ready(TabId, Arc<()>, Result<Outcome, String>),
 }
 
@@ -101,6 +102,16 @@ pub enum Outcome {
 struct Pending {
     ticket: Arc<()>,
     cancel: Option<Arc<AtomicBool>>,
+    preview: Option<String>,
+    preview_timer: Option<crate::ui_timer::RetryTimer>,
+}
+
+fn preview_tail(text: &str) -> &str {
+    let start = text.ceil_char_boundary(text.len().saturating_sub(1024));
+    let tail = &text[start..];
+    tail.rmatch_indices('\n')
+        .nth(11)
+        .map_or(tail, |(i, _)| &tail[i + 1..])
 }
 
 struct ModelPicker {
@@ -821,6 +832,7 @@ impl TerminalApp {
                 return;
             }
             Action::Ready(id, ..)
+            | Action::Preview(id, ..)
             | Action::Library(id, _)
             | Action::WebUi(id, _)
             | Action::Question(id, _)
@@ -868,6 +880,13 @@ impl TerminalApp {
             return;
         };
         match action {
+            Action::Preview(_, ticket, text) => {
+                if let Some(pending) = &mut page.pending
+                    && Arc::ptr_eq(&ticket, &pending.ticket)
+                {
+                    pending.preview = Some(display_safe(&text));
+                }
+            }
             Action::Ready(_, ticket, result) => {
                 let inserted = match &result {
                     Ok(Outcome::Inserted(target))
@@ -1072,6 +1091,8 @@ impl PageState {
         self.pending = Some(Pending {
             ticket: ticket.clone(),
             cancel: cancel.clone(),
+            preview: None,
+            preview_timer: None,
         });
         self.status = Some(status.into());
         (ticket, cancel)
@@ -1331,9 +1352,29 @@ impl PageState {
                 };
                 let (ticket, cancel) = self.begin("Waiting for OpenRouter…", true);
                 let cancel = cancel.unwrap();
+                // Replace a single pending update, even when the UI is busy. The
+                // final result travels independently through the normal worker.
+                let latest = Arc::new(std::sync::Mutex::new(None::<String>));
+                let reader = latest.clone();
+                let sender = ctx.sender();
+                let request = ticket.clone();
+                let pending = self.pending.as_mut().unwrap();
+                pending.preview = Some(String::new());
+                pending.preview_timer = crate::ui_timer::RetryTimer::new(move || {
+                    let next = reader.lock().unwrap().take();
+                    if let Some(text) = next {
+                        sender.send(message(Action::Preview(id, request.clone(), text)));
+                    }
+                })
+                .ok();
                 run(ctx, id, ticket, move |stopped| {
                     review
-                        .submit(|| stopped() || cancel.load(Ordering::Acquire))
+                        .submit_with_preview(
+                            || stopped() || cancel.load(Ordering::Acquire),
+                            |text| {
+                                *latest.lock().unwrap() = Some(preview_tail(text).to_owned());
+                            },
+                        )
                         .map(Outcome::Reply)
                 });
             }
@@ -2001,6 +2042,40 @@ impl PageState {
         }
         let idle = self.pending.is_none() && self.loaded;
         let button = panel_button(id, ctx);
+        if let Some(preview) = self.pending.as_ref().and_then(|p| p.preview.as_deref()) {
+            let caption = if preview.is_empty() {
+                "Waiting for OpenRouter…"
+            } else {
+                "Receiving reply · latest text"
+            };
+            return ScrollViewer::new().content(
+                StackPanel::new()
+                    .margin(12.0)
+                    .max_width(900.0)
+                    .spacing(12.0)
+                    .children((
+                        TextBlock::new().text(LABEL).font_size(22.0),
+                        StackPanel::new()
+                            .orientation(Orientation::Horizontal)
+                            .spacing(12.0)
+                            .children((
+                                button("Stop waiting", true, Action::Cancel),
+                                TextBlock::new()
+                                    .text(caption)
+                                    .vertical_alignment(VerticalAlignment::Center),
+                            )),
+                        Border::new()
+                            .padding(Thickness::uniform(14.0))
+                            .background(Color::rgb(35, 37, 41))
+                            .content(
+                                TextBlock::new()
+                                    .automation_id("openrouter-preview")
+                                    .text(preview)
+                                    .text_wrapping(TextWrapping::Wrap),
+                            ),
+                    )),
+            );
+        }
         let mut fields = vec![
             KeyedView::new("heading", TextBlock::new().text(LABEL).font_size(22.0)),
             KeyedView::new(
@@ -2194,6 +2269,15 @@ fn triage_preview(report: &TriageReport, selected: Option<usize>) -> String {
 #[cfg(test)]
 mod conversation_tests {
     use super::*;
+
+    #[test]
+    fn preview_tracks_recent_lines_without_splitting_utf8() {
+        let text = format!("{}end", "雪".repeat(500));
+        assert!(preview_tail(&text).len() <= 1024);
+        assert!(preview_tail(&text).ends_with("雪end"));
+        let lines = format!("hidden\n{}end", "line\n".repeat(11));
+        assert_eq!(preview_tail(&lines), &lines[7..]);
+    }
 
     #[test]
     fn continuation_only_fills_a_blank_follow_up_on_the_same_cut_off_turn() {

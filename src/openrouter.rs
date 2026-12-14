@@ -12,6 +12,7 @@ use std::{
 use zeroize::Zeroizing;
 
 pub mod saved;
+mod stream;
 pub mod webui;
 
 const CHAT: &str = "https://openrouter.ai/api/v1/chat/completions";
@@ -280,7 +281,17 @@ impl CatalogModel {
 }
 
 pub fn models(preferred: &str, cancelled: impl Fn() -> bool) -> Result<ModelCatalog> {
-    let (status, bytes) = send(CATALOG, None, None, 4 * 1024 * 1024, cancelled)?;
+    let (status, bytes) = crate::https::request(
+        &endpoint(CATALOG),
+        crate::https::Request::Json {
+            headers: &"Accept: application/json\r\n"
+                .encode_utf16()
+                .collect::<Vec<_>>(),
+            body: None,
+        },
+        4 * 1024 * 1024,
+        cancelled,
+    )?;
     check_status(status, false)?;
     parse_catalog(&bytes, preferred)
 }
@@ -483,7 +494,7 @@ impl Review {
         );
         Ok(serde_json::to_vec(&serde_json::json!({
             "model": self.preferences.model,
-            "stream": false,
+            "stream": true,
             "max_tokens": 4096,
             "provider": { "data_collection": "deny", "zdr": self.preferences.require_zdr },
             "messages": messages
@@ -491,12 +502,35 @@ impl Review {
     }
 
     pub fn submit(self, cancelled: impl Fn() -> bool) -> Result<Reply> {
+        self.submit_with_preview(cancelled, |_| {})
+    }
+
+    /// Preview text is provisional until the whole response has been validated.
+    pub fn submit_with_preview(
+        self,
+        cancelled: impl Fn() -> bool,
+        mut preview: impl FnMut(&str),
+    ) -> Result<Reply> {
         ensure!(!cancelled(), "OpenRouter request cancelled");
         let key = read_key(&key_path()?)?.context("Save an OpenRouter API key before sending")?;
         let body = self.body()?;
-        let (status, bytes) = send(CHAT, Some(&key), Some(&body), 256 * 1024, cancelled)?;
+        let url = endpoint(CHAT);
+        let headers = chat_headers(&url, &key);
+        let mut response = stream::Response::default();
+        let (status, _) = crate::https::request_into(
+            &url,
+            crate::https::Request::EventStream {
+                headers: &headers,
+                body: &body,
+            },
+            4 * 1024 * 1024,
+            std::time::Duration::from_secs(60),
+            &cancelled,
+            |bytes| response.push(bytes, &mut preview),
+        )?;
         check_status(status, self.preferences.require_zdr)?;
-        parse_reply(&bytes)
+        ensure!(!cancelled(), "OpenRouter request cancelled");
+        response.finish()
     }
 }
 
@@ -521,6 +555,7 @@ fn parse_reply(bytes: &[u8]) -> Result<Reply> {
         model: Option<String>,
         usage: Option<Usage>,
         choices: Vec<Choice>,
+        error: Option<serde::de::IgnoredAny>,
     }
     #[derive(Deserialize)]
     struct Choice {
@@ -531,13 +566,24 @@ fn parse_reply(bytes: &[u8]) -> Result<Reply> {
     struct Message {
         content: Option<String>,
     }
-    let response: Response =
-        serde_json::from_slice(bytes).context("Reading the OpenRouter response")?;
+    let response: Response = serde_json::from_slice(bytes)
+        .map_err(|_| anyhow::anyhow!("Invalid OpenRouter response"))?;
+    ensure!(
+        response.error.is_none(),
+        "OpenRouter could not complete the reply"
+    );
     let choice = response
         .choices
         .into_iter()
         .next()
         .context("OpenRouter returned no text")?;
+    ensure!(
+        matches!(
+            choice.finish_reason.as_deref(),
+            None | Some("stop" | "length")
+        ),
+        "OpenRouter could not complete the reply"
+    );
     let text = choice
         .message
         .content
@@ -579,42 +625,21 @@ fn endpoint(address: &str) -> url::Url {
     url
 }
 
-fn send(
-    address: &str,
-    key: Option<&str>,
-    body: Option<&[u8]>,
-    limit: usize,
-    cancelled: impl Fn() -> bool,
-) -> Result<(u32, Vec<u8>)> {
-    let url = endpoint(address);
+fn chat_headers(url: &url::Url, key: &str) -> Zeroizing<Vec<u16>> {
     let mut headers = Zeroizing::new(
-        "Accept: application/json\r\n"
+        "Accept: text/event-stream, application/json\r\nContent-Type: application/json\r\nAuthorization: Bearer "
             .encode_utf16()
             .collect::<Vec<_>>(),
     );
-    if let Some(key) = key {
-        headers.extend("Authorization: Bearer ".encode_utf16());
-        // An explicitly enabled build-time smoke fixture uses a separate dummy credential.
-        let key = if url.scheme() == "https" {
-            key
-        } else {
-            "w11term-fixture-key"
-        };
-        headers.extend(key.encode_utf16());
-        headers.extend("\r\n".encode_utf16());
-    }
-    if body.is_some() {
-        headers.extend("Content-Type: application/json\r\n".encode_utf16());
-    }
-    crate::https::request(
-        &url,
-        crate::https::Request::Json {
-            headers: &headers,
-            body,
-        },
-        limit,
-        cancelled,
-    )
+    // An explicitly enabled build-time smoke fixture uses a separate dummy credential.
+    let key = if url.scheme() == "https" {
+        key
+    } else {
+        "w11term-fixture-key"
+    };
+    headers.extend(key.encode_utf16());
+    headers.extend("\r\n".encode_utf16());
+    headers
 }
 
 #[cfg(test)]
@@ -843,7 +868,7 @@ mod tests {
                 .contains("quoted terminal evidence")
         );
         assert!(body.get("tools").is_none());
-        assert_eq!(body["stream"], false);
+        assert_eq!(body["stream"], true);
     }
 
     #[test]
