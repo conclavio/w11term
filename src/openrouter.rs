@@ -438,7 +438,10 @@ fn parse_catalog(bytes: &[u8], preferred: &str) -> Result<ModelCatalog> {
         serde_json::from_slice(bytes).context("Reading the OpenRouter model catalog")?;
     let mut data = serde_json::Deserializer::from_str(catalog.data.get());
     let catalog = data
-        .deserialize_seq(CatalogRows { preferred })
+        .deserialize_seq(CatalogRows {
+            preferred,
+            webui: false,
+        })
         .context("Reading the OpenRouter model catalog")?;
     ensure!(
         !catalog.models.is_empty(),
@@ -449,24 +452,38 @@ fn parse_catalog(bytes: &[u8], preferred: &str) -> Result<ModelCatalog> {
 
 struct CatalogRows<'a> {
     preferred: &'a str,
+    webui: bool,
 }
 
 impl<'de> Visitor<'de> for CatalogRows<'_> {
     type Value = ModelCatalog;
 
     fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("an OpenRouter model list")
+        formatter.write_str("a model list")
     }
 
     fn visit_seq<A: SeqAccess<'de>>(self, mut rows: A) -> Result<Self::Value, A::Error> {
         let mut retained = BTreeMap::<String, String>::new();
         let mut shortened = false;
         // Deserialize one row at a time and keep only the models the picker can display.
-        while let Some(model) = rows.next_element::<CatalogModel>()? {
-            if validate_model(&model.id).is_err()
-                || !model.supports_text()
-                || retained.contains_key(&model.id)
-            {
+        while let Some(raw) = rows.next_element::<&'de RawValue>()? {
+            let model = if self.webui {
+                let Some(model) = webui::catalog::visible(raw) else {
+                    continue;
+                };
+                model
+            } else {
+                let row: CatalogModel =
+                    serde_json::from_str(raw.get()).map_err(serde::de::Error::custom)?;
+                if validate_model(&row.id).is_err() || !row.supports_text() {
+                    continue;
+                }
+                Model {
+                    id: row.id,
+                    name: row.name,
+                }
+            };
+            if retained.contains_key(&model.id) {
                 continue;
             }
             if retained.len() == MAX_CATALOG_MODELS {

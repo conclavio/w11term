@@ -20,7 +20,8 @@ fn native_webui_models_use_only_the_selected_connection_and_reviewed_messages() 
 fn serve(listener: TcpListener, root: &Path) {
     listener.set_nonblocking(true).unwrap();
     let deadline = std::time::Instant::now() + Duration::from_secs(90);
-    for index in 0..=4 {
+    for step in 0_usize..=5 {
+        let index = step.saturating_sub(1);
         let mut client = loop {
             match listener.accept() {
                 Ok((client, _)) => break client,
@@ -42,6 +43,21 @@ fn serve(listener: TcpListener, root: &Path) {
             .set_read_timeout(Some(Duration::from_secs(5)))
             .unwrap();
         let (method, headers, body) = receive(&mut client);
+        if step == 0 {
+            assert!(root.join("catalog-approved").is_file());
+            assert_eq!(method, "GET /lab/api/models HTTP/1.1");
+            assert!(headers.contains("authorization: bearer model-only-key\r\n"));
+            assert!(body.is_empty());
+            let reply = json!({"data":[
+                {"id":"local:latest","name":"Lab Assistant"},
+                {"id":"reviewer","name":"Local Reviewer"},
+                {"id":"simple"},
+                {"id":"secret","info":{"meta":{"hidden":true}}}
+            ]})
+            .to_string();
+            write!(client,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",reply.len()).unwrap();
+            continue;
+        }
         assert!(
             index < 4 && root.join(format!("approved-{index}")).is_file(),
             "unexpected request {index}"

@@ -42,7 +42,15 @@ try {
     Set-Field 'Open WebUI model ID' 'unselected'
     Click 'Review Open WebUI request'
     $null = Wait-Until 'the selected endpoint requires confirmation' { Find-Element $send $button }
-    Set-Field 'Open WebUI model ID' 'local:latest'
+    [IO.File]::WriteAllText((Join-Path $State 'catalog-approved'), '')
+    Click 'Refresh Open WebUI models'
+    $null = Wait-Until 'the picker excludes hidden models' { Find-Element 'Loaded 3 Open WebUI models' }
+    Set-Field 'Filter Open WebUI models' '^local: !reviewer'
+    $null = Wait-Until 'filtering keeps the approval and contacts no other server' {
+        (Find-Element '1 of 3 models') -and (Find-Element $send $button) -and
+            !(Find-Element 'Filter OpenRouter models' $edit)
+    }
+    Select-NativeComboItem 'Open WebUI model catalog' ('Lab Assistant ' + [char]0xb7 + ' local:latest') -Close
     $null = Wait-Until 'model change cancels approval' { !(Find-Element $send $button) }
     Click 'Review Open WebUI request'
     Send-ToFixture 0
@@ -56,7 +64,13 @@ try {
     $null = Wait-Until 'a follow-up can return plain JSON' { Find-Element 'Original answer' }
     Set-Field 'Ask a follow-up' 'private draft'
     Click 'Get a second opinion'
-    Set-Field 'Second opinion model ID' 'reviewer'
+    $null = Wait-Until 'second opinion starts with the whole cached catalog' {
+        (Find-Element '3 of 3 models') -and !(Find-Element 'Filter Open WebUI models' $edit).GetCurrentPattern($value).Current.Value
+    }
+    Select-NativeComboItem 'Open WebUI model catalog' ('Local Reviewer ' + [char]0xb7 + ' reviewer') -Close
+    $null = Wait-Until 'second opinion gets its own selection' {
+        (Find-Element 'Second opinion model ID' $edit).GetCurrentPattern($value).Current.Value -ceq 'reviewer'
+    }
     Click 'Review second opinion'
     Send-ToFixture 2
     Click 'Use second answer'
@@ -83,6 +97,7 @@ try {
     $null = Wait-Until 'the original model is intact and the missing key is still required' {
         (Find-Element 'OpenRouter model ID' $edit).GetCurrentPattern($value).Current.Value -ceq 'unused/router' -and
             !(Find-Element $send $button) -and !(Find-Element 'Send reviewed request' $button) -and
+            !(Find-Element 'Filter Open WebUI models' $edit) -and !(Find-Element 'Filter OpenRouter models' $edit) -and
             !(Test-Path -LiteralPath (Join-Path $env:W11TERM_DATA_DIR 'openrouter-key.dpapi'))
     }
     [IO.File]::WriteAllText((Join-Path $State 'done'), '')

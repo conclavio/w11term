@@ -112,7 +112,12 @@ pub enum Action {
     UseRouter(TabId),
     Zdr(TabId, bool),
     SaveSettings(TabId),
-    Catalog(TabId, Option<Arc<()>>, models::Change),
+    Catalog(
+        TabId,
+        Option<Arc<()>>,
+        Option<openrouter::webui::Server>,
+        models::Change,
+    ),
     Edit(TabId, u64, String),
     Redact(TabId, redaction::Edit),
     Review(TabId),
@@ -207,9 +212,7 @@ impl ModelPicker {
             });
             ids.push(id.clone());
         }
-        self.control = ComboBox::new()
-            .automation_name("OpenRouter model catalog")
-            .items_source(labels);
+        self.control = ComboBox::new().items_source(labels);
         // Each filtered list gets a new identity so callbacks from a previous
         // list can never select the new model at that position.
         self.ids = ids.into();
@@ -1320,21 +1323,30 @@ impl TerminalApp {
             Action::Recent(_, ticket, change) => page.recent_action(ticket, change),
             _ if page.recent_panel.is_some() => (),
             _ if page.suggestion.is_some() => (),
-            Action::Catalog(_, owner, change)
-                if page.web_model.is_none()
+            Action::Catalog(_, owner, server, change)
+                if page.server() == server.as_ref()
+                    && page.web_model.as_ref().is_none_or(|active| active.current)
                     && page.pending.is_none()
                     && page.picker.is_none()
                     && page.web.is_none()
                     && matches!(page.library, library::Panel::Closed) =>
             {
                 if let Some(preferred) = page.catalog_change(owner, change) {
-                    let (ticket, cancel) =
-                        page.begin("Fetching the OpenRouter model catalog…", true);
+                    let status = if server.is_some() {
+                        "Fetching the Open WebUI model catalog…"
+                    } else {
+                        "Fetching the OpenRouter model catalog…"
+                    };
+                    let (ticket, cancel) = page.begin(status, true);
                     let cancel = cancel.unwrap();
                     run(ctx, id, ticket, move |stopped| {
-                        openrouter::models(&preferred, || {
-                            stopped() || cancel.load(Ordering::Acquire)
-                        })
+                        let cancelled = || stopped() || cancel.load(Ordering::Acquire);
+                        match server {
+                            Some(server) => {
+                                openrouter::webui::models(&server, &preferred, cancelled)
+                            }
+                            None => openrouter::models(&preferred, cancelled),
+                        }
                         .map(Outcome::Models)
                     });
                 }
@@ -1638,19 +1650,28 @@ impl PageState {
             Ok(Outcome::SettingsSaved) => self.status = Some("OpenRouter settings saved".into()),
             Ok(Outcome::Models(catalog)) => {
                 let count = catalog.models.len();
-                self.status = Some(if catalog.shortened {
-                    format!("Showing {count} OpenRouter models. Enter any other model ID manually.")
+                let provider = if self.web_model.is_some() {
+                    "Open WebUI"
                 } else {
-                    format!("Loaded {count} OpenRouter models")
+                    "OpenRouter"
+                };
+                self.status = Some(if catalog.shortened {
+                    format!("Showing {count} {provider} models. Enter any other model ID manually.")
+                } else {
+                    format!("Loaded {count} {provider} models")
                 });
                 let mut picker = ModelPicker::new(catalog.models);
+                let current = self
+                    .web_model
+                    .as_mut()
+                    .map_or(&mut self.model_picker, |active| &mut active.picker);
                 if let Some(panel) = &mut self.opinion {
                     panel.picker = Some(ModelPicker::from_catalog(picker.catalog.clone()));
-                    if let Some(previous) = &self.model_picker {
+                    if let Some(previous) = current.as_ref() {
                         picker.filter(previous.filter.clone());
                     }
                 }
-                self.model_picker = Some(picker);
+                *current = Some(picker);
             }
             Ok(Outcome::Captured(Ok(mut attachment))) => {
                 self.detach();
@@ -1866,9 +1887,13 @@ impl PageState {
     }
 
     fn set_model(&mut self, model: String) {
-        if self.prefs.model != model {
+        let active = self
+            .web_model
+            .as_mut()
+            .map_or(&mut self.prefs.model, |web| &mut web.model);
+        if *active != model {
             self.review = None;
-            self.prefs.model = model;
+            *active = model;
         }
     }
 

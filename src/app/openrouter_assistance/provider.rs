@@ -7,6 +7,7 @@ pub(super) struct WebModel {
     pub server: Server,
     pub model: String,
     pub current: bool,
+    pub picker: Option<ModelPicker>,
 }
 
 impl PageState {
@@ -20,6 +21,7 @@ impl PageState {
                 server,
                 model: String::new(),
                 current: true,
+                picker: None,
             }));
         }
         self.review = None;
@@ -41,6 +43,12 @@ impl PageState {
 
     pub(super) fn server(&self) -> Option<&Server> {
         self.web_model.as_ref().map(|selection| &selection.server)
+    }
+
+    pub(super) fn selected_picker(&self) -> &Option<ModelPicker> {
+        self.web_model
+            .as_ref()
+            .map_or(&self.model_picker, |web| &web.picker)
     }
 
     pub(super) fn can_submit(&self) -> bool {
@@ -129,6 +137,9 @@ impl PageState {
                     ctx.callback(move |model| message(Action::WebModel(id, server.clone(), model))),
                 ),
         ));
+        if active.current {
+            self.catalog_fields(id, ctx, fields);
+        }
     }
 }
 

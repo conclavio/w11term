@@ -1,5 +1,7 @@
 //! The history API and model endpoint share one explicitly configured server.
 mod branches;
+pub(crate) mod catalog;
+pub use catalog::models;
 pub(crate) mod completions;
 pub use branches::{Branches, Summary};
 mod connection;

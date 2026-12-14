@@ -16,7 +16,10 @@ impl PageState {
         change: Change,
     ) -> Option<String> {
         let (picker, model) = match (&mut self.opinion, &owner) {
-            (None, None) => (&mut self.model_picker, &self.prefs.model),
+            (None, None) => match &mut self.web_model {
+                Some(active) => (&mut active.picker, &active.model),
+                None => (&mut self.model_picker, &self.prefs.model),
+            },
             (Some(panel), Some(ticket))
                 if panel.second.is_none() && Arc::ptr_eq(ticket, &panel.ticket) =>
             {
@@ -51,18 +54,35 @@ impl PageState {
     ) {
         let idle = self.pending.is_none() && self.loaded;
         let (owner, picker, model) = match &self.opinion {
-            Some(panel) => (Some(panel.ticket.clone()), &panel.picker, &panel.model),
-            None => (None, &self.model_picker, &self.prefs.model),
+            Some(panel) => (
+                Some(panel.ticket.clone()),
+                &panel.picker,
+                panel.model.as_str(),
+            ),
+            None => (None, self.selected_picker(), self.selected_model()),
         };
         let refresh_owner = owner.clone();
+        let server = self.server().cloned();
+        let refresh_server = server.clone();
+        let filter_server = server.clone();
+        let web = server.is_some();
         fields.push(KeyedView::new(
             "catalog",
             Button::new()
                 .is_enabled(idle)
                 .on_click(ctx.callback(move |_| {
-                    message(Action::Catalog(id, refresh_owner.clone(), Change::Refresh))
+                    message(Action::Catalog(
+                        id,
+                        refresh_owner.clone(),
+                        refresh_server.clone(),
+                        Change::Refresh,
+                    ))
                 }))
-                .content("Refresh model catalog"),
+                .content(if web {
+                    "Refresh Open WebUI models"
+                } else {
+                    "Refresh model catalog"
+                }),
         ));
         let Some(picker) = picker else { return };
         let filter_owner = owner.clone();
@@ -73,7 +93,11 @@ impl PageState {
                 .columns([GridLength::STAR, GridLength::Auto])
                 .children((
                     TextBox::new()
-                        .automation_name("Filter OpenRouter models")
+                        .automation_name(if web {
+                            "Filter Open WebUI models"
+                        } else {
+                            "Filter OpenRouter models"
+                        })
                         .placeholder_text("Filter models by name or ID")
                         .text(&picker.filter)
                         .is_enabled(idle)
@@ -81,6 +105,7 @@ impl PageState {
                             message(Action::Catalog(
                                 id,
                                 filter_owner.clone(),
+                                filter_server.clone(),
                                 Change::Filter(query),
                             ))
                         })),
@@ -101,6 +126,11 @@ impl PageState {
             picker
                 .control
                 .clone()
+                .automation_name(if web {
+                    "Open WebUI model catalog"
+                } else {
+                    "OpenRouter model catalog"
+                })
                 .selected_index(picker.index_of(model))
                 .is_enabled(idle && !picker.ids.is_empty())
                 .on_selection_changed(ctx.callback(move |index: Option<usize>| {
@@ -108,6 +138,7 @@ impl PageState {
                         message(Action::Catalog(
                             id,
                             owner.clone(),
+                            server.clone(),
                             Change::Pick(ids.clone(), index),
                         ))
                     })

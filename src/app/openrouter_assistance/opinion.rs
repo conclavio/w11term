@@ -77,7 +77,7 @@ impl PageState {
                 self.opinion = Some(Box::new(Panel {
                     ticket: Arc::new(()),
                     picker: self
-                        .model_picker
+                        .selected_picker()
                         .as_ref()
                         .map(|p| ModelPicker::from_catalog(p.catalog.clone())),
                     approval: None,
@@ -218,9 +218,8 @@ impl Panel {
         ];
         if let Some(server) = page.server() {
             fields.push(line("provider", format!("Open WebUI · {}", server.address)));
-        } else {
-            page.catalog_fields(id, ctx, &mut fields);
         }
+        page.catalog_fields(id, ctx, &mut fields);
         fields.push(KeyedView::new(
             "actions",
             StackPanel::new()
