@@ -4641,7 +4641,9 @@ Choose the **Preview** icon beside a saved analysis to read one exchange at a ti
 
 ### Find a passage in the open analysis
 
-Use the magnifying glass beside the reply heading. **Find in analysis** searches the original input, submitted questions, attachments and replies on this PC. Type a literal phrase such as `[UFW BLOCK]`. Case does not matter. The reader opens at the newest occurrence. The arrows wrap through every occurrence, including repeated text in one answer.
+Use the magnifying glass beside the reply heading or press **Ctrl+Shift+F**. **Find in analysis** searches the original input, submitted questions, attachments and replies on this PC. Type a literal phrase such as `[UFW BLOCK]`. Case does not matter. The reader opens at the newest occurrence. The arrows wrap through every occurrence, including repeated text in one answer.
+
+Use **F3** for the next match and **Shift+F3** for the previous match. These shortcuts and **Ctrl+Shift+F** follow your **Find next**, **Find previous** and **Find in scrollback** bindings. Press Find again to focus the existing search. While typing in the search box, **Enter** advances, **Shift+Enter** goes back and **Esc** closes the reader.
 
 Check the source and line number above the highlighted match. Scroll the complete matching text below it. Line numbers refer to the text in the conversation, including Markdown formatting. The reader has no command actions. Close it to return to your unsent question and staged attachment. Review again before sending.
 

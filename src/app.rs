@@ -3943,6 +3943,7 @@ impl TerminalApp {
         self.keyboard.set_search(
             matches!(self.tabs.active(),Some(AppTab{page:Page::Terminal(tab),..}) if tab.find.open && tab.prompt_id.is_none()),
         );
+        self.sync_analysis_search();
         if let Some(id) = self.tabs.active_id()
             && let Some(AppTab {
                 page: Page::Terminal(tab),
@@ -8399,6 +8400,10 @@ impl Component for TerminalApp {
                 Shortcut::SubmitHealthLog(id, navigation) => {
                     self.submit_health_log(id, navigation, context)
                 }
+                Shortcut::AnalysisSearch(target, key) => {
+                    self.analysis_search_key(target, key);
+                    self.sync_analysis_search();
+                }
                 Shortcut::StepFileChanges(id, forward) => {
                     self.step_file_changes(id, forward, context)
                 }
@@ -8916,7 +8921,10 @@ impl Component for TerminalApp {
             Message::FlameGraph(action) => self.flame_graph_action(action, context),
             Message::PacketCapture(action) => self.packet_capture_action(action, context),
             Message::SyscallView(action) => self.syscall_view_action(action, context),
-            Message::OpenRouter(action) => self.openrouter_action(action, context),
+            Message::OpenRouter(action) => {
+                self.openrouter_action(action, context);
+                self.sync_analysis_search();
+            }
             Message::WindowsRelease(action) => {
                 let owner = self.keyboard.hwnd().map(|window| window.0 as usize);
                 self.windows_release.update(action, owner, context);

@@ -2358,7 +2358,7 @@ In a Linux performance report, choose **Review report with OpenRouter…** and a
 
 To reuse a finding from a local analysis in a follow-up, open **Saved analyses**, enable **Search transcript text** and preview a result. **Quote matching lines** attaches a passage from a long saved input, reply or attachment. Check the excerpt alongside your question before sending.
 
-Use [Find in analysis](CONTROL.md#find-a-passage-in-the-open-analysis) beside a reply to locate a line in the original evidence, an attachment or an earlier exchange. Searching stays local and preserves your draft.
+Press **Ctrl+Shift+F** or use [Find in analysis](CONTROL.md#find-a-passage-in-the-open-analysis) beside a reply to locate a line in the original evidence, an attachment or an earlier exchange. **F3** and **Shift+F3** move through matches. These defaults follow your scrollback shortcut settings. Searching stays local and preserves your draft.
 
 Reopen a saved conversation and choose **Link SSH pane…** to compare it with fresh shell output. Check the endpoint, then attach a command result or screen capture and review it. The link defaults to **Output only**. To try a suggested check, opt into [reviewed command insertion](CONTROL.md#compare-a-previous-analysis-with-a-live-ssh-pane) for this conversation and connection. You review the line, press Enter yourself and choose whether to share its result.
 

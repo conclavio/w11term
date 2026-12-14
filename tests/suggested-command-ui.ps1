@@ -9,6 +9,9 @@ $env:W11TERM_TEST_COPY_FILE = Join-Path $State 'clipboard-write'
 $peer = [IO.File]::ReadAllText((Join-Path $State 'peer'))
 $wire = Join-Path $peer 'keyboard-input.bin'
 $providerKey = 'sk-or-v1-w11term-fixture'
+$keymap.shortcuts.find = 'F1'
+$keymap.shortcuts.find_previous = 'F13'
+[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, ($keymap | ConvertTo-Json))
 function Check-EmptyInput {
     if ((Read-PeerTrace $traceReader).Length -or (Test-Path -LiteralPath $env:W11TERM_TEST_COPY_FILE)) {
         throw 'A suggestion wrote to the clipboard or SSH before approval'
@@ -277,16 +280,34 @@ try {
             !(Find-Element 'Review continuation' $button)
     }
     Set-Field 'Ask a follow-up' 'What changed in the pane?'
-    Click $findAnalysis
+    Press-Key 0x70
+    $null = Wait-Until 'remapped Find opens search in this conversation' {
+        (Find-Element $findAnalysis $edit).Current.HasKeyboardFocus
+    }
     Set-Field $findAnalysis 'received'
     $null = Wait-Until 'search starts with the newest reply' { Find-Element ("Match 3 of 3" + $dot + "Reply 4" + $dot + "Line 1") }
+    $null = Press-FocusedKey 0x0d
+    $null = Wait-Until 'Enter wraps to the oldest reply' { Find-Element ("Match 1 of 3" + $dot + "Reply 2" + $dot + "Line 1") }
+    $null = Press-FocusedKey 0x72
+    $null = Wait-Until 'F3 follows the Find next binding' { Find-Element ("Match 2 of 3" + $dot + "Reply 3" + $dot + "Line 1") }
+    $null = Press-FocusedKey 0x7c
+    $null = Wait-Until 'remapped Previous returns to the first hit' { Find-Element ("Match 1 of 3" + $dot + "Reply 2" + $dot + "Line 1") }
+    $null = Press-FocusedKey 0x7c
+    $null = Wait-Until 'Previous wraps to the newest reply' { Find-Element ("Match 3 of 3" + $dot + "Reply 4" + $dot + "Line 1") }
     Click 'Next analysis match'
     $null = Wait-Until 'search wraps to the oldest hit' { Find-Element ("Match 1 of 3" + $dot + "Reply 2" + $dot + "Line 1") }
     Click 'Previous analysis match'
     $null = Wait-Until 'search wraps back to the last reply' { Find-Element ("Match 3 of 3" + $dot + "Reply 4" + $dot + "Line 1") }
     Set-Field $findAnalysis '[result:2:2]'
     $null = Wait-Until 'multiple literal references in one answer' { Find-Element ("Match 2 of 2" + $dot + "Reply 4" + $dot + "Line 3") }
-    Click 'Close analysis search'
+    Press-Key 0x70
+    $null = Wait-Until 'Find restores focus to the same query' {
+        (Find-Element $findAnalysis $edit).Current.HasKeyboardFocus
+    }
+    $null = Press-FocusedKey 0x1b
+    $null = Wait-Until 'Escape restores the untouched follow-up' {
+        (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -ceq 'What changed in the pane?'
+    }
     Set-NativeExpansion 'Cited evidence' $true
     $sep = ' ' + [char]0xb7 + ' '
     $firstResult = 'Inspect result 1' + $sep + 'line 1'

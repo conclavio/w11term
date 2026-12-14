@@ -816,6 +816,9 @@ impl TerminalApp {
         };
         self.sync_selection(ctx);
         self.activate(ctx);
+        // A request from a diagnostic drawer may reuse an already open tab.
+        // Retire its previous Find target until the new view is ready.
+        self.keyboard.set_analysis_search(None);
         let Some(page) = self
             .openrouter_page(id)
             .filter(|page| page.pending.is_none())
@@ -2504,7 +2507,7 @@ impl PageState {
         app: &TerminalApp,
     ) -> View {
         if let Some(panel) = &self.find {
-            return panel.view(self, id, ctx);
+            return panel.view(self, id, ctx, app.keyboard.find_tag());
         }
         if let Some(picker) = &self.link_picker {
             return picker.view(id, app, ctx);

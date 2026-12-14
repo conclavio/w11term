@@ -1,6 +1,7 @@
 //! Read-only search of the open analysis. Never index unsubmitted edits, keys,
 //! provider settings or unrevealed captures behind a reviewed excerpt.
 use super::*;
+use crate::input::{AnalysisKey, AnalysisTarget};
 use matches::{Find, Hit, snippet};
 use w11term::diagnostic_text::approval_multiline_text;
 
@@ -42,7 +43,60 @@ impl Part {
     }
 }
 
+impl TerminalApp {
+    pub(in crate::app) fn sync_analysis_search(&self) {
+        let target = self.tabs.active_id().and_then(|id| {
+            let Page::OpenRouter(page) = &self.tabs.get(id)?.page else {
+                return None;
+            };
+            page.search_target(id)
+        });
+        self.keyboard.set_analysis_search(target);
+    }
+
+    pub(in crate::app) fn analysis_search_key(&mut self, target: AnalysisTarget, key: AnalysisKey) {
+        if self.tabs.active_id() == Some(target.tab)
+            && self.can_open_window_dialog()
+            && self.picker.is_none()
+            && self.switcher.is_none()
+            && let Some(page) = self.openrouter_page(target.tab)
+        {
+            page.search_key(target, key);
+        }
+    }
+}
+
 impl PageState {
+    fn search_target(&self, tab: TabId) -> Option<AnalysisTarget> {
+        let open = self.find.is_some();
+        (open || (self.loaded && !self.turns.is_empty() && self.conversation_visible())).then_some(
+            AnalysisTarget {
+                tab,
+                sequence: self.sequence,
+                open,
+            },
+        )
+    }
+
+    fn search_key(&mut self, target: AnalysisTarget, key: AnalysisKey) {
+        if self.search_target(target.tab) != Some(target) {
+            return;
+        }
+        let action = match (key, self.find.as_ref()) {
+            (AnalysisKey::Find, None) => Action::Open(target.sequence, self.turns.len()),
+            (AnalysisKey::Find, Some(panel)) => {
+                let _ = panel.input.request_focus();
+                return;
+            }
+            (AnalysisKey::Close, Some(panel)) => Action::Close(panel.ticket.clone()),
+            (AnalysisKey::Next | AnalysisKey::Previous, Some(panel)) => {
+                Action::Step(panel.search.revision.clone(), key == AnalysisKey::Next)
+            }
+            _ => return,
+        };
+        self.find_action(action);
+    }
+
     fn searchable(&self) -> impl Iterator<Item = (Part, &str)> {
         std::iter::once((Part::Original, self.evidence.as_str())).chain(
             self.turns.iter().enumerate().flat_map(|(i, turn)| {
@@ -65,6 +119,8 @@ impl PageState {
                 && count > 0
                 && self.turns.len() == count
             {
+                // Retire any queued shortcuts from an earlier search in this tab.
+                self.sequence += 1;
                 self.review = None;
                 self.find = Some(Box::default());
             }
@@ -174,6 +230,7 @@ impl Panel {
         page: &PageState,
         id: TabId,
         ctx: &mut ViewContext<TerminalApp>,
+        tag: String,
     ) -> View {
         let input = self.input.clone();
         ctx.use_effect(
@@ -219,8 +276,9 @@ impl Panel {
                         .children((
                             TextBox::new()
                                 .element_ref(&self.input)
+                                .automation_id(tag)
                                 .automation_name("Find in analysis")
-                                .placeholder_text("Find in analysis")
+                                .placeholder_text("Find in analysis · Enter next · Esc close")
                                 .text(&self.search.phrase)
                                 .on_text_changed(ctx.callback(move |text| {
                                     event(id, Action::Text(ticket.clone(), text))
@@ -315,6 +373,27 @@ mod tests {
         assert!(page.conversation_visible());
         assert_eq!(page.question, "unsent [io]");
         assert_eq!(page.attachment.as_deref(), Some("private [io]"));
+    }
+
+    #[test]
+    fn commands_from_a_closed_search_do_not_affect_a_new_search_in_the_same_tab() {
+        let mut page = conversation();
+        let first = page.search_target(3).unwrap();
+        page.search_key(first, AnalysisKey::Find);
+        let old = page.search_target(3).unwrap();
+        page.search_key(old, AnalysisKey::Close);
+        page.search_key(first, AnalysisKey::Find);
+        assert!(page.find.is_none());
+        let ticket = open(&mut page);
+        page.find_action(Action::Text(ticket, "[io]".into()));
+        page.search_key(old, AnalysisKey::Previous);
+        page.search_key(old, AnalysisKey::Close);
+        assert_eq!(page.find.as_ref().unwrap().search.at, 4);
+        let current = page.search_target(3).unwrap();
+        page.search_key(current, AnalysisKey::Next);
+        assert_eq!(page.find.as_ref().unwrap().search.at, 0);
+        page.search_key(current, AnalysisKey::Close);
+        assert!(page.conversation_visible());
     }
 
     #[test]
