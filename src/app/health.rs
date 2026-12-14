@@ -1238,6 +1238,18 @@ impl TerminalApp {
             }
             return;
         }
+        // A log opened beside a Health analysis can load from its verified
+        // background SSH session. Leaving the conversation restores normal
+        // pane matching. A different terminal must never inherit the pin.
+        if self.health.pinned_saved_log.is_some()
+            && matches!(
+                self.health.log_inspection,
+                Some(saved::ViewState::History(_))
+            )
+            && !self.reviewing_interval_log()
+        {
+            self.health.pinned_saved_log = None;
+        }
         if let Some(source) = self.health.pinned_saved_log {
             if self.health_log_session().is_some() {
                 self.poll_descriptor_watch(ctx);

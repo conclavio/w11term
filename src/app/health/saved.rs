@@ -128,7 +128,7 @@ impl ViewState {
             return state.view(export_idle, ctx);
         }
         if let Self::History(state) = self {
-            return state.view(export_idle, session, ctx);
+            return state.view(export_idle, app, ctx);
         }
         if let Self::HistoryComparison(state) = self {
             return state.view(export_idle, app, ctx);

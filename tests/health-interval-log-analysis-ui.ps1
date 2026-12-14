@@ -47,6 +47,7 @@ try {
     Click 'Save OpenRouter key'
     $null = Wait-Until 'protected provider key saved' { Find-Element 'OpenRouter API key saved' }
     Set-Field 'OpenRouter model ID' 'fixture/model'
+    if (Find-Element $menu $button) { throw 'A draft without a reply linked a background SSH pane' }
     Set-Field 'Question or context (optional)' 'Which evidence should I check next?'
     Click 'Review OpenRouter request'
     $null = Wait-Until 'first review ready' { Find-Element 'Send reviewed request' $button }
@@ -126,10 +127,23 @@ try {
     $null = Wait-Until 'chart links return after inspecting the journal in analysis' {
         (Find-Element $attach $button) -and (Find-Element 'Cited evidence') -and !(Find-Element 'Inspect log line 4' $button)
     }
-    Open-Journal
+    $null = Wait-Until 'the original analysis offers interval logs on its matching SSH connection' {
+        Find-Element $menu $button
+    }
+    $other = (Control @('open','--profile','palette-ssh','--window',"$windowId",'--activate')).pane
+    $null = Control @('wait-ssh-connected','--pane',"$other",'--timeout','15')
     Return-Analysis
+    $null = Wait-Until 'analysis never chooses between two matching connections' {
+        (Find-Element $attach $button) -and !(Find-Element $menu $button)
+    }
+    $null = Control @('close-pane','--pane',"$other")
+    $null = Wait-Until 'the remaining pane is unambiguous' {
+        (Find-Element $menu $button) -and (Find-Element 'Ask a follow-up' $edit)
+    }
+    Invoke-Button (Get-ScrollableMenuAction $menu 'System journal' -VisibleItem)
     $null = Wait-Until 'reopening the same journal cannot reuse an earlier citation' {
-        (Find-Element 'SSH log snapshot') -and (Find-Element 'Ask a follow-up' $edit) -and !(Find-Element 'Cited evidence')
+        (Find-Element 'SSH log snapshot') -and (Find-Element 'Ask a follow-up' $edit) -and
+            (Read-DisplayedHealthLog $window) -like '*worker stalled*' -and !(Find-Element 'Cited evidence')
     }
     Set-Field 'Log line number' '4'
     Click 'Go to line'
@@ -143,7 +157,8 @@ try {
     $null = Wait-Until 'the chart citation remains available' { (Find-Element $attach $button) -and (Find-Element 'Cited evidence') }
     Show-History
     $null = Wait-Until 'reopening the same file cannot redirect this conversation' {
-        (Find-Element 'Ask a follow-up' $edit) -and !(Find-Element $attach $button) -and !(Find-Element 'Cited evidence')
+        (Find-Element 'Ask a follow-up' $edit) -and !(Find-Element $attach $button) -and !(Find-Element 'Cited evidence') -and
+            !(Find-Element $menu $button)
     }
     Open-Journal
     Set-Field 'Log line number' '3'

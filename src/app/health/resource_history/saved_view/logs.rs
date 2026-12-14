@@ -60,9 +60,36 @@ fn between(first: DateTime<FixedOffset>, last: DateTime<FixedOffset>) -> Option<
     .ok()
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct Origin {
+    connection: Connection,
+    analysis: Option<TabId>,
+}
+
+impl Origin {
+    pub(super) fn resolve(app: &TerminalApp, loaded: &Loaded) -> Option<Self> {
+        let endpoint = loaded.doc.endpoint.parts();
+        if let Some(active) = app.triage_session() {
+            return Some(Self {
+                connection: saved_logs::connection(active, endpoint)?,
+                analysis: None,
+            });
+        }
+        // Only the conversation for this open history may use a background
+        // pane. Resolve the verified endpoint again when the menu fires.
+        let tab = app.interval_analysis_tab(&loaded.analysis)?;
+        let connection = app.saved_log_connection(endpoint)?;
+        app.analysis_source(connection.pane, connection.generation)?;
+        Some(Self {
+            connection,
+            analysis: Some(tab),
+        })
+    }
+}
+
 pub struct Request {
     visit: Arc<()>,
-    source: Connection,
+    source: Origin,
     interval: usize,
     destination: Destination,
 }
@@ -73,7 +100,7 @@ enum Destination {
 }
 
 pub(super) fn oom_button(
-    source: Connection,
+    source: Origin,
     interval: usize,
     visit: &Arc<()>,
     ctx: &ViewContext<TerminalApp>,
@@ -94,7 +121,7 @@ pub(super) fn oom_button(
 }
 
 pub(super) fn button(
-    source: Connection,
+    source: Origin,
     window: &Window,
     inspection: Inspection,
     visit: &Arc<()>,
@@ -114,7 +141,7 @@ pub(super) fn button(
 
 #[derive(Clone)]
 struct MenuInput {
-    source: Connection,
+    source: Origin,
     interval: usize,
     scope: Scope,
     visit: Arc<()>,
@@ -180,10 +207,7 @@ impl TerminalApp {
             || self.export.pending.is_some()
             || !Arc::ptr_eq(visit, &request.visit)
             || inspection.selected != request.interval
-            || self
-                .triage_session()
-                .and_then(|live| saved_logs::connection(live, loaded.doc.endpoint.parts()))
-                != Some(request.source)
+            || Origin::resolve(self, loaded) != Some(request.source)
         {
             return;
         }
@@ -231,12 +255,15 @@ impl TerminalApp {
             Destination::History(..) => None,
         };
         self.open_saved_health_logs(
-            request.source,
+            request.source.connection,
             loaded.doc.endpoint.label(),
             destination
                 .interval_browser(range, "Back to interval", boot)
                 .with_oom_evidence(evidence),
         );
+        if request.source.analysis.is_some() {
+            self.health.pinned_saved_log = Some(request.source.connection);
+        }
     }
 }
 

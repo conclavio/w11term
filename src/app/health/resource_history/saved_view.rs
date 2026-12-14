@@ -201,7 +201,7 @@ impl Loaded {
         expanded: &[bool; SECTIONS.len()],
         inspection: Inspection,
         oom_budget: &oom_budget::Draft,
-        (export_idle, connection): (bool, Option<Connection>),
+        (export_idle, connection): (bool, Option<logs::Origin>),
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         let time = self
@@ -497,7 +497,7 @@ impl State {
     pub(in crate::app::health) fn view(
         &self,
         export_idle: bool,
-        session: Option<&Session>,
+        app: &TerminalApp,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         let mut action = None;
@@ -518,9 +518,9 @@ impl State {
                 baseline_error,
             } => {
                 let enabled = export_idle && baseline_picker.is_none();
-                let source = session.filter(|_| enabled).and_then(|session| {
-                    saved_logs::connection(session, loaded.doc.endpoint.parts())
-                });
+                let source = enabled
+                    .then(|| logs::Origin::resolve(app, loaded))
+                    .flatten();
                 let body = loaded.view(
                     visit,
                     expanded,

@@ -49,6 +49,17 @@ impl TerminalApp {
         }
     }
 
+    pub(in crate::app) fn interval_analysis_tab(&self, history: &Arc<()>) -> Option<TabId> {
+        let Page::OpenRouter(page) = &self.tabs.active()?.page else {
+            return None;
+        };
+        (page.task == Some(Task::HealthInterval)
+            && !page.turns.is_empty()
+            && page.conversation_visible()
+            && page.health_history.ptr_eq(&Arc::downgrade(history)))
+        .then_some(self.tabs.active_id()?)
+    }
+
     fn interval_attachment(&self) -> Option<(Target, Arc<()>)> {
         let Page::OpenRouter(page) = &self.tabs.active()?.page else {
             return None;

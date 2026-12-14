@@ -15,7 +15,7 @@ pub(super) fn view(
     loaded: &Loaded,
     inspection: Inspection,
     export_idle: bool,
-    (visit, source): (&Arc<()>, Option<Connection>),
+    (visit, source): (&Arc<()>, Option<logs::Origin>),
     ctx: &ViewContext<TerminalApp>,
 ) -> View {
     let intervals: Vec<_> = loaded.doc.window.intervals().collect();

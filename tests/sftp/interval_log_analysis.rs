@@ -3,7 +3,7 @@ use super::*;
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "returns from a matching SSH journal to an existing interval conversation"]
 async fn native_health_history_journal_analysis_round_trip() {
-    let (Source::Ssh(ssh), remote, _, server) = fixture_connections(false, 1).await else {
+    let (Source::Ssh(ssh), remote, _, server) = fixture_connections(false, 2).await else {
         unreachable!()
     };
     let root = remote.path();
@@ -104,10 +104,11 @@ async fn native_health_history_journal_analysis_round_trip() {
     let shell = fs::read_to_string(root.join("pty-trace")).unwrap();
     let trace = fs::read_to_string(root.join("log-history-trace")).unwrap();
     let commands: Vec<_> = trace.lines().collect();
+    assert_eq!(shell.lines().count(), 2);
     assert_eq!(commands.len(), 4);
     for row in commands {
         let (channel, command) = row.split_once(' ').unwrap();
-        assert_ne!(channel, shell.trim());
+        assert!(!shell.lines().any(|pty| pty == channel));
         assert!(command.ends_with(scope));
     }
     server.abort();
