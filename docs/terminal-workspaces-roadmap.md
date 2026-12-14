@@ -444,6 +444,8 @@ Look up a manual directly from a result in **Find command history…**. The manu
 
 **Manuals on this line** lists distinct matching pages for a simple Linux or PowerShell pipeline or chain from selected text, command history or an analysis. Check each command without sending the line to a shell.
 
+Windows includes short PowerShell manuals for inspecting processes, services and event logs and working with pipeline objects. The side panel and offline CLI use these pages when there is no matching private or tldr page.
+
 Follow a **See also** link to another offline manual. Links prefer the chosen platform and fall back to Common. **Back to previous manual** restores the previous page and search result.
 
 Use `w11term-cli command-reference` for exact offline lookup or ranked task search from a shell. It reads the same bundled or cached pages and private overrides as the side panel. [CLI examples](../CONTROL.md#offline-command-reference)

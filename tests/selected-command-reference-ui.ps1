@@ -11,9 +11,6 @@ foreach ($platform in 'linux','windows') {
     [IO.File]::WriteAllText((Join-Path $pages 'fleet-report.md'), "# $label fleet runbook`n`n> Investigate a fleet outage.`n")
 }
 
-foreach ($cmdlet in 'write-output','sort-object','select-object') {
-    [IO.File]::WriteAllText((Join-Path $catalog "windows/$cmdlet.md"), "# Windows $cmdlet reference`n`n> Read a pipeline.`n")
-}
 $edit = [System.Windows.Automation.ControlType]::Edit
 $value = [System.Windows.Automation.ValuePattern]::Pattern
 $command = 'sudo -n /usr/bin/git log -5 --note=' + ('r' * 108) + '/end'
@@ -70,12 +67,14 @@ try {
     Select-NativeTerminalText 'Palette PowerShell' $pipeline
     Invoke-NativeMenuAction 'Tab menu' 'Look up selected command' -Submenu 'Terminal'
     $null = Wait-Until 'a local PowerShell selection resolves Windows pipeline pages' {
-        (Find-Element 'Windows write-output reference') -and (Reference-Query) -ceq 'write-output'
+        (Find-Element 'Write-Output') -and (Reference-Query) -ceq 'write-output' -and
+            (Find-Element ('Windows ' + [char]0xb7 + ' w11term manual'))
     }
-    foreach ($stage in 'select-object','sort-object','write-output') {
+    foreach ($title in 'Select-Object','Sort-Object','Write-Output') {
+        $stage = $title.ToLowerInvariant()
         Select-NativeComboItem 'Manuals on this line' ($stage + ' ' + [char]0xb7 + ' Windows')
         $null = Wait-Until 'the selected PowerShell manual and query agree' {
-            (Find-Element "Windows $stage reference") -and (Reference-Query) -ceq $stage
+            (Find-Element $title) -and (Reference-Query) -ceq $stage
         }
     }
     if (!(Control @('get-text','--pane',"$local")).text.Contains($pipeline)) {

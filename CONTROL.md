@@ -549,6 +549,8 @@ The [static Explorer verbs](https://learn.microsoft.com/en-us/windows/win32/shel
 
 `command-reference QUERY` reads the bundled or cached catalog and private pages without connecting to a w11term instance. Exact lookup prefers the selected platform and falls back to Common. The default platform is Windows. Pass `--search` to match partial command names or task descriptions.
 
+For a local example, try `w11term-cli command-reference Get-Process --format text`. The Windows pages include examples for process memory, service status and recent event logs. The JSON `source` is `built-in` for a w11term supplement, `tldr` for a catalog page or `private` for a local override.
+
 `--format text` shows the manual and its examples, or a short list for a search. The default JSON includes `schema_version`, `query`, `preferred_platform`, `catalog_status`, and `matches`. Each match includes the command name, title, platform, source, description, documentation URL when present, related commands, and examples. A missing exact manual exits with code 1. A search without matches returns an empty array.
 
 ```powershell
