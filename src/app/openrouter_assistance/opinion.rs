@@ -252,14 +252,7 @@ impl Panel {
     ) -> View {
         let column = |answer: &Reply, right: bool| {
             let ticket = self.ticket.clone();
-            let body = file_drawer::markdown::Document::response(&answer.text, &mut |_, _| None)
-                .unwrap_or_else(|| {
-                    TextBlock::new()
-                        .text(&answer.text)
-                        .text_wrapping(TextWrapping::Wrap)
-                        .is_text_selection_enabled(true)
-                        .into()
-                });
+            let body = read_only_answer(&answer.text);
             let label = if right {
                 "Use second answer"
             } else {

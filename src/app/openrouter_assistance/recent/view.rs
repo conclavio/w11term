@@ -1,0 +1,167 @@
+use super::*;
+
+impl Panel {
+    fn event(&self, id: TabId, change: Change) -> impl Fn(()) -> Message + use<> {
+        let ticket = self.ticket.clone();
+        move |_| message(Action::Recent(id, ticket.clone(), change))
+    }
+
+    pub(in crate::app::openrouter_assistance) fn view(
+        &self,
+        page: &PageState,
+        id: TabId,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> View {
+        let button = |label: &str, change| {
+            Button::new()
+                .on_click(ctx.callback(self.event(id, change)))
+                .content(label)
+        };
+        let mut fields = Vec::new();
+        let back = match &self.detail {
+            Detail::List => {
+                fields.push(line("scope", "Up to eight conversations and edited drafts stay in this tab. Times show when you switched away. Opening a conversation requires a new review before sending."));
+                for entry in &page.recent {
+                    fields.push(KeyedView::new(
+                        format!("recent-{}", entry.id),
+                        self.row(entry, id, ctx),
+                    ));
+                }
+                fields.push(KeyedView::new(
+                    "clear",
+                    button("Clear recent analyses", Change::Remove(None)),
+                ));
+                button("Back to analysis", Change::Close)
+            }
+            Detail::Preview(key, cache) => {
+                if let Some(entry) = page.item(*key)
+                    && let Some(last) = entry.turns.last()
+                {
+                    fields.push(line("summary", entry.label()));
+                    fields.push(KeyedView::new(
+                        "resume",
+                        button("Open conversation", Change::Resume(*key)),
+                    ));
+                    if !last.question.is_empty() {
+                        fields.push(line("last-question", display_safe(&last.question)));
+                    }
+                    fields.push(KeyedView::new(
+                        "answer",
+                        Border::new()
+                            .padding(Thickness::uniform(14.0))
+                            .background(Color::rgb(35, 37, 41))
+                            .content(
+                                cache
+                                    .get_or_init(|| read_only_answer(&last.reply.text))
+                                    .clone(),
+                            ),
+                    ));
+                }
+                button("Back to recent analyses", Change::List)
+            }
+            Detail::Remove(target) => {
+                let question = match target.and_then(|key| page.item(key)) {
+                    Some(entry) => format!(
+                        "Remove “{}” and any unsent draft from this tab?",
+                        entry.title()
+                    ),
+                    None => "Clear all recent analyses and their unsent drafts from this tab?"
+                        .to_owned(),
+                };
+                fields.push(line("prompt", question));
+                fields.push(line(
+                    "keep",
+                    "Your open conversation and saved copies stay in place.",
+                ));
+                fields.push(KeyedView::new(
+                    "choices",
+                    StackPanel::new()
+                        .orientation(Orientation::Horizontal)
+                        .spacing(8.0)
+                        .children((
+                            button("Cancel", Change::List),
+                            button(
+                                if target.is_some() {
+                                    "Remove analysis"
+                                } else {
+                                    "Clear all"
+                                },
+                                Change::Confirm(*target),
+                            ),
+                        )),
+                ));
+                button("Back to analysis", Change::Close)
+            }
+        };
+        Grid::new()
+            .margin(16.0)
+            .max_width(900.0)
+            .row_spacing(12.0)
+            .rows([GridLength::Auto, GridLength::STAR])
+            .children((
+                Grid::new()
+                    .columns([GridLength::STAR, GridLength::Auto])
+                    .column_spacing(10.0)
+                    .children((
+                        TextBlock::new()
+                            .font_size(22.0)
+                            .text("Recent analyses")
+                            .text_wrapping(TextWrapping::Wrap),
+                        StackPanel::new().grid_column(1).children((back,)),
+                    )),
+                ScrollViewer::new()
+                    .grid_row(1)
+                    .content(StackPanel::new().spacing(10.0).keyed_children(fields)),
+            ))
+    }
+
+    fn row(&self, item: &Analysis, id: TabId, ctx: &ViewContext<TerminalApp>) -> View {
+        let key = item.id;
+        let preview = format!("Preview latest answer #{}", key);
+        let remove = format!("Remove recent analysis #{}", key);
+        Grid::new()
+            .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
+            .column_spacing(6.0)
+            .children((
+                Button::new()
+                    .style(ButtonStyle::Subtle)
+                    .automation_name(item.label())
+                    .horizontal_alignment(HorizontalAlignment::Stretch)
+                    .horizontal_content_alignment(HorizontalAlignment::Left)
+                    .on_click(ctx.callback(self.event(id, Change::Resume(key))))
+                    .content(
+                        StackPanel::new().spacing(3.0).children((
+                            TextBlock::new()
+                                .text(format!("#{}  {}", key, item.title()))
+                                .font_weight(FontWeight::SEMI_BOLD)
+                                .text_wrapping(TextWrapping::Wrap),
+                            TextBlock::new()
+                                .text(item.details())
+                                .font_size(12.0)
+                                .foreground(Color::rgb(188, 192, 198))
+                                .text_wrapping(TextWrapping::Wrap),
+                        )),
+                    ),
+                if item.turns.is_empty() {
+                    View::empty()
+                } else {
+                    title_tools::button(&preview)
+                        .grid_column(1)
+                        .on_click(ctx.callback(self.event(id, Change::Preview(key))))
+                        .content(
+                            FontIcon::new()
+                                .glyph("\u{e890}")
+                                .tooltip_with(title_tools::below(preview)),
+                        )
+                },
+                title_tools::button(&remove)
+                    .grid_column(2)
+                    .on_click(ctx.callback(self.event(id, Change::Remove(Some(key)))))
+                    .content(
+                        FontIcon::new()
+                            .glyph("\u{e74d}")
+                            .tooltip_with(title_tools::below(remove)),
+                    ),
+            ))
+    }
+}

@@ -1,7 +1,34 @@
 //! Volatile, tab-local history. Persistent copies and exports use completed() only.
 use super::*;
 
+mod view;
+
+#[derive(Default)]
+pub(super) struct Panel {
+    ticket: Arc<()>,
+    detail: Detail,
+}
+
+#[derive(Default)]
+enum Detail {
+    #[default]
+    List,
+    Preview(u64, std::cell::OnceCell<View>),
+    Remove(Option<u64>),
+}
+
+#[derive(Clone, Copy)]
+pub enum Change {
+    Close,
+    List,
+    Resume(u64),
+    Preview(u64),
+    Remove(Option<u64>),
+    Confirm(Option<u64>),
+}
+
 pub(super) struct Analysis {
+    switched_at: chrono::DateTime<chrono::Local>,
     pub(super) pane: Option<(u64, u64)>,
     id: u64,
     task: Task,
@@ -20,7 +47,7 @@ struct Draft {
 }
 
 impl Analysis {
-    fn label(&self) -> String {
+    fn title(&self) -> String {
         // Never surface a private unsent question, command or capture in the list.
         let title = self
             .turns
@@ -34,7 +61,19 @@ impl Analysis {
                     .next()
                     .unwrap_or("Analysis")
             });
-        let mut label = format!("#{}  {}", self.id, approval_text_preview(title, 72));
+        approval_text_preview(title, 72)
+    }
+
+    fn details(&self) -> String {
+        let mut label = self.switched_at.format("%Y-%m-%d %H:%M:%S %:z").to_string();
+        if let Some(turn) = self.turns.last() {
+            if let Some(model) = &turn.reply.model {
+                label.push_str(&format!("  ·  {}", approval_text_preview(model, 80)));
+            }
+            if turn.reply.truncated {
+                label.push_str("  ·  Incomplete");
+            }
+        }
         if self.draft.is_some() {
             label.push_str("  ·  Draft");
         }
@@ -44,6 +83,10 @@ impl Analysis {
             n => label.push_str(&format!("  ·  {n} replies")),
         }
         label
+    }
+
+    fn label(&self) -> String {
+        format!("#{}  {}  ·  {}", self.id, self.title(), self.details())
     }
 }
 
@@ -70,7 +113,7 @@ impl PageState {
             }
         });
         self.archive_with(draft);
-        self.show_history = false;
+        self.recent_panel = None;
     }
 
     // Branches carry the draft forward and only archive the previous answers.
@@ -95,6 +138,7 @@ impl PageState {
         self.recent.insert(
             0,
             Analysis {
+                switched_at: chrono::Local::now(),
                 pane: self.pane,
                 id: self.sequence,
                 task: self.task.unwrap_or(Task::Draft),
@@ -128,37 +172,87 @@ impl PageState {
         }
     }
 
-    pub(super) fn history_fields(
-        &self,
-        id: TabId,
-        ctx: &ViewContext<TerminalApp>,
-        idle: bool,
-        fields: &mut Vec<KeyedView>,
-    ) {
-        if !self.show_history {
+    fn item(&self, entry: u64) -> Option<&Analysis> {
+        self.recent.iter().find(|s| s.id == entry)
+    }
+
+    pub(super) fn recent_action(&mut self, ticket: Arc<()>, change: Change) {
+        let Some(panel) = self
+            .recent_panel
+            .as_deref()
+            .filter(|panel| Arc::ptr_eq(&ticket, &panel.ticket))
+        else {
             return;
-        }
-        fields.push(line("history-note","Up to eight conversations and edited drafts stay in this tab until you close it. Switching requires a fresh review."));
-        for saved in &self.recent {
-            let entry = saved.id;
-            fields.push(KeyedView::new(
-                format!("history-{entry}"),
-                Button::new()
-                    .is_enabled(idle)
-                    .on_click(ctx.callback(move |_| message(Action::Resume(id, entry))))
-                    .content(saved.label()),
-            ));
-        }
-        fields.push(KeyedView::new(
-            "clear",
-            panel_button(id, ctx)("Clear recent analyses", idle, Action::ClearHistory),
-        ));
+        };
+        let detail = match (&panel.detail, change) {
+            (_, Change::Close) => {
+                self.recent_panel = None;
+                return;
+            }
+            (_, Change::List) => Detail::List,
+            (Detail::List, Change::Resume(id)) => return self.resume(id),
+            (Detail::Preview(entry, _), Change::Resume(id)) if *entry == id => {
+                return self.resume(id);
+            }
+            (Detail::List, Change::Preview(id))
+                if self.item(id).is_some_and(|a| !a.turns.is_empty()) =>
+            {
+                Detail::Preview(id, Default::default())
+            }
+            (Detail::List, Change::Remove(target))
+                if target.is_none_or(|id| self.item(id).is_some()) =>
+            {
+                Detail::Remove(target)
+            }
+            (Detail::Remove(expected), Change::Confirm(target)) if *expected == target => {
+                self.recent
+                    .retain(|item| target.is_some_and(|id| item.id != id));
+                if self.recent.is_empty() {
+                    self.recent_panel = None;
+                    return;
+                }
+                Detail::List
+            }
+            _ => return,
+        };
+        self.recent_panel = Some(Box::new(Panel {
+            detail,
+            ..Panel::default()
+        }));
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_current_confirmation_can_remove_the_requested_entry() {
+        let mut page = PageState::default();
+        for question in ["first", "second"] {
+            page.question = question.into();
+            page.switch_away();
+        }
+        page.question = "current".into();
+        page.recent_panel = Some(Box::default());
+        let ticket = |page: &PageState| page.recent_panel.as_ref().unwrap().ticket.clone();
+        let list = ticket(&page);
+        page.recent_action(list.clone(), Change::Preview(1));
+        assert!(Arc::ptr_eq(&list, &ticket(&page)), "no reply to preview");
+        page.recent_action(list.clone(), Change::Remove(Some(1)));
+        let confirm = ticket(&page);
+        page.recent_action(list, Change::Confirm(Some(1)));
+        page.recent_action(confirm.clone(), Change::Confirm(None));
+        page.recent_action(confirm.clone(), Change::Confirm(Some(2)));
+        assert_eq!(page.recent.len(), 2);
+        page.recent_action(confirm, Change::Confirm(Some(1)));
+        assert_eq!(page.recent.len(), 1);
+        assert_eq!(page.recent[0].id, 2);
+        page.recent_action(ticket(&page), Change::Remove(None));
+        page.recent_action(ticket(&page), Change::Confirm(None));
+        assert!(page.recent.is_empty() && page.recent_panel.is_none());
+        assert_eq!(page.question, "current");
+    }
 
     #[test]
     fn switching_keeps_edits_and_unfinished_redactions_but_drops_untouched_captures() {

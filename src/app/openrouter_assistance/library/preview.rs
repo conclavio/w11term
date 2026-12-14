@@ -185,16 +185,7 @@ pub(super) fn fields(
                 .is_text_selection_enabled(true),
         ));
     }
-    let response = answer.get_or_init(|| {
-        let text = display_safe(&turn.reply.text);
-        file_drawer::markdown::Document::response(&text, &mut |_, _| None).unwrap_or_else(|| {
-            TextBlock::new()
-                .text(text)
-                .is_text_selection_enabled(true)
-                .text_wrapping(TextWrapping::Wrap)
-                .into()
-        })
-    });
+    let response = answer.get_or_init(|| read_only_answer(&turn.reply.text));
     fields.push(KeyedView::new(
         format!("answer-{}", position.index),
         Border::new()

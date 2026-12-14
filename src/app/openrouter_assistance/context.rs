@@ -190,7 +190,6 @@ impl PageState {
         self.attachment = attachment;
         self.command = command;
         self.redaction = redaction;
-        self.show_history = false;
     }
 }
 

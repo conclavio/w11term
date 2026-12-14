@@ -74,10 +74,9 @@ pub enum Action {
     Question(TabId, u64, String),
     Restart(TabId),
     History(TabId),
-    Resume(TabId, u64),
+    Recent(TabId, Arc<()>, recent::Change),
     Branch(TabId, u64, usize),
     Expand(TabId, u64, Section, bool),
-    ClearHistory(TabId),
     Settings(TabId),
     Key(TabId, String),
     SaveKey(TabId),
@@ -363,7 +362,7 @@ pub(super) struct PageState {
     input_edited: bool,
     recent: Vec<recent::Analysis>,
     sequence: u64,
-    show_history: bool,
+    recent_panel: Option<Box<recent::Panel>>,
     show_settings: bool,
     pending: Option<Pending>,
     status: Option<String>,
@@ -692,6 +691,7 @@ impl TerminalApp {
         page.picker = None;
         page.opinion = None;
         page.web = None;
+        page.recent_panel = None;
         if matches!(evidence, Evidence::Saved) {
             if page.loaded {
                 page.open_library(id, ctx);
@@ -705,7 +705,6 @@ impl TerminalApp {
         page.pane = pane;
         page.command = None;
         page.question.clear();
-        page.show_history = false;
         page.task = Some(task);
         page.source_tab = match &mut evidence {
             Evidence::Command {
@@ -964,10 +963,9 @@ impl TerminalApp {
             | Action::Restart(id)
             | Action::Settings(id)
             | Action::History(id)
-            | Action::Resume(id, _)
+            | Action::Recent(id, ..)
             | Action::Branch(id, ..)
             | Action::Expand(id, ..)
-            | Action::ClearHistory(id)
             | Action::Key(id, _)
             | Action::SaveKey(id)
             | Action::RemoveKey(id)
@@ -995,6 +993,7 @@ impl TerminalApp {
                 | Action::WebUi(..)
                 | Action::CopyCode(..)
                 | Action::Copy(_)
+                | Action::Recent(..)
                 | Action::Branch(..)
         ) && self.tabs.active_id() != Some(id)
         {
@@ -1035,6 +1034,8 @@ impl TerminalApp {
                     self.show_inserted_command(id, target, ctx);
                 }
             }
+            Action::Recent(_, ticket, change) => page.recent_action(ticket, change),
+            _ if page.recent_panel.is_some() => (),
             _ if page.suggestion.is_some() => (),
             Action::Catalog(_, owner, change)
                 if page.pending.is_none()
@@ -1136,6 +1137,7 @@ impl PageState {
             && matches!(self.library, library::Panel::Closed)
             && self.web.is_none()
             && self.suggestion.is_none()
+            && self.recent_panel.is_none()
             && self.picker.is_none()
             && self.opinion.is_none()
             && self.pane == Some((pane, generation))
@@ -1208,7 +1210,7 @@ impl PageState {
     fn stage_excerpt(&mut self, mut excerpt: Attachment) {
         self.web = None;
         self.library = library::Panel::Closed;
-        self.show_history = false;
+        self.recent_panel = None;
         self.show_settings = false;
         self.detach();
         *excerpt.text_mut() = self.prepare_text(&excerpt);
@@ -1415,16 +1417,11 @@ impl PageState {
                 self.show_settings = !self.show_settings;
                 self.review = None;
             }
-            Action::History(_) => {
-                self.show_history = !self.show_history;
+            Action::History(_) if !self.recent.is_empty() => {
+                self.recent_panel = Some(Box::default());
                 self.review = None;
             }
-            Action::ClearHistory(_) => {
-                self.recent.clear();
-                self.show_history = false;
-            }
             Action::Branch(_, sequence, keep) => self.branch(sequence, keep),
-            Action::Resume(_, entry) if self.show_history => self.resume(entry),
             Action::Restart(_) if !self.turns.is_empty() => self.switch_away(),
             Action::Question(_, sequence, question)
                 if sequence == self.sequence && self.question != question =>
@@ -2186,6 +2183,9 @@ impl PageState {
         ctx: &ViewContext<TerminalApp>,
         app: &TerminalApp,
     ) -> View {
+        if let Some(panel) = &self.recent_panel {
+            return panel.view(self, id, ctx);
+        }
         if let Some(picker) = &self.picker {
             return picker.view(self, id, ctx);
         }
@@ -2255,11 +2255,7 @@ impl PageState {
                             Action::Settings,
                         ),
                         button(
-                            if self.show_history {
-                                "Hide recent analyses"
-                            } else {
-                                "Recent analyses"
-                            },
+                            "Recent analyses",
                             idle && !self.recent.is_empty(),
                             Action::History,
                         ),
@@ -2270,7 +2266,6 @@ impl PageState {
             ),
         ];
         let task = self.task.unwrap_or(Task::Draft);
-        self.history_fields(id, ctx, idle, &mut fields);
         self.settings_fields(id, ctx, idle, &mut fields);
         fields.push(line("purpose", task.purpose()));
         self.answer_fields(
@@ -2357,6 +2352,18 @@ fn run(
         },
         rejected,
     );
+}
+
+// Read-only answers never expose clipboard or SSH actions from a live turn.
+fn read_only_answer(answer: &str) -> View {
+    let text = display_safe(answer);
+    file_drawer::markdown::Document::response(&text, &mut |_, _| None).unwrap_or_else(|| {
+        TextBlock::new()
+            .text(text)
+            .is_text_selection_enabled(true)
+            .text_wrapping(TextWrapping::Wrap)
+            .into()
+    })
 }
 
 fn line(key: &str, text: impl Into<String>) -> KeyedView {

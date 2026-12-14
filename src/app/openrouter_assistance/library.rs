@@ -102,7 +102,6 @@ impl PageState {
     fn restore(&mut self, entry: Entry) {
         self.switch_away();
         self.library = Panel::Closed;
-        self.show_history = false;
         self.show_settings = false;
         self.source_tab = None;
         self.pane = None;

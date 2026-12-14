@@ -172,6 +172,35 @@ try {
             (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -ceq 'private-unsent' -and
             !(Find-Element 'Send reviewed request' $button)
     }
+    Click 'Recent analyses'
+    $entry = Wait-Until 'model and reply count identify the other answer' {
+        $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+        $buttons = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ControlTypeProperty, $button)
+        foreach ($row in $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $buttons)) {
+            if ($row.Current.Name -match '^(#\d+) .*Which metric first.*fixture/model.*2 replies$') {
+                return $Matches[1]
+            }
+        }
+    }
+    Click "Preview latest answer $entry"
+    $null = Wait-Until 'read-only preview excludes the draft and live answer' {
+        (Find-Element 'Compared conversations') -and !(Find-Element 'Independent reply') -and
+            !(Find-Element 'Ask a follow-up' $edit) -and !(Find-Element 'Review command' $button)
+    }
+    Click 'Back to recent analyses'
+    Click "Remove recent analysis $entry"
+    Click 'Cancel'
+    Click "Remove recent analysis $entry"
+    Click 'Remove analysis'
+    $null = Wait-Until 'the edited initial Bash draft remains in the list' {
+        (Find-Element 'Clear recent analyses' $button) -and !(Find-Element "Remove recent analysis $entry" $button) -and
+            ((Get-NativeTextLabels) -like '*Bash task*')
+    }
+    Click 'Back to analysis'
+    $null = Wait-Until 'preview and removal preserve the chosen reply and draft' {
+        (Find-Element 'Independent reply') -and
+            (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -ceq 'private-unsent'
+    }
     Click 'Model settings'
     $null = Wait-Until 'one-time model selection preserved the default' {
         (Find-Element 'OpenRouter model ID' $edit).GetCurrentPattern($value).Current.Value -ceq 'fixture/model' -and

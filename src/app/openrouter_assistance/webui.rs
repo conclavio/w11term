@@ -312,7 +312,6 @@ impl PageState {
                 self.web = None;
                 self.library = library::Panel::Closed;
                 self.switch_away();
-                self.show_history = false;
                 self.show_settings = !self.saved_key;
                 self.pane = None;
                 self.source_tab = None;

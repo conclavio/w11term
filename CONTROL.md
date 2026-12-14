@@ -4577,7 +4577,9 @@ Each attachment opens as a separate editable draft with its exit status. Verify 
 
 **Recent analyses** keeps up to eight conversations and edited drafts in this tab. When you open another analysis, start over or import a chat, look for **Draft** to return to an unsent question, edited input or staged attachment. An untouched first capture drops out when you switch. The list omits the text of unsent questions and captures. An optional command stays separate until you include it. Unfinished redactions still block review when you return. Switching clears redaction undo and requires a fresh review before sending.
 
-**Clear recent analyses** removes the list. Closing the tab discards the current conversation and the list. Save any completed exchanges you want to keep before you close it.
+The list shows the local time you switched away, the model reported on the last reply when available and the reply count. Look for **Incomplete** on answers that reached the model limit. Use the preview icon to read the latest reply and its question in Markdown without reopening the conversation. **Back to analysis** returns to the active draft. Previewing stays local.
+
+Use the trash icon to remove one item or **Clear recent analyses** to remove the whole list. Both ask for confirmation and leave the active conversation and saved copies alone. Closing the tab discards the current conversation and the list. Save any completed exchanges you want to keep before you close it.
 
 To explore a different explanation, expand **Earlier replies** and choose **Branch from here** under an answer. The branch keeps the original input and every exchange through that answer, including attachments on those exchanges. It keeps your unsent question and requires a fresh review. Finish or remove any pending attachment first. The complete conversation moves to **Recent analyses**. Use **Save analysis…** on either path to keep a copy after closing the tab.
 

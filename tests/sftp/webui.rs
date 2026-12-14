@@ -169,7 +169,7 @@ fn serve_history(listener: TcpListener, root: &Path) {
                 "u":{"id":"u","parentId":null,"role":"user","content":"private-other"},
                 "reply":{"id":"reply","parentId":"u","role":"assistant","content":"Earlier check private-host"}
             }}}}),
-            7 => json!({"choices":[{"message":{"content":"Compared conversations"}}]}),
+            7 => json!({"model":"fixture/model","choices":[{"message":{"content":"Compared conversations"}}]}),
             8 => json!({"data":[
                 {"id":"fixture/model","name":"Original"},
                 {"id":"fixture/second","name":"Independent Reviewer"},
