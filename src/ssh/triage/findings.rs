@@ -196,6 +196,19 @@ impl Measurement {
 }
 
 impl Finding {
+    pub(crate) fn anonymous_value(&self) -> String {
+        let Some(m) = self.measurement.as_ref().filter(|m| m.subject.is_some()) else {
+            return self.value.clone();
+        };
+        match m.metric {
+            Metric::DeviceBusy => format!("{:.1}%", m.amount),
+            Metric::DiskQueue => format!("{:.2}", m.amount),
+            Metric::IoLatency => format!("{:.2} ms", m.amount),
+            Metric::InterfaceTraffic => format!("{:.1} KiB/s RX + TX", m.amount),
+            _ => "Subject withheld".to_owned(),
+        }
+    }
+
     pub(crate) fn measurement(&self, metric: Metric) -> Option<&Measurement> {
         self.measurement
             .as_ref()
@@ -896,6 +909,27 @@ mod tests {
             .iter()
             .find(|finding| finding.label == label)
             .unwrap_or_else(|| panic!("Missing {label}"))
+    }
+
+    #[test]
+    fn anonymous_follow_up_measurements_preserve_units_but_drop_device_and_interface_names() {
+        let findings = collect(vec![
+            sample(
+                "iostat",
+                "Device r/s await aqu-sz %util\nprivate-volume 8 13.42 0.50 20.0\n",
+            ),
+            sample(
+                "sar-dev",
+                "11:11:11 IFACE rxkB/s txkB/s %ifutil\n11:11:12 private-nic 33.00 1.25 0.1\n",
+            ),
+        ]);
+        let values: Vec<_> = findings.iter().map(Finding::anonymous_value).collect();
+        assert_eq!(values, ["20.0%", "0.50", "13.42 ms", "34.2 KiB/s RX + TX"]);
+        assert!(
+            findings
+                .iter()
+                .all(|finding| finding.value.contains("private-"))
+        );
     }
 
     #[test]

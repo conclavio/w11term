@@ -94,6 +94,7 @@ pub enum Action {
     InspectComparedLog(log_comparison::Citation),
     AttachLogChange(log_comparison::Target),
     AttachCpuChange(cpu_comparison::Target),
+    AttachTriageChange(triage_changes::Target),
     InspectSyscall(syscalls::Citation),
     AttachSyscall(syscalls::Target),
     Opinion(TabId, opinion::Action),
@@ -336,6 +337,7 @@ enum CapturedOutput {
     Syscall(syscalls::Source),
     LogChange(log_comparison::Source),
     CpuChange(cpu_comparison::Extra),
+    TriageChange(triage_changes::Extra),
 }
 
 struct Turn {
@@ -1209,6 +1211,10 @@ impl TerminalApp {
             }
             Action::InspectInterval(citation) => {
                 self.inspect_interval_citation(*citation);
+                return;
+            }
+            Action::AttachTriageChange(target) => {
+                self.attach_triage_change(*target);
                 return;
             }
             Action::AttachCpuChange(target) => {
@@ -2238,6 +2244,7 @@ impl PageState {
                 | Attachment::SyscallPair { .. }
                 | Attachment::LogChange { .. }
                 | Attachment::CpuChange { .. }
+                | Attachment::TriageChange { .. }
                 | Attachment::CpuProfile { .. }
                 | Attachment::HealthLog { .. }
                 | Attachment::LogEntry { .. }
@@ -2289,6 +2296,7 @@ impl PageState {
                 Attachment::SyscallPair { .. } => "Remove syscall evidence pair",
                 Attachment::LogChange { .. } => "Remove log change",
                 Attachment::CpuChange { .. } => "Remove CPU change",
+                Attachment::TriageChange { .. } => "Remove triage change",
                 _ => "Remove attached output",
             };
             fields.push(KeyedView::new(
@@ -3066,6 +3074,9 @@ impl PageState {
         self.citation_fields(id, app, ctx, &mut fields);
         self.syscall_alias_fields(id, app, ctx, &mut fields);
         self.evidence_fields(id, app, ctx, idle, &mut fields);
+        if let Some(target) = app.triage_change_target() {
+            fields.push(target.button(ctx));
+        }
         if let Some(target) = app.cpu_change_target() {
             fields.push(target.button(ctx));
         }

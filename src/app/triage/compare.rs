@@ -1,5 +1,8 @@
 use super::*;
-use crate::app::openrouter_assistance::{clip, triage_changes::Source};
+use crate::app::openrouter_assistance::{
+    clip,
+    triage_changes::{Selection, Source},
+};
 use std::fmt::Write as _;
 use w11term::triage_comparison::{
     Change, Filter, ProcessIntervals, SIDES, check_complete, check_status, coverage_summary,
@@ -28,6 +31,44 @@ pub struct Comparison {
 }
 
 impl Panel {
+    pub(in crate::app) fn selected_change(&self) -> Option<Selection> {
+        if !self.open || self.pending.is_some() {
+            return None;
+        }
+        let view = self.comparison.as_ref()?;
+        let scope = view.model.scope();
+        Some(Selection {
+            scope,
+            index: view.selected?,
+            interval: view
+                .selected_interval
+                .filter(|_| scope == Scope::Processes && view.intervals_expanded),
+        })
+    }
+
+    pub(in crate::app) fn change_metric(&self, selection: Selection) -> Option<String> {
+        if self.selected_change()? != selection {
+            return None;
+        }
+        let model = &self.comparison.as_ref()?.model;
+        let change = model.changes().get(selection.index)?;
+        if let Some(n) = selection.interval {
+            let before = model.process_intervals(change, 0)?;
+            let after = model.process_intervals(change, 1)?;
+            if n == 0 || n > before.reported.max(after.reported) {
+                return None;
+            }
+            return Some(format!(
+                "pidstat interval {n} · Before {} · After {} · {} · {}",
+                review_intervals::reading(&before, n),
+                review_intervals::reading(&after, n),
+                before.coverage_label("Before"),
+                after.coverage_label("After")
+            ));
+        }
+        Some(model.change_measurement(change))
+    }
+
     pub(in crate::app) fn matches_pair(&self, source: &Source) -> bool {
         self.pending.is_none()
             && self

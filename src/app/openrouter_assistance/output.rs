@@ -157,6 +157,9 @@ impl PageState {
                 self.last_result = source.ordinal;
                 source.retain_reviewed(text);
             }
+            (CapturedOutput::TriageChange(extra), Attachment::TriageChange { triage_change }) => {
+                self.triage_changes.as_mut()?.approve(extra, triage_change);
+            }
             (CapturedOutput::CpuChange(extra), Attachment::CpuChange { cpu_change }) => {
                 self.cpu_comparison.as_mut()?.approve(extra, cpu_change);
             }
@@ -194,6 +197,7 @@ impl PageState {
                 | CapturedOutput::Syscall(_)
                 | CapturedOutput::LogChange(_)
                 | CapturedOutput::CpuChange(_)
+                | CapturedOutput::TriageChange(_)
                 | CapturedOutput::Cpu(_)
                 | CapturedOutput::HealthLog(_) => None,
             });

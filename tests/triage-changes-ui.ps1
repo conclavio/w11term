@@ -74,8 +74,47 @@ try {
         (Find-Element "Interval 2${dot}09:00:01${dot}20.0%${dot}PID 36${dot}pidstat output line 4") -and
         !(Find-Element "Interval 1${dot}08:59:59${dot}40.0%${dot}PID 32${dot}pidstat output line 3")
     }
+    $attach = 'Attach selected triage change'
+    if (Find-Element 'Attach selected process interval' $button) { throw 'Repeated an approved interval' }
+    Select-NativeComboItem 'Triage comparison view' 'Disk devices' -Close
+    $null = Wait-Until 'local disk identity and follow-up attachment are available' {
+        (Find-Element 'private-volume 2 85') -and (Find-Element $attach $button)
+    }
+    Click 'Review follow-up'
+    $null = Wait-Until 'question-only follow-up ready' { Find-Element 'Send reviewed request' $button }
+    Click $attach
+    $null = Wait-Until 'staging a measurement clears old approval and omits identifiers' {
+        $text = Get-Draft
+        $text -and $text.Contains('[triage-extra:1] iostat') -and !$text.Contains('private-volume') -and
+            !(Find-Element 'Send reviewed request' $button) -and !(Find-Element $attach $button)
+    }
+    Select-NativeComboItem 'Triage comparison view' 'Processes' -Close
+    Click 'Review follow-up'
+    $null = Wait-Until 'fresh review includes the additional measurement' { Find-Element 'Send reviewed request' $button }
+    [IO.File]::WriteAllText((Join-Path $State 'approved-change'), 'yes')
+    Click 'Send reviewed request'
+    $null = Wait-Until 'confirmed attachment' { Find-Element 'Attached triage change' }
+    Set-NativeExpansion 'Cited evidence' $true
+    Click 'Inspect attached triage change 1'
+    $null = Wait-Until 'the disk citation restores the local device without another attachment' {
+        (Find-Element 'private-volume 2 19') -and (Find-Element 'private-volume 2 85') -and
+            !(Find-Element $attach $button) -and !(Find-Element 'Inspect attached triage change 2' $button)
+    }
+    Click 'Inspect pidstat interval 2'
+    $null = Wait-Until 'initial interval link still works after attaching disk evidence' {
+        Find-Element '09:00:01 1000 36 20.0 render worker'
+    }
     Open-Report
     $null = Wait-Until 'reloading the same pair retires all prior links' {
         !(Find-Element 'Cited evidence') -and (Find-Element 'Source report unavailable')
+    }
+    Select-NativeComboItem 'Triage comparison view' 'Processes' -Close
+    Set-Field $filter 'newcomer'
+    $null = Wait-Until 'a process seen only in the second report' { Find-Element "After${dot}9.0%${dot}PID 101" }
+    Click ('Review comparison with OpenRouter' + [char]0x2026)
+    $null = Wait-Until 'missing observation cannot expose the filtered-out processes' {
+        $text = Get-Draft
+        $text -and $text.Contains('No matching reading') -and $text.Contains('newcomer') -and
+            !$text.Contains('root worker') -and !$text.Contains('render worker')
     }
 } finally { Close-FixtureApp $app }

@@ -4,6 +4,10 @@ use super::*;
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeSet, sync::Weak};
 use w11term::triage_comparison::Scope;
+mod extra;
+pub(super) use extra::Extra;
+pub(in crate::app) use extra::Selection;
+pub use extra::Target;
 
 #[derive(Clone)]
 struct Row {
@@ -19,6 +23,7 @@ pub(in crate::app) struct Source {
     swapped: bool,
     scope: Scope,
     rows: Vec<Row>,
+    last_extra: usize,
 }
 
 impl Source {
@@ -28,6 +33,7 @@ impl Source {
             swapped,
             scope,
             rows: Vec::new(),
+            last_extra: 0,
         }
     }
 
@@ -90,14 +96,17 @@ pub struct Citation {
     sequence: u64,
     turns: usize,
     number: usize,
-    interval: Option<usize>,
+    selection: Selection,
+    extra: bool,
 }
 
 impl Citation {
     pub(super) fn label(self) -> String {
-        match self.interval {
-            Some(n) => format!("pidstat interval {n}"),
-            None => format!("triage change {}", self.number),
+        match (self.extra, self.selection.interval) {
+            (true, Some(n)) => format!("attached pidstat interval {n} · change {}", self.number),
+            (true, None) => format!("attached triage change {}", self.number),
+            (false, Some(n)) => format!("pidstat interval {n}"),
+            (false, None) => format!("triage change {}", self.number),
         }
     }
 }
@@ -115,17 +124,42 @@ impl PageState {
         let (Some(source), Some(last)) = (self.linked_pair(app), self.turns.last()) else {
             return Vec::new();
         };
-        source
-            .cited(&last.reply.text)
+        let answer = &last.reply.text;
+        let link = |number, selection, extra| Citation {
+            tab,
+            sequence: self.sequence,
+            turns: self.turns.len(),
+            number,
+            selection,
+            extra,
+        };
+        let mut links = source
+            .cited(answer)
             .into_iter()
-            .map(|number| Citation {
-                tab,
-                sequence: self.sequence,
-                turns: self.turns.len(),
-                number,
-                interval: source.rows[number - 1].interval,
+            .map(|n| {
+                let row = &source.rows[n - 1];
+                link(
+                    n,
+                    Selection {
+                        scope: source.scope,
+                        index: row.index,
+                        interval: row.interval,
+                    },
+                    false,
+                )
             })
-            .collect()
+            .collect::<Vec<_>>();
+        for extra in self.triage_extras() {
+            if extra.approved && answer.contains(&format!("[triage-extra:{}]", extra.number)) {
+                links.push(link(extra.number, extra.selection, true));
+            }
+        }
+        links.sort_by_cached_key(|item| {
+            let tag = if item.extra { "triage-extra" } else { "triage" };
+            answer.find(&format!("[{tag}:{}]", item.number))
+        });
+        links.truncate(8);
+        links
     }
 }
 
@@ -136,13 +170,10 @@ impl TerminalApp {
             && page
                 .triage_citations(citation.tab, self)
                 .contains(&citation)
-            && let Some(source) = &page.triage_changes
         {
-            self.triage.focus_change(
-                source.scope,
-                source.rows[citation.number - 1].index,
-                citation.interval,
-            );
+            let selection = citation.selection;
+            self.triage
+                .focus_change(selection.scope, selection.index, selection.interval);
             if !self.triage.open {
                 self.reveal_report();
             }

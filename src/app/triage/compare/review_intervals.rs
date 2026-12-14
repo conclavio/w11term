@@ -2,7 +2,7 @@
 //! unreported intervals and real zero CPU readings.
 use super::*;
 
-fn reading(data: &ProcessIntervals<'_>, number: usize) -> String {
+pub(super) fn reading(data: &ProcessIntervals<'_>, number: usize) -> String {
     if number > data.reported {
         return OUTSIDE_INTERVALS.into();
     }

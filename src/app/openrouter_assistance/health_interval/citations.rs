@@ -90,6 +90,7 @@ impl PageState {
                         | CapturedOutput::Syscall(_)
                         | CapturedOutput::LogChange(_)
                         | CapturedOutput::CpuChange(_)
+                        | CapturedOutput::TriageChange(_)
                         | CapturedOutput::Cpu(_)
                         | CapturedOutput::HealthLog(_) => None,
                     }),

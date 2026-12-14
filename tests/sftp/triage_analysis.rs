@@ -44,8 +44,16 @@ fn native_triage_comparison_links_require_the_reviewed_pair_and_order() {
     fs::write(dir.join("profiles.json"), br#"{"profiles":{}}"#).unwrap();
     for (filename, reading) in [("before.json", "36 20.0"), ("after.json", "88 105.0")] {
         let mut report = sample_report();
+        let busy = if filename == "before.json" { 19 } else { 85 };
+        let appeared = if filename == "before.json" {
+            ""
+        } else {
+            "09:00:02 0 101 9.0 newcomer\n"
+        };
+        report["collection"]["samples"][5]["stdout"]["text"] =
+            json!(format!("Device r/s %util\nprivate-volume 2 {busy}\n"));
         report["collection"]["samples"][4]["stdout"]["text"] = json!(format!(
-            "08:59:58 UID PID %CPU Command\n08:59:59 0 77 160.0 root worker\n08:59:59 1000 32 40.0 render worker\n09:00:01 1000 {reading} render worker\n09:00:02 0 77 150.0 root worker\n"
+            "08:59:58 UID PID %CPU Command\n08:59:59 0 77 160.0 root worker\n08:59:59 1000 32 40.0 render worker\n09:00:01 1000 {reading} render worker\n09:00:02 0 77 150.0 root worker\n{appeared}"
         ));
         fs::write(dir.join(filename), serde_json::to_vec(&report).unwrap()).unwrap();
     }
@@ -57,38 +65,60 @@ fn native_triage_comparison_links_require_the_reviewed_pair_and_order() {
     .unwrap();
     let root = dir.to_path_buf();
     let server = std::thread::spawn(move || {
-        let (mut client, _) = listener.accept().unwrap();
-        assert!(root.join("approved").is_file());
-        client
-            .set_read_timeout(Some(Duration::from_secs(5)))
-            .unwrap();
-        let (method, _, body) = receive(&mut client);
-        assert_eq!(method, "POST /api/v1/chat/completions HTTP/1.1");
-        let request: Value = serde_json::from_slice(&body).unwrap();
-        let turns = request["messages"].as_array().unwrap();
-        let text = turns[1]["content"].as_str().unwrap();
-        assert!(turns[0]["content"].as_str().unwrap().contains("[triage:N]"));
-        assert!(
-            text.contains("[triage:1] pidstat · render worker") && text.contains("+65.0 pp"),
-            "{text}"
-        );
-        for hidden in [
-            "root worker",
-            "private-",
-            "unrelated data",
-            "SHA256:fixture",
-            ".json",
-        ] {
-            assert!(!text.contains(hidden), "{hidden}");
+        let mut previous = Vec::new();
+        for approval in ["approved", "approved-change"] {
+            let (mut client, _) = listener.accept().unwrap();
+            assert!(root.join(approval).is_file());
+            client
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let (method, _, body) = receive(&mut client);
+            assert_eq!(method, "POST /api/v1/chat/completions HTTP/1.1");
+            let request: Value = serde_json::from_slice(&body).unwrap();
+            let turns = request["messages"].as_array().unwrap();
+            let text = turns[1]["content"].as_str().unwrap();
+            assert!(turns[0]["content"].as_str().unwrap().contains("[triage:N]"));
+            assert!(
+                text.contains("[triage:1] pidstat · render worker") && text.contains("+65.0 pp"),
+                "{text}"
+            );
+            for hidden in [
+                "root worker",
+                "private-",
+                "unrelated data",
+                "SHA256:fixture",
+                ".json",
+            ] {
+                assert!(!text.contains(hidden), "{hidden}");
+            }
+            assert!(text.contains("Before · Process observed in 2 of 3 reported intervals"));
+            assert!(text.contains("[triage:3] pidstat interval 2 · Before 20.0% (stdout line 4) · After 105.0% (stdout line 4)"));
+            assert!(
+                text.contains(
+                    "interval 3 · Before Process not observed · After Process not observed"
+                )
+            );
+            let reply = if previous.is_empty() {
+                previous = turns.clone();
+                "See [triage:1] [triage:3] [triage:01] [triage:1] [triage:999]"
+            } else {
+                assert_eq!(turns[..previous.len()], previous);
+                assert!(!request["messages"].to_string().contains("private-volume"));
+                let extra = turns[turns.len() - 2]["content"].as_str().unwrap();
+                assert!(
+                    extra.contains("[triage-extra:1] iostat · Peak device busy time")
+                        && extra.contains("Before 19.0%")
+                        && extra.contains("After 85.0%")
+                        && extra.contains("+66.0 pp"),
+                    "{extra}"
+                );
+                assert!(!extra.contains("worker") && !extra.contains("PID"));
+                assert_eq!(turns.last().unwrap()["content"], "Was this sustained?");
+                "Check both [triage:3] and [triage-extra:1] [triage-extra:1] [triage-extra:2]"
+            };
+            let body = json!({"choices":[{"message":{"content":reply}}]}).to_string();
+            write!(client,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
         }
-        assert!(text.contains("Before · Process observed in 2 of 3 reported intervals"));
-        assert!(text.contains("[triage:3] pidstat interval 2 · Before 20.0% (stdout line 4) · After 105.0% (stdout line 4)"));
-        assert!(
-            text.contains("interval 3 · Before Process not observed · After Process not observed")
-        );
-        let reply = "See [triage:1] [triage:3] [triage:01] [triage:1] [triage:999]";
-        let body = json!({"choices":[{"message":{"content":reply}}]}).to_string();
-        write!(client,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
     });
     super::super::drive_gui("triage-changes-ui.ps1", dir);
     server.join().unwrap();
