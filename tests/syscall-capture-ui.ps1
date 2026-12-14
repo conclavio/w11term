@@ -139,12 +139,16 @@ try {
     Select-NativeComboItem 'Syscall capture target' 'Attach to PID'
     Set-Field 'Linux process ID' '42'
     Set-Field 'Time limit (seconds)' '7'
+    $null = Wait-Until 'review stays visible while editing the time limit' {
+        Find-Element 'Review syscall capture' $button -Visible
+    }
     Click 'Review syscall capture'
     $null = Wait-Until 'attach review is bounded and does not enable EXITKILL' {
         $argsLine = Find-TraceText 'strace '
         $argsLine -and $argsLine.Current.Name.Contains('"-p","42"') -and
             !$argsLine.Current.Name.Contains('--kill-on-exit') -and
-            (Find-Element "PID 42${dot}/bin/sh") -and (Find-TraceText '7 seconds')
+            (Find-Element "PID 42${dot}/bin/sh" -Visible) -and (Find-TraceText '7 seconds') -and
+            (Find-Element $saveLabel $button -Visible)
     }
     if ([IO.File]::Exists($started)) { throw 'Review attached to the process' }
     Select-NativeComboItem 'Syscall capture target' 'Launch program'
@@ -252,6 +256,10 @@ try {
     $null = Wait-Until 'enter the trace output path' { [FixtureDialog]::SetFilename($dialog, $destination, 'syscall-trace.strace') }
     $null = Wait-Until 'confirm the trace output path' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'remote trace worker started' { [IO.File]::Exists($started) }
+    $null = Wait-Until 'the running trace has a visible progress indicator and Stop' {
+        (Find-Element 'Stop syscall capture' $button -Visible) -and
+            (Find-Element 'Syscall capture progress' -Visible)
+    }
     $null = Control @('focus-pane','--pane',"$local")
     Wait-Focus $local
     Run-Palette 'Diagnostics overview'

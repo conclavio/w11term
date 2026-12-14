@@ -4013,7 +4013,7 @@ For original captures, pass `--before-report PATH` or `--after-report PATH` to v
 
 ### Capture Linux syscalls
 
-In **More → Diagnostics → Syscall trace viewer → Capture over SSH…**, choose a connected Linux SSH pane and a trace target.
+In **More → Diagnostics → Syscall trace viewer → Capture over SSH…**, choose a connected Linux SSH pane and a trace target. Review stays at the top as you scroll. The reviewed target and limits appear first, with **Trace and save…** beside Review. While tracing, the progress bar and **Stop syscall capture** stay in view.
 
 - **Attach to PID** traces a running process for 1–60 seconds. Enter its Linux process ID, select a preset and limits, then choose **Review syscall capture**. Review reads the process identity without attaching. **Trace and save…** rechecks the executable and start time before attaching. Stop, timeout, the byte limit and disconnect detach the tracer. Tracing can slow the application and record sensitive data. Linux must permit tracing the target.
 - **Launch program** starts a new command with your executable, a JSON array of arguments and an optional working directory. Stop or a capture limit ends the launched workload.

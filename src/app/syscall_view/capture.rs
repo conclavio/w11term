@@ -170,6 +170,7 @@ pub(super) struct ViewState {
     inputs: Inputs,
     source: Option<Connection>,
     health_process: Option<(NonZeroU32, u64)>,
+    scroll_revision: u64,
     review: Option<Review>,
     stop: Option<SyscallCaptureStop>,
     settings_path: Option<PathBuf>,
@@ -319,6 +320,7 @@ impl TerminalApp {
                 }
                 match result {
                     Ok(Some(Outcome::Reviewed(source, plan))) => {
+                        page.capture.scroll_revision = page.capture.scroll_revision.wrapping_add(1);
                         page.capture.review = Some(Review {
                             source,
                             plan: *plan,
@@ -852,25 +854,63 @@ impl ViewState {
                         })),
                 )),
             ),
-            KeyedView::new(
-                "review",
-                Button::new()
-                    .is_enabled(
-                        idle && selected.is_some()
-                            && if attach {
-                                !self.inputs.pid.trim().is_empty()
-                            } else {
-                                !self.inputs.program.trim().is_empty()
-                            },
-                    )
-                    .on_click(ctx.callback(move |_| message(Action::Review(tab))))
-                    .content("Review syscall capture"),
-            ),
         ]);
+        if !idle {
+            header.push(KeyedView::new(
+                "progress",
+                ProgressBar::new()
+                    .automation_name("Syscall capture progress")
+                    .is_indeterminate(true),
+            ));
+        }
+        if self.stop.is_none() {
+            let can_review = selected.is_some()
+                && if attach {
+                    !self.inputs.pid.trim().is_empty()
+                } else {
+                    !self.inputs.program.trim().is_empty()
+                };
+            let review = Button::new()
+                .is_enabled(idle && can_review)
+                .on_click(ctx.callback(move |_| message(Action::Review(tab))))
+                .content("Review syscall capture");
+            let mut actions = vec![KeyedView::new("review", review)];
+            if let Some(review) = &self.review {
+                let valid = selected.is_some() && Some(review.source) == self.source;
+                actions.push(KeyedView::new(
+                    "save",
+                    Button::new()
+                        .is_enabled(idle && valid)
+                        .on_click(ctx.callback(move |_| message(Action::Choose(tab))))
+                        .content("Trace and save…"),
+                ));
+            }
+            header.push(KeyedView::new(
+                "actions",
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(8.0)
+                    .keyed_children(actions),
+            ));
+            if idle && self.review.is_none() && self.health_process.is_none() {
+                let hint = if selected.is_none() {
+                    "Select a connected Linux SSH pane."
+                } else if !can_review && attach {
+                    "Enter the process ID to review."
+                } else if !can_review {
+                    "Enter the executable to review."
+                } else {
+                    "Review checks the target and tools. Tracing starts after you choose a save location."
+                };
+                header.push(text("hint", hint));
+            }
+        }
+        // Bring the reviewed target into view once. Editing any field must
+        // invalidate the review without replacing the editor under the caret.
+        let mut body = Vec::new();
         if let Some(review) = &self.review {
             let plan = &review.plan;
-            let valid = selected.is_some() && Some(review.source) == self.source;
-            fields.extend([
+            body.extend([
                 text(
                     "endpoint",
                     safe_text(&format!(
@@ -907,34 +947,34 @@ impl ViewState {
                         serde_json::json!(&plan.strace_arguments)
                     )),
                 ),
-                KeyedView::new(
-                    "save",
-                    Button::new()
-                        .is_enabled(idle && valid)
-                        .on_click(ctx.callback(move |_| message(Action::Choose(tab))))
-                        .content("Trace and save…"),
-                ),
             ]);
-            if !valid {
-                fields.push(text(
+            if selected.is_none() && self.health_process.is_none() {
+                header.push(text(
                     "stale",
                     "Select an active SSH connection and review again.",
                 ));
             }
         }
+        body.extend(fields);
         Grid::new()
             .rows([GridLength::Auto, GridLength::Star(1.0)])
             .row_spacing(12.0)
             .margin(12.0)
-            .children((
-                StackPanel::new().spacing(8.0).keyed_children(header),
-                ScrollViewer::new().grid_row(1).content(
-                    StackPanel::new()
-                        .spacing(8.0)
-                        .max_width(760.0)
-                        .keyed_children(fields),
+            .keyed_children([
+                KeyedView::new(
+                    "capture-header",
+                    StackPanel::new().spacing(6.0).keyed_children(header),
                 ),
-            ))
+                KeyedView::new(
+                    format!("capture-body-{}", self.scroll_revision),
+                    ScrollViewer::new().grid_row(1).content(
+                        StackPanel::new()
+                            .spacing(8.0)
+                            .max_width(760.0)
+                            .keyed_children(body),
+                    ),
+                ),
+            ])
     }
 }
 

@@ -407,45 +407,57 @@ impl PageState {
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         let idle = self.pending.is_none();
-        let mut header = vec![
-            KeyedView::new(
-                "title",
-                StackPanel::new()
-                    .orientation(Orientation::Horizontal)
-                    .spacing(6.0)
-                    .children((
-                        if self.capture.open {
-                            let label = "Back to saved traces";
-                            title_tools::button(label)
-                                .is_enabled(idle)
-                                .on_click(ctx.callback(move |_| {
-                                    send(Action::Capture(capture::Action::Back(id)))
-                                }))
-                                .content(FontIcon::new().glyph("\u{e72b}"))
-                                .tooltip_with(title_tools::below(label))
-                        } else {
-                            View::empty()
-                        },
-                        TextBlock::new()
-                            .text(LABEL)
-                            .font_size(20.0)
-                            .vertical_alignment(VerticalAlignment::Center),
-                    )),
-            ),
-            KeyedView::new(
+        let mut header = vec![KeyedView::new(
+            "title",
+            StackPanel::new()
+                .orientation(Orientation::Horizontal)
+                .spacing(6.0)
+                .children((
+                    if self.capture.open {
+                        let label = "Back to saved traces";
+                        title_tools::button(label)
+                            .is_enabled(idle)
+                            .on_click(ctx.callback(move |_| {
+                                send(Action::Capture(capture::Action::Back(id)))
+                            }))
+                            .content(FontIcon::new().glyph("\u{e72b}"))
+                            .tooltip_with(title_tools::below(label))
+                    } else {
+                        View::empty()
+                    },
+                    TextBlock::new()
+                        .text(LABEL)
+                        .font_size(20.0)
+                        .vertical_alignment(VerticalAlignment::Center),
+                    if self.capture.open {
+                        let label = "Open syscall trace…";
+                        title_tools::button(label)
+                            .is_enabled(idle)
+                            .on_click(ctx.callback(move |_| send(Action::Open(id))))
+                            .content(FontIcon::new().glyph("\u{e838}"))
+                            .tooltip_with(title_tools::below(label))
+                    } else {
+                        View::empty()
+                    },
+                )),
+        )];
+        if !self.capture.open {
+            header.push(KeyedView::new(
                 "open",
                 Button::new()
                     .is_enabled(idle)
                     .on_click(ctx.callback(move |_| send(Action::Open(id))))
                     .content("Open syscall trace…"),
-            ),
-        ];
+            ));
+        }
         if let Some(status) = &self.status {
             header.push(KeyedView::new(
                 "status",
-                TextBlock::new()
-                    .text(status)
-                    .text_wrapping(TextWrapping::Wrap),
+                ScrollViewer::new().max_height(74.0).content(
+                    TextBlock::new()
+                        .text(status)
+                        .text_wrapping(TextWrapping::Wrap),
+                ),
             ));
         }
         if self.capture.open {
