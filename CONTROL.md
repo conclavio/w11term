@@ -4178,7 +4178,11 @@ The reply includes `pane`, `connection_generation`, `sampled_at`, and `stale`. I
 
 Each bucket keeps the largest measured read wait, write wait, and average queue depth for each block device in the optional `peaks.block_io.devices[].timing` object. The fields use the same units as snapshot timing. Missing readings remain gaps. Older history files open with the disk rates and busy time they captured.
 
-In **Inspect interval**, the CPU and RAM rows use the same 0–100% scale. Each column shows the two interval peaks. They can come from different samples in that interval. A dot means the reading is unavailable. A short bar on the bottom edge means zero. Hover to see both values and the local time of the last sample. Click either row or use the interval picker to select the column. The white underline marks the selection. **Use interval as baseline** adds a gold mark above that column and keeps it in place as you select another interval.
+In **Inspect interval**, CPU and RAM share a 0–100% scale. When rate samples are available, the network and disk plots line up below them. RX and TX share one scale, and reads and writes share another. Each pair scales to its highest reading in the window. A dot marks a missing measurement. A short bar on the bottom edge means zero. Each value is an interval peak, so two peaks in one column may have occurred at different times.
+
+Hover over any plot to see all the values for a column and the local time of its last sample. Click a column or use the interval picker to select it. The white underline marks the selection on each plot. **Use interval as baseline** adds a gold mark above that column.
+
+The viewer starts with the interface and disk that recorded the highest rate in either direction. If there are several, use the selector above each plot to switch sources. Interface indexes and disk sequences distinguish devices that reused a name. Switching keeps your selected interval and baseline. The measurements below the plots still cover every recorded source.
 
 In **Inspect interval**, **Logs around sample…** opens a five-minute window around the selected measurement on the matching SSH pane. System and service journals use the history's `boot_id` when it was recorded, and their saved log snapshots include that boot ID. Older histories use the time window across available boots. Docker logs use the same time window.
 

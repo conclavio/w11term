@@ -1,10 +1,14 @@
-//! A single demand-drawn CPU/RAM plot for a frozen history. Pointer inspection
-//! stays inside the chart. Only a click changes the interval in the report.
+//! Synchronized plots for a frozen history. Moving the pointer invalidates
+//! only the charts. Clicking changes the interval in the report.
 use super::*;
 use std::{cell::RefCell, rc::Rc};
 use windows_canvas::{
     Canvas, ColorF, DrawingSession, Invalidator, ParagraphAlignment, Rect, TextFormat, WordWrapping,
 };
+
+mod throughput;
+pub use throughput::ChartSource;
+pub(super) use throughput::Sources;
 
 const LABEL: &str = "CPU and RAM interval history";
 const LEFT: f32 = 36.0;
@@ -12,40 +16,99 @@ const HEADER: f32 = 20.0;
 const ROW: f32 = 24.0;
 const HEIGHT: f32 = HEADER + 2.0 * ROW + 4.0;
 
-struct Point {
-    time: String,
-    cpu: Option<u8>,
-    ram: Option<u8>,
+struct Plot {
+    labels: [&'static str; 2],
+    colors: [[u8; 3]; 2],
+    values: [[Option<u64>; 2]; SLOTS],
+    peak: u64,
+    percent: bool,
 }
 
-impl Point {
-    fn readout(&self) -> String {
-        let percent = |value: Option<u8>| value.map_or_else(|| "–".into(), |v| format!("{v}%"));
-        format!(
-            "{}    CPU {}    RAM {}",
-            self.time,
-            percent(self.cpu),
-            percent(self.ram)
-        )
+impl Plot {
+    fn utilization(window: &Window) -> Self {
+        Self {
+            labels: ["CPU", "RAM"],
+            colors: [[137, 195, 240], [93, 212, 178]],
+            values: window
+                .series(|s| Some([s.total.map(u64::from), s.memory.ram.map(u64::from)]))
+                .map(|point| point.unwrap_or_default()),
+            peak: 100,
+            percent: true,
+        }
+    }
+
+    fn rates(
+        labels: [&'static str; 2],
+        colors: [[u8; 3]; 2],
+        rates: [Option<(u64, u64)>; SLOTS],
+    ) -> Self {
+        let values = rates.map(|point| point.map(|(a, b)| [Some(a), Some(b)]).unwrap_or_default());
+        let peak = values
+            .iter()
+            .flatten()
+            .flatten()
+            .copied()
+            .max()
+            .unwrap_or(0);
+        Self {
+            labels,
+            colors,
+            values,
+            peak,
+            percent: false,
+        }
+    }
+
+    fn readings(&self, index: usize) -> [String; 2] {
+        std::array::from_fn(|i| {
+            let value = match self.values[index][i] {
+                None => "–".into(),
+                Some(n) if self.percent => format!("{n}%"),
+                Some(n) => format!("{}/s", bytes(n)),
+            };
+            format!("{} {value}", self.labels[i])
+        })
+    }
+
+    fn readout(&self, time: &str, index: usize, width: f32) -> String {
+        let [left, right] = self.readings(index);
+        // On narrow sidebars the common timestamp is already above the CPU plot.
+        let text = format!("{time}    {left}    {right}");
+        if !self.percent && text.chars().count() as f32 * 6.5 > width {
+            format!("{left}    {right}")
+        } else {
+            text
+        }
+    }
+
+    fn height(&self, value: u64) -> f32 {
+        if value == 0 {
+            return 1.;
+        }
+        (value as f32 / self.peak.max(1) as f32 * (ROW - 4.)).clamp(2., ROW - 4.)
     }
 }
 
 struct Scene {
-    points: Vec<Point>,
-    width: f32,
+    times: Vec<String>,
+    plots: [Option<Plot>; 3],
+    widths: [f32; 3],
     selected: usize,
     baseline: Option<usize>,
     hover: Option<usize>,
 }
 
 pub(super) fn view(
-    window: &Window,
+    loaded: &Loaded,
     inspection: Inspection,
     visit: &Arc<()>,
     ctx: &ViewContext<TerminalApp>,
 ) -> View {
     View::component::<Timeline>(Input {
-        window: window.clone(),
+        window: loaded.doc.window.clone(),
+        links: loaded.links.clone(),
+        disks: loaded.disks.clone(),
+        sources: loaded.sources,
         visit: visit.clone(),
         selected: inspection.selected,
         baseline: inspection.baseline,
@@ -56,6 +119,9 @@ pub(super) fn view(
 #[derive(Clone)]
 struct Input {
     window: Window,
+    links: Arc<[network::InterfaceId]>,
+    disks: Arc<[disk::Device]>,
+    sources: Sources,
     visit: Arc<()>,
     selected: usize,
     baseline: Option<usize>,
@@ -67,25 +133,29 @@ impl PartialEq for Input {
         Arc::ptr_eq(&self.visit, &other.visit)
             && self.selected == other.selected
             && self.baseline == other.baseline
+            && self.sources == other.sources
     }
 }
 
 struct Timeline {
     visit: Arc<()>,
+    sources: Sources,
+    link_names: Vec<String>,
+    disk_names: Vec<String>,
     scene: Rc<RefCell<Scene>>,
-    invalidator: Invalidator,
-    canvas: View,
+    invalidators: Rc<[Invalidator; 3]>,
+    canvases: [View; 3],
 }
 
 impl Component for Timeline {
     type Input = Input;
     type Message = ();
     fn create(input: &Input, _: &ComponentContext<Self>) -> Self {
-        let points = input
+        let times = input
             .window
             .intervals()
             .map(|(age, slot)| {
-                let time = slot.and_then(|s| s.last_sampled_at).map_or_else(
+                slot.and_then(|s| s.last_sampled_at).map_or_else(
                     || {
                         if age == 0 {
                             "Latest · No sample".into()
@@ -98,45 +168,53 @@ impl Component for Timeline {
                             .format("%H:%M:%S")
                             .to_string()
                     },
-                );
-                Point {
-                    time,
-                    cpu: slot.and_then(|s| s.total),
-                    ram: slot.and_then(|s| s.memory.ram),
-                }
+                )
             })
             .collect();
         let scene = Rc::new(RefCell::new(Scene {
-            points,
-            width: 0.0,
+            times,
+            plots: [
+                Some(Plot::utilization(&input.window)),
+                throughput::network_plot(input),
+                throughput::disk_plot(input),
+            ],
+            widths: [0.; 3],
             selected: input.selected,
             baseline: input.baseline,
             hover: None,
         }));
-        let painting = scene.clone();
-        let invalidator = Invalidator::default();
-        let format = RefCell::new(None);
-        let canvas = Canvas::invalidated(&invalidator, move |ctx| {
-            let mut scene = painting.borrow_mut();
-            scene.width = ctx.width;
-            let mut format = format.borrow_mut();
-            let format = match &*format {
-                Some(format) => format,
-                None => format.insert(
-                    TextFormat::new("Segoe UI", 12.0)?
-                        .with_paragraph_alignment(ParagraphAlignment::Center)
-                        .with_word_wrapping(WordWrapping::NoWrap),
-                ),
-            };
-            draw(ctx, &scene, format)
-        })
-        .on_error(|error| log::warn!("Drawing SSH Health history: {error:?}"))
-        .into();
+        let invalidators: Rc<[Invalidator; 3]> = Rc::default();
+        let canvases = std::array::from_fn(|band| {
+            if scene.borrow().plots[band].is_none() {
+                return View::empty();
+            }
+            let painting = scene.clone();
+            let format = RefCell::new(None);
+            Canvas::invalidated(&invalidators[band], move |ctx| {
+                let mut scene = painting.borrow_mut();
+                scene.widths[band] = ctx.width;
+                let mut format = format.borrow_mut();
+                let format = match &*format {
+                    Some(format) => format,
+                    None => format.insert(
+                        TextFormat::new("Segoe UI", 12.0)?
+                            .with_paragraph_alignment(ParagraphAlignment::Center)
+                            .with_word_wrapping(WordWrapping::NoWrap),
+                    ),
+                };
+                draw(ctx, &scene, band, format)
+            })
+            .on_error(|error| log::warn!("Drawing SSH Health history: {error:?}"))
+            .into()
+        });
         Self {
             visit: input.visit.clone(),
+            sources: input.sources,
+            link_names: input.links.iter().map(throughput::link_name).collect(),
+            disk_names: input.disks.iter().map(throughput::disk_name).collect(),
             scene,
-            invalidator,
-            canvas,
+            invalidators,
+            canvases,
         }
     }
 
@@ -150,21 +228,61 @@ impl Component for Timeline {
             state.selected = input.selected;
             state.baseline = input.baseline;
             state.hover = None;
+            if self.sources.link != input.sources.link {
+                state.plots[1] = throughput::network_plot(input);
+            }
+            if self.sources.disk != input.sources.disk {
+                state.plots[2] = throughput::disk_plot(input);
+            }
+            self.sources = input.sources;
         }
-        self.invalidator.invalidate();
+        for paint in self.invalidators.iter() {
+            paint.invalidate();
+        }
     }
 
     fn view(&self, input: &Input, _: &mut ViewContext<Self>) -> View {
+        let rates = |band: usize, kind: &str, names: &[String], source: ChartSource| {
+            let index = match source {
+                ChartSource::Network(i) | ChartSource::Disk(i) => i,
+            };
+            let state = self.scene.borrow();
+            let Some(plot) = &state.plots[band] else {
+                return View::empty();
+            };
+            let [a, b] = plot.readings(input.selected);
+            let label = format!("{kind} interval history · {} · {a} · {b}", names[index]);
+            StackPanel::new().spacing(3.).children((
+                throughput::picker(input, names, source),
+                self.chart(input, band, &label),
+            ))
+        };
+        StackPanel::new().spacing(5.).children((
+            self.chart(input, 0, LABEL),
+            input.sources.link.map_or_else(View::empty, |i| {
+                rates(1, "Network", &self.link_names, ChartSource::Network(i))
+            }),
+            input.sources.disk.map_or_else(View::empty, |i| {
+                rates(2, "Disk", &self.disk_names, ChartSource::Disk(i))
+            }),
+        ))
+    }
+}
+
+impl Timeline {
+    fn chart(&self, input: &Input, band: usize, label: &str) -> View {
         let inspect = || {
             let scene = self.scene.clone();
-            let redraw = self.invalidator.clone();
+            let redraw = self.invalidators.clone();
             move |x: Option<f64>| {
                 let mut state = scene.borrow_mut();
-                let index = x.and_then(|x| hit(state.width, x));
+                let index = x.and_then(|x| hit(state.widths[band], x));
                 if state.hover != index {
                     state.hover = index;
                     drop(state);
-                    redraw.invalidate();
+                    for paint in redraw.iter() {
+                        paint.invalidate();
+                    }
                 }
             }
         };
@@ -175,19 +293,19 @@ impl Component for Timeline {
         Border::new()
             .height(f64::from(HEIGHT))
             .background(Color::rgb(25, 28, 33))
-            .automation_name(LABEL)
+            .automation_name(label)
             .on_pointer_moved(move |p: PointerEventInfo| hover(Some(p.x)))
             .on_pointer_exited(move |_| exit(None))
             .on_pointer_pressed(input.sender.callback(move |p: PointerEventInfo| {
                 if p.is_left_button_pressed
                     && p.y >= f64::from(HEADER)
-                    && let Some(index) = hit(scene.borrow().width, p.x)
+                    && let Some(index) = hit(scene.borrow().widths[band], p.x)
                 {
                     return Message::Health(Action::SavedHistoryInterval(visit.clone(), index));
                 }
                 Message::ControlIdle
             }))
-            .content(self.canvas.clone())
+            .content(self.canvases[band].clone())
     }
 }
 
@@ -202,26 +320,31 @@ fn hit(width: f32, x: f64) -> Option<usize> {
 fn draw(
     ctx: &DrawingSession<'_>,
     scene: &Scene,
+    band: usize,
     format: &TextFormat,
 ) -> windows_canvas::Result<()> {
     let rgb =
         |r: u8, g: u8, b: u8| ColorF::new(r as f32 / 255., g as f32 / 255., b as f32 / 255., 1.);
     ctx.clear(rgb(25, 28, 33));
-    if scene.width <= LEFT {
+    let width = scene.widths[band];
+    let Some(plot) = &scene.plots[band] else {
+        return Ok(());
+    };
+    if width <= LEFT {
         return Ok(());
     }
     let brush = ctx.create_solid_brush(ColorF::WHITE)?;
     let highlight = scene.hover.unwrap_or(scene.selected);
     ctx.draw_text(
-        &scene.points[highlight].readout(),
+        &plot.readout(&scene.times[highlight], highlight, width),
         format,
-        &Rect::from_xywh(4., 0., scene.width - 4., HEADER),
+        &Rect::from_xywh(4., 0., width - 4., HEADER),
         &brush,
     );
-    let cpu = rgb(137, 195, 240);
-    let ram = rgb(93, 212, 178);
-    for (label, color, top) in [("CPU", cpu, HEADER), ("RAM", ram, HEADER + ROW)] {
-        brush.set_color(color);
+    let colors = plot.colors.map(|[r, g, b]| rgb(r, g, b));
+    for (i, label) in plot.labels.iter().enumerate() {
+        let top = HEADER + ROW * i as f32;
+        brush.set_color(colors[i]);
         ctx.draw_text(
             label,
             format,
@@ -229,8 +352,8 @@ fn draw(
             &brush,
         );
     }
-    let step = (scene.width - LEFT) / SLOTS as f32;
-    for (i, point) in scene.points.iter().enumerate() {
+    let step = (width - LEFT) / SLOTS as f32;
+    for (i, point) in plot.values.iter().enumerate() {
         let left = LEFT + step * i as f32;
         let rect =
             |y: f32, height: f32| Rect::from_xywh(left, y, (step - 1.).max(step * 0.5), height);
@@ -238,11 +361,11 @@ fn draw(
             brush.set_color(rgb(52, 63, 76));
             ctx.fill_rect(&rect(HEADER, ROW * 2.), &brush);
         }
-        for (metric, color, top) in [(point.cpu, cpu, HEADER), (point.ram, ram, HEADER + ROW)] {
+        for (row, &metric) in point.iter().enumerate() {
+            let top = HEADER + ROW * row as f32;
             if let Some(value) = metric {
-                let height = (f32::from(value) * (ROW - 4.) / 100.)
-                    .clamp(if value == 0 { 1. } else { 2. }, ROW - 4.);
-                brush.set_color(color);
+                let height = plot.height(value);
+                brush.set_color(colors[row]);
                 ctx.fill_rect(&rect(top + ROW - 2. - height, height), &brush);
             } else {
                 let size = step.min(2.);
@@ -296,43 +419,78 @@ mod tests {
         }
         unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok() }.unwrap();
         let _apartment = Apartment;
+        let rates =
+            std::array::from_fn(|i| (i != 1).then_some((4096, if i == 0 { 0 } else { 3072 })));
         let scene = Scene {
-            width: 276.,
-            points: (0..SLOTS)
-                .map(|index| Point {
-                    time: "12:34:00".into(),
-                    cpu: (index != 1).then_some(100),
-                    ram: (index != 1).then_some(if index == 0 { 0 } else { 75 }),
-                })
-                .collect(),
+            times: vec!["12:34:00".into(); SLOTS],
+            widths: [276.; 3],
+            plots: [
+                Some(Plot {
+                    labels: ["CPU", "RAM"],
+                    colors: [[137, 195, 240], [93, 212, 178]],
+                    values: std::array::from_fn(|i| {
+                        [
+                            (i != 1).then_some(100),
+                            (i != 1).then_some(if i == 0 { 0 } else { 75 }),
+                        ]
+                    }),
+                    peak: 100,
+                    percent: true,
+                }),
+                Some(Plot::rates(
+                    ["RX", "TX"],
+                    [[119, 199, 254], [255, 190, 110]],
+                    rates,
+                )),
+                Some(Plot::rates(
+                    ["Read", "Write"],
+                    [[172, 161, 245], [102, 213, 194]],
+                    rates,
+                )),
+            ],
             selected: SLOTS - 1,
             baseline: Some(0),
             hover: Some(1),
         };
-        assert!(scene.points[0].readout().contains("RAM 0%"));
-        assert!(scene.points[1].readout().contains("RAM –"));
+        assert!(
+            scene.plots[0]
+                .as_ref()
+                .unwrap()
+                .readout("12:34:00", 0, 276.)
+                .contains("RAM 0%")
+        );
+        assert!(
+            scene.plots[0]
+                .as_ref()
+                .unwrap()
+                .readout("12:34:00", 1, 276.)
+                .contains("RAM –")
+        );
         let device = windows_canvas::GpuDevice::new_or_warp().unwrap();
         let target = device.create_render_target(414, 108).unwrap();
         let format = TextFormat::new("Segoe UI", 12.).unwrap();
-        target
-            .draw(|ctx| {
-                crate::native_drawing::NativeDrawing::new(ctx)?.set_dpi(144.);
-                draw(ctx, &scene, &format)
-            })
-            .unwrap();
-        let pixels = target.read_pixels().unwrap();
-        let rgb = |x: usize, y: usize| {
-            let i = (y * 414 + x) * 4;
-            [pixels[i + 2], pixels[i + 1], pixels[i]]
-        };
-        assert_eq!(rgb(60, 31), [255, 207, 118]);
-        assert_eq!(rgb(60, 42), [137, 195, 240]);
-        assert_eq!(rgb(60, 87), [25, 28, 33]);
-        assert_eq!(rgb(60, 98), [93, 212, 178]);
-        assert_eq!(rgb(76, 49), [132, 149, 167]);
-        assert_eq!(rgb(76, 85), [132, 149, 167]);
-        assert_eq!(rgb(405, 42), [137, 195, 240]);
-        assert_eq!(rgb(405, 87), [93, 212, 178]);
-        assert_eq!(rgb(405, 105), [255, 255, 255]);
+        for (band, plot) in scene.plots.iter().enumerate() {
+            let [first, second] = plot.as_ref().unwrap().colors;
+            target
+                .draw(|ctx| {
+                    crate::native_drawing::NativeDrawing::new(ctx)?.set_dpi(144.);
+                    draw(ctx, &scene, band, &format)
+                })
+                .unwrap();
+            let pixels = target.read_pixels().unwrap();
+            let rgb = |x: usize, y: usize| {
+                let i = (y * 414 + x) * 4;
+                [pixels[i + 2], pixels[i + 1], pixels[i]]
+            };
+            assert_eq!(rgb(60, 31), [255, 207, 118]);
+            assert_eq!(rgb(60, 42), first);
+            assert_eq!(rgb(60, 87), [25, 28, 33]);
+            assert_eq!(rgb(60, 98), second);
+            assert_eq!(rgb(76, 49), [132, 149, 167]);
+            assert_eq!(rgb(76, 85), [132, 149, 167]);
+            assert_eq!(rgb(405, 42), first);
+            assert_eq!(rgb(405, 87), second);
+            assert_eq!(rgb(405, 105), [255, 255, 255]);
+        }
     }
 }

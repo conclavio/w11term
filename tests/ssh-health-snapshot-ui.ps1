@@ -599,6 +599,29 @@ try {
     $null = Wait-Until 'interval inspection initially shows the latest readings' {
         (Find-Element 'CPU and RAM interval history') -and (Find-Element "RAM used${dot}25%")
     }
+    $gap = [char]0x2013
+    $linkChart = "Network interval history${dot}eth0${dot}Interface index 12${dot}"
+    $disk21 = "nvme0n1${dot}Device 259:0${dot}Sequence 21"
+    $disk22 = "nvme0n1${dot}Device 259:0${dot}Sequence 22"
+    $diskChart = "Disk interval history${dot}"
+    $null = Wait-Until 'the busiest disk and network are aligned with the utilization plot' {
+        $cpu = Find-Element 'CPU and RAM interval history'
+        $rx = Find-Element ($linkChart + "RX 8.0 KiB/s${dot}TX 0 B/s")
+        $read = Find-Element ($diskChart + $disk22 + "${dot}Read 4.0 KiB/s${dot}Write 0 B/s")
+        if (!$cpu -or !$rx -or !$read) { return $false }
+        $box = $cpu.Current.BoundingRectangle
+        foreach ($plot in @($rx, $read)) {
+            $bounds = $plot.Current.BoundingRectangle
+            if ($box.Width -le 0 -or [Math]::Abs($bounds.Left - $box.Left) -gt 1 -or
+                [Math]::Abs($bounds.Width - $box.Width) -gt 1) { return $false }
+        }
+        return $true
+    }
+    Select-NativeComboItem 'Timeline disk device' $disk21 -Close
+    $null = Wait-Until 'a different device at the same number has a gap in the latest interval' {
+        (Find-Element ($diskChart + $disk21 + "${dot}Read $gap${dot}Write $gap")) -and
+            (Find-Element "RAM used${dot}25%")
+    }
     $selector = 'SSH Health history interval'
     $olderLabel = $olderTime.ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz', $invariant)
     Select-NativeComboItem $selector "10 s before latest${dot}$olderLabel" -Close
@@ -609,6 +632,8 @@ try {
             (Find-Element "I/O some${dot}9.75%")
     }
     $null = Wait-Until 'the same interval distinguishes device identities and known zero rates' {
+        (Find-Element ($linkChart + "RX 4.0 KiB/s${dot}TX 0 B/s")) -and
+            (Find-Element ($diskChart + $disk21 + "${dot}Read 2.0 KiB/s${dot}Write 0 B/s")) -and
         (Find-Element "eth0${dot}Interface index 12") -and
             (Find-Element "RX 4.0 KiB/s${dot}TX 0 B/s") -and
             (Find-Element "nvme0n1${dot}Device 259:0${dot}Sequence 21") -and
@@ -616,6 +641,8 @@ try {
     }
     Select-NativeComboItem $selector "5 s before latest${dot}No sample" -Close
     $null = Wait-Until 'a missing interval clears earlier metrics' {
+        (Find-Element ($linkChart + "RX $gap${dot}TX $gap")) -and
+            (Find-Element ($diskChart + $disk21 + "${dot}Read $gap${dot}Write $gap")) -and
         (Find-Element 'No readings were recorded in this interval.') -and !(Find-Element "RAM used${dot}74%")
     }
     Invoke-Button (Get-NativeMenuAction 'Jump to peak' "Read wait nvme0n1${dot}20.000 ms" -VisibleItem)
@@ -632,8 +659,10 @@ try {
     Click-HealthSnapshot 'Use interval as baseline'
     $latestLabel = $latestTime.ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz', $invariant)
     Select-NativeComboItem $selector "Latest${dot}$latestLabel" -Close
+    Select-NativeComboItem 'Timeline disk device' $disk22 -Close
     $minus = [char]0x2212
     $null = Wait-Until 'an interval baseline shows signed percentage point and throughput changes' {
+        (Find-Element ($diskChart + $disk22 + "${dot}Read 4.0 KiB/s${dot}Write 0 B/s")) -and
         (Find-Element "Baseline${dot}$olderStamp") -and
             (Find-Element "RAM used${dot}Before 74%${dot}After 25%${dot}Change ${minus}49 pp") -and
             (Find-Element "I/O some${dot}Before 9.75%${dot}After 2.50%${dot}Change ${minus}7.25 pp") -and

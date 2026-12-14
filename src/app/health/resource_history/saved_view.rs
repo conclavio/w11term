@@ -19,6 +19,7 @@ mod logs;
 pub(in crate::app::health) mod oom_budget;
 mod peaks;
 mod timeline;
+pub use timeline::ChartSource;
 mod victims_view;
 pub(in crate::app::health) use logs::Request as LogRequest;
 
@@ -43,6 +44,7 @@ pub struct Loaded {
     cores: Arc<[u32]>,
     links: Arc<[network::InterfaceId]>,
     disks: Arc<[disk::Device]>,
+    sources: timeline::Sources,
     peaks: Arc<[peaks::Jump]>,
     oom: oom::Evidence,
     bundled_journal: Option<BundledJournal>,
@@ -121,6 +123,7 @@ impl Loaded {
         let cores = unique(slots.clone().flat_map(|slot| slot.cores.keys()));
         let links = unique(slots.clone().flat_map(|slot| slot.network.keys()));
         let disks = unique(slots.flat_map(|slot| slot.block.keys()));
+        let sources = timeline::Sources::busiest(&doc.window, &links, &disks);
         let peaks = peaks::catalog(&doc.window);
         let oom = oom::Evidence::new(
             doc.endpoint.label(),
@@ -139,6 +142,7 @@ impl Loaded {
             cores,
             links,
             disks,
+            sources,
             peaks,
             oom,
             bundled_journal,
@@ -213,14 +217,9 @@ impl Loaded {
             .map(|(index, (name, open))| {
                 let content = match (*open, index) {
                     (false, _) => View::empty(),
-                    (true, 0) => interval::view(
-                        &self.doc.window,
-                        inspection,
-                        &self.peaks,
-                        export_idle,
-                        (visit, connection),
-                        ctx,
-                    ),
+                    (true, 0) => {
+                        interval::view(self, inspection, export_idle, (visit, connection), ctx)
+                    }
                     (true, VICTIMS_SECTION) => self
                         .bundled_journal
                         .as_ref()
@@ -653,6 +652,26 @@ impl TerminalApp {
             && let Some(flag) = expanded.get_mut(section)
         {
             *flag = open;
+        }
+    }
+
+    pub(in crate::app::health) fn select_saved_history_source(
+        &mut self,
+        visit: &Arc<()>,
+        source: ChartSource,
+    ) {
+        if let Some(saved::ViewState::History(State::Ready {
+            visit: current,
+            loaded,
+            expanded,
+            ..
+        })) = &mut self.health.saved
+            && Arc::ptr_eq(current, visit)
+            && expanded[0]
+        {
+            loaded
+                .sources
+                .choose(source, loaded.links.len(), loaded.disks.len());
         }
     }
 

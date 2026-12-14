@@ -10,14 +10,13 @@ pub(super) use review::review_evidence;
 const SELECTOR: &str = "SSH Health history interval";
 
 pub(super) fn view(
-    window: &Window,
+    loaded: &Loaded,
     inspection: Inspection,
-    peaks: &Arc<[peaks::Jump]>,
     export_idle: bool,
     (visit, source): (&Arc<()>, Option<Connection>),
     ctx: &ViewContext<TerminalApp>,
 ) -> View {
-    let intervals: Vec<_> = window.intervals().collect();
+    let intervals: Vec<_> = loaded.doc.window.intervals().collect();
     let labels: Vec<_> = intervals
         .iter()
         .map(|&(age, slot)| {
@@ -99,7 +98,7 @@ pub(super) fn view(
             .column_spacing(5.0)
             .children((
                 selector,
-                peaks::button(peaks, visit, ctx),
+                peaks::button(&loaded.peaks, visit, ctx),
                 baseline_button(baseline.is_some(), current.is_some(), visit, ctx),
                 title_tools::button(review_label)
                     .grid_column(3)
@@ -122,7 +121,7 @@ pub(super) fn view(
                             })),
                     ),
             )),
-        timeline::view(window, inspection, visit, ctx),
+        timeline::view(loaded, inspection, visit, ctx),
         baseline.map_or_else(View::empty, |_| {
             comparison_tools(changes_only, export_idle, visit, ctx)
         }),
