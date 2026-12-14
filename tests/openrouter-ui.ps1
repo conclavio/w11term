@@ -779,7 +779,7 @@ function Review-LogComparison {
         if ($seed.Contains($excluded)) { throw "Log review unexpectedly included '$excluded'" }
     }
     Confirm-NoRequest 9
-    $edited = $seed.Replace("`r`n", "`r").Replace("`n", "`r").Replace('redact-log-secret', '[redacted]')
+    $edited = $seed.Replace("`r`n", "`r").Replace("`n", "`r").Replace('redact-log-secret', '[redacted]').Replace('[after:1]', '')
     Set-Field $preview $edited
     Click 'Review OpenRouter request'
     $null = Wait-Until 'the edited log evidence is ready to send' { Find-Element 'Send reviewed request' $button }
@@ -787,8 +787,31 @@ function Review-LogComparison {
     [IO.File]::WriteAllText((Join-Path $State 'approved-log-comparison'), $edited.Replace("`r", "`n"))
     Click 'Send reviewed request'
     $null = Wait-Until 'the reply leaves the filtered comparison and expanded row visible' {
-        (Find-Element 'reviewed the SSH log comparison') -and (Find-Element $firstLines) -and (Find-Element $page)
+        (Find-Element "Cited evidence${dot}2") -and (Find-Element $firstLines) -and (Find-Element $page)
     }
+    Set-Field 'Ask a follow-up' 'Keep this question while inspecting the source'
+    Set-NativeExpansion 'Cited evidence' $true
+    Click 'Inspect reviewed Before log line 3'
+    $null = Wait-Until 'Before opens the first occurrence on the reviewed side' {
+        (Find-Element 'Opened at line 3') -and (Find-Element 'Next occurrence of compared message' $button)
+    }
+    Click 'Return to SSH log comparison'
+    $null = Wait-Until 'the filtered log and draft survive inspection' {
+        (Find-Element $firstLines) -and (Find-Element $page) -and
+            (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -eq 'Keep this question while inspecting the source'
+    }
+    Click 'Swap Before and After logs'
+    $null = Wait-Until 'the sidebar changes capture order again' {
+        Find-Element "Frequency changed${dot}Before 1${dot}After 2${dot}Change +1"
+    }
+    Set-NativeExpansion 'Cited evidence' $true
+    Click 'Inspect reviewed After log line 2'
+    $null = Wait-Until 'After still references the source reviewed as After' {
+        (Find-Element 'Opened at line 2') -and !(Find-Element 'Next occurrence of compared message' $button)
+    }
+    Click 'Return to SSH log comparison'
+    $null = Wait-Until 'the comparison returned' { Find-Element $page }
+    Set-Field 'Ask a follow-up' ''
 }
 
 function Review-WatchComparison {

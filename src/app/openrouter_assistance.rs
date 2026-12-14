@@ -22,6 +22,7 @@ mod find;
 mod health_interval;
 mod library;
 mod link;
+mod log_comparison;
 mod logs;
 mod matches;
 mod models;
@@ -86,6 +87,7 @@ pub enum Action {
     InspectCpu(cpu::Citation),
     AttachCpu(cpu::Target),
     InspectOutput(output::Target),
+    InspectComparedLog(log_comparison::Citation),
     InspectSyscall(syscalls::Citation),
     AttachSyscall(syscalls::Target),
     Opinion(TabId, opinion::Action),
@@ -256,6 +258,7 @@ enum Evidence {
         pane: Option<(u64, u64)>,
         text: String,
     },
+    LogComparison(log_comparison::Source, String),
     Text(String),
     Command {
         pane: (u64, u64),
@@ -288,6 +291,7 @@ impl Evidence {
                 .ok_or("That CPU profile frame is unavailable."),
             Self::Text(text)
             | Self::LogEntry { text, .. }
+            | Self::LogComparison(_, text)
             | Self::Report(_, text)
             | Self::Interval(_, _, text)
             | Self::Command { text, .. }
@@ -433,6 +437,7 @@ pub(super) struct PageState {
     health_history: std::sync::Weak<()>,
     interval_source: Option<health_interval::Source>,
     syscall_source: Option<syscalls::Source>,
+    compared_logs: Option<log_comparison::Source>,
     cpu_source: Option<cpu::Source>,
     log_source: Option<u64>,
     output_source: Option<output::Source>,
@@ -840,10 +845,17 @@ impl TerminalApp {
 
     pub(super) fn review_log_comparison_with_openrouter(
         &mut self,
+        model: &Arc<w11term::ssh::health::log_snapshot::comparison::Comparison>,
+        sides: [usize; 2],
         evidence: String,
         ctx: &ComponentContext<Self>,
     ) {
-        self.show_openrouter(Task::LogComparison, Evidence::Text(evidence), ctx);
+        let source = log_comparison::Source::new(model, sides, &evidence);
+        self.show_openrouter(
+            Task::LogComparison,
+            Evidence::LogComparison(source, evidence),
+            ctx,
+        );
     }
 
     pub(super) fn review_watch_comparison_with_openrouter(
@@ -945,6 +957,10 @@ impl TerminalApp {
         page.source_tab = match &mut evidence {
             Evidence::CpuProfile(profile, _) => {
                 page.cpu_source = Some(cpu::Source::new(profile));
+                None
+            }
+            Evidence::LogComparison(source, _) => {
+                page.compared_logs = Some(source.clone());
                 None
             }
             Evidence::LogEntry { view, .. } => {
@@ -1156,6 +1172,10 @@ impl TerminalApp {
             }
             Action::InspectInterval(citation) => {
                 self.inspect_interval_citation(*citation);
+                return;
+            }
+            Action::InspectComparedLog(citation) => {
+                self.inspect_compared_log(*citation, ctx);
                 return;
             }
             Action::InspectSyscall(citation) => {

@@ -1,6 +1,10 @@
-use super::{Browser, Capture, Group, Row, Scope};
+use super::{
+    Browser, Capture, Comparison, ComponentContext, EntryTarget, Group, Row, Scope, State,
+    TerminalApp, inventory, saved,
+};
 use crate::app::openrouter_assistance::clip;
 use std::fmt::Write as _;
+use std::sync::{Arc, Weak};
 use w11term::diagnostic_text::safe_text;
 
 const MAX_REVIEW_ROWS: usize = 8;
@@ -106,10 +110,17 @@ fn write_row(
         .unwrap_or("First-entry timing changed");
     let expanded = if selected { " · Expanded" } else { "" };
     let _ = writeln!(output, "Row {position} · {change}{expanded}");
-    let _ = writeln!(
+    let _ = write!(
         output,
-        "Before {before_count} · After {after_count} · First lines Before {before_line}, After {after_line}"
+        "Before {before_count} · After {after_count} · First lines Before {before_line}, After {after_line} ·"
     );
+    for (name, side) in [("before", before), ("after", after)] {
+        let line = row.occurrences.first[side];
+        if line > 0 {
+            let _ = write!(output, " [{name}:{line}]");
+        }
+    }
+    output.push('\n');
     if timing && let Some(first) = row.occurrences.first_timing([before, after]) {
         let _ = writeln!(
             output,
@@ -129,6 +140,60 @@ fn quoted_message(message: &str) -> String {
         safe.push('…');
     }
     format!("{safe:?}")
+}
+
+impl TerminalApp {
+    fn reviewed_log_browser(&self, model: &Weak<Comparison>) -> Option<&Browser> {
+        let saved::ViewState::LogComparison(State::Ready(browser)) = self.health.saved.as_ref()?
+        else {
+            return None;
+        };
+        (self.health.open
+            && browser.pending.is_none()
+            && Weak::ptr_eq(model, &Arc::downgrade(&browser.model)))
+        .then_some(browser)
+    }
+
+    pub(in crate::app) fn has_reviewed_logs(&self, model: &Weak<Comparison>) -> bool {
+        self.reviewed_log_browser(model).is_some()
+    }
+
+    pub(in crate::app) fn open_reviewed_log(
+        &mut self,
+        model: &Weak<Comparison>,
+        side: usize,
+        line: usize,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let Some(browser) = self.reviewed_log_browser(model) else {
+            return;
+        };
+        let Some(mut entry) = browser.entry(&browser.visit, EntryTarget::Complete, side) else {
+            return;
+        };
+        entry.number = Some(line);
+        // Preserve occurrence navigation when this message is still on the
+        // loaded page. An intervening page or filter change never redirects a link.
+        if let Some(row) = browser
+            .page
+            .rows
+            .iter()
+            .find(|row| row.occurrences.first[side] == line)
+        {
+            entry.occurrence = inventory::saved_log::Position::new(
+                row,
+                side,
+                entry.header.dropped,
+                browser.model.grouping.as_deref(),
+                false,
+            );
+        }
+        if let Some(saved::ViewState::LogComparison(State::Ready(browser))) =
+            self.health.saved.take()
+        {
+            self.inspect_saved_health_log(browser, entry, ctx);
+        }
+    }
 }
 
 #[cfg(test)]
