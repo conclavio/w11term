@@ -363,18 +363,13 @@ impl Reader {
                     .content(
                         StackPanel::new().spacing(4.0).children((
                             CheckBox::new()
-                                .is_checked(item.include)
+                                .is_checked(item.included())
                                 .is_enabled(idle)
                                 .automation_name(format!("Include chat message {}", index + 1))
                                 .on_is_checked_changed(ctx.callback(move |on| {
                                     event(id, Action::Include(ticket.clone(), index, on))
                                 }))
-                                .content(format!(
-                                    "{} · Message {} · {} bytes",
-                                    item.role(),
-                                    index + 1,
-                                    item.size()
-                                )),
+                                .content(item.caption(index)),
                             view.clone(),
                         )),
                     ),

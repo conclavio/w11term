@@ -1,6 +1,7 @@
 use super::*;
 use openrouter::webui::{self as api, Chat, Server, Title};
 
+mod excerpt;
 mod find;
 mod selection;
 mod view;
@@ -43,8 +44,14 @@ struct Reader {
 struct Quoted {
     user: bool,
     text: String,
-    include: bool,
+    quote: Quote,
     rendered: std::cell::OnceCell<View>,
+}
+
+enum Quote {
+    Omit,
+    Whole,
+    Excerpt(String),
 }
 
 impl Reader {
@@ -70,7 +77,7 @@ impl Reader {
                 text: display_safe(&item.text)
                     .replace("\r\n", "\n")
                     .replace('\r', "\n"),
-                include: false,
+                quote: Quote::Omit,
                 rendered: Default::default(),
             })
             .collect();
@@ -80,7 +87,7 @@ impl Reader {
                 break;
             }
             remaining -= message.size();
-            message.include = true;
+            message.quote = Quote::Whole;
         }
         Self {
             page: 0,
@@ -96,7 +103,7 @@ impl Reader {
     fn selection(&self) -> (usize, usize) {
         self.messages
             .iter()
-            .filter(|m| m.include)
+            .filter(|m| m.included())
             .fold((0, 0), |(n, size), m| (n + 1, size + m.size()))
     }
 
@@ -105,20 +112,45 @@ impl Reader {
             return None;
         }
         let mut text = String::new();
-        for m in self.messages.iter().filter(|m| m.include) {
-            let _ = write!(text, "{}\n{}\n\n", m.role(), m.text);
+        for m in self.messages.iter().filter(|m| m.included()) {
+            let _ = write!(text, "{}\n{}\n\n", m.role(), m.body());
         }
         Some(text)
     }
 }
 
 impl Quoted {
+    fn included(&self) -> bool {
+        !matches!(self.quote, Quote::Omit)
+    }
+
+    fn body(&self) -> &str {
+        match &self.quote {
+            Quote::Excerpt(excerpt) => excerpt,
+            _ => &self.text,
+        }
+    }
+
+    fn caption(&self, index: usize) -> String {
+        let kind = if matches!(self.quote, Quote::Excerpt(_)) {
+            "Excerpt · "
+        } else {
+            ""
+        };
+        format!(
+            "{} · Message {} · {kind}{} bytes",
+            self.role(),
+            index + 1,
+            self.size()
+        )
+    }
+
     fn role(&self) -> &'static str {
         if self.user { "User" } else { "Assistant" }
     }
 
     fn size(&self) -> usize {
-        self.role().len() + self.text.len() + 3
+        self.role().len() + self.body().len() + 3
     }
 }
 
@@ -325,8 +357,9 @@ impl PageState {
                     && reader.review_page.is_none()
                     && reader.visible().contains(&index)
                     && let Some(m) = reader.messages.get_mut(index)
+                    && m.included() != include
                 {
-                    m.include = include;
+                    m.quote = if include { Quote::Whole } else { Quote::Omit };
                 }
             }
             Action::Attach(ticket) => self.attach_chat(&ticket),
@@ -508,7 +541,7 @@ mod tests {
         assert_eq!(reader.selection().0, 2);
         reader.page = 1;
         assert_eq!(reader.visible(), 0..2);
-        reader.messages[0].include = true;
+        reader.messages[0].quote = Quote::Whole;
         let quoted = reader.quoted().unwrap();
         assert_eq!(
             quoted,
@@ -516,10 +549,10 @@ mod tests {
         );
         assert_eq!(reader.selection(), (3, quoted.len()));
         reader.messages[1].text = "α".repeat(openrouter::MAX_INPUT / 2);
-        reader.messages[1].include = true;
+        reader.messages[1].quote = Quote::Whole;
         assert!(reader.quoted().is_none());
         for item in &mut reader.messages {
-            item.include = false;
+            item.quote = Quote::Omit;
         }
         assert!(reader.quoted().is_none());
     }

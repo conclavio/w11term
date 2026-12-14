@@ -7,6 +7,7 @@ pub enum Edit {
     Back,
     Page(usize),
     Remove(usize),
+    Whole(usize),
     Clear,
 }
 
@@ -15,7 +16,7 @@ impl Reader {
         self.messages
             .iter()
             .enumerate()
-            .filter_map(|(i, m)| m.include.then_some(i))
+            .filter_map(|(i, m)| m.included().then_some(i))
             .skip(page * Self::PER_PAGE)
             .take(Self::PER_PAGE)
     }
@@ -32,12 +33,15 @@ impl Reader {
                 self.review_page = Some(page);
             }
             (Some(page), Edit::Remove(index)) if self.checked(page).any(|i| i == index) => {
-                self.messages[index].include = false;
+                self.messages[index].quote = Quote::Omit;
                 self.review_page = (count > 1).then(|| page.min((count - 2) / Self::PER_PAGE));
+            }
+            (Some(page), Edit::Whole(index)) if self.checked(page).any(|i| i == index) => {
+                self.messages[index].quote = Quote::Whole;
             }
             (Some(_), Edit::Clear) => {
                 for item in &mut self.messages {
-                    item.include = false;
+                    item.quote = Quote::Omit;
                 }
                 self.review_page = None;
             }
@@ -65,7 +69,7 @@ impl Reader {
         } else {
             let visible = self.messages[self.visible()]
                 .iter()
-                .filter(|m| m.include)
+                .filter(|m| m.included())
                 .count();
             (
                 Edit::Review,
@@ -201,18 +205,23 @@ impl Reader {
                     .content(
                         StackPanel::new().spacing(6.0).children((
                             Grid::new()
-                                .columns([GridLength::STAR, GridLength::Auto])
+                                .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
                                 .children((
                                     TextBlock::new()
                                         .vertical_alignment(VerticalAlignment::Center)
-                                        .text(format!(
-                                            "{} · Message {} · {} bytes",
-                                            item.role(),
-                                            i + 1,
-                                            item.size()
-                                        ))
+                                        .text(item.caption(i))
                                         .text_wrapping(TextWrapping::Wrap),
-                                    Border::new().grid_column(1).content(tool(
+                                    if matches!(item.quote, Quote::Excerpt(_)) {
+                                        Border::new().grid_column(1).content(tool(
+                                            &format!("Use whole chat message {}", i + 1),
+                                            "\u{e8a5}",
+                                            Edit::Whole(i),
+                                            true,
+                                        ))
+                                    } else {
+                                        View::empty()
+                                    },
+                                    Border::new().grid_column(2).content(tool(
                                         &name,
                                         "\u{e711}",
                                         Edit::Remove(i),
@@ -223,7 +232,7 @@ impl Reader {
                                 TextBlock::new()
                                     .is_text_selection_enabled(true)
                                     .text(w11term::diagnostic_text::approval_multiline_text(
-                                        &item.text,
+                                        item.body(),
                                     ))
                                     .text_wrapping(TextWrapping::Wrap),
                             ),
@@ -253,7 +262,11 @@ mod tests {
             },
         );
         for (i, item) in reader.messages.iter_mut().enumerate() {
-            item.include = i % 2 == 0;
+            item.quote = if i % 2 == 0 {
+                Quote::Whole
+            } else {
+                Quote::Omit
+            };
         }
         reader.find_message(find::Edit::Text("entry 3".into()));
         let edit = |r: &mut Reader, change| r.review_checked(&r.ticket.clone(), change);

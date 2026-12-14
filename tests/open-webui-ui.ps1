@@ -155,14 +155,30 @@ try {
     Click $history
     Click 'Browse chats'
     Click 'Open chat Unrelated history'
-    (Wait-CheckBox 'Include chat message 1' On).Toggle()
     $null = Wait-CheckBox 'Include chat message 1' Off
+    $null = Wait-CheckBox 'Include chat message 2' Off
+    Set-Field $find 'earlier check'
+    Click 'Quote excerpt'
+    $null = Wait-Until 'the bounded quote fits and can be restored to the entire message' {
+        $attach = Find-Element 'Attach to follow-up' $button
+        $attach -and $attach.Current.IsEnabled -and (Find-Element 'Use whole chat message 2' $button)
+    }
+    Click 'Use whole chat message 2'
+    $null = Wait-Until 'the entire 17 KiB reply exceeds the quote limit' {
+        $attach = Find-Element 'Attach to follow-up' $button
+        $attach -and !$attach.Current.IsEnabled -and !(Find-Element 'Use whole chat message 2' $button)
+    }
+    Click 'Back to chat messages'
+    Click 'Quote excerpt'
+    $null = Wait-Until 'restored editable excerpt' { Find-Element 'Use whole chat message 2' $button }
+    Assert-Idle 7
     Click 'Attach to follow-up'
     $null = Wait-Until 'only checked text is staged in the original analysis' {
         $field = Find-Element $preview $edit
         if (!$field) { return $false }
         $text = $field.GetCurrentPattern($value).Current.Value
-        $text.Contains('Earlier check private-host') -and !$text.Contains('private-other') -and
+        $text.Contains('Earlier check private-host') -and $text.Contains('[Later text omitted]') -and
+            $text -notmatch 'private-other|omitted-start|omitted-end' -and
             (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -ceq 'unsent-local-draft' -and
             (Find-Element 'Selected excerpt reviewed') -and (Find-Element 'Remove chat excerpt' $button) -and
             !(Find-Element 'Send reviewed request' $button)

@@ -12,8 +12,8 @@ pub(super) struct Find {
 
 // The active branch has at most 512 messages and 512 KiB of input. Keep
 // compact offsets even if a single character matches throughout the chat.
-#[derive(Clone, Copy)]
-pub(super) struct Hit {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Hit {
     message: u16,
     start: u32,
     bytes: u16,
@@ -34,6 +34,7 @@ pub enum Edit {
     Text(String),
     Step(Arc<()>, bool),
     Reveal(Arc<()>),
+    Quote(Arc<()>, Hit),
 }
 
 impl Find {
@@ -82,6 +83,12 @@ impl Reader {
             {
                 let n = self.find.hits.len();
                 self.find.at = (self.find.at + if later { 1 } else { n - 1 }) % n;
+            }
+            Edit::Quote(revision, hit)
+                if Arc::ptr_eq(&revision, &self.find.revision)
+                    && self.find.current() == Some(hit) =>
+            {
+                self.quote_hit(hit.index(), hit.span());
             }
             Edit::Reveal(revision) if Arc::ptr_eq(&revision, &self.find.revision) => {
                 let Some(hit) = self.find.current() else {
@@ -158,6 +165,16 @@ impl Reader {
             return;
         };
         let item = &self.messages[hit.index()];
+        let excerpt = if excerpt::bounds(&item.text, hit.span()).is_some() {
+            let ticket = self.ticket.clone();
+            let revision = find.revision.clone();
+            Button::new().style(ButtonStyle::Subtle).grid_column(1).is_enabled(idle)
+                .automation_name("Quote excerpt")
+                .on_click(ctx.callback(move |_| event(id, Action::Find(ticket.clone(), Edit::Quote(revision.clone(), hit)))))
+                .content(TextBlock::new().text("Quote excerpt").tooltip_with(title_tools::below("Check this match and up to two lines on either side. Review all checked messages.")))
+        } else {
+            View::empty()
+        };
         let revision = find.revision.clone();
         let ticket = self.ticket.clone();
         let title = format!(
@@ -170,15 +187,16 @@ impl Reader {
         fields.push(KeyedView::new(
             "match-position",
             Grid::new()
-                .columns([GridLength::STAR, GridLength::Auto])
+                .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
                 .column_spacing(6.0)
                 .children((
                     TextBlock::new()
                         .text(title)
                         .vertical_alignment(VerticalAlignment::Center)
                         .text_wrapping(TextWrapping::Wrap),
+                    excerpt,
                     Button::new()
-                        .grid_column(1)
+                        .grid_column(2)
                         .style(ButtonStyle::Subtle)
                         .is_enabled(idle)
                         .on_click(ctx.callback(move |_| {
@@ -277,6 +295,26 @@ mod tests {
     }
 
     #[test]
+    fn excerpt_requires_the_current_match_and_keeps_other_checked_messages() {
+        let mut reader = reader();
+        reader.messages[24].text = "first\nsecond\nthird\nfourth\nfirst\nsixth".into();
+        reader.find_message(Edit::Text("first".into()));
+        let revision = reader.find.revision.clone();
+        let last = reader.find.current().unwrap();
+        reader.find_message(Edit::Step(revision.clone(), false));
+        reader.find_message(Edit::Quote(revision.clone(), last));
+        assert!(reader.review_page.is_none());
+        let first = reader.find.current().unwrap();
+        reader.find_message(Edit::Quote(revision, first));
+        assert_eq!(reader.review_page, Some(0));
+        let quoted = reader.quoted().unwrap();
+        assert_eq!(reader.selection(), (2, quoted.len()));
+        assert!(quoted.starts_with("Assistant\nother\n\nUser\n[Excerpt from lines 1–3]"));
+        assert!(!quoted.contains("fourth"));
+        assert!(reader.messages[24].text.contains("sixth"));
+    }
+
+    #[test]
     fn empty_or_stale_results_do_not_navigate_or_change_the_selection() {
         let mut reader = reader();
         reader.page = 1;
@@ -290,7 +328,7 @@ mod tests {
         reader.find_message(Edit::Reveal(old));
         assert!(reader.find.error.is_none());
         assert_eq!(reader.visible(), 10..11);
-        reader.messages[10].include = true;
+        reader.messages[10].quote = Quote::Whole;
         reader.find_message(Edit::Text(String::new()));
         assert_eq!(reader.visible(), 1..13);
         assert!(

@@ -169,7 +169,7 @@ fn serve_history(listener: TcpListener, root: &Path) {
                 assert!(
                     excerpt
                         .trim_end()
-                        .ends_with("Assistant\nEarlier check [redacted]")
+                        .ends_with("Assistant\n[Excerpt from lines 2–6]\n[Earlier text omitted]\nsample A\nsample B\nEarlier check [redacted]\nsample D\nsample E\n[Later text omitted]")
                 );
                 assert_eq!(
                     messages[5],
@@ -178,6 +178,8 @@ fn serve_history(listener: TcpListener, root: &Path) {
                 for private in [
                     "private-host",
                     "private-other",
+                    "omitted-start",
+                    "omitted-end",
                     "Unrelated history",
                     "untouched",
                 ] {
@@ -214,7 +216,9 @@ fn serve_history(listener: TcpListener, root: &Path) {
             0 | 5 => json!([{"id":"untouched","title":"Unrelated history","updated_at":1760000000}]),
             6 => json!({"id":"untouched","chat":{"history":{"currentId":"reply","messages":{
                 "u":{"id":"u","parentId":null,"role":"user","content":"private-other"},
-                "reply":{"id":"reply","parentId":"u","role":"assistant","content":"Earlier check private-host"}
+                "reply":{"id":"reply","parentId":"u","role":"assistant","content":format!(
+                    "omitted-start {}\nsample A\nsample B\nEarlier check private-host\nsample D\nsample E\nomitted-end", "z".repeat(17000)
+                )}
             }}}}),
             7 => json!({"model":"fixture/model","choices":[{"message":{"content":"Compared conversations"}}]}),
             8 => json!({"data":[
