@@ -80,8 +80,7 @@ pub enum Action {
     GroupComparison(group_comparison::Target, group_comparison::Action),
     GroupSaved(group_saved::Action),
     Processes(process_list::Action),
-    ProfileInspected(Arc<()>),
-    TraceInspected(Arc<()>),
+    CaptureInspected(Arc<()>, process_tools::Tool),
     ReturnFromCapture,
     InspectedJournal(Arc<()>),
     ProcessHandles(process_handles::Action),
@@ -1133,17 +1132,18 @@ impl TerminalApp {
                 self.group_comparison_action(target, action, ctx);
             }
             Action::GroupSaved(action) => self.group_saved_action(action, ctx),
-            Action::Processes(process_list::Action::Profile(visit, pid, started))
+            Action::Processes(process_list::Action::Capture(visit, pid, started, tool))
                 if self.health.open && self.health.inventory.is_none() =>
             {
-                if self.health.process_browser(&visit).is_some()
-                    && let Some(Connection { pane, generation }) = self.health.connection
-                    && let Some(pid) = std::num::NonZeroU32::new(pid)
+                if let Some((pid, Connection { pane, generation }, _)) =
+                    self.selected_health_process(&visit, pid, started)
                 {
-                    self.show_health_process_profile(
+                    self.capture_health_process(
                         flame_graph::Connection { pane, generation },
                         pid,
                         started,
+                        tool,
+                        ctx,
                     );
                 }
             }
@@ -1160,8 +1160,9 @@ impl TerminalApp {
             Action::Processes(action) if self.health.open && self.health.inventory.is_none() => {
                 self.health.process_action(action)
             }
-            Action::ProfileInspected(owner) => self.profile_inspected_process(&owner),
-            Action::TraceInspected(owner) => self.trace_inspected_process(&owner, ctx),
+            Action::CaptureInspected(owner, tool) => {
+                self.capture_inspected_process(&owner, tool, ctx)
+            }
             Action::ReturnFromCapture => self.resume_after_capture(ctx),
             Action::InspectedJournal(owner) => self.open_inspected_journal(&owner),
             Action::ProcessHandles(action) if self.health.open => {

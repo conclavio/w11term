@@ -38,7 +38,7 @@ pub enum Action {
     Page(Arc<()>, usize),
     Tree(Arc<()>, bool),
     ExpandBranch(Arc<()>, (u32, u64), bool),
-    Profile(Arc<()>, u32, u64),
+    Capture(Arc<()>, u32, u64, process_tools::Tool),
     Journal(Arc<()>, u32, u64),
     Details(details::Action),
 }
@@ -104,7 +104,7 @@ impl Row {
         } else {
             &self.name
         };
-        let profile_visit = visit.clone();
+        let capture_visit = visit.clone();
         let pid = self.pid;
         let started = self.started;
         let metrics_row = i32::from(position.is_some());
@@ -123,23 +123,34 @@ impl Row {
                 )))
             }))
             .content(detail(name, &format!("PID {pid}")));
-        let label = format!("Profile PID {pid}");
-        let profile =
-            title_tools::button(&label)
-                .width(32.0)
-                .height(32.0)
-                .grid_column(3)
-                .grid_row(metrics_row)
-                .vertical_alignment(VerticalAlignment::Center)
-                .is_enabled(can_profile)
-                .on_click(ctx.callback(move |_| {
-                    message(Action::Profile(profile_visit.clone(), pid, started))
-                }))
-                .content(
-                    FontIcon::new()
-                        .glyph("\u{e9d2}")
-                        .tooltip_with(title_tools::below(label)),
-                );
+        const PROFILE: &str = "CPU profile…";
+        const TRACE: &str = "Syscall trace…";
+        let label = format!("Capture for PID {pid}");
+        let capture = title_tools::button(&label)
+            .width(32.0)
+            .height(32.0)
+            .grid_column(3)
+            .grid_row(metrics_row)
+            .vertical_alignment(VerticalAlignment::Center)
+            .content(
+                FontIcon::new()
+                    .glyph("\u{e9d2}")
+                    .tooltip_with(title_tools::below(label)),
+            )
+            .menu(Menu::new(
+                [
+                    command_menu_item("profile", PROFILE, can_profile),
+                    MenuItem::item("trace", TRACE),
+                ],
+                ctx.callback(move |choice: String| {
+                    let tool = match choice.as_str() {
+                        PROFILE if can_profile => process_tools::Tool::Profile,
+                        TRACE => process_tools::Tool::Trace,
+                        _ => return Message::ControlIdle,
+                    };
+                    message(Action::Capture(capture_visit.clone(), pid, started, tool))
+                }),
+            ));
         let journal_visit = visit.clone();
         let label = format!("Service journal for PID {pid}");
         let journal =
@@ -259,7 +270,7 @@ impl Row {
                 .grid_row(metrics_row)
                 .vertical_alignment(VerticalAlignment::Center)
                 .horizontal_alignment(HorizontalAlignment::Right),
-            profile,
+            capture,
             journal,
             extra,
         ))
@@ -610,7 +621,7 @@ impl Browser {
 }
 
 impl TerminalApp {
-    fn selected_health_process(
+    pub(super) fn selected_health_process(
         &mut self,
         visit: &Arc<()>,
         pid: u32,
@@ -671,6 +682,25 @@ mod tests {
             storage: None,
             major_millifaults_per_second: None,
         }
+    }
+
+    #[test]
+    fn a_capture_menu_cannot_follow_a_pid_to_a_replacement_process() {
+        let pid = NonZeroU32::new(42).unwrap();
+        let mut browser = Browser {
+            rows: [row(42, "worker", 10, None)].into(),
+            ..Browser::default()
+        };
+        assert!(browser.process(pid, 0).is_some());
+        browser.rows = [Row {
+            started: 23,
+            ..row(42, "worker", 10, None)
+        }]
+        .into();
+        assert!(browser.process(pid, 0).is_none());
+        assert!(browser.process(pid, 23).is_some());
+        browser.rows = Arc::default();
+        assert!(browser.process(pid, 23).is_none());
     }
 
     #[test]

@@ -1101,7 +1101,24 @@ try {
     Run-Palette 'SSH Health'
     Click-ProcessView 'Processes'
     Filter-Processes '42'
-    Click-ProcessView 'Profile PID 42'
+    $captureScroll = @{ scroll = $null }
+    $revealCapture = {
+        $trigger = Find-Element 'Capture for PID 42' $button
+        if ($trigger) { Move-NativeControlIntoView $trigger $captureScroll }
+    }
+    Invoke-Button (Get-NativeMenuAction 'Capture for PID 42' ('Syscall trace' + [char]0x2026) -Reveal $revealCapture)
+    $null = Wait-Until 'the row opens a pinned syscall draft without starting it' {
+        (Find-Element 'Linux process ID: 42') -and (Find-Element 'Review syscall capture' $button) -and
+            !(Find-Element 'Syscall capture target') -and !(Find-Element ('Trace and save' + [char]0x2026) $button)
+    }
+    Click-ProcessView 'Go back in active view'
+    Wait-Focus $remote
+    $null = Wait-Until 'Back keeps the exact process filter' {
+        $field = Find-Element 'Filter processes' $editType
+        $field -and $field.GetCurrentPattern($value).Current.Value -ceq '42' -and (Find-Element 'Capture for PID 42' $button)
+    }
+    $captureScroll = @{ scroll = $null }
+    Invoke-Button (Get-NativeMenuAction 'Capture for PID 42' ('CPU profile' + [char]0x2026) -Reveal $revealCapture)
     $null = Wait-Until 'the selected PID is pinned in the flame graph form' {
         (Find-Element 'Linux process ID: 42') -and !(Find-Element 'Record CPU profile' $button)
     }

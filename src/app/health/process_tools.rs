@@ -2,6 +2,12 @@ use super::*;
 use std::num::NonZeroU32;
 use windows_reactor::Callback;
 
+#[derive(Clone, Copy)]
+pub enum Tool {
+    Profile,
+    Trace,
+}
+
 impl TerminalApp {
     fn inspected_process(
         &self,
@@ -22,20 +28,32 @@ impl TerminalApp {
         (self.profile_connection() == Some(source)).then_some((source, pid, started))
     }
 
-    pub(super) fn profile_inspected_process(&mut self, owner: &Arc<()>) {
-        if let Some((source, pid, started)) = self.inspected_process(owner) {
-            self.show_health_process_profile(source, pid, started);
-        }
-    }
-
-    pub(super) fn trace_inspected_process(
+    pub(super) fn capture_inspected_process(
         &mut self,
         owner: &Arc<()>,
+        tool: Tool,
         ctx: &ComponentContext<Self>,
     ) {
         if let Some((source, pid, started)) = self.inspected_process(owner) {
-            let tab = self.trace_health_process(source, pid, started, ctx);
-            self.preserve_health_for_capture(Capture::Trace(tab));
+            self.capture_health_process(source, pid, started, tool, ctx);
+        }
+    }
+
+    pub(super) fn capture_health_process(
+        &mut self,
+        source: flame_graph::Connection,
+        pid: NonZeroU32,
+        started: u64,
+        tool: Tool,
+        ctx: &ComponentContext<Self>,
+    ) {
+        match tool {
+            Tool::Profile => self.show_health_process_profile(source, pid, started),
+            Tool::Trace if self.profile_connection() == Some(source) => {
+                let tab = self.trace_health_process(source, pid, started, ctx);
+                self.preserve_health_for_capture(Capture::Trace(tab));
+            }
+            Tool::Trace => {}
         }
     }
 
@@ -85,14 +103,16 @@ pub(super) fn heading(
                     "Profile this process",
                     "\u{e9d2}",
                     app.flame_graph.pending.is_none(),
-                    ctx.callback(move |_| Message::Health(Action::ProfileInspected(owner.clone()))),
+                    ctx.callback(move |_| {
+                        Message::Health(Action::CaptureInspected(owner.clone(), Tool::Profile))
+                    }),
                 ),
                 button(
                     "Trace this process",
                     "\u{e9d9}",
                     true,
                     ctx.callback(move |_| {
-                        Message::Health(Action::TraceInspected(trace_owner.clone()))
+                        Message::Health(Action::CaptureInspected(trace_owner.clone(), Tool::Trace))
                     }),
                 ),
                 journal,
