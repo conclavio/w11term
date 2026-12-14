@@ -442,6 +442,8 @@ Look up a manual directly from a result in **Find command history…**. The manu
 
 **Look up selected command** applies the same command matching to highlighted shell text and honors the platform dropdown. Selections without an exact manual stay available for task search.
 
+**Manuals on this line** lists distinct matching pages for a simple Linux pipeline or chain from selected text, command history or an analysis. Check each command without sending the line to a shell.
+
 Follow a **See also** link to another offline manual. Links prefer the chosen platform and fall back to Common. **Back to previous manual** restores the previous page and search result.
 
 Use `w11term-cli command-reference` for exact offline lookup or ranked task search from a shell. It reads the same bundled or cached pages and private overrides as the side panel. [CLI examples](../CONTROL.md#offline-command-reference)

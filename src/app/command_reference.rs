@@ -32,6 +32,7 @@ pub enum Action {
     ToggleSearchHelp,
     Platform(Option<usize>),
     Select(usize),
+    SelectLine(Arc<[Key]>, usize),
     Example(example::Action),
     Copy(String),
     Link(String),
@@ -110,6 +111,7 @@ enum SearchMode {
     Search,
     PreferredExact,
     Page(Key),
+    Line(Arc<[Key]>),
 }
 
 type ControlReply = tokio::sync::oneshot::Sender<Result<serde_json::Value, String>>;
@@ -269,16 +271,49 @@ impl Panel {
         let Some(lookup) = self.command_lookup.take() else {
             return;
         };
-        let Some(key) = self
-            .library
-            .as_ref()
-            .and_then(|library| lookup.resolve(&library.catalog))
-        else {
+        let Some(library) = &self.library else { return };
+        let keys = lookup.resolve(&library.catalog);
+        let Some(first) = keys.first() else { return };
+        self.set_query(first.name.clone());
+        self.mode = if keys.len() == 1 {
+            SearchMode::Page(first.clone())
+        } else {
+            SearchMode::Line(keys.into())
+        };
+        self.selected = 0;
+    }
+
+    fn refresh_line(&mut self) {
+        let (SearchMode::Line(keys), Some(library)) = (&self.mode, &self.library) else {
             return;
         };
-        self.set_query(key.name.clone());
-        self.mode = SearchMode::Page(key);
-        self.selected = 0;
+        let remaining = keys
+            .iter()
+            .filter(|key| library.catalog.page(key).is_some())
+            .cloned()
+            .collect::<Vec<_>>();
+        let current = remaining.iter().position(|key| key.name == self.query);
+        self.selected = current.unwrap_or(0);
+        self.mode = match current {
+            None => SearchMode::PreferredExact,
+            Some(_) if remaining.len() == 1 => SearchMode::Page(remaining[0].clone()),
+            Some(_) => SearchMode::Line(remaining.into()),
+        };
+    }
+
+    fn select_line(&mut self, source: &Arc<[Key]>, index: usize) {
+        if self.open
+            && !self.has_work()
+            && self.selected != index
+            && let SearchMode::Line(current) = &self.mode
+            && Arc::ptr_eq(source, current)
+            && let Some(key) = current.get(index)
+        {
+            // Preserve the list while changing the exact query and page
+            // together, including the target for private page edits.
+            self.query.clone_from(&key.name);
+            self.selected = index;
+        }
     }
 
     fn results(&self, platform: Platform) -> std::cell::Ref<'_, [Key]> {
@@ -294,6 +329,7 @@ impl Panel {
                 .library
                 .as_ref()
                 .map(|loaded| match &self.mode {
+                    SearchMode::Line(keys) => keys.to_vec(),
                     SearchMode::Page(key) => loaded
                         .catalog
                         .page(key)
@@ -480,7 +516,31 @@ impl Panel {
                     TextBlock::new().text("No matching command pages"),
                 ));
             }
-            if results.len() > 1 {
+            if let SearchMode::Line(keys) = &self.mode {
+                let source = keys.clone();
+                let labels = keys
+                    .iter()
+                    .map(|key| format!("{} · {}", key.name, key.platform.1));
+                pieces.push(KeyedView::new(
+                    "line-manuals",
+                    StackPanel::new().spacing(4.0).children((
+                        TextBlock::new().text("Manuals on this line"),
+                        ComboBox::new()
+                            .automation_name("Manuals on this line")
+                            .is_enabled(draft.is_none())
+                            .items_source(labels)
+                            .selected_index(self.selected)
+                            .on_selection_changed(ctx.callback(move |index: Option<usize>| {
+                                index.map_or(Message::ControlIdle, |index| {
+                                    Message::CommandReference(Action::SelectLine(
+                                        source.clone(),
+                                        index,
+                                    ))
+                                })
+                            })),
+                    )),
+                ));
+            } else if results.len() > 1 {
                 let result_labels = results.iter().filter_map(|key| {
                     let page = library.catalog.page(key)?;
                     Some(format!("{} · {}", page.title, key.platform.1))
@@ -1195,14 +1255,19 @@ impl TerminalApp {
                     panel.related_history.clear();
                     panel.selected = 0;
                     panel.draft = None;
-                    if matches!(panel.mode, SearchMode::Page(_)) {
+                    if matches!(panel.mode, SearchMode::Page(_) | SearchMode::Line(_)) {
                         panel.mode = SearchMode::Search;
                     }
                 }
             }
             Action::Platform(_) => {}
+            Action::SelectLine(source, index) => panel.select_line(&source, index),
             Action::Select(index) => {
-                if panel.open && !panel.subpanel_open() && panel.selected != index {
+                if panel.open
+                    && !panel.subpanel_open()
+                    && panel.selected != index
+                    && !matches!(panel.mode, SearchMode::Line(_))
+                {
                     panel.selected = index;
                     panel.draft = None;
                 }
@@ -1254,6 +1319,7 @@ impl TerminalApp {
                         panel.cached.replace(None);
                         if panel.draft.is_none() {
                             panel.selected = 0;
+                            panel.refresh_line();
                         }
                     }
                     Err(err) => {

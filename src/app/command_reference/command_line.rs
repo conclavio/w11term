@@ -1,8 +1,11 @@
-use super::catalog::{Catalog, Key, Platform, WINDOWS};
+use super::catalog::{Catalog, Key, LINUX, Platform, WINDOWS};
+
+mod chain;
 
 pub(in crate::app) struct Lookup {
     platform: Platform,
     names: Vec<String>,
+    following: Vec<Vec<String>>,
 }
 
 impl Lookup {
@@ -11,6 +14,22 @@ impl Lookup {
         shell_platform: Platform,
         platform: Platform,
     ) -> Option<Self> {
+        let stages = (shell_platform == LINUX)
+            .then(|| chain::commands(line))
+            .flatten();
+        let mut parts = stages.iter().flatten().copied();
+        let names = Self::prefixes(parts.next().unwrap_or(line), shell_platform)?;
+        let following = parts
+            .filter_map(|part| Self::prefixes(part, shell_platform))
+            .collect();
+        Some(Self {
+            platform,
+            names,
+            following,
+        })
+    }
+
+    fn prefixes(line: &str, shell_platform: Platform) -> Option<Vec<String>> {
         let (executable, mut tail) = command_head(line, shell_platform)?;
         let mut names = vec![executable];
         let mut prefix = names[0].clone();
@@ -23,7 +42,7 @@ impl Lookup {
             names.push(prefix.clone());
             tail = remaining;
         }
-        Some(Self { platform, names })
+        Some(names)
     }
 
     pub(in crate::app) fn executable(&self) -> &str {
@@ -34,11 +53,21 @@ impl Lookup {
         self.platform
     }
 
-    pub(super) fn resolve(&self, catalog: &Catalog) -> Option<Key> {
-        self.names
-            .iter()
-            .rev()
-            .find_map(|name| catalog.exact(name, self.platform))
+    pub(super) fn resolve(&self, catalog: &Catalog) -> Vec<Key> {
+        // Keep a single entry for each known manual, in command order.
+        // Only exact catalog names survive the lookup.
+        let mut keys = Vec::new();
+        for names in std::iter::once(&self.names).chain(&self.following) {
+            if let Some(key) = names
+                .iter()
+                .rev()
+                .find_map(|name| catalog.exact(name, self.platform))
+                && !keys.contains(&key)
+            {
+                keys.push(key);
+            }
+        }
+        keys
     }
 }
 
@@ -180,7 +209,27 @@ fn command_head(input: &str, platform: Platform) -> Option<(String, &str)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::command_reference::LINUX;
+    #[test]
+    fn each_literal_stage_has_its_own_subcommand_candidates() {
+        let line = "sudo -n git log -5 | rg 'a|b' && env MODE=1 git status; /usr/bin/head -n 5";
+        let lookup = Lookup::new(line, LINUX, LINUX).unwrap();
+        assert_eq!(lookup.names, ["git", "git-log"]);
+        assert_eq!(lookup.following[0], ["rg"]);
+        assert_eq!(lookup.following[1], ["git", "git-status"]);
+        assert_eq!(lookup.following[2], ["head"]);
+        assert!(
+            Lookup::new(line, WINDOWS, WINDOWS)
+                .unwrap()
+                .following
+                .is_empty()
+        );
+        assert!(
+            Lookup::new("git log | sed 'open", LINUX, LINUX)
+                .unwrap()
+                .following
+                .is_empty()
+        );
+    }
 
     #[test]
     fn extracts_literal_linux_prefixes_and_stops_at_shell_punctuation() {

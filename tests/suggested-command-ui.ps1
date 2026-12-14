@@ -14,14 +14,21 @@ $keymap.shortcuts.find_previous = 'F13'
 [IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, ($keymap | ConvertTo-Json))
 $manuals = Join-Path $env:W11TERM_DATA_DIR 'command-reference/pages/linux'
 $null = [IO.Directory]::CreateDirectory($manuals)
-foreach ($name in 'uptime','git-log','hostname') {
+foreach ($name in 'uptime','git-log','hostname','rg','head') {
     [IO.File]::WriteAllText((Join-Path $manuals "$name.md"), "# Local $name reference`n`n> Check a suggested command.`n")
 }
-function Check-Manual([string]$Executable, [string]$Page) {
+function Check-Manual([string]$Executable, [string]$Page, [string[]]$Stages = @()) {
     Click "Look up $Executable manual"
     $null = Wait-Until 'the offline Linux page opens with only the resolved name' {
         (Find-Element "Local $Page reference") -and
             (Find-Element 'Search command reference' $edit).GetCurrentPattern($value).Current.Value -ceq $Page
+    }
+    foreach ($stage in $Stages) {
+        Select-NativeComboItem 'Manuals on this line' ($stage + ' ' + [char]0xb7 + ' Linux')
+        $null = Wait-Until 'a different stage and its exact search query appear together' {
+            (Find-Element "Local $stage reference") -and
+                (Find-Element 'Search command reference' $edit).GetCurrentPattern($value).Current.Value -ceq $stage
+        }
     }
     Click 'Close command reference'
     $null = Wait-Until 'reference closed' { !(Find-Element 'Search command reference' $edit) }
@@ -78,9 +85,9 @@ try {
     $prepareResult = 'Prepare a follow-up with this result'
     (Wait-CheckBox $prepareResult Off).Toggle()
     $null = Wait-CheckBox $prepareResult On
-    $edited = 'sudo -n git log -5 -- private/path'
+    $edited = 'sudo -n git log -5 -- private/path | rg "error|warning" | head -n 3'
     Set-Field 'Suggested SSH command' $edited
-    Check-Manual git git-log
+    Check-Manual git git-log @('head','rg','git-log')
     $null = Wait-Until 'manual lookup leaves the edited line intact' {
         (Find-Element 'Suggested SSH command' $edit).GetCurrentPattern($value).Current.Value -ceq $edited
     }
