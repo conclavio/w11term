@@ -1,6 +1,5 @@
 use super::*;
 
-mod plot;
 const SIDE_LABELS: [&str; 2] = ["Before", "After"];
 
 impl Comparison {
@@ -51,7 +50,15 @@ impl Comparison {
                         seconds_text(timeline.bucket_width_ns as u128)
                     ),
                 ),
-                KeyedView::new("charts", plot::view(self, selected.clone(), idle, ctx)),
+                KeyedView::new(
+                    "charts",
+                    plot::view(
+                        plot::Source::Compared(self.revision.clone(), self.model.clone()),
+                        selected.clone(),
+                        idle,
+                        ctx,
+                    ),
+                ),
             ]);
             let revision = Arc::clone(&self.revision);
             fields.push(text("range-start-label", "Start interval"));
@@ -239,7 +246,7 @@ impl Comparison {
     }
 }
 
-pub(super) fn interval_label(interval: Range<i128>) -> String {
+pub(in crate::app::packet_capture) fn interval_label(interval: Range<i128>) -> String {
     format!(
         "{} to {} s",
         signed_seconds(interval.start),

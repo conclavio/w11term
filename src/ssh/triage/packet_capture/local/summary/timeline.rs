@@ -1,5 +1,10 @@
 use serde::Serialize;
-use std::{cmp::Reverse, collections::BTreeMap, mem, ops::Range};
+use std::{
+    cmp::Reverse,
+    collections::BTreeMap,
+    mem,
+    ops::{Range, RangeInclusive},
+};
 
 const MIN_BUCKET_NS: i128 = 1_000;
 pub(in crate::ssh::triage::packet_capture::local) const MAX_BUCKETS: i128 = 64;
@@ -8,6 +13,14 @@ pub(in crate::ssh::triage::packet_capture::local) const MAX_BUCKETS: i128 = 64;
 pub struct Bucket {
     pub packets: u32,
     pub captured_bytes: u64,
+}
+
+/// The selected bins include both endpoints. File times exclude the end.
+/// Empty gaps inside the observed span are valid selections with zero packets.
+pub struct Selection {
+    pub bins: RangeInclusive<usize>,
+    pub bounds: Range<i128>,
+    pub totals: Bucket,
 }
 
 pub struct Timeline {
@@ -90,6 +103,34 @@ impl Timeline {
             .map(|(&index, &bucket)| ((index - first) as usize, bucket))
     }
 
+    pub fn selection(&self, selected: Option<RangeInclusive<usize>>) -> Option<Selection> {
+        let bins = match selected {
+            Some(bins) => bins,
+            None => {
+                let (peak, _) = self.peak()?;
+                peak..=peak
+            }
+        };
+        let (&origin, _) = self.bins.first_key_value()?;
+        let start = origin.checked_add(*bins.start() as i128)?;
+        let last = origin.checked_add(*bins.end() as i128)?;
+        if bins.is_empty() || last > *self.bins.last_key_value()?.0 {
+            return None;
+        }
+        let bounds =
+            start.checked_mul(self.width)?..last.checked_add(1)?.checked_mul(self.width)?;
+        let mut totals = Bucket::default();
+        for (_, count) in self.bins.range(start..=last) {
+            totals.packets += count.packets;
+            totals.captured_bytes += count.captured_bytes;
+        }
+        Some(Selection {
+            bins,
+            bounds,
+            totals,
+        })
+    }
+
     pub fn selected_interval(&self, selected: Option<usize>) -> Option<Range<i128>> {
         let bucket = selected.or_else(|| self.peak().map(|(index, _)| index))?;
         self.occupied_interval(bucket)
@@ -121,6 +162,32 @@ impl Timeline {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn selection_uses_file_times_including_gaps_and_an_exclusive_end() {
+        let mut timeline = Timeline::default();
+        assert!(timeline.selection(None).is_none());
+        timeline.record(-1, 8);
+        timeline.record(1_000, 4);
+        timeline.record(1_999, 32);
+        timeline.record(2_000, 64);
+        assert_eq!(timeline.selection(None).unwrap().bins, 2..=2);
+        let selected = timeline.selection(Some(0..=2)).unwrap();
+        assert_eq!(selected.bounds, -1_000..2_000);
+        assert_eq!(
+            (selected.totals.packets, selected.totals.captured_bytes),
+            (3, 44)
+        );
+        let empty = timeline.selection(Some(1..=1)).unwrap();
+        assert_eq!(empty.bounds, 0..1_000);
+        assert_eq!(empty.totals.packets, 0);
+        assert!(
+            timeline
+                .selection(Some(RangeInclusive::new(2, 0)))
+                .is_none()
+        );
+        assert!(timeline.selection(Some(1..=usize::MAX)).is_none());
+    }
 
     #[test]
     fn widening_keeps_signed_bin_boundaries_empty_intervals_and_exact_totals() {

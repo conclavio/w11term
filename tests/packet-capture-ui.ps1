@@ -495,6 +495,29 @@ try {
         $null -ne $excerptReport.interface_details[1].capture_statistics) {
         throw 'The PCAPNG excerpt did not preserve the selected packet and its interface'
     }
+    Select-NativeComboItem 'Packet timeline intervals' "+0.008192 s${dot}0 packets" -Close
+    $null = Wait-Until 'an empty bin shows zero and cannot act on the previous interval' {
+        (Find-Element "Selected${dot}0 packets${dot}0 captured bytes") -and
+            !(Find-Element 'Open interval in Wireshark' $button).Current.IsEnabled -and
+            !(Find-Element ('Save capture excerpt' + [char]0x2026) $button).Current.IsEnabled
+    }
+    Select-NativeComboItem 'Packet timeline intervals' "+0.000 s${dot}1 packet" -Close
+    Select-NativeComboItem 'Packet timeline range end' '+0.507904 s' -Close
+    $null = Wait-Until 'both timed packets and the intervening gap form a single range' {
+        (Find-Element "Packet timeline chart${dot}selected +0.000 to +0.507904 s") -and
+            (Find-Element "Selected${dot}2 packets${dot}8 captured bytes")
+    }
+    Click 'Open interval in Wireshark'
+    $null = Wait-Until 'the entire selection reaches the offline viewer with exclusive end time' {
+        Test-ViewerMarker ($olderCapture + '.filter') 'frame.time >= "1970-01-01T00:00:00.999424000Z" && frame.time < "1970-01-01T00:00:01.507328000Z"'
+    }
+    $bothTimed = Join-Path $State 'both timed packets.pcapng'
+    Save-CaptureExcerpt ('Save capture excerpt' + [char]0x2026) $bothTimed
+    $bothReport = & $Cli inspect-packet-capture $bothTimed | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$bothReport.complete -or $bothReport.packets -ne 2 -or
+        $bothReport.captured_bytes -ne 8 -or $bothReport.timeline.buckets.Count -ne 62) {
+        throw 'Selected range lost a timestamped packet or included an untimed record'
+    }
     $expander.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Collapse()
     Click 'Open in Wireshark'
     $null = Wait-Until 'the local capture reaches Wireshark without an SSH pane' {

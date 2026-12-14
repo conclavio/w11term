@@ -1,8 +1,8 @@
 use super::*;
 use std::ops::RangeInclusive;
 
-// Only a release sends a selection to the comparison. Hover and drag previews
-// stay local to the canvases, even when the rest of the drawer is busy.
+// A captured drag commits on release. Without capture a press selects
+// just its starting bin. Hover and drag previews stay local to the canvases.
 #[derive(Clone, Copy)]
 struct Drag {
     side: usize,

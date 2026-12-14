@@ -4,6 +4,7 @@ use w11term::ssh::{PacketConversationChange, PacketConversationQuery};
 
 mod review;
 mod timeline;
+pub(super) use timeline::interval_label;
 
 const ROWS_PER_PAGE: usize = 12;
 const SOURCE_LABELS: [&str; 2] = ["Before capture", "After capture"];
