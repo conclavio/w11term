@@ -92,6 +92,7 @@ pub enum Action {
     InspectCommand,
     CopyCommandInView,
     CopyCommandOutputInView,
+    ExplainCommandInView,
     PreviousFailedCommand,
     NextFailedCommand,
     FindBookmark,
@@ -581,6 +582,13 @@ pub const BINDINGS: &[Binding] = &[
         Mods::NONE,
     ),
     Binding::new(
+        ExplainCommandInView,
+        "explain_command_in_view",
+        "Explain command in view with OpenRouter",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
         PreviousFailedCommand,
         "previous_failed_command",
         "Previous failed command",
@@ -777,6 +785,7 @@ impl Action {
                 | InspectCommand
                 | CopyCommandInView
                 | CopyCommandOutputInView
+                | ExplainCommandInView
                 | PreviousFailedCommand
                 | NextFailedCommand
                 | FindBookmark
@@ -1102,6 +1111,7 @@ mod tests {
             InspectCommand,
             CopyCommandInView,
             CopyCommandOutputInView,
+            ExplainCommandInView,
             PreviousFailedCommand,
             NextFailedCommand,
             FindBookmark,

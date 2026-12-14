@@ -125,7 +125,7 @@ impl TerminalApp {
         text: String,
         ctx: &ComponentContext<Self>,
     ) {
-        if self.can_start_detached_analysis() {
+        if self.can_start_analysis() {
             self.show_openrouter(
                 Task::ProcessMemoryHistory,
                 Evidence::Memory(Arc::downgrade(visit), selected, text),

@@ -2,6 +2,8 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
 . (Join-Path $PSScriptRoot 'support/analysis.ps1')
+$keymap.shortcuts.explain_command_in_view = 'F13'
+[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, ($keymap | ConvertTo-Json))
 $edit = [System.Windows.Automation.ControlType]::Edit
 $value = [System.Windows.Automation.ValuePattern]::Pattern
 $env:W11TERM_OPENROUTER_FIXTURE_PORT = [IO.File]::ReadAllText((Join-Path $State 'port'))
@@ -71,6 +73,34 @@ try {
     Click 'Send reviewed request'
     $null = Wait-Until 'only the earlier command was submitted' {
         (Find-Element 'Earlier command received') -and !(Find-Element 'Command in view' $button)
+    }
+    Click "Go to source pane $pane"
+    Wait-Focus $pane
+    Press-Key 0x7c # F13 opens a fresh draft for the visible command.
+    $null = Wait-Until 'shortcut previews only the scrolled capture, without previous edits or approval' {
+        $body = Read-AnalysisField $preview
+        $body.Contains('older failure') -and $body.Contains('older offscreen detail') -and
+            $body -notmatch 'earlier \[edited\]|private-|newest success' -and
+            !(Find-Element 'Send reviewed request' $button)
+    }
+    Click 'Last command output'
+    $null = Wait-Until 'latest still opens from the direct shortcut' {
+        (Read-AnalysisField $preview).Contains('newest success')
+    }
+    Click 'Command in view'
+    $null = Wait-Until 'the earlier capture returns' { (Read-AnalysisField $preview).Contains('older failure') }
+    Click 'Refresh analysis preview'
+    $null = Wait-Until 'refresh keeps the earlier ID and exit status' {
+        $body = Read-AnalysisField $preview
+        $body.Contains('exit 23') -and $body.Contains('older offscreen detail') -and !$body.Contains('newest success')
+    }
+    Press-Key 0x77 # F8 returns to the same SSH pane.
+    Wait-Focus $pane
+    $field = Open-Palette 'Explain command in view with OpenRouter'
+    $field.GetCurrentPattern($value).SetValue('Explain command in view with OpenRouter')
+    Invoke-PaletteResult 'Explain command in view with OpenRouter    F13'
+    $null = Wait-Until 'palette opens the same scrolled capture' {
+        (Read-AnalysisField $preview).Contains('older offscreen detail')
     }
     if (Test-Path -LiteralPath $env:W11TERM_TEST_COPY_FILE) { throw 'Review wrote to clipboard' }
 } finally { Close-FixtureApp $app }

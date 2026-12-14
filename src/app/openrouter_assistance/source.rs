@@ -19,13 +19,13 @@ pub(super) struct Scrollback {
 }
 
 impl Scrollback {
-    pub(super) fn older(frame: &Snapshot) -> Option<Self> {
+    pub(super) fn older(frame: &Snapshot, selected: Option<u64>) -> Option<Self> {
         let link = frame.command_in_view()?;
         (frame.command_history.back()?.id != link.id
             && command_history::can_analyze(frame.command_for_link(link)?))
         .then_some(Self {
             link,
-            active: false,
+            active: selected == Some(link.id),
         })
     }
 }

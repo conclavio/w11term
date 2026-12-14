@@ -2386,6 +2386,8 @@ Choose **Previous command output** or **Next command output** from the command p
 
 Choose **Open command in view** in the palette to inspect that output in **Command history**. In scrollback it selects the first visible command, including one whose output began above the top row. At the live edge it selects the newest visible completion. **Return to pane** restores the original scroll position. The optional shortcut is `inspect_command_in_view`.
 
+**Explain command in view with OpenRouter** opens an editable preview for that same capture. Add the command line only if you want to share its arguments. Nothing goes to the model until you review and send. Assign `explain_command_in_view` in Shortcuts for direct access.
+
 **Copy command in view** and **Copy command output in view** use the same selection without opening history or moving the pane. They copy the shell-reported command line or the full captured output, including lines outside the viewport. If the chosen text is missing or empty, the clipboard stays unchanged. Assign `copy_command_in_view` and `copy_command_output_in_view` in Shortcuts to use them from the keyboard. **Copy last command output** still targets the latest completion.
 
 The alternate screen has no local scrollback. A TUI receives wheel reports when it enables mouse reporting. For other TUIs, **Alternate-screen wheel keys** enables the arrow-key fallback used by pagers. It defaults to on for standard profiles and off in game mode. Shift+wheel scrolls local primary-screen history and has no effect on the alternate screen. Find on the alternate screen searches its current contents. Returning to the primary screen restores its history position.

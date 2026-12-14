@@ -275,6 +275,11 @@ impl ModelPicker {
     }
 }
 
+pub(super) enum CommandStart<'a> {
+    History(TabId),
+    Terminal(&'a Snapshot),
+}
+
 enum Evidence {
     Saved,
     Report(std::sync::Weak<TriageReport>, String),
@@ -295,6 +300,7 @@ enum Evidence {
     Command {
         pane: (u64, u64),
         source: Option<TabId>,
+        scrollback: Option<source::Scrollback>,
         capture: output::Source,
         text: String,
         command: Option<command::Line>,
@@ -803,18 +809,26 @@ impl TerminalApp {
 
     pub(super) fn review_command_output(
         &mut self,
-        source: Option<TabId>,
+        start: CommandStart<'_>,
         pane: (u64, u64),
         excerpt: command_history::Excerpt,
         entry: &wezterm_term::CompletedCommand,
         ctx: &ComponentContext<Self>,
     ) {
+        // The command and its alternate preview must come from the same frame.
+        let (source, scrollback) = match start {
+            CommandStart::History(tab) => (Some(tab), None),
+            CommandStart::Terminal(frame) => {
+                (None, source::Scrollback::older(frame, Some(entry.id)))
+            }
+        };
         let command = command::Line::from_capture(entry);
         self.show_openrouter(
             Task::CommandOutput,
             Evidence::Command {
                 pane,
                 source,
+                scrollback,
                 capture: output::Source::new(entry.id, excerpt.offsets),
                 text: excerpt.text,
                 command,
@@ -934,7 +948,7 @@ impl TerminalApp {
         text: String,
         ctx: &ComponentContext<Self>,
     ) -> bool {
-        if !self.can_start_detached_analysis() {
+        if !self.can_start_analysis() {
             return false;
         }
         // No inherited terminal capture, SSH connection or command approval.
@@ -942,7 +956,7 @@ impl TerminalApp {
         true
     }
 
-    pub(super) fn can_start_detached_analysis(&self) -> bool {
+    pub(super) fn can_start_analysis(&self) -> bool {
         self.can_open_window_dialog() && self.picker.is_none() && self.switcher.is_none()
             && !self.tabs.entries().iter().any(|tab| {
                 matches!(&tab.value.page, Page::OpenRouter(page)
@@ -1027,14 +1041,8 @@ impl TerminalApp {
         ctx: &ComponentContext<Self>,
     ) {
         let scrollback = match &evidence {
-            Evidence::Viewport(frame) => source::Scrollback::older(frame),
-            Evidence::Command {
-                pane: (pane, generation),
-                source: None,
-                ..
-            } => self
-                .analysis_source(*pane, *generation)
-                .and_then(|(_, frame)| source::Scrollback::older(&frame)),
+            Evidence::Viewport(frame) => source::Scrollback::older(frame, None),
+            Evidence::Command { scrollback, .. } => *scrollback,
             _ => None,
         };
         let pane = match &evidence {
@@ -1554,7 +1562,7 @@ impl TerminalApp {
                     && let Some(text) = command_history::analysis_excerpt(last, None)
                 {
                     self.review_command_output(
-                        None,
+                        CommandStart::Terminal(&frame),
                         (target.pane, target.connection),
                         text,
                         last,

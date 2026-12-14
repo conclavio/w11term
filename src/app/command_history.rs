@@ -248,7 +248,7 @@ pub enum CopyPart {
 impl InView {
     fn copy_part(self) -> Option<CopyPart> {
         match self {
-            Self::Open => None,
+            Self::Open | Self::Explain => None,
             Self::CopyCommand => Some(CopyPart::Command),
             Self::CopyOutput => Some(CopyPart::Output),
         }
@@ -256,6 +256,9 @@ impl InView {
 
     pub(super) fn target(self, frame: &Snapshot) -> Option<CommandLink> {
         let link = frame.command_in_view()?;
+        if self == Self::Explain && !can_analyze(frame.command_for_link(link)?) {
+            return None;
+        }
         if let Some(part) = self.copy_part() {
             part.nonempty_text(frame.command_for_link(link)?)?;
         }
@@ -1117,6 +1120,30 @@ impl TerminalApp {
             return;
         }
         if let Action::InView(operation, target) = action {
+            if operation == InView::Explain {
+                if let Some((origin, link)) = target
+                    && self.can_start_analysis()
+                    && let Some((_, frame)) = self
+                        .openrouter_viewport()
+                        .filter(|(active, _)| *active == origin)
+                    && frame.command_in_view() == Some(link)
+                    && let Some(entry) = frame.command_for_link(link)
+                    && let Some(text) = analysis_excerpt(entry, None)
+                {
+                    self.review_command_output(
+                        openrouter_assistance::CommandStart::Terminal(&frame),
+                        (origin.pane, origin.connection),
+                        text,
+                        entry,
+                        ctx,
+                    );
+                } else {
+                    self.window_error = Some(
+                        "The command in view changed or analysis is busy. Choose the command again.".into(),
+                    );
+                }
+                return;
+            }
             if let Some((origin, link)) = target
                 && self.paste_origin() == Some(origin)
                 && link.generation == origin.connection
@@ -1433,7 +1460,7 @@ impl TerminalApp {
                     && let Some(text) = analysis_excerpt(entry, page.preview_match(&frame, entry))
                 {
                     self.review_command_output(
-                        Some(id),
+                        openrouter_assistance::CommandStart::History(id),
                         (pane, frame.connection_generation),
                         text,
                         entry,
