@@ -336,6 +336,45 @@ try {
     $null = Wait-Until 'return restores the live sidebar and the completed recording' {
         (Find-Element 'SSH Health panel') -and (Find-Element 'SSH Health recording ready')
     }
+
+    # Inspect the rolling readings without saving first or replacing the timed run.
+    Click-HealthSnapshot 'Inspect recent SSH Health history'
+    $recent = 'Recent SSH Health history'
+    $null = Wait-Until 'recent history opens directly on the latest measured column' {
+        (Find-Element $recent) -and (Find-Element "Frozen live history${dot}Live sampling paused") -and
+            (Find-Element 'CPU and RAM interval history') -and (Find-Element "RAM used${dot}25%") -and
+            !(Find-Element 'Timed recording')
+    }
+    if (Find-OwnedDialog 'Save SSH Health history') { throw 'Opening recent history prompted for a file' }
+    $null = Control @('send-text','--pane',"$remote",'--no-paste',"`r`nrecent-history-shell")
+    $null = Control @('wait-for-text','--pane',"$remote",'--timeout','3','recent-history-shell')
+    Click-HealthSnapshot 'Use interval as baseline'
+    Click-HealthSnapshot $compareRecording
+    $baselineDialog = Wait-OwnedDialog $chooseRecordingBaseline
+    Enter-OpenDialogPath $baselineDialog $recordedPath
+    $null = Wait-Until 'compare the frozen live history with a file' {
+        [FixtureDialog]::ClickButton($baselineDialog, 1)
+    }
+    $null = Wait-Until 'the comparison identifies the rolling source' {
+        (Find-Element 'SSH Health history comparison') -and (Find-Element "After${dot}Frozen live history")
+    }
+    Click-HealthSnapshot 'Return to recent SSH Health history'
+    $null = Wait-Until 'the interval pin survives the comparison' {
+        (Find-Element $recent) -and (Find-Element 'Clear interval baseline')
+    }
+    Click-HealthSnapshot ('Save SSH Health history' + [char]0x2026)
+    Save-Json (Wait-OwnedDialog 'Save SSH Health history') 'recent-health.json' 'ssh-health-history.json'
+    $frozen = [IO.File]::ReadAllText((Join-Path $State 'recent-health.json')) | ConvertFrom-Json
+    if ($frozen.kind -cne 'w11term-ssh-health-history' -or $frozen.buckets.Count -ne 24 -or
+        $frozen.buckets[-1].peaks.memory.ram_used_percent -ne 25 -or
+        $frozen.buckets[-1].last_sampled_at -cne $frozen.sampled_at) {
+        throw 'The frozen recent history did not preserve the latest measurements'
+    }
+    Click-HealthSnapshot 'Return to SSH Health'
+    $null = Wait-Until 'return resumes sampling without replacing the completed recording' {
+        (Find-Element 'Inspect recent SSH Health history') -and (Find-Element 'SSH Health recording ready') -and
+            (Control @('ssh-health-history','--pane',"$remote",'--connection-generation',"$generation")).sampled_at -cne $frozen.sampled_at
+    }
     Click-HealthSnapshot 'Dismiss SSH Health recording'
     $null = Wait-Until 'dismiss clears the saved recording' { !(Find-Element 'SSH Health recording ready') }
 

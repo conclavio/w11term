@@ -12,6 +12,7 @@ pub(in crate::ssh::health::saved) const ARCHIVE_KIND: &str =
     "w11term-ssh-health-history-comparison-archive";
 pub(in crate::ssh::health::saved) const ARCHIVE_FILE_LIMIT: u64 = 35 * 1024 * 1024;
 pub const TIMED_RECORDING_NAME: &str = "Timed recording";
+pub const RECENT_HISTORY_NAME: &str = "Frozen live history";
 const VERSION: u32 = 1;
 const MAX_NAME_BYTES: usize = 4096;
 
@@ -49,12 +50,15 @@ impl ComparisonArchive {
         })
     }
 
-    pub(super) fn from_recording(baseline: &Path, data: Vec<u8>) -> Result<Self> {
+    pub(super) fn from_recording(
+        baseline: &Path,
+        name: &'static str,
+        data: Vec<u8>,
+    ) -> Result<Self> {
         Ok(Self {
             entries: [
                 Entry::read(baseline).context("Reading the baseline history")?,
-                Entry::from_bytes(TIMED_RECORDING_NAME.into(), data)
-                    .context("Reading the completed recording")?,
+                Entry::from_bytes(name.into(), data).context("Reading the captured history")?,
             ],
         })
     }

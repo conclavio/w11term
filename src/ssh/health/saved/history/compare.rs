@@ -295,7 +295,19 @@ impl Comparison {
     }
 
     pub fn open_recording(baseline: &Path, recording: Vec<u8>) -> Result<Self> {
-        Self::from_archive(ComparisonArchive::from_recording(baseline, recording)?)
+        Self::from_archive(ComparisonArchive::from_recording(
+            baseline,
+            super::TIMED_RECORDING_NAME,
+            recording,
+        )?)
+    }
+
+    pub fn open_recent(baseline: &Path, history: Vec<u8>) -> Result<Self> {
+        Self::from_archive(ComparisonArchive::from_recording(
+            baseline,
+            super::RECENT_HISTORY_NAME,
+            history,
+        )?)
     }
 
     fn from_archive(archive: ComparisonArchive) -> Result<Self> {

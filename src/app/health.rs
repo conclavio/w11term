@@ -94,6 +94,7 @@ pub enum Action {
     SaveSnapshot(flame_graph::Connection),
     SavedDockerUsage(saved_docker_usage::Action),
     SaveHistory(flame_graph::Connection),
+    InspectRecent(flame_graph::Connection),
     Recording(recording::Action),
     CompareLive(flame_graph::Connection),
     LiveComparisonLoaded(Arc<()>, Result<Option<Box<saved::Loaded>>, String>),
@@ -1054,6 +1055,7 @@ impl TerminalApp {
             }
             Action::SaveSnapshot(source) => self.save_health_snapshot(source, ctx),
             Action::SaveHistory(source) => self.save_health_history(source, ctx),
+            Action::InspectRecent(source) => self.inspect_recent_health(source, ctx),
             Action::Recording(action) => self.health_recording_action(action, ctx),
             Action::CompareLive(source) => self.compare_live_health(source, ctx),
             Action::LiveComparisonLoaded(ticket, result) => {
@@ -1571,12 +1573,39 @@ fn sampling_label(
         report::history_button(health, can_export, ctx)
     });
     let record = source.map_or_else(View::empty, |source| health.recording.button(source, ctx));
+    let stamp: View = if let Some(source) = source.filter(|_| health.reading.is_some()) {
+        Button::new()
+            .style(ButtonStyle::Subtle)
+            .padding(Thickness::new(3., 0., 3., 0.))
+            .horizontal_alignment(HorizontalAlignment::Left)
+            .is_enabled(can_export && health.baseline_picker.is_none())
+            .automation_name("Inspect recent SSH Health history")
+            .on_click(ctx.callback(move |_| Message::Health(Action::InspectRecent(source))))
+            .content(
+                Grid::new()
+                    .columns([GridLength::Auto, GridLength::STAR])
+                    .column_spacing(5.)
+                    .children((
+                        FontIcon::new().glyph("\u{e9d9}"),
+                        caption(&label)
+                            .grid_column(1)
+                            .vertical_alignment(VerticalAlignment::Center)
+                            .tooltip_with(title_tools::below(
+                                "Inspect the last two minutes · Pauses live sampling",
+                            )),
+                    )),
+            )
+    } else {
+        caption(&label)
+            .vertical_alignment(VerticalAlignment::Center)
+            .into()
+    };
     Some(KeyedView::new(
         "last-sampled",
         Grid::new()
             .columns([GridLength::STAR, GridLength::Auto])
             .children((
-                caption(&label).vertical_alignment(VerticalAlignment::Center),
+                stamp,
                 StackPanel::new()
                     .grid_column(1)
                     .orientation(Orientation::Horizontal)

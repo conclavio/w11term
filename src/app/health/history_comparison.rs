@@ -100,7 +100,12 @@ impl State {
                 if browser.return_recording.is_some() {
                     let visit = browser.visit.clone();
                     back = Some((
-                        "Return to SSH Health recording",
+                        if matches!(&browser.source, Source::Recording { report, .. } if report.is_recent())
+                        {
+                            "Return to recent SSH Health history"
+                        } else {
+                            "Return to SSH Health recording"
+                        },
                         ctx.callback(move |_| message(Action::ReturnToRecording(visit.clone()))),
                     ));
                 }
@@ -201,7 +206,11 @@ impl Browser {
             Source::Recording { baseline, report } => {
                 let mut data = Vec::new();
                 report.write(&mut data)?;
-                Comparison::open_recording(baseline, data)?
+                if report.is_recent() {
+                    Comparison::open_recent(baseline, data)?
+                } else {
+                    Comparison::open_recording(baseline, data)?
+                }
             }
         };
         let headers = model.headers();

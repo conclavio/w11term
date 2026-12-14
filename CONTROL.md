@@ -4172,6 +4172,8 @@ With either process flag, each process entry also includes `major_millifaults_pe
 
 Open **SSH Health** on a connected pane and wait for a sample. Run `w11term-cli ssh-health-history --pane ID [--connection-generation N] [--output-file PATH]` to read the two-minute history already retained by that window. The command uses no additional SSH probes and leaves focus and the sidebar alone. A requested generation must match the pane’s current authenticated connection.
 
+To inspect the same readings in the GUI, click **Last sampled** in the SSH Health overview. **Recent SSH Health history** opens **Inspect interval** on the last sampled column. This uses the current pane and authenticated connection, starts no additional probe and writes no file. The view pauses the live overview until you choose **Return to SSH Health**. The terminal and any independent timed recording remain available. You can save the frozen JSON from the inspector or use **Compare with saved SSH Health history…**. The comparison labels this input **Frozen live history**. Returning to the inspector preserves the interval and baseline.
+
 Each retained or timed bucket keeps its highest available swap-in, swap-out, and major fault rate under `peaks.memory.activity`. Compare histories to see each rate's peak, its sample time, and the number of intervals that measured it.
 
 The reply includes `pane`, `connection_generation`, `sampled_at`, and `stale`. It includes the offline viewer’s versioned `history` object by default. With `--output-file`, it saves a new JSON file and returns `history_path`. A stale report contains the last good readings and their original Windows-local offsets. The command fails clearly when the pane has no retained sample or the destination already exists.

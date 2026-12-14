@@ -9,7 +9,9 @@ use w11term::{
     sftp::TransferCancel,
     ssh::health::saved::{
         display,
-        history::{TIMED_RECORDING_NAME, oom, oom_bundle, oom_bundle::victims},
+        history::{
+            RECENT_HISTORY_NAME, TIMED_RECORDING_NAME, oom, oom_bundle, oom_bundle::victims,
+        },
         read_history,
     },
 };
@@ -25,6 +27,7 @@ pub(in crate::app::health) use logs::Request as LogRequest;
 
 const TITLE: &str = "Saved SSH Health history";
 const RECORDING_TITLE: &str = "SSH Health recording";
+const RECENT_TITLE: &str = "Recent SSH Health history";
 const BUNDLE_TITLE: &str = "SSH OOM evidence";
 const BUNDLE_JOURNAL: &str = "Open bundled kernel journal";
 const VICTIMS_SECTION: usize = 1;
@@ -66,6 +69,7 @@ enum Source {
 pub(in crate::app::health) enum SourceKind {
     File,
     Recording,
+    Recent,
     Bundle,
 }
 
@@ -73,6 +77,7 @@ impl Source {
     fn kind(&self) -> SourceKind {
         match self {
             Self::File(_) => SourceKind::File,
+            Self::Recording(report) if report.is_recent() => SourceKind::Recent,
             Self::Recording(_) => SourceKind::Recording,
             Self::Bundle(_) => SourceKind::Bundle,
         }
@@ -80,10 +85,15 @@ impl Source {
 }
 
 impl SourceKind {
+    fn in_memory(self) -> bool {
+        matches!(self, Self::Recording | Self::Recent)
+    }
+
     fn title(self) -> &'static str {
         match self {
             Self::File => TITLE,
             Self::Recording => RECORDING_TITLE,
+            Self::Recent => RECENT_TITLE,
             Self::Bundle => BUNDLE_TITLE,
         }
     }
@@ -198,13 +208,12 @@ impl Loaded {
             "Last sampled"
         };
         let (source, coverage) = match &self.source {
-            Source::File(path) | Source::Bundle(path) => (
-                display(&path.to_string_lossy()),
-                format!(
-                    "{} of {SLOTS} sampled intervals · {} seconds each",
-                    self.doc.window.measured.len(),
-                    POLL.as_secs()
-                ),
+            Source::File(path) | Source::Bundle(path) => {
+                (display(&path.to_string_lossy()), self.doc.window.coverage())
+            }
+            Source::Recording(report) if report.is_recent() => (
+                format!("{RECENT_HISTORY_NAME} · Live sampling paused"),
+                report.sample_summary(),
             ),
             Source::Recording(report) => (TIMED_RECORDING_NAME.into(), report.sample_summary()),
         };
@@ -463,15 +472,9 @@ impl State {
 
     pub(in crate::app::health) fn recording_visit(&self) -> Option<&Arc<()>> {
         match self {
-            Self::Loading(pending) if pending.kind == SourceKind::Recording => Some(&pending.visit),
-            Self::Failed {
-                visit,
-                kind: SourceKind::Recording,
-                ..
-            } => Some(visit),
-            Self::Ready { visit, loaded, .. } if loaded.source.kind() == SourceKind::Recording => {
-                Some(visit)
-            }
+            Self::Loading(pending) if pending.kind.in_memory() => Some(&pending.visit),
+            Self::Failed { visit, kind, .. } if kind.in_memory() => Some(visit),
+            Self::Ready { visit, loaded, .. } if loaded.source.kind().in_memory() => Some(visit),
             _ => None,
         }
     }
@@ -494,6 +497,7 @@ impl State {
         let content = match self {
             Self::Loading(pending) => match pending.kind {
                 SourceKind::Recording => caption("Opening SSH Health recording…").into(),
+                SourceKind::Recent => caption("Preparing recent SSH Health history…").into(),
                 SourceKind::File => caption("Opening saved SSH Health history…").into(),
                 SourceKind::Bundle => caption("Verifying SSH OOM evidence…").into(),
             },
@@ -518,7 +522,7 @@ impl State {
                     (enabled, source),
                     ctx,
                 );
-                if loaded.recording().is_some() {
+                if let Some(report) = loaded.recording() {
                     let compare = visit.clone();
                     let save = visit.clone();
                     action = Some(
@@ -538,7 +542,11 @@ impl State {
                                     }),
                                 ),
                                 saved::comparison_button(
-                                    recording::SAVE,
+                                    if report.is_recent() {
+                                        super::super::report::SAVE_HISTORY
+                                    } else {
+                                        recording::SAVE
+                                    },
                                     "\u{e74e}",
                                     enabled,
                                     ctx.callback(move |_| {
@@ -580,6 +588,7 @@ impl State {
         });
         let close = match self.title() {
             RECORDING_TITLE => "Close SSH Health recording",
+            RECENT_TITLE => "Close recent SSH Health history",
             BUNDLE_TITLE => "Close SSH OOM evidence",
             _ => "Close saved SSH Health history",
         };
@@ -689,6 +698,7 @@ impl TerminalApp {
                     Source::Recording(_) => {}
                 }
                 let mut expanded = [false; SECTIONS.len()];
+                expanded[0] = kind == SourceKind::Recent;
                 let selected = loaded
                     .bundled_journal
                     .as_ref()

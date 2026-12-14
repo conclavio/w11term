@@ -44,6 +44,10 @@ impl Report {
                 display(&path.file_name()?.to_string_lossy()),
                 "Source history was stale when saved",
             ),
+            Source::Recording(report) if report.is_recent() => (
+                RECENT_HISTORY_NAME.into(),
+                "Live readings were stale when inspected",
+            ),
             Source::Recording(_) => (
                 TIMED_RECORDING_NAME.into(),
                 "Recording missed its final sample",

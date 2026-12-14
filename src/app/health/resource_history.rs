@@ -371,6 +371,14 @@ impl Window {
             .find_map(|(age, slot)| (slot?.oom_increase == Some(increase)).then_some(age))
     }
 
+    pub(super) fn coverage(&self) -> String {
+        format!(
+            "{} of {SLOTS} sampled intervals · {} seconds each",
+            self.measured.len(),
+            POLL.as_secs()
+        )
+    }
+
     fn intervals(&self) -> impl ExactSizeIterator<Item = (u64, Option<&Arc<Slot>>)> {
         let mut measured = self.measured.iter().peekable();
         (0..SLOTS).rev().map(move |distance| {
@@ -748,6 +756,31 @@ mod tests {
         assert_eq!(
             &history.window().cpu_series(None)[SLOTS - 5..],
             &[Some(10), Some(20), None, None, Some(40)],
+        );
+    }
+
+    #[test]
+    fn frozen_live_coverage_counts_intervals_not_refreshes() {
+        let start = Instant::now();
+        let mut history = History::default();
+        for seconds in [0, 1, 15] {
+            history.advance(start + Duration::from_secs(seconds), 100 + seconds);
+            history.add(Some(15), std::iter::empty(), MemoryUsage::default());
+        }
+        let frozen = history.window();
+        history.advance(start + Duration::from_secs(20), 120);
+        history.add(Some(90), std::iter::empty(), MemoryUsage::default());
+        assert_eq!(
+            frozen.coverage(),
+            "2 of 24 sampled intervals · 5 seconds each"
+        );
+        assert_eq!(
+            history.window().coverage(),
+            "3 of 24 sampled intervals · 5 seconds each"
+        );
+        assert_eq!(
+            &frozen.cpu_series(None)[SLOTS - 4..],
+            &[Some(15), None, None, Some(15)]
         );
     }
 
