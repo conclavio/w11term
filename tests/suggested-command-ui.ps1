@@ -183,6 +183,50 @@ try {
     $null = Wait-Until 'the reply retains its snapshot label' {
         (Find-Element 'Snapshot received') -and (Find-Element 'Attached pane snapshot')
     }
+    Click 'Attach latest command output'
+    $null = Wait-Until 'command can be included but is private by default' { Find-Element 'Include command line' $button }
+    Set-Field $preview 'current operator'
+    Set-Field 'Ask a follow-up' 'Revisit these checks'
+    Click 'Review follow-up'
+    $null = Wait-Until 'the full history was reviewed' { Find-Element 'Send reviewed request' $button }
+    $chooseReplies = 'Choose replies' + [char]0x2026
+    Click $chooseReplies
+    (Wait-CheckBox 'Keep reply 3' On).Toggle()
+    $null = Wait-CheckBox 'Keep reply 3' Off
+    Click 'Cancel'
+    $null = Wait-Until 'cancel drops approval and returns to the draft' {
+        (Find-Element 'Snapshot received') -and !(Find-Element 'Send reviewed request' $button)
+    }
+    Click $chooseReplies
+    $null = Wait-CheckBox 'Keep reply 3' On
+    foreach ($index in 2,4,5) {
+        (Wait-CheckBox "Keep reply $index" On).Toggle()
+        $null = Wait-CheckBox "Keep reply $index" Off
+    }
+    Click 'Keep selected replies'
+    $null = Wait-Until 'the branch keeps edited output and question without the old approval' {
+        (Find-Element "printf 'unfin") -and (Find-Element 'Include command line' $button) -and
+            (Find-Element $preview $edit).GetCurrentPattern($value).Current.Value -ceq 'current operator' -and
+            (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -ceq 'Revisit these checks' -and
+            !(Find-Element 'Snapshot received') -and !(Find-Element 'Send reviewed request' $button)
+    }
+    Click 'Review follow-up'
+    $null = Wait-Until 'only selected exchanges await approval' { Find-Element 'Send reviewed request' $button }
+    [IO.File]::WriteAllText((Join-Path $State 'selection-approved'), 'approved')
+    Click 'Send reviewed request'
+    $null = Wait-Until 'the shorter request reached the provider' { Find-Element 'Selected exchanges received' }
+    Click 'Recent analyses'
+    $original = Wait-Until 'the original five exchanges can be restored' {
+        $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+        $buttons = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ControlTypeProperty, $button)
+        $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $buttons) |
+            Where-Object { $_.Current.Name -like '*5 replies' } | Select-Object -First 1
+    }
+    Invoke-Button $original
+    $null = Wait-Until 'restored original retains its last snapshot' {
+        (Find-Element 'Snapshot received') -and (Find-Element 'Attached pane snapshot') -and
+            !(Find-Element 'Selected exchanges received')
+    }
 } finally {
     Close-FixtureApp $app
 }

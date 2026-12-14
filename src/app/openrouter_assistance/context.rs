@@ -25,8 +25,22 @@ pub(super) struct Usage {
 
 impl PageState {
     pub(super) fn context_usage(&self) -> Usage {
+        self.projected_usage(&|_| true)
+    }
+
+    fn projected_usage(&self, keep: &dyn Fn(usize) -> bool) -> Usage {
+        let mut bytes = 0;
+        let mut replies = 0;
+        let mut last = None;
+        for (i, turn) in self.turns.iter().enumerate() {
+            if keep(i) {
+                bytes += turn.context_bytes();
+                replies += 1;
+                last = Some(turn);
+            }
+        }
         let evidence = input_bytes(&self.evidence);
-        let question = if self.can_continue() {
+        let question = if self.can_continue_from(last) {
             CONTINUATION.len()
         } else {
             input_bytes(&self.question)
@@ -37,11 +51,8 @@ impl PageState {
             .as_ref()
             .map_or(0, |text| text.quoted_bytes() - text.len() + extra);
         Usage {
-            bytes: evidence
-                + self.turns.iter().map(Turn::context_bytes).sum::<usize>()
-                + question
-                + quoted,
-            replies: self.turns.len(),
+            bytes: evidence + bytes + question + quoted,
+            replies,
             oversized: [
                 (evidence, "original input"),
                 (question, "question"),
@@ -68,15 +79,219 @@ impl Usage {
                 "Shorten the {label} to 16 KiB to review this request."
             ))
         } else if self.replies > MAX_HISTORY {
-            Some("Too many replies. Branch from an earlier reply or start over with the original input.".into())
+            Some("Too many replies. Choose fewer replies to continue.".into())
         } else if self.bytes > MAX_CONTEXT {
             Some(format!(
-                "{} bytes over the context limit. Shorten the draft, branch from an earlier reply or start over.",
+                "{} bytes over the context limit. Shorten the draft, keep fewer replies or start over.",
                 self.bytes - MAX_CONTEXT
             ))
         } else {
             None
         }
+    }
+}
+
+pub enum Action {
+    Open(u64, usize),
+    Toggle(Arc<()>, usize, bool),
+    Apply(Arc<()>),
+    Cancel(Arc<()>),
+}
+
+pub(super) struct Picker {
+    ticket: Arc<()>,
+    keep: Vec<bool>,
+}
+
+fn event(id: TabId, action: Action) -> Message {
+    message(super::Action::Context(id, action))
+}
+
+impl PageState {
+    pub(super) fn choose_replies_button(
+        &self,
+        id: TabId,
+        ctx: &ViewContext<TerminalApp>,
+        enabled: bool,
+    ) -> View {
+        let count = self.turns.len();
+        if count < 2 {
+            return View::empty();
+        }
+        let sequence = self.sequence;
+        Button::new()
+            .style(ButtonStyle::Subtle)
+            .is_enabled(enabled)
+            .on_click(ctx.callback(move |_| event(id, Action::Open(sequence, count))))
+            .content("Choose replies…")
+    }
+
+    pub(super) fn context_action(&mut self, change: Action) {
+        if let Action::Open(sequence, count) = change {
+            if self.picker.is_none()
+                && self.sequence == sequence
+                && self.turns.len() == count
+                && count >= 2
+                && !self.redaction_pending()
+            {
+                self.review = None;
+                self.picker = Some(Picker {
+                    ticket: Arc::new(()),
+                    keep: vec![true; count],
+                });
+            }
+            return;
+        }
+        let Some(mut picker) = self.picker.take() else {
+            return;
+        };
+        match change {
+            Action::Toggle(ticket, i, keep) if Arc::ptr_eq(&ticket, &picker.ticket) => {
+                if let Some(row) = picker.keep.get_mut(i) {
+                    *row = keep;
+                }
+            }
+            Action::Cancel(ticket) if Arc::ptr_eq(&ticket, &picker.ticket) => return,
+            Action::Apply(ticket)
+                if Arc::ptr_eq(&ticket, &picker.ticket)
+                    && picker.can_apply(&picker.usage(self)) =>
+            {
+                self.keep_turns(|index| picker.keep[index]);
+                self.status =
+                    Some("Kept the selected exchanges. The original is in Recent analyses.".into());
+                return;
+            }
+            _ => (),
+        }
+        self.picker = Some(picker);
+    }
+
+    pub(super) fn keep_turns(&mut self, keep: impl Fn(usize) -> bool) {
+        // Only completed exchanges belong to the archive. Move the unsent
+        // draft intact and rebuild callbacks for the new path.
+        let turns = self
+            .turns
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| keep(*i))
+            .map(|(_, turn)| Turn {
+                question: turn.question.clone(),
+                reply: turn.reply.clone(),
+                attachment: turn.attachment.clone(),
+                formatted: Default::default(),
+            })
+            .collect();
+        let attachment = self.attachment.take();
+        let command = self.command.take();
+        let redaction = self.redaction.take();
+        self.archive();
+        self.turns = turns;
+        self.attachment = attachment;
+        self.command = command;
+        self.redaction = redaction;
+        self.show_history = false;
+    }
+}
+
+impl Picker {
+    fn usage(&self, page: &PageState) -> Usage {
+        page.projected_usage(&|i| self.keep[i])
+    }
+
+    fn can_apply(&self, usage: &Usage) -> bool {
+        (1..self.keep.len()).contains(&usage.replies) && usage.warning().is_none()
+    }
+
+    pub(super) fn view(&self, page: &PageState, id: TabId, ctx: &ViewContext<TerminalApp>) -> View {
+        let usage = self.usage(page);
+        let apply = self.ticket.clone();
+        let cancel = self.ticket.clone();
+        let rows = page.turns.iter().enumerate().map(|(i, turn)| {
+            let ticket = self.ticket.clone();
+            let number = i + 1;
+            let label = if turn.question.is_empty() {
+                page.task.unwrap_or(Task::Draft).purpose()
+            } else {
+                &turn.question
+            };
+            let mut meta = format!("Reply {number} · {} bytes", turn.context_bytes());
+            if let Some(attachment) = &turn.attachment {
+                write!(meta, " · {}", attachment.label()).unwrap();
+            }
+            if turn.reply.truncated {
+                meta.push_str(" · Incomplete");
+            }
+            KeyedView::new(
+                i,
+                CheckBox::new()
+                    .automation_name(format!("Keep reply {number}"))
+                    .is_checked(self.keep[i])
+                    .on_is_checked_changed(ctx.callback(move |checked| {
+                        event(id, Action::Toggle(ticket.clone(), i, checked))
+                    }))
+                    .content(
+                        StackPanel::new().spacing(2.0).children((
+                            TextBlock::new()
+                                .text(meta)
+                                .font_size(12.0)
+                                .foreground(Color::rgb(154, 204, 238))
+                                .text_wrapping(TextWrapping::Wrap),
+                            TextBlock::new()
+                                .text(approval_text_preview(label, 104))
+                                .font_weight(FontWeight::SEMI_BOLD)
+                                .text_wrapping(TextWrapping::Wrap),
+                            TextBlock::new()
+                                .text(approval_text_preview(&turn.reply.text, 116))
+                                .foreground(Color::rgb(188, 192, 198))
+                                .text_wrapping(TextWrapping::Wrap),
+                        )),
+                    ),
+            )
+        });
+        let hint = if usage.replies == 0 {
+            "Keep at least one reply, or go back and start over with the original input.".into()
+        } else {
+            usage.warning().unwrap_or_else(|| "Keep each checked reply with its question and attachment. The original stays in Recent analyses.".into())
+        };
+        Grid::new()
+            .margin(16.0)
+            .max_width(860.0)
+            .row_spacing(14.0)
+            .rows([GridLength::Auto, GridLength::STAR])
+            .children((
+                StackPanel::new().spacing(8.0).children((
+                    TextBlock::new()
+                        .text("Choose replies to keep")
+                        .font_size(22.0),
+                    TextBlock::new()
+                        .text(usage.caption())
+                        .text_wrapping(TextWrapping::Wrap),
+                    TextBlock::new()
+                        .text(hint)
+                        .text_wrapping(TextWrapping::Wrap),
+                    StackPanel::new()
+                        .orientation(Orientation::Horizontal)
+                        .spacing(8.0)
+                        .children((
+                            Button::new()
+                                .is_enabled(self.can_apply(&usage))
+                                .on_click(
+                                    ctx.callback(move |_| event(id, Action::Apply(apply.clone()))),
+                                )
+                                .content("Keep selected replies"),
+                            Button::new()
+                                .on_click(
+                                    ctx.callback(move |_| {
+                                        event(id, Action::Cancel(cancel.clone()))
+                                    }),
+                                )
+                                .content("Cancel"),
+                        )),
+                )),
+                ScrollViewer::new()
+                    .grid_row(1)
+                    .content(StackPanel::new().spacing(14.0).keyed_children(rows)),
+            ))
     }
 }
 
@@ -120,6 +335,60 @@ mod tests {
         let continuation = page.context_usage().bytes;
         assert!(page.draft_continuation(0, 1));
         assert_eq!(page.context_usage().bytes, continuation);
+    }
+
+    #[test]
+    fn picker_rejects_stale_events_and_preserves_only_complete_selected_exchanges() {
+        let mut page = PageState::default();
+        page.turns = vec![turn("first"), turn("middle"), turn("last")];
+        page.turns[1].attachment = Some(Attachment::Command("private".into()));
+        page.turns[2].reply.truncated = true;
+        page.pane = Some((4, 8));
+        page.context_action(Action::Open(1, 3));
+        page.context_action(Action::Open(0, 2));
+        assert!(page.picker.is_none());
+        page.context_action(Action::Open(0, 3));
+        assert!(!page.bound_to(4, 8));
+        let old = page.picker.as_ref().unwrap().ticket.clone();
+        page.context_action(Action::Cancel(old.clone()));
+        page.context_action(Action::Open(0, 3));
+        let ticket = page.picker.as_ref().unwrap().ticket.clone();
+        page.context_action(Action::Toggle(old.clone(), 0, false));
+        page.context_action(Action::Toggle(ticket.clone(), 1, false));
+        page.context_action(Action::Apply(old));
+        let projected = page.picker.as_ref().unwrap().usage(&page);
+        assert_eq!(projected.replies, 2);
+        assert_eq!(projected.bytes, "firstlast".len() + CONTINUATION.len());
+        page.context_action(Action::Apply(ticket));
+        assert_eq!(page.context_usage().bytes, projected.bytes);
+        assert!(page.turns.iter().all(|t| t.attachment.is_none()));
+        assert_eq!(
+            page.recent[0].turns[1].attachment.as_deref(),
+            Some("private")
+        );
+        assert!(page.bound_to(4, 8));
+        assert_eq!(page.sequence, 1);
+    }
+
+    #[test]
+    fn picker_requires_a_nonempty_shorter_path_that_fits() {
+        let mut page = PageState::default();
+        page.turns = (0..=MAX_HISTORY).map(|_| turn("reply")).collect();
+        page.turns[1].reply.text = "x".repeat(MAX_CONTEXT);
+        page.context_action(Action::Open(0, page.turns.len()));
+        let ticket = page.picker.as_ref().unwrap().ticket.clone();
+        page.context_action(Action::Apply(ticket.clone()));
+        page.context_action(Action::Toggle(ticket.clone(), 0, false));
+        page.context_action(Action::Apply(ticket.clone()));
+        for i in 1..=MAX_HISTORY {
+            page.context_action(Action::Toggle(ticket.clone(), i, false));
+        }
+        page.context_action(Action::Apply(ticket.clone()));
+        assert!(page.recent.is_empty());
+        page.context_action(Action::Toggle(ticket.clone(), 2, true));
+        page.context_action(Action::Apply(ticket));
+        assert_eq!(page.turns.len(), 1);
+        assert_eq!(page.recent[0].turns.len(), MAX_HISTORY + 1);
     }
 
     #[test]

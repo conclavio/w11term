@@ -48,6 +48,7 @@ async fn native_suggested_command_requires_approval_and_does_not_press_enter() {
     let history_approval = dir.join("earlier-approved");
     let continuation_approval = dir.join("continuation-approved");
     let viewport_approval = dir.join("viewport-approved");
+    let selection_approval = dir.join("selection-approved");
     let suggestion = "~~~text\nlog data\n~~~\n\n~~~bash\nuptime\n~~~\n\n~~~sh\none\ntwo\n~~~";
     let service = std::thread::spawn(move || {
         let earlier = "Earlier output received\n\n~~~bash\nprintf 'unfin";
@@ -57,6 +58,7 @@ async fn native_suggested_command_requires_approval_and_does_not_press_enter() {
             earlier,
             "Continuation received",
             "Snapshot received",
+            "Selected exchanges received",
         ]
         .into_iter()
         .enumerate()
@@ -79,7 +81,7 @@ async fn native_suggested_command_requires_approval_and_does_not_press_enter() {
             if turn < 2 {
                 assert!(!request.to_string().contains("original measurement"));
             }
-            if turn > 0 {
+            if (1..=4).contains(&turn) {
                 assert!(
                     approval.is_file(),
                     "Sent the result before the operator approved"
@@ -137,6 +139,42 @@ async fn native_suggested_command_requires_approval_and_does_not_press_enter() {
                     messages[12],
                     json!({"role":"user","content":"What changed in the pane?"})
                 );
+            }
+            if turn == 5 {
+                assert!(selection_approval.is_file());
+                let messages = request["messages"].as_array().unwrap();
+                assert_eq!(messages.len(), 8);
+                assert_eq!(
+                    messages[2],
+                    json!({"role":"assistant","content":suggestion})
+                );
+                assert!(
+                    messages[3]["content"]
+                        .as_str()
+                        .unwrap()
+                        .contains("original measurement")
+                );
+                assert_eq!(messages[4]["content"], "Compare to this older result");
+                assert_eq!(messages[5], json!({"role":"assistant","content":earlier}));
+                assert!(
+                    messages[6]["content"]
+                        .as_str()
+                        .unwrap()
+                        .ends_with("current operator")
+                );
+                assert_eq!(messages[7]["content"], "Revisit these checks");
+                for excluded in [
+                    "whoami",
+                    "fixture-operator",
+                    "lifetime of the task?",
+                    "Attached result received",
+                    "Continuation received",
+                    "Snapshot received",
+                    "check-three$",
+                    "What changed in the pane?",
+                ] {
+                    assert!(!request.to_string().contains(excluded), "{excluded}");
+                }
             }
             let reason = if turn == 2 { "length" } else { "stop" };
             let reply =

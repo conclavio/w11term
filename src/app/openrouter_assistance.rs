@@ -49,6 +49,7 @@ pub enum Section {
 }
 
 pub enum Action {
+    Context(TabId, context::Action),
     Suggestion(TabId, suggestion::Action),
     OpenSaved,
     Library(TabId, library::Action),
@@ -335,6 +336,7 @@ struct Analysis {
 
 #[derive(Default)]
 pub(super) struct PageState {
+    picker: Option<context::Picker>,
     suggestion: Option<suggestion::Draft>,
     web: Option<Box<webui::Panel>>,
     expanded: std::collections::BTreeSet<Section>,
@@ -682,6 +684,7 @@ impl TerminalApp {
             return;
         };
         page.suggestion = None;
+        page.picker = None;
         page.web = None;
         if matches!(evidence, Evidence::Saved) {
             if page.loaded {
@@ -946,6 +949,7 @@ impl TerminalApp {
             }
             Action::Ready(id, ..)
             | Action::Preview(id, ..)
+            | Action::Context(id, _)
             | Action::Library(id, _)
             | Action::WebUi(id, _)
             | Action::Question(id, _)
@@ -979,6 +983,7 @@ impl TerminalApp {
         if matches!(
             action,
             Action::Send(_)
+                | Action::Context(..)
                 | Action::ContinueReply(..)
                 | Action::Library(..)
                 | Action::WebUi(..)
@@ -1025,6 +1030,14 @@ impl TerminalApp {
                 }
             }
             _ if page.suggestion.is_some() => (),
+            Action::Context(_, change)
+                if page.pending.is_none()
+                    && page.web.is_none()
+                    && matches!(page.library, library::Panel::Closed) =>
+            {
+                page.context_action(change)
+            }
+            _ if page.picker.is_some() => (),
             Action::WebUi(_, action) => page.web_action(id, action, ctx),
             _ if page.web.is_some() => (),
             Action::Library(_, change) if page.pending.is_none() => {
@@ -1084,6 +1097,7 @@ impl PageState {
             && matches!(self.library, library::Panel::Closed)
             && self.web.is_none()
             && self.suggestion.is_none()
+            && self.picker.is_none()
             && self.pane == Some((pane, generation))
     }
 
@@ -1153,6 +1167,7 @@ impl PageState {
 
     fn archive(&mut self) {
         self.suggestion = None;
+        self.picker = None;
         self.expanded.clear();
         self.detach();
         for turn in &mut self.turns {
@@ -1186,20 +1201,7 @@ impl PageState {
             self.status = Some("Finish or remove the attached output before branching.".into());
             return;
         }
-        // Each path needs its own views and callback identities. Keep the
-        // unsent question, but never carry approval across a context change.
-        let prefix = self.turns[..keep]
-            .iter()
-            .map(|turn| Turn {
-                question: turn.question.clone(),
-                reply: turn.reply.clone(),
-                attachment: turn.attachment.clone(),
-                formatted: Default::default(),
-            })
-            .collect();
-        self.archive();
-        self.turns = prefix;
-        self.show_history = false;
+        self.keep_turns(|index| index < keep);
         self.status = Some(format!(
             "Branched from reply {keep}. The original is in Recent analyses."
         ));
@@ -1325,9 +1327,13 @@ impl PageState {
     }
 
     fn can_continue(&self) -> bool {
+        self.can_continue_from(self.turns.last())
+    }
+
+    fn can_continue_from(&self, last: Option<&Turn>) -> bool {
         self.question.is_empty()
             && self.attachment.is_none()
-            && self.turns.last().is_some_and(|turn| turn.reply.truncated)
+            && last.is_some_and(|turn| turn.reply.truncated)
     }
 
     fn draft_continuation(&mut self, sequence: u64, turns: usize) -> bool {
@@ -2113,6 +2119,7 @@ impl PageState {
                     } else {
                         View::empty()
                     },
+                    self.choose_replies_button(id, ctx, idle && !pending),
                 )),
         ));
     }
@@ -2260,6 +2267,9 @@ impl PageState {
         ctx: &ViewContext<TerminalApp>,
         app: &TerminalApp,
     ) -> View {
+        if let Some(picker) = &self.picker {
+            return picker.view(self, id, ctx);
+        }
         if let Some(draft) = &self.suggestion {
             return draft.view(id, ctx, app);
         }
