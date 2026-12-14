@@ -398,6 +398,8 @@ pub(super) struct PageState {
     reviewed_prompt: Option<w11term::events::PromptToken>,
     // A chosen follow-up pane is never the source of historical evidence.
     linked: Option<(u64, u64)>,
+    // Only the current conversation may offer insertion on a manual link.
+    link_commands: bool,
     link_picker: Option<link::Picker>,
     staged_review: bool,
     attachment: Option<Attachment>,
@@ -493,7 +495,7 @@ impl TerminalApp {
             let Page::OpenRouter(page) = &tab.value.page else {
                 return None;
             };
-            page.pane.filter(|(source, _)| *source == pane)?;
+            page.terminal().filter(|(source, _)| *source == pane)?;
             self.reviewed_for_analysis(tab.id, page)
         })
     }
@@ -504,10 +506,10 @@ impl TerminalApp {
         page: &PageState,
     ) -> Option<(FollowUpTarget, Arc<wezterm_term::CompletedCommand>)> {
         let prompt = page.reviewed_prompt?;
-        let (pane, generation) = page.pane?;
+        let (pane, generation) = page.terminal()?;
         let (origin, frame) = self.analysis_source(pane, generation)?;
         let conversation = page.conversation_target(id, origin)?;
-        let (_, live) = self.suggestion_source(page.pane)?;
+        let (_, live) = self.suggestion_source(Some((pane, generation)))?;
         let link = live.session.events.reviewed_result(prompt)?;
         let entry = frame.command_for_link(link)?;
         command_history::can_analyze(entry).then(|| {
@@ -2575,7 +2577,7 @@ impl PageState {
         self.answer_fields(
             id,
             ctx,
-            app.suggestion_source(self.pane).is_some(),
+            app.suggestion_source(self.suggestion_pane()).is_some(),
             idle,
             &mut fields,
         );

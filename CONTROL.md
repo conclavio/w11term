@@ -4579,7 +4579,7 @@ While OpenRouter answers, the analysis tab shows the latest lines as plain text.
 
 Replies render Markdown locally, including code, tables and lists. Links are inert and images are never fetched. Use the copy icon on a code block to copy just that block, without Markdown fences or a trailing line break. Internal line breaks stay intact, so review multi-line snippets before pasting into a shell. Copying writes to the clipboard only. **Copy response** copies the latest reply as Markdown. Token usage appears when available.
 
-For an analysis linked to a direct SSH shell, **Review command** opens an editable line and shows the original pane, user, host and port. This action appears on single-line code blocks marked `sh`, `bash`, `zsh`, `fish` or `shell`. Read the entire suggestion, including pipes and chained commands. **Cancel** keeps the question. **Insert without Enter** sends up to 4,096 bytes to that pane using its paste mode and leaves you to press Enter in the shell. It does not use the clipboard or send the result to the model.
+For an analysis started from a direct SSH shell or [linked with command review](#compare-a-previous-analysis-with-a-live-ssh-pane), **Review command** opens an editable line and shows the destination pane, user, host and port. This action appears on single-line code blocks marked `sh`, `bash`, `zsh`, `fish` or `shell`. Read the entire suggestion, including pipes and chained commands. **Cancel** keeps the question. **Insert without Enter** sends up to 4,096 bytes to that pane using its paste mode and leaves you to press Enter in the shell. It does not use the clipboard or send the result to the model.
 
 Insertion requires a fresh OSC 133 input prompt on the same connection. A new prompt, typing into that prompt or reconnecting invalidates the review. Leave the alternate screen and turn off broadcast typing before reviewing. The SSH session checks the prompt again when it handles the request. If a shell lacks prompt markers, you can still inspect and copy a snippet.
 
@@ -4643,7 +4643,11 @@ Choose the **Preview** icon beside a saved analysis to read one exchange at a ti
 
 Open a protected copy, or start an analysis from Open WebUI messages and get a reply. In a conversation without a terminal source, choose **Link SSH pane…**. Filter connected SSH shells in this window by profile, user@host or pane number. Check the account, host and port, then choose **Link for follow-ups**. Cancelling keeps your question. Opening the picker clears a pending request approval.
 
-Linking alone sends nothing to the model or the shell. Use the linked pane name to return to the terminal. Attach the latest command, choose one from history, or capture visible or selected text. Check the preview, redact it and approve the follow-up. Command arguments stay out until you include them. A link for follow-ups does not enable command insertion.
+The default **Output only** link sends nothing to the model or the shell. Use the linked pane name to return to the terminal. Attach the latest command, choose one from history, or capture visible or selected text. Check the preview, redact it and approve the follow-up. Command arguments stay out until you include them.
+
+To try a suggested check, select **Allow reviewed command insertion** when confirming a writable SSH pane. The heading changes to **Command review**. You can now choose **Review command** on a supported shell line in an earlier or new reply. An older suggestion may be for a different machine. Verify the destination and edit the line before choosing **Insert without Enter**. You decide whether to press Enter at the prompt. **Attach reviewed result** brings that run back for review before sharing it.
+
+Choosing another pane, unlinking, switching analyses or branching clears the permission. To enable it again, unlink and confirm the pane again with the box checked.
 
 Finish or remove a pending attachment before choosing **Unlink SSH pane**. Unlinking releases the live controls and local citation links. Text already included in the conversation remains there. Links stay in the tab’s **Recent analyses** and apply to the chosen SSH connection only. After a reconnect, unlink and choose again. Saving a copy or creating a chat never saves the link.
 

@@ -421,6 +421,8 @@ try {
     Click 'Link SSH pane'
     Set-Field 'Find SSH pane' 'pltt ssh'
     Click "Choose SSH pane $ssh"
+    $allow = 'Allow reviewed command insertion'
+    $null = Wait-CheckBox $allow Off
     Click 'Link for follow-ups'
     $null = Wait-Until 'link alone attaches no output and does not expose command insertion' {
         (Find-Element "Go to linked SSH pane $ssh" $button) -and (Find-Element 'Attach latest command output' $button) -and
@@ -441,6 +443,7 @@ try {
     [IO.File]::WriteAllText((Join-Path $State 'link-approved'), '')
     Click 'Send reviewed request'
     $null = Wait-Until 'only the new result has a live citation' { Find-Element 'Cited evidence' }
+    if (Find-Element 'Review command' $button) { throw 'Output-only link offered a command' }
     Set-NativeExpansion 'Cited evidence' $true
     $dot = ' ' + [char]0xb7 + ' '
     $null = Wait-Until 'no saved result or historical input is resolved against this pane' {
@@ -451,6 +454,51 @@ try {
     $null = Wait-Until 'unlink keeps completed messages and releases live actions' {
         (Find-Element 'Link SSH pane' $button) -and !(Find-Element 'Cited evidence') -and
             !(Find-Element 'Attach latest command output' $button) -and (Find-Element 'Attached command output')
+    }
+    Click 'Link SSH pane'
+    Click "Choose SSH pane $ssh"
+    (Wait-CheckBox $allow Off).Toggle()
+    $null = Wait-CheckBox $allow On
+    Click 'Choose another pane'
+    Click "Choose SSH pane $ssh"
+    (Wait-CheckBox $allow Off).Toggle()
+    $null = Wait-CheckBox $allow On
+    Click 'Link for follow-ups'
+    Click 'Review command'
+    $null = Wait-Until 'the linked account and latest suggestion are shown for review' {
+        ((Get-NativeTextLabels) -like "Pane $ssh *127.0.0.1:*") -and
+            (Find-Element 'Suggested SSH command' $edit).GetCurrentPattern($value).Current.Value -ceq 'hostname'
+    }
+    $before = "$([char]27)[200~whoami$([char]27)[201~$([char]13)"
+    if ([Text.Encoding]::UTF8.GetString((Read-PeerTrace $traceReader)) -cne $before) {
+        throw 'Linking or reviewing wrote to SSH before insertion'
+    }
+    Click 'Insert without Enter'
+    Wait-Focus $ssh
+    $null = Wait-Until 'the linked SSH pane received just the approved line without Enter' {
+        [Text.Encoding]::UTF8.GetString((Read-PeerTrace $traceReader)) -ceq "$before$([char]27)[200~hostname$([char]27)[201~"
+    }
+    if ((Control @('get-text','--pane',"$neighbor")).text.Contains('hostname') -or (Test-Path -LiteralPath $env:W11TERM_TEST_COPY_FILE)) {
+        throw 'A linked command reached PowerShell or the clipboard'
+    }
+    $null = Control @('send-text','--pane',"$ssh",'--no-paste','--base64','DQ==')
+    Wait-Text $ssh 'check-four$'
+    Press-Key 0x76
+    Set-Field 'Search commands' $reviewed
+    Invoke-PaletteResult $reviewed
+    $null = Wait-Until 'the new result returns to the linked conversation for approval' {
+        $field = Find-Element $preview $edit
+        if ($field) {
+            $text = $field.GetCurrentPattern($value).Current.Value
+            $text.StartsWith('Result 3 ') -and $text.Contains('linked-fixture') -and
+                $text -notmatch 'hostname|later-operator|fixture-operator' -and
+                !(Find-Element 'Send reviewed request' $button)
+        }
+    }
+    Click 'Remove attached output'
+    Click 'Unlink SSH pane'
+    $null = Wait-Until 'unlink also drops insertion permission' {
+        (Find-Element 'Link SSH pane' $button) -and !(Find-Element 'Review command' $button)
     }
 } finally {
     if ($traceReader) { $traceReader.Dispose() }

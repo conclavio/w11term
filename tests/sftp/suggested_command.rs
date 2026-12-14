@@ -55,6 +55,7 @@ async fn native_suggested_command_requires_approval_and_does_not_press_enter() {
     let selection_approval = dir.join("selection-approved");
     let quote_approval = dir.join("quote-approved");
     let link_approval = dir.join("link-approved");
+    let next_command = remote.path().join("reviewed-command-result.vt");
     let suggestion = "~~~text\nlog data\n~~~\n\n~~~bash\nuptime\n~~~\n\n~~~sh\none\ntwo\n~~~";
     let service = std::thread::spawn(move || {
         let earlier = "Earlier output received\n\n~~~bash\nprintf 'unfin";
@@ -67,7 +68,7 @@ async fn native_suggested_command_requires_approval_and_does_not_press_enter() {
             "Snapshot received",
             "Selected exchanges received",
             "Saved quote received",
-            "Compared results [result:1:1] [result:2:1] [output:1]",
+            "Compared results [result:1:1] [result:2:1] [output:1]\n\n~~~bash\nhostname\n~~~",
         ]
         .into_iter()
         .enumerate()
@@ -223,6 +224,14 @@ async fn native_suggested_command_requires_approval_and_does_not_press_enter() {
             }
             if turn == 7 {
                 assert!(link_approval.is_file());
+                fs::write(
+                    &next_command,
+                    concat!(
+                        "\r\n\x1b]133;C;cmdline_url=hostname\x07linked-fixture\r\n",
+                        "\x1b]133;D;0\x07\x1b]133;A\x07check-four$ \x1b]133;B\x07",
+                    ),
+                )
+                .unwrap();
                 let messages = request["messages"].as_array().unwrap();
                 assert_eq!(messages.len(), 8);
                 assert!(
@@ -257,6 +266,9 @@ async fn native_suggested_command_requires_approval_and_does_not_press_enter() {
     });
     drive_mixed_gui("suggested-command-ui.ps1", &ssh, dir);
     service.join().unwrap();
-    assert_eq!(fs::read(&wire).unwrap(), b"\x1b[200~whoami\x1b[201~\r");
+    assert_eq!(
+        fs::read(&wire).unwrap(),
+        b"\x1b[200~whoami\x1b[201~\r\x1b[200~hostname\x1b[201~\r"
+    );
     server.abort();
 }

@@ -144,7 +144,7 @@ impl TerminalApp {
         };
         match action {
             Action::Review(code) if page.suggestion.is_none() => {
-                let Some((pane, generation)) = page.pane else {
+                let Some((pane, generation)) = page.suggestion_pane() else {
                     return;
                 };
                 if !page
@@ -186,8 +186,10 @@ impl TerminalApp {
                     .take_if(|draft| Arc::ptr_eq(&ticket, &draft.ticket));
             }
             Action::Insert(ticket, text) => {
+                let pane = page.suggestion_pane();
                 let Some(draft) = page.suggestion.take_if(|draft| {
-                    Arc::ptr_eq(&ticket, &draft.ticket)
+                    pane == Some((draft.target.pane, draft.target.generation))
+                        && Arc::ptr_eq(&ticket, &draft.ticket)
                         && Arc::ptr_eq(&text, &draft.text)
                         && ClipboardPaste::reviewable_line(&text)
                 }) else {

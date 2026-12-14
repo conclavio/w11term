@@ -10,6 +10,7 @@ pub struct Choice {
     generation: u64,
     profile: String,
     endpoint: String,
+    read_only: bool,
 }
 
 impl Choice {
@@ -37,6 +38,7 @@ impl Choice {
             generation,
             profile: item.profile_name().unwrap_or(&item.label).to_owned(),
             endpoint: ssh_endpoint(&ssh.user, &ssh.host, ssh.port),
+            read_only: live.read_only.get(),
         })
     }
 
@@ -58,12 +60,14 @@ pub(super) struct Picker {
     ticket: Arc<()>,
     query: String,
     choice: Option<Arc<Choice>>,
+    allow_commands: bool,
 }
 
 pub enum Action {
     Open(u64, usize),
     Query(Arc<()>, String),
     Choose(Arc<()>, Arc<Choice>),
+    AllowCommands(Arc<()>, bool),
     Back(Arc<()>),
     Cancel(Arc<()>),
     Confirm(Arc<()>),
@@ -79,6 +83,10 @@ impl PageState {
         self.pane.or(self.linked)
     }
 
+    pub(super) fn suggestion_pane(&self) -> Option<(u64, u64)> {
+        self.pane.or(self.linked.filter(|_| self.link_commands))
+    }
+
     fn linkable(&self) -> bool {
         self.loaded
             && !self.turns.is_empty()
@@ -92,7 +100,7 @@ impl PageState {
             && self.report.ptr_eq(&std::sync::Weak::new())
     }
 
-    fn change_link(&mut self, next: Option<(u64, u64)>) {
+    fn change_link(&mut self, next: Option<(u64, u64)>, allow_commands: bool) {
         self.sequence += 1;
         self.review = None;
         self.link_picker = None;
@@ -104,6 +112,7 @@ impl PageState {
             turn.formatted.take();
         }
         self.linked = next;
+        self.link_commands = next.is_some() && allow_commands;
         self.status = Some(if let Some((pane, _)) = next {
             format!("Linked pane {pane}. Choose output to attach and review before sending.")
         } else {
@@ -130,7 +139,7 @@ impl PageState {
             Action::Unlink(sequence, turns)
                 if self.linked.is_some() && current(*sequence, *turns) =>
             {
-                self.change_link(None);
+                self.change_link(None, false);
                 return;
             }
             _ => (),
@@ -153,14 +162,28 @@ impl PageState {
                 picker.choice = Some(choice.clone());
                 picker.ticket = Arc::new(());
             }
+            Action::AllowCommands(ticket, enabled)
+                if Arc::ptr_eq(ticket, &picker.ticket)
+                    && picker
+                        .choice
+                        .as_ref()
+                        .is_some_and(|choice| !choice.read_only)
+                    && picker.allow_commands != *enabled =>
+            {
+                picker.allow_commands = *enabled;
+                // Confirmation must come from the view showing this permission.
+                picker.ticket = Arc::new(());
+            }
             Action::Back(ticket) if Arc::ptr_eq(ticket, &picker.ticket) => {
                 picker.choice = None;
+                picker.allow_commands = false;
                 picker.ticket = Arc::new(());
             }
             Action::Confirm(ticket) if valid && Arc::ptr_eq(ticket, &picker.ticket) => {
                 if let Some(choice) = &picker.choice {
                     let target = (choice.pane, choice.generation);
-                    self.change_link(Some(target));
+                    let commands = picker.allow_commands && !choice.read_only;
+                    self.change_link(Some(target), commands);
                 }
             }
             _ => (),
@@ -201,13 +224,18 @@ impl PageState {
                 ))
             });
         let label: View = if let Some((target, label)) = destination {
+            let mode = if self.link_commands {
+                "Command review"
+            } else {
+                "Output only"
+            };
             button
                 .grid_column(0)
                 .automation_name(format!("Go to linked SSH pane {pane}"))
                 .on_click(ctx.callback(move |_| message(super::Action::GoToPane(target))))
                 .content(
                     TextBlock::new()
-                        .text(format!("Linked · {label}"))
+                        .text(format!("{mode} · {label}"))
                         .text_trimming(TextTrimming::CharacterEllipsis)
                         .tooltip_with(title_tools::below(format!("Go to {label}"))),
                 )
@@ -297,6 +325,21 @@ impl Picker {
             } else {
                 "The SSH connection changed or is unavailable. Choose a connected pane again."
             }));
+            if valid && !choice.read_only {
+                let ticket = self.ticket.clone();
+                fields.push(KeyedView::new(
+                    "commands",
+                    CheckBox::new()
+                        .is_checked(self.allow_commands)
+                        .on_is_checked_changed(ctx.callback(move |enabled| {
+                            event(id, Action::AllowCommands(ticket.clone(), enabled))
+                        }))
+                        .content("Allow reviewed command insertion"),
+                ));
+                if self.allow_commands {
+                    fields.push(line("commands-note", "Review a shell line from an earlier or new reply, then insert it at a fresh prompt. You press Enter to run it. Switching analyses turns this permission off."));
+                }
+            }
             fields.push(KeyedView::new(
                 "confirm",
                 StackPanel::new()
@@ -434,6 +477,7 @@ mod tests {
             generation: 27,
             profile: "Test profile".into(),
             endpoint: "me@server:22".into(),
+            read_only: false,
         });
         page.link_edit(&Action::Choose(first.clone(), choice), false);
         (first, page.link_picker.as_ref().unwrap().ticket.clone())
@@ -443,6 +487,7 @@ mod tests {
     fn linking_requires_the_reviewed_connection_and_never_replaces_a_source_or_attachment() {
         let mut page = saved();
         page.pane = Some((1, 2));
+        assert_eq!(page.suggestion_pane(), page.pane);
         page.link_edit(&Action::Open(0, 1), false);
         assert!(page.link_picker.is_none());
         page.pane = None;
@@ -460,9 +505,58 @@ mod tests {
         assert!(page.terminal().is_none());
         page.link_edit(&Action::Confirm(next), true);
         assert!(page.bound_to(5, 27) && !page.bound_to(5, 28) && page.pane.is_none());
+        assert!(page.suggestion_pane().is_none());
         assert!(page.attachment.is_none() && page.review.is_none());
         assert_eq!(page.question, "Is this the same failure?");
         assert_eq!(page.next_result(), Some(3));
+    }
+
+    #[test]
+    fn command_permission_requires_a_fresh_confirmation_and_expires_with_the_conversation() {
+        let mut page = saved();
+        let (list, review) = choose(&mut page);
+        page.link_edit(&Action::AllowCommands(list, true), false);
+        assert!(!page.link_picker.as_ref().unwrap().allow_commands);
+        page.link_edit(&Action::AllowCommands(review.clone(), true), false);
+        let allowed = page.link_picker.as_ref().unwrap().ticket.clone();
+        page.link_edit(&Action::Confirm(review), true);
+        page.link_edit(&Action::Confirm(allowed.clone()), false);
+        assert!(page.terminal().is_none());
+        page.link_edit(&Action::Confirm(allowed), true);
+        assert_eq!(page.suggestion_pane(), Some((5, 27)));
+        page.keep_turns(|_| true);
+        assert!(page.bound_to(5, 27) && page.suggestion_pane().is_none());
+        page.resume(page.sequence);
+        assert!(page.bound_to(5, 27) && page.suggestion_pane().is_none());
+        page.link_edit(&Action::Unlink(page.sequence, 1), false);
+        let (_, review) = choose(&mut page);
+        page.link_edit(&Action::AllowCommands(review, true), false);
+        let allowed = page.link_picker.as_ref().unwrap().ticket.clone();
+        page.link_edit(&Action::Confirm(allowed), true);
+        assert!(page.link_commands);
+        page.link_edit(&Action::Unlink(page.sequence, 1), false);
+        assert!(!page.link_commands && page.suggestion_pane().is_none());
+    }
+
+    #[test]
+    fn read_only_link_ignores_command_requests_and_back_discards_permission() {
+        let mut page = saved();
+        let (_, ticket) = choose(&mut page);
+        let picker = page.link_picker.as_mut().unwrap();
+        Arc::get_mut(picker.choice.as_mut().unwrap())
+            .unwrap()
+            .read_only = true;
+        page.link_edit(&Action::AllowCommands(ticket.clone(), true), false);
+        page.link_edit(&Action::Confirm(ticket), true);
+        assert!(page.bound_to(5, 27) && page.suggestion_pane().is_none());
+        page.link_edit(&Action::Unlink(page.sequence, 1), false);
+        let (_, ticket) = choose(&mut page);
+        page.link_edit(&Action::AllowCommands(ticket, true), false);
+        let ticket = page.link_picker.as_ref().unwrap().ticket.clone();
+        page.link_edit(&Action::Back(ticket.clone()), false);
+        page.link_edit(&Action::Confirm(ticket), true);
+        assert!(page.terminal().is_none());
+        assert!(!page.link_picker.as_ref().unwrap().allow_commands);
     }
 
     #[test]
