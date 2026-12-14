@@ -10,7 +10,7 @@ $history = 'Open WebUI history' + [char]0x2026
 $preview = 'OpenRouter request preview'
 $question = 'Question or context (optional)'
 function Read-Preview {
-    (Find-Element $preview $edit).GetCurrentPattern($value).Current.Value
+    (Read-AnalysisField $preview)
 }
 function Mask-Value([string]$Text) {
     Click ('Redact text' + [char]0x2026)
@@ -44,7 +44,7 @@ try {
     Click 'Attach to first question'
     $null = Wait-Until 'only the checked message appears beside the original question' {
         (Read-Preview).Contains('Check the queue') -and !(Read-Preview).Contains('private-question') -and
-            (Find-Element $question $edit).GetCurrentPattern($value).Current.Value -ceq 'Does it still apply?'
+            (Read-AnalysisField $question) -ceq 'Does it still apply?'
     }
     Set-Field $question 'Does it still apply? private-host'
     Click ('Redact text' + [char]0x2026)
@@ -52,7 +52,7 @@ try {
     Set-Field 'Text to redact' 'private-host'
     Click 'Replace all'
     $null = Wait-Until 'the question alone is redacted' {
-        (Find-Element $question $edit).GetCurrentPattern($value).Current.Value -ceq 'Does it still apply? [redacted]' -and
+        (Read-AnalysisField $question) -ceq 'Does it still apply? [redacted]' -and
             (Read-Preview).Contains('Check the queue')
     }
     Click 'Done redacting'
@@ -68,11 +68,11 @@ try {
     Click 'Mask IP addresses'
     $null = Wait-Until 'same alias in the question and capture' {
         (Read-Preview) -ceq 'current [redacted] ip-1' -and
-            (Find-Element $question $edit).GetCurrentPattern($value).Current.Value -ceq 'Does it still apply? [redacted] ip-1'
+            (Read-AnalysisField $question) -ceq 'Does it still apply? [redacted] ip-1'
     }
     Click 'Undo redaction'
     $null = Wait-Until 'the shared edit undoes all fields together' {
-        (Read-Preview).EndsWith('192.0.2.7') -and (Find-Element $question $edit).GetCurrentPattern($value).Current.Value.EndsWith('192.0.2.7')
+        (Read-Preview).EndsWith('192.0.2.7') -and (Read-AnalysisField $question).EndsWith('192.0.2.7')
     }
     Click 'Done redacting'
     Click 'Review OpenRouter request'
@@ -106,7 +106,7 @@ try {
     Click ('Redact text' + [char]0x2026)
     Click 'Mask IP addresses'
     $null = Wait-Until 'follow-up masks without another capture' {
-        (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -ceq 'Why ip-1?'
+        (Read-AnalysisField 'Ask a follow-up') -ceq 'Why ip-1?'
     }
     Click 'Done redacting'
     Click 'Review follow-up'
@@ -122,7 +122,7 @@ try {
     Click 'Review follow-up'
     Click 'Make masked copy'
     $null = Wait-Until 'the detached copy and prior reply share an alias and need new approval' {
-        (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -ceq 'What happened on ip-2?' -and
+        (Read-AnalysisField 'Ask a follow-up') -ceq 'What happened on ip-2?' -and
             !(Find-Element 'Send reviewed request' $button)
     }
     Click 'Review follow-up'
@@ -141,7 +141,7 @@ try {
     Click 'Attach saved evidence to first question'
     $null = Wait-Until 'only the previously submitted masked evidence is quoted' {
         (Read-Preview).Trim() -match '^Assistant\s+\*\*Check the \[redacted\]\*\* ip-1$' -and
-            (Find-Element $question $edit).GetCurrentPattern($value).Current.Value -ceq 'Which reading changed?'
+            (Read-AnalysisField $question) -ceq 'Which reading changed?'
     }
     Click 'Remove saved excerpt'
     $null = Wait-Until 'terminal draft survives detaching the saved quote' { (Read-Preview) -ceq 'later output' }
@@ -163,7 +163,7 @@ try {
     Click 'Edit terminal text'
     $null = Wait-Until 'fresh output and question survive switching sources' {
         (Read-Preview) -ceq 'later output' -and
-            (Find-Element $question $edit).GetCurrentPattern($value).Current.Value -ceq 'Which reading changed?'
+            (Read-AnalysisField $question) -ceq 'Which reading changed?'
     }
     Click 'Review OpenRouter request'
     $null = Wait-Until 'both local sources can be reviewed before sending' {
@@ -191,7 +191,7 @@ try {
     Click 'Review second opinion'
     Click 'Make masked copy'
     $null = Wait-Until 'new comparison needs approval and keeps its own model' {
-        (Find-Element 'Second opinion model ID' $edit).GetCurrentPattern($value).Current.Value -ceq 'fixture/second' -and
+        (Read-AnalysisField 'Second opinion model ID') -ceq 'fixture/second' -and
             !(Find-Element 'Send reviewed request' $button) -and (Find-Element 'Review second opinion' $button)
     }
     Click 'Review second opinion'
@@ -222,7 +222,7 @@ try {
     }
     Click 'Back'
     $null = Wait-Until 'back restores the original local name' {
-        (Find-Element 'Analysis name' $edit).GetCurrentPattern($value).Current.Value -ceq 'Export 203.0.113.19'
+        (Read-AnalysisField 'Analysis name') -ceq 'Export 203.0.113.19'
     }
     Click ('Review Open WebUI copy' + [char]0x2026)
     Click 'Mask chat IPs'
@@ -234,7 +234,7 @@ try {
     $destination = "http://127.0.0.1:$env:W11TERM_OPENROUTER_FIXTURE_PORT/local/c/masked-chat"
     $null = Wait-Until 'only the remote copy was masked and the local draft survived' {
         (Find-Element $destination) -and ((Get-NativeTextLabels) -like '*Second model ip-1 via 203.0.113.19*') -and
-            (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -ceq 'Local export draft'
+            (Read-AnalysisField 'Ask a follow-up') -ceq 'Local export draft'
     }
 } finally {
     Close-FixtureApp $app

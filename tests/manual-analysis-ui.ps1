@@ -18,7 +18,7 @@ $null = [IO.Directory]::CreateDirectory($pages)
 `Write-Output neighbor-example`
 '@)
 function Read-Edit([string]$Label) {
-    (Find-Element $Label $edit).GetCurrentPattern($value).Current.Value.Replace("`r`n","`n").Replace("`r","`n")
+    (Read-AnalysisField $Label).Replace("`r`n","`n").Replace("`r","`n")
 }
 $preview = 'OpenRouter request preview'
 $line = 'Get-Process -Name secret-name'

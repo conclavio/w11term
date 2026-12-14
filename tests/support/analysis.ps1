@@ -5,6 +5,25 @@ function Click([string]$Name) {
     })
 }
 
+# Replacing a panel can retire its UIA provider between queries. Wait for
+# a real value, including an intentionally empty string, before comparing it.
+function Read-AnalysisField([string]$Label) {
+    $result = Wait-Until "readable '$Label' field" {
+        try {
+            $control = Find-Element $Label ([System.Windows.Automation.ControlType]::Edit)
+            $pattern = $null
+            if ($control -and $control.TryGetCurrentPattern(
+                    [System.Windows.Automation.ValuePattern]::Pattern, [ref]$pattern) -and $pattern) {
+                $text = $pattern.Current.Value
+                if ($null -ne $text) { return @{ Text = $text } }
+            }
+        } catch {
+            if (!(Test-RetiredNativeProvider $_)) { throw }
+        }
+    }
+    $result.Text
+}
+
 function Set-Field([string]$Name, [string]$Text) {
     $field = Wait-Until "enabled '$Name' field" {
         $element = Find-Element $Name $edit
