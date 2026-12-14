@@ -3393,7 +3393,7 @@ impl server::Handler for Peer {
         {
             s.channel_success(c)?;
             if args == "interfaces" {
-                s.data(c, b"1.eth0 [Up, Running, Connected]\n2.any (Pseudo-device) [Up, Running]\n3.lo [Up, Running, Loopback]\n".as_slice())?;
+                s.data(c, b"1.any (Pseudo-device) [Up, Running]\n2.eth0 [Up, Running, Connected]\n3.lo [Up, Running, Loopback]\nroute eth0\n".as_slice())?;
                 s.exit_status_request(c, 0)?;
                 s.eof(c)?;
                 s.close(c)?;

@@ -3968,7 +3968,9 @@ $summary.packets
 & $ctl clip-packet-excerpts '.\pair.zip' --elapsed-ns '0:5000000000' --output-dir '.'
 ```
 
-Choose **List capture interfaces** to see the devices that tcpdump reports for the selected SSH connection. Selecting a device fills the editable interface field. You can also type a name directly. From the CLI, `w11term-cli [--pid PID] list-packet-interfaces --pane ID` returns device names, details, and the connection generation. [tcpdump device listing](https://github.com/the-tcpdump-group/tcpdump/blob/master/tcpdump.1.in)
+Opening **Packet capture** with an empty interface starts a read-only device lookup on the selected SSH connection. The suggested device appears first. w11term prefers a default route, then the active device with the highest combined receive and transmit byte count. These are cumulative counters. You can override the choice, refresh with **List capture interfaces**, or type a name if discovery is unavailable. Only **Capture and save…** starts recording after review and destination selection. The fixed action area keeps progress, Stop and errors visible. On completion the view returns to the packet count, size and saved path.
+
+From the CLI, `w11term-cli [--pid PID] list-packet-interfaces --pane ID` returns device names, details, an optional `recommendation` on the first entry, and the connection generation. [tcpdump device listing](https://github.com/the-tcpdump-group/tcpdump/blob/master/tcpdump.1.in)
 
 Use a connected Linux SSH pane and review the interface, literal tcpdump filter, limits, and scratch location. Pass the same capture options and the returned connection generation and review ID to record. The host needs tcpdump, Bash, GNU coreutils, flock, the SSH SFTP subsystem, and permission to capture on the selected interface. [tcpdump manual](https://github.com/the-tcpdump-group/tcpdump/blob/master/tcpdump.1.in)
 

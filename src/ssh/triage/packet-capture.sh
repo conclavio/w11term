@@ -13,7 +13,25 @@ for tool in tcpdump timeout; do
     command -v "$tool" >/dev/null || fail "Packet capture requires $tool."
 done
 if [[ $mode == interfaces ]]; then
-    exec timeout -k 1s 4s tcpdump -D
+    timeout -k 1s 4s tcpdump -D
+    # Optional hints, never a requirement for listing devices. No probe
+    # packets are sent. The client intersects these with the tcpdump list.
+    if command -v awk >/dev/null; then
+        if command -v ip >/dev/null; then
+            for family in -4 -6; do
+                timeout 1s ip -o "$family" route show default 2>/dev/null |
+                    awk '$1 == "default" && !/ linkdown/ {
+                        for (i = 2; i < NF; i++) if ($i == "dev" && ++n <= 32)
+                            print "route", $(i+1)
+                    }' || :
+            done
+        fi
+        awk -F '[: ]+' 'NR > 2 && NR <= 514 {
+            sub(/^ +/, "")
+            if (NF >= 10) print "traffic", $1, $2, $10
+        }' /proc/net/dev 2>/dev/null || :
+    fi
+    exit 0
 fi
 
 interface=$2 snaplen=$3 count=$4 seconds=$5 budget_kib=$6
@@ -156,7 +174,10 @@ case "$status" in
         [[ -e $work/stopped ]] || fail 'tcpdump was terminated unexpectedly.'
         stop=stopped
         ;;
-    124) stop=time ;;
+    124)
+        # Some timeout versions also return 124 for our explicit TERM.
+        if [[ -e $work/stopped ]]; then stop=stopped; else stop=time; fi
+        ;;
     *) fail "tcpdump failed (status $status)." ;;
 esac
 if [[ $slots != 0 ]]; then

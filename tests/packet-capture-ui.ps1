@@ -1244,11 +1244,15 @@ try {
     }
     Click 'Return to diagnostics overview'
     Click 'Packet capture'
+    $null = Wait-Until 'default route populated before a manual list request' {
+        $device = Find-Element 'Linux network interface' $edit
+        $device -and $device.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq 'eth0' -and
+            (Find-Element "Suggested${dot}eth0${dot}default route")
+    }
     $catalog = Control @('list-packet-interfaces','--pane',"$remote")
     if (($catalog.interfaces.name -join ',') -cne 'eth0,any,lo' -or $catalog.truncated) {
         throw 'The CLI interface list did not match the reviewed SSH pane'
     }
-    Click 'List capture interfaces'
     $combo = [System.Windows.Automation.ControlType]::ComboBox
     $null = Wait-Until 'capture interface picker loaded' { Find-Element 'Capture interfaces' $combo }
     if ([IO.File]::Exists($startMarker)) { throw 'Interface discovery started a capture' }
@@ -1363,6 +1367,11 @@ try {
     $null = Wait-Until 'enter the capture path' { [FixtureDialog]::SetFilename($dialog, $destination, 'packet-capture.pcap') }
     $null = Wait-Until 'save the capture path' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'tcpdump is running on the reviewed SSH pane' { [IO.File]::Exists($startMarker) }
+    $null = Wait-Until 'progress and Stop stay on screen during capture' {
+        $stop = Find-Element 'Stop and save' $button
+        $progress = Find-Element 'Packet capture progress'
+        $stop -and !$stop.Current.IsOffscreen -and $progress -and !$progress.Current.IsOffscreen
+    }
     Click 'Return to diagnostics overview'
     $null = Control @('focus-pane','--pane',"$local")
     Wait-Focus $local
