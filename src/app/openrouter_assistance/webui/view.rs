@@ -74,7 +74,7 @@ impl Panel {
                 None
             };
             fields.extend([
-                line("info","Use a separate Open WebUI API key with permission to read chats. Saving protects the connection for this Windows user. No request is sent until you browse or search."),
+                line("info","Use a separate Open WebUI API key with permission for the features you need. Saving protects the connection for this Windows user and makes no request."),
                 KeyedView::new("connection-name",TextBox::new()
                     .automation_name("Open WebUI connection name").placeholder_text("Connection name")
                     .is_enabled(idle).text(&draft.name)
@@ -130,17 +130,24 @@ impl Panel {
                 ));
                 reader.fields(&mut fields, id, idle, page.can_attach(), ctx);
             } else {
+                let target = server.clone();
                 fields.push(KeyedView::new(
                     "tools",
                     StackPanel::new()
                         .orientation(Orientation::Horizontal)
                         .spacing(8.0)
                         .children((
+                            Button::new()
+                                .is_enabled(idle)
+                                .on_click(ctx.callback(move |_| {
+                                    event(id, Action::UseServer(target.clone()))
+                                }))
+                                .content("Use for analysis"),
                             button("Change connection…", || Action::Edit),
                             button("Forget connection…", || Action::Forget),
                         )),
                 ));
-                fields.push(line("hint","Only the search box is sent to this server when you search. Leave it empty to browse. Choose a title to fetch that conversation."));
+                fields.push(line("hint","Use for analysis selects this server for model requests in this tab. Browsing chats leaves the model destination unchanged. Leave search empty to browse."));
                 fields.push(KeyedView::new(
                     "search",
                     Grid::new()
@@ -271,9 +278,9 @@ impl Reader {
         }
         let (selected, bytes) = self.selection();
         fields.push(line("reader-info", if can_attach {
-            "Attach checked messages to your question or start a new draft. Your earlier conversation stays in Recent analyses. Review before sending to OpenRouter."
+            "Attach checked messages to your question or start a new draft. Your earlier conversation stays in Recent analyses. Check the selected destination before sending."
         } else {
-            "Start a draft with just the checked messages. Your edits stay in Recent analyses. Nothing is sent to OpenRouter until you review and send."
+            "Start a draft with just the checked messages. Your edits stay in Recent analyses. Review the selected destination and draft before sending."
         }));
         if self.omitted {
             fields.push(line(

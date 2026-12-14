@@ -1,0 +1,91 @@
+param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
+      [Parameter(Mandatory)][string]$State)
+. (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+. (Join-Path $PSScriptRoot 'support/analysis.ps1')
+$edit = [System.Windows.Automation.ControlType]::Edit
+$value = [System.Windows.Automation.ValuePattern]::Pattern
+$env:W11TERM_OPENROUTER_FIXTURE_PORT = [IO.File]::ReadAllText((Join-Path $State 'port'))
+$base = "http://127.0.0.1:$env:W11TERM_OPENROUTER_FIXTURE_PORT/lab"
+$history = 'Open WebUI history' + [char]0x2026
+$preview = 'OpenRouter request preview'
+$send = 'Send to Open WebUI'
+function Send-ToFixture([int]$Number) {
+    $null = Wait-Until "destination, privacy and a separate send action $Number" {
+        (Find-Element "Destination $base/api/chat/completions") -and
+            ((Get-NativeTextLabels) -like 'Open WebUI*retention*') -and
+            (Find-Element $send $button) -and !(Find-Element 'Send reviewed request' $button)
+    }
+    [IO.File]::WriteAllText((Join-Path $State "approved-$Number"), '')
+    Click $send
+}
+$app = Start-Process -FilePath $Gui -ArgumentList @('--profiles', ('"' + $profiles + '"'), '--demo', '--cols', '120', '--rows', '32') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
+try {
+    $window = Wait-AnalysisWindow
+    Press-Key 0x76
+    $command = 'Draft a Bash command with OpenRouter'
+    Set-Field 'Search commands' $command
+    Invoke-PaletteResult $command
+    Set-Field 'OpenRouter model ID' 'unused/router'
+    Set-Field $preview 'Show disk usage'
+    Click $history
+    Set-Field 'Open WebUI connection name' 'Local models'
+    Set-Field 'Open WebUI server URL' $base
+    Set-MaskedKey 'Open WebUI API key' 'model-only-key'
+    Click 'Save Open WebUI connection'
+    Click 'Use for analysis'
+    $preview = 'Open WebUI request preview'
+    $null = Wait-Until 'model settings and draft survive without an OpenRouter credential' {
+        (Find-Element $preview $edit).GetCurrentPattern($value).Current.Value -ceq 'Show disk usage' -and
+            (Find-Element 'Open WebUI model ID' $edit) -and !(Find-Element 'OpenRouter model ID' $edit) -and
+            !(Find-Element 'Require Zero Data Retention routing') -and !(Find-Element $send $button)
+    }
+    Set-Field 'Open WebUI model ID' 'unselected'
+    Click 'Review Open WebUI request'
+    $null = Wait-Until 'the selected endpoint requires confirmation' { Find-Element $send $button }
+    Set-Field 'Open WebUI model ID' 'local:latest'
+    $null = Wait-Until 'model change cancels approval' { !(Find-Element $send $button) }
+    Click 'Review Open WebUI request'
+    Send-ToFixture 0
+    $null = Wait-Until 'rendered streamed answer with no retrieval metadata' {
+        (Find-Element 'Disk summary') -and ((Get-NativeTextLabels) -like 'Response from Open WebUI*local:latest') -and
+            !((Get-NativeTextLabels) -like '*private-source*')
+    }
+    Set-Field 'Ask a follow-up' 'Which mount?'
+    Click 'Review follow-up'
+    Send-ToFixture 1
+    $null = Wait-Until 'a follow-up can return plain JSON' { Find-Element 'Original answer' }
+    Set-Field 'Ask a follow-up' 'private draft'
+    Click 'Get a second opinion'
+    Set-Field 'Second opinion model ID' 'reviewer'
+    Click 'Review second opinion'
+    Send-ToFixture 2
+    Click 'Use second answer'
+    $null = Wait-Until 'comparison keeps the question and uses the same server' {
+        (Find-Element 'Review from another model') -and
+            (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -ceq 'private draft'
+    }
+    Set-Field 'Ask a follow-up' 'One more question'
+    Click 'Review follow-up'
+    Send-ToFixture 3
+    $null = Wait-Until 'a redirect cannot forward credentials or evidence' {
+        Find-Element 'Open WebUI redirected the request. Configure the final server URL.'
+    }
+    Click 'Review follow-up'
+    $null = Wait-Until 'new approval for the original endpoint' { Find-Element $send $button }
+    # Simulate another instance forgetting the credential after review.
+    Rename-Item -LiteralPath (Join-Path $State 'data\open-webui.dpapi') -NewName 'previous-fixture.dpapi'
+    Click $send
+    $null = Wait-Until 'missing credential cancels the request without falling back' {
+        Find-Element 'The Open WebUI connection changed. Close and reopen history to refresh it.'
+    }
+    Click 'Model settings'
+    Click 'Use OpenRouter'
+    $null = Wait-Until 'the original model is intact and the missing key is still required' {
+        (Find-Element 'OpenRouter model ID' $edit).GetCurrentPattern($value).Current.Value -ceq 'unused/router' -and
+            !(Find-Element $send $button) -and !(Find-Element 'Send reviewed request' $button) -and
+            !(Test-Path -LiteralPath (Join-Path $env:W11TERM_DATA_DIR 'openrouter-key.dpapi'))
+    }
+    [IO.File]::WriteAllText((Join-Path $State 'done'), '')
+} finally {
+    Close-FixtureApp $app
+}

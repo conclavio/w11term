@@ -4511,6 +4511,8 @@ Exit `2` means at least one verified pair exceeded a limit. Otherwise, exit `1` 
 
 ### Review terminal text with OpenRouter
 
+OpenRouter is the default for a new analysis tab. You can also [choose an Open WebUI model](#ask-an-open-webui-model) without an OpenRouter key. Check the destination before sending any reviewed material.
+
 Open **Settings → OpenRouter assistance** to save an API key protected by Windows and enter a model ID. **Refresh model catalog** fetches the public model list and offers up to 512 distinct text models. Filter the downloaded list locally by name or ID using the command palette’s fuzzy search syntax. For example, `^provider/ !small` excludes small variants. Filtering leaves the chosen model and current review unchanged until you select a different model. The picker keeps the configured model when it appears in the catalog, and you can enter any valid model ID in **Model ID**. **Save OpenRouter settings** remembers the model and routing preference. Zero Data Retention routing is required by default, and each request asks OpenRouter to exclude providers that collect data. [OpenRouter routing and data collection](https://openrouter.ai/docs/guides/routing/provider-selection) · [Zero Data Retention](https://openrouter.ai/docs/guides/features/zdr)
 
 Open **More → OpenRouter → Draft a Bash command with OpenRouter** to describe a task, or select terminal text and choose **Explain selected text with OpenRouter**. To capture a pane without selecting text first, focus it and choose **Explain visible pane with OpenRouter** from **More → OpenRouter** or the command palette. This snapshots the text rows then on screen, including a scrolled view, with no offscreen history or images. Selection and pane previews omit text concealed by the terminal (SGR 8), preserving gaps between visible characters. Check the preview for any sensitive text that was printed visibly. In a Linux performance report, **Review report with OpenRouter…** starts with local findings and excerpts from the selected sample.
@@ -4688,6 +4690,16 @@ To compare with earlier work, open **Saved analyses** from a conversation with a
 For a long saved input, attachment or answer, enable **Search transcript text** and open the result with **Preview**. Choose **Quote matching lines** beside the matching passage. This attaches the match and up to two surrounding lines on each side, even if the phrase is beyond the first 16 KiB. Each side is limited to 1,536 bytes. The editable excerpt identifies its original lines and marks earlier or later omissions. The option appears only when it would shorten the item. A match in a question is for navigation only. Review and redact the excerpt before sending.
 
 w11term encrypts the names and transcripts together using Windows user protection (DPAPI). The file defaults to `%LOCALAPPDATA%\w11term\openrouter-analyses.dpapi`. Keep up to 32 copies within 8 MiB of serialized data. The trash button asks before deleting a saved copy. Deletion leaves open conversations and recent analyses in memory.
+
+### Ask an Open WebUI model
+
+Choose **Model settings → Open WebUI history…**. Save the base URL and a separate Open WebUI key, then choose **Use for analysis** beside the connection. This selects the server for this analysis tab. No chat or model request runs during selection. Enter an **Open WebUI model ID** such as `llama3.2:latest`. The server must allow that key to call [POST /api/chat/completions](https://docs.openwebui.com/reference/api/completions/). A deployment under `/lab` uses `/lab/api/chat/completions`.
+
+Choose **Review Open WebUI request**. Check the full URL, model, instructions and evidence. **Send to Open WebUI** sends that review to the displayed server. This also applies to follow-ups and second opinions. Following up can resend prior exchanges, even ones made through a different service. Use **Choose replies…** to limit the conversation. The server controls downstream providers, filters and retention. OpenRouter privacy settings apply only to requests sent to OpenRouter.
+
+w11term requests text, displays streamed or ordinary replies, and omits tool requests, terminal access, saved chat IDs and OpenRouter routing fields. Saving a copy to the server is a separate action. Model requests use only the protected Open WebUI credential. A redirect or changed credential stops the request without retrying on another service. If the connection changed, reopen **Open WebUI history…**, select the connection again and make a new review.
+
+**Model settings → Use OpenRouter** restores the original OpenRouter settings and clears any outstanding review. The Open WebUI model choice lasts until you switch back or close the analysis tab. Reading a chat leaves the selected provider unchanged.
 
 ### Read Open WebUI chats
 

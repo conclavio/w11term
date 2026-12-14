@@ -160,6 +160,7 @@ impl Quoted {
 
 pub enum Action {
     Start,
+    UseServer(Server),
     Close,
     Stop,
     Edit,
@@ -226,6 +227,11 @@ impl PageState {
     }
 
     pub(super) fn finish_web(&mut self, change: Change) {
+        if let Change::Connection(server) = &change
+            && self.web.is_some()
+        {
+            self.check_server(server.as_ref());
+        }
         let Some(web) = self.web.as_deref_mut() else {
             return;
         };
@@ -274,6 +280,14 @@ impl PageState {
             return;
         };
         match action {
+            Action::UseServer(server)
+                if web.server.as_ref() == Some(&server)
+                    && !web.confirm
+                    && web.reader.is_none()
+                    && web.edit.is_none() =>
+            {
+                self.use_server(server);
+            }
             Action::Close => {
                 self.web = None;
                 self.status = None;

@@ -1,5 +1,6 @@
-//! Open WebUI chat history is independent of OpenRouter model requests.
+//! The history API and model endpoint share one explicitly configured server.
 mod branches;
+pub(crate) mod completions;
 pub use branches::{Branches, Summary};
 mod connection;
 mod upload;

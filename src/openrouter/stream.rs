@@ -10,6 +10,7 @@ const INCOMPLETE: &str = "OpenRouter did not complete the reply. Partial text wa
 
 #[derive(Default)]
 pub(super) struct Response {
+    webui: bool,
     json: Option<bool>,
     buffer: Vec<u8>,
     event: Vec<u8>,
@@ -25,6 +26,7 @@ struct Chunk {
     model: Option<String>,
     usage: Option<Usage>,
     error: Option<IgnoredAny>,
+    sources: Option<IgnoredAny>,
     #[serde(default)]
     choices: Vec<Choice>,
 }
@@ -43,6 +45,13 @@ struct Delta {
 }
 
 impl Response {
+    pub(super) fn webui() -> Self {
+        Self {
+            webui: true,
+            ..Default::default()
+        }
+    }
+
     pub(super) fn push(&mut self, bytes: &[u8], preview: &mut impl FnMut(&str)) -> Result<()> {
         // Some compatible endpoints still return a single JSON object. Accept
         // it on this connection, without retrying a potentially billable POST.
@@ -107,6 +116,14 @@ impl Response {
         let chunk: Chunk =
             serde_json::from_slice(&self.event).map_err(|_| anyhow::anyhow!("{INVALID}"))?;
         ensure!(chunk.error.is_none(), "{INCOMPLETE}");
+        // Open WebUI can prefix a stream with retrieval metadata, with no choices.
+        if self.webui
+            && chunk.sources.is_some()
+            && chunk.choices.is_empty()
+            && chunk.usage.is_none()
+        {
+            return Ok(());
+        }
         ensure!(
             chunk.choices.len() == 1 || (chunk.choices.is_empty() && chunk.usage.is_some()),
             "{INVALID}"
@@ -172,6 +189,25 @@ mod tests {
         let mut reply = Response::default();
         reply.push(bytes, &mut |_| {})?;
         reply.finish()
+    }
+
+    #[test]
+    fn only_webui_accepts_a_sources_prelude_and_never_renders_it() {
+        let data = format!("data: {{\"sources\":[\"private\"]}}\n\n{START}{STOP}{DONE}");
+        assert!(read(data.as_bytes()).is_err());
+        let mut response = Response::webui();
+        for bytes in data.as_bytes().chunks(5) {
+            response
+                .push(bytes, &mut |text| assert!(!text.contains("private")))
+                .unwrap();
+        }
+        assert_eq!(response.finish().unwrap().text, "Hello");
+        let mut error = Response::webui();
+        assert!(
+            error
+                .push(b"data: {\"sources\":[],\"error\":\"bad\"}\n\n", &mut |_| {})
+                .is_err()
+        );
     }
 
     #[test]

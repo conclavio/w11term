@@ -493,6 +493,8 @@ impl<'de> Visitor<'de> for CatalogRows<'_> {
 }
 
 pub struct Review {
+    web: Option<Box<webui::completions::Target>>,
+    ticket: std::sync::Arc<()>,
     system: String,
     turns: Vec<(&'static str, String)>,
     preferences: Preferences,
@@ -502,7 +504,24 @@ pub struct Review {
 
 impl Review {
     pub fn prepare(task: Task, preferences: Preferences, evidence: String) -> Result<Self> {
-        validate_model(&preferences.model)?;
+        Self::prepare_via(task, preferences, evidence, None)
+    }
+
+    pub fn prepare_via(
+        task: Task,
+        preferences: Preferences,
+        evidence: String,
+        server: Option<webui::Server>,
+    ) -> Result<Self> {
+        let web = if let Some(server) = server {
+            Some(Box::new(webui::completions::Target::new(
+                server,
+                &preferences.model,
+            )?))
+        } else {
+            validate_model(&preferences.model)?;
+            None
+        };
         ensure!(
             !evidence.trim().is_empty() && evidence.len() <= MAX_INPUT,
             "Enter a request between 1 and {MAX_INPUT} bytes"
@@ -513,6 +532,8 @@ impl Review {
             task.system()
         );
         Ok(Self {
+            web,
+            ticket: Default::default(),
             system,
             turns: Vec::new(),
             preferences,
@@ -620,12 +641,26 @@ impl Review {
         endpoint(CHAT).to_string()
     }
 
+    pub fn request_destination(&self) -> String {
+        self.web
+            .as_ref()
+            .map_or_else(Self::destination, |web| web.url.to_string())
+    }
+
+    pub fn web_server(&self) -> Option<&webui::Server> {
+        self.web.as_ref().map(|web| &web.server)
+    }
+
+    pub fn ticket(&self) -> std::sync::Arc<()> {
+        self.ticket.clone()
+    }
+
     pub fn model(&self) -> &str {
         &self.preferences.model
     }
 
     pub fn require_zdr(&self) -> bool {
-        self.preferences.require_zdr
+        self.web.is_none() && self.preferences.require_zdr
     }
 
     pub fn bytes(&self) -> usize {
@@ -646,13 +681,16 @@ impl Review {
                 .iter()
                 .map(|(role, text)| serde_json::json!({"role":role,"content":text})),
         );
-        Ok(serde_json::to_vec(&serde_json::json!({
+        let mut body = serde_json::json!({
             "model": self.preferences.model,
             "stream": true,
             "max_tokens": 4096,
-            "provider": { "data_collection": "deny", "zdr": self.preferences.require_zdr },
             "messages": messages
-        }))?)
+        });
+        if self.web.is_none() {
+            body["provider"] = serde_json::json!({ "data_collection": "deny", "zdr": self.preferences.require_zdr });
+        }
+        Ok(serde_json::to_vec(&body)?)
     }
 
     pub fn submit(self, cancelled: impl Fn() -> bool) -> Result<Reply> {
@@ -665,6 +703,12 @@ impl Review {
         cancelled: impl Fn() -> bool,
         mut preview: impl FnMut(&str),
     ) -> Result<Reply> {
+        if let Some(web) = &self.web {
+            let mut reply = web.submit(&self.body()?, cancelled, preview)?;
+            // Record the chosen model without saving the private server address.
+            reply.model = Some(format!("Open WebUI · {}", self.model()));
+            return Ok(reply);
+        }
         ensure!(!cancelled(), "OpenRouter request cancelled");
         let key = read_key(&key_path()?)?.context("Save an OpenRouter API key before sending")?;
         let body = self.body()?;

@@ -140,14 +140,22 @@ pub fn forget(expected: &Server) -> Result<()> {
 }
 
 pub(super) fn credentials(server: &Server) -> Result<(Url, Zeroizing<Vec<u16>>)> {
+    credentials_for(server, false)
+}
+
+pub(super) fn credentials_for(
+    server: &Server,
+    streaming: bool,
+) -> Result<(Url, Zeroizing<Vec<u16>>)> {
     read(&path()?, |data| {
         ensure!(data.server == *server, CHANGED);
         let url = base(&data.server.address)?;
-        let mut headers = Zeroizing::new(
+        let prefix = if streaming {
+            "Accept: text/event-stream, application/json\r\nAuthorization: Bearer "
+        } else {
             "Accept: application/json\r\nAuthorization: Bearer "
-                .encode_utf16()
-                .collect::<Vec<_>>(),
-        );
+        };
+        let mut headers = Zeroizing::new(prefix.encode_utf16().collect::<Vec<_>>());
         headers.extend(data.token.encode_utf16());
         headers.extend("\r\n".encode_utf16());
         Ok((url, headers))

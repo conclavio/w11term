@@ -52,7 +52,7 @@ impl PageState {
                 self.find_button(id, ctx, idle),
                 title_tools::button(label)
                     .grid_column(2)
-                    .is_enabled(idle && self.saved_key)
+                    .is_enabled(idle && self.can_submit())
                     .on_click(ctx.callback(move |_| event(id, Action::Open(sequence, count))))
                     .content(
                         FontIcon::new()
@@ -67,7 +67,7 @@ impl PageState {
     pub(super) fn opinion_action(&mut self, action: Action) -> bool {
         if let Action::Open(sequence, count) = action {
             if self.opinion.is_none()
-                && self.saved_key
+                && self.can_submit()
                 && self.sequence == sequence
                 && count > 0
                 && count == self.turns.len()
@@ -81,12 +81,14 @@ impl PageState {
                         .as_ref()
                         .map(|p| ModelPicker::from_catalog(p.catalog.clone())),
                     approval: None,
-                    model: self.prefs.model.clone(),
+                    model: self.selected_model().to_owned(),
                     second: None,
                 }));
             }
             return false;
         }
+        let can_submit = self.can_submit();
+        let server = self.server().cloned();
         let Some(panel) = &mut self.opinion else {
             return false;
         };
@@ -120,10 +122,11 @@ impl PageState {
             Action::Review(ticket) if Arc::ptr_eq(&ticket, &panel.ticket) => {
                 let mut preferences = self.prefs.clone();
                 preferences.model.clone_from(&panel.model);
-                let review = Review::prepare(
+                let review = Review::prepare_via(
                     self.task.unwrap_or(Task::Draft),
                     preferences,
                     self.evidence.replace("\r\n", "\n").replace('\r', "\n"),
+                    server,
                 )
                 .and_then(|r| r.second_opinion(self.turns.iter().map(Turn::parts)));
                 self.review = None;
@@ -138,7 +141,7 @@ impl PageState {
                 }
             }
             Action::Send(ticket)
-                if self.saved_key
+                if can_submit
                     && self.review.is_some()
                     && panel
                         .approval
@@ -164,6 +167,7 @@ impl Panel {
         id: TabId,
         ctx: &ViewContext<TerminalApp>,
         enabled: bool,
+        label: &'static str,
     ) -> View {
         let Some(key) = self.approval.clone() else {
             return View::empty();
@@ -171,7 +175,7 @@ impl Panel {
         Button::new()
             .is_enabled(enabled)
             .on_click(ctx.callback(move |_| event(id, Action::Send(key.clone()))))
-            .content("Send reviewed request")
+            .content(label)
     }
 
     pub(super) fn view(&self, page: &PageState, id: TabId, ctx: &ViewContext<TerminalApp>) -> View {
@@ -202,13 +206,21 @@ impl Panel {
                     .automation_name("Second opinion model ID")
                     .is_enabled(idle)
                     .text(&self.model)
-                    .placeholder_text("provider/model")
+                    .placeholder_text(if page.web_model.is_some() {
+                        "Open WebUI model ID"
+                    } else {
+                        "provider/model"
+                    })
                     .on_text_changed(
                         ctx.callback(move |text| event(id, Action::Model(edit.clone(), text))),
                     ),
             ),
         ];
-        page.catalog_fields(id, ctx, &mut fields);
+        if let Some(server) = page.server() {
+            fields.push(line("provider", format!("Open WebUI · {}", server.address)));
+        } else {
+            page.catalog_fields(id, ctx, &mut fields);
+        }
         fields.push(KeyedView::new(
             "actions",
             StackPanel::new()

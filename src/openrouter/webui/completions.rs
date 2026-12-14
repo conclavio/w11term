@@ -1,0 +1,131 @@
+//! Model requests are independent of chat import and export. The exact server
+//! revision shown for review is required again when unlocking the credential.
+use super::{Server, connection};
+use crate::openrouter::{Reply, stream};
+use anyhow::{Result, bail, ensure};
+use url::Url;
+
+pub(crate) struct Target {
+    pub server: Server,
+    pub url: Url,
+}
+
+pub(crate) fn valid_model(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 200
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.:~+/@".contains(&b))
+}
+
+impl Target {
+    pub fn new(server: Server, model: &str) -> Result<Self> {
+        ensure!(
+            valid_model(model),
+            "Enter an Open WebUI model ID, for example llama3.2:latest"
+        );
+        let url = Url::parse(&server.address)?.join("api/chat/completions")?;
+        Ok(Self { server, url })
+    }
+
+    pub fn submit(
+        &self,
+        body: &[u8],
+        cancelled: impl Fn() -> bool,
+        mut preview: impl FnMut(&str),
+    ) -> Result<Reply> {
+        ensure!(!cancelled(), "Open WebUI request cancelled");
+        let (base, mut headers) = connection::credentials_for(&self.server, true)?;
+        ensure!(
+            base.join("api/chat/completions")? == self.url,
+            "Review the Open WebUI destination again"
+        );
+        headers.extend("Content-Type: application/json\r\n".encode_utf16());
+        let mut response = stream::Response::webui();
+        let invalid =
+            |_| anyhow::anyhow!("Open WebUI returned an invalid or incomplete text reply");
+        let (status, _) = crate::https::request_into(
+            &self.url,
+            crate::https::Request::EventStream {
+                headers: &headers,
+                body,
+            },
+            4 * 1024 * 1024,
+            std::time::Duration::from_secs(60),
+            &cancelled,
+            |bytes| response.push(bytes, &mut preview).map_err(invalid),
+        )?;
+        check_status(status)?;
+        ensure!(!cancelled(), "Open WebUI request cancelled");
+        response.finish().map_err(invalid)
+    }
+}
+
+pub(crate) fn check_status(status: u32) -> Result<()> {
+    match status {
+        200 => Ok(()),
+        401 | 403 => bail!("Access denied. Check the Open WebUI API key and model permissions."),
+        300..=399 => bail!("Open WebUI redirected the request. Configure the final server URL."),
+        _ => bail!("Open WebUI returned HTTP {status}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::openrouter::{Preferences, Review, Task};
+    fn server() -> Server {
+        serde_json::from_value(serde_json::json!({
+            "address":"https://example.org/workspace/", "name":"Lab", "revision":1
+        }))
+        .unwrap()
+    }
+    #[test]
+    fn model_ids_allow_local_names_and_reject_empty_or_misleading_values() {
+        for model in ["llama3.2:latest", "my-team/dev", "openai.gpt-oss:20b"] {
+            assert!(valid_model(model));
+        }
+        for model in [
+            "",
+            "not an id",
+            "model\n",
+            "model\u{202e}",
+            &"x".repeat(201),
+        ] {
+            assert!(!valid_model(model));
+        }
+    }
+    #[test]
+    fn web_request_preserves_the_review_without_router_policy_tools_or_chat_writes() {
+        let prefs = Preferences {
+            model: "local:latest".into(),
+            require_zdr: true,
+        };
+        assert!(Review::prepare(Task::Draft, prefs.clone(), "test".into()).is_err());
+        let review = Review::prepare_via(
+            Task::Draft,
+            prefs,
+            "show current load".into(),
+            Some(server()),
+        )
+        .unwrap()
+        .conversation([("why?", None, "old result")], "what next?", None)
+        .unwrap();
+        assert_eq!(
+            review.request_destination(),
+            "https://example.org/workspace/api/chat/completions"
+        );
+        assert!(!review.require_zdr());
+        let body: serde_json::Value = serde_json::from_slice(&review.body().unwrap()).unwrap();
+        assert_eq!(body.as_object().unwrap().len(), 4);
+        assert_eq!(body["model"], "local:latest");
+        assert_eq!(body["stream"], true);
+        assert_eq!(body["max_tokens"], 4096);
+        assert_eq!(body["messages"][0]["content"], review.instructions());
+        assert_eq!(body["messages"][1]["content"], "show current load");
+        assert_eq!(body["messages"][3]["role"], "assistant");
+        assert_eq!(body["messages"][4]["content"], "what next?");
+        assert!(!body.to_string().contains("example.org"));
+        assert!(review.submit(|| true).is_err());
+    }
+}

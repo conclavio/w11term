@@ -13,6 +13,8 @@ mod suggested_command;
 mod triage_analysis;
 #[path = "webui.rs"]
 mod webui;
+#[path = "webui_model.rs"]
+mod webui_model;
 use serde_json::{Value, json};
 use std::{
     fs,

@@ -27,6 +27,7 @@ mod opinion;
 mod output;
 mod passage;
 mod performance;
+mod provider;
 mod recent;
 mod redaction;
 mod source;
@@ -107,6 +108,8 @@ pub enum Action {
     SaveKey(TabId),
     RemoveKey(TabId),
     Model(TabId, String),
+    WebModel(TabId, openrouter::webui::Server, String),
+    UseRouter(TabId),
     Zdr(TabId, bool),
     SaveSettings(TabId),
     Catalog(TabId, Option<Arc<()>>, models::Change),
@@ -114,7 +117,7 @@ pub enum Action {
     Redact(TabId, redaction::Edit),
     Review(TabId),
     ReviewSuggested(TabId, u64, usize, context::SuggestedQuestion),
-    Send(TabId),
+    Send(TabId, Arc<()>),
     Cancel(TabId),
     Copy(TabId),
     CopyCode(TabId, Arc<str>),
@@ -414,6 +417,7 @@ pub(super) struct PageState {
     task: Option<Task>,
     source_tab: Option<TabId>,
     prefs: Preferences,
+    web_model: Option<Box<provider::WebModel>>,
     model_picker: Option<ModelPicker>,
     key: Zeroizing<String>,
     saved_key: bool,
@@ -1244,6 +1248,8 @@ impl TerminalApp {
             | Action::SaveKey(id)
             | Action::RemoveKey(id)
             | Action::Model(id, _)
+            | Action::WebModel(id, ..)
+            | Action::UseRouter(id)
             | Action::Zdr(id, _)
             | Action::SaveSettings(id)
             | Action::Catalog(id, ..)
@@ -1251,14 +1257,15 @@ impl TerminalApp {
             | Action::Redact(id, _)
             | Action::Review(id)
             | Action::ReviewSuggested(id, ..)
-            | Action::Send(id)
+            | Action::Send(id, _)
             | Action::Cancel(id)
             | Action::CopyCode(id, _)
             | Action::Copy(id) => *id,
         };
         if matches!(
             action,
-            Action::Send(_)
+            Action::Send(..)
+                | Action::UseRouter(_)
                 | Action::TrimLog(..)
                 | Action::Context(..)
                 | Action::Opinion(..)
@@ -1314,7 +1321,8 @@ impl TerminalApp {
             _ if page.recent_panel.is_some() => (),
             _ if page.suggestion.is_some() => (),
             Action::Catalog(_, owner, change)
-                if page.pending.is_none()
+                if page.web_model.is_none()
+                    && page.pending.is_none()
                     && page.picker.is_none()
                     && page.web.is_none()
                     && matches!(page.library, library::Panel::Closed) =>
@@ -1337,8 +1345,10 @@ impl TerminalApp {
                     && page.web.is_none()
                     && matches!(page.library, library::Panel::Closed) =>
             {
-                if page.opinion_action(action) {
-                    page.apply(id, Action::Send(id), ctx);
+                if page.opinion_action(action)
+                    && let Some(review) = &page.review
+                {
+                    page.apply(id, Action::Send(id, review.ticket()), ctx);
                 }
             }
             _ if page.opinion.is_some()
@@ -1390,7 +1400,14 @@ impl TerminalApp {
                 {
                     cancel.store(true, Ordering::Release);
                     page.pending = None;
-                    page.status = Some("Stopped waiting for OpenRouter.".into());
+                    page.status = Some(
+                        if page.web_model.is_some() {
+                            "Stopped waiting for Open WebUI."
+                        } else {
+                            "Stopped waiting for OpenRouter."
+                        }
+                        .into(),
+                    );
                 }
             }
             action if page.pending.is_none() => page.apply(id, action, ctx),
@@ -1496,7 +1513,7 @@ impl PageState {
         self.web = None;
         self.library = library::Panel::Closed;
         self.switch_away();
-        self.show_settings = !self.saved_key;
+        self.show_settings = !self.can_submit() || self.selected_model().is_empty();
         self.pane = None;
         self.source_tab = None;
         self.task = Some(Task::WebChat);
@@ -1504,7 +1521,9 @@ impl PageState {
         self.set_evidence(Ok(text));
         self.input_edited = true;
         if self.status.is_none() {
-            self.status = Some("Draft only. Check the quoted text and add your question before sending to OpenRouter.".into());
+            self.status = Some(
+                "Draft only. Check the quoted text and add your question before sending.".into(),
+            );
         }
     }
 
@@ -1675,8 +1694,8 @@ impl PageState {
 
     fn apply(&mut self, id: TabId, action: Action, ctx: &ComponentContext<TerminalApp>) {
         match action {
-            Action::Key(_, value) => self.key = Zeroizing::new(value),
-            Action::SaveKey(_) => {
+            Action::Key(_, value) if self.web_model.is_none() => self.key = Zeroizing::new(value),
+            Action::SaveKey(_) if self.web_model.is_none() => {
                 let key = std::mem::take(&mut self.key);
                 self.review = None;
                 let (ticket, _) = self.begin("Protecting the OpenRouter key with Windows…", false);
@@ -1685,7 +1704,7 @@ impl PageState {
                     Ok(Outcome::Key(true))
                 });
             }
-            Action::RemoveKey(_) => {
+            Action::RemoveKey(_) if self.web_model.is_none() => {
                 self.review = None;
                 let (ticket, _) = self.begin("Removing the saved OpenRouter key…", false);
                 run(ctx, id, ticket, |_| {
@@ -1693,12 +1712,29 @@ impl PageState {
                     Ok(Outcome::Key(false))
                 });
             }
-            Action::Model(_, model) => self.set_model(model),
-            Action::Zdr(_, require) if self.prefs.require_zdr != require => {
+            Action::UseRouter(_) if self.web_model.is_some() && self.show_settings => {
+                self.web_model = None;
+                self.review = None;
+                self.status = None;
+            }
+            Action::WebModel(_, server, model) => {
+                if let Some(active) = &mut self.web_model
+                    && active.server == server
+                    && active.model != model
+                    && active.current
+                {
+                    active.model = model;
+                    self.review = None;
+                }
+            }
+            Action::Model(_, model) if self.web_model.is_none() => self.set_model(model),
+            Action::Zdr(_, require)
+                if self.web_model.is_none() && self.prefs.require_zdr != require =>
+            {
                 self.review = None;
                 self.prefs.require_zdr = require;
             }
-            Action::SaveSettings(_) => {
+            Action::SaveSettings(_) if self.web_model.is_none() => {
                 let prefs = self.prefs.clone();
                 let (ticket, _) = self.begin("Saving OpenRouter settings…", false);
                 run(ctx, id, ticket, move |_| {
@@ -1763,10 +1799,13 @@ impl PageState {
                 self.redaction = None;
                 self.status = None;
                 self.review = None;
-                let result = Review::prepare(
+                let mut preferences = self.prefs.clone();
+                preferences.model = self.selected_model().to_owned();
+                let result = Review::prepare_via(
                     self.task.unwrap_or(Task::Draft),
-                    self.prefs.clone(),
+                    preferences,
                     self.evidence.replace("\r\n", "\n").replace('\r', "\n"),
+                    self.server().cloned(),
                 )
                 .and_then(|review| {
                     review.conversation(
@@ -1780,11 +1819,11 @@ impl PageState {
                     Err(error) => self.status = Some(format!("{error:#}")),
                 }
             }
-            Action::Send(_) if self.saved_key => {
-                let Some(review) = self.review.take() else {
+            Action::Send(_, ticket) => {
+                let Some(review) = self.take_review(&ticket) else {
                     return;
                 };
-                let (ticket, cancel) = self.begin("Waiting for OpenRouter…", true);
+                let (ticket, cancel) = self.begin(self.waiting_label(), true);
                 let cancel = cancel.unwrap();
                 // Replace a single pending update, even when the UI is busy. The
                 // final result travels independently through the normal worker.
@@ -1841,6 +1880,9 @@ impl PageState {
         fields: &mut Vec<KeyedView>,
     ) {
         let button = panel_button(id, ctx);
+        if self.web_model.is_some() {
+            return self.web_model_fields(id, ctx, idle, fields);
+        }
         if self.show_settings || !self.loaded {
             fields.extend([
                 KeyedView::new("webui", webui::entry(id, idle, ctx)),
@@ -1849,7 +1891,7 @@ impl PageState {
                     if self.saved_key {
                         "OpenRouter API key is stored with Windows protection"
                     } else {
-                        "Save an OpenRouter API key to send a request"
+                        "Save an OpenRouter key or choose Use for analysis in Open WebUI history."
                     },
                 ),
                 KeyedView::new(
@@ -2124,7 +2166,11 @@ impl PageState {
             fields.push(KeyedView::new(
                 format!("evidence-{sequence}"),
                 TextBox::new()
-                    .automation_name("OpenRouter request preview")
+                    .automation_name(if self.web_model.is_some() {
+                        "Open WebUI request preview"
+                    } else {
+                        "OpenRouter request preview"
+                    })
                     .height(170.0)
                     .accepts_return(true)
                     .text_wrapping(TextWrapping::Wrap)
@@ -2352,7 +2398,13 @@ impl PageState {
             fields.push(line("context-warning", reason.clone()));
         }
         let pending = self.redaction_pending();
-        let can_review = idle && !pending && warning.is_none();
+        let can_review = idle
+            && !pending
+            && warning.is_none()
+            && self
+                .web_model
+                .as_ref()
+                .is_none_or(|m| m.current && !m.model.trim().is_empty());
         let redact = if pending {
             "Cancel redaction"
         } else if self.redaction.is_some() {
@@ -2377,7 +2429,9 @@ impl PageState {
                             .content(question.label)
                     } else {
                         button(
-                            if self.turns.is_empty() {
+                            if self.turns.is_empty() && self.web_model.is_some() {
+                                "Review Open WebUI request"
+                            } else if self.turns.is_empty() {
                                 "Review OpenRouter request"
                             } else {
                                 "Review follow-up"
@@ -2407,17 +2461,18 @@ impl PageState {
         idle: bool,
         fields: &mut Vec<KeyedView>,
     ) {
-        let button = panel_button(id, ctx);
         if let Some(review) = &self.review {
             fields.extend([
                 line(
                     "destination",
-                    format!("Destination {}", Review::destination()),
+                    format!("Destination {}", review.request_destination()),
                 ),
                 line("review-model", format!("Model {}", review.model())),
                 line(
                     "review-privacy",
-                    if review.require_zdr() {
+                    if review.web_server().is_some() {
+                        "Open WebUI · The server controls routing, filters and retention. OpenRouter privacy settings do not apply."
+                    } else if review.require_zdr() {
                         "Zero Data Retention required · Provider data collection denied"
                     } else {
                         "Provider data collection denied"
@@ -2474,16 +2529,21 @@ impl PageState {
                     ),
                 ));
             }
+            let send_label = if review.web_server().is_some() {
+                "Send to Open WebUI"
+            } else {
+                "Send reviewed request"
+            };
             fields.push(KeyedView::new(
                 "send",
                 if let Some(panel) = &self.opinion {
-                    panel.send_button(id, ctx, idle && self.saved_key)
+                    panel.send_button(id, ctx, idle && self.can_submit(), send_label)
                 } else {
-                    button(
-                        "Send reviewed request",
-                        idle && self.saved_key,
-                        Action::Send,
-                    )
+                    let ticket = review.ticket();
+                    Button::new()
+                        .is_enabled(idle && self.can_submit())
+                        .on_click(ctx.callback(move |_| message(Action::Send(id, ticket.clone()))))
+                        .content(send_label)
                 },
             ));
         }
@@ -2491,7 +2551,11 @@ impl PageState {
 
     fn heading(&self, id: TabId, app: &TerminalApp, ctx: &ViewContext<TerminalApp>) -> View {
         let heading = TextBlock::new()
-            .text(LABEL)
+            .text(if self.web_model.is_some() {
+                "Open WebUI assistance"
+            } else {
+                LABEL
+            })
             .font_size(22.0)
             .vertical_alignment(VerticalAlignment::Center);
         let with_source = |heading: TextBlock, source: View| {
@@ -2609,7 +2673,7 @@ impl PageState {
         let button = panel_button(id, ctx);
         if let Some(preview) = self.pending.as_ref().and_then(|p| p.preview.as_deref()) {
             let caption = if preview.is_empty() {
-                "Waiting for OpenRouter…"
+                self.waiting_label()
             } else {
                 "Receiving reply · latest text"
             };
@@ -2619,7 +2683,13 @@ impl PageState {
                     .max_width(900.0)
                     .spacing(12.0)
                     .children((
-                        TextBlock::new().text(LABEL).font_size(22.0),
+                        TextBlock::new()
+                            .text(if self.web_model.is_some() {
+                                "Open WebUI assistance"
+                            } else {
+                                LABEL
+                            })
+                            .font_size(22.0),
                         StackPanel::new()
                             .orientation(Orientation::Horizontal)
                             .spacing(12.0)
