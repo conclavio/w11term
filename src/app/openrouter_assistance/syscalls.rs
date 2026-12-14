@@ -30,6 +30,7 @@ pub(in crate::app) struct Source {
     comparison: Weak<Comparison>,
     links: BTreeMap<Reference, usize>,
     aliases: Option<Arc<aliases::Aliases>>,
+    labels: Vec<(usize, aliases::Label)>,
 }
 
 impl Source {
@@ -54,7 +55,12 @@ impl Source {
         index: usize,
     ) -> Option<String> {
         let aliases = Arc::make_mut(self.aliases.as_mut()?);
-        Some(aliases.identity(comparison, index))
+        let mut fields = String::new();
+        for label in aliases.labels(comparison, index) {
+            self.labels.push((index, label));
+            let _ = write!(fields, " · {}", label.field());
+        }
+        Some(fields)
     }
 
     pub(in crate::app) fn tag(&mut self, index: usize, sample: usize, paired: bool) -> String {
@@ -69,7 +75,7 @@ impl Source {
 
     // Keep a unique row heading after redaction. Edits to paths are fine.
     pub(super) fn retain_reviewed(&mut self, text: &str) {
-        let mut counts = BTreeMap::new();
+        let mut headings = BTreeMap::new();
         for line in text.split(['\r', '\n']) {
             if let Some((token, fields)) = line
                 .strip_prefix("[change:")
@@ -80,11 +86,23 @@ impl Source {
                     .split_once(" · ")
                     .is_some_and(|(kind, call)| !kind.trim().is_empty() && !call.trim().is_empty())
             {
-                *counts.entry(reference).or_insert(0usize) += 1;
+                headings
+                    .entry(reference)
+                    .and_modify(|entry| *entry = None)
+                    .or_insert(Some(fields));
             }
         }
         self.links
-            .retain(|reference, _| counts.get(reference) == Some(&1));
+            .retain(|reference, _| matches!(headings.get(reference), Some(Some(_))));
+        self.labels.retain(|(index, label)| {
+            headings.iter().any(|(reference, line)| {
+                reference.change == index + 1
+                    && line.is_some_and(|text| {
+                        let field = label.field();
+                        text.split(" · ").skip(2).any(|part| part == field)
+                    })
+            })
+        });
     }
 
     fn cited(&self, answer: &str) -> Vec<(Reference, usize)> {
@@ -127,6 +145,7 @@ impl PageState {
             {
                 capture.links.extend(&source.links);
                 capture.aliases.clone_from(&source.aliases);
+                capture.labels.extend_from_slice(&source.labels);
             }
         }
         Some(capture)
@@ -303,6 +322,28 @@ mod tests {
         assert_eq!(count(&page), 2);
         page.keep_turns(|index| index == 0);
         assert_eq!(count(&page), 1);
+    }
+
+    #[test]
+    fn alias_key_requires_the_original_field_on_a_single_reviewed_row() {
+        use aliases::Label::*;
+        let mut source = Source::default();
+        let a = source.tag(0, 0, true);
+        let b = source.tag(1, 1, false);
+        let c = source.tag(2, 1, false);
+        source.labels = vec![
+            (0, Resource(1)),
+            (0, Working(1)),
+            (0, Failing(1)),
+            (1, Resource(2)),
+            (2, Executable(1)),
+        ];
+        let approved = format!(
+            "{a}Failed · stat · Resource R10 · Working process W1 · [redacted]\n{b}Count · stat · Resource R2\n{b}Count · stat · Resource R2\n[change:4] Count · read · Executable E1\n{c}Count · read"
+        );
+        source.retain_reviewed(&approved);
+        assert_eq!(source.labels, vec![(0, Working(1))]);
+        assert_eq!(source.links.len(), 2);
     }
 
     #[test]

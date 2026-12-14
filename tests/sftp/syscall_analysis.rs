@@ -69,7 +69,7 @@ fn native_syscall_analysis_links_only_reviewed_pairs_in_the_original_comparison(
         ] {
             assert!(!text.contains(hidden), "{text}");
         }
-        let reply=json!({"choices":[{"message":{"content":"See [change:2:1] [change:2:1] [change:2:2] [change:1] [change:2] [change:02:1]"}}]}).to_string();
+        let reply=json!({"choices":[{"message":{"content":"Look at R1 and R2. See [change:2:1] [change:2:1] [change:2:2] [change:1] [change:2] [change:02:1]"}}]}).to_string();
         write!(client,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len()).unwrap();
         drop(client);
         let (mut client, _) = listener.accept().unwrap();

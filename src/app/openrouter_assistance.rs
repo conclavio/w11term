@@ -63,6 +63,7 @@ pub(super) const DRAFT: &str = "Draft a Bash command with OpenRouter";
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Section {
     Citations,
+    SyscallAliases,
     Input,
     Earlier,
     Attachment(usize),
@@ -1830,6 +1831,7 @@ impl PageState {
                 }
                 self.input_edited = false;
                 self.show_settings = false;
+                self.expanded.remove(&Section::SyscallAliases);
                 let output = self.commit_output();
                 self.turns.push(Turn {
                     output,
@@ -2976,6 +2978,7 @@ impl PageState {
             &mut fields,
         );
         self.citation_fields(id, app, ctx, &mut fields);
+        self.syscall_alias_fields(id, app, ctx, &mut fields);
         self.evidence_fields(id, app, ctx, idle, &mut fields);
         if let Some(target) = app.interval_attachment_target() {
             fields.push(target.button(ctx));

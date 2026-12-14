@@ -51,6 +51,16 @@ try {
     [IO.File]::WriteAllText((Join-Path $State 'approved'), 'yes')
     Click 'Send reviewed request'
     $null = Wait-Until 'one validated citation' { Find-Element "Cited evidence${dot}1" }
+    $pidLabel = "Working process W1${dot}PID 21"
+    $null = Wait-Until 'the key starts closed' {
+        (Find-Element 'Local alias key') -and !(Find-Element $pidLabel)
+    }
+    Set-NativeExpansion 'Local alias key' $true
+    $null = Wait-Until 'only reviewed aliases are available locally' {
+        $labels = @(Get-NativeTextLabels)
+        ($labels -contains $pidLabel) -and ($labels -contains "Failing process F1${dot}PID 77") -and
+            ($labels -like "Resource R1${dot}*/tmp/chart*") -and !($labels -like "Resource R2${dot}*")
+    }
     Click 'Back to syscall viewer'
     Click 'Next comparison evidence'
     $null = Wait-Until 'other read pair' { Find-Element 'Evidence 2 of 2' }
@@ -64,7 +74,7 @@ try {
     $null = Wait-Until 'only the open error is visible' { Find-Element 'Evidence 1 of 1' }
     Return-Analysis
     $null = Wait-Until 'a filtered-out change cannot be opened' {
-        (Find-Element 'Ask a follow-up' $edit) -and !(Find-Element 'Cited evidence') -and !(Find-Element $inspect $button)
+        (Find-Element 'Ask a follow-up' $edit) -and !(Find-Element 'Cited evidence') -and !(Find-Element $inspect $button) -and !(Find-Element 'Local alias key')
     }
     $attach = "Attach syscall change 1${dot}Pair 1 to follow-up"
     $question = 'Does this failure explain the missing read?'
@@ -96,6 +106,14 @@ try {
     Click 'Send reviewed request'
     $null = Wait-Until 'completed attachment adds a second validated citation' {
         Find-Element "Cited evidence${dot}2"
+    }
+    $null = Wait-Until 'a new answer closes the key' {
+        (Find-Element 'Local alias key') -and !(Find-Element $pidLabel)
+    }
+    Set-NativeExpansion 'Local alias key' $true
+    $null = Wait-Until 'the second resource joined the local key' {
+        $labels = @(Get-NativeTextLabels)
+        ($labels -like "Resource R2${dot}*/tmp/other*") -and ($labels -like "Resource R1${dot}*/tmp/chart*")
     }
     Set-NativeExpansion 'Cited evidence' $true
     Click $inspect
