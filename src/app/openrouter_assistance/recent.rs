@@ -87,6 +87,7 @@ pub enum Change {
 pub(super) struct Analysis {
     pub(super) destination: provider::Destination,
     pub(super) saved_origin: Option<openrouter::saved::Origin>,
+    pub(super) created_chat: Option<Arc<openrouter::webui::CreatedChat>>,
     report: std::sync::Weak<TriageReport>,
     health_history: std::sync::Weak<()>,
     interval_source: Option<health_interval::Source>,
@@ -156,6 +157,9 @@ impl Analysis {
             "  ·  Reopens with {}",
             self.destination.provider()
         ));
+        if self.created_chat.is_some() {
+            label.push_str("  ·  Open WebUI copy");
+        }
         if self.draft.is_some() {
             label.push_str("  ·  Draft");
         }
@@ -174,7 +178,6 @@ impl Analysis {
 
 impl PageState {
     pub(super) fn switch_away(&mut self) {
-        self.created_chat = None;
         let alternate = self.take_edited_alternate();
         // Untouched captures can contain secrets. Only retain an initial
         // request when the user has worked on it.
@@ -239,6 +242,9 @@ impl PageState {
         for turn in &mut self.turns {
             turn.formatted.take();
         }
+        // A branch can omit part of the exported transcript. Only the
+        // original conversation retains its server snapshot.
+        let created_chat = self.created_chat.take();
         // Invalidate callbacks even when abandoning an untouched capture.
         self.sequence += 1;
         if self.turns.is_empty() && draft.is_none() {
@@ -249,6 +255,7 @@ impl PageState {
             Analysis {
                 destination: provider::Destination::capture(self),
                 saved_origin: self.saved_origin,
+                created_chat,
                 report: self.report.clone(),
                 health_history: self.health_history.clone(),
                 interval_source: self.interval_source.clone(),
@@ -286,6 +293,7 @@ impl PageState {
         self.switch_away();
         saved.destination.restore(self);
         self.saved_origin = saved.saved_origin;
+        self.created_chat = saved.created_chat;
         self.task = Some(saved.task);
         self.pane = saved.pane;
         self.linked = saved.linked;

@@ -99,6 +99,7 @@ impl PageState {
                     let target = if use_second {
                         &mut self.turns
                     } else {
+                        self.created_chat = self.recent[0].created_chat.take();
                         &mut self.recent[0].turns
                     };
                     target.last_mut().unwrap().reply = second;

@@ -227,9 +227,7 @@ impl PageState {
         else {
             return;
         };
-        let exported = self.web.as_ref().and_then(|panel| panel.exported.clone());
         self.stage_excerpt(Attachment::WebChat { web_chat: quote });
-        self.created_chat = exported;
     }
 
     fn web_job(
@@ -414,7 +412,6 @@ impl PageState {
                 self.use_server(api::Profile { server, preferred });
             }
             Action::Close => {
-                self.created_chat = web.exported.take();
                 self.web = None;
                 self.status = None;
             }

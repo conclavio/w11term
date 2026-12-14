@@ -267,7 +267,7 @@ try {
     Click 'Create new Open WebUI chat'
     $destination = "http://127.0.0.1:$env:W11TERM_OPENROUTER_FIXTURE_PORT/local/c/fresh-chat"
     $null = Wait-Until 'a new chat offers the configured site and leaves the local draft untouched' {
-        (Find-Element 'Created a new Open WebUI chat on Lab') -and
+        (Find-Element "Open WebUI snapshot${dot}Lab") -and
             (Find-Element $destination) -and (Find-Element 'Open chat in browser' $button) -and
             (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -ceq 'unsent-local-draft'
     }
@@ -306,12 +306,6 @@ try {
             !(Find-Element 'Send reviewed request' $button)
     }
     Click 'Remove chat excerpt'
-    Assert-Idle 5
-    Click 'Dismiss chat link'
-    $null = Wait-Until 'dismissal removes the browser action without changing the draft' {
-        !(Find-Element $destination) -and !(Find-Element 'Open chat in browser' $button) -and
-            (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -ceq 'unsent-local-draft'
-    }
     Assert-Idle 5
     Click 'Review follow-up'
     $null = Wait-Until 'existing question reviewed' { Find-Element 'Send reviewed request' $button }
@@ -358,8 +352,6 @@ try {
         (Find-Element $preview $edit).GetCurrentPattern($value).Current.Value.Contains('Earlier check [redacted]')
     }
     Click 'Done redacting'
-    # Changing providers reads the saved connection and retires the
-    # temporary export link. Exercise the switch after dismissing the link.
     Assert-QuoteDestination 7
     Click 'Review follow-up'
     $null = Wait-Until 'separate review of the edited quote' { Find-Element 'Send reviewed request' $button }
@@ -369,7 +361,36 @@ try {
     $null = Wait-Until 'the two analyses remain in one conversation' {
         (Find-Element 'Compared conversations') -and (Find-Element 'Attached Open WebUI excerpt')
     }
+    $null = Wait-Until 'the export survives a model switch, history browse and follow-up' {
+        (Find-Element $destination) -and (Find-Element 'Check for replies' $button)
+    }
     Set-Field 'Ask a follow-up' 'private-unsent'
+    Click 'Edit evidence and start over'
+    $null = Wait-Until 'the new draft has no link to the other conversation' {
+        (Find-Element 'Question or context (optional)' $edit) -and
+            !(Find-Element $destination) -and !(Find-Element 'Check for replies' $button)
+    }
+    Click 'Recent analyses'
+    $linked = Wait-Until 'only the exported conversation has a snapshot marker' {
+        $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+        $kind = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ControlTypeProperty, $button)
+        $rows = @($root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $kind) | Where-Object {
+            $_.Current.Name -like '#*Open WebUI copy*'
+        })
+        if ($rows.Count -eq 1 -and $rows[0].Current.Name -like '*Which metric first*') { $rows[0] }
+    }
+    Invoke-Button $linked
+    $null = Wait-Until 'recent analysis restores the original snapshot and draft' {
+        (Find-Element $destination) -and (Find-Element 'Check for replies' $button) -and
+            (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -ceq 'private-unsent'
+    }
+    Assert-Idle 8
+    Click 'Dismiss chat link'
+    $null = Wait-Until 'dismissal removes the browser action without changing the draft' {
+        !(Find-Element $destination) -and !(Find-Element 'Open chat in browser' $button) -and
+            (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -ceq 'private-unsent'
+    }
+    Assert-Idle 8
     Click 'Review follow-up'
     $null = Wait-Until 'draft approval prior to a second opinion' { Find-Element 'Send reviewed request' $button }
     Click 'Get a second opinion'

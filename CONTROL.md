@@ -4889,9 +4889,11 @@ The review shows the server URL, name, completed questions, evidence, attachment
 
 **Back** discards the review. **Create new Open WebUI chat** submits that copy once to the displayed connection. It does not update a previous chat, ask a model to respond or save another copy on this PC. The server controls access and retention. If delivery is uncertain, check that server’s history before trying again.
 
-After the server confirms creation, the analysis shows the chat address. **Open in browser** opens that copy in your default browser. The link uses the reviewed server address (including its installation path) and the confirmed chat ID. It contains no API key. Sign in to the same account in your browser if prompted. **Dismiss chat link** hides the confirmation. Either choice keeps your local follow-up intact.
+After the server confirms creation, the **Open WebUI snapshot** shows the chat address. **Open in browser** opens that copy in your default browser. The link uses the reviewed server address (including its installation path) and the confirmed chat ID. It contains no API key. Sign in to the same account in your browser if prompted. **Dismiss chat link** hides the confirmation. Either choice keeps your local follow-up intact. A newer successful export replaces this shortcut.
 
-The chat is a snapshot. Later replies in the browser and in w11term stay independent. To bring a reply back while the confirmation is visible, use the refresh icon (**Check for replies**). You can also [open the chat from history](#read-open-webui-chats). If you enable [Open Terminal](https://docs.openwebui.com/features/open-terminal/) in the browser, it runs in the environment configured there. Opening the link gives it no access to this SSH session.
+The link stays with this conversation through local follow-ups and changes of model. Look for **Open WebUI copy** under **Recent analyses** to return to it. If you branch, shorten the conversation or accept a second opinion, the original conversation keeps the link. Restoring a conversation makes no request.
+
+The chat is a snapshot. Later replies in the browser and in w11term stay independent. To bring a reply back while the snapshot link is available, use the refresh icon (**Check for replies**). You can also [open the chat from history](#read-open-webui-chats). If you enable [Open Terminal](https://docs.openwebui.com/features/open-terminal/) in the browser, it runs in the environment configured there. Opening the link gives it no access to this SSH session.
 
 ### Check for replies after an Open WebUI export
 
@@ -4899,7 +4901,7 @@ Choose **Check for replies** beside **Open in browser**. Each click reads that o
 
 The reader shows user and assistant text added to the active branch since export. Check the messages you want and choose **Attach to follow-up** to keep your unsent question, or **Draft with selected messages** to start another analysis. Review and redact the text before sending. **Back to analysis** discards the selection. Each check compares against the original export, even if you previously attached a reply.
 
-w11term keeps the chat ID and fingerprints of the exported messages in memory for this confirmation. If a message was edited, an earlier branch became active or the connection changed, use **Open WebUI history…** to review the chat manually. Dismissing the link, switching conversations or starting another background request clears the shortcut. The server chat remains available.
+Only the open tab holds the chat ID and message fingerprints. The link stays out of saved analyses, model requests and other chat exports. Dismiss the link, remove the conversation from Recent analyses, or close the tab to forget it. Editing or forgetting this connection also clears its links in the tab. If the exported text or active branch changed, use **Open WebUI history…** to review the chat manually.
 
 ### Capture a Linux CPU profile
 

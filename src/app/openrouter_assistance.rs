@@ -1837,7 +1837,6 @@ impl PageState {
 
     fn begin(&mut self, status: &str, cancellable: bool) -> (Arc<()>, Option<Arc<AtomicBool>>) {
         let ticket = Arc::new(());
-        self.created_chat = None;
         let cancel = cancellable.then(|| Arc::new(AtomicBool::new(false)));
         self.pending = Some(Pending {
             ticket: ticket.clone(),
@@ -3110,7 +3109,9 @@ impl PageState {
             ),
         ];
         let task = self.task.unwrap_or(Task::Draft);
-        if let Some(chat) = &self.created_chat {
+        if self.conversation_visible()
+            && let Some(chat) = &self.created_chat
+        {
             fields.push(library::handoff(chat, id, ctx));
         }
         self.settings_fields(id, ctx, idle, &mut fields);

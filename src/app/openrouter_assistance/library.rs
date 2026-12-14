@@ -111,12 +111,13 @@ pub(super) fn handoff(
             .children((
                 StackPanel::new().spacing(3.0).children((
                     TextBlock::new()
-                        .text(format!("Created a new Open WebUI chat on {name}"))
+                        .text(format!("Open WebUI snapshot · {name}"))
                         .text_wrapping(TextWrapping::Wrap),
                     TextBlock::new()
                         .text(chat.url())
-                        .text_wrapping(TextWrapping::Wrap)
-                        .opacity(0.75),
+                        .text_trimming(TextTrimming::CharacterEllipsis)
+                        .opacity(0.75)
+                        .tooltip_with(title_tools::below(chat.url())),
                 )),
                 Button::new()
                     .grid_column(1)
@@ -374,10 +375,11 @@ impl PageState {
         action: Action,
         ctx: &ComponentContext<TerminalApp>,
     ) {
+        let visible = self.conversation_visible();
         match (&mut self.library, action) {
             (_, Action::Attach(position, part)) => self.attach_saved(position, part),
             (_, Action::QuoteMatch(position, ticket)) => self.quote_saved_match(position, &ticket),
-            (Panel::Closed, Action::OpenCreated(chat)) => {
+            (Panel::Closed, Action::OpenCreated(chat)) if visible => {
                 if self
                     .created_chat
                     .as_ref()
@@ -386,7 +388,7 @@ impl PageState {
                     TerminalApp::open_link(chat.url());
                 }
             }
-            (Panel::Closed, Action::DismissCreated(chat)) => {
+            (Panel::Closed, Action::DismissCreated(chat)) if visible => {
                 self.created_chat.take_if(|shown| Arc::ptr_eq(shown, &chat));
             }
             (Panel::Closed, Action::OpenQuestions(sequence, count)) => {

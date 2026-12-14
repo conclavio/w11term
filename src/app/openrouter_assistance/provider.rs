@@ -111,6 +111,11 @@ impl PageState {
     }
 
     pub(super) fn check_server(&mut self, server: Option<&Server>) {
+        for link in std::iter::once(&mut self.created_chat)
+            .chain(self.recent.iter_mut().map(|entry| &mut entry.created_chat))
+        {
+            link.take_if(|chat| Some(chat.server()) != server);
+        }
         for active in self.web_selections() {
             active.current = Some(&active.server) == server;
             if !active.current {

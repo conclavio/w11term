@@ -40,6 +40,10 @@ impl CreatedChat {
         &self.server.name
     }
 
+    pub fn server(&self) -> &Server {
+        &self.server
+    }
+
     pub fn updates(&self, cancelled: impl Fn() -> bool) -> Result<Updates> {
         let body = request(&self.server, &self.id, None, None, cancelled)?;
         self.baseline.since(&self.id, &body)
@@ -197,6 +201,7 @@ mod tests {
         let data = br#"{"id":"a-1_B","url":"https://untrusted.invalid/","name":"ignore this"}"#;
         let chat = CreatedChat::confirm(&server, data, Baseline::default())?;
         assert_eq!(chat.server_name(), "private connection");
+        assert_eq!(chat.server(), &server);
         assert_eq!(chat.url(), "https://example.org/c/a-1_B");
         for base in ["https://example.org/lab", "https://example.org/lab/"] {
             server.address = base.into();
