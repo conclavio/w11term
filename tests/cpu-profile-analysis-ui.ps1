@@ -1,0 +1,56 @@
+param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
+      [Parameter(Mandatory)][string]$State)
+. (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+. (Join-Path $PSScriptRoot 'support/analysis.ps1')
+$edit = [System.Windows.Automation.ControlType]::Edit
+$value = [System.Windows.Automation.ValuePattern]::Pattern
+$providerKey = 'sk-or-v1-w11term-fixture'
+$env:W11TERM_OPENROUTER_FIXTURE_PORT = [IO.File]::ReadAllText((Join-Path $State 'port'))
+$dot = ' ' + [char]0xb7 + ' '
+$review = 'Review flame graph with OpenRouter' + [char]0x2026
+function Get-Draft {
+    $field = Find-Element 'OpenRouter request preview' $edit
+    if ($field) { $field.GetCurrentPattern($value).Current.Value }
+}
+function Open-Profile {
+    $null = Control @('open-diagnostic','--window',"$windowId",'--kind','cpu-profile','--file',(Join-Path $State 'private-host.folded'))
+    $null = Wait-Until 'the loaded flame graph' { Find-Element $review $button }
+}
+
+$app = Start-Process -FilePath $Gui -ArgumentList @('--profiles', ('"' + $profiles + '"'), '--demo', '--cols', '150', '--rows', '40') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
+try {
+    $window = Wait-AnalysisWindow
+    $windowId = ((Control @('list-windows')).windows | Select-Object -First 1).window_id
+    Open-Profile
+    Set-Field 'Search flame graph symbols' 'batch'
+    Click 'Next symbol match'
+    $null = Wait-Until 'the selected call path' { Find-Element 'Zoomed to batch' }
+    Click $review
+    $null = Wait-Until 'the draft covers the zoom and retains the graph' {
+        $text = Get-Draft
+        $text -and $text.Contains('[frame:3] Focus') -and $text.Contains("self 5 (5.00%)${dot}batch") -and
+            $text.Contains('private_function') -and $text -notmatch 'private-host|unrelated' -and (Find-Element 'Zoomed to batch')
+    }
+    Click 'Reset zoom'
+    $null = Wait-Until 'navigating does not change the captured focus' {
+        !(Find-Element 'Zoomed to batch') -and (Get-Draft).Contains('[frame:3] Focus')
+    }
+    Set-MaskedKey
+    Click 'Save OpenRouter key'
+    $null = Wait-Until 'the fixture key is saved' { Find-Element 'OpenRouter API key saved' }
+    Set-Field 'OpenRouter model ID' 'fixture/model'
+    Set-Field 'Question or context (optional)' 'Where should I measure next?'
+    Click ('Redact text' + [char]0x2026)
+    Set-Field 'Text to redact' 'private_function'
+    Click 'Replace all'
+    $null = Wait-Until 'the private symbol was masked' { (Get-Draft).Contains("self 45 (45.00%)${dot}[redacted]") }
+    Click 'Review OpenRouter request'
+    $null = Wait-Until 'ready for approval' { Find-Element 'Send reviewed request' $button }
+    [IO.File]::WriteAllText((Join-Path $State 'approved'), 'yes')
+    Click 'Send reviewed request'
+    $null = Wait-Until 'a conversation alongside the graph' {
+        (Find-Element 'Ask a follow-up' $edit) -and (Find-Element 'CPU flame graph chart')
+    }
+} catch {
+    throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"
+} finally { Close-FixtureApp $app }

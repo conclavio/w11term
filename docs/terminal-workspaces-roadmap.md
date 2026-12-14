@@ -320,6 +320,8 @@ Start with a selected PID and a bounded Linux `perf record` call-stack capture. 
 
 Render the folded stacks locally with zoom, symbol search, sample counts, and each frame’s share of samples. Frame width represents sample weight. Keep unresolved frames visible and offer an export for sharing. Ship the triage collector and offline report first, then CPU capture and viewing.
 
+**Implemented** — A single-profile review uses the selected zoom, a bounded caller chain, direct callees and ranked self samples. It keeps the graph available beside the conversation. The operator can redact symbols and review the evidence before sending it to the chosen model.
+
 **Acceptance.** Use a Linux fixture with a known CPU hotspot, a missing utility, and a denied kernel-log read. Check that the report distinguishes each outcome and ends within its deadline. Confirm the flame graph finds the hotspot, preserves its callers and counts, and reopens offline on Windows.
 
 ## SSH host dashboard

@@ -242,6 +242,7 @@ enum Evidence {
     Saved,
     Report(std::sync::Weak<TriageReport>, String),
     Interval(std::sync::Weak<()>, health::IntervalReview, String),
+    CpuProfile(Arc<w11term::cpu_profile::Profile>, usize),
     LogEntry {
         view: u64,
         pane: Option<(u64, u64)>,
@@ -273,6 +274,9 @@ impl Evidence {
     fn read(self) -> Result<String, &'static str> {
         match self {
             Self::Saved => Ok(String::new()),
+            Self::CpuProfile(profile, zoom) => profile
+                .review_excerpt(zoom)
+                .ok_or("That CPU profile frame is unavailable."),
             Self::Text(text)
             | Self::LogEntry { text, .. }
             | Self::Report(_, text)
@@ -780,6 +784,15 @@ impl TerminalApp {
         self.show_openrouter(Task::PacketComparison, Evidence::Text(evidence), ctx);
     }
 
+    pub(super) fn review_cpu_profile_with_openrouter(
+        &mut self,
+        profile: Arc<w11term::cpu_profile::Profile>,
+        zoom: usize,
+        ctx: &ComponentContext<Self>,
+    ) {
+        self.show_openrouter(Task::CpuProfile, Evidence::CpuProfile(profile, zoom), ctx);
+    }
+
     pub(super) fn openrouter_busy(&self) -> bool {
         self.tabs
             .entries()
@@ -853,7 +866,7 @@ impl TerminalApp {
         };
         self.set_diagnostics_drawer(match task {
             Task::Triage | Task::TriageComparison => Some(diagnostics::Drawer::Triage),
-            Task::CpuComparison => Some(diagnostics::Drawer::FlameGraph),
+            Task::CpuProfile | Task::CpuComparison => Some(diagnostics::Drawer::FlameGraph),
             Task::PacketComparison => Some(diagnostics::Drawer::PacketCapture),
             _ => None,
         });
@@ -945,13 +958,18 @@ impl TerminalApp {
         };
         page.evidence.clear();
         page.redaction = None;
-        let capture = matches!(evidence, Evidence::Viewport(_) | Evidence::Selection(_));
+        let capture = matches!(
+            evidence,
+            Evidence::Viewport(_) | Evidence::Selection(_) | Evidence::CpuProfile(..)
+        );
         let load_settings = !page.loaded;
         if !capture && !load_settings {
             page.set_evidence(evidence.read());
             return;
         }
-        let status = if capture {
+        let status = if task == Task::CpuProfile {
+            "Preparing the selected CPU call path…"
+        } else if capture {
             "Preparing visible terminal text…"
         } else {
             "Loading local OpenRouter settings…"
@@ -2104,6 +2122,7 @@ impl PageState {
             Task::TriageComparison => "Review Linux performance changes",
             Task::SyscallComparison => "Review syscall comparison evidence",
             Task::CpuComparison => "Review CPU profile changes",
+            Task::CpuProfile => "Review the selected CPU call path",
             Task::PacketComparison => "Review packet capture changes",
             Task::LogEntry => "Review the log excerpt for secrets before sharing it",
             Task::LogComparison => "Review SSH log changes",

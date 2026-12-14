@@ -31,6 +31,7 @@ pub enum Action {
     Capture(capture::Action),
     Stop(Arc<()>),
     Graph(Arc<()>, GraphAction),
+    ReviewProfile(Arc<()>, usize),
     Hotspots(Arc<()>, hotspots::Action),
     Finished(Arc<()>, Result<Option<Outcome>, String>),
 }
@@ -530,11 +531,40 @@ impl Loaded {
         let (range, depth) = self.range(window_height);
         let root = profile.frame(self.zoom);
         let focus = profile.frame(self.hovered.unwrap_or(self.zoom));
+        let review = if self.differential.is_none() {
+            let ticket = self.ticket.clone();
+            let zoom = self.zoom;
+            let hint = if zoom == 0 {
+                "Review the full CPU profile with OpenRouter…"
+            } else {
+                "Review the zoomed call path with OpenRouter…"
+            };
+            title_tools::button("Review flame graph with OpenRouter…")
+                .grid_column(1)
+                .is_enabled(idle)
+                .on_click(
+                    ctx.callback(move |_| message(Action::ReviewProfile(ticket.clone(), zoom))),
+                )
+                .content(
+                    FontIcon::new()
+                        .glyph("\u{e8f2}")
+                        .tooltip_with(title_tools::below(hint)),
+                )
+        } else {
+            View::empty()
+        };
         fields.push(KeyedView::new(
             "source",
-            TextBlock::new()
-                .text(self.file_name())
-                .text_trimming(TextTrimming::CharacterEllipsis),
+            Grid::new()
+                .columns([GridLength::STAR, GridLength::Auto])
+                .column_spacing(6.0)
+                .children((
+                    TextBlock::new()
+                        .text(self.file_name())
+                        .vertical_alignment(VerticalAlignment::Center)
+                        .text_trimming(TextTrimming::CharacterEllipsis),
+                    review,
+                )),
         ));
         fields.push(text("total", sample_count(total)));
         let match_button = |next, label, column| {
@@ -847,6 +877,23 @@ impl TerminalApp {
     pub(super) fn flame_graph_action(&mut self, action: Action, ctx: &ComponentContext<Self>) {
         let panel = &mut self.flame_graph;
         match action {
+            Action::ReviewProfile(ticket, zoom) => {
+                if self.flame_graph.open
+                    && self.flame_graph.pending.is_none()
+                    && let Some(graph) = self.flame_graph.visible_graph()
+                    && !graph.hotspots.open
+                    && graph.differential.is_none()
+                    && Arc::ptr_eq(&ticket, &graph.ticket)
+                    && zoom == graph.zoom
+                {
+                    if self.openrouter_busy() {
+                        self.flame_graph.status =
+                            Some("Wait for the current analysis to finish.".into());
+                    } else {
+                        self.review_cpu_profile_with_openrouter(graph.profile.clone(), zoom, ctx);
+                    }
+                }
+            }
             Action::Open => {
                 self.command_reference.close();
                 self.set_diagnostics_drawer(Some(diagnostics::Drawer::FlameGraph));
