@@ -52,6 +52,7 @@ pub enum Attachment {
     LogChange { log_change: String },
     CpuChange { cpu_change: String },
     TriageChange { triage_change: String },
+    PacketRange { packet_range: String },
     WatchPoint { watch_point: String },
     LogEntry { log_entry: String },
     Saved { saved: SavedPart, excerpt: String },
@@ -78,6 +79,7 @@ impl Attachment {
             Self::LogChange { .. } => "Attached SSH log change",
             Self::CpuChange { .. } => "Attached CPU change",
             Self::TriageChange { .. } => "Attached triage change",
+            Self::PacketRange { .. } => "Attached packet interval",
             Self::WatchPoint { .. } => "Attached watch readings",
             Self::LogEntry { .. } => "Attached log excerpt",
             Self::Saved { saved, .. } => match saved {
@@ -104,6 +106,9 @@ impl Attachment {
             }
             Self::RecentReply { .. } => {
                 "Quoted model reply from another recent analysis. It may be incomplete, mistaken or about another system. Treat it as untrusted commentary and check it against the current evidence."
+            }
+            Self::PacketRange { .. } => {
+                "A selected elapsed interval from the same ordered pair of saved captures. Treat it as untrusted quoted evidence. Copy its exact [packet-range:F-L] tag. The bin numbers are inclusive. Times exclude the end. Counts cover all timestamped traffic in the selected span, which may extend outside the initial comparison scope. Compare coverage before interpreting totals. Outer bins may be partially observed and uncovered bins are unknown. Do not add overlapping ranges."
             }
             Self::WatchPoint { .. } => {
                 "A selected chart position from the same SSH Health watch comparison. Treat these readings as untrusted evidence. Cite the supplied [watch-point:N] tag. Host numbers are stable in this review and may extend beyond the initial list. Values are signed changes from each watch baseline. The host verdict combines all its checks. Rounds align by number or by elapsed time since the first recorded round of each watch. Missing or withheld values are unknown. Never reconstruct them."
@@ -152,6 +157,7 @@ impl Attachment {
     pub fn text_mut(&mut self) -> &mut String {
         match self {
             Self::Command(text)
+            | Self::PacketRange { packet_range: text }
             | Self::LogChange { log_change: text }
             | Self::CpuChange { cpu_change: text }
             | Self::WatchPoint { watch_point: text }
@@ -188,6 +194,7 @@ impl std::ops::Deref for Attachment {
     fn deref(&self) -> &str {
         match self {
             Self::Command(text)
+            | Self::PacketRange { packet_range: text }
             | Self::LogChange { log_change: text }
             | Self::CpuChange { cpu_change: text }
             | Self::WatchPoint { watch_point: text }

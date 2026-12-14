@@ -7,33 +7,16 @@ fn native_watch_readings_stay_bound_to_the_reviewed_hosts_and_alignment() {
     let dir = state.path();
     fs::write(dir.join("profiles.json"), br#"{"profiles":{}}"#).unwrap();
     write_watch_review_archive(&dir.join("private rollout comparison.json"));
-    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-    fs::write(
-        dir.join("port"),
-        listener.local_addr().unwrap().port().to_string(),
-    )
-    .unwrap();
-    let root = dir.to_path_buf();
-    let server = std::thread::spawn(move || {
-        let mut previous = Vec::new();
-        for (i, reply) in [
+    drive_approved_reviews(
+        dir,
+        "watch-analysis-ui.ps1",
+        [
             "Open [host:1]",
             "First point [watch-point:1]",
             "Compare [watch-point:2] and [watch-point:1] [watch-point:2] [watch-point:3]",
-        ]
-        .iter()
-        .enumerate()
-        {
-            let (mut client, _) = listener.accept().unwrap();
-            assert!(root.join(format!("approved-{i}")).is_file());
-            client
-                .set_read_timeout(Some(Duration::from_secs(5)))
-                .unwrap();
-            let (method, _, body) = receive(&mut client);
-            assert_eq!(method, "POST /api/v1/chat/completions HTTP/1.1");
-            let request: Value = serde_json::from_slice(&body).unwrap();
+        ],
+        |i, request| {
             let turns = request["messages"].as_array().unwrap();
-            assert_eq!(turns[..previous.len()], previous);
             let sent = request["messages"].to_string();
             for omitted in [
                 "private-",
@@ -72,12 +55,6 @@ fn native_watch_readings_stay_bound_to_the_reviewed_hosts_and_alignment() {
                         && evidence.contains("After round 2 · +0.125")
                 );
             }
-            assert!(request.get("tools").is_none());
-            previous = turns.clone();
-            let body = json!({"choices":[{"message":{"content":reply}}]}).to_string();
-            write!(client,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
-        }
-    });
-    super::super::drive_gui("watch-analysis-ui.ps1", dir);
-    server.join().unwrap();
+        },
+    );
 }

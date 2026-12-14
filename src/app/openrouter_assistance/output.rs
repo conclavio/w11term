@@ -163,6 +163,9 @@ impl PageState {
                 self.last_result = source.ordinal;
                 source.retain_reviewed(text);
             }
+            (CapturedOutput::PacketRange(reading), Attachment::PacketRange { packet_range }) => {
+                reading.approve(packet_range);
+            }
             (CapturedOutput::WatchPoint(extra), Attachment::WatchPoint { watch_point }) => {
                 self.watch_source
                     .as_mut()?
@@ -210,6 +213,7 @@ impl PageState {
                 | CapturedOutput::LogChange(_)
                 | CapturedOutput::CpuChange(_)
                 | CapturedOutput::TriageChange(_)
+                | CapturedOutput::PacketRange(_)
                 | CapturedOutput::WatchPoint(_)
                 | CapturedOutput::Cpu(_)
                 | CapturedOutput::HealthLog(_) => None,

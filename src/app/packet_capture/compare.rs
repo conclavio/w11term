@@ -296,6 +296,20 @@ impl Comparison {
         revision.ptr_eq(&Arc::downgrade(&self.revision))
     }
 
+    pub(super) fn review_range(&self) -> Option<RangeInclusive<usize>> {
+        if !self.timeline_expanded {
+            return None;
+        }
+        self.selected_timeline_range()
+    }
+
+    pub(super) fn range_summary(&self, range: RangeInclusive<usize>) -> Option<(String, String)> {
+        if self.review_range().as_ref() != Some(&range) {
+            return None;
+        }
+        review::range_summary(&self.model, range)
+    }
+
     pub(super) fn inspect_range(&mut self, range: RangeInclusive<usize>) {
         if self
             .model

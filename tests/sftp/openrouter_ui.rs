@@ -226,6 +226,99 @@ fn write_packet_capture(path: &Path, timestamps: &[u32]) {
     fs::write(path, capture).unwrap();
 }
 
+fn drive_approved_reviews<const N: usize>(
+    dir: &Path,
+    script: &str,
+    replies: [&'static str; N],
+    check: impl Fn(usize, &Value) + Send + 'static,
+) {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    fs::write(
+        dir.join("port"),
+        listener.local_addr().unwrap().port().to_string(),
+    )
+    .unwrap();
+    let root = dir.to_path_buf();
+    let server = std::thread::spawn(move || {
+        let mut previous = Vec::new();
+        for (i, reply) in replies.iter().enumerate() {
+            let (mut client, _) = listener.accept().unwrap();
+            assert!(root.join(format!("approved-{i}")).is_file());
+            client
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let (method, _, body) = receive(&mut client);
+            assert_eq!(method, "POST /api/v1/chat/completions HTTP/1.1");
+            let request: Value = serde_json::from_slice(&body).unwrap();
+            let turns = request["messages"].as_array().unwrap();
+            assert_eq!(turns[..previous.len()], previous);
+            check(i, &request);
+            assert!(request.get("tools").is_none());
+            previous = turns.clone();
+            let body = json!({"choices":[{"message":{"content":reply}}]}).to_string();
+            write!(client,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+        }
+    });
+    super::drive_gui(script, dir);
+    server.join().unwrap();
+}
+
+#[test]
+#[ignore = "checks selected elapsed intervals against a loopback analysis provider"]
+fn native_packet_ranges_keep_coverage_and_follow_the_reviewed_selection() {
+    let state = tempfile::tempdir().unwrap();
+    let dir = state.path();
+    fs::write(dir.join("profiles.json"), br#"{"profiles":{}}"#).unwrap();
+    write_packet_capture(&dir.join("private before.pcap"), &[10, 10, 11, 12]);
+    write_packet_capture(&dir.join("private after.pcap"), &[900, 901]);
+    drive_approved_reviews(
+        dir,
+        "packet-analysis-ui.ps1",
+        [
+            "See [packet-bin:1]",
+            "Compare [packet-range:1-32] [packet-bin:1] [packet-range:1-99]",
+            "See [packet-range:1-32] [packet-range:1-2]",
+        ],
+        |i, request| {
+            let turns = request["messages"].as_array().unwrap();
+            let sent = request["messages"].to_string();
+            for excluded in [
+                "private before",
+                "private after",
+                "192.0.2.41",
+                "198.51.100.72",
+                "49152",
+                "4321",
+                "private fixture packet payload",
+            ] {
+                assert!(!sent.contains(excluded), "{excluded}");
+            }
+            let evidence = turns[turns.len() - 2]["content"].as_str().unwrap();
+            if i == 1 {
+                assert!(
+                    evidence.contains("[packet-range:1-32] +0.000 to +1.048576 s"),
+                    "{evidence}"
+                );
+                assert!(
+                    evidence.contains("Before 3 packets, 174 captured bytes, 32/32 bins covered")
+                );
+                assert!(
+                    evidence.contains("After 2 packets, 116 captured bytes, 31/32 bins covered")
+                );
+                assert_eq!(
+                    turns.last().unwrap()["content"],
+                    "How much of this interval is comparable?"
+                );
+            } else if i == 2 {
+                assert!(
+                    evidence.contains("[packet-range:1-2]") && evidence.contains("[redacted]"),
+                    "{evidence}"
+                );
+            }
+        },
+    );
+}
+
 fn serve(listener: TcpListener, directory: &Path) {
     listener.set_nonblocking(true).unwrap();
     let deadline = std::time::Instant::now() + Duration::from_secs(90);

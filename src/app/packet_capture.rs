@@ -1404,6 +1404,26 @@ impl TerminalApp {
                 .is_some_and(|view| view.matches_review(revision))
     }
 
+    pub(super) fn selected_packet_range(
+        &self,
+        revision: &std::sync::Weak<()>,
+    ) -> Option<RangeInclusive<usize>> {
+        if !self.reviewed_packets_available(revision) {
+            return None;
+        }
+        self.packet_capture.comparison.as_ref()?.review_range()
+    }
+
+    pub(super) fn packet_range_summary(
+        &self,
+        range: RangeInclusive<usize>,
+    ) -> Option<(String, String)> {
+        self.packet_capture
+            .comparison
+            .as_ref()?
+            .range_summary(range)
+    }
+
     pub(super) fn inspect_packet_range(&mut self, range: RangeInclusive<usize>) {
         if let Some(view) = self.packet_capture.comparison.as_mut() {
             view.inspect_range(range);

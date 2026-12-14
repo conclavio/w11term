@@ -38,6 +38,10 @@ impl PageState {
                 "Review selected text",
                 "How does this selection relate to the issue? Point out which details matter and why.",
             ),
+            Attachment::PacketRange { .. } => (
+                "Compare packet intervals",
+                "How does the selected interval compare with the earlier measurements? Separate changes in traffic from gaps in timestamp coverage.",
+            ),
             Attachment::WatchPoint { .. } => (
                 "Compare watch readings",
                 "What do these readings tell us about this host? Compare them with the earlier watch evidence and explain how the baseline, limits and any missing rounds affect the conclusion.",

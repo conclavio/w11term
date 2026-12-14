@@ -1,19 +1,57 @@
 //! Only the originally reviewed, ordered pair of files owns these chart positions.
 use super::*;
-use std::sync::Weak;
+use std::{ops::RangeInclusive, sync::Weak};
 
 #[derive(Clone)]
-struct Highlight {
-    index: usize,
+pub(super) struct Reading {
+    span: Span,
     label: String,
     token: String,
     line: String,
+    approved: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Span {
+    first: usize,
+    last: usize,
+}
+
+impl Span {
+    fn range(self) -> RangeInclusive<usize> {
+        self.first..=self.last
+    }
+
+    fn overlaps(self, other: Self) -> bool {
+        self.first <= other.last && other.first <= self.last
+    }
+}
+
+impl Reading {
+    fn new(span: Span, label: String, token: String, counts: &str) -> Self {
+        let line = format!("{token} {label} · {counts}");
+        Self {
+            span,
+            label,
+            token,
+            line,
+            approved: false,
+        }
+    }
+
+    pub(super) fn approve(&mut self, text: &str) {
+        let mut matching = text
+            .split(['\r', '\n'])
+            .filter(|line| line.contains(&self.token));
+        self.approved = matching.next() == Some(self.line.as_str()) && matching.next().is_none();
+        self.line.clear();
+    }
 }
 
 #[derive(Clone)]
 pub(in crate::app) struct Source {
     revision: Weak<()>,
-    highlights: Vec<Highlight>,
+    highlights: Vec<Reading>,
 }
 
 impl Source {
@@ -32,25 +70,23 @@ impl Source {
         counts: &str,
     ) {
         let token = format!("[packet-bin:{}]", index + 1);
-        let line = format!("{token} {label} · {counts}");
-        let _ = writeln!(text, "{line}");
-        self.highlights.push(Highlight {
-            index,
+        let item = Reading::new(
+            Span {
+                first: index,
+                last: index,
+            },
             label,
             token,
-            line,
-        });
+            counts,
+        );
+        let _ = writeln!(text, "{}", item.line);
+        self.highlights.push(item);
     }
 
     pub(super) fn retain_reviewed(&mut self, text: &str) {
-        self.highlights.retain_mut(|item| {
-            let mut matching = text
-                .split(['\r', '\n'])
-                .filter(|line| line.contains(&item.token));
-            let ok = matching.next() == Some(item.line.as_str()) && matching.next().is_none();
-            item.line.clear();
-            ok
-        });
+        for item in &mut self.highlights {
+            item.approve(text);
+        }
     }
 }
 
@@ -59,10 +95,20 @@ pub struct Citation {
     tab: TabId,
     sequence: u64,
     turns: usize,
-    index: usize,
+    span: Span,
 }
 
 impl PageState {
+    fn packet_readings<'a>(&'a self, source: &'a Source) -> impl Iterator<Item = &'a Reading> {
+        source
+            .highlights
+            .iter()
+            .chain(self.turns.iter().filter_map(|turn| match &turn.output {
+                Some(CapturedOutput::PacketRange(reading)) => Some(reading),
+                _ => None,
+            }))
+    }
+
     pub(super) fn packet_citations(
         &self,
         tab: TabId,
@@ -77,9 +123,9 @@ impl PageState {
         {
             return Vec::new();
         }
-        let mut hits = source
-            .highlights
-            .iter()
+        let mut hits = self
+            .packet_readings(source)
+            .filter(|item| item.approved)
             .filter_map(|item| {
                 let pos = last.reply.text.find(&item.token)?;
                 Some((pos, item))
@@ -87,13 +133,14 @@ impl PageState {
             .collect::<Vec<_>>();
         hits.sort_unstable_by_key(|(pos, _)| *pos);
         hits.into_iter()
+            .take(8)
             .map(|(_, item)| {
                 (
                     Citation {
                         tab,
                         sequence: self.sequence,
                         turns: self.turns.len(),
-                        index: item.index,
+                        span: item.span,
                     },
                     format!("packet interval {}", item.label),
                 )
@@ -111,7 +158,75 @@ impl TerminalApp {
                 .iter()
                 .any(|(link, _)| *link == citation)
         {
-            self.inspect_packet_range(citation.index..=citation.index);
+            self.inspect_packet_range(citation.span.range());
+        }
+    }
+}
+
+impl TerminalApp {
+    fn packet_target(&self) -> Option<(Citation, bool)> {
+        let Page::OpenRouter(page) = &self.tabs.active()?.page else {
+            return None;
+        };
+        if page.task != Some(Task::PacketComparison)
+            || !page.conversation_visible()
+            || !page.can_attach()
+        {
+            return None;
+        }
+        let source = page.packet_source.as_ref()?;
+        let range = self.selected_packet_range(&source.revision)?;
+        let span = Span {
+            first: *range.start(),
+            last: *range.end(),
+        };
+        let mut withheld = false;
+        for item in page.packet_readings(source) {
+            if item.approved && span == item.span {
+                return None;
+            }
+            withheld |= !item.approved && span.overlaps(item.span);
+        }
+        Some((
+            Citation {
+                tab: self.tabs.active_id()?,
+                sequence: page.sequence,
+                turns: page.turns.len(),
+                span,
+            },
+            withheld,
+        ))
+    }
+
+    pub(super) fn packet_attachment_button(&self, ctx: &ViewContext<Self>) -> Option<KeyedView> {
+        let (target, withheld) = self.packet_target()?;
+        let control = if withheld {
+            TextBlock::new().text("This selection overlaps edited or removed readings. Select a different interval to attach.")
+                .text_wrapping(TextWrapping::Wrap).into()
+        } else {
+            Button::new()
+                .horizontal_alignment(HorizontalAlignment::Left)
+                .on_click(ctx.callback(move |_| message(Action::AttachPacketRange(target))))
+                .content("Attach selected packet interval")
+        };
+        Some(KeyedView::new("attach-packet-interval", control))
+    }
+
+    pub(super) fn attach_packet_range(&mut self, target: Citation) {
+        if self.packet_target() == Some((target, false))
+            && let Some((label, counts)) = self.packet_range_summary(target.span.range())
+            && let Some(page) = self.openrouter_page(target.tab)
+        {
+            let token = format!(
+                "[packet-range:{}-{}]",
+                target.span.first + 1,
+                target.span.last + 1
+            );
+            let reading = Reading::new(target.span, label, token, &counts);
+            page.stage_excerpt(Attachment::PacketRange {
+                packet_range: reading.line.clone(),
+            });
+            page.staged_output = Some(CapturedOutput::PacketRange(reading));
         }
     }
 }
@@ -119,6 +234,16 @@ impl TerminalApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_range_includes_both_endpoints_but_no_adjacent_intervals() {
+        let range = Span { first: 3, last: 7 };
+        assert!(range.overlaps(Span { first: 7, last: 9 }));
+        assert!(range.overlaps(Span { first: 1, last: 3 }));
+        assert!(range.overlaps(Span { first: 4, last: 4 }));
+        assert!(!range.overlaps(Span { first: 8, last: 9 }));
+        assert!(!range.overlaps(Span { first: 1, last: 2 }));
+    }
+
     #[test]
     fn only_intact_unique_rows_are_navigable() {
         let mut source = Source::new(&Arc::new(()));
@@ -132,7 +257,10 @@ mod tests {
             .replace("count 3", "count 3 [packet-bin:3]")
             .replace('\n', "\r\n");
         source.retain_reviewed(&edited);
-        assert_eq!(source.highlights.len(), 1);
-        assert_eq!(source.highlights[0].index, 4);
+        assert_eq!(
+            source.highlights.iter().filter(|row| row.approved).count(),
+            1
+        );
+        assert!(source.highlights[4].approved);
     }
 }

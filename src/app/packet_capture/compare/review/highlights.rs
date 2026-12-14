@@ -62,11 +62,7 @@ pub(in crate::app::packet_capture::compare) fn append(
             }
         }
     }
-    let alignment = if chart.uses_recorded_origins {
-        "recorded capture origins"
-    } else {
-        "each file's first timestamped record"
-    };
+    let alignment = alignment(chart.uses_recorded_origins);
     let _ = writeln!(
         text,
         "\nElapsed chart · All traffic · Aligned to {alignment}"
@@ -104,6 +100,46 @@ pub(in crate::app::packet_capture::compare) fn append(
     }
 }
 
+fn alignment(recorded: bool) -> &'static str {
+    if recorded {
+        "recorded capture origins"
+    } else {
+        "each file's first timestamped record"
+    }
+}
+
+pub(in crate::app::packet_capture::compare) fn range_summary(
+    whole: &PacketCaptureComparison,
+    range: RangeInclusive<usize>,
+) -> Option<(String, String)> {
+    let chart = whole.timeline.as_ref()?;
+    let label = timeline::interval_label(chart.offset_range(range.clone())?);
+    let bins = range.end() - range.start() + 1;
+    let [before, after] = [(0, &whole.before), (1, &whole.after)].map(|(index, side)| {
+        let mut line = match chart.observe_range(index, range.clone()) {
+            Some(observed) => format!(
+                "{} packets, {} captured bytes, {}/{bins} bins covered",
+                observed.totals.packets, observed.totals.captured_bytes, observed.covered_buckets
+            ),
+            None => format!("outside timestamped coverage, 0/{bins} bins covered"),
+        };
+        if !side.complete {
+            line.push_str(", partial scan");
+        }
+        if side.timestamped_packets != side.packets {
+            line.push_str(", untimestamped packets excluded");
+        }
+        line
+    });
+    Some((
+        label,
+        format!(
+            "All traffic · Aligned to {} · Before {before} · After {after}",
+            alignment(chart.uses_recorded_origins)
+        ),
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -139,6 +175,24 @@ mod tests {
             scope,
         );
         text
+    }
+
+    #[test]
+    fn attached_totals_distinguish_partial_empty_and_missing_coverage() {
+        let dir = tempfile::tempdir().unwrap();
+        let comparison = PacketCaptureComparison::new(
+            &fixture(&dir.path().join("first.pcap"), &[0, 2, 4]),
+            &fixture(&dir.path().join("second.pcap"), &[0, 1]),
+        );
+        let (label, text) = range_summary(&comparison, 1..=3).unwrap();
+        assert_eq!(label, "+0.000001 to +0.000004 s");
+        assert!(text.contains("Before 1 packets, 1 captured bytes, 3/3 bins covered"));
+        assert!(text.contains("After 1 packets, 1 captured bytes, 1/3 bins covered"));
+        let (_, text) = range_summary(&comparison, 3..=3).unwrap();
+        assert!(text.contains("Before 0 packets, 0 captured bytes, 1/1 bins covered"));
+        assert!(text.contains("After outside timestamped coverage, 0/1 bins covered"));
+        assert!(!text.contains("123456789") && !text.contains("pcap"));
+        assert!(range_summary(&comparison, 2..=7).is_none());
     }
 
     #[test]

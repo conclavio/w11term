@@ -91,6 +91,7 @@ impl PageState {
                         | CapturedOutput::LogChange(_)
                         | CapturedOutput::CpuChange(_)
                         | CapturedOutput::TriageChange(_)
+                        | CapturedOutput::PacketRange(_)
                         | CapturedOutput::WatchPoint(_)
                         | CapturedOutput::Cpu(_)
                         | CapturedOutput::HealthLog(_) => None,

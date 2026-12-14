@@ -547,7 +547,7 @@ function Select-NativeComboItem([string]$Selector, [string]$Name, [switch]$Close
     $expand = [System.Windows.Automation.ExpandCollapsePattern]::Pattern
     $select = [System.Windows.Automation.SelectionItemPattern]::Pattern
     $search = @{ scroll = $null; opened = [Diagnostics.Stopwatch]::new()
-        retried = 0; revealed = $false; last = 'waiting for control' }
+        retried = 0; revealed = $false; next = 0.0; scanned = 0; last = 'waiting for control' }
     $probe = {
         try {
             $control = Find-Element $Selector $combo
@@ -564,6 +564,8 @@ function Select-NativeComboItem([string]$Selector, [string]$Name, [switch]$Close
                 $popup.Expand()
                 $search.opened.Restart()
                 $search.revealed = $false
+                $search.next = 0.0
+                $search.scanned = 0
                 return
             }
             # The popup can cover its own trigger. Moving the outer drawer
@@ -586,9 +588,23 @@ function Select-NativeComboItem([string]$Selector, [string]$Name, [switch]$Close
                     return
                 }
             }
+            # In long WinUI lists the requested row may not have an automation
+            # peer yet. Page the popup itself and let the next probe find it.
+            $elapsed = $search.opened.ElapsedMilliseconds
+            if ($elapsed -ge 300 -and $search.next -le 100 -and $elapsed -ge $search.scanned + 150) {
+                $list = $null
+                if ($control.TryGetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern, [ref]$list) -and
+                    $list.Current.VerticallyScrollable) {
+                    $list.SetScrollPercent([System.Windows.Automation.ScrollPattern]::NoScroll, $search.next)
+                    $step = [Math]::Max(1.0, $list.Current.VerticalViewSize * 0.8)
+                    $search.next = if ($search.next -eq 100) { 101 } else { [Math]::Min(100.0, $search.next + $step) }
+                    $search.scanned = $elapsed
+                    return
+                }
+            }
             # Rapid successive selections can leave WinUI reporting Expanded
             # with no popup. Reopen only before a selection is dispatched.
-            if ($search.retried -lt 2 -and $search.opened.ElapsedMilliseconds -ge 1500) {
+            if ($search.retried -lt 2 -and $elapsed -ge 1500 -and $elapsed -ge $search.scanned + 300) {
                 $search.retried++
                 $search.scroll = $null
                 $search.opened.Restart()

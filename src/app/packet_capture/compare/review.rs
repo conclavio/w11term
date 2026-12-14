@@ -1,5 +1,5 @@
 mod highlights;
-pub(super) use highlights::append as append_highlights;
+pub(super) use highlights::{append as append_highlights, range_summary};
 
 use super::{seconds_text, timeline};
 use std::fmt::Write as _;

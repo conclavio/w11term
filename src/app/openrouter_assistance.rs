@@ -99,6 +99,7 @@ pub enum Action {
     AttachLogChange(log_comparison::Target),
     AttachCpuChange(cpu_comparison::Target),
     AttachTriageChange(triage_changes::Target),
+    AttachPacketRange(packets::Citation),
     AttachWatchPoint(watch::Target),
     InspectSyscall(syscalls::Citation),
     AttachSyscall(syscalls::Target),
@@ -347,6 +348,7 @@ enum CapturedOutput {
     LogChange(log_comparison::Source),
     CpuChange(cpu_comparison::Extra),
     TriageChange(triage_changes::Extra),
+    PacketRange(packets::Reading),
     WatchPoint(watch::Extra),
 }
 
@@ -1241,6 +1243,10 @@ impl TerminalApp {
             }
             Action::InspectInterval(citation) => {
                 self.inspect_interval_citation(*citation);
+                return;
+            }
+            Action::AttachPacketRange(target) => {
+                self.attach_packet_range(*target);
                 return;
             }
             Action::AttachWatchPoint(target) => {
@@ -2287,6 +2293,7 @@ impl PageState {
                 | Attachment::LogChange { .. }
                 | Attachment::CpuChange { .. }
                 | Attachment::TriageChange { .. }
+                | Attachment::PacketRange { .. }
                 | Attachment::WatchPoint { .. }
                 | Attachment::CpuProfile { .. }
                 | Attachment::HealthLog { .. }
@@ -2340,6 +2347,7 @@ impl PageState {
                 Attachment::LogChange { .. } => "Remove log change",
                 Attachment::CpuChange { .. } => "Remove CPU change",
                 Attachment::TriageChange { .. } => "Remove triage change",
+                Attachment::PacketRange { .. } => "Remove packet interval",
                 Attachment::WatchPoint { .. } => "Remove watch readings",
                 _ => "Remove attached output",
             };
@@ -3118,6 +3126,7 @@ impl PageState {
         self.citation_fields(id, app, ctx, &mut fields);
         self.syscall_alias_fields(id, app, ctx, &mut fields);
         self.evidence_fields(id, app, ctx, idle, &mut fields);
+        fields.extend(app.packet_attachment_button(ctx));
         if let Some(target) = app.watch_target() {
             fields.push(target.button(ctx));
         }
