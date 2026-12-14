@@ -1678,7 +1678,7 @@ Open **Process major page faults** in a saved snapshot to rank measured PIDs. In
 
 Choose **Save SSH Health history…** beside **Last sampled** to export the last two minutes of chart data as JSON. The `w11term-ssh-health-history` report includes the verified SSH endpoint, a stale flag, and 24 five-second buckets ordered oldest to newest. Each bucket identifies its age relative to the latest interval. Sampled buckets include the last accepted timestamp with its Windows offset and the chart peaks for CPU, RAM, swap, pressure, network, and block I/O. A bucket with no sample has `null` peaks. The report freezes when the Save dialog opens.
 
-In a saved history or recording, expand **Inspect interval** to line up CPU, RAM, network and disk peaks. Hover over a column to compare all the plots or click to select it. Switch interfaces and disks above their plots without losing your baseline.
+In a saved history or recording, expand **Inspect interval** to line up CPU, RAM, network and disk peaks. Hover over a column to compare all the plots or click to select it. Switch interfaces and disks above their plots without losing your baseline. Choose **Show CPU cores** to see which cores are busy even when the host average looks low. Click a heatmap cell to inspect that CPU and interval.
 
 Rolling and timed Health histories preserve observed kernel OOM increases. In **Inspect interval**, select a bucket marked with OOM kills or use **Jump to last OOM increase**. The saved count and sample window are available offline. From a matching connected SSH pane, use **Kernel journal for this OOM increase** to open that window on the recorded boot.
 

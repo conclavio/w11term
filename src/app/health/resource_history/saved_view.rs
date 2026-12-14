@@ -90,6 +90,11 @@ impl SourceKind {
 }
 
 impl Loaded {
+    fn choose_source(&mut self, source: ChartSource) {
+        self.sources
+            .choose(source, &self.cores, self.links.len(), self.disks.len());
+    }
+
     fn open(source: Source, cancel: &TransferCancel) -> anyhow::Result<Box<Self>> {
         let mut bundled_journal = None;
         let mut original = None;
@@ -675,9 +680,7 @@ impl TerminalApp {
             // catalog. Neither a sample click nor a host peak switches devices.
             inspection.selected = peak.interval;
             if let Some(source) = peak.source {
-                loaded
-                    .sources
-                    .choose(source, loaded.links.len(), loaded.disks.len());
+                loaded.choose_source(source);
             }
         }
     }
@@ -696,9 +699,7 @@ impl TerminalApp {
             && Arc::ptr_eq(current, visit)
             && expanded[0]
         {
-            loaded
-                .sources
-                .choose(source, loaded.links.len(), loaded.disks.len());
+            loaded.choose_source(source);
         }
     }
 
@@ -706,15 +707,25 @@ impl TerminalApp {
         &mut self,
         visit: &Arc<()>,
         index: usize,
+        core: Option<u32>,
     ) {
         if let Some(saved::ViewState::History(State::Ready {
             visit: current,
             inspection,
+            loaded,
+            expanded,
             ..
         })) = &mut self.health.saved
             && Arc::ptr_eq(current, visit)
+            && expanded[0]
             && index < SLOTS
         {
+            if let Some(id) = core {
+                if !loaded.sources.shows_core(&loaded.cores, id) {
+                    return;
+                }
+                loaded.choose_source(ChartSource::Core(Some(id)));
+            }
             inspection.selected = index;
         }
     }

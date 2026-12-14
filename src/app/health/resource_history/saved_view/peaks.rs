@@ -25,7 +25,12 @@ pub(super) fn catalog(
                         .map(|(&core, &value)| (u64::from(value), core))
                         .max_by_key(|&(value, _)| value)
                 },
-                |value, core| (format!("CPU {core} · {value}%"), None),
+                |value, core| {
+                    (
+                        format!("CPU {core} · {value}%"),
+                        Some(ChartSource::Core(Some(core))),
+                    )
+                },
             ),
             percent_peak(window, "RAM used", |slot| slot.memory.ram),
             percent_peak(window, "Swap used", |slot| slot.memory.swap),
@@ -329,6 +334,7 @@ mod tests {
         assert_eq!(source("RX "), Some(ChartSource::Network(0)));
         assert_eq!(source("TX "), Some(ChartSource::Network(1)));
         assert_eq!(source("Total CPU"), None);
+        assert_eq!(source("CPU 2 "), Some(ChartSource::Core(Some(2))));
         assert!(!peaks.iter().any(|peak| peak.label.starts_with("Swap used")));
     }
 

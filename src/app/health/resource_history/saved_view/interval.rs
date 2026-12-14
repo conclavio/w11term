@@ -52,7 +52,11 @@ pub(super) fn view(
                         .horizontal_alignment(HorizontalAlignment::Left)
                         .style(ButtonStyle::Subtle)
                         .on_click(ctx.callback(move |_| {
-                            Message::Health(Action::SavedHistoryInterval(visit.clone(), index))
+                            Message::Health(Action::SavedHistoryInterval(
+                                visit.clone(),
+                                index,
+                                None,
+                            ))
                         }))
                         .content("Jump to last OOM increase")
                 })
@@ -84,7 +88,11 @@ pub(super) fn view(
         .selected_index(Some(inspection.selected))
         .on_selection_changed(ctx.callback(move |index: Option<usize>| {
             index.map_or(Message::ControlIdle, |index| {
-                Message::Health(Action::SavedHistoryInterval(interval_visit.clone(), index))
+                Message::Health(Action::SavedHistoryInterval(
+                    interval_visit.clone(),
+                    index,
+                    None,
+                ))
             })
         }));
     StackPanel::new().spacing(5.0).children((

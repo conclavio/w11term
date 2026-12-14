@@ -4182,6 +4182,8 @@ In **Inspect interval**, CPU and RAM share a 0–100% scale. When rate samples a
 
 Hover over any plot to see all the values for a column and the local time of its last sample. Click a column or use the interval picker to select it. The white underline marks the selection on each plot. **Use interval as baseline** adds a gold mark above that column.
 
+**Show CPU cores** opens the group containing the busiest logical CPU in the selected interval. The heatmap shows up to eight recorded IDs at a time. Use the arrows to change groups and the CPU picker to select a row. Amber starts at 75% and orange at 90%. A dark blue cell represents a measured zero. A dot means that CPU has no reading. Hover for the exact core and host percentages or select a cell to keep that row and interval. **Jump to peak** on a logical CPU opens its group automatically. These controls use the saved readings and leave the baseline and device choices intact.
+
 The viewer starts with the interface and disk that recorded the highest rate in either direction. If there are several, use the selector above each plot to switch sources. Interface indexes and disk sequences distinguish devices that reused a name. Switching keeps your selected interval and baseline. The measurements below the plots still cover every recorded source.
 
 **Jump to peak** selects the interval and the device that produced the peak. For example, choosing a disk read wait switches the disk plot to that drive and keeps the current network interface. The menu includes the interface index or disk number and sequence when names repeat. A CPU, memory or pressure jump keeps both device choices. The baseline stays pinned.

@@ -572,6 +572,13 @@ try {
     $older.last_sampled_at = $olderTime.UtcDateTime.ToString('yyyy-MM-ddTHH:mm:ss.fffZ', $invariant)
     $older.peaks = $inspection.buckets[-1].peaks | ConvertTo-Json -Depth 16 | ConvertFrom-Json
     $older.peaks.cpu.total_percent = 0
+    $older.peaks.cpu.logical_cpus = @(0..7 | ForEach-Object { [pscustomobject]@{ id = $_; percent = 0 } })
+    $inspection.buckets[-1].peaks.cpu.total_percent = 50
+    $inspection.buckets[-1].peaks.cpu.logical_cpus = @(
+        [pscustomobject]@{ id = 0; percent = 0 }
+        [pscustomobject]@{ id = 12; percent = 99 }
+        [pscustomobject]@{ id = 19; percent = 51 }
+    )
     $older.peaks.memory.ram_used_percent = 74
     $older.peaks.pressure.io_some_percent = 9.75
     $older.peaks.network.interfaces = @([pscustomobject]@{
@@ -619,6 +626,36 @@ try {
         }
         return $true
     }
+    Click-HealthSnapshot 'Show CPU cores'
+    $coreChart = "CPU core history${dot}CPU "
+    try {
+        $null = Wait-Until 'the busiest recorded core lines up with host CPU even on a later page' {
+            $total = Find-Element 'CPU and RAM interval history'
+            $hot = Find-Element ($coreChart + "12${dot}99%${dot}Host 50%")
+            if (!$total -or !$hot) { return $false }
+            $a = $total.Current.BoundingRectangle
+            $b = $hot.Current.BoundingRectangle
+            $b.Width -gt 0 -and [Math]::Abs($a.Left - $b.Left) -le 1 -and [Math]::Abs($a.Width - $b.Width) -le 1
+        }
+    } catch {
+        $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+        $names = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition) |
+            ForEach-Object { $_.Current.Name } | Where-Object { $_ -match 'CPU|core' }
+        throw "$_ CPU controls: $($names -join ', ')"
+    }
+    Select-NativeComboItem 'Timeline CPU' 'CPU 19' -Close
+    $null = Wait-Until 'keyboard core selection uses the real ID' {
+        Find-Element ($coreChart + "19${dot}51%${dot}Host 50%")
+    }
+    Click-HealthSnapshot 'Previous CPU group'
+    $null = Wait-Until 'the first CPU group includes measured idle cores' {
+        Find-Element ($coreChart + "0${dot}0%${dot}Host 50%")
+    }
+    Select-NativeComboItem 'Timeline CPU' 'CPU 3' -Close
+    $null = Wait-Until 'offline cores keep a gap even when the host has readings' {
+        Find-Element ($coreChart + "3${dot}$gap${dot}Host 50%")
+    }
+    Click-HealthSnapshot 'Hide CPU cores'
     Select-NativeComboItem 'Timeline disk device' $disk21 -Close
     $null = Wait-Until 'a different device at the same number has a gap in the latest interval' {
         (Find-Element ($diskChart + $disk21 + "${dot}Read $gap${dot}Write $gap")) -and
@@ -672,6 +709,14 @@ try {
             (Find-Element ($diskChart + $disk21 + "${dot}Read 2.0 KiB/s${dot}Write 0 B/s")) -and
             (Find-Element "Baseline${dot}$olderStamp")
     }
+    Invoke-Button (Get-NativeMenuAction 'Jump to peak' "CPU 12${dot}99%" -VisibleItem)
+    $null = Wait-Until 'a CPU peak opens the right core and keeps both devices and the baseline' {
+        (Find-Element ($coreChart + "12${dot}99%${dot}Host 50%")) -and
+            (Find-Element "Network interval history${dot}eth1${dot}Interface index 24${dot}RX $gap${dot}TX $gap") -and
+            (Find-Element ($diskChart + $disk21 + "${dot}Read $gap${dot}Write $gap")) -and
+            (Find-Element "Baseline${dot}$olderStamp")
+    }
+    Click-HealthSnapshot 'Hide CPU cores'
     Invoke-Button (Get-NativeMenuAction 'Jump to peak' "RX eth0${dot}8.0 KiB/s" -VisibleItem)
     $null = Wait-Until 'the receive peak is on the other interface at a later time' {
         Find-Element ($linkChart + "RX 8.0 KiB/s${dot}TX 0 B/s")

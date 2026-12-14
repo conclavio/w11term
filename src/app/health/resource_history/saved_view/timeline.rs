@@ -6,10 +6,50 @@ use windows_canvas::{
     Canvas, ColorF, DrawingSession, Invalidator, ParagraphAlignment, Rect, TextFormat, WordWrapping,
 };
 
+mod cores;
 mod throughput;
-pub use throughput::ChartSource;
-pub(super) use throughput::Sources;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChartSource {
+    Core(Option<u32>),
+    Network(usize),
+    Disk(usize),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Sources {
+    core: Option<u32>,
+    link: Option<usize>,
+    disk: Option<usize>,
+}
+
+impl Sources {
+    pub(super) fn shows_core(&self, cores: &[u32], id: u32) -> bool {
+        self.core
+            .and_then(|core| cores::page(cores, core))
+            .is_some_and(|page| page.contains(&id))
+    }
+
+    pub(super) fn choose(
+        &mut self,
+        source: ChartSource,
+        cores: &[u32],
+        links: usize,
+        disks: usize,
+    ) {
+        match source {
+            ChartSource::Core(id) if id.is_none_or(|id| cores.binary_search(&id).is_ok()) => {
+                self.core = id
+            }
+            ChartSource::Network(i) if i < links => self.link = Some(i),
+            ChartSource::Disk(i) if i < disks => self.disk = Some(i),
+            _ => (),
+        }
+    }
+}
+
+const CORE_BAND: usize = 3;
+const BANDS: usize = CORE_BAND + 1;
 const LABEL: &str = "CPU and RAM interval history";
 const LEFT: f32 = 36.0;
 const HEADER: f32 = 20.0;
@@ -92,7 +132,9 @@ impl Plot {
 struct Scene {
     times: Vec<String>,
     plots: [Option<Plot>; 3],
-    widths: [f32; 3],
+    widths: [f32; BANDS],
+    cores: Option<cores::Page>,
+    hover_row: Option<usize>,
     selected: usize,
     baseline: Option<usize>,
     hover: Option<usize>,
@@ -106,6 +148,7 @@ pub(super) fn view(
 ) -> View {
     View::component::<Timeline>(Input {
         window: loaded.doc.window.clone(),
+        cores: loaded.cores.clone(),
         links: loaded.links.clone(),
         disks: loaded.disks.clone(),
         sources: loaded.sources,
@@ -119,6 +162,7 @@ pub(super) fn view(
 #[derive(Clone)]
 struct Input {
     window: Window,
+    cores: Arc<[u32]>,
     links: Arc<[network::InterfaceId]>,
     disks: Arc<[disk::Device]>,
     sources: Sources,
@@ -143,8 +187,8 @@ struct Timeline {
     link_names: Vec<String>,
     disk_names: Vec<String>,
     scene: Rc<RefCell<Scene>>,
-    invalidators: Rc<[Invalidator; 3]>,
-    canvases: [View; 3],
+    invalidators: Rc<[Invalidator; BANDS]>,
+    canvases: [View; BANDS],
 }
 
 impl Component for Timeline {
@@ -178,14 +222,21 @@ impl Component for Timeline {
                 throughput::network_plot(input),
                 throughput::disk_plot(input),
             ],
-            widths: [0.; 3],
+            widths: [0.; BANDS],
+            cores: cores::Page::new(input),
+            hover_row: None,
             selected: input.selected,
             baseline: input.baseline,
             hover: None,
         }));
-        let invalidators: Rc<[Invalidator; 3]> = Rc::default();
+        let invalidators: Rc<[Invalidator; BANDS]> = Rc::default();
         let canvases = std::array::from_fn(|band| {
-            if scene.borrow().plots[band].is_none() {
+            let empty = if band == CORE_BAND {
+                input.cores.is_empty()
+            } else {
+                scene.borrow().plots[band].is_none()
+            };
+            if empty {
                 return View::empty();
             }
             let painting = scene.clone();
@@ -228,6 +279,10 @@ impl Component for Timeline {
             state.selected = input.selected;
             state.baseline = input.baseline;
             state.hover = None;
+            state.hover_row = None;
+            if self.sources.core != input.sources.core {
+                state.cores = cores::Page::new(input);
+            }
             if self.sources.link != input.sources.link {
                 state.plots[1] = throughput::network_plot(input);
             }
@@ -242,10 +297,12 @@ impl Component for Timeline {
     }
 
     fn view(&self, input: &Input, _: &mut ViewContext<Self>) -> View {
-        let rates = |band: usize, kind: &str, names: &[String], source: ChartSource| {
-            let index = match source {
-                ChartSource::Network(i) | ChartSource::Disk(i) => i,
-            };
+        let rates = |band: usize,
+                     kind: &str,
+                     names: &[String],
+                     index: usize,
+                     picker: &str,
+                     choose: fn(usize) -> ChartSource| {
             let state = self.scene.borrow();
             let Some(plot) = &state.plots[band] else {
                 return View::empty();
@@ -253,17 +310,32 @@ impl Component for Timeline {
             let [a, b] = plot.readings(input.selected);
             let label = format!("{kind} interval history · {} · {a} · {b}", names[index]);
             StackPanel::new().spacing(3.).children((
-                throughput::picker(input, names, source),
+                throughput::picker(input, names, picker, index, choose),
                 self.chart(input, band, &label),
             ))
         };
         StackPanel::new().spacing(5.).children((
             self.chart(input, 0, LABEL),
+            self.core_view(input),
             input.sources.link.map_or_else(View::empty, |i| {
-                rates(1, "Network", &self.link_names, ChartSource::Network(i))
+                rates(
+                    1,
+                    "Network",
+                    &self.link_names,
+                    i,
+                    "Timeline network interface",
+                    ChartSource::Network,
+                )
             }),
             input.sources.disk.map_or_else(View::empty, |i| {
-                rates(2, "Disk", &self.disk_names, ChartSource::Disk(i))
+                rates(
+                    2,
+                    "Disk",
+                    &self.disk_names,
+                    i,
+                    "Timeline disk device",
+                    ChartSource::Disk,
+                )
             }),
         ))
     }
@@ -274,11 +346,15 @@ impl Timeline {
         let inspect = || {
             let scene = self.scene.clone();
             let redraw = self.invalidators.clone();
-            move |x: Option<f64>| {
+            move |point: Option<(f64, f64)>| {
                 let mut state = scene.borrow_mut();
-                let index = x.and_then(|x| hit(state.widths[band], x));
-                if state.hover != index {
+                let index = point.and_then(|(x, _)| hit(state.widths[band], x));
+                let row = point
+                    .filter(|_| band == CORE_BAND && index.is_some())
+                    .and_then(|(_, y)| state.cores.as_ref()?.row_at(y));
+                if state.hover != index || state.hover_row != row {
                     state.hover = index;
+                    state.hover_row = row;
                     drop(state);
                     for paint in redraw.iter() {
                         paint.invalidate();
@@ -290,18 +366,36 @@ impl Timeline {
         let exit = inspect();
         let scene = self.scene.clone();
         let visit = input.visit.clone();
+        let height = match &scene.borrow().cores {
+            Some(page) if band == CORE_BAND => page.height(),
+            _ => HEIGHT,
+        };
         Border::new()
-            .height(f64::from(HEIGHT))
+            .height(f64::from(height))
             .background(Color::rgb(25, 28, 33))
             .automation_name(label)
-            .on_pointer_moved(move |p: PointerEventInfo| hover(Some(p.x)))
+            .on_pointer_moved(move |p: PointerEventInfo| hover(Some((p.x, p.y))))
             .on_pointer_exited(move |_| exit(None))
             .on_pointer_pressed(input.sender.callback(move |p: PointerEventInfo| {
+                let scene = scene.borrow();
                 if p.is_left_button_pressed
                     && p.y >= f64::from(HEADER)
-                    && let Some(index) = hit(scene.borrow().widths[band], p.x)
+                    && let Some(index) = hit(scene.widths[band], p.x)
                 {
-                    return Message::Health(Action::SavedHistoryInterval(visit.clone(), index));
+                    let core = if band == CORE_BAND {
+                        let Some(id) = scene.cores.as_ref().and_then(|page| page.core_at(p.y))
+                        else {
+                            return Message::ControlIdle;
+                        };
+                        Some(id)
+                    } else {
+                        None
+                    };
+                    return Message::Health(Action::SavedHistoryInterval(
+                        visit.clone(),
+                        index,
+                        core,
+                    ));
                 }
                 Message::ControlIdle
             }))
@@ -317,22 +411,30 @@ fn hit(width: f32, x: f64) -> Option<usize> {
     Some((((x - LEFT) / (width - LEFT) * SLOTS as f32) as usize).min(SLOTS - 1))
 }
 
+fn rgb(r: u8, g: u8, b: u8) -> ColorF {
+    ColorF::new(r as f32 / 255., g as f32 / 255., b as f32 / 255., 1.)
+}
+
 fn draw(
     ctx: &DrawingSession<'_>,
     scene: &Scene,
     band: usize,
     format: &TextFormat,
 ) -> windows_canvas::Result<()> {
-    let rgb =
-        |r: u8, g: u8, b: u8| ColorF::new(r as f32 / 255., g as f32 / 255., b as f32 / 255., 1.);
     ctx.clear(rgb(25, 28, 33));
     let width = scene.widths[band];
-    let Some(plot) = &scene.plots[band] else {
-        return Ok(());
-    };
     if width <= LEFT {
         return Ok(());
     }
+    if band == CORE_BAND {
+        if let Some(page) = &scene.cores {
+            page.draw(ctx, scene, format)?;
+        }
+        return Ok(());
+    }
+    let Some(plot) = &scene.plots[band] else {
+        return Ok(());
+    };
     let brush = ctx.create_solid_brush(ColorF::WHITE)?;
     let highlight = scene.hover.unwrap_or(scene.selected);
     ctx.draw_text(
@@ -421,9 +523,11 @@ mod tests {
         let _apartment = Apartment;
         let rates =
             std::array::from_fn(|i| (i != 1).then_some((4096, if i == 0 { 0 } else { 3072 })));
-        let scene = Scene {
+        let mut scene = Scene {
             times: vec!["12:34:00".into(); SLOTS],
-            widths: [276.; 3],
+            widths: [276.; BANDS],
+            cores: None,
+            hover_row: None,
             plots: [
                 Some(Plot {
                     labels: ["CPU", "RAM"],
@@ -492,5 +596,35 @@ mod tests {
             assert_eq!(rgb(405, 87), second);
             assert_eq!(rgb(405, 105), [255, 255, 255]);
         }
+
+        let mut history = History::default();
+        history.advance(Instant::now(), 100);
+        history.add(
+            Some(22),
+            [(0, 0), (7, 99)].into_iter(),
+            MemoryUsage {
+                ram: None,
+                swap: None,
+            },
+        );
+        scene.cores = cores::Page::for_core(&history.window(), &[0, 7], 7);
+        scene.hover_row = Some(0);
+        let target = device.create_render_target(414, 93).unwrap();
+        target
+            .draw(|ctx| {
+                crate::native_drawing::NativeDrawing::new(ctx)?.set_dpi(144.);
+                draw(ctx, &scene, CORE_BAND, &format)
+            })
+            .unwrap();
+        let pixels = target.read_pixels().unwrap();
+        let rgb = |x: usize, y: usize| {
+            let i = (y * 414 + x) * 4;
+            [pixels[i + 2], pixels[i + 1], pixels[i]]
+        };
+        assert_eq!(rgb(60, 31), [255, 207, 118]);
+        assert_eq!(rgb(76, 46), [132, 149, 167]);
+        assert_eq!(rgb(405, 46), [47, 63, 81]);
+        assert_eq!(rgb(405, 73), [255, 128, 90]);
+        assert_eq!(rgb(405, 90), [255, 255, 255]);
     }
 }

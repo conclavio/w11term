@@ -2,18 +2,6 @@
 //! from different times, or double count traffic through virtual devices.
 use super::*;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ChartSource {
-    Network(usize),
-    Disk(usize),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::app::health::resource_history::saved_view) struct Sources {
-    pub(super) link: Option<usize>,
-    pub(super) disk: Option<usize>,
-}
-
 impl Sources {
     pub(in crate::app::health::resource_history::saved_view) fn busiest(
         window: &Window,
@@ -47,19 +35,10 @@ impl Sources {
             })
             .max_by_key(|&(rate, number, _)| (rate, number))
             .and_then(|(_, _, id)| disks.binary_search(id).ok());
-        Self { link, disk }
-    }
-
-    pub(in crate::app::health::resource_history::saved_view) fn choose(
-        &mut self,
-        source: ChartSource,
-        links: usize,
-        disks: usize,
-    ) {
-        match source {
-            ChartSource::Network(i) if i < links => self.link = Some(i),
-            ChartSource::Disk(i) if i < disks => self.disk = Some(i),
-            _ => (),
+        Self {
+            link,
+            disk,
+            core: None,
         }
     }
 }
@@ -93,11 +72,13 @@ pub(super) fn disk_name(disk: &disk::Device) -> String {
     disk_title(disk, &display(&String::from_utf8_lossy(&disk.name)))
 }
 
-pub(super) fn picker(input: &Input, names: &[String], selected: ChartSource) -> View {
-    let (label, index, choose): (_, _, fn(usize) -> ChartSource) = match selected {
-        ChartSource::Network(i) => ("Timeline network interface", i, ChartSource::Network),
-        ChartSource::Disk(i) => ("Timeline disk device", i, ChartSource::Disk),
-    };
+pub(super) fn picker(
+    input: &Input,
+    names: &[String],
+    label: &str,
+    index: usize,
+    choose: fn(usize) -> ChartSource,
+) -> View {
     if names.len() == 1 {
         return caption(&names[0]).into();
     }
@@ -133,7 +114,7 @@ mod tests {
         });
         let mut history = History::default();
         let mut empty = Sources::busiest(&history.window(), &[], &[]);
-        empty.choose(ChartSource::Network(0), 0, 0);
+        empty.choose(ChartSource::Network(0), &[], 0, 0);
         assert_eq!((empty.link, empty.disk), (None, None));
         let now = Instant::now();
         for i in 0..2 {
@@ -170,9 +151,9 @@ mod tests {
             &[Some((0, 90)), None]
         );
         assert!(window.block_series(&disks[1])[SLOTS - 2].is_none());
-        sources.choose(ChartSource::Disk(0), 2, 2);
-        sources.choose(ChartSource::Network(1), 2, 2);
-        sources.choose(ChartSource::Disk(2), 2, 2);
+        sources.choose(ChartSource::Disk(0), &[], 2, 2);
+        sources.choose(ChartSource::Network(1), &[], 2, 2);
+        sources.choose(ChartSource::Disk(2), &[], 2, 2);
         assert_eq!((sources.link, sources.disk), (Some(1), Some(0)));
     }
 
