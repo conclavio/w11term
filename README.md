@@ -169,6 +169,8 @@ While reviewing a suggested SSH command, open the book icon and edit a Linux or 
 
 From **Command history**, select an entry and choose **Look up command manual**. Command reference opens beside the history entry and uses the source pane's platform. It looks for a manual matching the leading command and subcommand words, then falls back to the executable.
 
+To look up a command while reading its output, choose **Look up manual for command in view** in the palette. This uses the command reported by the shell, even when its prompt is above the viewport. At the live edge it uses the latest visible completion. If the shell did not report the command, select the command text and use **Look up selected command**. Assign `lookup_command_in_view` in Shortcuts for one-key access.
+
 Use **Ctrl+Shift+P** or **More → Find → Find pane…** to search terminal panes in every window in the same w11term instance, including panes in other tabs and hidden splits. Search by title, name, profile, position, or SSH `user@host`. Find pane supports the palette's search operators. For example, `Window 2 ^build !staging` searches only Window 2 for build panes and excludes staging. Press **F1** or choose **?** for syntax help. Use the arrow keys or hover over a match to preview its live viewport, including terminal graphics. The preview preserves each pane’s grid size and focus. Screen readers can read the last two nonblank preview lines. Press Enter or click a result to bring its window forward and focus that pane. Escape returns to the pane you were using.
 
 Find Pane accepts ordered-letter abbreviations such as `bldout` for **Build output**. Combine an abbreviation with an SSH address or port to narrow the results. Whole-query literal matches appear first.

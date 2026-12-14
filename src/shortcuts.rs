@@ -92,6 +92,7 @@ pub enum Action {
     InspectCommand,
     CopyCommandInView,
     CopyCommandOutputInView,
+    LookupCommandInView,
     SaveCommandOutputInView,
     ExplainCommandInView,
     PreviousFailedCommand,
@@ -597,6 +598,13 @@ pub const BINDINGS: &[Binding] = &[
         Mods::NONE,
     ),
     Binding::new(
+        LookupCommandInView,
+        "lookup_command_in_view",
+        "Look up manual for command in view",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
         PreviousFailedCommand,
         "previous_failed_command",
         "Previous failed command",
@@ -793,6 +801,7 @@ impl Action {
                 | InspectCommand
                 | CopyCommandInView
                 | CopyCommandOutputInView
+                | LookupCommandInView
                 | SaveCommandOutputInView
                 | ExplainCommandInView
                 | PreviousFailedCommand
@@ -1120,6 +1129,7 @@ mod tests {
             InspectCommand,
             CopyCommandInView,
             CopyCommandOutputInView,
+            LookupCommandInView,
             SaveCommandOutputInView,
             ExplainCommandInView,
             PreviousFailedCommand,

@@ -1777,8 +1777,13 @@ impl TerminalApp {
             match shortcut {
                 Shortcut::CommandInView(operation, _) => {
                     let target = origin.zip(frame.as_ref().and_then(|f| operation.target(f)));
-                    row.enabled = target.is_some()
-                        && (operation != InView::SaveOutput || self.export.pending.is_none());
+                    row.enabled = target.is_some_and(|(source, link)| match operation {
+                        InView::SaveOutput => self.export.pending.is_none(),
+                        InView::Manual => {
+                            self.captured_reference_query(source.pane, link).is_some()
+                        }
+                        _ => true,
+                    });
                     row.id = CommandId::CommandInView(operation, target);
                 }
                 Shortcut::ToggleTabSidebar => {

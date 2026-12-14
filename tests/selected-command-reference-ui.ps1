@@ -2,6 +2,8 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
 
+$keymap.shortcuts.lookup_command_in_view = 'F13'
+[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, ($keymap | ConvertTo-Json))
 $catalog = Join-Path $env:W11TERM_DATA_DIR 'command-reference/pages'
 foreach ($platform in 'linux','windows') {
     $pages = Join-Path $catalog $platform
@@ -30,6 +32,33 @@ try {
     $window = Wait-InputWindow
     $remote = (Sessions | Where-Object label -eq 'palette-ssh').id
     Wait-Text $remote 'selection-reference-ready'
+    function Scroll-ManualPane([double]$Percent, [string]$Marker) {
+        $document = Wait-Until 'SSH command document' {
+            Find-Element ('Terminal ' + [char]0xb7 + ' palette-ssh') ([System.Windows.Automation.ControlType]::Document)
+        }
+        $document.GetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern).SetScrollPercent(-1, $Percent)
+        $null = Wait-Until "visible output contains '$Marker'" {
+            $document.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).GetVisibleRanges()[0].GetText(-1).Contains($Marker)
+        }
+    }
+    Wait-Focus $remote
+    Scroll-ManualPane 0 'earlier manual output'
+    Press-Key 0x7c # F13 resolves the earlier reported command without selecting its text.
+    $null = Wait-Until 'older Git subcommand opens offline without its private arguments' {
+        (Find-Element 'Linux Git review manual') -and (Reference-Query) -ceq 'git-log'
+    }
+    Invoke-Button (Find-Element 'Close command reference' $button)
+    $null = Wait-Until 'earlier manual closes' { !(Find-Element 'Search command reference' $edit) }
+    Scroll-ManualPane 100 'selection-reference-ready'
+    $action = 'Look up manual for command in view'
+    $field = Open-Palette $action
+    $field.GetCurrentPattern($value).SetValue($action)
+    Invoke-PaletteResult "$action    F13"
+    $null = Wait-Until 'the live edge uses the latest visible completion' {
+        (Find-Element 'Linux fleet runbook') -and (Reference-Query) -ceq 'fleet-report'
+    }
+    Invoke-Button (Find-Element 'Close command reference' $button)
+    $null = Wait-Until 'latest manual closes' { !(Find-Element 'Search command reference' $edit) }
 
     Lookup-Selection $command
     $null = Wait-Until 'the full SSH selection resolves to the Linux subcommand manual' {

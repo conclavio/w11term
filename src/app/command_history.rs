@@ -250,7 +250,7 @@ pub enum CopyPart {
 impl InView {
     fn copy_part(self) -> Option<CopyPart> {
         match self {
-            Self::Open | Self::Explain | Self::SaveOutput => None,
+            Self::Open | Self::Manual | Self::Explain | Self::SaveOutput => None,
             Self::CopyCommand => Some(CopyPart::Command),
             Self::CopyOutput => Some(CopyPart::Output),
         }
@@ -262,6 +262,14 @@ impl InView {
         match self {
             Self::Explain if !can_analyze(entry) => return None,
             Self::SaveOutput if entry.output.is_err() => return None,
+            Self::Manual
+                if entry
+                    .command
+                    .as_deref()
+                    .is_none_or(|line| line.trim().is_empty()) =>
+            {
+                return None;
+            }
             _ => {}
         }
         if let Some(part) = self.copy_part() {
@@ -1158,7 +1166,16 @@ impl TerminalApp {
                 && !frame.alternate
                 && let Some(entry) = frame.command_for_link(link)
             {
-                if operation == InView::SaveOutput {
+                if operation == InView::Manual {
+                    if frame.command_in_view() == Some(link)
+                        && let Some(line) = entry.command.as_deref()
+                        && let Some(lookup) = self.recorded_reference_query(origin.pane, line)
+                    {
+                        self.open_recorded_reference(lookup, ctx);
+                    } else {
+                        self.export.status = Some("No manual lookup is available for this command. Check the capture and any open example editor.".into());
+                    }
+                } else if operation == InView::SaveOutput {
                     if frame.command_in_view() == Some(link)
                         && let Ok(text) = &entry.output
                     {

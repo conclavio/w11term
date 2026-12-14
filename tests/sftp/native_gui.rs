@@ -102,7 +102,15 @@ async fn native_history_opens_the_source_platform_command_manual() {
 #[ignore = "opens platform manuals from a long selected SSH command and retains ordinary reference search"]
 async fn native_selected_terminal_command_resolves_a_subcommand_offline() {
     let history = format!(
-        "sudo -n /usr/bin/git log -5 --note={}/end\r\nfleet outage\r\nselection-reference-ready\r\n",
+        concat!(
+            "\x1b[H\x1b[2J\x1b[3J",
+            "\x1b]133;C;cmdline_url=sudo%20-n%20/usr/bin/git%20log%20--note%3Dprivate\x07",
+            "earlier manual output\r\n{}\x1b]133;D;1\x07",
+            "\x1b]133;C;cmdline_url=fleet-report%20--private\x07",
+            "latest manual output\x1b]133;D;0\x07\r\n",
+            "sudo -n /usr/bin/git log -5 --note={}/end\r\nfleet outage\r\nselection-reference-ready\r\n",
+        ),
+        "older rows\r\n".repeat(80),
         "r".repeat(108)
     );
     run_palette_fixture("selected-command-reference-ui.ps1", b"", Some(&history)).await;
