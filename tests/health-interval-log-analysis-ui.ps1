@@ -96,8 +96,18 @@ try {
     [IO.File]::WriteAllText((Join-Path $State 'approved-log'), 'yes')
     Click 'Send reviewed request'
     $null = Wait-Until 'journal is available for another question' { Find-Element 'Attach log line 3 to follow-up' $button }
-    Set-Field 'Log line number' '4'
-    Click 'Go to line'
+    Set-NativeExpansion 'Cited evidence' $true
+    $null = Wait-Until 'only cited rows from the reviewed excerpt have links' {
+        (Find-Element "Cited evidence${dot}1") -and (Find-Element 'Inspect log line 4' $button) -and
+            !(Find-Element 'Inspect log line 1' $button) -and !(Find-Element 'Inspect log line 3' $button)
+    }
+    Set-Field 'Ask a follow-up' 'Keep the question'
+    Click 'Inspect log line 4'
+    $null = Wait-Until 'the citation selects the original row without attaching it' {
+        $question = Find-Element 'Ask a follow-up' $edit
+        (Find-Element 'Showing line 4') -and (Find-Element 'Attach log line 4 to follow-up' $button) -and
+            $question -and $question.GetCurrentPattern($value).Current.Value -ceq 'Keep the question'
+    }
     Click 'Attach log line 4 to follow-up'
     $null = Wait-Until 'a nearby line cannot reintroduce sensitive text' {
         $text = Get-Draft
@@ -106,8 +116,23 @@ try {
     Click 'Remove Health log excerpt'
     Click 'Back to interval'
     $null = Wait-Until 'chart links return after inspecting the journal in analysis' {
-        (Find-Element $attach $button) -and (Find-Element 'Cited evidence')
+        (Find-Element $attach $button) -and (Find-Element 'Cited evidence') -and !(Find-Element 'Inspect log line 4' $button)
     }
+    Open-Journal
+    Return-Analysis
+    $null = Wait-Until 'reopening the same journal cannot reuse an earlier citation' {
+        (Find-Element 'SSH log snapshot') -and (Find-Element 'Ask a follow-up' $edit) -and !(Find-Element 'Cited evidence')
+    }
+    Set-Field 'Log line number' '4'
+    Click 'Go to line'
+    Click 'Attach log line 4 to follow-up'
+    $null = Wait-Until 'the new journal has a distinct capture number' {
+        $text = Get-Draft
+        $text -and $text.Contains("Health log 2${dot}System journal") -and !(Find-Element 'Cited evidence')
+    }
+    Click 'Remove Health log excerpt'
+    Click 'Back to interval'
+    $null = Wait-Until 'the chart citation remains available' { (Find-Element $attach $button) -and (Find-Element 'Cited evidence') }
     Show-History
     $null = Wait-Until 'reopening the same file cannot redirect this conversation' {
         (Find-Element 'Ask a follow-up' $edit) -and !(Find-Element $attach $button) -and !(Find-Element 'Cited evidence')

@@ -145,7 +145,9 @@ impl PageState {
             (CapturedOutput::Interval(source), Attachment::HealthInterval { health_interval }) => {
                 source.retain_reviewed(health_interval)
             }
-            (CapturedOutput::HealthLog(_), Attachment::HealthLog { .. }) => {}
+            (CapturedOutput::HealthLog(source), Attachment::HealthLog { health_log }) => {
+                source.retain_reviewed(health_log)
+            }
             _ => return None,
         }
         Some(source)

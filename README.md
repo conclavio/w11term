@@ -1734,6 +1734,8 @@ With **Full range** on, choose **Logs between samples…** to narrow the system,
 
 To ask about a log entry in the same conversation, pause the log and switch to the original analysis tab while the log is open. Select a line, then choose **Attach log line … to follow-up**. You can trim the surrounding lines, redact sensitive text and review the excerpt with your question. **Back to interval** restores the charts. Opening the log or attaching a line sends nothing to the model.
 
+Expand **Cited evidence** under the reply to inspect the original lines on your machine. For example, `[log:1:4]` opens line 4 in the first shared log while that capture is still open. **Back to interval** switches the links back to chart samples. Reopening a journal starts a new capture, even for the same time window.
+
 The interval's **Service journal** picker looks for services in the newest 2,048 journal entries in that range. It can find units that have since been removed. Choose **Current services** to browse the host's installed and loaded units for the same journal range.
 
 Choose **Compare saved diagnostics…** and select two histories to see their peak changes and sample coverage in one view. Choose a resource group or filter by name, then select a measurement to see both histories on a shared scale. **Changes only** shows peaks or coverage that changed. The comparison remembers the order you choose in recent diagnostics.

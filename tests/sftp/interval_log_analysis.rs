@@ -63,7 +63,7 @@ async fn native_health_history_journal_analysis_round_trip() {
             ("approved", "Check the journal for [interval:0]"),
             (
                 "approved-log",
-                "Compare the delayed worker with [interval:0]",
+                "Compare [log:1:4] with [interval:0]. Again [log:1:4]. Ignore [log:1:1] [log:2:3] [log:3].",
             ),
         ]
         .into_iter()
@@ -85,6 +85,7 @@ async fn native_health_history_journal_analysis_round_trip() {
             assert!(!request["messages"].to_string().contains("private-marker"));
             if turn == 1 {
                 let log = messages[4]["content"].as_str().unwrap();
+                assert!(log.contains("[log:K:N]"));
                 assert!(
                     log.contains("Health log 1 · System journal")
                         && log.contains("3: worker stalled"),
@@ -103,7 +104,7 @@ async fn native_health_history_journal_analysis_round_trip() {
     let shell = fs::read_to_string(root.join("pty-trace")).unwrap();
     let trace = fs::read_to_string(root.join("log-history-trace")).unwrap();
     let commands: Vec<_> = trace.lines().collect();
-    assert_eq!(commands.len(), 2);
+    assert_eq!(commands.len(), 3);
     for row in commands {
         let (channel, command) = row.split_once(' ').unwrap();
         assert_ne!(channel, shell.trim());

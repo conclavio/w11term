@@ -83,16 +83,30 @@ fn cited_numbers<'a>(
     if !reply.contains("[log:") {
         return Vec::new();
     }
-    let mut rows = excerpts
+    let rows = excerpts
         .flat_map(|text| text.split(['\n', '\r']))
         .filter(|row| !row.ends_with(": [withheld here]"))
         .filter_map(row_number)
         .filter(|number| retained.contains(number))
         .collect::<BTreeSet<_>>();
+    resolve_rows(reply, None, rows)
+}
+
+fn resolve_rows(reply: &str, capture: Option<usize>, mut rows: BTreeSet<usize>) -> Vec<usize> {
     reply
         .split("[log:")
         .skip(1)
-        .filter_map(|part| citations::number(clip(part, 21).split_once(']')?.0))
+        .filter_map(|part| {
+            let tag = clip(part, 42).split_once(']')?.0;
+            let line = match capture {
+                Some(expected) => {
+                    let (ordinal, line) = tag.split_once(':')?;
+                    (citations::number(ordinal)? == expected).then_some(line)?
+                }
+                None => tag,
+            };
+            citations::number(line)
+        })
         .filter(|number| rows.remove(number))
         .take(8)
         .collect()
@@ -121,21 +135,25 @@ impl Target {
 
 impl PageState {
     pub(super) fn log_citations(&self, tab: TabId, app: &TerminalApp) -> Vec<Citation> {
-        let Some(view) = self
-            .log_source
-            .filter(|&v| self.linked_log(v) && self.conversation_visible())
-        else {
+        if !self.conversation_visible() {
             return Vec::new();
-        };
+        }
         let Some(last) = self.turns.last() else {
             return Vec::new();
         };
-        let Some(retained) = app.review_log_numbers(view) else {
+        let Some((view, retained)) = app.reviewed_log_range() else {
             return Vec::new();
         };
         // Only completed, reviewed log evidence qualifies. A pending excerpt,
         // question, pasted chat or model answer cannot add a source link.
-        cited_numbers(&last.reply.text, self.reviewed_log_excerpts(), retained)
+        let numbers = if self.linked_interval_log(app) {
+            self.cited_health_rows(&last.reply.text, view, retained)
+        } else if self.linked_log(view) {
+            cited_numbers(&last.reply.text, self.reviewed_log_excerpts(), retained)
+        } else {
+            return Vec::new();
+        };
+        numbers
             .into_iter()
             .map(|number| Citation {
                 tab,
@@ -161,14 +179,32 @@ impl PageState {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) struct HealthLog {
     view: u64,
     ordinal: usize,
+    rows: BTreeSet<usize>,
+}
+
+impl HealthLog {
+    pub(super) fn retain_reviewed(&mut self, text: &str) {
+        // A draft is editable. Neither an invented row nor a renamed capture
+        // should be able to add links into the local journal.
+        if !text.starts_with(&format!("Health log {} · ", self.ordinal)) {
+            self.rows.clear();
+            return;
+        }
+        let reviewed = text
+            .split(['\r', '\n'])
+            .filter(|line| !line.ends_with(": [withheld here]"))
+            .filter_map(row_number)
+            .collect::<BTreeSet<_>>();
+        self.rows.retain(|n| reviewed.contains(n));
+    }
 }
 
 impl PageState {
-    fn linked_interval_log(&self, app: &TerminalApp) -> bool {
+    pub(super) fn linked_interval_log(&self, app: &TerminalApp) -> bool {
         self.task == Some(Task::HealthInterval)
             && !self.turns.is_empty()
             && self
@@ -177,7 +213,7 @@ impl PageState {
                 .is_some_and(|history| app.owns_interval_log(&history))
     }
 
-    fn health_logs(&self) -> impl Iterator<Item = (HealthLog, &str)> {
+    fn health_logs(&self) -> impl Iterator<Item = (&HealthLog, &str)> {
         self.turns.iter().filter_map(|turn| {
             let CapturedOutput::HealthLog(source) = turn.output.as_ref()? else {
                 return None;
@@ -185,8 +221,29 @@ impl PageState {
             let Attachment::HealthLog { health_log } = turn.attachment.as_ref()? else {
                 return None;
             };
-            Some((*source, health_log.as_str()))
+            Some((source, health_log.as_str()))
         })
+    }
+
+    fn cited_health_rows(
+        &self,
+        reply: &str,
+        view: u64,
+        retained: RangeInclusive<usize>,
+    ) -> Vec<usize> {
+        let mut captures = self
+            .health_logs()
+            .map(|(source, _)| source)
+            .filter(|source| source.view == view)
+            .peekable();
+        let Some(ordinal) = captures.peek().map(|source| source.ordinal) else {
+            return Vec::new();
+        };
+        let rows = captures
+            .flat_map(|source| source.rows.iter().copied())
+            .filter(|n| retained.contains(n))
+            .collect();
+        resolve_rows(reply, Some(ordinal), rows)
     }
 
     fn stage_health_log(&mut self, view: u64, text: &str) {
@@ -208,7 +265,11 @@ impl PageState {
         self.stage_excerpt(Attachment::HealthLog {
             health_log: format!("Health log {ordinal} · {rows}"),
         });
-        self.staged_output = Some(CapturedOutput::HealthLog(HealthLog { view, ordinal }));
+        self.staged_output = Some(CapturedOutput::HealthLog(HealthLog {
+            view,
+            ordinal,
+            rows: text.lines().filter_map(row_number).collect(),
+        }));
     }
 }
 
@@ -317,6 +378,43 @@ mod tests {
         assert!(draft.contains("2: [withheld here]") && !draft.contains("private"));
         assert!(draft.contains("3: stalled"));
         assert_eq!(page.health_logs().count(), 2);
+    }
+
+    #[test]
+    fn health_log_references_require_the_original_capture_and_a_reviewed_row() {
+        let mut page = PageState::default();
+        page.task = Some(Task::HealthInterval);
+        answer(&mut page);
+        let text = "System journal\nSelected log line 3\nClock\nPage excerpt, lines 1–4.\n\n1: trimmed\n2: sensitive\n3: event\n4: withheld";
+        let tags = "[log:1:5] [log:1:4] [log:1:1] [log:1:3] [log:2:2] [log:1:2] [log:1:3]";
+        page.stage_health_log(42, text);
+        assert!(page.cited_health_rows(tags, 42, 1..=10).is_empty());
+        let draft = page.attachment.as_mut().unwrap().text_mut();
+        *draft = draft
+            .replace("1: trimmed", "")
+            .replace("sensitive", "[redacted]")
+            .replace("4: withheld", "4: [withheld here]\r5: inserted");
+        answer(&mut page);
+        assert_eq!(page.cited_health_rows(tags, 42, 1..=10), [3, 2]);
+        assert_eq!(page.cited_health_rows(tags, 42, 3..=10), [3]);
+        assert!(page.cited_health_rows(tags, 43, 1..=10).is_empty());
+        assert!(
+            page.cited_health_rows(
+                "[log:3] [log:01:3] [log:1:03] [log:1:+3] [log:1:3:2] [log:1:3",
+                42,
+                1..=10
+            )
+            .is_empty()
+        );
+        page.stage_health_log(43, text);
+        answer(&mut page);
+        assert_eq!(page.cited_health_rows(tags, 43, 1..=10), [2]);
+        page.stage_health_log(43, text);
+        let draft = page.attachment.as_mut().unwrap().text_mut();
+        *draft = draft.replace("Health log 2", "Health log 1");
+        answer(&mut page);
+        assert_eq!(page.cited_health_rows(tags, 43, 1..=10), [2]);
+        assert!(page.health_logs().last().unwrap().0.rows.is_empty());
     }
 
     #[test]

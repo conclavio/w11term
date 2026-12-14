@@ -119,13 +119,11 @@ impl TerminalApp {
         }
     }
 
-    pub(in crate::app) fn review_log_numbers(
+    pub(in crate::app) fn reviewed_log_range(
         &self,
-        view: u64,
-    ) -> Option<std::ops::RangeInclusive<usize>> {
+    ) -> Option<(u64, std::ops::RangeInclusive<usize>)> {
         let doc = self.health.searchable_log()?;
-        if doc.search_id != view
-            || doc.search.is_some()
+        if doc.search.is_some()
             || doc.page_request.is_some()
             || doc.follow.is_some()
             || doc.results.visible
@@ -133,7 +131,7 @@ impl TerminalApp {
             return None;
         }
         let last = doc.snapshot.first.checked_add(doc.snapshot.len())?;
-        Some(doc.snapshot.first + 1..=last)
+        Some((doc.search_id, doc.snapshot.first + 1..=last))
     }
 
     pub(in crate::app) fn reveal_reviewed_log_line(
@@ -143,8 +141,8 @@ impl TerminalApp {
         ctx: &ComponentContext<Self>,
     ) {
         if self
-            .review_log_numbers(view)
-            .is_some_and(|range| range.contains(&number))
+            .reviewed_log_range()
+            .is_some_and(|(active, range)| active == view && range.contains(&number))
             && let Some(doc) = self.health.searchable_log()
         {
             self.health_inventory_action(

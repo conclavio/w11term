@@ -133,7 +133,8 @@ impl PageState {
                     .content(label),
             ));
         };
-        if self.task == Some(Task::LogEntry) {
+        let interval_log = self.linked_interval_log(app);
+        if self.task == Some(Task::LogEntry) || interval_log {
             for citation in self.log_citations(id, app) {
                 add(
                     format!("log line {}", citation.number),
@@ -179,7 +180,9 @@ impl PageState {
             return;
         }
         let title = format!("Cited evidence · {}", buttons.len());
-        let hint = if self.task == Some(Task::HealthInterval) {
+        let hint = if interval_log {
+            "Inspect the original log locally, including any text removed before sending. Choose Back to interval to see chart citations."
+        } else if self.task == Some(Task::HealthInterval) {
             "Open the interval with its most recently shared charts. Your current baseline stays pinned. The local view includes readings omitted from the request."
         } else {
             "Inspect original lines locally, including any text removed before sending."
