@@ -72,6 +72,52 @@ fn reviewed_offset(line: &str) -> Option<u64> {
 }
 
 impl PageState {
+    fn interval_sources(&self) -> impl DoubleEndedIterator<Item = &Source> {
+        self.interval_source
+            .iter()
+            .chain(
+                self.turns
+                    .iter()
+                    .filter_map(|turn| match turn.output.as_ref()? {
+                        CapturedOutput::Interval(source) => Some(source),
+                        CapturedOutput::Command(_) => None,
+                    }),
+            )
+    }
+
+    fn last_reviewed_selection(&self) -> Option<health::IntervalReview> {
+        self.turns.last()?;
+        // A staged excerpt never redirects the link. If either endpoint was
+        // removed, do not silently fall back to an older comparison.
+        let source = self.interval_sources().next_back()?;
+        let (selected, baseline) = source.selection.offsets();
+        (source.offsets.contains(&selected)
+            && baseline.is_none_or(|age| source.offsets.contains(&age)))
+        .then_some(source.selection)
+    }
+
+    pub(in crate::app::openrouter_assistance) fn reviewed_interval(
+        &self,
+        tab: TabId,
+        app: &TerminalApp,
+    ) -> Option<Target> {
+        if self.task != Some(Task::HealthInterval) || !self.conversation_visible() {
+            return None;
+        }
+        let selection = self.last_reviewed_selection()?;
+        let visit = self.health_history.upgrade()?;
+        app.health_citation(&visit, selection.offsets().0)?;
+        if app.selected_health_interval(&visit) == Some(selection) {
+            return None;
+        }
+        Some(Target {
+            tab,
+            sequence: self.sequence,
+            turns: self.turns.len(),
+            selection,
+        })
+    }
+
     fn cited_intervals(&self) -> Vec<(u64, health::IntervalReview)> {
         let Some(last) = self.turns.last() else {
             return Vec::new();
@@ -81,17 +127,8 @@ impl PageState {
         }
         // A time may be shared again with different sources. Only completed
         // exchanges count and the newest review of each offset wins.
-        let attachments = self
-            .turns
-            .iter()
-            .filter_map(|turn| match turn.output.as_ref()? {
-                CapturedOutput::Interval(source) => Some(source),
-                CapturedOutput::Command(_) => None,
-            });
         let mut reviewed: BTreeMap<_, _> = self
-            .interval_source
-            .iter()
-            .chain(attachments)
+            .interval_sources()
             .flat_map(|source| source.offsets.iter().map(|&age| (age, source.selection)))
             .collect();
         last.reply
@@ -147,7 +184,7 @@ impl TerminalApp {
                 .any(|(item, _)| *item == citation)
             && let Some(visit) = page.health_history.upgrade()
         {
-            self.reveal_health_citation(&visit, citation.age, citation.selection);
+            self.show_health_review(&visit, citation.selection, Some(citation.age));
         }
     }
 }
@@ -244,6 +281,29 @@ mod tests {
     }
 
     #[test]
+    fn restore_uses_the_last_completed_selection_even_without_citations() {
+        let mut page = PageState::default();
+        page.task = Some(Task::HealthInterval);
+        let first = health::IntervalReview::for_core(1);
+        let second = health::IntervalReview::for_core(2);
+        let heading = format!("Selected · {}", health::review_offset(0));
+        page.interval_source = Some(Source::new(first, &heading));
+        page.evidence = heading.clone();
+        assert!(page.last_reviewed_selection().is_none());
+        answer(&mut page);
+        page.turns.last_mut().unwrap().reply.text = "No references here".into();
+        assert!(page.cited_intervals().is_empty());
+        assert!(page.last_reviewed_selection() == Some(first));
+        page.stage_excerpt(Attachment::HealthInterval {
+            health_interval: "Selected · [redacted]".into(),
+        });
+        page.staged_output = Some(CapturedOutput::Interval(Source::new(second, &heading)));
+        assert!(page.last_reviewed_selection() == Some(first));
+        answer(&mut page);
+        assert!(page.last_reviewed_selection().is_none());
+    }
+
+    #[test]
     fn shared_views_follow_only_approved_exchanges_across_edits_resume_and_branching() {
         let mut page = PageState::default();
         let first = health::IntervalReview::for_core(1);
@@ -269,12 +329,16 @@ mod tests {
         assert!(page.interval_source.is_none() && page.staged_output.is_none());
         page.resume(page.sequence);
         assert!(page.cited_intervals() == [(0, first)]);
+        assert!(page.last_reviewed_selection() == Some(first));
         answer(&mut page);
         assert!(page.cited_intervals() == [(15, second), (0, second)]);
+        assert!(page.last_reviewed_selection() == Some(second));
         page.keep_turns(|i| i == 0);
         assert!(page.cited_intervals() == [(0, first)]);
+        assert!(page.last_reviewed_selection() == Some(first));
         page.resume(page.sequence);
         assert!(page.cited_intervals() == [(15, second), (0, second)]);
+        assert!(page.last_reviewed_selection() == Some(second));
         page.keep_turns(|i| i == 1);
         assert!(page.cited_intervals() == [(15, second), (0, second)]);
     }

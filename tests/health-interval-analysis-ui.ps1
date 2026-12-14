@@ -89,6 +89,15 @@ try {
         (Find-Element 'No readings were recorded in this interval.') -and
             !(Find-Element "Attach selected interval${dot}${minus}5 s" $button)
     }
+    $null = Wait-Until 'the source controls can both be used' {
+        (Find-Element 'Link SSH pane' $button) -and (Find-Element 'Restore comparison' $button)
+    }
+    Click 'Restore comparison'
+    $null = Wait-Until 'restore recovers the baseline and selection without needing a citation' {
+        (Find-Element $compare $button) -and !(Find-Element 'Restore comparison' $button)
+    }
+    $null = Wait-CheckBox 'Changes only' On
+    Click 'Clear interval baseline'
     Set-Field 'Ask a follow-up' 'How does the earlier sample compare?'
     Click 'Review follow-up'
     $null = Wait-Until 'plain follow-up is ready' { Find-Element 'Send reviewed request' $button }
@@ -118,6 +127,7 @@ try {
     Select-NativeComboItem $selector ('Latest' + $dot + (Local-Stamp '2026-01-01T00:07:40Z')) -Close
     $null = Wait-Until 'selection changes leave the attachment frozen' {
         (Find-Element "CPU core history${dot}CPU 0${dot}2%${dot}Host 85%") -and
+            (Find-Element 'Restore comparison' $button) -and !(Find-Element 'Restore interval' $button) -and
             !(Find-Element $netChart) -and !(Find-Element $driveChart) -and
             (Get-Draft).Contains("Total CPU${dot}15%")
     }
@@ -127,7 +137,8 @@ try {
     Click 'Send reviewed request'
     $latest = "Attach selected interval${dot}Latest"
     $null = Wait-Until 'the conversation continues with the original report' {
-        (Find-Element 'Cited evidence') -and (Find-Element $latest $button)
+        (Find-Element 'Cited evidence') -and (Find-Element $latest $button) -and
+            (Find-Element 'Restore interval' $button)
     }
     Set-NativeExpansion 'Cited evidence' $true
     $inspect = "Inspect interval${dot}20 s before latest${dot}$earlierTime"
@@ -201,10 +212,24 @@ try {
             (Find-Element "Pressure interval history${dot}I/O${dot}Some 9.75%${dot}Full 0.00%") -and
             (Find-Element $netChart) -and (Find-Element $driveChart)
     }
+    Set-Field 'Ask a follow-up' 'Keep this unsent question'
+    Set-NativeExpansion 'Inspect interval' $false
+    Click 'Restore range'
+    $null = Wait-Until 'restore brings back the entire reversed range and preserves the draft' {
+        $question = Find-Element 'Ask a follow-up' $edit
+        (Find-Element $attachRange $button) -and (Find-Element "Plotted range${dot}4 of 5 sampled") -and
+            !(Find-Element 'Restore range' $button) -and $question -and
+            $question.GetCurrentPattern($value).Current.Value -ceq 'Keep this unsent question'
+    }
+    $null = Wait-CheckBox 'Changes only' On
+    $null = Wait-CheckBox 'Full range' On
+    Click 'Clear interval baseline'
+    $null = Wait-Until 'restoring is offered again after changing the range' { Find-Element 'Restore range' $button }
     $null = Control @('open-diagnostic','--window',"$windowId",'--kind','health-history','--file',(Join-Path $State 'private-health.json'))
     Set-NativeExpansion 'Inspect interval' $true
     $null = Wait-Until 'reopening the same file cannot redirect a conversation' {
         (Find-Element 'Ask a follow-up' $edit) -and (Find-Element "Total CPU${dot}85%") -and
-            !(Find-Element $latest $button) -and !(Find-Element 'Cited evidence')
+            !(Find-Element $latest $button) -and !(Find-Element 'Cited evidence') -and
+            !(Find-Element 'Restore range' $button)
     }
 } finally { Close-FixtureApp $app }

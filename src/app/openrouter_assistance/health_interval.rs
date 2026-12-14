@@ -15,6 +15,16 @@ pub struct Target {
 }
 
 impl Target {
+    pub(super) fn restore_button(self, ctx: &ViewContext<TerminalApp>) -> View {
+        let label = self.selection.restore_label();
+        title_tools::button(label)
+            .grid_column(2)
+            .on_click(ctx.callback(move |_| message(Action::RestoreInterval(self))))
+            .content(FontIcon::new().glyph("\u{e81c}").tooltip_with(title_tools::below(format!(
+                "{label} · Show the last shared Health charts, baseline and filters. Local readings may include details removed before sending."
+            ))))
+    }
+
     pub(super) fn button(self, ctx: &ViewContext<TerminalApp>) -> KeyedView {
         let label = self.selection.attachment_label();
         KeyedView::new(
@@ -29,6 +39,16 @@ impl Target {
 }
 
 impl TerminalApp {
+    pub(super) fn restore_reviewed_interval(&mut self, target: Target) {
+        if self.tabs.active_id() == Some(target.tab)
+            && let Some(Page::OpenRouter(page)) = self.tabs.active().map(|tab| &tab.page)
+            && page.reviewed_interval(target.tab, self) == Some(target)
+            && let Some(visit) = page.health_history.upgrade()
+        {
+            self.show_health_review(&visit, target.selection, None);
+        }
+    }
+
     fn interval_attachment(&self) -> Option<(Target, Arc<()>)> {
         let Page::OpenRouter(page) = &self.tabs.active()?.page else {
             return None;

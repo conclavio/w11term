@@ -368,21 +368,35 @@ impl IntervalReview {
         }
     }
 
+    pub(in crate::app) fn offsets(self) -> (u64, Option<u64>) {
+        let age = |index: usize| (SLOTS - 1 - index) as u64 * POLL.as_secs();
+        (
+            age(self.inspection.selected),
+            self.inspection.baseline.map(age),
+        )
+    }
+
+    pub(in crate::app) fn restore_label(self) -> &'static str {
+        match self.inspection.baseline {
+            None => "Restore interval",
+            Some(_) if self.inspection.full_range => "Restore range",
+            Some(_) => "Restore comparison",
+        }
+    }
+
     pub(in crate::app) fn attachment_label(self) -> String {
-        let offset = |index: usize| match (SLOTS - 1 - index) as u64 * POLL.as_secs() {
+        let offset = |seconds| match seconds {
             0 => "Latest".to_owned(),
             age => format!("−{age} s"),
         };
-        let selected = offset(self.inspection.selected);
-        match self.inspection.baseline {
+        let (age, baseline) = self.offsets();
+        let selected = offset(age);
+        match baseline {
             None => format!("Attach selected interval · {selected}"),
-            Some(index) if self.inspection.full_range => {
-                format!("Attach full range · {} → {selected}", offset(index))
+            Some(age) if self.inspection.full_range => {
+                format!("Attach full range · {} → {selected}", offset(age))
             }
-            Some(index) => format!(
-                "Attach interval comparison · {} → {selected}",
-                offset(index)
-            ),
+            Some(age) => format!("Attach interval comparison · {} → {selected}", offset(age)),
         }
     }
 }
@@ -827,14 +841,14 @@ impl TerminalApp {
         Some((index, interval::interval_label(age, slot?.last_sampled_at)))
     }
 
-    pub(in crate::app) fn reveal_health_citation(
+    pub(in crate::app) fn show_health_review(
         &mut self,
         expected: &Arc<()>,
-        age: u64,
         reviewed: IntervalReview,
+        citation: Option<u64>,
     ) {
-        // The selectors are indices in the immutable catalog of this exact
-        // visit. Keep the current pin and filters for the next comparison.
+        // The selectors index the immutable catalog of this exact visit.
+        let age = citation.unwrap_or_else(|| reviewed.offsets().0);
         if let Some((index, _)) = self.health_citation(expected, age)
             && let Some(saved::ViewState::History(State::Ready {
                 loaded,
@@ -844,7 +858,12 @@ impl TerminalApp {
             })) = &mut self.health.saved
         {
             expanded[0] = true;
-            inspection.selected = index;
+            if citation.is_some() {
+                // Following a citation keeps the current pin and filters.
+                inspection.selected = index;
+            } else {
+                *inspection = reviewed.inspection;
+            }
             loaded.sources = reviewed.sources;
         }
     }

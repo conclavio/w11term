@@ -72,6 +72,7 @@ pub enum Action {
     InspectCitation(citations::Target),
     AttachSample(performance::SampleTarget),
     AttachInterval(health_interval::Target),
+    RestoreInterval(health_interval::Target),
     InspectInterval(health_interval::Citation),
     AttachLog(logs::Target),
     TrimLog(TabId, logs::Trim),
@@ -1082,6 +1083,10 @@ impl TerminalApp {
             }
             Action::AttachLog(target) => {
                 self.attach_log_entry(*target);
+                return;
+            }
+            Action::RestoreInterval(target) => {
+                self.restore_reviewed_interval(*target);
                 return;
             }
             Action::InspectInterval(citation) => {
@@ -2669,7 +2674,18 @@ impl PageState {
                 .column_spacing(10.0)
                 .children((heading, source))
         };
-        if let Some(control) = self.link_heading(id, app, ctx) {
+        let link = self.link_heading(id, app, ctx);
+        if let Some(target) = self.reviewed_interval(id, app) {
+            return Grid::new()
+                .columns([GridLength::Auto, GridLength::STAR, GridLength::Auto])
+                .column_spacing(6.0)
+                .children((
+                    heading,
+                    link.unwrap_or_else(View::empty),
+                    target.restore_button(ctx),
+                ));
+        }
+        if let Some(control) = link {
             return with_source(heading, control);
         }
         if self.task == Some(Task::Triage) && self.conversation_visible() {
