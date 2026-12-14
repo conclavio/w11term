@@ -298,14 +298,18 @@ function Save-CaptureExcerpt([string]$Label, [string]$Path) {
     $null = Wait-Until 'the capture excerpt is published' { [IO.File]::Exists($Path) }
 }
 
-function Open-PacketSection([string]$Id) {
-    $expander = Wait-Until "the capture exposes '$Id'" {
+function Wait-PacketSection([string]$Id) {
+    Wait-Until "the capture exposes '$Id'" {
         $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
         $condition = [System.Windows.Automation.PropertyCondition]::new(
             [System.Windows.Automation.AutomationElement]::AutomationIdProperty, $Id)
         $item = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
         if ($item -and $item.Current.IsEnabled) { $item }
     }
+}
+
+function Open-PacketSection([string]$Id) {
+    $expander = Wait-PacketSection $Id
     $expander.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
     $expander
 }
@@ -1291,7 +1295,7 @@ try {
     }
 
     $settingsFile = Join-Path $State 'packet capture settings.json'
-    $settingsSection = Open-PacketSection 'packet-capture-settings'
+    $null = Open-PacketSection 'packet-capture-settings'
     Click ('Save settings' + [char]0x2026)
     $dialog = Wait-Until 'owned packet settings save dialog' { Find-OwnedDialog 'Save packet capture settings' }
     $null = Wait-Until 'enter the settings destination' {
@@ -1347,6 +1351,9 @@ try {
         }
     }
     if ([IO.File]::Exists($startMarker)) { throw 'Loading or reviewing settings started a capture' }
+    # A new review replaces the scroller so the user sees the target.
+    # Resolve the active expander instead of calling the retired UIA peer.
+    $settingsSection = Wait-PacketSection 'packet-capture-settings'
     $settingsSection.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Collapse()
     Click 'Review packet capture'
     $null = Wait-Until 'the reloaded packet settings receive a fresh review' {
@@ -1719,6 +1726,8 @@ try {
     }
     Click 'Back to capture'
     $null = Wait-Until 'the Before side now opens from the imported folder' { Test-CaptureFile $receivedBefore }
+} catch {
+    throw "$_ at $($_.ScriptStackTrace)"
 } finally {
     Close-FixtureApp $app
 }

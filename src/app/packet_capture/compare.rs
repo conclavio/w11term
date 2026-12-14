@@ -1116,11 +1116,10 @@ impl Comparison {
             .children((
                 Border::new()
                     .margin(12.0)
-                    .content(diagnostics::header_with_action(
+                    .content(diagnostics::capture_header(
                         "Packet capture comparison",
                         "Close packet capture",
                         ctx.callback(|_| message(Action::Close)),
-                        None,
                         idle.then(|| {
                             (
                                 "Back to capture",

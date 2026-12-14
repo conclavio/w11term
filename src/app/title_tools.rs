@@ -260,7 +260,7 @@ impl TerminalApp {
         });
         let ssh = live.filter(|live| matches!(live.source, Source::Ssh(_)));
         let files_visible = !self.command_reference.open && ssh.is_some_and(|live| live.files.open);
-        let back = button("Back")
+        let back = button("Go back in active view")
             .automation_id("w11term-title-back")
             .is_enabled(self.toolbar_back().is_some())
             .on_click(context.callback(|_| Message::NavigateBack))

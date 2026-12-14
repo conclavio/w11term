@@ -561,12 +561,37 @@ pub(super) fn header_with_action(
     back: Option<(&str, Callback<()>)>,
     ctx: &ViewContext<TerminalApp>,
 ) -> View {
-    let (back_name, back) = back.unwrap_or_else(|| {
-        (
-            "Return to diagnostics overview",
-            ctx.callback(|_| Message::Diagnostics(Action::Open)),
-        )
-    });
+    let heading = navigation_header(title, close_name, close, back, false, ctx);
+    match action {
+        Some(action) => StackPanel::new().spacing(4.0).children((heading, action)),
+        None => heading,
+    }
+}
+
+/// Back leaves the current comparison or draft. Home keeps it open so
+/// returning from history restores the exact filters and selections.
+pub(super) fn capture_header(
+    title: &str,
+    close_name: &str,
+    close: Callback<()>,
+    back: Option<(&str, Callback<()>)>,
+    ctx: &ViewContext<TerminalApp>,
+) -> View {
+    let nested = back.is_some();
+    navigation_header(title, close_name, close, back, nested, ctx)
+}
+
+fn navigation_header(
+    title: &str,
+    close_name: &str,
+    close: Callback<()>,
+    back: Option<(&str, Callback<()>)>,
+    show_overview: bool,
+    ctx: &ViewContext<TerminalApp>,
+) -> View {
+    const HOME: &str = "Return to diagnostics overview";
+    let overview = || ctx.callback(|_| Message::Diagnostics(Action::Open));
+    let (back_name, back) = back.unwrap_or_else(|| (HOME, overview()));
     // A long comparison toolbar can consume both Auto columns and leave
     // the wrapping title with zero width. Its height then starves the report.
     let nav = |name: &str, glyph: &str, callback: Callback<()>| {
@@ -580,7 +605,7 @@ pub(super) fn header_with_action(
                     .tooltip_with(title_tools::below(name)),
             )
     };
-    let heading = Grid::new()
+    Grid::new()
         .columns([GridLength::Auto, GridLength::STAR, GridLength::Auto])
         .column_spacing(4.0)
         .children((
@@ -594,14 +619,18 @@ pub(super) fn header_with_action(
                 .max_lines(2)
                 .text_trimming(TextTrimming::CharacterEllipsis)
                 .tooltip_with(title_tools::below(title)),
-            Border::new()
+            StackPanel::new()
                 .grid_column(2)
-                .content(nav(close_name, "\u{e8bb}", close)),
-        ));
-    match action {
-        Some(action) => StackPanel::new().spacing(4.0).children((heading, action)),
-        None => heading,
-    }
+                .orientation(Orientation::Horizontal)
+                .children((
+                    if show_overview {
+                        nav(HOME, "\u{e80f}", overview())
+                    } else {
+                        View::empty()
+                    },
+                    nav(close_name, "\u{e8bb}", close),
+                )),
+        ))
 }
 
 impl TerminalApp {

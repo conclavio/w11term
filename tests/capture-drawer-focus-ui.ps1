@@ -27,7 +27,7 @@ function Enter-Digit([uint32]$Digit, [string]$Expected) {
 }
 function Wait-ToolbarBack([bool]$Enabled) {
     Wait-Until "title bar Back enabled=$Enabled" {
-        $arrow = Find-Element 'Back' $button -Visible
+        $arrow = Find-Element 'Go back in active view' $button -Visible
         if ($arrow -and $arrow.Current.AutomationId -eq 'w11term-title-back' -and
             $arrow.Current.IsEnabled -eq $Enabled) { $arrow }
     }
@@ -56,6 +56,14 @@ try {
     foreach ($ch in 'canvas'.ToCharArray()) { Post-Key 0x102 ([uint32]$ch) }
     $null = Control @('wait-for-text','--pane',"$pane",'--timeout','10','canvas')
     Enter-Digit 0x32 '42'
+    Invoke-Button (Wait-Until 'Home from the CPU draft' {
+        Find-Element 'Return to diagnostics overview' $button -Visible
+    })
+    Invoke-Button (Wait-Until 'reopen CPU flame graph' { Find-Element 'CPU flame graph' $button })
+    $null = Wait-Until 'Home preserves the pending PID draft' {
+        $field = Find-Element 'Linux process ID' $edit
+        $field -and $field.GetCurrentPattern($value).Current.Value -ceq '42'
+    }
     Invoke-Button (Wait-ToolbarBack $true)
     $null = Wait-Until 'Back to CPU flame graph' {
         (Find-Element 'Capture from SSH' $button) -and !(Find-Element 'Linux process ID' $edit)

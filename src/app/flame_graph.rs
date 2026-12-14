@@ -332,11 +332,10 @@ impl Panel {
         } else {
             None
         };
-        let heading = diagnostics::header_with_action(
+        let heading = diagnostics::capture_header(
             LABEL,
             "Close CPU flame graph",
             send(|| Action::Close),
-            None,
             back,
             ctx,
         );
