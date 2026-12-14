@@ -19,6 +19,7 @@ pub enum Action {
         edit: Option<Arc<()>>,
     },
     Edit(Arc<()>, String),
+    UndoExample(Arc<()>),
     Prepare(Arc<()>, bool),
     Insert(Arc<()>, Arc<str>, bool),
     Cancel(Arc<()>),
@@ -36,10 +37,64 @@ pub struct Target {
 pub(super) struct Draft {
     target: Target,
     destination: String,
-    ticket: Arc<()>,
-    text: Arc<str>,
+    line: Line,
     // No choice is offered while there is already an attachment.
     prepare: Option<bool>,
+}
+
+// A queued click must still identify the original review and the precise
+// text it showed, even after an example is applied and undone.
+#[derive(Clone)]
+pub(crate) struct ExampleReview {
+    id: TabId,
+    ticket: Arc<()>,
+    text: Arc<str>,
+}
+
+struct Line {
+    ticket: Arc<()>,
+    text: Arc<str>,
+    previous: Option<Arc<str>>,
+}
+
+impl Line {
+    fn new(text: Arc<str>) -> Self {
+        Self {
+            ticket: Arc::new(()),
+            text,
+            previous: None,
+        }
+    }
+
+    fn matches(&self, ticket: &Arc<()>, text: &Arc<str>) -> bool {
+        Arc::ptr_eq(ticket, &self.ticket) && Arc::ptr_eq(text, &self.text)
+    }
+
+    fn edit(&mut self, ticket: &Arc<()>, text: String) {
+        if Arc::ptr_eq(ticket, &self.ticket) && self.text.as_ref() != text {
+            self.text = text.into();
+            self.previous = None;
+        }
+    }
+
+    fn use_example(&mut self, review: &ExampleReview, text: Arc<str>) -> bool {
+        if !self.matches(&review.ticket, &review.text) || !ClipboardPaste::reviewable_line(&text) {
+            return false;
+        }
+        if text != self.text {
+            self.previous = Some(std::mem::replace(&mut self.text, text));
+            self.ticket = Arc::new(());
+        }
+        true
+    }
+
+    fn undo(&mut self, ticket: &Arc<()>) {
+        if Arc::ptr_eq(ticket, &self.ticket)
+            && let Some(previous) = self.previous.take()
+        {
+            *self = Self::new(previous);
+        }
+    }
 }
 
 fn event(id: TabId, action: Action) -> Message {
@@ -177,6 +232,54 @@ impl TerminalApp {
         ))
     }
 
+    fn current_manual_review(&self, id: TabId) -> Option<&Draft> {
+        if self.tabs.active_id() != Some(id) {
+            return None;
+        }
+        let Page::OpenRouter(page) = &self.tabs.get(id)?.page else {
+            return None;
+        };
+        let draft = page.suggestion.as_ref()?;
+        if page.pending.is_some()
+            || page.find.is_some()
+            || page.link_picker.is_some()
+            || page.recent_panel.is_some()
+            || page.picker.is_some()
+            || page.suggestion_pane()? != (draft.target.pane, draft.target.generation)
+        {
+            return None;
+        }
+        draft.check_destination(self).ok()?;
+        Some(draft)
+    }
+
+    pub(in crate::app) fn manual_review_target(&self) -> Option<ExampleReview> {
+        let id = self.tabs.active_id()?;
+        let draft = self.current_manual_review(id)?;
+        Some(ExampleReview {
+            id,
+            ticket: draft.line.ticket.clone(),
+            text: draft.line.text.clone(),
+        })
+    }
+
+    pub(in crate::app) fn use_example_in_review(
+        &mut self,
+        review: ExampleReview,
+        text: Arc<str>,
+    ) -> bool {
+        if !self.can_open_window_dialog()
+            || self.picker.is_some()
+            || self.switcher.is_some()
+            || self.current_manual_review(review.id).is_none()
+        {
+            return false;
+        }
+        self.openrouter_page(review.id)
+            .and_then(|page| page.suggestion.as_mut())
+            .is_some_and(|draft| draft.line.use_example(&review, text))
+    }
+
     pub(super) fn suggestion_action(
         &mut self,
         id: TabId,
@@ -205,9 +308,10 @@ impl TerminalApp {
                 // Revalidate the exact revision shown when the user clicked.
                 // A manual has no dependency on an SSH connection or prompt.
                 let current = match edit {
-                    Some(ticket) => page.suggestion.as_ref().is_some_and(|draft| {
-                        Arc::ptr_eq(&ticket, &draft.ticket) && Arc::ptr_eq(&code, &draft.text)
-                    }),
+                    Some(ticket) => page
+                        .suggestion
+                        .as_ref()
+                        .is_some_and(|draft| draft.line.matches(&ticket, &code)),
                     None => page.conversation_visible() && page.has_snippet(&code),
                 };
                 if current
@@ -240,8 +344,7 @@ impl TerminalApp {
                         page.suggestion = Some(Draft {
                             target,
                             destination,
-                            ticket: Arc::new(()),
-                            text: code,
+                            line: Line::new(code),
                             prepare: page.can_attach().then_some(false),
                         });
                         page.status = None;
@@ -250,16 +353,18 @@ impl TerminalApp {
                 }
             }
             Action::Edit(ticket, text) => {
-                if let Some(draft) = &mut page.suggestion
-                    && Arc::ptr_eq(&ticket, &draft.ticket)
-                    && draft.text.as_ref() != text
-                {
-                    draft.text = text.into();
+                if let Some(draft) = &mut page.suggestion {
+                    draft.line.edit(&ticket, text);
+                }
+            }
+            Action::UndoExample(ticket) => {
+                if let Some(draft) = &mut page.suggestion {
+                    draft.line.undo(&ticket);
                 }
             }
             Action::Prepare(ticket, enabled) => {
                 if let Some(draft) = &mut page.suggestion
-                    && Arc::ptr_eq(&ticket, &draft.ticket)
+                    && Arc::ptr_eq(&ticket, &draft.line.ticket)
                     && draft.prepare.is_some()
                 {
                     draft.prepare = Some(enabled);
@@ -267,14 +372,13 @@ impl TerminalApp {
             }
             Action::Cancel(ticket) => {
                 page.suggestion
-                    .take_if(|draft| Arc::ptr_eq(&ticket, &draft.ticket));
+                    .take_if(|draft| Arc::ptr_eq(&ticket, &draft.line.ticket));
             }
             Action::Insert(ticket, text, prepare) => {
                 let pane = page.suggestion_pane();
                 let Some(draft) = page.suggestion.take_if(|draft| {
                     pane == Some((draft.target.pane, draft.target.generation))
-                        && Arc::ptr_eq(&ticket, &draft.ticket)
-                        && Arc::ptr_eq(&text, &draft.text)
+                        && draft.line.matches(&ticket, &text)
                         && draft.prepare.unwrap_or(false) == prepare
                         && ClipboardPaste::reviewable_line(&text)
                 }) else {
@@ -304,11 +408,8 @@ impl TerminalApp {
 
     fn insert_suggestion(&self, draft: Draft) -> Result<Delivery, &'static str> {
         let target = draft.target;
-        let (current, destination) = self.suggestion_target(target.pane, target.generation)?;
-        if current != target
-            || destination != draft.destination
-            || !self.paste_window_is_foreground()
-        {
+        draft.check_destination(self)?;
+        if !self.paste_window_is_foreground() {
             return Err(CHANGED);
         }
         let Page::Terminal(live) = &self.tabs.get(target.tab).ok_or(CHANGED)?.page else {
@@ -316,7 +417,7 @@ impl TerminalApp {
         };
         let (reply, ack) = tokio::sync::oneshot::channel();
         let request = ClipboardPaste::InsertReviewed {
-            text: draft.text.to_string(),
+            text: draft.line.text.to_string(),
             prompt: target.prompt,
         };
         live.session
@@ -386,31 +487,40 @@ impl PageState {
 }
 
 impl Draft {
+    fn check_destination(&self, app: &TerminalApp) -> Result<(), &'static str> {
+        let (target, destination) =
+            app.suggestion_target(self.target.pane, self.target.generation)?;
+        if target != self.target || destination != self.destination {
+            return Err(CHANGED);
+        }
+        Ok(())
+    }
+
     pub(super) fn view(
         &self,
         id: TabId,
         ctx: &ViewContext<TerminalApp>,
         app: &TerminalApp,
     ) -> View {
-        let mut issue = app
-            .suggestion_target(self.target.pane, self.target.generation)
-            .and_then(|(current, destination)| {
-                if current == self.target && destination == self.destination {
-                    Ok(())
-                } else {
-                    Err(CHANGED)
-                }
-            })
-            .err();
-        if !ClipboardPaste::reviewable_line(&self.text) {
+        let mut issue = self.check_destination(app).err();
+        if !ClipboardPaste::reviewable_line(&self.line.text) {
             issue = Some(
                 "Use one line of up to 4096 bytes without hidden formatting or control characters.",
             );
         }
-        let edit = self.ticket.clone();
-        let cancel = self.ticket.clone();
-        let insert = self.ticket.clone();
-        let ticket = self.ticket.clone();
+        let undo = if self.line.previous.is_some() {
+            let ticket = self.line.ticket.clone();
+            Button::new()
+                .style(ButtonStyle::Subtle)
+                .on_click(ctx.callback(move |_| event(id, Action::UndoExample(ticket.clone()))))
+                .content("Undo example")
+        } else {
+            View::empty()
+        };
+        let edit = self.line.ticket.clone();
+        let cancel = self.line.ticket.clone();
+        let insert = self.line.ticket.clone();
+        let ticket = self.line.ticket.clone();
         let prepare = self.prepare.unwrap_or(false);
         let option =
             if self.prepare.is_some() {
@@ -423,14 +533,15 @@ impl Draft {
             } else {
                 View::empty()
             };
-        let text = self.text.clone();
+        let text = self.line.text.clone();
         ScrollViewer::new().content(StackPanel::new().max_width(760.0).margin(16.0).spacing(12.0).children((
             TextBlock::new().text("Review suggested command").font_size(22.0),
             TextBlock::new().text(&self.destination).font_weight(FontWeight::SEMI_BOLD).text_wrapping(TextWrapping::Wrap),
             TextBlock::new().text("Check the entire line, including pipes and chained commands. Insert sends it to this SSH prompt without Enter. You decide whether to run it there.").text_wrapping(TextWrapping::Wrap),
-            TextBox::new().automation_name("Suggested SSH command").text(self.text.as_ref())
+            TextBox::new().automation_name("Suggested SSH command").text(self.line.text.as_ref())
                 .text_wrapping(TextWrapping::Wrap)
                 .on_text_changed(ctx.callback(move |s|event(id,Action::Edit(edit.clone(),s)))),
+            undo,
             option,
             TextBlock::new().text(issue.unwrap_or(if prepare {
                 "When you return, the matched result goes into an editable draft without the command line. You review and send it separately."
@@ -438,7 +549,7 @@ impl Draft {
                 "No output will be shared unless you attach it and review a follow-up."
             })).text_wrapping(TextWrapping::Wrap),
             StackPanel::new().orientation(Orientation::Horizontal).spacing(8.0).children((
-                manual_button(id, ctx, Some("sh"), text.clone(), Some(self.ticket.clone())),
+                manual_button(id, ctx, Some("sh"), text.clone(), Some(self.line.ticket.clone())),
                 Button::new().is_enabled(issue.is_none())
                     .on_click(ctx.callback(move |_|event(id,Action::Insert(insert.clone(),text.clone(),prepare))))
                     .content("Insert without Enter"),
@@ -451,6 +562,36 @@ impl Draft {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn changing_or_undoing_an_example_rejects_queued_actions_for_the_previous_line() {
+        let mut line = Line::new("git log".into());
+        let review = |line: &Line| ExampleReview {
+            id: 7,
+            ticket: line.ticket.clone(),
+            text: line.text.clone(),
+        };
+        let original = review(&line);
+        for invalid in ["one\ntwo", "ls\u{200e} -l", ""] {
+            assert!(!line.use_example(&original, invalid.into()));
+        }
+        assert!(line.use_example(&original, "git log --oneline".into()));
+        let replacement = review(&line);
+        line.edit(&original.ticket, "stale".into());
+        line.undo(&original.ticket);
+        assert!(line.matches(&replacement.ticket, &replacement.text));
+        line.undo(&replacement.ticket);
+        assert_eq!(&*line.text, "git log");
+        assert!(!line.matches(&original.ticket, &original.text));
+        assert!(!line.use_example(&original, "stale".into()));
+        let restored = review(&line);
+        assert!(line.use_example(&restored, "git log --stat".into()));
+        let current = review(&line);
+        line.edit(&current.ticket, "git log -1".into());
+        line.undo(&current.ticket);
+        assert_eq!(&*line.text, "git log -1");
+        assert!(!line.use_example(&current, "stale".into()));
+    }
 
     #[test]
     fn result_preparation_is_one_shot_and_never_replaces_a_draft() {

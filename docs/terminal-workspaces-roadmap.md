@@ -440,6 +440,8 @@ Use the book icon in an analysis reply or **Review command** to check a suggeste
 
 From the example editor, **Ask…** opens a detached analysis for the current command. The manual and local edit stay in the reference panel. The operator can redact the copy and add a question before [reviewing it](../CONTROL.md#offline-command-reference). **Attach example** adds the same kind of excerpt to a terminal question or follow-up for comparison. It preserves the question and clears any prior approval.
 
+An SSH command review also accepts an edited Linux or common example as a replacement for the full line, with one level of undo. Applying or undoing an example invalidates queued actions for the previous line. The operator still decides separately whether to insert it at the original prompt.
+
 Look up a manual directly from a result in **Find command history…**. The manual opens beside the highlighted capture, and **Back to search results** restores the search.
 
 **Look up selected command** applies the same command matching to highlighted shell text and honors the platform dropdown. Selections without an exact manual stay available for task search.

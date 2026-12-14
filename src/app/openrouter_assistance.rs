@@ -37,6 +37,7 @@ mod recent;
 mod redaction;
 mod source;
 mod suggestion;
+pub(crate) use suggestion::ExampleReview;
 pub(super) mod syscalls;
 pub(super) mod triage_changes;
 pub(super) mod watch;

@@ -1,20 +1,23 @@
 use super::*;
 use clipboard_paste::Origin;
-use w11term::saved_commands::{Entry, valid_command_text};
+use w11term::{
+    saved_commands::{Entry, valid_command_text},
+    session::ClipboardPaste,
+};
 
 mod template;
 
-#[derive(Clone, Copy)]
 pub(super) enum Destination {
     Terminal(Option<Origin>),
     Analysis(openrouter_assistance::ManualTarget),
+    Review(openrouter_assistance::ExampleReview),
 }
 
 impl Destination {
-    pub(super) fn origin(self) -> Option<Origin> {
+    pub(super) fn origin(&self) -> Option<Origin> {
         match self {
-            Self::Terminal(origin) => origin,
-            Self::Analysis(_) => None,
+            Self::Terminal(origin) => *origin,
+            Self::Analysis(_) | Self::Review(_) => None,
         }
     }
 }
@@ -24,6 +27,7 @@ pub enum Action {
     Text(String),
     Explain(Arc<str>),
     Attach(openrouter_assistance::ManualTarget, Arc<str>),
+    UseInReview(openrouter_assistance::ExampleReview, Arc<str>),
     Insert(Origin),
     Cancel,
     StartSave,
@@ -61,6 +65,13 @@ impl Draft {
             .then(|| format!("{} manual example\n{}", self.page.platform.1, self.text))
     }
 
+    fn reviewable(&self) -> bool {
+        matches!(self.page.platform, LINUX | COMMON)
+            && self.name.is_none()
+            && self.filling.is_none()
+            && ClipboardPaste::reviewable_line(&self.text)
+    }
+
     fn insertion_target(&self, origin: Option<Origin>) -> Option<Origin> {
         self.origin.filter(|&target| {
             self.filling.is_none() && Some(target) == origin && catalog::insertable(&self.text)
@@ -94,6 +105,18 @@ impl Draft {
                         })
                     }))
                     .content("Insert into terminal")
+            }
+            Destination::Review(target) => {
+                let revision = self.text.clone();
+                Button::new()
+                    .is_enabled(self.reviewable())
+                    .on_click(ctx.callback(move |_| {
+                        message(Action::UseInReview(target.clone(), revision.clone()))
+                    }))
+                    .content("Use in review")
+                    .tooltip_with(title_tools::below(
+                        "Replace the suggested SSH line for review, without sending it",
+                    ))
             }
             Destination::Analysis(target) => {
                 let revision = self.text.clone();
@@ -238,6 +261,15 @@ impl TerminalApp {
                     draft.template = None;
                 }
             }
+            Action::UseInReview(target, revision) => {
+                if draft.reviewable()
+                    && Arc::ptr_eq(&draft.text, &revision)
+                    && self.use_example_in_review(target, revision)
+                {
+                    self.command_reference.draft = None;
+                    self.command_reference.close();
+                }
+            }
             Action::Attach(target, revision) => {
                 if let Some(quote) = draft.quote(&revision) {
                     self.attach_manual_example(target, quote);
@@ -351,6 +383,12 @@ mod tests {
         );
         draft.text = "Get-Process".into();
         assert!(draft.quote(&old).is_none());
+        assert!(!draft.reviewable());
+        draft.page.platform = COMMON;
+        assert!(draft.reviewable());
+        draft.page.platform = LINUX;
+        draft.text = "ls\u{200e} -l".into();
+        assert!(!draft.reviewable());
         draft.text = "one\ntwo".into();
         assert!(draft.quote(&draft.text).is_none());
     }
@@ -380,6 +418,7 @@ mod tests {
         let draft = panel.draft.as_ref().unwrap();
         assert_eq!(draft.text.as_ref(), "grep sample ./notes.txt");
         assert!(draft.quote(&draft.text).is_none());
+        assert!(!draft.reviewable());
         assert_eq!(draft.name.as_deref(), Some("Find samples"));
         let other = [Key {
             name: "Select-String".into(),

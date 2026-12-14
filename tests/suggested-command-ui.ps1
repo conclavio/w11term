@@ -17,6 +17,10 @@ $null = [IO.Directory]::CreateDirectory($manuals)
 foreach ($name in 'uptime','git-log','hostname','rg','head') {
     [IO.File]::WriteAllText((Join-Path $manuals "$name.md"), "# Local $name reference`n`n> Check a suggested command.`n")
 }
+[IO.File]::AppendAllText((Join-Path $manuals 'git-log.md'), @'
+- Show a summary
+`git log --stat`
+'@)
 function Check-Manual([string]$Executable, [string]$Page, [string[]]$Stages = @()) {
     Click "Look up $Executable manual"
     $null = Wait-Until 'the offline Linux page opens with only the resolved name' {
@@ -90,6 +94,23 @@ try {
     Check-Manual git git-log @('head','rg','git-log')
     $null = Wait-Until 'manual lookup leaves the edited line intact' {
         (Find-Element 'Suggested SSH command' $edit).GetCurrentPattern($value).Current.Value -ceq $edited
+    }
+    $null = Wait-CheckBox $prepareResult On
+    Check-EmptyInput
+    Click 'Look up git manual'
+    Click 'Edit example 1'
+    Set-Field 'Edit command example' 'git log --oneline -3'
+    Click 'Use in review'
+    $null = Wait-Until 'the edited example replaces only the suggested line' {
+        (Find-Element 'Suggested SSH command' $edit).GetCurrentPattern($value).Current.Value -ceq 'git log --oneline -3' -and
+            !(Find-Element 'Search command reference' $edit) -and (Find-Element 'Undo example' $button)
+    }
+    $null = Wait-CheckBox $prepareResult On
+    Check-EmptyInput
+    Click 'Undo example'
+    $null = Wait-Until 'undo restores the entire pipeline and retires the action' {
+        (Find-Element 'Suggested SSH command' $edit).GetCurrentPattern($value).Current.Value -ceq $edited -and
+            !(Find-Element 'Undo example' $button)
     }
     $null = Wait-CheckBox $prepareResult On
     Check-EmptyInput

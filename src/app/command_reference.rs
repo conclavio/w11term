@@ -686,6 +686,7 @@ impl Panel {
                     .content(link.as_str()),
             ));
         }
+        let origin = destination.origin();
         if let Some(draft) = draft {
             pieces.push(KeyedView::new(
                 "draft",
@@ -719,11 +720,7 @@ impl Panel {
                                     .automation_name(format!("Edit example {}", index + 1))
                                     .on_click(ctx.callback(move |_| {
                                         Message::CommandReference(Action::Example(
-                                            example::Action::Edit(
-                                                edit.clone(),
-                                                index,
-                                                destination.origin(),
-                                            ),
+                                            example::Action::Edit(edit.clone(), index, origin),
                                         ))
                                     }))
                                     .content("Edit example"),
@@ -1094,17 +1091,24 @@ impl TerminalApp {
                     Border::new()
                         .grid_column(1)
                         .background(Color::rgb(35, 35, 35))
-                        .content(self.command_reference.view(
-                            self.reference_platform(),
-                            self.manual_example_target().map_or_else(
-                                || example::Destination::Terminal(self.reference_origin()),
-                                example::Destination::Analysis,
+                        .content(
+                            self.command_reference.view(
+                                self.reference_platform(),
+                                self.manual_review_target()
+                                    .map(example::Destination::Review)
+                                    .or_else(|| {
+                                        self.manual_example_target()
+                                            .map(example::Destination::Analysis)
+                                    })
+                                    .unwrap_or_else(|| {
+                                        example::Destination::Terminal(self.reference_origin())
+                                    }),
+                                tools.map(|(target, _)| target),
+                                tool_sync.as_deref(),
+                                dotfile_sync.as_deref(),
+                                ctx,
                             ),
-                            tools.map(|(target, _)| target),
-                            tool_sync.as_deref(),
-                            dotfile_sync.as_deref(),
-                            ctx,
-                        )),
+                        ),
                 ),
             ])
     }
