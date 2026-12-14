@@ -244,7 +244,7 @@ impl TerminalApp {
         }
     }
 
-    fn start_history_comparison(
+    pub(super) fn start_history_comparison(
         &mut self,
         page: TabId,
         reference: OutputCapture,
@@ -517,7 +517,16 @@ impl TerminalApp {
                                     }))
                                     .content("Back to search results")
                             } else {
-                                View::empty()
+                                Button::new()
+                                    .grid_column(1)
+                                    .is_enabled(self.tab_for_pane(pane).is_some())
+                                    .on_click(ctx.callback(move |_| {
+                                        Message::History(Action::InPane(
+                                            pane,
+                                            HistoryAction::Return,
+                                        ))
+                                    }))
+                                    .content("Return to pane")
                             },
                         )),
                     TextBlock::new()

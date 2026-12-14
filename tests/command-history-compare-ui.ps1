@@ -73,6 +73,16 @@ try {
         throw 'The mismatch did not publish its comparison archive'
     }
     Wait-Focus $after
+    foreach ($choice in 'previous run','previous successful run') {
+        $prior = if ($choice -eq 'previous run') { 'flaky' } else { 'healthy' }
+        Run-Palette "Compare command in view with $choice"
+        Wait-ForHistoryText "the palette compares with $prior and leaves the unrelated command out" {
+            (Find-Element 'Command output differences') -and (Find-Element "Removed line 1$dot$prior") -and
+                (Find-Element "Added line 2${dot}new result") -and !(Find-Element "Removed line 1${dot}unrelated")
+        }
+        Click 'Return to pane'
+        Wait-Focus $after
+    }
     Run-Palette ('Find command history' + $ellipsis)
     Wait-PickerEditor 'Search commands across panes' 'the window history search'
     $field = Find-Element 'Search commands across panes' $edit

@@ -14,7 +14,9 @@ mod compare;
 mod matching_lines;
 pub(super) mod navigation;
 mod pages;
+mod visible;
 pub use compare::Request as CompareRequest;
+pub use visible::RunComparison;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct OutputCapture {
@@ -1803,14 +1805,8 @@ impl TerminalApp {
                         generation,
                         id: entry.id,
                     };
-                    let baseline = |success| {
-                        frame
-                            .previous_command_run(link, success)
-                            .filter(|entry| entry.output.is_ok())
-                            .map(|entry| entry.id)
-                    };
-                    let previous = baseline(false);
-                    let successful = baseline(true);
+                    let previous = visible::previous_id(&frame, link, false);
+                    let successful = visible::previous_id(&frame, link, true);
                     View::component::<CommandMenuButton>(CommandMenu {
                         kind: MenuKind::Earlier {
                             previous,

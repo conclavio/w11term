@@ -361,6 +361,7 @@ pub enum CommandId {
     Recording(Option<recordings::Choice>),
     ClearScrollback(Option<u64>),
     ScrollMark(Option<clipboard_paste::Origin>, MarkAction),
+    CompareRunInView(command_history::RunComparison),
     CommandInView(
         InView,
         Option<(clipboard_paste::Origin, w11term::events::CommandLink)>,
@@ -1500,6 +1501,16 @@ impl TerminalApp {
             enabled: pane.is_some() && self.export.pending.is_none(),
         });
         let frame = live.map(|tab| tab.session.frames.load());
+        if let Some((origin, frame)) = origin.zip(frame.as_deref()) {
+            for target in command_history::RunComparison::choices(origin, frame) {
+                rows.push(Row {
+                    id: CommandId::CompareRunInView(target),
+                    label: target.label().into(),
+                    chord: String::new(),
+                    enabled: true,
+                });
+            }
+        }
         if let Some(target) = self.scrollback_follow_up() {
             rows.push(Row {
                 id: CommandId::AttachInView(target),
@@ -2323,6 +2334,7 @@ impl TerminalApp {
                 pane.map_or(Message::ControlIdle, Message::ClearScrollback)
             }
             CommandId::ScrollMark(origin, action) => Message::ScrollMark(origin, action),
+            CommandId::CompareRunInView(target) => return self.compare_run_in_view(target, ctx),
             CommandId::CommandInView(operation, target) => {
                 Message::History(command_history::Action::InView(operation, target))
             }
