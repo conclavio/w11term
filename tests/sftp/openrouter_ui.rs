@@ -239,6 +239,10 @@ fn serve(listener: TcpListener, directory: &Path) {
             assert_eq!(request["messages"][1]["role"], "user");
             let text = request["messages"][1]["content"].as_str().unwrap();
             if index == 4 {
+                assert!(
+                    !request.to_string().contains("palette-ssh"),
+                    "Profile label leaked into the request"
+                );
                 let prompt = request["messages"][0]["content"].as_str().unwrap();
                 assert!(prompt.contains("Visible terminal snapshot"));
                 assert!(prompt.contains("ip-1") && prompt.contains("[redacted]"));

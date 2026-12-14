@@ -36,7 +36,7 @@ function Set-MaskedKey([string]$Name = 'OpenRouter API key', [string]$Key = $pro
 
 function Wait-AnalysisWindow {
     $window = Wait-InputWindow
-    if ([FixtureMessages]::GetForegroundWindow() -ne $window -and
+    if (![FixtureMessages]::HasForegroundInput($window) -and
         ![FixtureMessages]::SetForegroundWindow($window)) {
         # Restore the fixture on its GUI thread if Windows declines background activation.
         $null = [FixtureMessages]::ShowWindowAsync($window, 7)
@@ -44,7 +44,8 @@ function Wait-AnalysisWindow {
         $null = [FixtureMessages]::ShowWindowAsync($window, 9)
     }
     $null = Wait-Until 'OpenRouter fixture window to receive keyboard input' {
-        [FixtureMessages]::GetForegroundWindow() -eq $window -and ![FixtureMessages]::IsIconic($window)
+        # A WinUI input host can own focus under the same top-level window.
+        [FixtureMessages]::HasForegroundInput($window) -and ![FixtureMessages]::IsIconic($window)
     }
     return $window
 }

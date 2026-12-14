@@ -145,7 +145,10 @@ function Review-VisibleSshPane {
     }
     Click 'Review follow-up'
     $null = Wait-Until 'review ready before switching to SSH' { Find-Element 'Send reviewed request' $button }
-    $null = Control @('focus-pane','--pane',"$ssh")
+    $null = Wait-Until 'analysis heading identifies the original profile and split' {
+        Find-Element ("Pane $ssh " + [char]0xb7 + ' palette-ssh')
+    }
+    Click "Go to source pane $ssh"
     Wait-Focus $ssh
     Select-VisibleSshText
     Run-Palette 'Attach selected text to OpenRouter follow-up' -Enter
@@ -318,6 +321,10 @@ function Review-LastCommand {
         (Find-Element 'attachment reviewed') -and (Find-Element 'Attached command output')
     }
     $null = Control @('close-pane','--pane',"$ssh")
+    $null = Wait-Until 'the source link retires without targeting the neighboring shell' {
+        (Find-Element ("Pane $ssh " + [char]0xb7 + ' Source unavailable')) -and
+            !(Find-Element "Go to source pane $ssh" $button)
+    }
     Click 'Attach latest command output'
     $null = Wait-Until 'a closed source cannot silently switch to the neighboring pane' {
         (Find-Element 'The original pane closed, reconnected or is busy. No output was added.') -and

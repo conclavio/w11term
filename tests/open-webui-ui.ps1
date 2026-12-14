@@ -104,6 +104,12 @@ try {
     Click $history
     Click ('Forget connection' + [char]0x2026)
     Click 'Remove connection'
+    # A file marked for deletion can briefly report access denied. Wait for
+    # the worker to finish and the empty connection form to return first.
+    $null = Wait-Until 'empty connection form after removal' {
+        $field = Find-Element 'Open WebUI connection name' $edit
+        $field -and $field.Current.IsEnabled -and !$field.GetCurrentPattern($value).Current.Value
+    }
     $null = Wait-Until 'only the Open WebUI connection was forgotten' {
         !(Test-Path -LiteralPath $path) -and (Test-Path -LiteralPath (Join-Path $env:W11TERM_DATA_DIR 'openrouter-key.dpapi'))
     }

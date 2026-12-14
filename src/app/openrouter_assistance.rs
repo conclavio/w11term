@@ -57,6 +57,7 @@ pub enum Action {
     ExplainLast(CommandTarget),
     AttachLast(FollowUpTarget),
     AttachSelected(ConversationTarget),
+    GoToPane(ConversationTarget),
     ChooseOutput(TabId, u64, u64),
     InsertCommand(TabId),
     Attach(TabId, u64, u64),
@@ -462,6 +463,38 @@ impl TerminalApp {
         self.show_follow_up(target.analysis, ctx);
     }
 
+    fn go_to_analysis_pane(&mut self, target: ConversationTarget, ctx: &ComponentContext<Self>) {
+        if self.tabs.active_id() != Some(target.analysis)
+            || !self.can_open_window_dialog()
+            || self.picker.is_some()
+            || self.switcher.is_some()
+            || self.incoming.is_some()
+            || self.outgoing.is_some()
+        {
+            return;
+        }
+        let origin = target.origin;
+        let source = self
+            .analysis_source(origin.pane, origin.connection)
+            .filter(|(current, _)| *current == origin)
+            .and_then(|_| self.tab_for_pane(origin.pane));
+        let Some(page) = self
+            .openrouter_page(target.analysis)
+            .filter(|p| p.source_target(target.analysis, origin) == Some(target))
+        else {
+            return;
+        };
+        let Some(tab) = source else {
+            page.status = Some(
+                "The original terminal changed or is unavailable. Your draft is unchanged.".into(),
+            );
+            return;
+        };
+        self.tabs.select(tab);
+        self.sync_selection(ctx);
+        self.activate(ctx);
+    }
+
     fn attach_from_terminal(&mut self, target: FollowUpTarget, ctx: &ComponentContext<Self>) {
         // Recheck both ends against the menu invocation. Never substitute a
         // newer command or replace a draft in another conversation.
@@ -799,6 +832,10 @@ impl TerminalApp {
                 self.attach_selected(*target, ctx);
                 return;
             }
+            Action::GoToPane(target) => {
+                self.go_to_analysis_pane(*target, ctx);
+                return;
+            }
             Action::Attach(id, pane, generation)
             | Action::ChooseOutput(id, pane, generation)
             | Action::AttachViewport(id, pane, generation, ..) => {
@@ -808,7 +845,7 @@ impl TerminalApp {
                 let frame = self.analysis_source(*pane, *generation);
                 let Some(page) = self
                     .openrouter_page(*id)
-                    .filter(|p| p.can_attach(*pane, *generation))
+                    .filter(|p| p.bound_to(*pane, *generation) && p.can_attach())
                 else {
                     return;
                 };
@@ -1041,14 +1078,16 @@ impl PageState {
         self.attachment.as_deref().unwrap_or(&self.evidence)
     }
 
-    fn can_attach(&self, pane: u64, generation: u64) -> bool {
+    fn bound_to(&self, pane: u64, generation: u64) -> bool {
         self.pending.is_none()
             && matches!(self.library, library::Panel::Closed)
             && self.web.is_none()
             && self.suggestion.is_none()
-            && !self.turns.is_empty()
-            && self.attachment.is_none()
             && self.pane == Some((pane, generation))
+    }
+
+    fn can_attach(&self) -> bool {
+        !self.turns.is_empty() && self.attachment.is_none()
     }
 
     fn follow_up_target(&self, analysis: TabId, command: CommandTarget) -> Option<FollowUpTarget> {
@@ -1064,7 +1103,16 @@ impl PageState {
         analysis: TabId,
         origin: clipboard_paste::Origin,
     ) -> Option<ConversationTarget> {
-        self.can_attach(origin.pane, origin.connection)
+        self.source_target(analysis, origin)
+            .filter(|_| self.can_attach())
+    }
+
+    fn source_target(
+        &self,
+        analysis: TabId,
+        origin: clipboard_paste::Origin,
+    ) -> Option<ConversationTarget> {
+        self.bound_to(origin.pane, origin.connection)
             .then_some(ConversationTarget {
                 origin,
                 analysis,
@@ -1109,10 +1157,12 @@ impl PageState {
         for turn in &mut self.turns {
             turn.formatted.take();
         }
+        // Source links exist before the first answer. Invalidate their
+        // callbacks even when replacing a draft with no replies to archive.
+        self.sequence += 1;
         if self.turns.is_empty() {
             return;
         }
-        self.sequence += 1;
         self.recent.insert(
             0,
             Analysis {
@@ -2145,6 +2195,58 @@ impl PageState {
         }
     }
 
+    fn heading(&self, id: TabId, app: &TerminalApp, ctx: &ViewContext<TerminalApp>) -> View {
+        let heading = TextBlock::new()
+            .text(LABEL)
+            .font_size(22.0)
+            .vertical_alignment(VerticalAlignment::Center);
+        let Some((pane, generation)) = self.pane.filter(|_| self.pending.is_none()) else {
+            return heading.into();
+        };
+        let link = app
+            .analysis_source(pane, generation)
+            .and_then(|(origin, _)| self.source_target(id, origin))
+            .and_then(|target| {
+                let tab = app.tabs.get(app.tab_for_pane(pane)?)?;
+                let label = pane_text::pane_label(pane, tab.profile_name().unwrap_or(&tab.label));
+                Some((target, label))
+            });
+        let source: View = if let Some((target, label)) = link {
+            let name = format!("Go to source pane {pane}");
+            Button::new()
+                .grid_column(1)
+                .style(ButtonStyle::Subtle)
+                .horizontal_alignment(HorizontalAlignment::Right)
+                .automation_name(name)
+                .on_click(ctx.callback(move |_| message(Action::GoToPane(target))))
+                .content(
+                    Grid::new()
+                        .columns([GridLength::Auto, GridLength::STAR])
+                        .column_spacing(6.0)
+                        .children((
+                            FontIcon::new().glyph("\u{e8a7}"),
+                            TextBlock::new()
+                                .grid_column(1)
+                                .text(label.clone())
+                                .text_trimming(TextTrimming::CharacterEllipsis)
+                                .tooltip_with(title_tools::below(format!("Go to {label}"))),
+                        )),
+                )
+        } else {
+            TextBlock::new()
+                .grid_column(1)
+                .horizontal_alignment(HorizontalAlignment::Right)
+                .vertical_alignment(VerticalAlignment::Center)
+                .text(format!("Pane {pane} · Source unavailable"))
+                .text_trimming(TextTrimming::CharacterEllipsis)
+                .into()
+        };
+        Grid::new()
+            .columns([GridLength::Auto, GridLength::STAR])
+            .column_spacing(10.0)
+            .children((heading, source))
+    }
+
     pub(super) fn view(
         &self,
         id: TabId,
@@ -2197,7 +2299,7 @@ impl PageState {
             );
         }
         let mut fields = vec![
-            KeyedView::new("heading", TextBlock::new().text(LABEL).font_size(22.0)),
+            KeyedView::new("heading", self.heading(id, app, ctx)),
             KeyedView::new(
                 "controls",
                 StackPanel::new()
@@ -2456,6 +2558,53 @@ mod conversation_tests {
         page.detach();
         assert_eq!(page.draft_text(), "the initial evidence");
         assert_eq!(page.question, "what changed?");
+    }
+
+    #[test]
+    fn source_link_survives_unsent_edits_but_not_a_new_session_or_replaced_draft() {
+        let origin = clipboard_paste::Origin {
+            pane: 5,
+            connection: 7,
+            group: 9,
+        };
+        let mut page = PageState::default();
+        page.pane = Some((5, 7));
+        let target = page.source_target(10, origin).unwrap();
+        assert!(page.conversation_target(10, origin).is_none());
+        page.question = "unsent".into();
+        page.attachment = Some(Attachment::Viewport {
+            viewport: "text".into(),
+        });
+        assert_eq!(page.source_target(10, origin), Some(target));
+        assert!(
+            page.source_target(
+                10,
+                clipboard_paste::Origin {
+                    connection: 8,
+                    ..origin
+                }
+            )
+            .is_none()
+        );
+        assert!(
+            page.source_target(10, clipboard_paste::Origin { pane: 6, ..origin })
+                .is_none()
+        );
+        assert_ne!(
+            page.source_target(
+                10,
+                clipboard_paste::Origin {
+                    group: 11,
+                    ..origin
+                }
+            ),
+            Some(target)
+        );
+        page.archive();
+        assert!(page.recent.is_empty());
+        assert_ne!(page.source_target(10, origin), Some(target));
+        page.pane = None;
+        assert!(page.source_target(10, origin).is_none());
     }
 
     #[test]
