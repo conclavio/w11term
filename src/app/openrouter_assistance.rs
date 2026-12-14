@@ -672,6 +672,14 @@ impl TerminalApp {
         self.show_openrouter(Task::PacketComparison, Evidence::Text(evidence), ctx);
     }
 
+    pub(super) fn review_log_entry_with_openrouter(
+        &mut self,
+        evidence: String,
+        ctx: &ComponentContext<Self>,
+    ) {
+        self.show_openrouter(Task::LogEntry, Evidence::Text(evidence), ctx);
+    }
+
     pub(super) fn review_log_comparison_with_openrouter(
         &mut self,
         evidence: String,
@@ -1787,6 +1795,7 @@ impl PageState {
             Task::SyscallComparison => "Review syscall comparison evidence",
             Task::CpuComparison => "Review CPU profile changes",
             Task::PacketComparison => "Review packet capture changes",
+            Task::LogEntry => "Review the log excerpt for secrets before sharing it",
             Task::LogComparison => "Review SSH log changes",
             Task::WatchComparison => "Review SSH Health watch changes",
             Task::HealthInterval => "Review SSH Health interval readings",

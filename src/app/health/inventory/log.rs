@@ -8,6 +8,7 @@ use std::{borrow::Cow, cell::OnceCell, num::NonZeroUsize};
 use w11term::sftp::TransferCancel;
 use w11term::ssh::health::{LogFollowState, RecentLogSnapshot};
 
+mod assistance;
 mod bookmark_report;
 mod bookmarks;
 mod disk;
@@ -154,6 +155,7 @@ pub enum Action {
     SaveFiltered(Arc<()>),
     SaveBookmarks(BookmarkSaveKind),
     CopyEntry,
+    ReviewEntry(log_text::ReviewTarget),
     Bookmark(bookmarks::Action),
     PauseFollow(Arc<()>, Option<usize>),
     PauseOnMatch(Arc<()>),
@@ -1520,6 +1522,15 @@ impl Document {
                 "copy",
                 button("Copy log entry", true, Action::CopyEntry),
             )];
+            row.push(KeyedView::new(
+                "explain",
+                page_button(
+                    log_text::REVIEW_ENTRY,
+                    "\u{e897}",
+                    true,
+                    Action::ReviewEntry(self.review_target(line)),
+                ),
+            ));
             if live && let Some(line) = NonZeroUsize::new(self.snapshot.first + line + 1) {
                 row.push(KeyedView::new(
                     "bookmark",

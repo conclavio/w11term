@@ -19,6 +19,54 @@ const INFO: Color = Color::rgb(131, 211, 181);
 pub(super) const LINE_CONTEXT: usize = 2;
 pub(super) const DISPLAY_COLUMNS: usize = 2048;
 
+pub(super) const REVIEW_ENTRY: &str = "Explain log entry with OpenRouter…";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct ReviewTarget {
+    pub(super) number: usize,
+    pub(super) first: usize,
+    pub(super) timestamps: TimestampFormat,
+}
+
+impl ReviewTarget {
+    /// Only accept numbered rows that are already on the current page. Reserve
+    /// enough space for a full 2,048-character UTF-8 preview of the selected row.
+    pub(super) fn excerpt<'a>(
+        self,
+        source: &str,
+        clock: &str,
+        last: usize,
+        shortened: bool,
+        mut displayed: impl FnMut(usize) -> Option<Cow<'a, str>>,
+    ) -> Option<String> {
+        use super::openrouter_assistance::{clip, display_safe};
+        if self.first == 0 || !(self.first..=last).contains(&self.number) {
+            return None;
+        }
+        let first = self.first.max(self.number.saturating_sub(3));
+        let last = last.min(self.number.saturating_add(3));
+        let mut text = format!(
+            "{source}\nSelected log line {}\n{clock}\nPage excerpt, lines {first}–{last}. Ellipses may mark shortened text.\n",
+            self.number
+        );
+        if shortened {
+            text.push_str("The capture contains shortened entries.\n");
+        }
+        for number in first..=last {
+            let row = display_safe(&displayed(number)?).replace('\r', "\\r");
+            let budget = if number == self.number {
+                4 * DISPLAY_COLUMNS + 8
+            } else {
+                1024
+            };
+            let shown = clip(&row, budget);
+            let suffix = if shown.len() < row.len() { "…" } else { "" };
+            let _ = write!(text, "\n{number}: {shown}{suffix}");
+        }
+        (text.len() <= w11term::openrouter::MAX_INPUT).then_some(text)
+    }
+}
+
 /// Keep late matches in view without sending an entire long row to WinUI.
 /// The offset refers to the timestamp representation being displayed.
 pub(super) fn preview(line: Cow<'_, str>, focus: Option<usize>) -> Cow<'_, str> {

@@ -3014,6 +3014,10 @@ impl TerminalApp {
             self.save_health_oom_evidence(visit, ctx);
             return;
         }
+        if let Action::Document(visit, log::Action::ReviewEntry(target)) = &action {
+            self.review_health_log_entry(visit, *target, ctx);
+            return;
+        }
         if let Action::Document(visit, log::Action::CopyEntry) = &action {
             self.copy_health_log_entry(visit);
             return;
