@@ -551,6 +551,8 @@ The [static Explorer verbs](https://learn.microsoft.com/en-us/windows/win32/shel
 
 For a local example, try `w11term-cli command-reference Get-Process --format text`. The Windows pages include examples for process memory, service status and recent event logs. The JSON `source` is `built-in` for a w11term supplement, `tldr` for a catalog page or `private` for a local override.
 
+To discuss an example, open **Command reference → Edit example → Ask…**. This prepares a separate analysis with the platform label and a copy of your single line. The model instructions identify an unexecuted example and ask about options, substitutions and side effects. The analysis has no link to the terminal. The page title, other examples, shell text and connection details stay out of this draft. Review and approve the request separately. Redacting or editing the analysis leaves the original example unchanged.
+
 `--format text` shows the manual and its examples, or a short list for a search. The default JSON includes `schema_version`, `query`, `preferred_platform`, `catalog_status`, and `matches`. Each match includes the command name, title, platform, source, description, documentation URL when present, related commands, and examples. A missing exact manual exits with code 1. A search without matches returns an empty array.
 
 ```powershell

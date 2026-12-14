@@ -881,6 +881,25 @@ impl TerminalApp {
             .any(|tab| matches!(&tab.value.page, Page::OpenRouter(page) if page.pending.is_some()))
     }
 
+    pub(super) fn review_manual_example(
+        &mut self,
+        example: String,
+        ctx: &ComponentContext<Self>,
+    ) -> bool {
+        if !self.can_open_window_dialog() || self.picker.is_some() || self.switcher.is_some()
+            || self.tabs.entries().iter().any(|tab| {
+                matches!(&tab.value.page, Page::OpenRouter(page)
+                    if !page.conversation_visible() || page.redaction_pending() || page.prepare_result)
+            })
+        {
+            return false;
+        }
+        // Only the chosen line and its platform. Never inherit a pane,
+        // prompt, command insertion permission or terminal capture.
+        self.show_openrouter(Task::ManualExample, Evidence::Text(example), ctx);
+        true
+    }
+
     pub(super) fn review_log_entry_with_openrouter(
         &mut self,
         view: u64,
@@ -2411,6 +2430,7 @@ impl PageState {
             Task::Viewport => "Explain visible terminal output",
             Task::Explain => "Explain terminal output",
             Task::WebChat => return self.quoted_chat_label(),
+            Task::ManualExample => "Explain a manual example",
             Task::CommandOutput => "Explain completed command output",
             Task::CommandComparison => "Review command output differences",
             Task::Draft => "Describe the Bash task",

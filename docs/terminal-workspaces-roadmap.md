@@ -438,6 +438,8 @@ Look up a retained command from **Command history**. Use the source pane's platf
 
 Use the book icon in an analysis reply or **Review command** to check a suggested line against the offline manual. A detached analysis can look up a command without linking an SSH pane. [Review a suggestion](../CONTROL.md#review-terminal-text-with-openrouter)
 
+From the example editor, **Ask…** opens a detached analysis for the current command. The manual and local edit stay in the reference panel. The operator can redact the copy and add a question before [reviewing it](../CONTROL.md#offline-command-reference).
+
 Look up a manual directly from a result in **Find command history…**. The manual opens beside the highlighted capture, and **Back to search results** restores the search.
 
 **Look up selected command** applies the same command matching to highlighted shell text and honors the platform dropdown. Selections without an exact manual stay available for task search.

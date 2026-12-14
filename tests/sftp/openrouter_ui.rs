@@ -264,6 +264,40 @@ fn drive_approved_reviews<const N: usize>(
 }
 
 #[test]
+#[ignore = "previews one edited private manual example without granting access to a shell"]
+fn native_manual_example_analysis_sends_only_the_approved_edit() {
+    let state = tempfile::tempdir().unwrap();
+    fs::write(state.path().join("profiles.json"), br#"{"profiles":{}}"#).unwrap();
+    drive_approved_reviews(
+        state.path(),
+        "manual-analysis-ui.ps1",
+        ["Manual explanation received"],
+        |_, request| {
+            let messages = request["messages"].as_array().unwrap();
+            assert_eq!(messages.len(), 3);
+            let system = messages[0]["content"].as_str().unwrap();
+            assert!(system.contains("unexecuted command") && !system.contains("fenced bash"));
+            assert_eq!(
+                messages[1],
+                json!({"role":"user","content":"Windows manual example\nGet-Process -Name [redacted]"})
+            );
+            assert_eq!(
+                messages[2],
+                json!({"role":"user","content":"How is the name matched?"})
+            );
+            for hidden in [
+                "local-only",
+                "private-page",
+                "secret-name",
+                "neighbor-example",
+            ] {
+                assert!(!request.to_string().contains(hidden));
+            }
+        },
+    );
+}
+
+#[test]
 #[ignore = "clicks and drags on synchronized packet comparison charts in a native window"]
 fn native_packet_chart_gestures_update_both_elapsed_selectors() {
     let state = tempfile::tempdir().unwrap();

@@ -7,6 +7,7 @@ mod template;
 pub enum Action {
     Edit(Key, usize, Option<Origin>),
     Text(String),
+    Explain(Arc<str>),
     Insert(Origin),
     Cancel,
     StartSave,
@@ -23,7 +24,7 @@ pub enum Action {
 pub(super) struct Draft {
     pub(super) page: Key,
     origin: Option<Origin>,
-    text: String,
+    text: Arc<str>,
     name: Option<String>,
     status: Option<String>,
     template: Option<template::Form>,
@@ -35,6 +36,15 @@ fn message(action: Action) -> Message {
 }
 
 impl Draft {
+    fn shareable(&self) -> bool {
+        self.name.is_none() && self.filling.is_none() && valid_command_text(&self.text)
+    }
+
+    fn quote(&self, revision: &Arc<str>) -> Option<String> {
+        (self.shareable() && Arc::ptr_eq(revision, &self.text))
+            .then(|| format!("{} manual example\n{}", self.page.platform.1, self.text))
+    }
+
     fn insertion_target(&self, origin: Option<Origin>) -> Option<Origin> {
         self.origin.filter(|&target| {
             self.filling.is_none() && Some(target) == origin && catalog::insertable(&self.text)
@@ -64,7 +74,7 @@ impl Draft {
                 TextBox::new()
                     .element_ref(field)
                     .automation_name("Edit command example")
-                    .text(&self.text)
+                    .text(self.text.as_ref())
                     .on_text_changed(ctx.callback(|text| message(Action::Text(text)))),
             ),
             KeyedView::new(
@@ -106,12 +116,28 @@ impl Draft {
                         .content("Fill placeholders…"),
                 ));
             }
+            let revision = self.text.clone();
             rows.push(KeyedView::new(
                 "start-save",
-                Button::new()
-                    .is_enabled(valid_command_text(&self.text))
-                    .on_click(ctx.callback(|_| message(Action::StartSave)))
-                    .content("Save as command…"),
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(6.0)
+                    .children((
+                        Button::new()
+                            .is_enabled(valid_command_text(&self.text))
+                            .on_click(ctx.callback(|_| message(Action::StartSave)))
+                            .content("Save as command…"),
+                        Button::new()
+                            .automation_name("Ask about example")
+                            .is_enabled(self.shareable())
+                            .on_click(
+                                ctx.callback(move |_| message(Action::Explain(revision.clone()))),
+                            )
+                            .content("Ask…")
+                            .tooltip_with(title_tools::below(
+                                "Explain this example in a new analysis",
+                            )),
+                    )),
             ));
         }
         if let Some(status) = &self.status {
@@ -153,7 +179,7 @@ impl TerminalApp {
                 panel.draft = Some(Draft {
                     page: key,
                     origin: target.filter(|&target| Some(target) == origin),
-                    text: example.command.clone(),
+                    text: example.command.as_str().into(),
                     name: None,
                     status: None,
                     template: template::Form::parse(&example.command),
@@ -172,15 +198,24 @@ impl TerminalApp {
         };
         match action {
             Action::Text(text) if draft.filling.is_none() => {
-                let text = text.chars().take(4096).collect();
-                if text != draft.text {
-                    draft.text = text;
+                let text: String = text.chars().take(4096).collect();
+                if text != draft.text.as_ref() {
+                    draft.text = text.into();
                     draft.status = None;
                     draft.template = None;
                 }
             }
+            Action::Explain(revision) => {
+                if let Some(quote) = draft.quote(&revision)
+                    && !self.review_manual_example(quote, ctx)
+                    && let Some(draft) = &mut self.command_reference.draft
+                {
+                    draft.status =
+                        Some("Finish the open analysis action before starting another.".into());
+                }
+            }
             Action::Insert(target) if draft.insertion_target(origin) == Some(target) => {
-                let text = draft.text.clone();
+                let text = draft.text.to_string();
                 panel.draft = None;
                 self.paste_saved_text(target, text, ctx);
             }
@@ -205,7 +240,7 @@ impl TerminalApp {
                 let Some(name) = &draft.name else { return };
                 let entry = Entry {
                     name: name.clone(),
-                    text: draft.text.clone(),
+                    text: draft.text.to_string(),
                 };
                 match saved_commands::create(entry) {
                     Ok(commands) => {
@@ -238,7 +273,7 @@ impl TerminalApp {
             }
             Action::ApplyFill => {
                 if let Some(text) = draft.filling.as_ref().and_then(template::Form::preview) {
-                    draft.text = text;
+                    draft.text = text.into();
                     draft.template = draft.filling.take();
                     draft.status = None;
                     panel.request_focus();
@@ -256,6 +291,31 @@ impl TerminalApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_exact_current_line_is_quoted_without_the_private_page_name() {
+        let mut draft = Draft {
+            page: Key {
+                name: "private-page".into(),
+                platform: WINDOWS,
+            },
+            origin: None,
+            text: "Get-Process".into(),
+            name: None,
+            status: None,
+            template: None,
+            filling: None,
+        };
+        let old = draft.text.clone();
+        assert_eq!(
+            draft.quote(&old).as_deref(),
+            Some("Windows manual example\nGet-Process")
+        );
+        draft.text = "Get-Process".into();
+        assert!(draft.quote(&old).is_none());
+        draft.text = "one\ntwo".into();
+        assert!(draft.quote(&draft.text).is_none());
+    }
 
     #[test]
     fn hiding_reference_keeps_the_example_draft_and_its_page() {
@@ -280,7 +340,8 @@ mod tests {
         assert!(!panel.open);
         assert!(panel.has_work());
         let draft = panel.draft.as_ref().unwrap();
-        assert_eq!(draft.text, "grep sample ./notes.txt");
+        assert_eq!(draft.text.as_ref(), "grep sample ./notes.txt");
+        assert!(draft.quote(&draft.text).is_none());
         assert_eq!(draft.name.as_deref(), Some("Find samples"));
         let other = [Key {
             name: "Select-String".into(),
