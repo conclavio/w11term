@@ -5,6 +5,8 @@ use w11term::diagnostic_text::bytes;
 use w11term::ssh::health::{JournalSeverity, Process, ProcessScope, Processes, Snapshot};
 
 mod block_io;
+mod capture;
+pub(super) use capture::Capture;
 mod command_logs;
 mod disk;
 pub(in crate::app) mod group_comparison;
@@ -80,6 +82,7 @@ pub enum Action {
     Processes(process_list::Action),
     ProfileInspected(Arc<()>),
     TraceInspected(Arc<()>),
+    ReturnFromCapture,
     InspectedJournal(Arc<()>),
     ProcessHandles(process_handles::Action),
     ProcessInspection(process_inspection::Action),
@@ -241,6 +244,7 @@ pub(super) struct Panel {
     log_comparison_origin: Option<log_comparison::Origin>,
     command_logs: Option<command_logs::Context>,
     compose_files_return: Option<Connection>,
+    capture_return: Option<Capture>,
     baseline_picker: Option<Arc<()>>,
     baseline_error: Option<String>,
     connection: Option<Connection>,
@@ -340,6 +344,7 @@ impl Panel {
         self.log_comparison_origin = None;
         self.command_logs = None;
         self.compose_files_return = None;
+        self.capture_return = None;
         self.resize.close();
         self.timer = None;
         self.inventory = None;
@@ -1063,6 +1068,10 @@ impl TerminalApp {
         self.close_health();
         self.command_reference.close();
         self.set_diagnostics_drawer(None);
+        self.show_live_health(ctx);
+    }
+
+    fn show_live_health(&mut self, ctx: &ComponentContext<Self>) {
         self.health.open = true;
         let sender = ctx.sender();
         self.health.timer = crate::ui_timer::RetryTimer::with_next_delay(1000, move || {
@@ -1153,6 +1162,7 @@ impl TerminalApp {
             }
             Action::ProfileInspected(owner) => self.profile_inspected_process(&owner),
             Action::TraceInspected(owner) => self.trace_inspected_process(&owner, ctx),
+            Action::ReturnFromCapture => self.resume_after_capture(ctx),
             Action::InspectedJournal(owner) => self.open_inspected_journal(&owner),
             Action::ProcessHandles(action) if self.health.open => {
                 self.process_handles_action(action, ctx);
@@ -1297,6 +1307,7 @@ impl TerminalApp {
     }
 
     pub(super) fn reconcile_health(&mut self, ctx: &ComponentContext<Self>) {
+        self.release_stale_capture();
         // The local SFTP index belongs to one analysis. Hide the sidebar on
         // other tabs, and release the file when that conversation is replaced.
         if let Some(source) = &self.health.sftp_review {

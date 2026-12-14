@@ -472,7 +472,7 @@ fn verified_report_view(path: &Path, details: &CaptureReportDetails) -> Vec<Keye
 }
 
 impl Panel {
-    pub(super) fn back_message(&self) -> Message {
+    pub(super) fn back_message(&self, parent: Option<Message>) -> Message {
         if self.pending.is_none() {
             if self.comparison.is_some() {
                 return message(Action::BackToCapture);
@@ -481,7 +481,7 @@ impl Panel {
                 return message(Action::EditReview);
             }
         }
-        Message::Diagnostics(diagnostics::Action::Open)
+        parent.unwrap_or(Message::Diagnostics(diagnostics::Action::Open))
     }
 
     fn begin(&mut self, status: &str) -> Arc<()> {
@@ -1524,6 +1524,7 @@ impl TerminalApp {
             return;
         }
         self.command_reference.close();
+        self.preserve_health_for_capture(health::Capture::Packets);
         self.set_diagnostics_drawer(Some(diagnostics::Drawer::PacketCapture));
         let panel = &mut self.packet_capture;
         panel.inputs = Inputs {

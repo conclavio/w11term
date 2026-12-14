@@ -563,6 +563,13 @@ try {
     $null = Wait-Until 'the selected identity is locked into a draft' {
         (Find-Element 'Linux process ID: 42') -and !(Find-Element 'Record CPU profile' $button)
     }
+    Click-Health 'Go back in active view'
+    $null = Wait-Until 'Back restores the inspected worker in SSH Health' {
+        (Find-Element '/usr/bin/worker') -and (Find-Element 'Profile this process' $button) -and
+            !(Find-Element 'Review CPU profile' $button)
+    }
+    Click-Health 'Profile this process'
+    $null = Wait-Until 'the same worker can be profiled again' { Find-Element 'Linux process ID: 42' }
     $duration = Find-Element 'Duration in seconds' ([System.Windows.Automation.ControlType]::Edit)
     $duration.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('2')
     Click-Health 'Review CPU profile'

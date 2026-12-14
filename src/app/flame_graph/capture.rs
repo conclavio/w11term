@@ -637,6 +637,9 @@ impl TerminalApp {
         if self.profile_connection() != Some(connection) || self.flame_graph.pending.is_some() {
             return;
         }
+        if matches!(origin, ProcessOrigin::Health { .. }) {
+            self.preserve_health_for_capture(health::Capture::Cpu);
+        }
         self.command_reference.close();
         self.set_diagnostics_drawer(Some(diagnostics::Drawer::FlameGraph));
         self.flame_graph.status = None;

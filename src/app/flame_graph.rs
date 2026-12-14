@@ -183,10 +183,16 @@ fn message(action: Action) -> Message {
 }
 
 impl Panel {
-    pub(super) fn back_message(&self) -> Message {
+    pub(super) fn back_message(&self, parent: Option<Message>) -> Message {
         if self.pending.is_none() {
             if let Some(form) = &self.capture {
-                return message(Action::Capture(form.back_action()));
+                let action = form.back_action();
+                if matches!(action, capture::Action::Back)
+                    && let Some(parent) = parent
+                {
+                    return parent;
+                }
+                return message(Action::Capture(action));
             }
             if let Some(source) = self.visible_graph().filter(|source| source.hotspots.open) {
                 return message(Action::Hotspots(
@@ -201,7 +207,7 @@ impl Panel {
                 return message(Action::Compare(comparison.back_action()));
             }
         }
-        Message::Diagnostics(diagnostics::Action::Open)
+        parent.unwrap_or(Message::Diagnostics(diagnostics::Action::Open))
     }
 
     fn begin(&mut self, status: &str) -> Arc<()> {

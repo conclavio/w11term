@@ -1,0 +1,122 @@
+//! Back from a diagnostic opened by SSH Health should restore the inspection,
+//! not start a new Health session or move another pane to the previous host.
+use super::*;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::app) enum Capture {
+    Cpu,
+    Packets,
+}
+
+impl Panel {
+    fn suspend_for_capture(&mut self, tool: Capture) {
+        if !self.open || self.connection.is_none() || self.saved.is_some() {
+            return;
+        }
+        self.open = false;
+        self.resize.close();
+        self.timer = None;
+        // Cancel a sample in flight. Its ticket must not update a resumed page.
+        self.pending = None;
+        self.capture_return = Some(tool);
+    }
+
+    fn can_resume(&self, tool: Capture, active: Option<flame_graph::Connection>) -> bool {
+        !self.open
+            && self.capture_return == Some(tool)
+            && self.connection.is_some_and(|source| {
+                active.is_some_and(|current| {
+                    current.pane == source.pane && current.generation == source.generation
+                })
+            })
+    }
+}
+
+impl TerminalApp {
+    pub(in crate::app) fn preserve_health_for_capture(&mut self, tool: Capture) {
+        self.health.suspend_for_capture(tool);
+    }
+
+    fn active_health_capture(&self) -> Option<Capture> {
+        let tool = self.health.capture_return?;
+        let open = match tool {
+            Capture::Cpu => self.flame_graph.open,
+            Capture::Packets => self.packet_capture.open,
+        };
+        (open && self.health.can_resume(tool, self.profile_connection())).then_some(tool)
+    }
+
+    pub(in crate::app) fn health_capture_back(&self) -> Option<Message> {
+        self.active_health_capture()
+            .map(|_| Message::Health(Action::ReturnFromCapture))
+    }
+
+    pub(super) fn release_stale_capture(&mut self) {
+        if self.health.capture_return.is_some() && self.active_health_capture().is_none() {
+            self.close_health();
+        }
+    }
+
+    pub(super) fn resume_after_capture(&mut self, ctx: &ComponentContext<Self>) {
+        if self.active_health_capture().is_none() {
+            return;
+        }
+        self.health.capture_return = None;
+        self.set_diagnostics_drawer(None);
+        self.show_live_health(ctx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paused_health_keeps_history_but_only_resumes_on_the_same_session() {
+        let source = Connection {
+            pane: 7,
+            generation: 2,
+        };
+        let active = flame_graph::Connection {
+            pane: 7,
+            generation: 2,
+        };
+        let (cancel, mut canceled) = oneshot::channel();
+        let mut panel = Panel {
+            open: true,
+            connection: Some(source),
+            pending: Some(Pending {
+                ticket: Arc::new(()),
+                _cancel: cancel,
+                processes: ProcessScope::None,
+                slot_at: Instant::now(),
+                started_at: chrono::Local::now().fixed_offset(),
+            }),
+            ..Default::default()
+        };
+        panel.expanded[Resource::Network as usize] = true;
+        panel.suspend_for_capture(Capture::Packets);
+        assert!(!panel.open);
+        assert!(matches!(
+            canceled.try_recv(),
+            Err(oneshot::error::TryRecvError::Closed)
+        ));
+        assert!(panel.expanded[Resource::Network as usize]);
+        assert!(panel.can_resume(Capture::Packets, Some(active)));
+        assert!(!panel.can_resume(Capture::Cpu, Some(active)));
+        assert!(!panel.can_resume(Capture::Packets, None));
+        assert!(!panel.can_resume(
+            Capture::Packets,
+            Some(flame_graph::Connection { pane: 8, ..active })
+        ));
+        assert!(!panel.can_resume(
+            Capture::Packets,
+            Some(flame_graph::Connection {
+                generation: 3,
+                ..active
+            })
+        ));
+        panel.close(&mut diagnostics::ControlOpen::default());
+        assert!(panel.capture_return.is_none());
+    }
+}

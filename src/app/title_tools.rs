@@ -212,10 +212,10 @@ impl TerminalApp {
         }
         // Match the order in which the app chooses its visible sidebar.
         if self.packet_capture.open {
-            return Some(self.packet_capture.back_message());
+            return Some(self.packet_capture.back_message(self.health_capture_back()));
         }
         if self.flame_graph.open {
-            return Some(self.flame_graph.back_message());
+            return Some(self.flame_graph.back_message(self.health_capture_back()));
         }
         if self.triage.open {
             return Some(self.triage.back_message());
