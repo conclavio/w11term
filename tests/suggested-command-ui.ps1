@@ -366,8 +366,16 @@ try {
         (Find-Element $preview $edit).GetCurrentPattern($value).Current.Value.Contains('baseline [redacted]')
     }
     Click 'Done redacting'
-    Click 'Review follow-up'
-    $null = Wait-Until 'snapshot approval' { Find-Element 'Send reviewed request' $button }
+    $null = Wait-Until 'the pane suggestion never overrides a custom question' {
+        (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -ceq 'What changed in the pane?' -and
+            !(Find-Element 'Review pane update' $button)
+    }
+    Set-Field 'Ask a follow-up' ''
+    Click 'Review pane update'
+    $null = Wait-Until 'snapshot approval shows the actual suggested question' {
+        (Find-Element 'Send reviewed request' $button) -and
+            (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -ceq 'What changed in this pane? Explain what the visible rows tell us and what might be missing.'
+    }
     [IO.File]::WriteAllText((Join-Path $State 'viewport-approved'), 'approved')
     Click 'Send reviewed request'
     $null = Wait-Until 'the reply retains its snapshot label' {
@@ -376,7 +384,13 @@ try {
     Click 'Attach latest command output'
     $null = Wait-Until 'command can be included but is private by default' { Find-Element 'Include command line' $button }
     Set-Field $preview 'current operator'
+    Click 'Review command result'
+    $null = Wait-Until 'the command question is editable before sending' {
+        (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -like 'What does this command result confirm or rule out?*' -and
+            (Find-Element 'Send reviewed request' $button)
+    }
     Set-Field 'Ask a follow-up' 'Revisit these checks'
+    $null = Wait-Until 'editing a suggestion cancels its approval' { !(Find-Element 'Send reviewed request' $button) }
     Click 'Review follow-up'
     $null = Wait-Until 'the full history was reviewed' { Find-Element 'Send reviewed request' $button }
     $chooseReplies = 'Choose replies' + [char]0x2026

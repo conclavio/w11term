@@ -113,7 +113,7 @@ pub enum Action {
     Edit(TabId, u64, String),
     Redact(TabId, redaction::Edit),
     Review(TabId),
-    ContinueReply(TabId, u64, usize),
+    ReviewSuggested(TabId, u64, usize, context::SuggestedQuestion),
     Send(TabId),
     Cancel(TabId),
     Copy(TabId),
@@ -1243,7 +1243,7 @@ impl TerminalApp {
             | Action::Edit(id, ..)
             | Action::Redact(id, _)
             | Action::Review(id)
-            | Action::ContinueReply(id, ..)
+            | Action::ReviewSuggested(id, ..)
             | Action::Send(id)
             | Action::Cancel(id)
             | Action::CopyCode(id, _)
@@ -1256,7 +1256,7 @@ impl TerminalApp {
                 | Action::Context(..)
                 | Action::Opinion(..)
                 | Action::Catalog(..)
-                | Action::ContinueReply(..)
+                | Action::ReviewSuggested(..)
                 | Action::DismissReviewed(..)
                 | Action::Library(..)
                 | Action::WebUi(..)
@@ -1663,24 +1663,6 @@ impl PageState {
         }
     }
 
-    fn can_continue(&self) -> bool {
-        self.can_continue_from(self.turns.last())
-    }
-
-    fn can_continue_from(&self, last: Option<&Turn>) -> bool {
-        self.question.is_empty()
-            && self.attachment.is_none()
-            && last.is_some_and(|turn| turn.reply.truncated)
-    }
-
-    fn draft_continuation(&mut self, sequence: u64, turns: usize) -> bool {
-        if self.sequence != sequence || self.turns.len() != turns || !self.can_continue() {
-            return false;
-        }
-        self.question = context::CONTINUATION.into();
-        true
-    }
-
     fn apply(&mut self, id: TabId, action: Action, ctx: &ComponentContext<TerminalApp>) {
         match action {
             Action::Key(_, value) => self.key = Zeroizing::new(value),
@@ -1760,9 +1742,9 @@ impl PageState {
                 *text = evidence;
             }
             Action::Redact(_, edit) if self.editable() => self.redact(edit),
-            Action::Review(_) | Action::ContinueReply(..) if !self.redaction_pending() => {
-                if let Action::ContinueReply(_, sequence, turns) = action
-                    && !self.draft_continuation(sequence, turns)
+            Action::Review(_) | Action::ReviewSuggested(..) if !self.redaction_pending() => {
+                if let Action::ReviewSuggested(_, sequence, turns, suggested) = action
+                    && !self.draft_suggested(sequence, turns, suggested)
                 {
                     return;
                 }
@@ -2313,6 +2295,7 @@ impl PageState {
     ) {
         let button = panel_button(id, ctx);
         let task = self.task.unwrap_or(Task::Draft);
+        let suggested = self.suggested_question(self.turns.last());
         if task != Task::Draft || !self.turns.is_empty() {
             let sequence = self.sequence;
             let label = if self.turns.is_empty() {
@@ -2325,7 +2308,9 @@ impl PageState {
                 "question",
                 TextBox::new()
                     .automation_name(label)
-                    .placeholder_text(if self.turns.is_empty() {
+                    .placeholder_text(if let Some(question) = suggested {
+                        question.text
+                    } else if self.turns.is_empty() {
                         "What should the model focus on?"
                     } else {
                         "Ask about this answer or add more detail"
@@ -2364,15 +2349,15 @@ impl PageState {
                 .orientation(Orientation::Horizontal)
                 .spacing(8.0)
                 .children((
-                    if self.can_continue() {
+                    if let Some(question) = suggested {
                         let sequence = self.sequence;
                         let turns = self.turns.len();
                         Button::new()
                             .is_enabled(can_review)
                             .on_click(ctx.callback(move |_| {
-                                message(Action::ContinueReply(id, sequence, turns))
+                                message(Action::ReviewSuggested(id, sequence, turns, question))
                             }))
-                            .content("Review continuation")
+                            .content(question.label)
                     } else {
                         button(
                             if self.turns.is_empty() {
@@ -2903,21 +2888,21 @@ mod conversation_tests {
             },
             formatted: Default::default(),
         });
-        assert!(!page.draft_continuation(0, 1));
+        assert!(!page.draft_suggested(0, 1, context::CONTINUATION));
         page.turns[0].reply.truncated = true;
-        assert!(!page.draft_continuation(1, 1));
-        assert!(!page.draft_continuation(0, 2));
+        assert!(!page.draft_suggested(1, 1, context::CONTINUATION));
+        assert!(!page.draft_suggested(0, 2, context::CONTINUATION));
         page.question.push_str("my question");
-        assert!(!page.draft_continuation(0, 1));
+        assert!(!page.draft_suggested(0, 1, context::CONTINUATION));
         assert_eq!(page.question, "my question");
         page.question.clear();
         page.attachment = Some(Attachment::Command("my result".into()));
-        assert!(!page.draft_continuation(0, 1));
+        assert!(!page.draft_suggested(0, 1, context::CONTINUATION));
         assert_eq!(page.attachment.as_deref(), Some("my result"));
         page.detach();
-        assert!(page.draft_continuation(0, 1));
+        assert!(page.draft_suggested(0, 1, context::CONTINUATION));
         assert!(page.question.contains("repeat it in full"));
-        assert!(!page.draft_continuation(0, 1));
+        assert!(!page.draft_suggested(0, 1, context::CONTINUATION));
     }
 
     #[test]

@@ -194,7 +194,7 @@ async fn native_suggested_command_requires_approval_and_does_not_press_enter() {
                 assert!(!snapshot.contains("hidden-canary") && !snapshot.contains("PS "));
                 assert_eq!(
                     messages[12],
-                    json!({"role":"user","content":"What changed in the pane?"})
+                    json!({"role":"user","content":"What changed in this pane? Explain what the visible rows tell us and what might be missing."})
                 );
             }
             if turn == 5 {
@@ -234,7 +234,9 @@ async fn native_suggested_command_requires_approval_and_does_not_press_enter() {
                     "Continuation received",
                     "Snapshot received",
                     "check-three$",
-                    "What changed in the pane?",
+                    "What changed in this pane?",
+                    "What changed in this pane?",
+                    "What does this command result confirm or rule out?",
                 ] {
                     assert!(!request.to_string().contains(excluded), "{excluded}");
                 }

@@ -1,7 +1,84 @@
 use super::*;
 use openrouter::{MAX_CONTEXT, MAX_HISTORY, MAX_INPUT};
 
-pub(super) const CONTINUATION: &str = "Continue where your previous answer stopped. Skip the sections already covered. If a command, code block or table was cut off, repeat it in full.";
+/// Use the same visible question for the editor, byte budget and review.
+/// All suggestions are local constants, independent of remote or model text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SuggestedQuestion {
+    pub(super) label: &'static str,
+    pub(super) text: &'static str,
+}
+
+pub(super) const CONTINUATION: SuggestedQuestion = SuggestedQuestion {
+    label: "Review continuation",
+    text: "Continue where your previous answer stopped. Skip the sections already covered. If a command, code block or table was cut off, repeat it in full.",
+};
+
+impl PageState {
+    pub(super) fn suggested_question(&self, last: Option<&Turn>) -> Option<SuggestedQuestion> {
+        let last = last?;
+        if !self.question.is_empty() {
+            return None;
+        }
+        let attachment = match self.attachment.as_ref() {
+            None => return last.reply.truncated.then_some(CONTINUATION),
+            Some(text) if text.trim().is_empty() => return None,
+            Some(text) => text,
+        };
+        let (label, text) = match attachment {
+            Attachment::Command(_) => (
+                "Review command result",
+                "What does this command result confirm or rule out? Update your diagnosis and suggest the next read-only check if needed.",
+            ),
+            Attachment::Viewport { .. } => (
+                "Review pane update",
+                "What changed in this pane? Explain what the visible rows tell us and what might be missing.",
+            ),
+            Attachment::Selection { .. } => (
+                "Review selected text",
+                "How does this selection relate to the issue? Point out which details matter and why.",
+            ),
+            Attachment::TriageSample { .. } => (
+                "Review sample",
+                "Compare this sample with the earlier measurements. Which changes matter for the issue, and why?",
+            ),
+            Attachment::LogEntry { .. } => (
+                "Review log entry",
+                "How does this log entry affect the diagnosis? Distinguish timing coincidences from evidence of a cause.",
+            ),
+            Attachment::RecentReply { .. }
+            | Attachment::WebChat { .. }
+            | Attachment::Saved {
+                saved: SavedPart::Reply,
+                ..
+            } => (
+                "Review comparison",
+                "Where do the two analyses agree or disagree? Which claims does the evidence here support, and what would settle any disagreement?",
+            ),
+            Attachment::Saved { .. } => (
+                "Review saved evidence",
+                "Compare the saved evidence with this case. What differences might matter, allowing for different systems or times?",
+            ),
+        };
+        Some(SuggestedQuestion { label, text })
+    }
+
+    pub(super) fn draft_suggested(
+        &mut self,
+        sequence: u64,
+        turns: usize,
+        suggested: SuggestedQuestion,
+    ) -> bool {
+        if self.sequence != sequence
+            || self.turns.len() != turns
+            || self.suggested_question(self.turns.last()) != Some(suggested)
+        {
+            return false;
+        }
+        self.question = suggested.text.into();
+        true
+    }
+}
 
 fn input_bytes(text: &str) -> usize {
     // Review converts CRLF and single CR to LF. Saved exchanges are already
@@ -40,11 +117,10 @@ impl PageState {
             }
         }
         let evidence = input_bytes(&self.evidence);
-        let question = if self.can_continue_from(last) {
-            CONTINUATION.len()
-        } else {
-            input_bytes(&self.question)
-        };
+        let question = self.suggested_question(last).map_or_else(
+            || input_bytes(&self.question),
+            |suggestion| suggestion.text.len(),
+        );
         let extra = self.attachment.as_deref().map_or(0, input_bytes);
         let quoted = self
             .attachment
@@ -379,7 +455,7 @@ mod tests {
         page.turns[0].reply.truncated = true;
         page.question.clear();
         let continuation = page.context_usage().bytes;
-        assert!(page.draft_continuation(0, 1));
+        assert!(page.draft_suggested(0, 1, CONTINUATION));
         assert_eq!(page.context_usage().bytes, continuation);
     }
 
@@ -404,7 +480,7 @@ mod tests {
         page.context_action(Action::Apply(old));
         let projected = page.picker.as_ref().unwrap().usage(&page);
         assert_eq!(projected.replies, 2);
-        assert_eq!(projected.bytes, "firstlast".len() + CONTINUATION.len());
+        assert_eq!(projected.bytes, "firstlast".len() + CONTINUATION.text.len());
         page.context_action(Action::Apply(ticket));
         assert_eq!(page.context_usage().bytes, projected.bytes);
         assert!(page.turns.iter().all(|t| t.attachment.is_none()));
@@ -414,6 +490,90 @@ mod tests {
         );
         assert!(page.bound_to(4, 8));
         assert_eq!(page.sequence, 1);
+    }
+
+    #[test]
+    fn suggestions_change_with_the_attachment_and_charge_the_same_bytes_after_review() {
+        let mut page = PageState::default();
+        page.evidence = "initial".into();
+        page.turns = vec![turn("prior")];
+        page.turns[0].reply.truncated = true;
+        let command = Attachment::Command("untrusted".into());
+        page.attachment = Some(command.clone());
+        let first = page.suggested_question(page.turns.last()).unwrap();
+        for (attachment, label) in [
+            (command, "Review command result"),
+            (
+                Attachment::Viewport {
+                    viewport: "untrusted".into(),
+                },
+                "Review pane update",
+            ),
+            (
+                Attachment::Selection {
+                    selection: "untrusted".into(),
+                },
+                "Review selected text",
+            ),
+            (
+                Attachment::LogEntry {
+                    log_entry: "untrusted".into(),
+                },
+                "Review log entry",
+            ),
+            (
+                Attachment::TriageSample {
+                    triage_sample: "untrusted".into(),
+                },
+                "Review sample",
+            ),
+            (
+                Attachment::WebChat {
+                    web_chat: "untrusted".into(),
+                },
+                "Review comparison",
+            ),
+            (
+                Attachment::RecentReply {
+                    recent_reply: "untrusted".into(),
+                },
+                "Review comparison",
+            ),
+            (
+                Attachment::Saved {
+                    saved: SavedPart::Reply,
+                    excerpt: "untrusted".into(),
+                },
+                "Review comparison",
+            ),
+            (
+                Attachment::Saved {
+                    saved: SavedPart::Input,
+                    excerpt: "untrusted".into(),
+                },
+                "Review saved evidence",
+            ),
+        ] {
+            page.attachment = Some(attachment);
+            let suggestion = page.suggested_question(page.turns.last()).unwrap();
+            assert_eq!(suggestion.label, label);
+            assert!(!suggestion.text.contains("untrusted"));
+            if suggestion != first {
+                assert!(!page.draft_suggested(0, 1, first));
+            }
+            let bytes = page.context_usage().bytes;
+            assert!(page.question.is_empty());
+            assert!(page.draft_suggested(0, 1, suggestion));
+            assert_eq!(page.question, suggestion.text);
+            assert_eq!(page.context_usage().bytes, bytes);
+            assert!(!page.draft_suggested(0, 1, suggestion));
+            page.question.clear();
+        }
+        page.attachment = Some(Attachment::Command(" \r\n".into()));
+        assert!(page.suggested_question(page.turns.last()).is_none());
+        assert!(!page.draft_suggested(0, 1, first));
+        page.detach();
+        assert!(!page.draft_suggested(0, 1, first));
     }
 
     #[test]
