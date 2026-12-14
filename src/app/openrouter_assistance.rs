@@ -18,6 +18,7 @@ mod context;
 mod library;
 mod models;
 mod opinion;
+mod performance;
 mod recent;
 mod redaction;
 mod suggestion;
@@ -55,6 +56,7 @@ pub enum Section {
 }
 
 pub enum Action {
+    AttachSample(performance::SampleTarget),
     Opinion(TabId, opinion::Action),
     Context(TabId, context::Action),
     Suggestion(TabId, suggestion::Action),
@@ -205,6 +207,7 @@ impl ModelPicker {
 
 enum Evidence {
     Saved,
+    Report(std::sync::Weak<TriageReport>, String),
     Text(String),
     Command {
         pane: (u64, u64),
@@ -225,7 +228,10 @@ impl Evidence {
     fn read(self) -> Result<String, &'static str> {
         match self {
             Self::Saved => Ok(String::new()),
-            Self::Text(text) | Self::Command { text, .. } | Self::FromTab { text, .. } => Ok(text),
+            Self::Text(text)
+            | Self::Report(_, text)
+            | Self::Command { text, .. }
+            | Self::FromTab { text, .. } => Ok(text),
             Self::MissingSelection => {
                 Err("Select terminal text or paste an excerpt into the preview.")
             }
@@ -347,6 +353,7 @@ pub(super) struct PageState {
     web: Option<Box<webui::Panel>>,
     expanded: std::collections::BTreeSet<Section>,
     library: library::Panel,
+    report: std::sync::Weak<TriageReport>,
     pane: Option<(u64, u64)>,
     reviewed_prompt: Option<w11term::events::PromptToken>,
     staged_review: bool,
@@ -392,13 +399,16 @@ fn message(action: Action) -> Message {
 impl TerminalApp {
     pub(super) fn review_triage_with_openrouter(
         &mut self,
-        report: &TriageReport,
+        report: &Arc<TriageReport>,
         preview_sample: Option<usize>,
         ctx: &ComponentContext<Self>,
     ) {
         self.show_openrouter(
             Task::Triage,
-            Evidence::Text(triage_preview(report, preview_sample)),
+            Evidence::Report(
+                Arc::downgrade(report),
+                triage_preview(report, preview_sample),
+            ),
             ctx,
         );
     }
@@ -746,6 +756,10 @@ impl TerminalApp {
         page.question.clear();
         page.task = Some(task);
         page.source_tab = match &mut evidence {
+            Evidence::Report(report, _) => {
+                page.report = std::mem::take(report);
+                None
+            }
             Evidence::Command {
                 source, command, ..
             } => {
@@ -855,6 +869,10 @@ impl TerminalApp {
             return;
         }
         let id = match &action {
+            Action::AttachSample(target) => {
+                self.attach_triage_sample(*target);
+                return;
+            }
             Action::Suggestion(..) => unreachable!(),
             Action::OpenSaved => {
                 self.show_openrouter(Task::Draft, Evidence::Saved, ctx);
@@ -1197,7 +1215,7 @@ impl PageState {
         self.attachment.as_deref().unwrap_or(&self.evidence)
     }
 
-    fn bound_to(&self, pane: u64, generation: u64) -> bool {
+    fn conversation_visible(&self) -> bool {
         self.pending.is_none()
             && matches!(self.library, library::Panel::Closed)
             && self.web.is_none()
@@ -1205,7 +1223,10 @@ impl PageState {
             && self.recent_panel.is_none()
             && self.picker.is_none()
             && self.opinion.is_none()
-            && self.pane == Some((pane, generation))
+    }
+
+    fn bound_to(&self, pane: u64, generation: u64) -> bool {
+        self.conversation_visible() && self.pane == Some((pane, generation))
     }
 
     fn can_attach(&self) -> bool {
@@ -1734,7 +1755,9 @@ impl PageState {
                 Attachment::WebChat { .. } => {
                     "Review quoted conversation text before sharing with OpenRouter"
                 }
-                Attachment::Saved { .. } | Attachment::RecentReply { .. } => attachment.label(),
+                Attachment::Saved { .. }
+                | Attachment::RecentReply { .. }
+                | Attachment::TriageSample { .. } => attachment.label(),
                 Attachment::Command(_) => "Explain completed command output",
             };
         }
@@ -1770,6 +1793,7 @@ impl PageState {
                 Attachment::WebChat { .. } => "Remove chat excerpt",
                 Attachment::Saved { .. } => "Remove saved excerpt",
                 Attachment::RecentReply { .. } => "Remove recent reply",
+                Attachment::TriageSample { .. } => "Remove triage sample",
                 _ => "Remove attached output",
             };
             fields.push(KeyedView::new(

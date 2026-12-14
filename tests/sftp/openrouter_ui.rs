@@ -5,6 +5,8 @@ mod interval_analysis;
 mod streamed_analysis;
 #[path = "suggested_command.rs"]
 mod suggested_command;
+#[path = "triage_analysis.rs"]
+mod triage_analysis;
 #[path = "webui.rs"]
 mod webui;
 use serde_json::{Value, json};

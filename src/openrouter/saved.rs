@@ -221,6 +221,14 @@ mod tests {
         let quote = restored.turns[1].attachment.as_ref().unwrap();
         assert_eq!(quote.label(), "Attached recent reply");
         assert_eq!(serde_json::to_value(restored)?, data);
+        data["turns"][1]["attachment"] =
+            serde_json::json!({"triage_sample": "vmstat stdout excerpt\n1: 42"});
+        let restored: Transcript = serde_json::from_value(data.clone())?;
+        assert_eq!(
+            restored.turns[1].attachment.as_ref().unwrap().label(),
+            "Attached triage sample"
+        );
+        assert_eq!(serde_json::to_value(restored)?, data);
         for part in ["input", "attachment", "reply"] {
             data["turns"][1]["attachment"] =
                 serde_json::json!({"saved": part, "excerpt": "earlier"});

@@ -29,6 +29,7 @@ pub enum Change {
 }
 
 pub(super) struct Analysis {
+    report: std::sync::Weak<TriageReport>,
     switched_at: chrono::DateTime<chrono::Local>,
     pub(super) pane: Option<(u64, u64)>,
     reviewed_prompt: Option<w11term::events::PromptToken>,
@@ -117,6 +118,7 @@ impl PageState {
             }
         });
         self.archive_with(draft);
+        self.report = Default::default();
         self.reviewed_prompt = None;
         self.recent_panel = None;
     }
@@ -143,6 +145,7 @@ impl PageState {
         self.recent.insert(
             0,
             Analysis {
+                report: self.report.clone(),
                 switched_at: chrono::Local::now(),
                 pane: self.pane,
                 reviewed_prompt: self.reviewed_prompt,
@@ -165,6 +168,7 @@ impl PageState {
         self.switch_away();
         self.task = Some(saved.task);
         self.pane = saved.pane;
+        self.report = saved.report;
         self.reviewed_prompt = saved.reviewed_prompt;
         self.source_tab = saved.source;
         self.evidence = saved.evidence;

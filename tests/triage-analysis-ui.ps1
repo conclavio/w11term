@@ -1,0 +1,72 @@
+param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
+      [Parameter(Mandatory)][string]$State)
+. (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+. (Join-Path $PSScriptRoot 'support/analysis.ps1')
+$edit = [System.Windows.Automation.ControlType]::Edit
+$value = [System.Windows.Automation.ValuePattern]::Pattern
+$providerKey = 'sk-or-v1-w11term-fixture'
+$env:W11TERM_OPENROUTER_FIXTURE_PORT = [IO.File]::ReadAllText((Join-Path $State 'port'))
+$dot = ' ' + [char]0xb7 + ' '
+$preview = 'OpenRouter request preview'
+$attach = 'Attach triage sample to follow-up'
+$selector = 'Triage samples'
+function Get-Draft {
+    $field = Find-Element $preview $edit
+    if ($field) { $field.GetCurrentPattern($value).Current.Value }
+}
+function Open-Report {
+    $null = Control @('open-diagnostic','--window',"$windowId",'--kind','triage-report','--file',(Join-Path $State 'sample.json'))
+}
+
+$app = Start-Process -FilePath $Gui -ArgumentList @('--profiles', ('"' + $profiles + '"'), '--demo', '--cols', '150', '--rows', '40') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
+try {
+    $window = Wait-AnalysisWindow
+    $windowId = ((Control @('list-windows')).windows | Select-Object -First 1).window_id
+    Open-Report
+    Click ('Review report with OpenRouter' + [char]0x2026)
+    $null = Wait-Until 'only the first check selected for the initial review' {
+        $text = Get-Draft
+        $text -and $text.Contains('1: sample ready') -and $text -notmatch 'first row|private-|unrelated' -and !(Find-Element $attach $button)
+    }
+    Set-MaskedKey
+    Click 'Save OpenRouter key'
+    $null = Wait-Until 'protected provider key saved' { Find-Element 'OpenRouter API key saved' }
+    Set-Field 'OpenRouter model ID' 'fixture/model'
+    Set-Field 'Question or context (optional)' 'What else should I check?'
+    Click 'Review OpenRouter request'
+    $null = Wait-Until 'first review ready' { Find-Element 'Send reviewed request' $button }
+    [IO.File]::WriteAllText((Join-Path $State 'approved-0'), 'yes')
+    Click 'Send reviewed request'
+    $null = Wait-Until 'same report can provide another sample' {
+        (Find-Element 'Check the counters') -and (Find-Element $attach $button)
+    }
+    Set-Field 'Ask a follow-up' 'What changed?'
+    Click 'Review follow-up'
+    $null = Wait-Until 'follow-up without an attachment ready' { Find-Element 'Send reviewed request' $button }
+    Select-NativeComboItem $selector ('vmstat' + $dot + 'OK') -Close
+    Click $attach
+    $null = Wait-Until 'one attachment preserves the question and clears prior review' {
+        $text = Get-Draft
+        $question = Find-Element 'Ask a follow-up' $edit
+        $text -and $text.Contains('2: private-row') -and $text.Contains('1: missing counter') -and
+            $question -and $question.GetCurrentPattern($value).Current.Value -ceq 'What changed?' -and
+            !(Find-Element $attach $button) -and !(Find-Element 'Send reviewed request' $button)
+    }
+    Select-NativeComboItem $selector ('dmesg' + $dot + 'OK') -Close
+    Click ('Redact text' + [char]0x2026)
+    Set-Field 'Text to redact' 'private-row'
+    Click 'Replace all'
+    $null = Wait-Until 'redaction applies to the frozen sample' { (Get-Draft).Contains('2: [redacted]') }
+    Click 'Done redacting'
+    Click 'Review follow-up'
+    $null = Wait-Until 'edited sample ready' { Find-Element 'Send reviewed request' $button }
+    [IO.File]::WriteAllText((Join-Path $State 'approved-1'), 'yes')
+    Click 'Send reviewed request'
+    $null = Wait-Until 'reviewed follow-up attached to the conversation' {
+        (Find-Element 'Selected sample received') -and (Find-Element 'Attached triage sample') -and (Find-Element $attach $button)
+    }
+    Open-Report
+    $null = Wait-Until 'even a reload of the same file breaks the link' {
+        (Find-Element $selector) -and !(Find-Element $attach $button) -and (Find-Element 'Selected sample received')
+    }
+} finally { Close-FixtureApp $app }

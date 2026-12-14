@@ -147,6 +147,14 @@ fn endpoint(plan: &TriagePlan) -> String {
 }
 
 impl Panel {
+    pub(super) fn report_selection(&self) -> Option<(&Arc<TriageReport>, usize, Option<usize>)> {
+        let Content::Report { report, .. } = self.content.as_ref()? else {
+            return None;
+        };
+        (self.open && self.pending.is_none() && self.repeat.is_none() && self.comparison.is_none())
+            .then_some((report, self.sample, self.evidence_line))
+    }
+
     pub(super) fn has_comparison_filter(&self) -> bool {
         self.open && self.comparison.is_some()
     }
@@ -183,6 +191,7 @@ impl Panel {
         &self,
         active: Option<Connection>,
         export_idle: bool,
+        attach: View,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         let idle = self.pending.is_none();
@@ -353,7 +362,7 @@ impl Panel {
                             }),
                         )),
                 ));
-                self.report_view(report, active, &mut fields, ctx);
+                self.report_view(report, active, attach, &mut fields, ctx);
             }
             (None, Some(Content::Batch(batch)), None) => {
                 fields.extend(batch::fields(batch, idle, ctx));
@@ -403,6 +412,7 @@ impl Panel {
         &self,
         report: &TriageReport,
         active: Option<Connection>,
+        attach: View,
         fields: &mut Vec<KeyedView>,
         ctx: &ViewContext<TerminalApp>,
     ) {
@@ -452,18 +462,24 @@ impl Panel {
         ));
         fields.push(KeyedView::new(
             "samples",
-            ComboBox::new()
-                .automation_name("Triage samples")
-                .items_source(
-                    collection
-                        .samples
-                        .iter()
-                        .map(|sample| format!("{} · {}", sample.id, status_label(sample.status))),
-                )
-                .selected_index(self.sample)
-                .on_selection_changed(ctx.callback(|index: Option<usize>| {
-                    index.map_or(Message::ControlIdle, |index| message(Action::Sample(index)))
-                })),
+            Grid::new()
+                .columns([GridLength::STAR, GridLength::Auto])
+                .column_spacing(4.0)
+                .children((
+                    ComboBox::new()
+                        .automation_name("Triage samples")
+                        .horizontal_alignment(HorizontalAlignment::Stretch)
+                        .items_source(collection.samples.iter().map(|sample| {
+                            format!("{} · {}", sample.id, status_label(sample.status))
+                        }))
+                        .selected_index(self.sample)
+                        .on_selection_changed(ctx.callback(|index: Option<usize>| {
+                            index.map_or(Message::ControlIdle, |index| {
+                                message(Action::Sample(index))
+                            })
+                        })),
+                    attach,
+                )),
         ));
         let Some((probe, sample)) = report
             .target
@@ -684,7 +700,12 @@ impl TerminalApp {
         } else {
             (self.workspace_width() * 0.4).clamp(265.0, 520.0)
         };
-        let panel = self.triage.view(active, self.export.pending.is_none(), ctx);
+        let panel = self.triage.view(
+            active,
+            self.export.pending.is_none(),
+            self.attach_sample_button(ctx),
+            ctx,
+        );
         self.diagnostics_layout(content, "triage", panel, width)
     }
 
