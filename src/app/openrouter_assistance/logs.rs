@@ -1,6 +1,38 @@
 //! View IDs are local to this process. Saved analyses keep only reviewed text.
 use super::*;
 use crate::app::log_text::ReviewTarget;
+use std::{collections::BTreeSet, ops::RangeInclusive};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Citation {
+    tab: TabId,
+    sequence: u64,
+    turns: usize,
+    view: u64,
+    pub(super) number: usize,
+}
+
+fn cited_numbers<'a>(
+    reply: &str,
+    excerpts: impl Iterator<Item = &'a str>,
+    retained: RangeInclusive<usize>,
+) -> Vec<usize> {
+    if !reply.contains("[log:") {
+        return Vec::new();
+    }
+    let mut rows = excerpts
+        .flat_map(|text| text.split(['\n', '\r']))
+        .filter_map(|row| citations::number(row.split_once(": ")?.0))
+        .filter(|number| retained.contains(number))
+        .collect::<BTreeSet<_>>();
+    reply
+        .split("[log:")
+        .skip(1)
+        .filter_map(|part| citations::number(clip(part, 21).split_once(']')?.0))
+        .filter(|number| rows.remove(number))
+        .take(8)
+        .collect()
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Target {
@@ -24,12 +56,59 @@ impl Target {
 }
 
 impl PageState {
+    pub(super) fn log_citations(&self, tab: TabId, app: &TerminalApp) -> Vec<Citation> {
+        let Some(view) = self
+            .log_source
+            .filter(|&v| self.linked_log(v) && self.conversation_visible())
+        else {
+            return Vec::new();
+        };
+        let Some(last) = self.turns.last() else {
+            return Vec::new();
+        };
+        let Some(retained) = app.review_log_numbers(view) else {
+            return Vec::new();
+        };
+        // Only completed, reviewed log evidence qualifies. A pending excerpt,
+        // question, pasted chat or model answer cannot add a source link.
+        let excerpts =
+            std::iter::once(self.evidence.as_str()).chain(self.turns.iter().filter_map(|turn| {
+                match &turn.attachment {
+                    Some(Attachment::LogEntry { log_entry }) => Some(log_entry.as_str()),
+                    _ => None,
+                }
+            }));
+        cited_numbers(&last.reply.text, excerpts, retained)
+            .into_iter()
+            .map(|number| Citation {
+                tab,
+                sequence: self.sequence,
+                turns: self.turns.len(),
+                view,
+                number,
+            })
+            .collect()
+    }
+
     fn linked_log(&self, view: u64) -> bool {
         self.task == Some(Task::LogEntry) && self.log_source == Some(view)
     }
 }
 
 impl TerminalApp {
+    pub(super) fn inspect_log_citation(
+        &mut self,
+        citation: Citation,
+        ctx: &ComponentContext<Self>,
+    ) {
+        if self.tabs.active_id() == Some(citation.tab)
+            && let Some(Page::OpenRouter(page)) = self.tabs.active().map(|tab| &tab.page)
+            && page.log_citations(citation.tab, self).contains(&citation)
+        {
+            self.reveal_reviewed_log_line(citation.view, citation.number, ctx);
+        }
+    }
+
     pub(in crate::app) fn reviewing_log(&self, view: u64) -> bool {
         matches!(
             self.tabs.active().map(|tab| &tab.page),
@@ -66,6 +145,22 @@ impl TerminalApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_unique_reviewed_log_rows_in_this_capture_can_be_inspected() {
+        let evidence = [
+            "1: dropped\r3: [redacted]\r4: quoted [log:7]",
+            "8: more\n9: last",
+        ];
+        let reply = "[log:1] [log:8] [log:03] [log:3] [log:3] [log:7] [log:10] [log:-4] [log:9] [log: 4] [log:4";
+        assert_eq!(cited_numbers(reply, evidence.into_iter(), 2..=9), [8, 3, 9]);
+        let evidence = (1..=12).map(|n| format!("{n}: entry")).collect::<Vec<_>>();
+        let reply: String = (1..=12).rev().map(|n| format!("[log:{n}]")).collect();
+        assert_eq!(
+            cited_numbers(&reply, evidence.iter().map(String::as_str), 1..=12),
+            [12, 11, 10, 9, 8, 7, 6, 5]
+        );
+    }
 
     #[test]
     fn only_volatile_history_can_relink_a_log_review() {

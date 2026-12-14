@@ -17,7 +17,7 @@ pub struct Target {
     reference: Reference,
 }
 
-fn number(s: &str) -> Option<usize> {
+pub(super) fn number(s: &str) -> Option<usize> {
     if s.starts_with('0') || !s.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
@@ -122,35 +122,46 @@ impl PageState {
         ctx: &ViewContext<TerminalApp>,
         fields: &mut Vec<KeyedView>,
     ) {
-        let Some(report) = app.triage.report_source() else {
-            return;
-        };
-        let sources = self.citations(report);
-        if sources.is_empty() {
-            return;
-        }
-        let title = format!("Cited evidence · {}", sources.len());
-        let buttons = sources.into_iter().enumerate().map(|(i, reference)| {
-            let target = Target {
-                tab: id,
-                sequence: self.sequence,
-                turns: self.turns.len(),
-                reference,
-            };
-            let label = format!(
-                "{} · {}",
-                report.collection.samples[reference.sample].id,
-                reference.focus.label()
-            );
-            KeyedView::new(
-                i,
+        let mut buttons = Vec::new();
+        let mut add = |label: String, click| {
+            buttons.push(KeyedView::new(
+                buttons.len(),
                 Button::new()
                     .style(ButtonStyle::Subtle)
                     .automation_name(format!("Inspect {label}"))
-                    .on_click(ctx.callback(move |_| message(Action::InspectCitation(target))))
+                    .on_click(click)
                     .content(label),
-            )
-        });
+            ));
+        };
+        if self.task == Some(Task::LogEntry) {
+            for citation in self.log_citations(id, app) {
+                add(
+                    format!("log line {}", citation.number),
+                    ctx.callback(move |_| message(Action::InspectLog(citation))),
+                );
+            }
+        } else if let Some(report) = app.triage.report_source() {
+            for reference in self.citations(report) {
+                let target = Target {
+                    tab: id,
+                    sequence: self.sequence,
+                    turns: self.turns.len(),
+                    reference,
+                };
+                add(
+                    format!(
+                        "{} · {}",
+                        report.collection.samples[reference.sample].id,
+                        reference.focus.label()
+                    ),
+                    ctx.callback(move |_| message(Action::InspectCitation(target))),
+                );
+            }
+        }
+        if buttons.is_empty() {
+            return;
+        }
+        let title = format!("Cited evidence · {}", buttons.len());
         fields.push(KeyedView::new("citations", self.expander(id, Section::Citations, ctx)
             .automation_name("Cited evidence")
             .horizontal_alignment(HorizontalAlignment::Stretch)

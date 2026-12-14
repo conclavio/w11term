@@ -45,6 +45,41 @@ impl TerminalApp {
         }
     }
 
+    pub(in crate::app) fn review_log_numbers(
+        &self,
+        view: u64,
+    ) -> Option<std::ops::RangeInclusive<usize>> {
+        let doc = self.health.searchable_log()?;
+        if doc.search_id != view
+            || doc.search.is_some()
+            || doc.page_request.is_some()
+            || doc.follow.is_some()
+            || doc.results.visible
+        {
+            return None;
+        }
+        let last = doc.snapshot.first.checked_add(doc.snapshot.len())?;
+        Some(doc.snapshot.first + 1..=last)
+    }
+
+    pub(in crate::app) fn reveal_reviewed_log_line(
+        &mut self,
+        view: u64,
+        number: usize,
+        ctx: &ComponentContext<Self>,
+    ) {
+        if self
+            .review_log_numbers(view)
+            .is_some_and(|range| range.contains(&number))
+            && let Some(doc) = self.health.searchable_log()
+        {
+            self.health_inventory_action(
+                super::super::Action::Document(doc.visit(), Action::InspectLine(number)),
+                ctx,
+            );
+        }
+    }
+
     pub(in crate::app) fn health_log_selection(&self) -> Option<ReviewTarget> {
         let doc = self.health.searchable_log()?;
         Some(doc.review_target(doc.copyable_line()?))

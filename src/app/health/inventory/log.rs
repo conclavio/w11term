@@ -156,6 +156,7 @@ pub enum Action {
     SaveBookmarks(BookmarkSaveKind),
     CopyEntry,
     ReviewEntry(log_text::ReviewTarget),
+    InspectLine(usize),
     Bookmark(bookmarks::Action),
     PauseFollow(Arc<()>, Option<usize>),
     PauseOnMatch(Arc<()>),
@@ -979,6 +980,20 @@ impl Document {
                     self.request_page(movement, ctx, move |cancel| {
                         position.step(&disk, forward, cancel)
                     });
+                }
+            }
+            Action::InspectLine(number)
+                if self.search.is_none()
+                    && self.page_request.is_none()
+                    && self.follow.is_none()
+                    && !self.results.visible =>
+            {
+                if let Ok(line) = log_text::original_line_index(
+                    Some(number),
+                    self.snapshot.first,
+                    self.snapshot.len(),
+                ) {
+                    self.show_line(line, ctx);
                 }
             }
             Action::GoToLine if self.search.is_none() && self.page_request.is_none() => {

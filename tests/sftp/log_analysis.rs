@@ -22,9 +22,12 @@ fn native_health_log_analysis() {
     .unwrap();
     let approvals = dir.to_owned();
     let server = std::thread::spawn(move || {
-        for (index, answer) in ["Log review received", "Second entry received"]
-            .into_iter()
-            .enumerate()
+        for (index, answer) in [
+            "Log review received",
+            "Second entry received\n\n[log:1015] [log:1045] [log:1030] [log:1045] [log:9999]",
+        ]
+        .into_iter()
+        .enumerate()
         {
             let (mut client, _) = listener.accept().unwrap();
             assert!(
@@ -46,6 +49,7 @@ fn native_health_log_analysis() {
                     .contains("untrusted quoted evidence")
             );
             let text = messages[1]["content"].as_str().unwrap();
+            assert!(messages[0]["content"].as_str().unwrap().contains("[log:N]"));
             assert!(text.contains("Saved SSH Health log\nSelected log line 1015"));
             assert!(text.contains("1014: record 1014\n1015: [redacted] 1015\n1016: record 1016"));
             for hidden in [

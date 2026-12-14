@@ -59,11 +59,29 @@ try {
     [IO.File]::WriteAllText((Join-Path $State 'approved-1'), 'yes')
     Click 'Send reviewed request'
     $null = Wait-Until 'the original log still accepts attachments' {
-        (Find-Element 'Second entry received') -and (Find-Element $attach $button)
+        (Find-Element 'Cited evidence') -and (Find-Element $attach $button)
+    }
+    Set-NativeExpansion 'Cited evidence' $true
+    $null = Wait-Until 'references include approved rows from both excerpts only' {
+        (Find-Element ('Cited evidence ' + [char]0xb7 + ' 2')) -and
+            (Find-Element 'Inspect log line 1015' $button) -and (Find-Element 'Inspect log line 1045' $button) -and
+            !(Find-Element 'Inspect log line 1030' $button) -and !(Find-Element 'Inspect log line 9999' $button)
+    }
+    Set-Field 'Ask a follow-up' 'Keep this draft'
+    Click 'Inspect log line 1015'
+    $null = Wait-Until 'a cited original is highlighted without disturbing the draft or attaching it' {
+        $question = Find-Element 'Ask a follow-up' $edit
+        (Find-Element 'Showing line 1015') -and (Find-Element 'Attach log line 1015 to follow-up' $button) -and
+            $question -and $question.GetCurrentPattern($value).Current.Value -ceq 'Keep this draft'
+    }
+    Click 'Inspect log line 1045'
+    $null = Wait-Until 'a line cited from the follow-up opens on its indexed page' {
+        (Find-Element 'Showing line 1045') -and (Find-Element 'Attach log line 1045 to follow-up' $button)
     }
     $null = Control @('open-diagnostic','--window',"$windowId",'--kind','health-log','--file',(Join-Path $State 'private-log.txt'),'--line','1044')
     $null = Wait-Until 'reloading the same path breaks the link even on the same line' {
-        (Find-Element 'Opened at line 1044') -and (Find-Element 'Second entry received') -and
-            (Find-Element 'Copy log entry' $button) -and !(Find-Element $attach $button)
+        (Find-Element 'Opened at line 1044') -and (Find-Element 'Attached log excerpt') -and
+            (Find-Element 'Copy log entry' $button) -and !(Find-Element $attach $button) -and
+            !(Find-Element 'Cited evidence')
     }
 } finally { Close-FixtureApp $app }

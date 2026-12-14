@@ -63,6 +63,7 @@ pub enum Action {
     InspectCitation(citations::Target),
     AttachSample(performance::SampleTarget),
     AttachLog(logs::Target),
+    InspectLog(logs::Citation),
     Opinion(TabId, opinion::Action),
     Context(TabId, context::Action),
     Suggestion(TabId, suggestion::Action),
@@ -899,6 +900,10 @@ impl TerminalApp {
             }
             Action::InspectCitation(target) => {
                 self.inspect_citation(*target);
+                return;
+            }
+            Action::InspectLog(target) => {
+                self.inspect_log_citation(*target, ctx);
                 return;
             }
             Action::AttachLog(target) => {
