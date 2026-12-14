@@ -125,7 +125,8 @@ pub enum Action {
     CommandLine(TabId, u64, bool),
     Attach(TabId, u64, u64),
     AttachViewport(TabId, u64, u64, u64, usize),
-    Detach(TabId),
+    Detach(TabId, u64),
+    SwitchExcerpt(TabId, u64),
     Question(TabId, u64, String),
     Restart(TabId),
     History(TabId),
@@ -148,7 +149,7 @@ pub enum Action {
         models::Change,
     ),
     Edit(TabId, u64, String),
-    Redact(TabId, redaction::Edit),
+    Redact(TabId, u64, redaction::Edit),
     Review(TabId),
     ReviewSuggested(TabId, u64, usize, context::SuggestedQuestion),
     Send(TabId, Arc<()>),
@@ -490,6 +491,8 @@ pub(super) struct PageState {
     prepare_result: bool,
     staged_review: bool,
     attachment: Option<Attachment>,
+    // A first question can have two separately editable sources.
+    edit_primary: bool,
     loaded: bool,
     task: Option<Task>,
     source_tab: Option<TabId>,
@@ -1483,7 +1486,8 @@ impl TerminalApp {
             | Action::CommandLine(id, ..)
             | Action::DismissReviewed(id, ..)
             | Action::TrimLog(id, _)
-            | Action::Detach(id)
+            | Action::Detach(id, _)
+            | Action::SwitchExcerpt(id, _)
             | Action::Restart(id)
             | Action::Settings(id)
             | Action::History(id)
@@ -1500,7 +1504,7 @@ impl TerminalApp {
             | Action::SaveSettings(id)
             | Action::Catalog(id, ..)
             | Action::Edit(id, ..)
-            | Action::Redact(id, _)
+            | Action::Redact(id, ..)
             | Action::Review(id)
             | Action::ReviewSuggested(id, ..)
             | Action::Send(id, _)
@@ -1677,7 +1681,11 @@ impl PageState {
     }
 
     fn draft_text(&self) -> &str {
-        self.attachment.as_deref().unwrap_or(&self.evidence)
+        if self.edit_primary {
+            &self.evidence
+        } else {
+            self.attachment.as_deref().unwrap_or(&self.evidence)
+        }
     }
 
     fn conversation_visible(&self) -> bool {
@@ -1694,6 +1702,63 @@ impl PageState {
 
     fn bound_to(&self, pane: u64, generation: u64) -> bool {
         self.conversation_visible() && self.terminal() == Some((pane, generation))
+    }
+
+    fn quote_action(&self) -> Option<&'static str> {
+        if self.can_attach() {
+            Some("Attach to follow-up")
+        } else if self.turns.is_empty()
+            && self.task.is_some_and(Task::accepts_initial_quote)
+            && !self.evidence.trim().is_empty()
+            && self.attachment.is_none()
+            && !self.redaction_pending()
+        {
+            Some("Attach to first question")
+        } else {
+            None
+        }
+    }
+
+    fn has_initial_quote(&self) -> bool {
+        self.turns.is_empty()
+            && self
+                .attachment
+                .as_ref()
+                .is_some_and(Attachment::is_analysis_quote)
+    }
+
+    fn editing_quote(&self) -> bool {
+        self.has_initial_quote() && !self.edit_primary
+    }
+
+    fn switch_excerpt(&mut self, sequence: u64) {
+        if self.sequence != sequence || !self.has_initial_quote() || self.redaction_pending() {
+            return;
+        }
+        self.sequence += 1;
+        self.review = None;
+        self.redaction = None;
+        self.edit_primary = !self.edit_primary;
+    }
+
+    fn remove_attachment(&mut self, sequence: u64) {
+        if self.sequence != sequence
+            || self.attachment.is_none()
+            || (self.edit_primary && self.redaction_pending())
+        {
+            return;
+        }
+        if self.has_initial_quote() {
+            // The command toggle and original capture still belong together.
+            self.sequence += 1;
+            self.edit_primary = false;
+            self.attachment = None;
+            self.redaction = None;
+            self.review = None;
+            self.status = None;
+        } else {
+            self.detach();
+        }
     }
 
     fn can_attach(&self) -> bool {
@@ -1758,6 +1823,7 @@ impl PageState {
     }
 
     fn detach(&mut self) {
+        self.edit_primary = false;
         self.prepare_result = false;
         self.staged_review = false;
         self.staged_output = None;
@@ -1791,7 +1857,14 @@ impl PageState {
         self.library = library::Panel::Closed;
         self.recent_panel = None;
         self.show_settings = false;
-        self.detach();
+        if self.turns.is_empty() && excerpt.is_analysis_quote() {
+            self.sequence += 1;
+            self.review = None;
+            self.redaction = None;
+            self.edit_primary = false;
+        } else {
+            self.detach();
+        }
         *excerpt.text_mut() = self.prepare_text(&excerpt);
         self.attachment = Some(excerpt);
     }
@@ -1950,6 +2023,7 @@ impl PageState {
                 }
                 self.command = None;
                 self.alternate = None;
+                self.edit_primary = false;
                 if std::mem::take(&mut self.staged_review) {
                     self.reviewed_prompt = None;
                 }
@@ -2046,7 +2120,8 @@ impl PageState {
                 self.reviewed_prompt = None;
                 self.prepare_result = false;
             }
-            Action::Detach(_) if self.attachment.is_some() => self.detach(),
+            Action::Detach(_, sequence) => self.remove_attachment(sequence),
+            Action::SwitchExcerpt(_, sequence) => self.switch_excerpt(sequence),
             Action::TrimLog(_, trim) => self.trim_log(trim),
             Action::CommandLine(_, sequence, include) => self.change_command(sequence, include),
             Action::Edit(_, sequence, evidence)
@@ -2054,7 +2129,8 @@ impl PageState {
                     && self.editable()
                     && self.draft_text() != evidence =>
             {
-                self.input_edited |= self.turns.is_empty();
+                let editing_quote = self.editing_quote();
+                self.input_edited |= self.turns.is_empty() && !editing_quote;
                 self.review = None;
                 if let Some(editor) = &mut self.redaction {
                     editor.clear_undo();
@@ -2062,12 +2138,17 @@ impl PageState {
                 let text = self
                     .attachment
                     .as_mut()
+                    .filter(|_| !self.edit_primary)
                     .map(Attachment::text_mut)
                     .unwrap_or(&mut self.evidence);
-                Self::track_command_edit(&mut self.command, text, &evidence);
+                if !editing_quote {
+                    Self::track_command_edit(&mut self.command, text, &evidence);
+                }
                 *text = evidence;
             }
-            Action::Redact(_, edit) if self.editable() => self.redact(edit),
+            Action::Redact(_, sequence, edit) if sequence == self.sequence && self.editable() => {
+                self.redact(edit)
+            }
             Action::Review(_) | Action::ReviewSuggested(..) if !self.redaction_pending() => {
                 if let Action::ReviewSuggested(_, sequence, turns, suggested) = action
                     && !self.draft_suggested(sequence, turns, suggested)
@@ -2276,7 +2357,7 @@ impl PageState {
     }
 
     fn evidence_label(&self) -> String {
-        if let Some(attachment) = &self.attachment {
+        if let Some(attachment) = self.attachment.as_ref().filter(|_| !self.edit_primary) {
             return match attachment {
                 Attachment::Viewport { .. } => {
                     "Pane snapshot · Check visible commands, arguments and prompts for secrets before sending."
@@ -2331,7 +2412,6 @@ impl PageState {
         idle: bool,
         fields: &mut Vec<KeyedView>,
     ) {
-        let button = panel_button(id, ctx);
         if let Some(attachment) = &self.attachment {
             let label = match attachment {
                 Attachment::WebChat { .. } => "Remove chat excerpt",
@@ -2349,10 +2429,32 @@ impl PageState {
                 Attachment::WatchPoint { .. } => "Remove watch readings",
                 _ => "Remove attached output",
             };
-            fields.push(KeyedView::new(
-                "attach",
-                button(label, idle, Action::Detach),
-            ));
+            let sequence = self.sequence;
+            let remove = Button::new()
+                .is_enabled(idle && !(self.edit_primary && self.redaction_pending()))
+                .on_click(ctx.callback(move |_| message(Action::Detach(id, sequence))))
+                .content(label);
+            let controls = if self.has_initial_quote() {
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(8.0)
+                    .children((
+                        Button::new()
+                            .is_enabled(idle && !self.redaction_pending())
+                            .on_click(
+                                ctx.callback(move |_| message(Action::SwitchExcerpt(id, sequence))),
+                            )
+                            .content(if self.edit_primary {
+                                "Edit excerpt"
+                            } else {
+                                "Edit terminal text"
+                            }),
+                        remove,
+                    ))
+            } else {
+                remove
+            };
+            fields.push(KeyedView::new("attach", controls));
         } else if let Some((pane, generation)) = self.terminal().filter(|_| !self.turns.is_empty())
         {
             let choose = "Choose output from command history";
@@ -2498,6 +2600,7 @@ impl PageState {
             if let Some(editor) = &self.redaction {
                 fields.push(editor.view(
                     id,
+                    sequence,
                     ctx,
                     self.draft_text(),
                     idle,
@@ -2744,7 +2847,14 @@ impl PageState {
             fields.push(line("context-warning", reason.clone()));
         }
         let pending = self.redaction_pending();
+        let sequence = self.sequence;
         let can_review = idle
+            && (!self.has_initial_quote()
+                || (!self.evidence.trim().is_empty()
+                    && self
+                        .attachment
+                        .as_deref()
+                        .is_some_and(|text| !text.trim().is_empty())))
             && !pending
             && warning.is_none()
             && self
@@ -2789,9 +2899,12 @@ impl PageState {
                         )
                     },
                     if self.editable() {
-                        button(redact, idle, |id| {
-                            Action::Redact(id, redaction::Edit::Toggle)
-                        })
+                        Button::new()
+                            .is_enabled(idle)
+                            .on_click(ctx.callback(move |_| {
+                                message(Action::Redact(id, sequence, redaction::Edit::Toggle))
+                            }))
+                            .content(redact)
                     } else {
                         View::empty()
                     },
@@ -2863,7 +2976,11 @@ impl PageState {
             if !context.is_empty() {
                 fields.push(line(
                     "context-heading",
-                    "Questions and replies included in this request",
+                    if self.has_initial_quote() {
+                        "Excerpt and question included in this request"
+                    } else {
+                        "Questions and replies included in this request"
+                    },
                 ));
                 fields.push(KeyedView::new(
                     "context",

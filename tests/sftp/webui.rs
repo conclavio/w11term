@@ -17,6 +17,80 @@ fn native_webui_history_requires_explicit_selection_and_a_separate_review() {
     service.join().unwrap();
 }
 
+#[test]
+#[ignore = "checks the separate terminal and chat previews before sending the first question"]
+fn native_webui_initial_quote_keeps_only_reviewed_sources() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("profiles.json"), br#"{"profiles":{}}"#).unwrap();
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    fs::write(
+        dir.path().join("port"),
+        listener.local_addr().unwrap().port().to_string(),
+    )
+    .unwrap();
+    let root = dir.path().to_owned();
+    let service = std::thread::spawn(move || {
+        listener.set_nonblocking(true).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        for (method, reply) in [
+            (
+                "GET /local/api/v1/chats/?page=1 HTTP/1.1",
+                json!([{"id":"history-1","title":"Private title"}]),
+            ),
+            (
+                "GET /local/api/v1/chats/history-1 HTTP/1.1",
+                multi_page_chat(),
+            ),
+        ] {
+            let mut client = next_request(&listener, deadline, method);
+            let (request, headers, body) = receive(&mut client);
+            assert_eq!(request, method);
+            assert!(headers.contains("authorization: bearer webui-test-7\r\n") && body.is_empty());
+            respond(client, reply);
+        }
+        let method = "POST /api/v1/chat/completions HTTP/1.1";
+        let mut client = next_request(&listener, deadline, method);
+        assert!(root.join("approved").is_file());
+        let (request, headers, body) = receive(&mut client);
+        assert_eq!(request, method);
+        assert!(headers.contains("authorization: bearer w11term-fixture-key\r\n"));
+        let request: Value = serde_json::from_slice(&body).unwrap();
+        let messages = request["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 4);
+        assert_eq!(
+            messages[1],
+            json!({"role":"user","content":"current [redacted]"})
+        );
+        assert_eq!(messages[2]["role"], "user");
+        let quoted = messages[2]["content"].as_str().unwrap();
+        assert!(
+            quoted.contains("untrusted")
+                && quoted.ends_with("Assistant\n**Check the [redacted]**\n\n")
+        );
+        assert_eq!(
+            messages[3],
+            json!({"role":"user","content":"Does it still apply?"})
+        );
+        for hidden in [
+            "private-host",
+            "queue",
+            "Private title",
+            "history-1",
+            "webui-test-7",
+            "private-question",
+            "discarded-branch",
+        ] {
+            assert!(!request.to_string().contains(hidden));
+        }
+        respond(
+            client,
+            json!({"choices":[{"message":{"content":"Checked both sources"}}]}),
+        );
+    });
+    super::super::drive_gui("webui-first-question-ui.ps1", dir.path());
+    service.join().unwrap();
+}
+
 fn multi_page_chat() -> Value {
     let mut messages = json!({
         "u":{"id":"u","parentId":"prior-13","role":"user","content":"private-question"},

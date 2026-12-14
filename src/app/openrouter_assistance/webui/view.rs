@@ -77,7 +77,7 @@ impl Panel {
                 fields.push(batch.controls(id, self.reader.as_ref(), idle, ctx));
             }
             if let Some(reader) = &self.reader {
-                reader.fields(&mut fields, id, idle, page.can_attach(), ctx);
+                reader.fields(&mut fields, id, idle, page.quote_action(), ctx);
             } else if idle {
                 let retry = chat.clone();
                 fields.push(KeyedView::new(
@@ -153,7 +153,7 @@ impl Panel {
                 if let Some(location) = &self.location {
                     location.controls(&mut fields, reader, id, idle, ctx);
                     if !location.confirming() {
-                        reader.fields(&mut fields, id, idle, page.can_attach(), ctx);
+                        reader.fields(&mut fields, id, idle, page.quote_action(), ctx);
                     }
                 }
             } else {
@@ -297,14 +297,14 @@ impl Reader {
         fields: &mut Vec<KeyedView>,
         id: TabId,
         idle: bool,
-        can_attach: bool,
+        attach_label: Option<&'static str>,
         ctx: &ViewContext<TerminalApp>,
     ) {
         if self.branch_header(fields, id, idle, ctx) {
             return;
         }
         let (selected, bytes) = self.selection();
-        fields.push(line("reader-info", if can_attach {
+        fields.push(line("reader-info", if attach_label.is_some() {
             "Attach checked messages to your question or start a new draft. Your earlier conversation stays in Recent analyses. Check the selected destination before sending."
         } else {
             "Start a draft with just the checked messages. Your edits stay in Recent analyses. Review the selected destination and draft before sending."
@@ -326,13 +326,13 @@ impl Reader {
                     .orientation(Orientation::Horizontal)
                     .spacing(8.0)
                     .children((
-                        if can_attach {
+                        if let Some(label) = attach_label {
                             Button::new()
                                 .is_enabled(ready)
                                 .on_click(ctx.callback(move |_| {
                                     event(id, Action::Attach(attach_ticket.clone()))
                                 }))
-                                .content("Attach to follow-up")
+                                .content(label)
                         } else {
                             View::empty()
                         },

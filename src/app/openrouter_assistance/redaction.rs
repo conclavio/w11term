@@ -24,6 +24,7 @@ impl PageState {
     }
 
     pub(super) fn redact(&mut self, edit: Edit) {
+        let editing_quote = self.editing_quote();
         self.review = None;
         if matches!(edit, Edit::Toggle) {
             self.redaction = self.redaction.is_none().then(Editor::default);
@@ -31,16 +32,18 @@ impl PageState {
             let text = self
                 .attachment
                 .as_mut()
+                .filter(|_| !self.edit_primary)
                 .map(Attachment::text_mut)
                 .unwrap_or(&mut self.evidence);
-            let before = (matches!(self.command, Some(command::Line::Included(_)))
+            let before = (!editing_quote
+                && matches!(self.command, Some(command::Line::Included(_)))
                 && matches!(edit, Edit::Apply | Edit::MaskIps | Edit::Undo))
             .then(|| Zeroizing::new(text.clone()));
             editor.update(text, edit);
             if let Some(before) = before {
                 Self::track_command_edit(&mut self.command, &before, text);
             }
-            self.input_edited |= self.turns.is_empty() && editor.undo.is_some();
+            self.input_edited |= !editing_quote && self.turns.is_empty() && editor.undo.is_some();
         }
     }
 }
@@ -119,6 +122,7 @@ impl Editor {
     pub(super) fn view(
         &self,
         id: TabId,
+        sequence: u64,
         ctx: &ViewContext<TerminalApp>,
         text: &str,
         idle: bool,
@@ -155,7 +159,9 @@ impl Editor {
                 .placeholder_text(label)
                 .text(value)
                 .is_enabled(idle)
-                .on_text_changed(ctx.callback(move |s| message(Action::Redact(id, change(s)))))
+                .on_text_changed(
+                    ctx.callback(move |s| message(Action::Redact(id, sequence, change(s)))),
+                )
         };
         KeyedView::new(
             "local-redaction",
@@ -183,7 +189,7 @@ impl Editor {
                             .is_enabled(idle && (mask || matches.is_ok()))
                             .on_click(ctx.callback(move |_| {
                                 let edit = if mask { Edit::MaskIps } else { Edit::Apply };
-                                message(Action::Redact(id, edit))
+                                message(Action::Redact(id, sequence, edit))
                             }))
                             .content(if mask {
                                 "Mask IP addresses"
@@ -200,9 +206,9 @@ impl Editor {
                         }),
                         Button::new()
                             .is_enabled(idle && self.undo.is_some())
-                            .on_click(
-                                ctx.callback(move |_| message(Action::Redact(id, Edit::Undo))),
-                            )
+                            .on_click(ctx.callback(move |_| {
+                                message(Action::Redact(id, sequence, Edit::Undo))
+                            }))
                             .content("Undo redaction"),
                     )),
             )),

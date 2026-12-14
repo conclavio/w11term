@@ -122,6 +122,7 @@ struct Draft {
     question: String,
     attachment: Option<Attachment>,
     command: Option<command::Line>,
+    edit_primary: bool,
     redaction: Option<redaction::Editor>,
 }
 
@@ -199,6 +200,7 @@ impl PageState {
                 question: std::mem::take(&mut self.question),
                 attachment: self.attachment.take(),
                 command: self.command.take(),
+                edit_primary: self.edit_primary,
                 redaction,
             }
         });
@@ -323,6 +325,7 @@ impl PageState {
             self.question = draft.question;
             self.attachment = draft.attachment;
             self.command = draft.command;
+            self.edit_primary = draft.edit_primary;
             self.redaction = draft.redaction;
             self.status = Some("Draft restored. Review before sending.".into());
         }

@@ -86,7 +86,11 @@ fn moved_boundary(before: &str, after: &str, offset: usize) -> Option<usize> {
 
 impl PageState {
     pub(super) fn change_command(&mut self, sequence: u64, include: bool) {
-        if sequence != self.sequence || !self.editable() || self.redaction.is_some() {
+        if sequence != self.sequence
+            || !self.editable()
+            || self.redaction.is_some()
+            || self.editing_quote()
+        {
             return;
         }
         let Some(line) = self.command.as_mut() else {
@@ -95,6 +99,7 @@ impl PageState {
         let text = self
             .attachment
             .as_mut()
+            .filter(|_| !self.edit_primary)
             .map(Attachment::text_mut)
             .unwrap_or(&mut self.evidence);
         if line.set_included(text, include) {
@@ -124,6 +129,9 @@ impl PageState {
         idle: bool,
     ) -> Option<KeyedView> {
         let sequence = self.sequence;
+        if self.editing_quote() {
+            return None;
+        }
         let include = matches!(self.command.as_ref()?, Line::Omitted(_));
         let (label, note) = if include {
             (
@@ -178,6 +186,58 @@ mod tests {
         )));
         page.evidence = "Completed command · exit 1\rCaptured output\r1: private failed".into();
         page
+    }
+
+    #[test]
+    fn initial_quotes_preserve_command_boundaries_and_redactions_across_draft_switches() {
+        let mut page = draft();
+        page.task = Some(Task::CommandOutput);
+        page.question = "Still happening?".into();
+        page.change_command(0, true);
+        let original = page.evidence.clone();
+        let old = page.sequence;
+        page.redact(redaction::Edit::Toggle);
+        page.redact(redaction::Edit::Find("private".into()));
+        assert!(page.quote_action().is_none());
+        page.redact(redaction::Edit::Toggle);
+        assert_eq!(page.quote_action(), Some("Attach to first question"));
+        page.stage_excerpt(Attachment::WebChat {
+            web_chat: "older private result".into(),
+        });
+        assert!(page.quote_action().is_none());
+        page.switch_excerpt(old);
+        page.change_command(page.sequence, false);
+        page.redact(redaction::Edit::Toggle);
+        page.redact(redaction::Edit::Find("private".into()));
+        page.switch_excerpt(page.sequence);
+        assert!(page.editing_quote());
+        page.redact(redaction::Edit::Apply);
+        assert_eq!(page.draft_text(), "older [redacted] result");
+        assert_eq!(page.evidence, original);
+        page.switch_excerpt(page.sequence);
+        assert_eq!(page.draft_text(), original);
+        page.redact(redaction::Edit::Toggle);
+        page.redact(redaction::Edit::Find("private".into()));
+        page.remove_attachment(page.sequence);
+        assert!(page.has_initial_quote());
+        page.switch_away();
+        page.resume(page.sequence);
+        assert!(page.edit_primary && page.redaction_pending());
+        page.redact(redaction::Edit::Apply);
+        page.redact(redaction::Edit::Toggle);
+        page.change_command(page.sequence, false);
+        assert_eq!(
+            page.command.as_ref().unwrap().omitted(),
+            "check [redacted]\rnext 雪"
+        );
+        assert!(!page.evidence.contains("private"));
+        page.switch_excerpt(page.sequence);
+        assert_eq!(page.draft_text(), "older [redacted] result");
+        page.remove_attachment(page.sequence);
+        assert_eq!(page.question, "Still happening?");
+        assert!(page.attachment.is_none());
+        page.change_command(page.sequence, true);
+        assert_eq!(page.draft_text(), original.replace("private", "[redacted]"));
     }
 
     #[test]
