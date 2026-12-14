@@ -395,6 +395,13 @@ fn serve(listener: TcpListener, directory: &Path) {
                     fs::read_to_string(directory.join("approved-watch-comparison")).unwrap();
                 assert_eq!(text, expected);
                 assert!(text.contains("1 of 3 hosts shown · 1 included"));
+                assert!(text.contains("All shown hosts · 1 · Regressed 1"));
+                assert!(
+                    text.contains(
+                        "Host filter · Regressed · No text filter · Sorted by SSH address"
+                    )
+                );
+                assert!(!text.contains("Shown hosts without individual detail"));
                 assert!(text.contains(
                     "Regression gate · Regressed · Verified pairs 2 · Regressions 1 · Unresolved 1"
                 ));

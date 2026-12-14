@@ -244,8 +244,15 @@ impl WatchPair {
 
     pub(super) fn review_evidence(&self, revision: u64) -> Option<WatchReview> {
         (self.rows_revision == revision && self.can_review()).then(|| {
-            self.active_comparison()
-                .watch_review(&self.rows, self.show_peaks)
+            self.active_comparison().watch_review(
+                watch_evidence::HostSelection {
+                    indices: &self.rows,
+                    query: &self.host_query,
+                    evidence: self.evidence_filter,
+                    sort: self.host_sort,
+                },
+                self.show_peaks,
+            )
         })
     }
 
