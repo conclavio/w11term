@@ -81,6 +81,7 @@ pub enum Action {
     TrimLog(TabId, logs::Trim),
     InspectLog(logs::Citation),
     InspectCpu(cpu::Citation),
+    AttachCpu(cpu::Target),
     InspectOutput(output::Target),
     Opinion(TabId, opinion::Action),
     Context(TabId, context::Action),
@@ -311,6 +312,7 @@ enum CapturedOutput {
     Command(output::Source),
     Interval(health_interval::Source),
     HealthLog(logs::HealthLog),
+    Cpu(cpu::Rows),
 }
 
 struct Turn {
@@ -1109,6 +1111,10 @@ impl TerminalApp {
                 self.inspect_cpu_citation(*target);
                 return;
             }
+            Action::AttachCpu(target) => {
+                self.attach_cpu_profile(*target, ctx);
+                return;
+            }
             Action::InspectOutput(target) => {
                 self.inspect_command_citation(*target);
                 return;
@@ -1764,6 +1770,11 @@ impl PageState {
                 }
                 *current = Some(picker);
             }
+            Ok(Outcome::Captured(Ok(Attachment::CpuProfile { cpu_profile }))) => {
+                let rows = cpu::Rows::capture(&cpu_profile);
+                self.stage_excerpt(Attachment::CpuProfile { cpu_profile });
+                self.staged_output = Some(CapturedOutput::Cpu(rows));
+            }
             Ok(Outcome::Captured(Ok(mut attachment))) => {
                 self.detach();
                 let text = self.prepare_text(&attachment);
@@ -2119,6 +2130,7 @@ impl PageState {
                 }
                 Attachment::WebChat { .. } => return self.quoted_chat_label(),
                 Attachment::Saved { .. }
+                | Attachment::CpuProfile { .. }
                 | Attachment::HealthLog { .. }
                 | Attachment::LogEntry { .. }
                 | Attachment::RecentReply { .. }
@@ -2165,6 +2177,7 @@ impl PageState {
                 Attachment::TriageSample { .. } => "Remove triage sample",
                 Attachment::HealthInterval { .. } => "Remove Health interval",
                 Attachment::HealthLog { .. } => "Remove Health log excerpt",
+                Attachment::CpuProfile { .. } => "Remove CPU call path",
                 _ => "Remove attached output",
             };
             fields.push(KeyedView::new(
@@ -2933,6 +2946,9 @@ impl PageState {
         self.citation_fields(id, app, ctx, &mut fields);
         self.evidence_fields(id, app, ctx, idle, &mut fields);
         if let Some(target) = app.interval_attachment_target() {
+            fields.push(target.button(ctx));
+        }
+        if let Some(target) = app.cpu_attachment_target() {
             fields.push(target.button(ctx));
         }
         if let Some(target) = app.log_attachment_target() {

@@ -68,9 +68,38 @@ try {
     }
     Click 'Inspect CPU frame 3'
     $null = Wait-Until 'the original focus' { Find-Element 'Zoomed to batch' }
+    Click 'Reset zoom'
+    Click 'Review follow-up'
+    $null = Wait-Until 'plain question is ready for review' { Find-Element 'Send reviewed request' $button }
+    Click 'Attach CPU frame 1 to follow-up'
+    $null = Wait-Until 'the whole tree excludes previously edited rows and revokes approval' {
+        $text = Get-Draft
+        $question = Find-Element 'Ask a follow-up' $edit
+        $text -and $text.Contains('[frame:1] Focus') -and $text.Contains('unrelated') -and
+            $text.Contains('[withheld here]') -and $text -notmatch 'private_function|\[frame:6\]' -and
+            $question -and $question.GetCurrentPattern($value).Current.Value -ceq 'Keep this question' -and
+            !(Find-Element 'Send reviewed request' $button)
+    }
+    Click 'Inspect CPU frame 4'
+    $null = Wait-Until 'the attachment stays at the selected root' {
+        (Find-Element 'Zoomed to decode') -and (Get-Draft).Contains('[frame:1] Focus')
+    }
+    Click 'Review follow-up'
+    $null = Wait-Until 'the additional evidence is ready' { Find-Element 'Send reviewed request' $button }
+    [IO.File]::WriteAllText((Join-Path $State 'approved-follow-up'), 'yes')
+    Click 'Send reviewed request'
+    $null = Wait-Until 'return to the current zoom' { Find-Element 'Attach CPU frame 4 to follow-up' $button }
+    Set-NativeExpansion 'Cited evidence' $true
+    $null = Wait-Until 'the new reply can cite approved rows from both excerpts' {
+        (Find-Element 'Inspect CPU frame 7' $button) -and (Find-Element 'Inspect CPU frame 3' $button) -and
+            !(Find-Element 'Inspect CPU frame 6' $button)
+    }
+    Click 'Inspect CPU frame 7'
+    $null = Wait-Until 'the other branch' { Find-Element 'Zoomed to unrelated' }
     Open-Profile
     $null = Wait-Until 'reopening the same file does not relink citations' {
-        (Find-Element 'CPU flame graph chart') -and (Find-Element 'Ask a follow-up' $edit) -and !(Find-Element 'Cited evidence')
+        (Find-Element 'CPU flame graph chart') -and (Find-Element 'Ask a follow-up' $edit) -and
+            !(Find-Element 'Cited evidence') -and !(Find-Element 'Attach CPU frame 1 to follow-up' $button)
     }
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"

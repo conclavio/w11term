@@ -80,7 +80,9 @@ impl PageState {
                     .iter()
                     .filter_map(|turn| match turn.output.as_ref()? {
                         CapturedOutput::Interval(source) => Some(source),
-                        CapturedOutput::Command(_) | CapturedOutput::HealthLog(_) => None,
+                        CapturedOutput::Command(_)
+                        | CapturedOutput::Cpu(_)
+                        | CapturedOutput::HealthLog(_) => None,
                     }),
             )
     }

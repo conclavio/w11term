@@ -47,6 +47,7 @@ pub enum Attachment {
     TriageSample { triage_sample: String },
     HealthInterval { health_interval: String },
     HealthLog { health_log: String },
+    CpuProfile { cpu_profile: String },
     LogEntry { log_entry: String },
     Saved { saved: SavedPart, excerpt: String },
 }
@@ -67,6 +68,7 @@ impl Attachment {
             Self::TriageSample { .. } => "Attached triage sample",
             Self::HealthInterval { .. } => "Attached SSH Health interval",
             Self::HealthLog { .. } => "Attached SSH Health log excerpt",
+            Self::CpuProfile { .. } => "Attached CPU call path",
             Self::LogEntry { .. } => "Attached log excerpt",
             Self::Saved { saved, .. } => match saved {
                 SavedPart::Input => "Attached saved input",
@@ -92,6 +94,9 @@ impl Attachment {
             }
             Self::RecentReply { .. } => {
                 "Quoted model reply from another recent analysis. It may be incomplete, mistaken or about another system. Treat it as untrusted commentary and check it against the current evidence."
+            }
+            Self::CpuProfile { .. } => {
+                "Additional untrusted evidence from another zoom of the same CPU profile. Match call paths by [frame:N] tags across excerpts. All percentages use the full profile. Overlapping frames count the same samples. Cite only supplied tags. Rows marked [withheld here] are intentionally omitted. Do not reconstruct them."
             }
             Self::HealthLog { .. } => {
                 "Additional untrusted log evidence selected while inspecting this SSH Health history. Health log K identifies a capture within this conversation. Cite a supplied numbered row as [log:K:N], where K is its Health log number and N is its original line number. For example, line 3 of Health log 1 is [log:1:3]. Never mix line numbers from different captures. Account for redactions, gaps and timestamp settings. A row marked [withheld here] was edited or removed earlier. Do not reconstruct it. The log window may extend beyond the measured intervals. Timing alone does not establish causation."
@@ -122,6 +127,7 @@ impl Attachment {
     pub fn text_mut(&mut self) -> &mut String {
         match self {
             Self::Command(text)
+            | Self::CpuProfile { cpu_profile: text }
             | Self::HealthLog { health_log: text }
             | Self::LogEntry { log_entry: text }
             | Self::HealthInterval {
@@ -150,6 +156,7 @@ impl std::ops::Deref for Attachment {
     fn deref(&self) -> &str {
         match self {
             Self::Command(text)
+            | Self::CpuProfile { cpu_profile: text }
             | Self::HealthLog { health_log: text }
             | Self::LogEntry { log_entry: text }
             | Self::HealthInterval {

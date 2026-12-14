@@ -38,6 +38,10 @@ impl PageState {
                 "Review selected text",
                 "How does this selection relate to the issue? Point out which details matter and why.",
             ),
+            Attachment::CpuProfile { .. } => (
+                "Compare call paths",
+                "How does this branch change the diagnosis? Compare self and inclusive samples across the two views without counting overlapping work twice.",
+            ),
             Attachment::HealthInterval { .. } => (
                 "Compare intervals",
                 "Compare these readings with the earlier intervals. Which changes stand out, and what evidence would help distinguish a brief spike from persistent load?",
