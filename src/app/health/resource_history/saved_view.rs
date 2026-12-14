@@ -55,6 +55,7 @@ pub struct Loaded {
     links: Arc<[network::InterfaceId]>,
     disks: Arc<[disk::Device]>,
     sources: timeline::Sources,
+    process_review: Option<Inspection>,
     return_range: Option<IntervalReview>,
     peaks: Arc<[peaks::Jump]>,
     oom: oom::Evidence,
@@ -108,6 +109,14 @@ impl SourceKind {
 }
 
 impl Loaded {
+    fn interval_review(&self, inspection: Inspection) -> IntervalReview {
+        IntervalReview {
+            inspection,
+            sources: self.sources,
+            processes: self.process_review == Some(inspection),
+        }
+    }
+
     fn choose_source(&mut self, source: ChartSource) {
         self.sources
             .choose(source, &self.cores, self.links.len(), self.disks.len());
@@ -167,6 +176,7 @@ impl Loaded {
             links,
             disks,
             sources,
+            process_review: None,
             return_range: None,
             peaks,
             oom,
@@ -253,7 +263,7 @@ impl Loaded {
                         .map_or_else(View::empty, |journal| {
                             victims_view::view(&journal.summary, visit, export_idle, ctx)
                         }),
-                    (true, PROCESSES_SECTION) => processes::view(&self.doc.window, inspection),
+                    (true, PROCESSES_SECTION) => processes::view(self, inspection),
                     (true, index) => self.section(index - 3),
                 };
                 let visit = visit.clone();
@@ -369,6 +379,7 @@ pub(in crate::app::health) struct LogTimes {
 pub struct IntervalReview {
     inspection: Inspection,
     sources: timeline::Sources,
+    processes: bool,
 }
 
 pub fn review_offset(age: u64) -> String {
@@ -382,6 +393,7 @@ impl IntervalReview {
     #[cfg(test)]
     pub(in crate::app) fn for_core(core: u32) -> Self {
         Self {
+            processes: false,
             inspection: Inspection {
                 selected: SLOTS - 1,
                 baseline: None,
@@ -420,13 +432,17 @@ impl IntervalReview {
         };
         let (age, baseline) = self.offsets();
         let selected = offset(age);
-        match baseline {
+        let mut label = match baseline {
             None => format!("Attach selected interval · {selected}"),
             Some(age) if self.inspection.full_range => {
                 format!("Attach full range · {} → {selected}", offset(age))
             }
             Some(age) => format!("Attach interval comparison · {} → {selected}", offset(age)),
+        };
+        if self.processes {
+            label.push_str(" · Process rankings");
         }
+        label
     }
 }
 
@@ -943,6 +959,7 @@ impl TerminalApp {
                 inspection.selected = index;
             } else {
                 *inspection = reviewed.inspection;
+                loaded.process_review = reviewed.processes.then_some(*inspection);
                 loaded.return_range = None;
             }
             loaded.sources = reviewed.sources;
@@ -974,13 +991,7 @@ impl TerminalApp {
         {
             return None;
         }
-        Some((
-            loaded,
-            IntervalReview {
-                inspection: *inspection,
-                sources: loaded.sources,
-            },
-        ))
+        Some((loaded, loaded.interval_review(*inspection)))
     }
 
     pub(in crate::app) fn selected_health_interval(
@@ -999,12 +1010,39 @@ impl TerminalApp {
         if offered != current {
             return None;
         }
-        interval::review_evidence(
+        let mut text = interval::review_evidence(
             &loaded.doc.window,
             current.inspection,
             loaded.doc.stale,
             loaded.charted(),
-        )
+        )?;
+        if current.processes {
+            processes::append_review(&mut text, &loaded.doc.window, current.inspection);
+        }
+        Some(text)
+    }
+
+    pub(in crate::app::health) fn toggle_process_review(
+        &mut self,
+        visit: &Arc<()>,
+        offered: IntervalReview,
+        enabled: bool,
+    ) {
+        if let Some(saved::ViewState::History(State::Ready {
+            visit: current,
+            loaded,
+            inspection,
+            expanded,
+            baseline_picker: None,
+            ..
+        })) = &mut self.health.saved
+            && Arc::ptr_eq(current, visit)
+            && expanded[0]
+            && loaded.interval_review(*inspection) == offered
+            && processes::available(loaded, *inspection)
+        {
+            loaded.process_review = enabled.then_some(*inspection);
+        }
     }
 
     pub(in crate::app::health) fn review_saved_health_interval(

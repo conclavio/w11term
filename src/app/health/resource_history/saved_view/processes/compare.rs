@@ -1,5 +1,4 @@
 use super::*;
-use process_peaks::Ranking;
 use std::cmp::Reverse;
 use w11term::diagnostic_text::signed_delta;
 
@@ -75,18 +74,38 @@ fn changes(pair: Pair<'_>, changes_only: bool) -> Vec<Change<'_>> {
     rows
 }
 
-pub(super) fn view(window: &Window, baseline: usize, selected: usize, changes_only: bool) -> View {
-    let slots = [baseline, selected].map(|index| {
-        window
-            .intervals()
-            .nth(index)
-            .and_then(|(_, slot)| slot)
-            .map(|slot| &slot.processes)
-    });
+pub(super) fn append_review(
+    lines: &mut Vec<String>,
+    pair: Pair<'_>,
+    cpu: bool,
+    changes_only: bool,
+    aliases: &Aliases,
+) {
+    let rows = changes(pair, changes_only);
+    if rows.is_empty() {
+        lines.push(
+            if changes_only {
+                "No ranked process changes"
+            } else {
+                "No ranked processes"
+            }
+            .into(),
+        );
+    }
+    for row in rows {
+        let id = aliases.id(row.pid, row.started);
+        let [before, after, delta] = row.cells(pair, cpu);
+        lines.push(format!(
+            "{id} · Before {before} · After {after} · Change {delta}"
+        ));
+    }
+}
+
+pub(super) fn view(slots: [Option<&Peaks>; 2], changes_only: bool, aliases: &Aliases) -> View {
     StackPanel::new().spacing(7.0).children((
         caption("Pinned and selected peaks · Matched by PID and start time. Not listed means the ranking omitted the process."),
-        table(slots.map(|s| s.and_then(|p| p.cpu.as_ref())), true, changes_only),
-        table(slots.map(|s| s.and_then(|p| p.memory.as_ref())), false, changes_only),
+        table(samples(slots,true), true, changes_only,aliases),
+        table(samples(slots,false), false, changes_only,aliases),
     ))
 }
 
@@ -110,7 +129,7 @@ fn cells([before, after, delta]: [String; 3], header: bool) -> View {
         .children((cell(0, before), cell(1, after), cell(2, delta)))
 }
 
-fn table(pair: Pair<'_>, cpu: bool, changes_only: bool) -> View {
+fn table(pair: Pair<'_>, cpu: bool, changes_only: bool, aliases: &Aliases) -> View {
     let label = if cpu {
         "CPU by process"
     } else {
@@ -147,7 +166,7 @@ fn table(pair: Pair<'_>, cpu: bool, changes_only: bool) -> View {
         ]
         .into_iter()
         .chain(rows.iter().map(|row| {
-            let label = row.label();
+            let label = aliases.local(row.pid, row.started, &row.label());
             KeyedView::new(
                 format!("process-{}-{}", row.pid, row.started),
                 Border::new()

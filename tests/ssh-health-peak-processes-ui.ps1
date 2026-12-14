@@ -17,6 +17,10 @@ function Click-Peak([string]$name) {
         if ($item.Current.IsOffscreen) { Move-NativeControlIntoView $item $scroll } else { $item }
     })
 }
+function Read-PeakDraft {
+    $field = Find-Element 'OpenRouter request preview' ([System.Windows.Automation.ControlType]::Edit)
+    if ($field) { $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value }
+}
 
 Write-Reading '100.00' 100 400 6144 2 'starter' 256
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','"palette-ssh"') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
@@ -63,7 +67,28 @@ try {
         (Find-Element ('private-peak ' + [char]0x2192 + " after-load${dot}PID 42")) -and
             (Find-Element ([char]0x2212 + '150.0 pp')) -and (Find-Element ([char]0x2212 + '1.0 MiB'))
     }
+    $share = 'Include process rankings in analysis'
+    $review = 'Review interval comparison with OpenRouter' + [char]0x2026
+    $null = Wait-CheckBox $share Off
+    Click-Peak $review
+    $null = Wait-Until 'the default draft includes only aggregate readings' {
+        $text = Read-PeakDraft
+        $text -and $text.Contains('Pinned baseline') -and $text -notmatch 'Process rankings|private-peak|after-load|160\.0%'
+    }
+    (Wait-CheckBox $share Off).Toggle()
+    $null = Wait-Until 'local comparison explains the process label and keeps the draft frozen' {
+        (Find-Element ("P1${dot}private-peak " + [char]0x2192 + " after-load${dot}PID 42")) -and
+            (Read-PeakDraft) -notmatch 'Process rankings'
+    }
+    Click-Peak $review
+    $null = Wait-Until 'review omits process identity and uses one label across CPU and RSS' {
+        $text = Read-PeakDraft
+        $text -and $text.Contains("P1${dot}Before 160.0%${dot}After 10.0%") -and
+            $text.Contains("P1${dot}Before 3.0 MiB${dot}After 2.0 MiB") -and
+            $text -notmatch 'private-peak|after-load|PID 42|starter'
+    }
     Click-Peak 'Clear interval baseline'
+    $null = Wait-CheckBox $share Off
     $null = Wait-Until 'clearing the pin restores the latest ranking' {
         (Find-Element 'after-load') -and !(Find-Element 'CPU by process')
     }

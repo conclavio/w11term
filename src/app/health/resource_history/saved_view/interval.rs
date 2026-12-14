@@ -77,10 +77,7 @@ pub(super) fn view(
     );
     let interval_visit = visit.clone();
     let review_visit = visit.clone();
-    let review = IntervalReview {
-        inspection,
-        sources: loaded.sources,
-    };
+    let review = loaded.interval_review(inspection);
     let review_label = if inspection.full_range && baseline.is_some() {
         "Review full range with OpenRouter…"
     } else if baseline.is_some() {
@@ -136,6 +133,7 @@ pub(super) fn view(
                     ),
             )),
         timeline::view(loaded, inspection, visit, ctx),
+        processes::review_option(loaded, review, visit, ctx),
         baseline.map_or_else(
             || range::back(loaded.return_range, visit, ctx),
             |_| comparison_tools(inspection, export_idle, visit, ctx),

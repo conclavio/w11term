@@ -38,6 +38,7 @@ impl RangeNavigation {
                         full_range: false,
                     },
                     sources: range.sources,
+                    processes: false,
                 };
                 Some((focus, Some(range)))
             }
@@ -71,15 +72,13 @@ impl TerminalApp {
         if !Arc::ptr_eq(visit, current) || !expanded[0] {
             return;
         }
-        let view = IntervalReview {
-            inspection: *inspection,
-            sources: loaded.sources,
-        };
+        let view = loaded.interval_review(*inspection);
         if let Some((next, previous)) =
             action.resolve(&loaded.doc.window, view, loaded.return_range)
         {
             loaded.return_range = previous;
             *inspection = next.inspection;
+            loaded.process_review = next.processes.then_some(*inspection);
             loaded.sources = next.sources;
         }
     }

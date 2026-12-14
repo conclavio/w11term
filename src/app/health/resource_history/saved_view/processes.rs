@@ -1,15 +1,39 @@
-//! Local-only tables for the selected column in Recent SSH Health history.
+//! The local tables retain names and PIDs. Reviews see only optional aliases and readings.
 use super::*;
+use process_peaks::{Peaks, Ranking};
 
 mod compare;
+mod review;
+use review::Aliases;
+pub(super) use review::{append_review, available, review_option};
 
-pub(super) fn view(window: &Window, inspection: Inspection) -> View {
-    if let Some(baseline) = inspection.baseline {
+fn endpoints(window: &Window, inspection: Inspection) -> [Option<&Peaks>; 2] {
+    [inspection.baseline, Some(inspection.selected)]
+        .map(|index| Some(&window.intervals().nth(index?)?.1?.processes))
+}
+
+fn samples(peaks: [Option<&Peaks>; 2], cpu: bool) -> [Option<&Ranking>; 2] {
+    peaks.map(|slot| {
+        if cpu {
+            slot?.cpu.as_ref()
+        } else {
+            slot?.memory.as_ref()
+        }
+    })
+}
+
+pub(super) fn view(loaded: &Loaded, inspection: Inspection) -> View {
+    let window = &loaded.doc.window;
+    let aliases = if loaded.interval_review(inspection).processes {
+        Aliases::new(window)
+    } else {
+        Aliases::default()
+    };
+    if inspection.baseline.is_some() {
         return compare::view(
-            window,
-            baseline,
-            inspection.selected,
+            endpoints(window, inspection),
             inspection.changes_only,
+            &aliases,
         );
     }
     let Some((age, Some(slot))) = window.intervals().nth(inspection.selected) else {
@@ -24,13 +48,13 @@ pub(super) fn view(window: &Window, inspection: Inspection) -> View {
     let note = if peaks.cpu.is_none() && peaks.memory.is_none() {
         "No rankings at these peaks. Expand CPU or Memory in live Health to collect process samples. CPU needs two readings."
     } else {
-        "CPU and RAM can peak at different times. These local readings stay out of saved histories and analysis."
+        "CPU and RAM can peak at different times. Process names and PIDs stay on this PC."
     };
     StackPanel::new().spacing(6.0).children((
         caption(&format!("Selected interval · {title}")),
         caption(note),
-        table(peaks.cpu.as_ref(), true),
-        table(peaks.memory.as_ref(), false),
+        table(peaks.cpu.as_ref(), true, &aliases),
+        table(peaks.memory.as_ref(), false, &aliases),
     ))
 }
 
@@ -48,7 +72,7 @@ fn stamp(ranking: &process_peaks::Ranking) -> String {
     format!("{time}{coverage}")
 }
 
-fn table(ranking: Option<&process_peaks::Ranking>, cpu: bool) -> View {
+fn table(ranking: Option<&Ranking>, cpu: bool, aliases: &Aliases) -> View {
     let label = if cpu { "CPU" } else { "RAM" };
     let Some(ranking) = ranking else {
         return caption(&format!("No process ranking at the {label} peak")).into();
@@ -82,7 +106,12 @@ fn table(ranking: Option<&process_peaks::Ranking>, cpu: bool) -> View {
         .chain(ranking.rows.iter().map(|row| {
             KeyedView::new(
                 format!("peak-{}-{}", row.pid, row.started),
-                ranking_row(&row.pid.to_string(), &row.name, &row.value(cpu), false),
+                ranking_row(
+                    &row.pid.to_string(),
+                    &aliases.local(row.pid, row.started, &row.name),
+                    &row.value(cpu),
+                    false,
+                ),
             )
         })),
     )
