@@ -1732,6 +1732,8 @@ In recent, recorded or saved history, choose **Logs around sample…** under **I
 
 With **Full range** on, choose **Logs between samples…** to narrow the system, kernel, service or Docker logs to the time between the two marked observations. Dragging in either direction works. The query includes both boundary seconds. Clear **Full range** to return to the five-minute window. After checking the logs, choose **Back to interval** and return to the analysis tab. Its citations, selected readings and unsent question still belong to that history.
 
+To ask about a log entry in the same conversation, pause the log and switch to the original analysis tab while the log is open. Select a line, then choose **Attach log line … to follow-up**. You can trim the surrounding lines, redact sensitive text and review the excerpt with your question. **Back to interval** restores the charts. Opening the log or attaching a line sends nothing to the model.
+
 The interval's **Service journal** picker looks for services in the newest 2,048 journal entries in that range. It can find units that have since been removed. Choose **Current services** to browse the host's installed and loaded units for the same journal range.
 
 Choose **Compare saved diagnostics…** and select two histories to see their peak changes and sample coverage in one view. Choose a resource group or filter by name, then select a measurement to see both histories on a shared scale. **Changes only** shows peaks or coverage that changed. The comparison remembers the order you choose in recent diagnostics.

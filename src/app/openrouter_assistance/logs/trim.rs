@@ -116,9 +116,17 @@ pub(in crate::app::openrouter_assistance) struct TrimMenu {
 
 impl PageState {
     fn log_draft(&self) -> Option<Draft<'_>> {
-        if self.task != Some(Task::LogEntry)
-            || !self.editable()
-            || !matches!(self.attachment, None | Some(Attachment::LogEntry { .. }))
+        if !self.editable()
+            || !matches!(
+                (self.task, self.attachment.as_ref()),
+                (
+                    Some(Task::LogEntry),
+                    None | Some(Attachment::LogEntry { .. })
+                ) | (
+                    Some(Task::HealthInterval),
+                    Some(Attachment::HealthLog { .. })
+                )
+            )
         {
             return None;
         }

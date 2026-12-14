@@ -117,6 +117,7 @@ pub enum Action {
     SavedHistorySource(Arc<()>, resource_history::saved_view::ChartSource),
     ReviewSavedHistoryInterval(Arc<()>, resource_history::saved_view::IntervalReview),
     SavedIntervalLogs(resource_history::saved_view::LogRequest),
+    BackFromIntervalLog(u64),
     SavedLogLoaded(
         Arc<()>,
         Result<Option<Box<inventory::saved_log::Loaded>>, String>,
@@ -1114,6 +1115,11 @@ impl TerminalApp {
             Action::SavedHistorySource(visit, source) => {
                 self.select_saved_history_source(&visit, source)
             }
+            Action::BackFromIntervalLog(view) => {
+                if self.reviewing_interval_log() && self.health.log_search_id() == Some(view) {
+                    self.return_from_saved_health_logs();
+                }
+            }
             Action::ReviewSavedHistoryInterval(visit, review) => {
                 self.review_saved_health_interval(&visit, review, ctx)
             }
@@ -1197,7 +1203,8 @@ impl TerminalApp {
             if !self.health.connection.is_some_and(|source| {
                 self.history_log_session(source.pane, source.generation)
                     .is_some()
-            }) {
+            }) && !self.return_from_saved_health_logs()
+            {
                 self.close_health();
             }
             return;

@@ -192,10 +192,10 @@ impl TerminalApp {
 
     pub(in crate::app::health) fn reviewing_local_log(&self) -> bool {
         self.health.saved.is_none()
-            && self
-                .health
-                .searchable_log()
-                .is_some_and(|doc| self.reviewing_log(doc.search_id))
+            && self.health.searchable_log().is_some_and(|doc| {
+                self.reviewing_log(doc.search_id)
+                    || (doc.follow.is_none() && self.reviewing_interval_log())
+            })
     }
 
     pub(in crate::app::health) fn local_log_review_view(
@@ -209,16 +209,29 @@ impl TerminalApp {
             "SSH log snapshot"
         };
         let content = doc.view("SSH log", "Empty log", false, false, ctx);
+        let view = doc.search_id;
+        let back = self.reviewing_interval_log().then(|| {
+            (
+                "Back to interval",
+                ctx.callback(move |_| {
+                    Message::Health(crate::app::health::Action::BackFromIntervalLog(view))
+                }),
+            )
+        });
         Some(
             Grid::new()
                 .rows([GridLength::Auto, GridLength::STAR])
                 .children((
-                    Border::new().margin(10.0).content(diagnostics::header(
-                        title,
-                        "Close source log",
-                        ctx.callback(|_| Message::Health(crate::app::health::Action::Close)),
-                        ctx,
-                    )),
+                    Border::new()
+                        .margin(10.0)
+                        .content(diagnostics::header_with_action(
+                            title,
+                            "Close source log",
+                            ctx.callback(|_| Message::Health(crate::app::health::Action::Close)),
+                            None,
+                            back,
+                            ctx,
+                        )),
                     Border::new()
                         .grid_row(1)
                         .padding(Thickness::new(10.0, 0.0, 10.0, 10.0))

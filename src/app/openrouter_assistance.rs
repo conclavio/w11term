@@ -297,11 +297,12 @@ impl Evidence {
 }
 
 // Local navigation for a reviewed attachment follows the turn when branching
-// or resuming. Neither variant is part of the serialized transcript.
+// or resuming. This metadata stays out of the serialized transcript.
 #[derive(Clone)]
 enum CapturedOutput {
     Command(output::Source),
     Interval(health_interval::Source),
+    HealthLog(logs::HealthLog),
 }
 
 struct Turn {
@@ -2074,6 +2075,7 @@ impl PageState {
                 }
                 Attachment::WebChat { .. } => return self.quoted_chat_label(),
                 Attachment::Saved { .. }
+                | Attachment::HealthLog { .. }
                 | Attachment::LogEntry { .. }
                 | Attachment::RecentReply { .. }
                 | Attachment::HealthInterval { .. }
@@ -2117,6 +2119,7 @@ impl PageState {
                 Attachment::RecentReply { .. } => "Remove recent reply",
                 Attachment::TriageSample { .. } => "Remove triage sample",
                 Attachment::HealthInterval { .. } => "Remove Health interval",
+                Attachment::HealthLog { .. } => "Remove Health log excerpt",
                 _ => "Remove attached output",
             };
             fields.push(KeyedView::new(

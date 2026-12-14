@@ -18,6 +18,17 @@ function Return-Analysis {
     $tab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
 }
 
+function Get-Draft {
+    $field = Find-Element 'OpenRouter request preview' $edit
+    if ($field) { $field.GetCurrentPattern($value).Current.Value }
+}
+
+function Open-Journal {
+    $null = Control @('focus-pane','--pane',"$remote")
+    Invoke-Button (Get-ScrollableMenuAction $menu 'System journal' -VisibleItem)
+    $null = Wait-Until 'a matching journal window' { (Read-DisplayedHealthLog $window) -like '*worker stalled*' }
+}
+
 function Show-History {
     $null = Control @('open-diagnostic','--window',"$windowId",'--kind','health-history','--file',(Join-Path $State 'history.json'))
     Set-NativeExpansion 'Inspect interval' $true
@@ -44,9 +55,7 @@ try {
     $null = Wait-Until 'a cited sample' { (Find-Element $attach $button) -and (Find-Element 'Cited evidence') }
     Set-Field 'Ask a follow-up' 'What caused this spike?'
 
-    $null = Control @('focus-pane','--pane',"$remote")
-    Invoke-Button (Get-ScrollableMenuAction $menu 'System journal' -VisibleItem)
-    $null = Wait-Until 'a matching journal window' { (Read-DisplayedHealthLog $window) -like '*worker stalled*' }
+    Open-Journal
     Click 'Back to interval'
     $null = Wait-Until 'the exact sample returns' { Find-Element $menu $button }
     Return-Analysis
@@ -54,6 +63,50 @@ try {
         $question = Find-Element 'Ask a follow-up' $edit
         (Find-Element $attach $button) -and (Find-Element 'Cited evidence') -and
             $question -and $question.GetCurrentPattern($value).Current.Value -ceq 'What caused this spike?'
+    }
+    Open-Journal
+    Return-Analysis
+    $null = Wait-Until 'read the paused journal beside the analysis' {
+        (Find-Element 'SSH log snapshot') -and (Find-Element 'Back to interval' $button) -and (Find-Element 'Ask a follow-up' $edit)
+    }
+    Set-Field 'Log line number' '3'
+    Click 'Go to line'
+    Click 'Attach log line 3 to follow-up'
+    $null = Wait-Until 'the journal excerpt requires separate approval and keeps the question' {
+        $text = Get-Draft
+        $question = Find-Element 'Ask a follow-up' $edit
+        $text -and $text.Contains("Health log 1${dot}System journal") -and $text.Contains('3: worker stalled') -and
+            $question -and $question.GetCurrentPattern($value).Current.Value -ceq 'What caused this spike?' -and
+            !(Find-Element 'Send reviewed request' $button)
+    }
+    Click ('Redact text' + [char]0x2026)
+    Set-Field 'Text to redact' 'private-marker'
+    Click 'Replace all'
+    $null = Wait-Until 'sensitive event removed' { (Get-Draft).Contains('2: [redacted] nearby event') }
+    Click 'Review follow-up'
+    $null = Wait-Until 'review ready' { Find-Element 'Send reviewed request' $button }
+    Invoke-Button (Get-ScrollableMenuAction 'Trim log context' ('Keep lines 2' + [char]0x2013 + '4'))
+    $null = Wait-Until 'trimming revokes approval and preserves the redaction' {
+        $text = Get-Draft
+        $text -and $text.Contains('2: [redacted] nearby event') -and $text -notmatch 'first event|private-marker' -and
+            !(Find-Element 'Send reviewed request' $button)
+    }
+    Click 'Review follow-up'
+    $null = Wait-Until 'shorter review ready' { Find-Element 'Send reviewed request' $button }
+    [IO.File]::WriteAllText((Join-Path $State 'approved-log'), 'yes')
+    Click 'Send reviewed request'
+    $null = Wait-Until 'journal is available for another question' { Find-Element 'Attach log line 3 to follow-up' $button }
+    Set-Field 'Log line number' '4'
+    Click 'Go to line'
+    Click 'Attach log line 4 to follow-up'
+    $null = Wait-Until 'a nearby line cannot reintroduce sensitive text' {
+        $text = Get-Draft
+        $text -and $text.Contains('2: [withheld here]') -and !$text.Contains('private-marker')
+    }
+    Click 'Remove Health log excerpt'
+    Click 'Back to interval'
+    $null = Wait-Until 'chart links return after inspecting the journal in analysis' {
+        (Find-Element $attach $button) -and (Find-Element 'Cited evidence')
     }
     Show-History
     $null = Wait-Until 'reopening the same file cannot redirect this conversation' {

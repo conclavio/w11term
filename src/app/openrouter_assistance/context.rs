@@ -46,6 +46,10 @@ impl PageState {
                 "Review sample",
                 "Compare this sample with the earlier measurements. Which changes matter for the issue, and why?",
             ),
+            Attachment::HealthLog { .. } => (
+                "Review Health log",
+                "Compare this log excerpt with the Health readings. Which events could explain the measurements, and what evidence would distinguish cause from coincidence?",
+            ),
             Attachment::LogEntry { .. } => (
                 "Review log entry",
                 "How does this log entry affect the diagnosis? Distinguish timing coincidences from evidence of a cause.",

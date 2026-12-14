@@ -161,7 +161,63 @@ impl PageState {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct HealthLog {
+    view: u64,
+    ordinal: usize,
+}
+
+impl PageState {
+    fn linked_interval_log(&self, app: &TerminalApp) -> bool {
+        self.task == Some(Task::HealthInterval)
+            && !self.turns.is_empty()
+            && self
+                .health_history
+                .upgrade()
+                .is_some_and(|history| app.owns_interval_log(&history))
+    }
+
+    fn health_logs(&self) -> impl Iterator<Item = (HealthLog, &str)> {
+        self.turns.iter().filter_map(|turn| {
+            let CapturedOutput::HealthLog(source) = turn.output.as_ref()? else {
+                return None;
+            };
+            let Attachment::HealthLog { health_log } = turn.attachment.as_ref()? else {
+                return None;
+            };
+            Some((*source, health_log.as_str()))
+        })
+    }
+
+    fn stage_health_log(&mut self, view: u64, text: &str) {
+        // Line 3 of one capture is unrelated to line 3 of another, even
+        // if the same service was opened a second time.
+        let mut ordinal = 1;
+        for (source, _) in self.health_logs() {
+            if source.view == view {
+                ordinal = source.ordinal;
+                break;
+            }
+            ordinal = ordinal.max(source.ordinal + 1);
+        }
+        let rows = protect_overlap(
+            text,
+            self.health_logs()
+                .filter_map(|(source, previous)| (source.view == view).then_some(previous)),
+        );
+        self.stage_excerpt(Attachment::HealthLog {
+            health_log: format!("Health log {ordinal} · {rows}"),
+        });
+        self.staged_output = Some(CapturedOutput::HealthLog(HealthLog { view, ordinal }));
+    }
+}
+
 impl TerminalApp {
+    pub(in crate::app) fn reviewing_interval_log(&self) -> bool {
+        matches!(self.tabs.active().map(|tab| &tab.page),
+            Some(Page::OpenRouter(page)) if page.linked_interval_log(self))
+    }
+
     pub(in crate::app) fn log_review_tab(&self, view: u64) -> Option<TabId> {
         self.tabs.entries().iter().find_map(|entry| {
             matches!(&entry.value.page, Page::OpenRouter(page) if page.linked_log(view))
@@ -197,7 +253,7 @@ impl TerminalApp {
             return None;
         }
         let entry = self.health_log_selection()?;
-        page.linked_log(entry.view).then_some(Target {
+        (page.linked_log(entry.view) || page.linked_interval_log(self)).then_some(Target {
             tab: self.tabs.active_id()?,
             sequence: page.sequence,
             turns: page.turns.len(),
@@ -210,8 +266,12 @@ impl TerminalApp {
             && let Some(log_entry) = self.health_log_excerpt(target.entry)
             && let Some(page) = self.openrouter_page(target.tab)
         {
-            let log_entry = protect_overlap(&log_entry, page.reviewed_log_excerpts());
-            page.stage_excerpt(Attachment::LogEntry { log_entry });
+            if page.task == Some(Task::HealthInterval) {
+                page.stage_health_log(target.entry.view, &log_entry);
+            } else {
+                let log_entry = protect_overlap(&log_entry, page.reviewed_log_excerpts());
+                page.stage_excerpt(Attachment::LogEntry { log_entry });
+            }
         }
     }
 }
@@ -219,6 +279,45 @@ impl TerminalApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn answer(page: &mut PageState) {
+        let (ticket, _) = page.begin("waiting", false);
+        page.finish(
+            ticket,
+            Ok(Outcome::Reply(Reply {
+                text: "Follow the journal.".into(),
+                model: None,
+                truncated: false,
+                usage: None,
+            })),
+        );
+    }
+
+    #[test]
+    fn health_excerpts_keep_redactions_and_number_each_capture_separately() {
+        let mut page = PageState::default();
+        page.task = Some(Task::HealthInterval);
+        answer(&mut page);
+        let text = "System journal\nSelected log line 3\nClock\nPage excerpt, lines 2–3.\n\n2: private\n3: stalled";
+        page.question = "What changed?".into();
+        page.stage_health_log(101, text);
+        let draft = page.attachment.as_mut().unwrap().text_mut();
+        assert!(draft.starts_with("Health log 1 · System journal"));
+        *draft = draft.replace("private", "[redacted]");
+        assert_eq!(page.question, "What changed?");
+        answer(&mut page);
+        page.stage_health_log(102, text);
+        let draft = page.attachment.as_deref().unwrap();
+        assert!(draft.starts_with("Health log 2 · System journal"));
+        assert!(draft.contains("2: private"));
+        answer(&mut page);
+        page.stage_health_log(101, text);
+        let draft = page.attachment.as_deref().unwrap();
+        assert!(draft.starts_with("Health log 1 · System journal"));
+        assert!(draft.contains("2: [withheld here]") && !draft.contains("private"));
+        assert!(draft.contains("3: stalled"));
+        assert_eq!(page.health_logs().count(), 2);
+    }
 
     #[test]
     fn overlap_keeps_new_and_unchanged_rows_but_never_restores_edited_ones() {

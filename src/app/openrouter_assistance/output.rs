@@ -145,6 +145,7 @@ impl PageState {
             (CapturedOutput::Interval(source), Attachment::HealthInterval { health_interval }) => {
                 source.retain_reviewed(health_interval)
             }
+            (CapturedOutput::HealthLog(_), Attachment::HealthLog { .. }) => {}
             _ => return None,
         }
         Some(source)
@@ -160,7 +161,7 @@ impl PageState {
             .iter()
             .filter_map(|turn| match turn.output.as_ref()? {
                 CapturedOutput::Command(source) => Some(source),
-                CapturedOutput::Interval(_) => None,
+                CapturedOutput::Interval(_) | CapturedOutput::HealthLog(_) => None,
             });
         let sources = initial
             .chain(results)

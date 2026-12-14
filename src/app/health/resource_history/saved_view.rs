@@ -835,6 +835,16 @@ impl TerminalApp {
         }
     }
 
+    pub(in crate::app) fn owns_interval_log(&self, expected: &Arc<()>) -> bool {
+        self.health.open
+            && self.health.saved.is_none()
+            && matches!(
+                &self.health.log_inspection,
+                Some(saved::ViewState::History(State::Ready { loaded, .. }))
+                    if Arc::ptr_eq(&loaded.analysis, expected)
+            )
+    }
+
     pub(in crate::app) fn health_citation(
         &self,
         expected: &Arc<()>,
