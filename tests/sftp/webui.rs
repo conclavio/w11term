@@ -116,6 +116,42 @@ fn native_webui_initial_quote_keeps_only_reviewed_sources() {
             client,
             json!({"choices":[{"message":{"content":"Masked follow-up reviewed"}}]}),
         );
+        for (approval, model, question, reply) in [
+            (
+                "first-model-approved",
+                "fixture/model",
+                "Check 198.51.100.10",
+                "Original model 198.51.100.10",
+            ),
+            (
+                "second-model-approved",
+                "fixture/second",
+                "Check ip-1",
+                "Second model ip-1",
+            ),
+        ] {
+            let mut client = next_request(
+                &listener,
+                std::time::Instant::now() + Duration::from_secs(60),
+                method,
+            );
+            assert!(root.join(approval).is_file());
+            let (request, headers, body) = receive(&mut client);
+            assert_eq!(request, method);
+            assert!(headers.contains("authorization: bearer w11term-fixture-key\r\n"));
+            let request: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(request["model"], model);
+            let messages = request["messages"].as_array().unwrap();
+            assert_eq!(messages.len(), 4);
+            assert_eq!(messages[3], json!({"role":"user","content":question}));
+            for hidden in ["Original model", "Private new draft", "203.0.113.19"] {
+                assert!(!request.to_string().contains(hidden));
+            }
+            if model == "fixture/second" {
+                assert!(!request.to_string().contains("198.51.100.10"));
+            }
+            respond(client, json!({"choices":[{"message":{"content":reply}}]}));
+        }
     });
     super::super::drive_gui("webui-first-question-ui.ps1", dir.path());
     service.join().unwrap();

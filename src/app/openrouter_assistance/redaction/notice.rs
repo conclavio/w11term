@@ -7,7 +7,7 @@ use std::collections::HashSet;
 pub(in crate::app::openrouter_assistance) struct Notice {
     draft: usize,
     pub(super) earlier: usize,
-    can_copy: bool,
+    second_opinion: bool,
 }
 
 impl Notice {
@@ -28,7 +28,7 @@ impl Notice {
         Self {
             draft: draft.len(),
             earlier: earlier.len(),
-            can_copy: !second_opinion && !earlier.is_empty(),
+            second_opinion,
         }
     }
 
@@ -55,13 +55,17 @@ impl Notice {
             "ip-notice",
             StackPanel::new().spacing(6.0).children((
                 TextBlock::new().text(text).text_wrapping(TextWrapping::Wrap),
-                if self.can_copy {
+                if self.earlier > 0 {
                     TextBlock::new()
-                        .text("A masked copy replaces IPs in the history and draft. The original and its connections stay in Recent analyses.")
+                        .text(if self.second_opinion {
+                            "Mask the conversation for comparison. The first answer stays local. The original and its draft stay in Recent analyses."
+                        } else {
+                            "A masked copy replaces IPs in the history and draft. The original and its connections stay in Recent analyses."
+                        })
                         .text_wrapping(TextWrapping::Wrap).into()
                 } else { View::empty() },
                 StackPanel::new().orientation(Orientation::Horizontal).spacing(8.0).children((
-                    if self.can_copy {
+                    if self.earlier > 0 {
                         Button::new().is_enabled(idle)
                             .on_click(ctx.callback(move |_| message(Action::MaskConversation(id, copy.clone()))))
                             .content("Make masked copy")

@@ -180,6 +180,30 @@ try {
             !$quoted.Contains('Previous text') -and !$quoted.Contains('Unrelated postscript') -and
             !(Find-Element 'Send reviewed request' $button)
     }
+    Set-Field $question 'Check 198.51.100.10'
+    Click 'Review OpenRouter request'
+    [IO.File]::WriteAllText((Join-Path $State 'first-model-approved'), '')
+    Click 'Send reviewed request'
+    $null = Wait-Until 'first model reply can be compared' { Find-Element 'Get a second opinion' $button }
+    Set-Field 'Ask a follow-up' 'Private new draft'
+    Click 'Get a second opinion'
+    Set-Field 'Second opinion model ID' 'fixture/second'
+    Click 'Review second opinion'
+    Click 'Make masked copy'
+    $null = Wait-Until 'new comparison needs approval and keeps its own model' {
+        (Find-Element 'Second opinion model ID' $edit).GetCurrentPattern($value).Current.Value -ceq 'fixture/second' -and
+            !(Find-Element 'Send reviewed request' $button) -and (Find-Element 'Review second opinion' $button)
+    }
+    Click 'Review second opinion'
+    $null = Wait-Until 'only the masked question appears in the second review' {
+        (Find-Element 'Send reviewed request' $button) -and !(Find-Element 'Make masked copy' $button) -and
+            ((Get-NativeTextLabels) -like '*Check ip-1*')
+    }
+    [IO.File]::WriteAllText((Join-Path $State 'second-model-approved'), '')
+    Click 'Send reviewed request'
+    $null = Wait-Until 'both answers display using the masked address' {
+        (Find-Element 'Compare answers') -and (Find-Element 'Original model ip-1') -and (Find-Element 'Second model ip-1')
+    }
 } finally {
     Close-FixtureApp $app
 }

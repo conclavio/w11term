@@ -1620,7 +1620,9 @@ impl TerminalApp {
             _ if page.opinion.is_some()
                 && !matches!(
                     action,
-                    Action::Cancel(_) | Action::Expand(_, _, Section::Instructions, _)
+                    Action::Cancel(_)
+                        | Action::Expand(_, _, Section::Instructions, _)
+                        | Action::MaskConversation(..)
                 ) => {}
             Action::Context(_, change)
                 if page.pending.is_none()

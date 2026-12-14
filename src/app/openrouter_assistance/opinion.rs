@@ -160,6 +160,11 @@ impl PageState {
 }
 
 impl Panel {
+    pub(super) fn reset_approval(&mut self) {
+        self.ticket = Arc::new(());
+        self.approval = None;
+    }
+
     pub(super) fn receive(&mut self, reply: Reply) {
         self.second = Some(reply);
     }
@@ -347,6 +352,45 @@ mod tests {
             formatted: Default::default(),
         });
         page
+    }
+
+    #[test]
+    fn masking_a_second_opinion_reissues_approval_and_leaves_the_unsent_draft_behind() {
+        let mut page = page();
+        page.evidence = "host 192.0.2.1".into();
+        page.turns[0].question = "why 192.0.2.1?".into();
+        page.turns[0].reply.text = "private answer 192.0.2.1 ip-1".into();
+        page.opinion_action(Action::Open(0, 1));
+        let ticket = page.opinion.as_ref().unwrap().ticket.clone();
+        page.opinion_action(Action::Model(ticket.clone(), "test/second".into()));
+        page.opinion_action(Action::Review(ticket.clone()));
+        let stale_send = page.opinion.as_ref().unwrap().approval.clone().unwrap();
+        let review = page.review.as_ref().unwrap().ticket();
+        page.mask_conversation(&review);
+        let masked = page.opinion.as_ref().unwrap();
+        assert_eq!(masked.model, "test/second");
+        assert!(masked.approval.is_none() && page.review.is_none());
+        assert!(page.question.is_empty() && page.attachment.is_none());
+        assert_eq!(page.turns[0].reply.text, "private answer ip-2 ip-1");
+        let new = masked.ticket.clone();
+        page.opinion_action(Action::Review(ticket));
+        assert!(page.review.is_none());
+        page.opinion_action(Action::Review(new));
+        assert!(!page.opinion_action(Action::Send(stale_send)));
+        let messages = page
+            .review
+            .as_ref()
+            .unwrap()
+            .conversation_messages()
+            .collect::<Vec<_>>();
+        assert_eq!(messages, [("user", "host ip-2"), ("user", "why ip-2?")]);
+        assert_eq!(page.prefs.model, "test/original");
+        page.resume(page.sequence);
+        assert!(page.opinion.is_none() && page.review.is_none());
+        assert_eq!(page.question, "unsent question");
+        assert_eq!(page.draft_text(), "unsent capture");
+        assert_eq!(page.command.as_ref().unwrap().omitted(), "unsent command");
+        assert_eq!(page.turns[0].reply.text, "private answer 192.0.2.1 ip-1");
     }
 
     #[test]

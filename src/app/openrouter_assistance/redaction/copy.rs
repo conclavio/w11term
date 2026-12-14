@@ -17,21 +17,70 @@ fn replace(aliases: &mut Aliases, text: &mut String) {
     }
 }
 
+/// Prepare the whole path, including the first model answer kept locally for
+/// side-by-side comparison. A second opinion never includes a pending draft.
+fn mask_completed(aliases: &mut Aliases, transcript: &mut Transcript) -> anyhow::Result<()> {
+    replace(aliases, &mut transcript.evidence);
+    for exchange in &mut transcript.turns {
+        if let Some(extra) = &mut exchange.attachment {
+            replace(aliases, extra.text_mut());
+        }
+        replace(aliases, &mut exchange.question);
+        replace(aliases, &mut exchange.reply.text);
+        anyhow::ensure!(
+            exchange.question.len() <= openrouter::MAX_INPUT,
+            "A masked question exceeds 16 KiB"
+        );
+        anyhow::ensure!(
+            exchange.reply.text.len() <= 1024 * 1024,
+            "A masked reply exceeds 1 MiB"
+        );
+    }
+    Ok(())
+}
+
 impl Copy {
     fn build(page: &PageState, review: &Review) -> anyhow::Result<Self> {
         let mut transcript = page
             .completed()
             .ok_or_else(|| anyhow::anyhow!("No completed analysis"))?;
-        let mut aliases = Aliases::new(review.conversation_messages().map(|(_, text)| text));
-        replace(&mut aliases, &mut transcript.evidence);
-        for exchange in &mut transcript.turns {
-            if let Some(extra) = &mut exchange.attachment {
-                replace(&mut aliases, extra.text_mut());
-            }
-            replace(&mut aliases, &mut exchange.question);
-            replace(&mut aliases, &mut exchange.reply.text);
+        let opinion = page.opinion.is_some();
+        let local_reply = transcript
+            .turns
+            .last()
+            .filter(|_| opinion)
+            .map(|t| t.reply.text.as_str());
+        let mut aliases = Aliases::new(
+            review
+                .conversation_messages()
+                .map(|(_, text)| text)
+                .chain(local_reply),
+        );
+        mask_completed(&mut aliases, &mut transcript)?;
+        let mut prefs = page.prefs.clone();
+        prefs.model = review.model().to_owned();
+        let check = Review::prepare_via(
+            transcript.task,
+            prefs,
+            transcript.evidence.clone(),
+            review.web_server().cloned(),
+        )?;
+        let history = transcript.turns.iter().map(|turn| {
+            (
+                turn.question.as_str(),
+                turn.attachment.as_ref(),
+                turn.reply.text.as_str(),
+            )
+        });
+        if opinion {
+            check.second_opinion(history)?;
+            return Ok(Self {
+                transcript,
+                attachment: None,
+                command: None,
+                question: String::new(),
+            });
         }
-
         let mut attachment = page.attachment.clone();
         let mut command = None;
         if let Some(extra) = &mut attachment {
@@ -49,28 +98,8 @@ impl Copy {
         replace(&mut aliases, &mut question);
         // Aliases can expand short IPv6 literals. Validate before archiving
         // anything, and never reuse the old approval for the new text.
-        let mut prefs = page.prefs.clone();
-        prefs.model = review.model().to_owned();
-        for turn in &transcript.turns {
-            anyhow::ensure!(
-                turn.question.len() <= openrouter::MAX_INPUT,
-                "A masked question exceeds 16 KiB"
-            );
-        }
-        Review::prepare_via(
-            transcript.task,
-            prefs,
-            transcript.evidence.clone(),
-            review.web_server().cloned(),
-        )?
-        .conversation(
-            transcript.turns.iter().map(|turn| {
-                (
-                    turn.question.as_str(),
-                    turn.attachment.as_ref(),
-                    turn.reply.text.as_str(),
-                )
-            }),
+        check.conversation(
+            history,
             &question.replace("\r\n", "\n").replace('\r', "\n"),
             attachment.clone().map(Attachment::normalized).as_ref(),
         )?;
@@ -83,19 +112,27 @@ impl Copy {
     }
 
     fn open(self, page: &mut PageState) {
+        let opinion = page.opinion.take();
         page.open_detached(self.transcript);
         page.attachment = self.attachment;
         page.question = self.question;
         page.command = self.command;
-        page.status = Some("Opened a masked copy. The original is in Recent analyses. Review this copy before sending.".into());
+        if let Some(mut panel) = opinion {
+            panel.reset_approval();
+            page.opinion = Some(panel);
+            page.status = Some("Masked copy ready. Review the second opinion again. The original and draft are in Recent analyses.".into());
+        } else {
+            page.status = Some("Opened a masked copy. The original is in Recent analyses. Review this copy before sending.".into());
+        }
     }
 }
 
 impl PageState {
     pub(in crate::app::openrouter_assistance) fn mask_conversation(&mut self, ticket: &Arc<()>) {
         let Some(review) = self.review.as_ref().filter(|review| {
-            self.conversation_visible()
-                && self.redaction.is_none()
+            ((self.conversation_visible() && self.redaction.is_none())
+                || (self.pending.is_none()
+                    && self.opinion.as_ref().is_some_and(|p| p.second.is_none())))
                 && self.addresses.earlier > 0
                 && Arc::ptr_eq(&review.ticket(), ticket)
         }) else {
@@ -105,6 +142,9 @@ impl PageState {
             Ok(copy) => copy.open(self),
             Err(error) => {
                 self.review = None;
+                if let Some(panel) = &mut self.opinion {
+                    panel.reset_approval();
+                }
                 self.status = Some(format!(
                     "Could not make a masked copy. Your draft is unchanged. {error:#}"
                 ));
