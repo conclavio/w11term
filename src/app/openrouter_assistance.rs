@@ -920,17 +920,26 @@ impl TerminalApp {
         }
     }
 
+    pub(super) fn review_process_memory(&mut self, sample: String, ctx: &ComponentContext<Self>) {
+        if self.can_start_detached_analysis() {
+            self.show_openrouter(Task::ProcessMemory, Evidence::Text(sample), ctx);
+        }
+    }
+
+    fn can_start_detached_analysis(&self) -> bool {
+        self.can_open_window_dialog() && self.picker.is_none() && self.switcher.is_none()
+            && !self.tabs.entries().iter().any(|tab| {
+                matches!(&tab.value.page, Page::OpenRouter(page)
+                    if !page.conversation_visible() || page.redaction_pending() || page.prepare_result)
+            })
+    }
+
     pub(super) fn review_manual_example(
         &mut self,
         example: String,
         ctx: &ComponentContext<Self>,
     ) -> bool {
-        if !self.can_open_window_dialog() || self.picker.is_some() || self.switcher.is_some()
-            || self.tabs.entries().iter().any(|tab| {
-                matches!(&tab.value.page, Page::OpenRouter(page)
-                    if !page.conversation_visible() || page.redaction_pending() || page.prepare_result)
-            })
-        {
+        if !self.can_start_detached_analysis() {
             return false;
         }
         // Only the chosen line and its platform. Never inherit a pane,
@@ -2471,6 +2480,7 @@ impl PageState {
             Task::Explain => "Explain terminal output",
             Task::WebChat => return self.quoted_chat_label(),
             Task::ManualExample => "Explain a manual example",
+            Task::ProcessMemory => "Review process memory",
             Task::CommandOutput => "Explain completed command output",
             Task::CommandComparison => "Review command output differences",
             Task::Draft => "Describe the Bash task",

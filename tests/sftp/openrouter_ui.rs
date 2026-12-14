@@ -11,6 +11,8 @@ mod interval_log_analysis;
 mod log_analysis;
 #[path = "log_change_analysis.rs"]
 mod log_change_analysis;
+#[path = "process_memory_analysis.rs"]
+mod process_memory_analysis;
 #[path = "sftp_log_analysis.rs"]
 mod sftp_log_analysis;
 #[path = "streamed_analysis.rs"]

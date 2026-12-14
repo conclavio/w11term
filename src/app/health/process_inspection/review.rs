@@ -19,6 +19,7 @@ pub enum ComparisonExport {
 pub enum Action {
     Loaded(Arc<()>, Result<Option<Box<Loaded>>, String>),
     Expand(Arc<()>, MemorySection, bool),
+    ReviewMemory(Arc<()>),
     ExpandGroups(Arc<()>, bool),
     SelectSample(Arc<()>, usize),
     Compare(Arc<()>, compare::Action),
@@ -198,6 +199,11 @@ impl State {
                     report,
                     expanded,
                 } => {
+                    let target = visit.clone();
+                    actions = Some(review_memory_button(
+                        export_idle,
+                        ctx.callback(move |_| dispatch(Action::ReviewMemory(target.clone()))),
+                    ));
                     let mut rows = metadata(&path.to_string_lossy(), report);
                     rows.extend(memory_rows(&report.memory, *expanded, |section| {
                         let visit = visit.clone();
@@ -401,6 +407,14 @@ impl TerminalApp {
             return;
         };
         match (action, loaded.as_mut()) {
+            (Action::ReviewMemory(visit), Loaded::Single { report, .. })
+                if self.health.open
+                    && self.export.pending.is_none()
+                    && Arc::ptr_eq(active, &visit) =>
+            {
+                let text = analysis::snapshot(&report.memory, report.stale);
+                self.review_process_memory(text, ctx);
+            }
             (Action::Expand(visit, section, value), Loaded::Single { expanded, .. })
                 if Arc::ptr_eq(active, &visit) =>
             {

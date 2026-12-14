@@ -1,0 +1,93 @@
+use super::*;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "reviews process memory counters with a loopback SSH host and model"]
+async fn native_process_memory_analysis_omits_paths_and_process_identity() {
+    let (Source::Ssh(ssh), remote, _, server) = fixture_connections(false, 1).await else {
+        unreachable!()
+    };
+    let state = tempfile::tempdir().unwrap();
+    let dir = state.path();
+    fs::write(
+        dir.join("profiles.json"),
+        json!({"profiles":{"palette-ssh":ssh}}).to_string(),
+    )
+    .unwrap();
+    for (file, contents) in [
+        ("health-mode", "sample"),
+        ("health-trace", ""),
+        ("pty-trace", ""),
+        (
+            "health-sample",
+            "w11term-health-v1\nuptime\t100.5\nload\t0.1\t0.2\t0.3\ncpu\tcpu\t100\t0\t0\t400\nmemory\tMemTotal\t8192\nmemory\tMemFree\t4096\nend\n",
+        ),
+        (
+            "health-process-sample",
+            "process-units\t100.50\t100\t4096\nprocess-linked\t42\t0\t7\t20\t10\t256\tprivate-worker\t8\nprocess-end\tcomplete\n",
+        ),
+        ("process-details-mode", "same-directory"),
+        ("process-memory-mode", "full"),
+    ] {
+        fs::write(remote.path().join(file), contents).unwrap();
+    }
+    fs::write(
+        dir.join("private-report.json"),
+        json!({
+            "kind":"w11term-ssh-process-memory","schema_version":1,
+            "endpoint":{"host":"private-host","user":"private-user","port":2222},
+            "process":{"pid":91827,"start_time_ticks":51923},
+            "sampled_at":"2025-04-05T12:00:00Z","stale":true,
+            "reading":"w11term-health-process-memory-v1\nVmRSS\t512\nPss\t0\nend\n",
+        })
+        .to_string(),
+    )
+    .unwrap();
+    drive_approved_reviews(
+        dir,
+        "process-memory-analysis-ui.ps1",
+        ["Memory answer received"],
+        |_, request| {
+            let messages = request["messages"].as_array().unwrap();
+            assert_eq!(messages.len(), 3);
+            assert!(
+                messages[0]["content"]
+                    .as_str()
+                    .unwrap()
+                    .contains("One sample cannot establish a leak")
+            );
+            let evidence = messages[1]["content"].as_str().unwrap();
+            assert!(evidence.contains("Resident (RSS) = 4194304"));
+            assert!(evidence.contains(
+                "Memory hard limit · smallest observed margin (ancestor) = 10485760 bytes"
+            ));
+            assert!(evidence.contains("Local event count · Processes killed by OOM = 0"));
+            assert!(evidence.ends_with("edited before approval"));
+            for hidden in [
+                "private-",
+                "test-worker",
+                "/system.slice",
+                "L3N5c3RlbS",
+                "/work area",
+                "worker",
+                "two words",
+                "PID 42",
+                "127.0.0.1",
+                "palette-ssh",
+            ] {
+                assert!(!evidence.contains(hidden), "{evidence}");
+            }
+            assert_eq!(
+                messages[2],
+                json!({"role":"user","content":"Which limit matters?"})
+            );
+        },
+    );
+    assert_eq!(
+        fs::read_to_string(remote.path().join("process-memory-trace"))
+            .unwrap()
+            .lines()
+            .count(),
+        1
+    );
+    server.abort();
+}

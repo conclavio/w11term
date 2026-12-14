@@ -11,6 +11,7 @@ const PROBE: &str = concat!(
 );
 const MAX_PROBE_BYTES: usize = 32 * 1024;
 
+pub mod analysis;
 mod cgroup;
 pub mod comparison;
 pub mod history;
