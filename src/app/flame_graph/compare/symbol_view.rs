@@ -18,7 +18,7 @@ pub(in crate::app::flame_graph) struct ViewState {
     pub results: Option<Arc<SymbolComparison>>,
     query: String,
     page: usize,
-    selected: Option<usize>,
+    pub(super) selected: Option<usize>,
     revision: u64,
 }
 
@@ -341,7 +341,7 @@ impl ViewState {
     }
 }
 
-fn detail(
+pub(super) fn detail(
     comparison: &SymbolComparison,
     change: &SymbolChange,
     metric: HotspotSort,

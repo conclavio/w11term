@@ -154,6 +154,9 @@ impl PageState {
                 self.last_result = source.ordinal;
                 source.retain_reviewed(text);
             }
+            (CapturedOutput::CpuChange(extra), Attachment::CpuChange { cpu_change }) => {
+                self.cpu_comparison.as_mut()?.approve(extra, cpu_change);
+            }
             (CapturedOutput::LogChange(source), Attachment::LogChange { log_change }) => {
                 source.retain_reviewed(log_change);
             }
@@ -187,6 +190,7 @@ impl PageState {
                 CapturedOutput::Interval(_)
                 | CapturedOutput::Syscall(_)
                 | CapturedOutput::LogChange(_)
+                | CapturedOutput::CpuChange(_)
                 | CapturedOutput::Cpu(_)
                 | CapturedOutput::HealthLog(_) => None,
             });

@@ -38,6 +38,10 @@ impl PageState {
                 "Review selected text",
                 "How does this selection relate to the issue? Point out which details matter and why.",
             ),
+            Attachment::CpuChange { .. } => (
+                "Compare CPU changes",
+                "How does this change relate to the earlier evidence? Compare self and inclusive shares where available, and avoid double counting overlapping samples.",
+            ),
             Attachment::LogChange { .. } => (
                 "Compare log changes",
                 "How does this additional message change the diagnosis? Compare its frequency with the earlier evidence, accounting for the coverage of each log.",

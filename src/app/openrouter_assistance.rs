@@ -91,6 +91,7 @@ pub enum Action {
     InspectCpuChange(cpu_comparison::Citation),
     InspectComparedLog(log_comparison::Citation),
     AttachLogChange(log_comparison::Target),
+    AttachCpuChange(cpu_comparison::Target),
     InspectSyscall(syscalls::Citation),
     AttachSyscall(syscalls::Target),
     Opinion(TabId, opinion::Action),
@@ -330,6 +331,7 @@ enum CapturedOutput {
     Cpu(cpu::Rows),
     Syscall(syscalls::Source),
     LogChange(log_comparison::Source),
+    CpuChange(cpu_comparison::Extra),
 }
 
 struct Turn {
@@ -1188,6 +1190,10 @@ impl TerminalApp {
             }
             Action::InspectInterval(citation) => {
                 self.inspect_interval_citation(*citation);
+                return;
+            }
+            Action::AttachCpuChange(target) => {
+                self.attach_cpu_change(target);
                 return;
             }
             Action::AttachLogChange(target) => {
@@ -2208,6 +2214,7 @@ impl PageState {
                 Attachment::Saved { .. }
                 | Attachment::SyscallPair { .. }
                 | Attachment::LogChange { .. }
+                | Attachment::CpuChange { .. }
                 | Attachment::CpuProfile { .. }
                 | Attachment::HealthLog { .. }
                 | Attachment::LogEntry { .. }
@@ -2258,6 +2265,7 @@ impl PageState {
                 Attachment::CpuProfile { .. } => "Remove CPU call path",
                 Attachment::SyscallPair { .. } => "Remove syscall evidence pair",
                 Attachment::LogChange { .. } => "Remove log change",
+                Attachment::CpuChange { .. } => "Remove CPU change",
                 _ => "Remove attached output",
             };
             fields.push(KeyedView::new(
@@ -3026,6 +3034,9 @@ impl PageState {
         self.citation_fields(id, app, ctx, &mut fields);
         self.syscall_alias_fields(id, app, ctx, &mut fields);
         self.evidence_fields(id, app, ctx, idle, &mut fields);
+        if let Some(target) = app.cpu_change_target() {
+            fields.push(target.button(ctx));
+        }
         if let Some(target) = app.log_change_target() {
             fields.push(target.button(ctx));
         }

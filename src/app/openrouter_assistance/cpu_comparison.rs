@@ -1,7 +1,14 @@
 //! References belong to the exact local ranking used to prepare the request.
 //! Store numeric metric lines and weak references only, never symbol names.
 use super::*;
-use std::{collections::BTreeMap, sync::Weak};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Weak,
+};
+mod extra;
+pub(super) use extra::Extra;
+pub(in crate::app) use extra::Selection;
+pub use extra::Target;
 use w11term::cpu_profile::{CallPathComparison, Comparison, SymbolComparison};
 
 #[derive(Clone)]
@@ -25,6 +32,11 @@ impl Ranking {
 pub(in crate::app) struct Source {
     pub(in crate::app) ranking: Ranking,
     rows: BTreeMap<usize, String>,
+    included: BTreeSet<usize>,
+    model: Weak<Comparison>,
+    original: [u8; 32],
+    withhold_names: bool,
+    last_extra: usize,
 }
 
 impl Source {
@@ -32,6 +44,11 @@ impl Source {
         Self {
             ranking,
             rows: BTreeMap::new(),
+            included: BTreeSet::new(),
+            model: Weak::new(),
+            original: [0; 32],
+            withhold_names: false,
+            last_extra: 0,
         }
     }
 
@@ -52,6 +69,8 @@ impl Source {
     }
 
     pub(super) fn retain_reviewed(&mut self, evidence: &str) {
+        self.withhold_names |= extra::fingerprint(evidence) != self.original;
+        self.included.extend(self.rows.keys().copied());
         let kind = self.ranking.name();
         self.rows.retain(|number, expected| {
             let suffix = format!(" · [{kind}:{number}]");
@@ -84,11 +103,16 @@ pub struct Citation {
     turns: usize,
     kind: &'static str,
     number: usize,
+    extra: bool,
 }
 
 impl Citation {
     pub(super) fn label(self) -> String {
-        format!("CPU {} {}", self.kind, self.number)
+        if self.extra {
+            format!("attached CPU {} {}", self.kind, self.number)
+        } else {
+            format!("CPU {} {}", self.kind, self.number)
+        }
     }
 }
 
@@ -100,22 +124,46 @@ impl PageState {
         let (Some(source), Some(last)) = (&self.cpu_comparison, self.turns.last()) else {
             return Vec::new();
         };
-        source
-            .cited(&last.reply.text)
+        let answer = &last.reply.text;
+        let mut matches = source
+            .cited(answer)
             .into_iter()
             .filter(|&number| {
                 app.flame_graph
                     .has_reviewed_change(&source.ranking, number - 1)
             })
-            .take(8)
             .map(|number| Citation {
                 tab,
                 sequence: self.sequence,
                 turns: self.turns.len(),
                 kind: source.ranking.name(),
                 number,
+                extra: false,
             })
-            .collect()
+            .collect::<Vec<_>>();
+        for attachment in self.cpu_extras() {
+            if attachment.approved
+                && answer.contains(&format!("[cpu-extra:{}]", attachment.number))
+                && app
+                    .flame_graph
+                    .has_reviewed_change(&attachment.selection.ranking, attachment.selection.index)
+            {
+                matches.push(Citation {
+                    tab,
+                    sequence: self.sequence,
+                    turns: self.turns.len(),
+                    kind: attachment.selection.ranking.name(),
+                    number: attachment.number,
+                    extra: true,
+                });
+            }
+        }
+        matches.sort_by_cached_key(|item| {
+            let tag = if item.extra { "cpu-extra" } else { item.kind };
+            answer.find(&format!("[{tag}:{}]", item.number))
+        });
+        matches.truncate(8);
+        matches
     }
 }
 
@@ -128,8 +176,18 @@ impl TerminalApp {
                 .contains(&target)
             && let Some(source) = &page.cpu_comparison
         {
-            self.flame_graph
-                .inspect_reviewed_change(&source.ranking, target.number - 1);
+            if target.extra {
+                if let Some(extra) = page
+                    .cpu_extras()
+                    .find(|extra| extra.number == target.number)
+                {
+                    self.flame_graph
+                        .inspect_reviewed_change(&extra.selection.ranking, extra.selection.index);
+                }
+            } else {
+                self.flame_graph
+                    .inspect_reviewed_change(&source.ranking, target.number - 1);
+            }
         }
     }
 }

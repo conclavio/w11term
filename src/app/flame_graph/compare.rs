@@ -1,7 +1,7 @@
 use super::*;
 use crate::app::openrouter_assistance::{
     clip,
-    cpu_comparison::{Ranking, Source as ReviewSource},
+    cpu_comparison::{Ranking, Selection, Source as ReviewSource},
 };
 use std::fmt::Write as _;
 use w11term::cpu_profile::{Change, Comparison, FilteredComparison, HotspotSort};
@@ -279,8 +279,9 @@ impl ViewState {
     }
 
     pub(super) fn openrouter_preview(&self) -> Option<(String, ReviewSource)> {
-        let (mut preview, source) = self.ranking_preview()?;
+        let (mut preview, mut source) = self.ranking_preview()?;
         self.capture_context.write_review(&mut preview);
+        source.bind(self.results.comparison(), &preview);
         Some((preview, source))
     }
 
@@ -723,6 +724,95 @@ impl Panel {
     }
 }
 
+impl Panel {
+    pub(in crate::app) fn selected_review_change(
+        &self,
+        model: &std::sync::Weak<Comparison>,
+    ) -> Option<Selection> {
+        let state = self.comparison.as_ref()?;
+        let comparison = state.results.comparison();
+        if !self.reviewing_changes() || !model.ptr_eq(&Arc::downgrade(comparison)) {
+            return None;
+        }
+        let (ranking, index) = if let Some(paths) = &state.call_paths {
+            (
+                Ranking::Caller(Arc::downgrade(paths.comparison()?)),
+                paths.selected,
+            )
+        } else if state.symbols.open {
+            (
+                Ranking::Symbol(Arc::downgrade(state.symbols.results.as_ref()?)),
+                state.symbols.selected?,
+            )
+        } else {
+            (Ranking::Stack(Arc::downgrade(comparison)), state.selected?)
+        };
+        state.reviewed_position(&ranking, index)?;
+        Some(Selection { ranking, index })
+    }
+}
+
+impl Selection {
+    pub(in crate::app) fn evidence(&self, hide: bool) -> Option<String> {
+        let mut text = String::new();
+        let omitted = "[name withheld after earlier edits]";
+        match &self.ranking {
+            Ranking::Stack(model) => {
+                let model = model.upgrade()?;
+                let change = model.changes().get(self.index)?;
+                text.push_str("Exact stack · Self samples\n");
+                if hide {
+                    let _ = writeln!(text, "{omitted}\n{}", change_detail(&model, change));
+                } else {
+                    write_preview_stack(&mut text, &model, change, 2048);
+                }
+            }
+            Ranking::Symbol(model) => {
+                let model = model.upgrade()?;
+                let change = model.changes().get(self.index)?;
+                text.push_str("Symbol across all callers\n");
+                write_preview_name(
+                    &mut text,
+                    if hide {
+                        omitted
+                    } else {
+                        model.display_symbol(change)
+                    },
+                    2048,
+                );
+                for (metric, label) in [
+                    (HotspotSort::SelfSamples, "Self"),
+                    (HotspotSort::Inclusive, "Inclusive"),
+                ] {
+                    let _ = writeln!(
+                        text,
+                        "{}",
+                        symbol_view::detail(&model, change, metric, label)
+                    );
+                }
+            }
+            Ranking::Caller(model) => {
+                let model = model.upgrade()?;
+                let change = model.changes().get(self.index)?;
+                text.push_str("Single caller path\n");
+                if hide {
+                    let _ = writeln!(text, "{omitted}");
+                } else {
+                    write_preview_name(&mut text, &model.display_path(change, 2048), 2048);
+                }
+                for (_, label, metric) in call_paths::METRICS {
+                    let _ = writeln!(
+                        text,
+                        "{}",
+                        call_paths::detail(&model, change, label, metric)
+                    );
+                }
+            }
+        }
+        Some(text)
+    }
+}
+
 fn ranked_review<T>(
     mut preview: String,
     ranking: Ranking,
@@ -818,6 +908,33 @@ mod tests {
 
     fn compare(before: &str, after: &str) -> ViewState {
         ViewState::new(parsed(before, ""), parsed(after, ""))
+    }
+
+    #[test]
+    fn additional_stack_and_symbol_evidence_respect_the_name_policy() {
+        let mut state = compare("app;old 2", "app;new 2");
+        let mut panel = Panel {
+            open: true,
+            ..Panel::default()
+        };
+        let model = Arc::downgrade(state.results.comparison());
+        panel.comparison = Some(state.clone());
+        let stack = panel.selected_review_change(&model).unwrap();
+        assert!(stack.evidence(false).unwrap().contains("app →"));
+        assert!(!stack.evidence(true).unwrap().contains("app"));
+        state.apply_symbols(symbol_view::Action::Open);
+        state.symbols.set_results(Arc::new(SymbolComparison::new(
+            state.results.comparison().profiles().clone(),
+            "new",
+            HotspotSort::SelfSamples,
+        )));
+        panel.comparison = Some(state.clone());
+        let symbol = panel.selected_review_change(&model).unwrap();
+        assert!(symbol.evidence(false).unwrap().contains("\nnew\nSelf ·"));
+        assert!(symbol.evidence(true).unwrap().contains("Inclusive ·"));
+        assert!(!symbol.evidence(true).unwrap().contains("new"));
+        panel.comparison = Some(state.swapped());
+        assert!(panel.selected_review_change(&model).is_none());
     }
 
     #[test]

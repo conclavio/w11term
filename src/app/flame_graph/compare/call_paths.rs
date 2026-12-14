@@ -40,7 +40,7 @@ pub(super) struct ViewState {
     sort: HotspotSort,
     results: Option<Results>,
     page: usize,
-    selected: usize,
+    pub(super) selected: usize,
     revision: u64,
 }
 
@@ -320,12 +320,12 @@ impl ViewState {
     }
 }
 
-const METRICS: [(&str, &str, HotspotSort); 2] = [
+pub(super) const METRICS: [(&str, &str, HotspotSort); 2] = [
     ("caller-path-self", "Self", HotspotSort::SelfSamples),
     ("caller-path-inclusive", "Inclusive", HotspotSort::Inclusive),
 ];
 
-fn detail(
+pub(super) fn detail(
     result: &CallPathComparison,
     change: &CallPathChange,
     label: &str,
