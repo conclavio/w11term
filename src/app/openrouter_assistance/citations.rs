@@ -212,6 +212,13 @@ impl PageState {
                     ctx.callback(move |_| message(Action::InspectInterval(citation))),
                 );
             }
+        } else if self.task == Some(Task::ProcessMemoryHistory) {
+            for citation in self.memory_citations(id, app) {
+                add(
+                    citation.label(),
+                    ctx.callback(move |_| message(Action::InspectMemory(citation))),
+                );
+            }
         } else if let Some(report) = app.triage.report_source() {
             for reference in self.citations(report) {
                 let target = Target {
@@ -259,6 +266,8 @@ impl PageState {
             "Open both original readings locally. A filter that hides the cited row will be cleared. Swap back to the reviewed order to restore links."
         } else if self.task == Some(Task::CpuComparison) {
             "Select the original row in the CPU comparison. The local profile includes names you may have redacted."
+        } else if self.task == Some(Task::ProcessMemoryHistory) {
+            "Select the original reading in Health. Its local details can include counters and paths omitted from the request."
         } else if self.task == Some(Task::CpuProfile) {
             "Zoom to the original call path. The local graph includes names you may have redacted."
         } else if self.task == Some(Task::HealthInterval) {

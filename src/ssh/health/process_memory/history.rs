@@ -213,10 +213,10 @@ mod tests {
         let preview = history.analysis(2).unwrap();
         for expected in [
             "Selected sample at +10 s",
-            "+0 s | 4096 | ? | 0 | G1 | 1000 | 0",
+            "[sample:1] +0 s | 4096 | ? | 0 | G1 | 1000 | 0",
             "+5 s | Missing sample",
-            "+10 s | 5120 | ? | 0 | G2 | 1000 | 0",
-            "+15 s | 4096 | ? | 0 | G1 | 1000 | 0",
+            "[sample:3] +10 s | 5120 | ? | 0 | G2 | 1000 | 0",
+            "[sample:4] +15 s | 4096 | ? | 0 | G1 | 1000 | 0",
             "Resident (RSS) = 5120",
         ] {
             assert!(
@@ -236,6 +236,7 @@ mod tests {
         ] {
             assert!(!preview.contains(hidden));
         }
+        assert!(!preview.contains("[sample:2]"));
         assert!(history.analysis(1).is_none());
         assert!(history.analysis(4).is_none());
         assert!(preview.len() < crate::openrouter::MAX_INPUT);

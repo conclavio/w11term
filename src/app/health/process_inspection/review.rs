@@ -381,6 +381,35 @@ impl TerminalApp {
         );
     }
 
+    pub(in crate::app) fn reviewed_memory_history(
+        &self,
+        expected: &Arc<()>,
+    ) -> Option<&w11term::ssh::health::process_memory::history::History> {
+        let saved::ViewState::ProcessMemory(State::Ready { visit, loaded }) =
+            self.health.saved.as_ref()?
+        else {
+            return None;
+        };
+        let Loaded::History(review) = loaded.as_ref() else {
+            return None;
+        };
+        (self.health.open && Arc::ptr_eq(visit, expected) && review.baseline.idle())
+            .then_some(review.history.as_ref())
+    }
+
+    pub(in crate::app) fn select_reviewed_memory(&mut self, expected: &Arc<()>, index: usize) {
+        if self
+            .reviewed_memory_history(expected)
+            .and_then(|history| history.buckets().get(index))
+            .is_some_and(Option::is_some)
+            && let Some(saved::ViewState::ProcessMemory(State::Ready { loaded, .. })) =
+                &mut self.health.saved
+            && let Loaded::History(review) = loaded.as_mut()
+        {
+            review.select(index);
+        }
+    }
+
     pub(in crate::app::health) fn process_memory_review_action(
         &mut self,
         action: Action,
@@ -439,7 +468,7 @@ impl TerminalApp {
                     && Arc::ptr_eq(active, &visit) =>
             {
                 if let Some(text) = history.analysis(index) {
-                    self.review_detached_text(AnalysisTask::ProcessMemoryHistory, text, ctx);
+                    self.review_memory_recording(&visit, text, ctx);
                 }
             }
             (Action::SelectSample(visit, index), Loaded::History(history))

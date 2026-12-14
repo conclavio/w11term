@@ -17,7 +17,9 @@ impl History {
             selected as u64 * HISTORY_INTERVAL.as_secs(),
         );
         text.push_str("Scheduled offsets, sizes in bytes. ? = unknown. G numbers identify distinct cgroup paths within this recording.\n");
-        text.push_str("Offset | RSS | PSS | Private swap | Group | Group memory | Group swap\n");
+        text.push_str(
+            "Sample and offset | RSS | PSS | Private swap | Group | Group memory | Group swap\n",
+        );
         let mut groups = BTreeMap::new();
         let summary = self.summary();
         for (index, sample) in summary.buckets.iter().enumerate() {
@@ -34,7 +36,8 @@ impl History {
             };
             write!(
                 text,
-                "+{seconds} s | {} | {} | {} | ",
+                "[sample:{}] +{seconds} s | {} | {} | {} | ",
+                index + 1,
                 amount(sample.rss_bytes),
                 amount(sample.pss_bytes),
                 amount(sample.private_swap_bytes)

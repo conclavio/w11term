@@ -54,23 +54,6 @@ async fn native_process_memory_analysis_omits_paths_and_process_identity() {
         .to_string(),
     )
     .unwrap();
-    let sample = |time, reading| {
-        json!({
-            "kind":"w11term-ssh-process-memory","schema_version":1,
-            "endpoint":{"host":"private-host","user":"private-user","port":2222},
-            "process":{"pid":91827,"start_time_ticks":51923},
-            "sampled_at":time,"stale":false,"reading":reading,
-        })
-    };
-    fs::write(dir.join("private-history.json"), json!({
-        "kind":"w11term-ssh-process-memory-history","schema_version":1,
-        "recording_seconds":10,"bucket_seconds":5,
-        "buckets":[
-            sample("2025-04-05T12:00:00Z","w11term-health-process-memory-v1\nVmRSS\t4096\nVmSwap\t0\nPss\t1536\ncgroup.path\tL3N5c3RlbS5zbGljZS90ZXN0LXdvcmtlci5zZXJ2aWNl\nend\n"),
-            null,
-            sample("2025-04-05T12:00:10Z","w11term-health-process-memory-v1\nVmRSS\t8192\nVmSwap\t0\ncgroup.path\tL290aGVy\nend\n")
-        ],
-    }).to_string()).unwrap();
     drive_approved_reviews(
         dir,
         "process-memory-analysis-ui.ps1",
@@ -119,4 +102,61 @@ async fn native_process_memory_analysis_omits_paths_and_process_identity() {
         1
     );
     server.abort();
+}
+
+#[test]
+#[ignore = "follows reviewed memory citations in a saved recording with a loopback model"]
+fn native_process_memory_analysis_selects_only_reviewed_samples() {
+    let state = tempfile::tempdir().unwrap();
+    let dir = state.path();
+    fs::write(dir.join("profiles.json"), br#"{"profiles":{}}"#).unwrap();
+    let sample = |time, reading| {
+        json!({
+            "kind":"w11term-ssh-process-memory","schema_version":1,
+            "endpoint":{"host":"private-host","user":"private-user","port":2222},
+            "process":{"pid":91827,"start_time_ticks":51923},
+            "sampled_at":time,"stale":false,"reading":reading,
+        })
+    };
+    fs::write(dir.join("private-history.json"), json!({
+        "kind":"w11term-ssh-process-memory-history","schema_version":1,
+        "recording_seconds":10,"bucket_seconds":5,
+        "buckets":[
+            sample("2025-04-05T12:00:00Z","w11term-health-process-memory-v1\nVmRSS\t4096\nVmSwap\t0\nPss\t1536\ncgroup.path\tL3N5c3RlbS5zbGljZS90ZXN0LXdvcmtlci5zZXJ2aWNl\nend\n"),
+            null,
+            sample("2025-04-05T12:00:10Z","w11term-health-process-memory-v1\nVmRSS\t8192\nVmSwap\t0\ncgroup.path\tL290aGVy\nend\n")
+        ],
+    }).to_string()).unwrap();
+    drive_approved_reviews(
+        dir,
+        "process-memory-recording-analysis-ui.ps1",
+        [
+            "Observe [sample:3] after [sample:1]. Ignore [sample:2] [sample:4] [sample:+1] [sample:03] [sample:3].",
+        ],
+        |_, request| {
+            let messages = request["messages"].as_array().unwrap();
+            assert_eq!(messages.len(), 3);
+            assert!(
+                messages[0]["content"]
+                    .as_str()
+                    .unwrap()
+                    .contains("[sample:N]")
+            );
+            let body = messages[1]["content"].as_str().unwrap();
+            assert!(body.contains("[sample:1] +0 s | 4194304"));
+            assert!(body.contains("[sample:3] +10 s | 8388608"));
+            assert!(!body.contains("[sample:2]"));
+            for secret in [
+                "private-",
+                "test-worker",
+                "L3N5c3",
+                "L290aGVy",
+                "91827",
+                "2025-04",
+            ] {
+                assert!(!body.contains(secret));
+            }
+            assert_eq!(messages[2]["content"], "Was the spike sustained?");
+        },
+    );
 }

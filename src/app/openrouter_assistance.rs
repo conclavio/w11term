@@ -26,6 +26,7 @@ mod link;
 pub(super) mod log_comparison;
 mod logs;
 mod matches;
+mod memory;
 mod models;
 mod opinion;
 mod output;
@@ -90,6 +91,7 @@ pub enum Action {
     AttachInterval(health_interval::Target),
     RestoreInterval(health_interval::Target),
     InspectInterval(health_interval::Citation),
+    InspectMemory(memory::Citation),
     InspectProcess(health_interval::ProcessCitation),
     AttachLog(logs::Target),
     AttachFromIntervalLog(logs::Target),
@@ -276,6 +278,7 @@ enum Evidence {
     Saved,
     Report(std::sync::Weak<TriageReport>, String),
     Interval(std::sync::Weak<()>, health::IntervalReview, String),
+    Memory(std::sync::Weak<()>, String),
     CpuProfile(Arc<w11term::cpu_profile::Profile>, usize),
     LogEntry {
         view: u64,
@@ -326,6 +329,7 @@ impl Evidence {
             | Self::LogComparison(_, text)
             | Self::Report(_, text)
             | Self::Interval(_, _, text)
+            | Self::Memory(_, text)
             | Self::Command { text, .. }
             | Self::Comparison { text, .. }
             | Self::Syscalls { text, .. } => Ok(text),
@@ -484,6 +488,7 @@ pub(super) struct PageState {
     report: std::sync::Weak<TriageReport>,
     health_history: std::sync::Weak<()>,
     interval_source: Option<health_interval::Source>,
+    memory_source: Option<memory::Source>,
     syscall_source: Option<syscalls::Source>,
     compared_logs: Option<log_comparison::Source>,
     cpu_comparison: Option<cpu_comparison::Source>,
@@ -1117,6 +1122,10 @@ impl TerminalApp {
                 page.log_source = Some(*view);
                 None
             }
+            Evidence::Memory(visit, text) => {
+                page.memory_source = Some(memory::Source::new(std::mem::take(visit), text));
+                None
+            }
             Evidence::Interval(visit, selection, text) => {
                 page.health_history = std::mem::take(visit);
                 page.interval_source = Some(health_interval::Source::new(*selection, text));
@@ -1323,6 +1332,10 @@ impl TerminalApp {
             }
             Action::RestoreInterval(target) => {
                 self.restore_reviewed_interval(*target);
+                return;
+            }
+            Action::InspectMemory(citation) => {
+                self.inspect_memory_citation(*citation);
                 return;
             }
             Action::InspectInterval(citation) => {
