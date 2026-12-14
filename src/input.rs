@@ -234,6 +234,7 @@ pub enum InView {
     Open,
     CopyCommand,
     CopyOutput,
+    SaveOutput,
     Explain,
 }
 
@@ -243,6 +244,7 @@ impl InView {
             Self::Open => Action::InspectCommand,
             Self::CopyCommand => Action::CopyCommandInView,
             Self::CopyOutput => Action::CopyCommandOutputInView,
+            Self::SaveOutput => Action::SaveCommandOutputInView,
             Self::Explain => Action::ExplainCommandInView,
         }
     }
@@ -3120,6 +3122,7 @@ impl From<Action> for Shortcut {
             Action::InspectCommand => Self::CommandInView(InView::Open, None),
             Action::CopyCommandInView => Self::CommandInView(InView::CopyCommand, None),
             Action::CopyCommandOutputInView => Self::CommandInView(InView::CopyOutput, None),
+            Action::SaveCommandOutputInView => Self::CommandInView(InView::SaveOutput, None),
             Action::ExplainCommandInView => Self::CommandInView(InView::Explain, None),
             Action::ToggleBookmark => Self::ScrollMark(MarkAction::Toggle),
             Action::PreviousBookmark => Self::ScrollMark(MarkAction::Bookmark(true)),

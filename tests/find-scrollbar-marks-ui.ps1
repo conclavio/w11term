@@ -4,13 +4,15 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'support/native-ui.ps1')
 Add-Type -AssemblyName System.Drawing
+Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
+$env:W11TERM_EXPORT_SMOKE_DIR = $State
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
 $env:W11TERM_UI_SMOKE = '1'
 $env:W11TERM_SCROLLBAR_SMOKE = $State
 $env:W11TERM_TEST_COPY_FILE = Join-Path $State 'clipboard.txt'
 $profiles = Join-Path $State 'profiles.json'
-[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"command_palette":"F7","focus_left":"F4","focus_right":"F10","find":"F6","next_failed_command":"F9","previous_failed_command":"F8","previous_command_output":"F1","next_command_output":"F2","inspect_command_in_view":"F13","copy_command_in_view":"F14","copy_command_output_in_view":"F15"}}')
+[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"command_palette":"F7","focus_left":"F4","focus_right":"F10","find":"F6","next_failed_command":"F9","previous_failed_command":"F8","previous_command_output":"F1","next_command_output":"F2","inspect_command_in_view":"F13","copy_command_in_view":"F14","copy_command_output_in_view":"F15","save_command_output_in_view":"F16"}}')
 $edit = [System.Windows.Automation.ControlType]::Edit
 $statusId = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::AutomationIdProperty,'find-status')
 
@@ -136,9 +138,9 @@ try {
     $localPane = Wait-Until 'PowerShell split' { ((Control @('list')).sessions | Where-Object label -ceq 'Palette PowerShell').id }
     Wait-Focus $localPane
     $null = Control @('wait-for-text','--pane',"$localPane",'--timeout','15','PS ')
-    Send-Bytes $localPane ('$global:markPid=$PID; 1..90 | % { "neighbor-row-$_" }; "neighbor-ready-" + $PID' + [char]13)
-    $pidFrame = Control @('wait-for-text','--pane',"$localPane",'--regex','--timeout','15','neighbor-ready-([0-9]+)')
-    $localPid = [regex]::Match($pidFrame.text,'neighbor-ready-([0-9]+)').Groups[1].Value
+    Send-Bytes $localPane ('$global:markPid=$PID; 1..90 | % { "neighbor-row-$_" }; "neighbor-ready-" + $PID + "-done"' + [char]13)
+    $pidFrame = Control @('wait-for-text','--pane',"$localPane",'--regex','--timeout','15','neighbor-ready-([0-9]+)-done')
+    $localPid = [regex]::Match($pidFrame.text,'neighbor-ready-([0-9]+)-done').Groups[1].Value
     $failures = @(Assert-Failures $ssh)
     if ((Read-Rail $localPane).Failures.Count -ne 0) { throw 'Failure marks leaked into PowerShell' }
     Click-Failure $ssh $failures[0]
@@ -163,6 +165,31 @@ try {
     $null = Wait-Until 'copy the full output with a blank line' {
         [IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE).Replace([string][char]13,'') -ceq $expected
     }
+    $saveLabel = 'Save command output in view' + [char]0x2026
+    Press-Key 0x7f # F16 opens the Save dialog for the earlier capture.
+    $title = 'Save command output as text'
+    $dialog = Wait-OwnedDialog $title
+    $null = Wait-Until 'cancel export of the visible command' { [FixtureDialog]::ClickButton($dialog, 2) }
+    $null = Wait-Until 'cancel returns to the same command' { !(Find-OwnedDialog $title) -and (Top-Of-Ssh) -ceq 'line 060 succeeded' }
+    $field = Open-PickerAfterDialog 'Search commands' 0x76
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($saveLabel)
+    Invoke-PaletteResult "$saveLabel    F16"
+    $dialog = Wait-OwnedDialog $title
+    $path = Join-Path $State 'earlier command.txt'
+    $suggestion = "pane-$ssh-command-$($captures[2].id).txt"
+    $null = Wait-Until 'the suggested file identifies the selected pane and capture' {
+        [FixtureDialog]::SetFilename($dialog, $path, $suggestion)
+    }
+    $null = Wait-Until 'save the captured output' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the output is saved and the same block stays in view' {
+        [IO.File]::Exists($path) -and !(Find-OwnedDialog $title) -and (Top-Of-Ssh) -ceq 'line 060 succeeded' -and
+            ((Get-NativeTextLabels) -join ' | ').Contains("Saved command output from pane $ssh to ")
+    }
+    $bytes = [Text.Encoding]::UTF8.GetBytes($expected.Replace("`n", "`r`n"))
+    if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($path)) -cne [Convert]::ToBase64String($bytes)) {
+        throw 'Saving a command in view changed the output or included unrelated rows'
+    }
+    Wait-Focus $ssh
     Press-Key 0x7c # F13 opens the older success rather than the latest command.
     Confirm-CommandInView 'report --all' 'exit 0' 'line 060 succeeded'
     Press-Key 0x71
@@ -231,7 +258,12 @@ try {
     Press-Key 0x79 # F10 focuses the original PowerShell split.
     Wait-Focus $localPane
     Send-Bytes $localPane ('"same-shell-" + ($PID -eq $markPid) + "-" + $PID' + [char]13)
-    $null = Control @('wait-for-text','--pane',"$localPane",'--timeout','15',"same-shell-True-$localPid")
+    try {
+        $null = Control @('wait-for-text','--pane',"$localPane",'--timeout','15',"same-shell-True-$localPid")
+    } catch {
+        $visible = (Control @('get-text','--pane',"$localPane")).text
+        throw "$_ PowerShell rows: $($visible -split '\r?\n' | Select-Object -Last 8)"
+    }
     $same = (Control @('list')).sessions | Where-Object id -eq $ssh
     if ($same.tab_id -ne $original.tab_id -or $same.connection_generation -ne $original.connection_generation) { throw 'Find replaced the original SSH connection' }
 } catch {

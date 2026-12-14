@@ -248,7 +248,7 @@ pub enum CopyPart {
 impl InView {
     fn copy_part(self) -> Option<CopyPart> {
         match self {
-            Self::Open | Self::Explain => None,
+            Self::Open | Self::Explain | Self::SaveOutput => None,
             Self::CopyCommand => Some(CopyPart::Command),
             Self::CopyOutput => Some(CopyPart::Output),
         }
@@ -256,11 +256,14 @@ impl InView {
 
     pub(super) fn target(self, frame: &Snapshot) -> Option<CommandLink> {
         let link = frame.command_in_view()?;
-        if self == Self::Explain && !can_analyze(frame.command_for_link(link)?) {
-            return None;
+        let entry = frame.command_for_link(link)?;
+        match self {
+            Self::Explain if !can_analyze(entry) => return None,
+            Self::SaveOutput if entry.output.is_err() => return None,
+            _ => {}
         }
         if let Some(part) = self.copy_part() {
-            part.nonempty_text(frame.command_for_link(link)?)?;
+            part.nonempty_text(entry)?;
         }
         Some(link)
     }
@@ -1153,7 +1156,16 @@ impl TerminalApp {
                 && !frame.alternate
                 && let Some(entry) = frame.command_for_link(link)
             {
-                if let Some(part) = operation.copy_part() {
+                if operation == InView::SaveOutput {
+                    if frame.command_in_view() == Some(link)
+                        && let Ok(text) = &entry.output
+                    {
+                        self.export_command_output(origin.pane, link.id, text, ctx);
+                    } else {
+                        self.export.status =
+                            Some("The command in view changed or has no captured output.".into());
+                    }
+                } else if let Some(part) = operation.copy_part() {
                     let name = if operation == InView::CopyCommand {
                         "command"
                     } else {
