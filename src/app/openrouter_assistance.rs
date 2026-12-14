@@ -2392,7 +2392,32 @@ impl PageState {
             } else {
                 "Ask a follow-up"
             };
-            fields.push(line("question-label", label));
+            let count = self.turns.len();
+            fields.push(KeyedView::new(
+                "question-label",
+                Grid::new()
+                    .columns([GridLength::STAR, GridLength::Auto])
+                    .children((
+                        TextBlock::new()
+                            .text(label)
+                            .vertical_alignment(VerticalAlignment::Center)
+                            .text_wrapping(TextWrapping::Wrap),
+                        title_tools::button("Reuse a question")
+                            .grid_column(1)
+                            .is_enabled(idle)
+                            .on_click(ctx.callback(move |_| {
+                                message(Action::Library(
+                                    id,
+                                    library::Action::OpenQuestions(sequence, count),
+                                ))
+                            }))
+                            .content(
+                                FontIcon::new()
+                                    .glyph("\u{e81c}")
+                                    .tooltip_with(title_tools::below("Reuse a question")),
+                            ),
+                    )),
+            ));
             fields.push(KeyedView::new(
                 "question",
                 TextBox::new()

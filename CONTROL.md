@@ -4665,6 +4665,14 @@ Choose the **Preview** icon beside a saved analysis to read one exchange at a ti
 
 Select the pencil beside the title to **Rename saved analysis**. Enter a unique single-line name up to 96 characters. **Rename** keeps the current reply in view, preserves the original save time and refreshes your search. **Cancel** restores the same preview. The new title applies only to this PC. A conversation open in this tab can still add follow-ups to the renamed copy. If another window changed it first, reopen the library for the latest version.
 
+### Reuse a question
+
+Choose the history icon beside **Question or context** or **Ask a follow-up**. **Reuse a question** searches submitted questions in the current conversation, **Recent analyses** in this tab and **Saved analyses** on this PC. It excludes unsent drafts, original inputs, attachments and replies. It never fetches Open WebUI history.
+
+Filter by question or saved title using command palette syntax. For example, `^why !disk` finds questions starting with why and excludes disk. The list shows each question once. Choose a result to review its full text and source. **Back to questions** keeps the filter and page.
+
+**Use question** fills an empty question field. **Append to question** adds a blank line and the chosen question after existing text. If the result exceeds 16 KiB, shorten your draft first. Neither action switches providers, attaches old evidence or sends anything. Check paths and names for the current system before you review and send.
+
 ### Find a passage in the open analysis
 
 Use the magnifying glass beside the reply heading or press **Ctrl+Shift+F**. **Find in analysis** searches the original input, submitted questions, attachments and replies on this PC. Type a literal phrase such as `[UFW BLOCK]`. Case does not matter. The reader opens at the newest occurrence. The arrows wrap through every occurrence, including repeated text in one answer.

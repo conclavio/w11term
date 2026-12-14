@@ -2,6 +2,7 @@ use super::*;
 use w11term::openrouter::saved::{self, Entry, Exchange, Transcript};
 use w11term::openrouter::webui::Upload;
 mod preview;
+mod questions;
 mod search;
 
 pub(super) enum Detail {
@@ -19,6 +20,7 @@ pub(super) enum Panel {
     #[default]
     Closed,
     Opening,
+    Questions(Box<questions::Picker>),
     List {
         entries: Vec<Entry>,
         search: search::Search,
@@ -37,6 +39,8 @@ pub(super) enum Panel {
 
 pub enum Action {
     Browse,
+    OpenQuestions(u64, usize),
+    Questions(questions::Edit),
     Name,
     Title(String),
     Save,
@@ -62,6 +66,7 @@ pub enum Action {
 
 pub enum Change {
     Reviewed(Box<Upload>),
+    Questions(Vec<questions::Row>),
     Created(String),
     Saved(saved::Origin),
     Offer(Box<saved::Continuation>),
@@ -195,6 +200,11 @@ impl PageState {
 
     pub(super) fn finish_library(&mut self, change: Change) {
         match change {
+            Change::Questions(rows) => {
+                if let Panel::Questions(picker) = &mut self.library {
+                    picker.loaded(rows);
+                }
+            }
             Change::Reviewed(upload) => {
                 self.library = Panel::Export {
                     upload,
@@ -286,6 +296,10 @@ impl PageState {
         match (&mut self.library, action) {
             (_, Action::Attach(position, part)) => self.attach_saved(position, part),
             (_, Action::QuoteMatch(position, ticket)) => self.quote_saved_match(position, &ticket),
+            (Panel::Closed, Action::OpenQuestions(sequence, count)) => {
+                self.open_questions(id, sequence, count, ctx)
+            }
+            (Panel::Questions(_), Action::Questions(edit)) => self.edit_questions(edit),
             (Panel::Closed, Action::Browse) => self.open_library(id, ctx),
             (Panel::Closed, Action::Name) if !self.turns.is_empty() => {
                 self.review = None;
@@ -547,6 +561,7 @@ impl PageState {
                 .content(label)
         };
         let heading = match self.library {
+            Panel::Questions(_) => "Reuse a question",
             Panel::Name(_) => "Save analysis",
             Panel::Update { .. } => "Update saved analysis",
             Panel::List {
@@ -564,6 +579,7 @@ impl PageState {
             fields.push(line("status", status));
         }
         match &self.library {
+            Panel::Questions(picker) => picker.fields(self, &mut fields, id, ctx),
             Panel::Export { upload, ticket } => {
                 let ticket = ticket.clone();
                 let server = upload.server();

@@ -1044,6 +1044,31 @@ try {
             !(Find-Element 'Send reviewed request' $button) -and !(Find-Element 'Attach latest command output' $button)
     }
     Confirm-NoRequest 16
+    Click 'Reuse a question'
+    Set-Field 'Search questions' 'unsent-sentinel'
+    $null = Wait-Until 'the unsent draft stays out of the picker' { Find-Element 'No matching questions' }
+    Set-Field 'Search questions' 'saved ^why'
+    Click 'Preview question Why did this retry fail?'
+    $null = Wait-Until 'found the submitted question in the protected copy' {
+        (Find-Element 'Why did this retry fail?') -and ((Get-NativeTextLabels) -like 'Saved * Retry investigation')
+    }
+    Click 'Back to questions'
+    Click 'Preview question Why did this retry fail?'
+    Click 'Use question'
+    $null = Wait-Until 'only the question is drafted and the answer stays in place' {
+        (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -ceq 'Why did this retry fail?' -and
+            (Find-Element 'attachment reviewed') -and !(Find-Element 'Send reviewed request' $button)
+    }
+    Click 'Review follow-up'
+    $null = Wait-Until 'there is a pending approval' { Find-Element 'Send reviewed request' $button }
+    Click 'Reuse a question'
+    Click 'Preview question Which checks are read-only?'
+    Click 'Append to question'
+    $null = Wait-Until 'appending keeps text and clears the earlier approval' {
+        (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -like 'Why did this retry fail?*Which checks are read-only?' -and
+            !(Find-Element 'Send reviewed request' $button)
+    }
+    Confirm-NoRequest 16
     Set-Field 'Ask a follow-up' 'Summarize the saved results'
     Click 'Saved analyses'
     Click 'Preview saved analysis Retry investigation'
