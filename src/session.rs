@@ -1586,7 +1586,7 @@ async fn run(
                                 || !ClipboardPaste::reviewable_line(text)
                                 || events.shell_prompt() != Some(ShellPrompt::Ready(*prompt))
                                 || !terminal.at_shell_input_start()
-                                || !events.claim_shell_prompt(*prompt)
+                                || !events.claim_reviewed_prompt(*prompt, text)
                             {
                                 let _ = reply.send(Err("The original SSH prompt changed or is busy. No command was inserted.".into()));
                                 continue;

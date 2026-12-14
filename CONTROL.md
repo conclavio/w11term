@@ -4563,6 +4563,10 @@ Choose **Get a second opinion** beside the latest response to ask another model 
 
 Compare both Markdown answers side by side. **Keep original answer** and **Use second answer** choose which one to continue with. The other answer goes into **Recent analyses** with its conversation. The draft, pane link and usual follow-up model stay in place. Neither side can insert a command while you compare.
 
+If you used **Insert without Enter** and ran the reviewed line, choose **Attach reviewed command result to OpenRouter follow-up** in the original SSH pane’s command palette or OpenRouter menu. It finds the result at the reviewed prompt, even if you ran the same command again. The shell must report the same line and a completed, unambiguous block. A cancellation, changed command, lost capture or reconnect can make the action unavailable. In that case, choose the output yourself from command history. A shell report is a navigation hint. Verify the result before sharing.
+
+Each conversation tracks its most recent insertion in the open tab. The link stays out of saved copies. Attaching keeps the current question and leaves the command line out until you choose **Include command line**. Nothing gets sent to the model until you review and approve.
+
 After running a check, choose **More → OpenRouter → Attach last command output to OpenRouter follow-up** or find it in the command palette. This returns you to the existing conversation and keeps your unsent question. The shortcut requires the same pane and connection, a completed reply and room for an attachment. If the command or conversation changes while you choose it, try again. You can also switch to the analysis tab and choose **Attach latest command output**.
 
 For an earlier result, use **Choose output from command history** beside **Attach latest command output**. Search or select a capture and choose the paperclip, **Attach output to OpenRouter follow-up…**. Reopening history keeps your search and selection. For long output the excerpt includes the search match when available and the end of the capture. **Explain output with OpenRouter…** starts a new analysis.

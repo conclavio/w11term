@@ -29,6 +29,7 @@ pub(super) const EXPLAIN: &str = "Explain selected text with OpenRouter";
 pub(super) const EXPLAIN_VIEWPORT: &str = "Explain visible pane with OpenRouter";
 pub(super) const EXPLAIN_LAST: &str = "Explain last command output with OpenRouter";
 pub(super) const ATTACH_LAST: &str = "Attach last command output to OpenRouter follow-up";
+pub(super) const ATTACH_REVIEWED: &str = "Attach reviewed command result to OpenRouter follow-up";
 pub(super) const ATTACH_SELECTED: &str = "Attach selected text to OpenRouter follow-up";
 pub type CommandTarget = (clipboard_paste::Origin, u64);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,6 +65,7 @@ pub enum Action {
     ExplainViewport(clipboard_paste::Origin),
     ExplainLast(CommandTarget),
     AttachLast(FollowUpTarget),
+    AttachReviewed(FollowUpTarget),
     AttachSelected(ConversationTarget),
     GoToPane(ConversationTarget),
     ChooseOutput(TabId, u64, u64),
@@ -345,6 +347,7 @@ pub(super) struct PageState {
     expanded: std::collections::BTreeSet<Section>,
     library: library::Panel,
     pane: Option<(u64, u64)>,
+    reviewed_prompt: Option<w11term::events::PromptToken>,
     attachment: Option<Attachment>,
     loaded: bool,
     task: Option<Task>,
@@ -422,6 +425,33 @@ impl TerminalApp {
                 return None;
             };
             page.follow_up_target(tab.id, command)
+        })
+    }
+
+    pub(super) fn reviewed_follow_up(&self) -> Option<FollowUpTarget> {
+        self.reviewed_capture().map(|(target, _)| target)
+    }
+
+    fn reviewed_capture(&self) -> Option<(FollowUpTarget, Arc<wezterm_term::CompletedCommand>)> {
+        self.tabs.entries().iter().find_map(|tab| {
+            let Page::OpenRouter(page) = &tab.value.page else {
+                return None;
+            };
+            let prompt = page.reviewed_prompt?;
+            let (origin, frame) = self.openrouter_viewport()?;
+            let conversation = page.conversation_target(tab.id, origin)?;
+            let (_, live) = self.suggestion_source(page.pane)?;
+            let link = live.session.events.reviewed_result(prompt)?;
+            let entry = frame.command_for_link(link)?;
+            command_history::can_analyze(entry).then(|| {
+                (
+                    FollowUpTarget {
+                        conversation,
+                        command: link.id,
+                    },
+                    entry.clone(),
+                )
+            })
         })
     }
 
@@ -830,6 +860,16 @@ impl TerminalApp {
             }
             Action::AttachLast(target) => {
                 self.attach_from_terminal(*target, ctx);
+                return;
+            }
+            Action::AttachReviewed(target) => {
+                let attached = self
+                    .reviewed_capture()
+                    .filter(|(current, _)| current == target)
+                    .is_some_and(|(_, entry)| self.attach_to_follow_up(*target, &entry, None, ctx));
+                if !attached {
+                    self.window_error = Some("The reviewed result or conversation changed. Choose a capture from command history.".into());
+                }
                 return;
             }
             Action::AttachSelected(target) => {
@@ -1270,7 +1310,10 @@ impl PageState {
         }
         self.status = None;
         match result {
-            Ok(Outcome::Inserted(_)) => self.status = Some("Inserted into the original SSH prompt without Enter. Run it there, then attach the result here.".into()),
+            Ok(Outcome::Inserted(target)) => {
+                self.reviewed_prompt = Some(target.prompt);
+                self.status = Some("Inserted without Enter. After you run it, choose Attach reviewed command result from the command palette.".into());
+            }
             Ok(Outcome::Library(change)) => self.finish_library(change),
             Ok(Outcome::WebUi(change)) => self.finish_web(change),
             Ok(Outcome::Prepared {

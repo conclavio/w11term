@@ -85,11 +85,25 @@ try {
     Set-Field 'Search commands' $attach
     Invoke-PaletteResult $attach
     $preview = 'OpenRouter request preview'
+    $null = Wait-Until 'latest output still selects the later invocation of the same command' {
+        $field = Find-Element $preview $edit
+        if ($field) {
+            $text = $field.GetCurrentPattern($value).Current.Value
+            $text.Contains('later-operator') -and $text -notmatch 'whoami|fixture-operator'
+        }
+    }
+    Click 'Remove attached output'
+    Click "Go to source pane $ssh"
+    Wait-Focus $ssh
+    Press-Key 0x76
+    $reviewed = 'Attach reviewed command result to OpenRouter follow-up'
+    Set-Field 'Search commands' $reviewed
+    Invoke-PaletteResult $reviewed
     $null = Wait-Until 'a separate editable result without the command or adjacent output' {
         $field = Find-Element $preview $edit
         if ($field) {
             $text = $field.GetCurrentPattern($value).Current.Value
-            $text.Contains('fixture-operator') -and $text -notmatch 'whoami|sample data|check-three' -and
+            $text.Contains('fixture-operator') -and $text -notmatch 'whoami|sample data|check-three|later-operator' -and
                 (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -ceq 'lifetime of the task?' -and
                 !(Find-Element 'Send reviewed request' $button)
         }

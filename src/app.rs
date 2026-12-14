@@ -1534,6 +1534,7 @@ struct CaretMenuBinding {
     paste: Option<clipboard_paste::Origin>,
     last_command: Option<openrouter_assistance::CommandTarget>,
     follow_up: Option<openrouter_assistance::FollowUpTarget>,
+    reviewed_follow_up: Option<openrouter_assistance::FollowUpTarget>,
     follow_up_selection: Option<openrouter_assistance::ConversationTarget>,
     group: Option<TabId>,
     arrangement: PaneArrangement,
@@ -4855,6 +4856,7 @@ impl TerminalApp {
         let paste = self.paste_origin();
         let last_command = self.last_command_target();
         let follow_up = self.follow_up_target(last_command);
+        let reviewed_follow_up = self.reviewed_follow_up();
         let follow_up_selection = self.selection_follow_up();
         let group = self.tabs.active_group_id();
         let mut cached = self.caret_menu_binding.borrow_mut();
@@ -4875,6 +4877,7 @@ impl TerminalApp {
             && binding.paste == paste
             && binding.last_command == last_command
             && binding.follow_up == follow_up
+            && binding.reviewed_follow_up == reviewed_follow_up
             && binding.follow_up_selection == follow_up_selection
             && binding.recordings == recordings
             && binding.group == group
@@ -4910,6 +4913,10 @@ impl TerminalApp {
             openrouter_assistance::ATTACH_LAST => follow_up
                 .map_or(Message::ControlIdle, |target| {
                     Message::OpenRouter(openrouter_assistance::Action::AttachLast(target))
+                }),
+            openrouter_assistance::ATTACH_REVIEWED => reviewed_follow_up
+                .map_or(Message::ControlIdle, |target| {
+                    Message::OpenRouter(openrouter_assistance::Action::AttachReviewed(target))
                 }),
             openrouter_assistance::ATTACH_SELECTED => follow_up_selection
                 .map_or(Message::ControlIdle, |target| {
@@ -5049,6 +5056,7 @@ impl TerminalApp {
             paste,
             last_command,
             follow_up,
+            reviewed_follow_up,
             follow_up_selection,
             group,
             arrangement,
@@ -5686,6 +5694,11 @@ impl TerminalApp {
                         "openrouter-explain-last",
                         openrouter_assistance::EXPLAIN_LAST,
                         self.last_command_target().is_some(),
+                    ),
+                    command_menu_item(
+                        "openrouter-attach-reviewed",
+                        openrouter_assistance::ATTACH_REVIEWED,
+                        self.reviewed_follow_up().is_some(),
                     ),
                     command_menu_item(
                         "openrouter-attach-last",

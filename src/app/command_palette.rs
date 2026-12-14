@@ -354,6 +354,7 @@ pub enum CommandId {
     ExplainViewport(Option<clipboard_paste::Origin>),
     ExplainLast(Option<openrouter_assistance::CommandTarget>),
     AttachLast(Option<openrouter_assistance::FollowUpTarget>),
+    AttachReviewed(Option<openrouter_assistance::FollowUpTarget>),
     AttachSelected(Option<openrouter_assistance::ConversationTarget>),
     PaneImage(Option<u64>, text_export::ImageDestination),
     Recording(Option<recordings::Choice>),
@@ -1303,6 +1304,10 @@ impl TerminalApp {
             if matches!(&row.id, CommandId::Menu(label) if label == openrouter_assistance::ATTACH_LAST)
             {
                 row.id = CommandId::AttachLast(self.follow_up_target(self.last_command_target()));
+            }
+            if matches!(&row.id, CommandId::Menu(label) if label == openrouter_assistance::ATTACH_REVIEWED)
+            {
+                row.id = CommandId::AttachReviewed(self.reviewed_follow_up());
             }
             if matches!(&row.id, CommandId::Menu(label) if label == openrouter_assistance::ATTACH_SELECTED)
             {
@@ -2291,6 +2296,9 @@ impl TerminalApp {
             }),
             CommandId::AttachLast(target) => target.map_or(Message::ControlIdle, |target| {
                 Message::OpenRouter(openrouter_assistance::Action::AttachLast(target))
+            }),
+            CommandId::AttachReviewed(target) => target.map_or(Message::ControlIdle, |target| {
+                Message::OpenRouter(openrouter_assistance::Action::AttachReviewed(target))
             }),
             CommandId::AttachSelected(target) => target.map_or(Message::ControlIdle, |target| {
                 Message::OpenRouter(openrouter_assistance::Action::AttachSelected(target))

@@ -31,6 +31,7 @@ pub enum Change {
 pub(super) struct Analysis {
     switched_at: chrono::DateTime<chrono::Local>,
     pub(super) pane: Option<(u64, u64)>,
+    reviewed_prompt: Option<w11term::events::PromptToken>,
     id: u64,
     task: Task,
     source: Option<TabId>,
@@ -114,6 +115,7 @@ impl PageState {
             }
         });
         self.archive_with(draft);
+        self.reviewed_prompt = None;
         self.recent_panel = None;
     }
 
@@ -141,6 +143,7 @@ impl PageState {
             Analysis {
                 switched_at: chrono::Local::now(),
                 pane: self.pane,
+                reviewed_prompt: self.reviewed_prompt,
                 id: self.sequence,
                 task: self.task.unwrap_or(Task::Draft),
                 source: self.source_tab,
@@ -160,6 +163,7 @@ impl PageState {
         self.switch_away();
         self.task = Some(saved.task);
         self.pane = saved.pane;
+        self.reviewed_prompt = saved.reviewed_prompt;
         self.source_tab = saved.source;
         self.evidence = saved.evidence;
         self.turns = saved.turns;

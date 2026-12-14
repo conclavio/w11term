@@ -35,6 +35,8 @@ async fn native_suggested_command_requires_approval_and_does_not_press_enter() {
         remote.path().join("reviewed-command-result.vt"),
         concat!(
             "\r\n\x1b]133;C;cmdline_url=whoami\x07fixture-operator\r\n",
+            "\x1b]133;D;0\x07\x1b]133;A\x07$ \x1b]133;B\x07whoami\r\n",
+            "\x1b]133;C;cmdline_url=whoami\x07later-operator\r\n",
             "\x1b]133;D;0\x07\x1b]133;A\x07check-three$ \x1b]133;B\x07",
         ),
     )
@@ -103,7 +105,11 @@ async fn native_suggested_command_requires_approval_and_does_not_press_enter() {
                         && extra.contains("exit 0")
                         && extra.contains("whoami")
                 );
-                assert!(!extra.contains("check-three") && !extra.contains("sample data"));
+                assert!(
+                    !extra.contains("check-three")
+                        && !extra.contains("sample data")
+                        && !extra.contains("later-operator")
+                );
                 assert_eq!(
                     messages[4],
                     json!({"role":"user","content":"lifetime of the task?"})

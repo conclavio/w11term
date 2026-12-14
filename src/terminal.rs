@@ -1317,6 +1317,49 @@ mod tests {
     }
 
     #[test]
+    fn reviewed_result_follows_one_exact_command_even_across_later_output() {
+        use crate::events::ShellPrompt;
+        let (mut term, events) = watched_terminal();
+        events.command_stream(Some(7));
+        term.advance_bytes(b"\x1b]133;A\x07$ \x1b]133;B\x07");
+        let Some(ShellPrompt::Ready(prompt)) = events.shell_prompt() else {
+            panic!()
+        };
+        assert!(events.claim_reviewed_prompt(prompt, "id -u"));
+        term.advance_bytes(b"id -u\r\n\x1b]133;C\x07first\r\n");
+        assert!(events.reviewed_result(prompt).is_none());
+        term.advance_bytes(b"\x1b]133;D;0\x07\x1b]133;A\x07$ \x1b]133;B\x07id -u\r\n\x1b]133;C\x07second\r\n\x1b]133;D;0\x07");
+        let link = events.reviewed_result(prompt).unwrap();
+        assert_eq!(link.generation, 7);
+        assert_eq!(link.id, term.command_history()[0].id);
+        assert_ne!(link.id, term.command_history()[1].id);
+        events.command_stream(Some(8));
+        assert!(events.reviewed_result(prompt).is_none());
+    }
+
+    #[test]
+    fn cancelled_changed_or_ambiguous_input_cannot_claim_a_later_capture() {
+        use crate::events::ShellPrompt;
+        for input in [
+            "other\r\n\x1b]133;C\x07",
+            "\r\n\x1b]133;A\x07$ \x1b]133;B\x07check\r\n\x1b]133;C\x07",
+            "check\r\n\x1b]133;C\x07\x1b]133;C;cmdline_url=check\x07",
+            "check\r\n\x1b]133;C;aid=other\x07",
+        ] {
+            let (mut term, events) = watched_terminal();
+            events.command_stream(Some(1));
+            term.advance_bytes(b"\x1b]133;A\x07$ \x1b]133;B\x07");
+            let Some(ShellPrompt::Ready(prompt)) = events.shell_prompt() else {
+                panic!()
+            };
+            assert!(events.claim_reviewed_prompt(prompt, "check"));
+            term.advance_bytes(input.as_bytes());
+            term.advance_bytes(b"result\r\n\x1b]133;D;0\x07\x1b]133;A\x07$ \x1b]133;B\x07check\r\n\x1b]133;C\x07later\r\n\x1b]133;D;0\x07");
+            assert!(events.reviewed_result(prompt).is_none(), "{input:?}");
+        }
+    }
+
+    #[test]
     fn group_command_prompt_is_one_use_and_bound_to_the_stream() {
         use crate::events::ShellPrompt;
         let (mut term, events) = watched_terminal();

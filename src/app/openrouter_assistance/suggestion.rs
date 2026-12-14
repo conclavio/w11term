@@ -23,7 +23,7 @@ pub struct Target {
     group: TabId,
     pane: u64,
     generation: u64,
-    prompt: PromptToken,
+    pub(super) prompt: PromptToken,
 }
 
 pub(super) struct Draft {
