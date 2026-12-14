@@ -72,7 +72,9 @@ try {
 
     # Ring and notify from the SSH split in the other tab. Verify the window-wide
     # badge updates while input stays on dev1, then select the exact sending split.
-    $notice = [Text.Encoding]::UTF8.GetBytes("$([char]7)$([char]27)]9;compile finished$([char]27)\")
+    $beforeBurst = (Control @('events','--pane',"$right",'--since','0','--timeout','0')).journal.next
+    $burst = ([string][char]7) * 19
+    $notice = [Text.Encoding]::UTF8.GetBytes("$burst$([char]27)]9;compile finished$([char]27)\")
     $null = Control @('send-text','--pane',"$right",'--no-paste','--base64',[Convert]::ToBase64String($notice))
     $inbox = Wait-Until 'two unread alerts from background dev2' { Find-Element 'Attention inbox, 2 unread' }
     Wait-Focus $left
@@ -80,14 +82,19 @@ try {
     Invoke-Button $inbox
     $dot = [char]0x00b7
     $row = "dev2 $dot Pane $right $dot"
-    $null = Wait-Until 'unread background bell' { Find-Element "Unread $dot $row Bell" }
+    $burstLabel = "Bell $([char]0xd7)19"
+    $null = Wait-Until 'one counted row for the full background burst' { Find-Element "Unread $dot $row $burstLabel" }
+    $bells = (Control @('events','--pane',"$right",'--since',"$beforeBurst",'--kind','bell','--timeout','0')).journal
+    if ($bells.lost -or @($bells.events).Count -ne 19) {
+        throw 'The control journal must preserve every bell that was grouped in the inbox'
+    }
     Invoke-Button (Wait-Until 'unread background message' { Find-Element "Unread $dot $row compile finished" })
     Wait-Focus $right
     Assert-Input $right 'after-inbox' @($left,$local)
     Invoke-Button (Wait-Until 'one remaining unread alert' { Find-Element 'Attention inbox, 1 unread' })
     $null = Wait-Until 'the visited row to be read' { Find-Element "Read $dot $row compile finished" }
     Invoke-Button (Wait-Until 'mark all read action' { Find-Element 'Mark all read' })
-    $null = Wait-Until 'the bell to be read' { Find-Element "Read $dot $row Bell" }
+    $null = Wait-Until 'the bell to be read' { Find-Element "Read $dot $row $burstLabel" }
     Invoke-Button (Wait-Until 'clear inbox action' { Find-Element 'Clear inbox' })
     $null = Wait-Until 'empty inbox' { Find-Element 'No bells or notifications' }
     $finished = [Text.Encoding]::UTF8.GetBytes("$([char]27)]9;build complete$([char]27)\")
