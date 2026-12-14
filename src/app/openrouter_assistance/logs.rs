@@ -3,6 +3,10 @@ use super::*;
 use crate::app::log_text::ReviewTarget;
 use std::{collections::BTreeSet, ops::RangeInclusive};
 
+mod trim;
+pub use trim::Trim;
+pub(super) use trim::TrimMenu;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Citation {
     tab: TabId,

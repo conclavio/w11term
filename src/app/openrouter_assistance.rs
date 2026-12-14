@@ -63,6 +63,7 @@ pub enum Action {
     InspectCitation(citations::Target),
     AttachSample(performance::SampleTarget),
     AttachLog(logs::Target),
+    TrimLog(TabId, logs::Trim),
     InspectLog(logs::Citation),
     Opinion(TabId, opinion::Action),
     Context(TabId, context::Action),
@@ -368,6 +369,7 @@ pub(super) struct PageState {
     library: library::Panel,
     report: std::sync::Weak<TriageReport>,
     log_source: Option<u64>,
+    log_trim_menu: RefCell<Option<logs::TrimMenu>>,
     pane: Option<(u64, u64)>,
     reviewed_prompt: Option<w11term::events::PromptToken>,
     staged_review: bool,
@@ -1105,6 +1107,7 @@ impl TerminalApp {
             | Action::WebUi(id, _)
             | Action::Question(id, ..)
             | Action::InsertCommand(id)
+            | Action::TrimLog(id, _)
             | Action::Detach(id)
             | Action::Restart(id)
             | Action::Settings(id)
@@ -1131,6 +1134,7 @@ impl TerminalApp {
         if matches!(
             action,
             Action::Send(_)
+                | Action::TrimLog(..)
                 | Action::Context(..)
                 | Action::Opinion(..)
                 | Action::Catalog(..)
@@ -1586,6 +1590,7 @@ impl PageState {
                 self.review = None;
             }
             Action::Detach(_) if self.attachment.is_some() => self.detach(),
+            Action::TrimLog(_, trim) => self.trim_log(trim),
             Action::InsertCommand(_) if self.editable() => {
                 if let Some(command) = self.command.take() {
                     self.input_edited |= self.turns.is_empty();
@@ -1952,7 +1957,8 @@ impl PageState {
                 fields.push(line("command-tip","Arguments may contain secrets. The command is excluded unless you add it to the editable preview."));
             }
             fields.extend([
-                line("task", self.evidence_label()),
+                self.log_trim_heading(id, ctx, idle)
+                    .unwrap_or_else(|| line("task", self.evidence_label())),
                 KeyedView::new(
                     "evidence",
                     TextBox::new()

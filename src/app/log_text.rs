@@ -20,6 +20,15 @@ pub(super) const LINE_CONTEXT: usize = 2;
 pub(super) const DISPLAY_COLUMNS: usize = 2048;
 
 pub(super) const REVIEW_ENTRY: &str = "Explain log entry with OpenRouter…";
+pub(super) const REVIEW_RADIUS: usize = 3;
+
+pub(super) fn review_range(first: usize, last: usize) -> String {
+    if first == last {
+        format!("Page excerpt, line {first}.")
+    } else {
+        format!("Page excerpt, lines {first}–{last}.")
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct ReviewTarget {
@@ -44,10 +53,11 @@ impl ReviewTarget {
         if self.first == 0 || !(self.first..=last).contains(&self.number) {
             return None;
         }
-        let first = self.first.max(self.number.saturating_sub(3));
-        let last = last.min(self.number.saturating_add(3));
+        let first = self.first.max(self.number.saturating_sub(REVIEW_RADIUS));
+        let last = last.min(self.number.saturating_add(REVIEW_RADIUS));
+        let range = review_range(first, last);
         let mut text = format!(
-            "{source}\nSelected log line {}\n{clock}\nPage excerpt, lines {first}–{last}. Ellipses may mark shortened text.\n",
+            "{source}\nSelected log line {}\n{clock}\n{range} Ellipses may mark shortened text.\n",
             self.number
         );
         if shortened {

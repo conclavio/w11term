@@ -24,7 +24,7 @@ fn native_health_log_analysis() {
     let server = std::thread::spawn(move || {
         for (index, answer) in [
             "Log review received",
-            "Second entry received\n\n[log:1015] [log:1045] [log:1030] [log:1045] [log:9999]",
+            "Second entry received\n\n[log:1015] [log:1045] [log:1030] [log:1045] [log:9999] [log:1016] [log:1046]",
         ]
         .into_iter()
         .enumerate()
@@ -51,12 +51,16 @@ fn native_health_log_analysis() {
             let text = messages[1]["content"].as_str().unwrap();
             assert!(messages[0]["content"].as_str().unwrap().contains("[log:N]"));
             assert!(text.contains("Saved SSH Health log\nSelected log line 1015"));
-            assert!(text.contains("1014: record 1014\n1015: [redacted] 1015\n1016: record 1016"));
+            assert!(text.contains("Page excerpt, line 1015."));
+            assert!(text.contains("1015: [redacted] 1015"));
+            assert!(!text.contains("record "));
             for hidden in [
                 "private-",
                 "example:2222",
                 "record 1011",
                 "record 1019",
+                "record 1042",
+                "record 1046",
                 "record 1048",
             ] {
                 assert!(!request["messages"].to_string().contains(hidden));
@@ -74,7 +78,8 @@ fn native_health_log_analysis() {
                 let extra = messages[4]["content"].as_str().unwrap();
                 assert!(extra.contains("same log capture"));
                 assert!(extra.contains("Selected log line 1044"));
-                assert!(extra.contains("1044: record 1044\n1045: record 1045"));
+                assert!(extra.contains("Page excerpt, lines 1043–1045."));
+                assert!(extra.contains("1043: record 1043\n1044: record 1044\n1045: record 1045"));
                 assert_eq!(
                     messages[5],
                     json!({"role":"user","content":"Are these related?"})

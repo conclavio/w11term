@@ -35,6 +35,13 @@ try {
     Set-Field 'Text to redact' 'private-event'
     Click 'Replace all'
     $null = Wait-Until 'sensitive event removed' { (Get-Draft).Contains('1015: [redacted] 1015') }
+    Invoke-Button (Get-ScrollableMenuAction 'Trim log context' 'Keep line 1015 only')
+    $null = Wait-Until 'only the original selected line remains and stays redacted after navigating elsewhere' {
+        $text = Get-Draft
+        $text -and $text.Contains('Page excerpt, line 1015.') -and $text.Contains('1015: [redacted] 1015') -and
+            $text -notmatch 'private-event|record' -and !(Find-Element 'Trim log context' $button) -and
+            !(Find-Element 'Undo redaction' $button).Current.IsEnabled
+    }
     Click 'Review OpenRouter request'
     $null = Wait-Until 'ready for explicit approval' { Find-Element 'Send reviewed request' $button }
     [IO.File]::WriteAllText((Join-Path $State 'approved-0'), 'yes')
@@ -59,6 +66,14 @@ try {
     }
     Click 'Review follow-up'
     $null = Wait-Until 'follow-up reviewed with the attachment' { Find-Element 'Send reviewed request' $button }
+    Invoke-Button (Get-ScrollableMenuAction 'Trim log context' ('Keep lines 1043' + [char]0x2013 + '1045'))
+    $null = Wait-Until 'trimming the attachment keeps one neighbor per side and revokes the review' {
+        $text = Get-Draft
+        $text -and $text.Contains('1043: record 1043') -and $text.Contains('1045: record 1045') -and
+            $text -notmatch 'record 1042|record 1046' -and !(Find-Element 'Send reviewed request' $button)
+    }
+    Click 'Review follow-up'
+    $null = Wait-Until 'the shorter follow-up is ready' { Find-Element 'Send reviewed request' $button }
     [IO.File]::WriteAllText((Join-Path $State 'approved-1'), 'yes')
     Click 'Send reviewed request'
     $null = Wait-Until 'the original log still accepts attachments' {
@@ -68,6 +83,7 @@ try {
     $null = Wait-Until 'references include approved rows from both excerpts only' {
         (Find-Element ('Cited evidence ' + [char]0xb7 + ' 2')) -and
             (Find-Element 'Inspect log line 1015' $button) -and (Find-Element 'Inspect log line 1045' $button) -and
+            !(Find-Element 'Inspect log line 1016' $button) -and !(Find-Element 'Inspect log line 1046' $button) -and
             !(Find-Element 'Inspect log line 1030' $button) -and !(Find-Element 'Inspect log line 9999' $button)
     }
     Set-Field 'Ask a follow-up' 'Keep this draft'
