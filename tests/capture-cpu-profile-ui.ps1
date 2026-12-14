@@ -54,6 +54,13 @@ try {
         $item = Find-Element 'Linux process ID' $editType
         if ($item -and $item.GetCurrentPattern($valuePattern).Current.Value -eq '42') { $item }
     }
+    Click-CaptureButton 'Go back in active view'
+    $cpuHeading = if ($measurement -eq 'peak CPU') { 'Peak CPU' } else { 'top CPU' }
+    $null = Wait-Until 'Back restores the triage process table without a new collection' {
+        (Find-Element $profileWorker $button) -and (Find-Element $cpuHeading) -and
+            (Find-Element '80.0%') -and !(Find-Element 'Run triage' $button)
+    }
+    Click-CaptureButton $profileWorker
     $duration = Wait-Until 'CPU capture duration field' { Find-Element 'Duration in seconds' $editType }
     $duration.GetCurrentPattern($valuePattern).SetValue('2')
     Click-CaptureButton 'Review CPU profile'

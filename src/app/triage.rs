@@ -1,6 +1,7 @@
 use super::*;
 use std::num::NonZeroU32;
 use std::path::PathBuf;
+use std::sync::Weak;
 use w11term::diagnostic_history::Kind as ArtifactKind;
 use w11term::ssh::{
     CaptureStop, TriageBatch, TriageBatchComparison, TriagePlan, TriageReport, TriageResource,
@@ -54,7 +55,7 @@ pub enum Action {
     LocalTimestamps(bool),
     Resource(usize),
     Finding(usize),
-    Profile(NonZeroU32),
+    Profile(NonZeroU32, Weak<TriageReport>),
     OpenRouter,
     OpenRouterComparison,
     Finished(Arc<()>, Result<Option<Outcome>, String>),
@@ -126,6 +127,7 @@ pub(super) struct Panel {
     progress_timer: Option<crate::ui_timer::RetryTimer>,
     last_path: Option<PathBuf>,
     profile_source: Option<Connection>,
+    pub(super) profile_return: Option<Weak<TriageReport>>,
     busy_processes: Vec<processes::Process>,
 }
 
@@ -489,7 +491,7 @@ impl Panel {
             ));
         }
         self.findings_view(report, fields, ctx);
-        self.profile_buttons(active, fields, ctx);
+        self.profile_table(active, fields, ctx);
         fields.push(KeyedView::new(
             "openrouter",
             Button::new()
@@ -589,19 +591,36 @@ impl Panel {
         }
     }
 
-    fn profile_buttons(
+    fn profile_table(
         &self,
         active: Option<Connection>,
         fields: &mut Vec<KeyedView>,
         ctx: &ViewContext<TerminalApp>,
     ) {
-        if self.resource != TriageResource::Cpu || self.busy_processes.is_empty() {
+        let (Some(first), Some(report)) = (self.busy_processes.first(), self.report_source())
+        else {
+            return;
+        };
+        if self.resource != TriageResource::Cpu {
             return;
         }
-        let ready = active.is_some() && active == self.profile_source && self.pending.is_none();
+        let ready = active.is_some() && active == self.profile_source;
         fields.push(detail("busy-processes", "Busy processes during triage"));
+        fields.push(detail(
+            "profile-hint",
+            if ready {
+                "Select a process to review its current identity for CPU profiling."
+            } else {
+                "Select the original SSH connection to profile a process."
+            },
+        ));
+        fields.push(KeyedView::new(
+            "busy-columns",
+            health::ranking_row("PID", "Name", first.column(), true),
+        ));
         for process in &self.busy_processes {
             let pid = process.pid;
+            let owner = Arc::downgrade(report);
             let label = display_output(&format!(
                 "{} · PID {pid} · {}",
                 process.command,
@@ -609,15 +628,17 @@ impl Panel {
             ));
             fields.push(KeyedView::new(
                 format!("profile-pid-{pid}"),
-                Button::new()
-                    .automation_name(format!("Profile {label}"))
-                    .is_enabled(ready)
-                    .on_click(ctx.callback(move |_| message(Action::Profile(pid))))
-                    .content(
-                        TextBlock::new()
-                            .text(label)
-                            .text_wrapping(TextWrapping::Wrap),
+                health::process_button(
+                    health::ranking_row(
+                        &pid.to_string(),
+                        &display_output(&process.command),
+                        &process.value(),
+                        false,
                     ),
+                    format!("Profile {label}"),
+                    ready,
+                    ctx.callback(move |_| message(Action::Profile(pid, owner.clone()))),
+                ),
             ));
         }
     }
@@ -741,6 +762,15 @@ impl TerminalApp {
         self.diagnostics_layout(content, "triage", panel, width)
     }
 
+    pub(super) fn triage_profile_back(&self) -> Option<Message> {
+        let report = self.triage.profile_return.as_ref()?.upgrade()?;
+        let source = self.triage.profile_source?;
+        (self.flame_graph.open
+            && self.profile_connection() == Some(source)
+            && Arc::ptr_eq(&report, self.triage.report_source()?))
+        .then(|| message(Action::Open))
+    }
+
     pub(super) fn triage_action(&mut self, action: Action, ctx: &ComponentContext<Self>) {
         if matches!(action, Action::OpenRouterComparison) {
             if self.triage.pending.is_none()
@@ -761,10 +791,14 @@ impl TerminalApp {
             }
             return;
         }
-        if let Action::Profile(pid) = action {
-            if let Some(source) = self.triage.profile_source
-                && self.triage.pending.is_none()
-                && self.triage.comparison.is_none()
+        if let Action::Profile(pid, owner) = action {
+            if let Some((current, _, _)) = self.triage.report_selection()
+                && let Some(report) = owner.upgrade()
+                && Arc::ptr_eq(current, &report)
+                && let Some(source) = self.triage.profile_source
+                && self.triage.resource == TriageResource::Cpu
+                && self.profile_connection() == Some(source)
+                && self.flame_graph.pending.is_none()
                 && self
                     .triage
                     .busy_processes
@@ -772,6 +806,7 @@ impl TerminalApp {
                     .any(|process| process.pid == pid)
             {
                 self.show_triage_process_profile(source, pid);
+                self.triage.profile_return = Some(owner);
             }
             return;
         }

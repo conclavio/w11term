@@ -798,7 +798,7 @@ fn ranked_process(process: &Process, amount: u64) -> RankedProcess {
     }
 }
 
-fn ranking_row(pid: &str, name: &str, value: &str, header: bool) -> View {
+pub(super) fn ranking_row(pid: &str, name: &str, value: &str, header: bool) -> View {
     let cell = |column, text: &str| {
         let cell = TextBlock::new()
             .grid_column(column)
@@ -835,6 +835,27 @@ fn ranking_row(pid: &str, name: &str, value: &str, header: bool) -> View {
                 .column_spacing(4.0)
                 .children((cell(0, pid), cell(1, name), cell(2, value))),
         )
+}
+
+pub(super) fn process_button(
+    content: View,
+    label: String,
+    enabled: bool,
+    click: windows_reactor::Callback<()>,
+) -> View {
+    Grid::new().children((
+        content,
+        Button::new()
+            .automation_name(&label)
+            .style(ButtonStyle::Subtle)
+            .is_enabled(enabled)
+            .horizontal_alignment(HorizontalAlignment::Stretch)
+            .vertical_alignment(VerticalAlignment::Stretch)
+            .padding(Thickness::xy(0.0, 0.0))
+            .on_click(click)
+            .content("")
+            .tooltip_with(title_tools::below(label)),
+    ))
 }
 
 fn process_ranking(
@@ -905,22 +926,16 @@ fn process_ranking(
                 let label = format!("Inspect {metric} process {} · PID {}", row.name, row.pid);
                 KeyedView::new(
                     key,
-                    Grid::new().children((
+                    process_button(
                         content,
-                        Button::new()
-                            .automation_name(&label)
-                            .style(ButtonStyle::Subtle)
-                            .horizontal_alignment(HorizontalAlignment::Stretch)
-                            .vertical_alignment(VerticalAlignment::Stretch)
-                            .padding(Thickness::xy(0.0, 0.0))
-                            .on_click(ctx.callback(move |_| {
-                                Message::Health(Action::Processes(process_list::Action::Details(
-                                    process_list::details::Action::Ranked(target),
-                                )))
-                            }))
-                            .content("")
-                            .tooltip_with(title_tools::below(label)),
-                    )),
+                        label,
+                        true,
+                        ctx.callback(move |_| {
+                            Message::Health(Action::Processes(process_list::Action::Details(
+                                process_list::details::Action::Ranked(target),
+                            )))
+                        }),
+                    ),
                 )
             })),
         )

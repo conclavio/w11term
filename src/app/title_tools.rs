@@ -215,7 +215,10 @@ impl TerminalApp {
             return Some(self.packet_capture.back_message(self.health_capture_back()));
         }
         if self.flame_graph.open {
-            return Some(self.flame_graph.back_message(self.health_capture_back()));
+            let parent = self
+                .health_capture_back()
+                .or_else(|| self.triage_profile_back());
+            return Some(self.flame_graph.back_message(parent));
         }
         if self.triage.open {
             return Some(self.triage.back_message());

@@ -15,12 +15,23 @@ pub(super) struct Process {
 }
 
 impl Process {
+    pub(super) fn column(&self) -> &'static str {
+        match self.source {
+            Source::Interval => "Peak CPU",
+            Source::Snapshot => "top CPU",
+        }
+    }
+
+    pub(super) fn value(&self) -> String {
+        format!("{:.1}%", self.cpu)
+    }
+
     pub(super) fn cpu_label(&self) -> String {
         let measurement = match self.source {
             Source::Interval => "peak CPU",
             Source::Snapshot => "CPU in top snapshot",
         };
-        format!("{:.1}% {measurement}", self.cpu)
+        format!("{} {measurement}", self.value())
     }
 }
 
@@ -189,6 +200,8 @@ mod tests {
         assert_eq!(processes[0].pid.get(), 42);
         assert_eq!(processes[0].command, "two words");
         assert_eq!(processes[0].cpu_label(), "110.0% peak CPU");
+        assert_eq!(processes[0].column(), "Peak CPU");
+        assert_eq!(processes[0].value(), "110.0%");
         assert_eq!(processes[1].cpu_label(), "3.0% peak CPU");
     }
 
@@ -211,6 +224,8 @@ mod tests {
         assert_eq!(processes[0].pid.get(), 42);
         assert_eq!(processes[0].command, "two words");
         assert_eq!(processes[0].cpu_label(), "120.3% CPU in top snapshot");
+        assert_eq!(processes[0].column(), "top CPU");
+        assert_eq!(processes[0].value(), "120.3%");
         assert_eq!(processes[1].pid.get(), 80);
         assert_eq!(parse_top(complete_lines(output, false))[0].pid.get(), 33);
     }
