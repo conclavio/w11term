@@ -1,5 +1,8 @@
 use super::*;
-use crate::app::openrouter_assistance::clip;
+use crate::app::openrouter_assistance::{
+    clip,
+    cpu_comparison::{Ranking, Source as ReviewSource},
+};
 use std::fmt::Write as _;
 use w11term::cpu_profile::{Change, Comparison, FilteredComparison, HotspotSort};
 
@@ -275,7 +278,7 @@ impl ViewState {
         }
     }
 
-    pub(super) fn openrouter_preview(&self) -> Option<String> {
+    pub(super) fn openrouter_preview(&self) -> Option<(String, ReviewSource)> {
         if let Some(paths) = &self.call_paths {
             return paths.openrouter_preview();
         }
@@ -299,7 +302,9 @@ impl ViewState {
             matches.len(),
             comparison.changes().len(),
         );
+        let mut source = ReviewSource::new(Ranking::Stack(Arc::downgrade(comparison)));
         write_preview_stack(&mut preview, comparison, selected_change, 2048);
+        source.tag(&mut preview, selected);
         if matches.len() > 1 {
             preview.push_str("\nOther matching stacks by absolute change in sample share\n");
             for &id in matches
@@ -308,13 +313,14 @@ impl ViewState {
                 .take(REVIEW_OTHER_ROWS)
             {
                 write_preview_stack(&mut preview, comparison, &comparison.changes()[id], 768);
+                source.tag(&mut preview, id);
             }
             let omitted = matches.len().saturating_sub(REVIEW_OTHER_ROWS + 1);
             if omitted > 0 {
                 let _ = writeln!(preview, "{omitted} additional matching stacks omitted.");
             }
         }
-        Some(preview)
+        Some((preview, source))
     }
 
     pub fn fields(
@@ -647,17 +653,84 @@ fn metric_detail(
     )
 }
 
+impl ViewState {
+    fn reviewed_position(&self, ranking: &Ranking, index: usize) -> Option<usize> {
+        if let Some(paths) = &self.call_paths {
+            let current = paths.comparison()?;
+            if let Ranking::Caller(expected) = ranking
+                && expected.ptr_eq(&Arc::downgrade(current))
+                && index < current.changes().len()
+            {
+                return Some(index);
+            }
+        } else if self.symbols.open {
+            let current = self.symbols.results.as_ref()?;
+            if let Ranking::Symbol(expected) = ranking
+                && expected.ptr_eq(&Arc::downgrade(current))
+                && index < current.changes().len()
+            {
+                return Some(index);
+            }
+        } else if let Ranking::Stack(expected) = ranking
+            && expected.ptr_eq(&Arc::downgrade(self.results.comparison()))
+        {
+            return self.results.indices().binary_search(&index).ok();
+        }
+        None
+    }
+
+    fn inspect_change(&mut self, ranking: &Ranking, index: usize) {
+        let Some(position) = self.reviewed_position(ranking, index) else {
+            return;
+        };
+        if let Some(paths) = &mut self.call_paths {
+            paths.focus_reviewed(position);
+        } else if self.symbols.open {
+            self.symbols.focus_reviewed(position);
+        } else {
+            self.page = position / PAGE_SIZE;
+            self.selected = Some(index);
+        }
+    }
+}
+
+impl Panel {
+    fn reviewing_changes(&self) -> bool {
+        self.open && self.pending.is_none() && self.capture.is_none() && self.inspection.is_none()
+    }
+
+    pub(in crate::app) fn has_reviewed_change(&self, ranking: &Ranking, index: usize) -> bool {
+        self.reviewing_changes()
+            && self
+                .comparison
+                .as_ref()
+                .and_then(|state| state.reviewed_position(ranking, index))
+                .is_some()
+    }
+
+    pub(in crate::app) fn inspect_reviewed_change(&mut self, ranking: &Ranking, index: usize) {
+        if self.reviewing_changes()
+            && let Some(state) = &mut self.comparison
+        {
+            state.inspect_change(ranking, index);
+        }
+    }
+}
+
 fn ranked_review<T>(
     mut preview: String,
+    ranking: Ranking,
     rows: &[T],
     selected: usize,
     [singular, plural]: [&str; 2],
     sort: HotspotSort,
     write_row: impl Fn(&mut String, &T, usize),
-) -> Option<String> {
+) -> Option<(String, ReviewSource)> {
+    let mut source = ReviewSource::new(ranking);
     let row = rows.get(selected)?;
     let _ = writeln!(preview, "\nSelected {singular}");
     write_row(&mut preview, row, 2048);
+    source.tag(&mut preview, selected);
     if rows.len() > 1 {
         let metric = match sort {
             HotspotSort::SelfSamples => "self",
@@ -667,20 +740,21 @@ fn ranked_review<T>(
             preview,
             "\nOther matching {plural} ranked by absolute change in {metric} sample share",
         );
-        for (_, row) in rows
+        for (index, row) in rows
             .iter()
             .enumerate()
             .filter(|(index, _)| *index != selected)
             .take(REVIEW_OTHER_ROWS)
         {
             write_row(&mut preview, row, 768);
+            source.tag(&mut preview, index);
         }
         let omitted = rows.len().saturating_sub(REVIEW_OTHER_ROWS + 1);
         if omitted > 0 {
             let _ = writeln!(preview, "{omitted} additional matching {plural} omitted.");
         }
     }
-    Some(preview)
+    Some((preview, source))
 }
 
 fn write_preview_name(output: &mut String, name: &str, limit: usize) {
@@ -796,7 +870,9 @@ mod tests {
             "lookup",
             HotspotSort::Inclusive,
         )));
-        let symbol_preview = state.openrouter_preview().unwrap();
+        let (symbol_preview, symbol_source) = state.openrouter_preview().unwrap();
+        assert!(symbol_preview.contains("[symbol:1]"));
+        assert_eq!(state.reviewed_position(&symbol_source.ranking, 0), Some(0));
         assert!(symbol_preview.contains("Selected symbol\nlookup\n"));
         assert!(!symbol_preview.contains("caller-"));
         let (symbol, sort) = state.apply_caller_paths(call_paths::Action::Open).unwrap();
@@ -804,7 +880,19 @@ mod tests {
         state.set_caller_paths(call_paths::Results::compare(profiles, symbol, sort));
         state.apply_caller_paths(call_paths::Action::Page(true));
         state.apply_caller_paths(call_paths::Action::Query("unapplied query".into()));
-        let preview = state.openrouter_preview().unwrap();
+        let (preview, source) = state.openrouter_preview().unwrap();
+        assert!(preview.contains("[caller:17]"));
+        assert!(state.reviewed_position(&symbol_source.ranking, 0).is_none());
+        state.inspect_change(&source.ranking, 0);
+        assert!(
+            state
+                .openrouter_preview()
+                .unwrap()
+                .0
+                .contains("Selected caller path\nroot → caller-00-")
+        );
+        state.inspect_change(&source.ranking, 16);
+        assert_eq!(state.openrouter_preview().unwrap().0, preview);
         assert!(preview.len() < 16 * 1024);
         assert!(preview.contains("Selected caller path\nroot → caller-16-"));
         assert!(preview.contains("Symbol across all callers\nlookup\nSelf · Before 22 samples"));
@@ -836,7 +924,11 @@ mod tests {
         state.query = "typed but never applied".into();
         let comparison = state.results.comparison();
         let selected = &comparison.changes()[state.selected.unwrap()];
-        let preview = state.openrouter_preview().unwrap();
+        let (preview, source) = state.openrouter_preview().unwrap();
+        assert_eq!(
+            state.reviewed_position(&source.ranking, state.selected.unwrap()),
+            Some(PAGE_SIZE)
+        );
         assert!(preview.contains(&format!(
             "Selected stack\n{}\n{}",
             selected.stack(comparison),

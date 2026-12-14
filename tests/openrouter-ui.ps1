@@ -609,7 +609,7 @@ function Review-CpuComparison {
         if ($seed.Contains($excluded)) { throw "CPU review unexpectedly included '$excluded'" }
     }
     Confirm-NoRequest 6
-    $edited = $seed.Replace("`r`n", "`r").Replace("`n", "`r").Replace($stack, "worker${arrow}scan${arrow}[redacted leaf]")
+    $edited = $seed.Replace("`r`n", "`r").Replace("`n", "`r").Replace($stack, "worker${arrow}scan${arrow}[redacted leaf]").Replace('[stack:4]', '')
     Set-Field $preview $edited
     Click 'Review OpenRouter request'
     $null = Wait-Until 'the revised CPU evidence is ready to send' { Find-Element 'Send reviewed request' $button }
@@ -617,7 +617,25 @@ function Review-CpuComparison {
     [IO.File]::WriteAllText((Join-Path $State 'approved-cpu'), $edited.Replace("`r", "`n"))
     Click 'Send reviewed request'
     $null = Wait-Until 'the CPU response and original comparison remain visible' {
-        (Find-Element 'reviewed the CPU profile changes') -and (Find-Element $detail)
+        (Find-Element "Cited evidence${dot}2") -and (Find-Element $detail)
+    }
+    Set-Field 'Ask a follow-up' 'Keep the question while checking both stacks'
+    Set-NativeExpansion 'Cited evidence' $true
+    Click 'Inspect CPU stack 1'
+    $null = Wait-Until 'the other cited stack opens in the applied filter' {
+        Find-Element "Before 10 samples (10.00%)${dot}After 30 samples (37.50%)${dot}+27.50 pp"
+    }
+    Click 'Inspect CPU stack 2'
+    $null = Wait-Until 'the original stack and drafts survive citation inspection' {
+        (Find-Element $detail) -and
+            (Find-Element 'Filter changed call stacks' $edit).GetCurrentPattern($value).Current.Value -ceq 'unapplied-cpu-filter' -and
+            (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -ceq 'Keep the question while checking both stacks'
+    }
+    Set-Field 'Ask a follow-up' ''
+    Set-Field 'Filter changed call stacks' 'cold'
+    Click 'Apply filter'
+    $null = Wait-Until 'only a still-visible ranking can be inspected' {
+        !(Find-Element 'Inspect CPU stack 2' $button) -and (Find-Element "Cited evidence${dot}1")
     }
 }
 
@@ -643,7 +661,7 @@ function Review-CpuCallerComparison {
         if ($field -and $field.Current.IsEnabled) {
             $text = $field.GetCurrentPattern($value).Current.Value
             $lines = $text.Replace("`r`n", "`n").Replace("`r", "`n")
-            if ($lines.Contains("Selected symbol`nlookup`n$aggregate")) { $text }
+            if ($lines.Contains("Selected symbol`nlookup`n$aggregate") -and $text.Contains("[symbol:1]")) { $text }
         }
     }
     foreach ($excluded in @('unapplied-symbol-draft','unrelated','private callers',"app${arrow}")) {
@@ -686,7 +704,13 @@ function Review-CpuCallerComparison {
     [IO.File]::WriteAllText((Join-Path $State 'approved-cpu-callers'), $edited.Replace("`r", "`n"))
     Click 'Send reviewed request'
     $null = Wait-Until 'the caller review response and selected path remain visible' {
-        (Find-Element 'reviewed the CPU caller paths') -and (Find-Element $detail)
+        (Find-Element "Cited evidence${dot}1") -and (Find-Element $detail)
+    }
+    Set-NativeExpansion 'Cited evidence' $true
+    Click 'Inspect CPU caller 1'
+    $null = Wait-Until 'the first caller opens without applying the draft query' {
+        (Find-Element "Inclusive${dot}Before 10 samples (10.00%)${dot}After 30 samples (30.00%)${dot}+20.00 pp") -and
+            (Find-Element 'Exact CPU symbol for caller paths' $edit).GetCurrentPattern($value).Current.Value -ceq 'unapplied-path-draft'
     }
 }
 

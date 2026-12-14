@@ -314,6 +314,8 @@ fn serve(listener: TcpListener, directory: &Path) {
                 assert!(prompt.contains("quoted diagnostic evidence"));
                 assert!(prompt.contains("percentage-point deltas"));
                 assert!(prompt.contains("latency or absolute CPU time"));
+                assert!(prompt.contains("[stack:N]") && prompt.contains("[symbol:N]"));
+                assert!(text.contains("[stack:2]") && !text.contains("[stack:4]"));
             } else if index == 7 {
                 let expected = fs::read_to_string(directory.join("approved-cpu-callers")).unwrap();
                 assert_eq!(text, expected);
@@ -323,6 +325,7 @@ fn serve(listener: TcpListener, directory: &Path) {
                 let prompt = request["messages"][0]["content"].as_str().unwrap();
                 assert!(prompt.contains("quoted diagnostic evidence"));
                 assert!(prompt.contains("overlapping inclusive counts"));
+                assert!(prompt.contains("[caller:N]") && text.contains("[caller:1]"));
             } else if index == 8 {
                 let expected = fs::read_to_string(directory.join("approved-packets")).unwrap();
                 assert_eq!(text, expected);
@@ -531,11 +534,11 @@ fn serve(listener: TcpListener, directory: &Path) {
             ),
             6 => (
                 "200 OK",
-                json!({"choices": [{"message": {"content": "reviewed the CPU profile changes"}}]}),
+                json!({"choices": [{"message": {"content": "Review [stack:1] [stack:2] [stack:2] [stack:3] [stack:4] [symbol:1] [stack:01]"}}]}),
             ),
             7 => (
                 "200 OK",
-                json!({"choices": [{"message": {"content": "reviewed the CPU caller paths"}}]}),
+                json!({"choices": [{"message": {"content": "Review [caller:1] [caller:1] [stack:2] [symbol:1] [caller:4]"}}]}),
             ),
             8 => (
                 "200 OK",

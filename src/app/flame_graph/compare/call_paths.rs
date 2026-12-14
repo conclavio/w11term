@@ -93,7 +93,12 @@ impl ViewState {
         self.comparison()?.changes().get(self.selected)?.frame_ids()[side]
     }
 
-    pub(super) fn openrouter_preview(&self) -> Option<String> {
+    pub(super) fn focus_reviewed(&mut self, index: usize) {
+        self.page = index / PAGE_SIZE;
+        self.selected = index;
+    }
+
+    pub(super) fn openrouter_preview(&self) -> Option<(String, ReviewSource)> {
         let result = self.comparison()?;
         let symbol = result.display_symbol(result.changes().get(self.selected)?);
         let [before, after] = result.totals();
@@ -119,6 +124,7 @@ impl ViewState {
         }
         ranked_review(
             preview,
+            Ranking::Caller(Arc::downgrade(result)),
             result.changes(),
             self.selected,
             ["caller path", "caller paths"],

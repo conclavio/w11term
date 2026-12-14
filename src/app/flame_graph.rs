@@ -1149,9 +1149,9 @@ impl TerminalApp {
                     }
                     compare::Action::OpenRouter => {
                         if panel.open
-                            && let Some(evidence) = view.openrouter_preview()
+                            && let Some((evidence, source)) = view.openrouter_preview()
                         {
-                            self.review_cpu_comparison_with_openrouter(evidence, ctx);
+                            self.review_cpu_comparison_with_openrouter(evidence, source, ctx);
                         }
                     }
                     compare::Action::Export => {

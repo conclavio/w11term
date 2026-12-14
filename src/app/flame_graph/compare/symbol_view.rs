@@ -149,7 +149,12 @@ impl ViewState {
             .is_none_or(|results| !results.matches_query(&self.query))
     }
 
-    pub(super) fn openrouter_preview(&self) -> Option<String> {
+    pub(super) fn focus_reviewed(&mut self, index: usize) {
+        self.page = index / PAGE_SIZE;
+        self.selected = Some(index);
+    }
+
+    pub(super) fn openrouter_preview(&self) -> Option<(String, ReviewSource)> {
         let results = self.results.as_ref()?;
         let [before, after] = results.totals();
         let scope = if results.matches_query("") {
@@ -165,6 +170,7 @@ impl ViewState {
         );
         ranked_review(
             preview,
+            Ranking::Symbol(Arc::downgrade(results)),
             results.changes(),
             self.selected?,
             ["symbol", "symbols"],

@@ -18,6 +18,7 @@ mod citations;
 mod command;
 mod context;
 mod cpu;
+pub(super) mod cpu_comparison;
 mod find;
 mod health_interval;
 mod library;
@@ -87,6 +88,7 @@ pub enum Action {
     InspectCpu(cpu::Citation),
     AttachCpu(cpu::Target),
     InspectOutput(output::Target),
+    InspectCpuChange(cpu_comparison::Citation),
     InspectComparedLog(log_comparison::Citation),
     AttachLogChange(log_comparison::Target),
     InspectSyscall(syscalls::Citation),
@@ -259,6 +261,7 @@ enum Evidence {
         pane: Option<(u64, u64)>,
         text: String,
     },
+    CpuComparison(cpu_comparison::Source, String),
     LogComparison(log_comparison::Source, String),
     Text(String),
     Command {
@@ -292,6 +295,7 @@ impl Evidence {
                 .ok_or("That CPU profile frame is unavailable."),
             Self::Text(text)
             | Self::LogEntry { text, .. }
+            | Self::CpuComparison(_, text)
             | Self::LogComparison(_, text)
             | Self::Report(_, text)
             | Self::Interval(_, _, text)
@@ -440,6 +444,7 @@ pub(super) struct PageState {
     interval_source: Option<health_interval::Source>,
     syscall_source: Option<syscalls::Source>,
     compared_logs: Option<log_comparison::Source>,
+    cpu_comparison: Option<cpu_comparison::Source>,
     cpu_source: Option<cpu::Source>,
     log_source: Option<u64>,
     output_source: Option<output::Source>,
@@ -797,9 +802,14 @@ impl TerminalApp {
     pub(super) fn review_cpu_comparison_with_openrouter(
         &mut self,
         evidence: String,
+        source: cpu_comparison::Source,
         ctx: &ComponentContext<Self>,
     ) {
-        self.show_openrouter(Task::CpuComparison, Evidence::Text(evidence), ctx);
+        self.show_openrouter(
+            Task::CpuComparison,
+            Evidence::CpuComparison(source, evidence),
+            ctx,
+        );
     }
 
     pub(super) fn review_packet_comparison_with_openrouter(
@@ -959,6 +969,10 @@ impl TerminalApp {
         page.source_tab = match &mut evidence {
             Evidence::CpuProfile(profile, _) => {
                 page.cpu_source = Some(cpu::Source::new(profile));
+                None
+            }
+            Evidence::CpuComparison(source, _) => {
+                page.cpu_comparison = Some(source.clone());
                 None
             }
             Evidence::LogComparison(source, _) => {
@@ -1178,6 +1192,10 @@ impl TerminalApp {
             }
             Action::AttachLogChange(target) => {
                 self.attach_log_change(*target);
+                return;
+            }
+            Action::InspectCpuChange(citation) => {
+                self.inspect_cpu_change(*citation);
                 return;
             }
             Action::InspectComparedLog(citation) => {
