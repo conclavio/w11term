@@ -11504,7 +11504,12 @@ async fn native_ssh_health_interval_opens_logs_on_the_matching_pane() {
     .unwrap();
     fs::write(
         root.join("log-history-journal-window-2"),
-        "2026-01-01T00:07:40+0000 range endpoint event\n",
+        concat!(
+            "2026-01-01T00:07:40+0000 range endpoint event\n",
+            "undated continuation\n",
+            "2026-01-01T00:07:30.600+0000 before the spike\n",
+            "2026-01-01T00:07:30.900+0000 after the spike\n",
+        ),
     )
     .unwrap();
     let container = json!({"ID":selected,"Names":"web","Image":"nginx","State":"running","Status":"Up","Ports":""});

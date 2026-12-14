@@ -219,7 +219,14 @@ impl TerminalApp {
         } else {
             "SSH log snapshot"
         };
-        let content = doc.view("SSH log", "Empty log", false, None, ctx);
+        let content = doc.view(
+            "SSH log",
+            "Empty log",
+            false,
+            None,
+            self.interval_log_times(),
+            ctx,
+        );
         let view = doc.search_id;
         let back = self.reviewing_interval_log().then(|| {
             (

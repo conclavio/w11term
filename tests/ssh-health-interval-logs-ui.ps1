@@ -105,6 +105,19 @@ try {
     $null = Wait-Until 'the exact interval query uses the recorded boot and includes the last second' {
         (Find-Element $bootLabel) -and (Read-DisplayedHealthLog $window) -like '*range endpoint event*'
     }
+    $nearest = 'Find nearest log entry' + [char]0x2026
+    $selectedTime = [DateTimeOffset]::Parse('2026-01-01T00:07:30.700Z').ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss.fff zzz', $invariant)
+    $baselineTime = [DateTimeOffset]::Parse('2026-01-01T00:07:40.700Z').ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss.fff zzz', $invariant)
+    Open-LogMenu "Selected sample${dot}$selectedTime" $nearest
+    $null = Wait-Until 'the closest event precedes the selected sample in the reversed range' {
+        (Find-Element 'Showing line 3') -and (Find-Element "100 ms before sample${dot}10.1 s before baseline")
+    }
+    Open-LogMenu "Pinned baseline${dot}$baselineTime" $nearest
+    $null = Wait-Until 'the pinned baseline uses the nearest event across the whole document' {
+        (Find-Element 'Showing line 1') -and (Find-Element "9.3 s after sample${dot}700 ms before baseline")
+    }
+    Click-Interval 'Back in log'
+    $null = Wait-Until 'local history restores the first jump' { Find-Element 'Showing line 3' }
     Click-Interval 'Back to interval'
     $null = Wait-CheckBox 'Full range' On
     $null = Wait-Until 'returning keeps the reverse order, pin and gaps' {

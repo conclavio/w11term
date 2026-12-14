@@ -177,13 +177,19 @@ impl Snapshot {
     pub(super) fn page_at_time(
         &self,
         time: DateTime<Utc>,
+        nearest: bool,
         cancel: &TransferCancel,
     ) -> Result<(usize, Page)> {
         let index = self
             .index
             .lock()
             .map_err(|_| anyhow::anyhow!("Log index unavailable"))?;
-        let (line, _) = time_lookup::find_entry(&mut index.reader()?, time, cancel)?;
+        let mut reader = index.reader()?;
+        let (line, _) = if nearest {
+            time_lookup::find_nearest_entry(&mut reader, time, cancel)?
+        } else {
+            time_lookup::find_entry(&mut reader, time, cancel)?
+        };
         let page = read_page(&index, line.saturating_sub(log_text::LINE_CONTEXT), cancel)?;
         Ok((line, page))
     }

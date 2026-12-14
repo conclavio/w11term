@@ -353,6 +353,12 @@ pub struct Inspection {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::app::health) struct LogTimes {
+    pub selected: DateTime<chrono::Utc>,
+    pub baseline: Option<DateTime<chrono::Utc>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct IntervalReview {
     inspection: Inspection,
     sources: timeline::Sources,
@@ -833,6 +839,33 @@ impl TerminalApp {
                 loaded.return_range = None;
             }
         }
+    }
+
+    pub(in crate::app::health) fn interval_log_times(&self) -> Option<LogTimes> {
+        let saved::ViewState::History(State::Ready {
+            loaded, inspection, ..
+        }) = self.health.log_inspection.as_ref()?
+        else {
+            return None;
+        };
+        let at = |index| {
+            Some(
+                loaded
+                    .doc
+                    .window
+                    .intervals()
+                    .nth(index)?
+                    .1?
+                    .last_sampled_at?
+                    .to_utc(),
+            )
+        };
+        let selected = at(inspection.selected)?;
+        let baseline = inspection
+            .baseline
+            .and_then(at)
+            .filter(|&time| time != selected);
+        Some(LogTimes { selected, baseline })
     }
 
     pub(in crate::app) fn owns_interval_log(&self, expected: &Arc<()>) -> bool {

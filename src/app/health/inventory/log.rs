@@ -14,6 +14,8 @@ mod bookmark_report;
 mod bookmarks;
 mod disk;
 mod export;
+mod interval;
+use crate::app::health::resource_history::saved_view::LogTimes;
 mod live_filter;
 mod navigation;
 mod occurrences;
@@ -138,7 +140,7 @@ impl Lines {
                 Ok(PageRead::TimeEntry { line, page: None })
             }
             Self::Indexed(index) => {
-                let (line, page) = index.page_at_time(time, cancel)?;
+                let (line, page) = index.page_at_time(time, false, cancel)?;
                 Ok(PageRead::TimeEntry {
                     line,
                     page: Some(page),
@@ -182,6 +184,7 @@ pub enum Action {
     GoToLine,
     TimeInput(String),
     GoToTime,
+    NearestSample(DateTime<Utc>),
     Page(bool),
     Boundary(bool),
     Back,
@@ -1007,6 +1010,22 @@ impl Document {
                     Err(error) => self.page_error = Some(error),
                 }
             }
+            Action::NearestSample(time)
+                if self.search.is_none()
+                    && self.page_request.is_none()
+                    && self.follow.is_none()
+                    && !self.results.visible =>
+            {
+                if let Some(index) = self.snapshot.index().cloned() {
+                    self.request_page(movement, ctx, move |cancel| {
+                        let (line, page) = index.page_at_time(time, true, cancel)?;
+                        Ok(PageRead::TimeEntry {
+                            line,
+                            page: Some(page),
+                        })
+                    });
+                }
+            }
             Action::GoToTime if self.search.is_none() && self.page_request.is_none() => {
                 match log_text::parse_time(&self.time_input) {
                     Ok(time) => {
@@ -1135,6 +1154,7 @@ impl Document {
         empty: &str,
         save_allowed: bool,
         live_tools: Option<&TerminalApp>,
+        times: Option<LogTimes>,
         ctx: &ViewContext<TerminalApp>,
     ) -> Vec<KeyedView> {
         let dispatch = || {
@@ -1513,16 +1533,19 @@ impl Document {
         }
         let edit_time = dispatch();
         let jump_time = dispatch();
-        body.push(KeyedView::new(
-            "log-time",
-            log_text::time_navigation(
-                crate::input::HEALTH_LOG_TIME_TAG,
-                &self.time_input,
-                self.search.is_none() && self.page_request.is_none(),
-                ctx.callback(move |text| edit_time(Action::TimeInput(text))),
-                ctx.callback(move |_| jump_time(Action::GoToTime)),
-            ),
-        ));
+        let times = times.filter(|_| self.snapshot.index().is_some() && self.follow.is_none());
+        let navigation = log_text::time_navigation(
+            crate::input::HEALTH_LOG_TIME_TAG,
+            &self.time_input,
+            self.search.is_none() && self.page_request.is_none(),
+            ctx.callback(move |text| edit_time(Action::TimeInput(text))),
+            ctx.callback(move |_| jump_time(Action::GoToTime)),
+        );
+        let navigation = match times {
+            Some(times) => self.with_sample_times(navigation, times, ctx),
+            None => navigation,
+        };
+        body.push(KeyedView::new("log-time", navigation));
         if let Some(status) = self
             .page_error
             .as_deref()
@@ -1534,6 +1557,9 @@ impl Document {
                 "log-page-status",
                 caption(&format!("Showing line {}", self.snapshot.first + line + 1)),
             ));
+            if let Some(offset) = times.and_then(|times| self.sample_offset(line, times)) {
+                body.push(KeyedView::new("log-sample-offset", caption(&offset)));
+            }
         }
         if let Some(line) = self.copyable_line() {
             let mut row = vec![KeyedView::new(

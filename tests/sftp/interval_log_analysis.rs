@@ -14,7 +14,7 @@ async fn native_health_history_journal_analysis_round_trip() {
         ("log-history-journal-windows", scope),
         (
             "log-history-journal-window-0",
-            "first event\nprivate-marker nearby event\nworker stalled\nworker recovered\n",
+            "2026-01-01T00:07:30.050Z first event\nprivate-marker nearby event\nworker stalled\nworker recovered\n",
         ),
         ("log-history-trace", ""),
         ("pty-trace", ""),

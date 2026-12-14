@@ -498,6 +498,7 @@ impl Ready {
             "No log entries in this snapshot",
             export_idle,
             None,
+            None,
             ctx,
         ));
         StackPanel::new().spacing(5.0).keyed_children(rows)

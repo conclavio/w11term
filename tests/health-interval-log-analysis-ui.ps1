@@ -145,6 +145,13 @@ try {
         (Find-Element 'SSH log snapshot') -and (Find-Element 'Ask a follow-up' $edit) -and
             (Read-DisplayedHealthLog $window) -like '*worker stalled*' -and !(Find-Element 'Cited evidence')
     }
+    $stamp = [DateTimeOffset]::Parse('2026-01-01T00:07:30.400Z').ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss.fff zzz', [Globalization.CultureInfo]::InvariantCulture)
+    Invoke-Button (Get-ScrollableMenuAction ('Find nearest log entry' + [char]0x2026) "Selected sample${dot}$stamp" -VisibleItem)
+    $null = Wait-Until 'the analysis snapshot can jump locally without changing the draft' {
+        $field = Find-Element 'Ask a follow-up' $edit
+        (Find-Element 'Showing line 1') -and (Find-Element '350 ms before sample') -and
+            $field -and $field.GetCurrentPattern($value).Current.Value -ceq 'Keep the question'
+    }
     Set-Field 'Log line number' '4'
     Click 'Go to line'
     Click 'Attach log line 4 to follow-up'
