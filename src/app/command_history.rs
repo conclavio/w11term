@@ -16,7 +16,7 @@ pub(super) mod navigation;
 mod pages;
 mod visible;
 pub use compare::Request as CompareRequest;
-pub use visible::RunComparison;
+pub use visible::{ReferenceAction, RunComparison};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct OutputCapture {

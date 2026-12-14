@@ -95,6 +95,7 @@ pub(super) fn earlier_menu(
 
 pub(super) struct Panel {
     request: Arc<()>,
+    back_to_search: bool,
     reference: OutputCapture,
     selected: OutputCapture,
     before: String,
@@ -187,7 +188,13 @@ impl TerminalApp {
                         id: previous.id,
                     },
                 };
-                self.start_history_comparison(page, reference, OutputCapture { pane, link }, ctx);
+                self.start_history_comparison(
+                    page,
+                    reference,
+                    OutputCapture { pane, link },
+                    history.window_search.is_some(),
+                    ctx,
+                );
             }
             Request::Show {
                 reference,
@@ -197,7 +204,13 @@ impl TerminalApp {
                 && history.comparison.is_none()
                 && self.history_reference == Some(reference) =>
             {
-                self.start_history_comparison(page, reference, capture, ctx);
+                self.start_history_comparison(
+                    page,
+                    reference,
+                    capture,
+                    history.window_search.is_some(),
+                    ctx,
+                );
             }
             Request::Back(request) => {
                 if let Some(history) = self.current_history_comparison(page, &request) {
@@ -249,6 +262,7 @@ impl TerminalApp {
         page: TabId,
         reference: OutputCapture,
         capture: OutputCapture,
+        back_to_search: bool,
         ctx: &ComponentContext<Self>,
     ) {
         let Some(before) = self.capture_output(reference) else {
@@ -260,6 +274,7 @@ impl TerminalApp {
         let request = Arc::new(());
         let panel = Panel {
             request: Arc::clone(&request),
+            back_to_search,
             reference,
             selected: capture,
             before: self.capture_heading(reference, &before),
@@ -506,7 +521,7 @@ impl TerminalApp {
                                 .font_size(24.0)
                                 .text_wrapping(TextWrapping::Wrap)
                                 .text("Command output differences"),
-                            if history.window_search.is_some() {
+                            if panel.back_to_search && history.window_search.is_some() {
                                 Button::new()
                                     .grid_column(1)
                                     .on_click(ctx.callback(move |_| {

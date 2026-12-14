@@ -46,6 +46,16 @@ try {
     Click 'Use output as reference'
     $referenceHeading = "Reference${dot}History before${dot}Pane $before${dot}Capture $beforeCommand${dot}exit 5${dot}check result"
     Wait-ForHistoryText "the selected earlier capture becomes '$referenceHeading'" { Find-Element $referenceHeading }
+    Click 'Return to pane'
+    Wait-Focus $before
+    Run-Palette 'Clear command output reference'
+    Wait-ForHistoryText 'the shared reference clears from the source pane' {
+        Find-Element 'Cleared the command output reference.'
+    }
+    Run-Palette 'Use command output in view as reference'
+    Wait-ForHistoryText 'the reference is the visible result on the first host' {
+        Find-Element "Command output reference${dot}Pane $before${dot}Capture $beforeCommand"
+    }
 
     $after = (Control @('open','--profile','History after','--activate')).pane
     Wait-Focus $after
@@ -83,6 +93,13 @@ try {
         Click 'Return to pane'
         Wait-Focus $after
     }
+    Run-Palette 'Compare command in view with reference'
+    Wait-ForHistoryText 'comparing earlier runs left the other host as reference' {
+        (Find-Element 'Command output differences') -and (Find-Element $referenceHeading) -and
+            (Find-Element "Removed line 2${dot}old result") -and (Find-Element "Added line 2${dot}new result")
+    }
+    Click 'Return to pane'
+    Wait-Focus $after
     Run-Palette ('Find command history' + $ellipsis)
     Wait-PickerEditor 'Search commands across panes' 'the window history search'
     $field = Find-Element 'Search commands across panes' $edit
@@ -287,6 +304,8 @@ try {
         !(Find-OwnedDialog 'Choose a local file to compare') -and $menu -and $menu.Current.IsEnabled -and
             (Find-Element "Selected, check result$($dot)exit 0" $button) -and !(Find-Element 'Close comparison' $button)
     }
+} catch {
+    throw "$($_.Exception.Message) at $($_.ScriptStackTrace)"
 } finally {
     Close-FixtureApp $app
 }
