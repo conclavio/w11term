@@ -56,6 +56,7 @@ async fn native_syscall_capture_reviews_stops_and_opens_the_verified_trace() {
         started.to_str().unwrap(),
     )
     .unwrap();
+    capture_process_fixture(remote.path());
     drive_mixed_gui("syscall-capture-ui.ps1", &ssh, state.path());
     let request = fs::read_to_string(started).unwrap();
     assert!(request.starts_with("capture 30 1048576 64 'all' '/home/test' '/bin/sh'"));

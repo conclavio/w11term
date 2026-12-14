@@ -137,7 +137,18 @@ try {
     Run-Palette 'Syscall trace viewer'
     Click ('Capture over SSH' + [char]0x2026)
     Select-NativeComboItem 'Syscall capture target' 'Attach to PID'
-    Set-Field 'Linux process ID' '42'
+    Set-Field 'Linux process ID' '817'
+    Click 'Find Linux process'
+    Set-Field 'Filter Linux processes' '42'
+    $null = Wait-Until 'PID search excludes a different process' {
+        !(Find-Element "Select PID 817${dot}daemon" $button) -and
+            (Find-Element "Select PID 42${dot}worker" $button)
+    }
+    Click "Select PID 42${dot}worker"
+    $null = Wait-Until 'picking the running process updates the trace draft' {
+        (Read-Field 'Linux process ID') -eq '42' -and !(Find-Element 'Filter Linux processes') -and
+            !(Find-Element $saveLabel $button)
+    }
     Set-Field 'Time limit (seconds)' '7'
     $null = Wait-Until 'review stays visible while editing the time limit' {
         Find-Element 'Review syscall capture' $button -Visible

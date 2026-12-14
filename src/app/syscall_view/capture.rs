@@ -33,6 +33,7 @@ pub enum Action {
     Back(TabId),
     Select(TabId, Connection),
     Attach(TabId, bool),
+    Processes(TabId, capture_process::Action),
     Edit(TabId, Field, String),
     Preset(TabId, usize),
     SettingsFile(TabId, SettingsFile),
@@ -43,6 +44,7 @@ pub enum Action {
 }
 
 pub enum Outcome {
+    Processes(capture_process::Picker),
     Reviewed(Connection, Box<SyscallCapturePlan>),
     Destination(PathBuf),
     Saved(SyscallCapture, Result<Arc<Trace>, String>),
@@ -170,6 +172,8 @@ pub(super) struct ViewState {
     inputs: Inputs,
     source: Option<Connection>,
     health_process: Option<(NonZeroU32, u64)>,
+    picked_process: Option<(NonZeroU32, u64)>,
+    picker: Option<capture_process::Picker>,
     scroll_revision: u64,
     review: Option<Review>,
     stop: Option<SyscallCaptureStop>,
@@ -215,16 +219,18 @@ impl TerminalApp {
             .collect()
     }
 
-    fn target_for_syscall_capture(&self, source: Connection) -> anyhow::Result<TriageTarget> {
-        let live = self
-            .tab_for_pane(source.pane)
+    fn syscall_source_session(&self, source: Connection) -> anyhow::Result<&Session> {
+        self.tab_for_pane(source.pane)
             .and_then(|tab| self.tabs.get(tab))
             .and_then(|tab| match &tab.page {
-                Page::Terminal(live) => Some(live),
+                Page::Terminal(live) => Some(live.session.as_ref()),
                 _ => None,
             })
-            .context("The selected SSH pane is closed")?;
-        let target = live.session.triage_target()?;
+            .context("The selected SSH pane is closed")
+    }
+
+    fn target_for_syscall_capture(&self, source: Connection) -> anyhow::Result<TriageTarget> {
+        let target = self.syscall_source_session(source)?.triage_target()?;
         anyhow::ensure!(
             target.connection_generation() == source.generation,
             "The selected SSH connection changed. Select it and review again."
@@ -252,16 +258,19 @@ impl TerminalApp {
                     && page.capture.health_process.is_none()
                     && page.capture.source != Some(source)
                 {
+                    page.capture.clear_pid();
                     page.capture.source = Some(source);
                     page.capture.review = None;
                     page.status = None;
                 }
             }
+            Action::Processes(tab, action) => self.syscall_process_picker(tab, action, ctx),
             Action::Attach(tab, attach) => {
                 if let Some(page) = self.syscall_capture_input(tab)
                     && page.capture.health_process.is_none()
                     && page.capture.inputs.attach != attach
                 {
+                    page.capture.clear_pid();
                     page.capture.inputs.attach = attach;
                     page.capture.review = None;
                     page.status = None;
@@ -274,6 +283,10 @@ impl TerminalApp {
                     let current = page.capture.inputs.field(field);
                     if *current != value {
                         *current = value;
+                        if matches!(field, Field::Pid) {
+                            page.capture.picked_process = None;
+                            page.capture.picker = None;
+                        }
                         page.capture.review = None;
                         page.status = None;
                     }
@@ -319,6 +332,9 @@ impl TerminalApp {
                     });
                 }
                 match result {
+                    Ok(Some(Outcome::Processes(picker))) => {
+                        page.capture.picker = Some(picker);
+                    }
                     Ok(Some(Outcome::Reviewed(source, plan))) => {
                         page.capture.scroll_revision = page.capture.scroll_revision.wrapping_add(1);
                         page.capture.review = Some(Review {
@@ -461,6 +477,62 @@ impl TerminalApp {
         });
     }
 
+    fn syscall_process_picker(
+        &mut self,
+        tab: TabId,
+        action: capture_process::Action,
+        ctx: &ComponentContext<Self>,
+    ) {
+        if self.tabs.active_id() != Some(tab) {
+            return;
+        }
+        let Some(page) = self.syscall_capture_input(tab) else {
+            return;
+        };
+        let form = &mut page.capture;
+        if !form.inputs.attach || form.health_process.is_some() {
+            return;
+        }
+        let Some(source) = form.source else {
+            return;
+        };
+        if !matches!(action, capture_process::Action::Toggle) {
+            if let Some(picker) = &mut form.picker
+                && let Some((pid, started)) = picker.apply(Some(source), action)
+            {
+                form.picked_process = Some((pid, started));
+                form.inputs.pid = pid.to_string();
+                form.picker = None;
+                form.review = None;
+                page.status = None;
+            }
+            return;
+        }
+        if form.picker.take().is_some() {
+            return;
+        }
+        form.review = None;
+        let target = self
+            .syscall_source_session(source)
+            .and_then(|session| session.health_target(source.generation));
+        let Some(page) = self.syscall_capture_input(tab) else {
+            return;
+        };
+        let target = match target {
+            Ok(target) => target,
+            Err(error) => {
+                page.status = Some(error.to_string());
+                return;
+            }
+        };
+        let ticket = page.begin("Reading Linux processes…");
+        run(ctx, tab, ticket, move || {
+            Ok(Some(Outcome::Processes(capture_process::Picker::load(
+                source, target,
+            )?)))
+        });
+    }
+
     fn review_syscall_capture(&mut self, tab: TabId, ctx: &ComponentContext<Self>) {
         let draft = self.syscall_capture_input(tab).and_then(|page| {
             page.capture.review = None;
@@ -483,12 +555,22 @@ impl TerminalApp {
                 return;
             }
         };
-        let health_process = page.capture.health_process;
+        let from_health = page.capture.health_process.is_some();
+        let expected = page.capture.health_process.or(page.capture.picked_process);
+        page.capture.picker = None;
         let ticket = page.begin("Reviewing the target and Linux tracing tools…");
         run(ctx, tab, ticket, move || {
             let plan = target.preview_syscall_capture_blocking(options)?;
-            if let Some((pid, started)) = health_process {
-                plan.verify_process(pid.get(), started)?;
+            if let Some((pid, started)) = expected {
+                anyhow::ensure!(
+                    plan.matches_process(pid.get(), started),
+                    "{}",
+                    if from_health {
+                        "This PID now belongs to a different process. Select a current process in SSH Health."
+                    } else {
+                        "This PID now belongs to a different process. Find the process again before tracing."
+                    }
+                );
             }
             Ok(Some(Outcome::Reviewed(source, Box::new(plan))))
         });
@@ -651,10 +733,15 @@ impl ViewState {
         }
     }
 
+    fn clear_pid(&mut self) {
+        self.picker = None;
+        self.picked_process = None;
+        self.inputs.pid.clear();
+    }
+
     fn back(&mut self) {
-        if self.health_process.take().is_some() {
-            self.inputs.pid.clear();
-        }
+        self.health_process = None;
+        self.clear_pid();
         self.open = false;
         self.review = None;
         self.stop = None;
@@ -789,11 +876,17 @@ impl ViewState {
         };
         if attach {
             if self.health_process.is_none() {
-                fields.push(input(
-                    "pid",
-                    "Linux process ID",
-                    Field::Pid,
+                fields.push(capture_process::editor(
                     &self.inputs.pid,
+                    TextBox::new().is_enabled(idle).on_text_changed(
+                        ctx.callback(move |value| message(Action::Edit(tab, Field::Pid, value))),
+                    ),
+                    self.picker
+                        .as_ref()
+                        .filter(|p| selected.is_some() && p.current(self.source)),
+                    idle && selected.is_some(),
+                    move |action| message(Action::Processes(tab, action)),
+                    ctx,
                 ));
             }
             fields.push(text("attach-note", "Tracing can slow the process and expose sensitive data. Stop or timeout detaches the tracer and leaves the process running. Linux must allow ptrace."));
@@ -990,6 +1083,19 @@ pub(super) fn text(key: &str, value: impl Into<String>) -> KeyedView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn leaving_a_trace_draft_discards_the_selected_process_and_keeps_the_duration() {
+        let mut state = ViewState::default();
+        state.inputs.attach = true;
+        state.inputs.pid = "42".into();
+        state.inputs.seconds = "9".into();
+        state.picked_process = Some((NonZeroU32::new(42).unwrap(), 77));
+        state.back();
+        assert!(state.inputs.pid.is_empty());
+        assert!(state.picked_process.is_none());
+        assert_eq!(state.inputs.seconds, "9");
+    }
 
     #[test]
     fn health_draft_never_retargets_and_back_discards_the_pid() {

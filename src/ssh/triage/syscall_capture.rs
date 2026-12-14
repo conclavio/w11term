@@ -182,13 +182,9 @@ pub struct Capture {
 }
 
 impl Plan {
-    /// A Health selection is older than this review. Never approve a reused PID.
-    pub fn verify_process(&self, pid: u32, started: u64) -> Result<()> {
-        ensure!(
-            self.options.target_pid == Some(pid) && process_start(&self.identity) == Some(started),
-            "This PID now belongs to a different process. Select a current process in SSH Health."
-        );
-        Ok(())
+    /// Compare the reviewed identity with an earlier process list selection.
+    pub fn matches_process(&self, pid: u32, started: u64) -> bool {
+        self.options.target_pid == Some(pid) && process_start(&self.identity) == Some(started)
     }
 }
 
