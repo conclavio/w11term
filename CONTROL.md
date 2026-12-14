@@ -4186,6 +4186,8 @@ When the plot is open, **Full range** includes the chosen pressure series in the
 
 Hover over any plot to see all the values for a column and the local time of its last sample. Click a column or use the interval picker to select it. The white underline marks the selection on each plot. **Use interval as baseline** adds a gold mark above that column.
 
+Drag with the left mouse button to select a full range. The first and last sampled columns in the direction of the drag become the baseline and selection. Missing columns between them stay visible. A shorter selection leaves any existing baseline in place. On the CPU heatmap the starting row chooses the core. The report updates on release and keeps your **Changes only** setting.
+
 Check **Full range** beside **Changes only** to include all columns between the pin and the selection, including both ends. The gold line spans the same range even when the selected interval is older. **Seen** counts measured values for that series out of all columns in the range. The table computes the median from recorded interval peaks, averages the two middle values for an even count, and gives the latest time for a tied maximum. Gaps stay out of the calculation. This describes the recorded peaks only. It cannot show how long a load lasted inside an interval.
 
 The table follows the plotted CPU, RAM, selected logical CPU, network interface and disk. **Changes only** keeps a row when its values differ or when the source is missing from some sampled intervals. A gap across the whole host affects coverage alone. The endpoint comparison below still shows differences between the two chosen columns. The Markdown export captures both views. Clearing the baseline resets both options.

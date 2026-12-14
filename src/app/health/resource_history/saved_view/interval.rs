@@ -55,8 +55,7 @@ pub(super) fn view(
                         .on_click(ctx.callback(move |_| {
                             Message::Health(Action::SavedHistoryInterval(
                                 visit.clone(),
-                                index,
-                                None,
+                                Pick::single(index),
                             ))
                         }))
                         .content("Jump to last OOM increase")
@@ -97,8 +96,7 @@ pub(super) fn view(
             index.map_or(Message::ControlIdle, |index| {
                 Message::Health(Action::SavedHistoryInterval(
                     interval_visit.clone(),
-                    index,
-                    None,
+                    Pick::single(index),
                 ))
             })
         }));
@@ -229,7 +227,9 @@ fn baseline_button(
         .content(
             FontIcon::new()
                 .glyph(glyph)
-                .tooltip_with(title_tools::below(label)),
+                .tooltip_with(title_tools::below(format!(
+                    "{label} · Drag across a chart to compare intervals"
+                ))),
         )
 }
 

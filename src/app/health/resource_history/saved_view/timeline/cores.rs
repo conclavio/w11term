@@ -74,13 +74,14 @@ impl Page {
         scene: &Scene,
         format: &TextFormat,
     ) -> windows_canvas::Result<()> {
+        let (selected, baseline, _) = scene.markers();
         let width = scene.widths[CORE_BAND];
         let step = (width - LEFT) / SLOTS as f32;
         let cell = (step - 1.).max(step * 0.5);
         let x = |col: usize| LEFT + col as f32 * step;
         let brush = ctx.create_solid_brush(ColorF::WHITE)?;
         let focus = scene.hover_row.unwrap_or(self.focus);
-        let column = scene.hover.unwrap_or(scene.selected);
+        let column = scene.hover.unwrap_or(selected);
         ctx.draw_text(
             &self.reading(focus, column),
             format,
@@ -136,13 +137,13 @@ impl Page {
                 }
             }
         }
-        if let Some(i) = scene.baseline {
+        if let Some(i) = baseline {
             brush.set_color(rgb(255, 207, 118));
             ctx.fill_rect(&Rect::from_xywh(x(i), HEADER, cell, 2.), &brush);
         }
         brush.set_color(ColorF::WHITE);
         ctx.fill_rect(
-            &Rect::from_xywh(x(scene.selected), self.height() - 3., cell, 2.),
+            &Rect::from_xywh(x(selected), self.height() - 3., cell, 2.),
             &brush,
         );
         Ok(())

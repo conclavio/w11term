@@ -1,5 +1,5 @@
 //! Synchronized plots for a frozen history. Moving the pointer invalidates
-//! only the charts. Clicking changes the interval in the report.
+//! only the charts. A click selects an interval and a drag compares a range.
 use super::*;
 use std::{cell::RefCell, rc::Rc};
 use windows_canvas::{
@@ -7,6 +7,9 @@ use windows_canvas::{
 };
 
 mod cores;
+mod gesture;
+use gesture::Event;
+pub use gesture::Pick;
 mod stalls;
 mod throughput;
 pub use stalls::Stalls;
@@ -153,6 +156,8 @@ impl Plot {
 }
 
 struct Scene {
+    sampled: [bool; SLOTS],
+    drag: Option<gesture::Drag>,
     times: Vec<String>,
     plots: [Option<Plot>; CORE_BAND],
     widths: [f32; BANDS],
@@ -244,6 +249,8 @@ impl Component for Timeline {
             })
             .collect();
         let scene = Rc::new(RefCell::new(Scene {
+            sampled: input.window.series(|_| Some(())).map(|slot| slot.is_some()),
+            drag: None,
             times,
             plots: [
                 Some(Plot::utilization(&input.window)),
@@ -308,6 +315,7 @@ impl Component for Timeline {
         }
         {
             let mut state = self.scene.borrow_mut();
+            state.drag = None;
             state.selected = input.selected;
             state.baseline = input.baseline;
             state.full_range = input.full_range;
@@ -380,29 +388,33 @@ impl Component for Timeline {
 
 impl Timeline {
     fn chart(&self, input: &Input, band: usize, label: &str) -> View {
-        let inspect = || {
+        let route = || {
             let scene = self.scene.clone();
             let redraw = self.invalidators.clone();
-            move |point: Option<(f64, f64)>| {
-                let mut state = scene.borrow_mut();
-                let index = point.and_then(|(x, _)| hit(state.widths[band], x));
-                let row = point
-                    .filter(|_| band == CORE_BAND && index.is_some())
-                    .and_then(|(_, y)| state.cores.as_ref()?.row_at(y));
-                if state.hover != index || state.hover_row != row {
-                    state.hover = index;
-                    state.hover_row = row;
-                    drop(state);
+            let visit = input.visit.clone();
+            let sender = input.sender.clone();
+            move |event| {
+                let (changed, pick) = scene.borrow_mut().pointer(band, event);
+                if changed {
                     for paint in redraw.iter() {
                         paint.invalidate();
                     }
                 }
+                if let Some(pick) = pick {
+                    sender.send(Message::Health(Action::SavedHistoryInterval(
+                        visit.clone(),
+                        pick,
+                    )));
+                }
             }
         };
-        let hover = inspect();
-        let exit = inspect();
+        let press = route();
+        let hover = route();
+        let exit = route();
+        let release = route();
+        let lost = route();
+        let cancel = route();
         let scene = self.scene.clone();
-        let visit = input.visit.clone();
         let height = if band == CORE_BAND {
             scene.borrow().cores.as_ref().unwrap().height()
         } else {
@@ -412,31 +424,13 @@ impl Timeline {
             .height(f64::from(height))
             .background(Color::rgb(25, 28, 33))
             .automation_name(label)
-            .on_pointer_moved(move |p: PointerEventInfo| hover(Some((p.x, p.y))))
-            .on_pointer_exited(move |_| exit(None))
-            .on_pointer_pressed(input.sender.callback(move |p: PointerEventInfo| {
-                let scene = scene.borrow();
-                if p.is_left_button_pressed
-                    && p.y >= f64::from(HEADER)
-                    && let Some(index) = hit(scene.widths[band], p.x)
-                {
-                    let core = if band == CORE_BAND {
-                        let Some(id) = scene.cores.as_ref().and_then(|page| page.core_at(p.y))
-                        else {
-                            return Message::ControlIdle;
-                        };
-                        Some(id)
-                    } else {
-                        None
-                    };
-                    return Message::Health(Action::SavedHistoryInterval(
-                        visit.clone(),
-                        index,
-                        core,
-                    ));
-                }
-                Message::ControlIdle
-            }))
+            .capture_pointer_on_press(true)
+            .on_pointer_pressed(move |p: PointerEventInfo| press(Event::Press(p)))
+            .on_pointer_moved(move |p: PointerEventInfo| hover(Event::Move(p)))
+            .on_pointer_exited(move |_| exit(Event::Leave))
+            .on_pointer_released(move |p: PointerEventInfo| release(Event::Release(p)))
+            .on_pointer_capture_lost(move || lost(Event::Cancel))
+            .on_pointer_canceled(move || cancel(Event::Cancel))
             .content(self.canvases[band].clone())
     }
 }
@@ -464,12 +458,11 @@ fn draw(
     if width <= LEFT {
         return Ok(());
     }
-    if scene.full_range
-        && let Some(base) = scene.baseline
-    {
+    let (selected, baseline, full_range) = scene.markers();
+    if full_range && let Some(base) = baseline {
         let step = (width - LEFT) / SLOTS as f32;
-        let start = base.min(scene.selected);
-        let count = base.abs_diff(scene.selected) + 1;
+        let start = base.min(selected);
+        let count = base.abs_diff(selected) + 1;
         let rail = ctx.create_solid_brush(rgb(185, 145, 80))?;
         ctx.fill_rect(
             &Rect::from_xywh(
@@ -491,7 +484,7 @@ fn draw(
         return Ok(());
     };
     let brush = ctx.create_solid_brush(ColorF::WHITE)?;
-    let highlight = scene.hover.unwrap_or(scene.selected);
+    let highlight = scene.hover.unwrap_or(selected);
     ctx.draw_text(
         &plot.readout(&scene.times[highlight], highlight, width),
         format,
@@ -514,7 +507,7 @@ fn draw(
         let left = LEFT + step * i as f32;
         let rect =
             |y: f32, height: f32| Rect::from_xywh(left, y, (step - 1.).max(step * 0.5), height);
-        if i == highlight || i == scene.selected {
+        if i == highlight || i == selected {
             brush.set_color(rgb(52, 63, 76));
             ctx.fill_rect(&rect(HEADER, ROW * plot.labels.len() as f32), &brush);
         }
@@ -533,11 +526,11 @@ fn draw(
                 );
             }
         }
-        if scene.baseline == Some(i) {
+        if baseline == Some(i) {
             brush.set_color(rgb(255, 207, 118));
             ctx.fill_rect(&rect(HEADER, 2.), &brush);
         }
-        if i == scene.selected {
+        if i == selected {
             brush.set_color(ColorF::WHITE);
             ctx.fill_rect(&rect(plot.canvas_height() - 3., 2.), &brush);
         }
@@ -579,6 +572,8 @@ mod tests {
         let rates =
             std::array::from_fn(|i| (i != 1).then_some((4096, if i == 0 { 0 } else { 3072 })));
         let mut scene = Scene {
+            sampled: rates.map(|r| r.is_some()),
+            drag: None,
             times: vec!["12:34:00".into(); SLOTS],
             widths: [276.; BANDS],
             cores: None,
@@ -695,5 +690,45 @@ mod tests {
         assert_eq!(rgb(405, 46), [47, 63, 81]);
         assert_eq!(rgb(405, 73), [255, 128, 90]);
         assert_eq!(rgb(405, 90), [255, 255, 255]);
+
+        // Start on CPU 0, then pass over CPU 7. Preview the same span on a
+        // different plot before committing anything to the report.
+        let start = PointerEventInfo {
+            x: 61.,
+            y: 30.,
+            capture_succeeded: true,
+            is_left_button_pressed: true,
+            ..Default::default()
+        };
+        let end = PointerEventInfo {
+            x: 161.,
+            y: 50.,
+            ..start
+        };
+        assert_eq!(scene.pointer(CORE_BAND, Event::Press(start)), (true, None));
+        assert_eq!(scene.pointer(CORE_BAND, Event::Move(end)), (true, None));
+        assert_eq!(scene.hover_row, Some(0));
+        let target = device.create_render_target(414, 108).unwrap();
+        target
+            .draw(|ctx| {
+                crate::native_drawing::NativeDrawing::new(ctx)?.set_dpi(144.);
+                draw(ctx, &scene, STALL_BAND, &format)
+            })
+            .unwrap();
+        let pixels = target.read_pixels().unwrap();
+        let rgb = |x: usize, y: usize| {
+            let i = (y * 414 + x) * 4;
+            [pixels[i + 2], pixels[i + 1], pixels[i]]
+        };
+        assert_eq!(rgb(90, 31), [255, 207, 118]);
+        assert_eq!(rgb(204, 29), [185, 145, 80]);
+        assert_eq!(rgb(300, 29), [25, 28, 33]);
+        assert_eq!(rgb(240, 105), [255, 255, 255]);
+        let end = PointerEventInfo {
+            is_left_button_pressed: false,
+            ..end
+        };
+        let pick = scene.pointer(CORE_BAND, Event::Release(end)).1.unwrap();
+        assert_eq!((pick.core, pick.index), (Some(0), 12));
     }
 }

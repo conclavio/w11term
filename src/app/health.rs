@@ -110,7 +110,7 @@ pub enum Action {
     SavedHistoryExpanded(Arc<()>, usize, bool),
     OpenOomBundleJournal(Arc<()>, Option<std::num::NonZeroUsize>),
     OomComparison(oom_comparison::Action),
-    SavedHistoryInterval(Arc<()>, usize, Option<u32>),
+    SavedHistoryInterval(Arc<()>, resource_history::saved_view::Pick),
     SavedHistoryPeak(Arc<()>, usize),
     SavedHistorySource(Arc<()>, resource_history::saved_view::ChartSource),
     ReviewSavedHistoryInterval(Arc<()>, resource_history::saved_view::IntervalReview),
@@ -1101,8 +1101,8 @@ impl TerminalApp {
                 self.inspect_oom_bundle_journal(&visit, line, ctx)
             }
             Action::OomComparison(action) => self.oom_comparison_action(action, ctx),
-            Action::SavedHistoryInterval(visit, interval, core) => {
-                self.select_saved_health_interval(&visit, interval, core)
+            Action::SavedHistoryInterval(visit, pick) => {
+                self.select_saved_health_interval(&visit, pick)
             }
             Action::SavedHistoryPeak(visit, index) => self.jump_to_saved_health_peak(&visit, index),
             Action::SavedHistorySource(visit, source) => {

@@ -19,7 +19,7 @@ mod logs;
 pub(in crate::app::health) mod oom_budget;
 mod peaks;
 mod timeline;
-pub use timeline::ChartSource;
+pub use timeline::{ChartSource, Pick};
 mod victims_view;
 pub(in crate::app::health) use logs::Request as LogRequest;
 
@@ -778,8 +778,7 @@ impl TerminalApp {
     pub(in crate::app::health) fn select_saved_health_interval(
         &mut self,
         visit: &Arc<()>,
-        index: usize,
-        core: Option<u32>,
+        pick: Pick,
     ) {
         if let Some(saved::ViewState::History(State::Ready {
             visit: current,
@@ -790,15 +789,15 @@ impl TerminalApp {
         })) = &mut self.health.saved
             && Arc::ptr_eq(current, visit)
             && expanded[0]
-            && index < SLOTS
+            && pick.index < SLOTS
         {
-            if let Some(id) = core {
+            if let Some(id) = pick.core {
                 if !loaded.sources.shows_core(&loaded.cores, id) {
                     return;
                 }
                 loaded.choose_source(ChartSource::Core(Some(id)));
             }
-            inspection.selected = index;
+            pick.apply(inspection);
         }
     }
 
