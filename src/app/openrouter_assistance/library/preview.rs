@@ -122,9 +122,9 @@ pub(super) fn fields(
     fields.push(line(
         "explain",
         if can_attach {
-            "Use a paperclip to quote just that item in your follow-up. Opening the conversation replaces the current draft."
+            "Use a paperclip to quote one item. Opening the conversation keeps your edits in Recent analyses."
         } else {
-            "Preview only. Opening the conversation replaces the current draft."
+            "Preview only. Opening the conversation keeps your edits in Recent analyses."
         },
     ));
     fields.push(KeyedView::new(

@@ -100,7 +100,7 @@ impl PageState {
     }
 
     fn restore(&mut self, entry: Entry) {
-        self.archive();
+        self.switch_away();
         self.library = Panel::Closed;
         self.show_history = false;
         self.show_settings = false;
@@ -460,7 +460,7 @@ impl PageState {
             Panel::List {
                 entries, search, ..
             } => {
-                fields.push(line("details","Preview a saved conversation without changing your draft. Opening a copy replaces the draft. Both work offline."));
+                fields.push(line("details","Preview or open a copy offline. Your edits stay in Recent analyses when you switch."));
                 fields.push(KeyedView::new(
                     "tools",
                     Grid::new()
@@ -721,5 +721,14 @@ mod tests {
         assert!(page.question.is_empty() && page.attachment.is_none());
         assert!(page.command.is_none() && page.review.is_none());
         assert!(page.pane.is_none() && page.source_tab.is_none());
+        page.resume(page.sequence);
+        assert_eq!(page.pane, Some((70123, 87456)));
+        assert_eq!(page.question, "unsent-question");
+        assert_eq!(page.draft_text(), "pending-output");
+        assert_eq!(page.command.as_ref().unwrap().as_str(), "private-command");
+        assert_eq!(
+            serde_json::to_string(&page.completed().unwrap()).unwrap(),
+            encoded
+        );
     }
 }

@@ -269,9 +269,9 @@ impl Reader {
         let (selected, bytes) = self.selection();
         fields.push(line("title", approval_text_preview(&self.title, 180)));
         fields.push(line("reader-info", if can_attach {
-            "Attach checked messages to keep your current analysis and question. Starting a new draft replaces them. Both options require review before sending to OpenRouter."
+            "Attach checked messages to your question or start a new draft. Your earlier conversation stays in Recent analyses. Review before sending to OpenRouter."
         } else {
-            "A new editable draft replaces any unsent draft. Only checked messages are included. Nothing is sent to OpenRouter until you review and send."
+            "Start a draft with just the checked messages. Your edits stay in Recent analyses. Nothing is sent to OpenRouter until you review and send."
         }));
         if self.omitted {
             fields.push(line(

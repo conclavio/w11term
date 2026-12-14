@@ -18,6 +18,7 @@ mod context;
 mod library;
 mod models;
 mod opinion;
+mod recent;
 mod redaction;
 mod suggestion;
 mod webui;
@@ -70,7 +71,7 @@ pub enum Action {
     Attach(TabId, u64, u64),
     AttachViewport(TabId, u64, u64, u64, usize),
     Detach(TabId),
-    Question(TabId, String),
+    Question(TabId, u64, String),
     Restart(TabId),
     History(TabId),
     Resume(TabId, u64),
@@ -85,7 +86,7 @@ pub enum Action {
     Zdr(TabId, bool),
     SaveSettings(TabId),
     Catalog(TabId, Option<Arc<()>>, models::Change),
-    Edit(TabId, String),
+    Edit(TabId, u64, String),
     Redact(TabId, redaction::Edit),
     Review(TabId),
     ContinueReply(TabId, u64, usize),
@@ -336,15 +337,6 @@ impl Turn {
     }
 }
 
-struct Analysis {
-    pane: Option<(u64, u64)>,
-    id: u64,
-    task: Task,
-    source: Option<TabId>,
-    evidence: String,
-    turns: Vec<Turn>,
-}
-
 #[derive(Default)]
 pub(super) struct PageState {
     opinion: Option<Box<opinion::Panel>>,
@@ -368,7 +360,8 @@ pub(super) struct PageState {
     command: Option<Zeroizing<String>>,
     question: String,
     turns: Vec<Turn>,
-    recent: Vec<Analysis>,
+    input_edited: bool,
+    recent: Vec<recent::Analysis>,
     sequence: u64,
     show_history: bool,
     show_settings: bool,
@@ -708,8 +701,7 @@ impl TerminalApp {
         } else {
             page.library = library::Panel::Closed;
         }
-        page.review = None;
-        page.archive();
+        page.switch_away();
         page.pane = pane;
         page.command = None;
         page.question.clear();
@@ -966,7 +958,7 @@ impl TerminalApp {
             | Action::Opinion(id, _)
             | Action::Library(id, _)
             | Action::WebUi(id, _)
-            | Action::Question(id, _)
+            | Action::Question(id, ..)
             | Action::InsertCommand(id)
             | Action::Detach(id)
             | Action::Restart(id)
@@ -983,7 +975,7 @@ impl TerminalApp {
             | Action::Zdr(id, _)
             | Action::SaveSettings(id)
             | Action::Catalog(id, ..)
-            | Action::Edit(id, _)
+            | Action::Edit(id, ..)
             | Action::Redact(id, _)
             | Action::Review(id)
             | Action::ContinueReply(id, ..)
@@ -1223,35 +1215,6 @@ impl PageState {
         self.attachment = Some(excerpt);
     }
 
-    fn archive(&mut self) {
-        self.opinion = None;
-        self.suggestion = None;
-        self.picker = None;
-        self.expanded.clear();
-        self.detach();
-        for turn in &mut self.turns {
-            turn.formatted.take();
-        }
-        // Source links exist before the first answer. Invalidate their
-        // callbacks even when replacing a draft with no replies to archive.
-        self.sequence += 1;
-        if self.turns.is_empty() {
-            return;
-        }
-        self.recent.insert(
-            0,
-            Analysis {
-                pane: self.pane,
-                id: self.sequence,
-                task: self.task.unwrap_or(Task::Draft),
-                source: self.source_tab,
-                evidence: self.evidence.clone(),
-                turns: std::mem::take(&mut self.turns),
-            },
-        );
-        self.recent.truncate(8);
-    }
-
     fn branch(&mut self, sequence: u64, keep: usize) {
         if self.sequence != sequence || !(1..self.turns.len()).contains(&keep) {
             return;
@@ -1382,6 +1345,7 @@ impl PageState {
                     return;
                 }
                 self.command = None;
+                self.input_edited = false;
                 self.show_settings = false;
                 self.turns.push(Turn {
                     attachment: self.attachment.take().map(Attachment::normalized),
@@ -1460,37 +1424,18 @@ impl PageState {
                 self.show_history = false;
             }
             Action::Branch(_, sequence, keep) => self.branch(sequence, keep),
-            Action::Resume(_, entry) if self.show_history => {
-                let Some(index) = self.recent.iter().position(|item| item.id == entry) else {
-                    return;
-                };
-                let saved = self.recent.remove(index);
-                self.archive();
-                self.task = Some(saved.task);
-                self.pane = saved.pane;
-                self.source_tab = saved.source;
-                self.evidence = saved.evidence;
-                self.command = None;
-                self.turns = saved.turns;
-                self.question.clear();
-                self.review = None;
-                self.status = None;
-                self.redaction = None;
-                self.show_history = false;
-            }
-            Action::Restart(_) => {
-                self.archive();
-                self.question.clear();
-                self.review = None;
-                self.status = None;
-            }
-            Action::Question(_, question) if self.question != question => {
+            Action::Resume(_, entry) if self.show_history => self.resume(entry),
+            Action::Restart(_) if !self.turns.is_empty() => self.switch_away(),
+            Action::Question(_, sequence, question)
+                if sequence == self.sequence && self.question != question =>
+            {
                 self.question = question;
                 self.review = None;
             }
             Action::Detach(_) if self.attachment.is_some() => self.detach(),
             Action::InsertCommand(_) if self.editable() => {
                 if let Some(command) = self.command.take() {
+                    self.input_edited |= self.turns.is_empty();
                     self.review = None;
                     self.redaction = None;
                     let text = self
@@ -1508,7 +1453,12 @@ impl PageState {
                     );
                 }
             }
-            Action::Edit(_, evidence) if self.editable() && self.draft_text() != evidence => {
+            Action::Edit(_, sequence, evidence)
+                if sequence == self.sequence
+                    && self.editable()
+                    && self.draft_text() != evidence =>
+            {
+                self.input_edited |= self.turns.is_empty();
                 self.review = None;
                 if let Some(editor) = &mut self.redaction {
                     editor.clear_undo();
@@ -1596,54 +1546,6 @@ impl PageState {
         if self.prefs.model != model {
             self.review = None;
             self.prefs.model = model;
-        }
-    }
-
-    fn history_fields(
-        &self,
-        id: TabId,
-        ctx: &ViewContext<TerminalApp>,
-        idle: bool,
-        fields: &mut Vec<KeyedView>,
-    ) {
-        let button = panel_button(id, ctx);
-        if self.show_history {
-            fields.push(line("history-note","Up to eight completed analyses are kept in this tab until you close it. Opening one replaces the current draft."));
-            for saved in &self.recent {
-                let entry = saved.id;
-                let question = &saved.turns[0].question;
-                let title = if question.is_empty() {
-                    saved
-                        .task
-                        .purpose()
-                        .split(" · ")
-                        .next()
-                        .unwrap_or("Analysis")
-                } else {
-                    question
-                };
-                let label = format!(
-                    "#{entry}  {}  ·  {} {}",
-                    approval_text_preview(title, 72),
-                    saved.turns.len(),
-                    if saved.turns.len() == 1 {
-                        "reply"
-                    } else {
-                        "replies"
-                    }
-                );
-                fields.push(KeyedView::new(
-                    format!("history-{entry}"),
-                    Button::new()
-                        .is_enabled(idle)
-                        .on_click(ctx.callback(move |_| message(Action::Resume(id, entry))))
-                        .content(label),
-                ));
-            }
-            fields.push(KeyedView::new(
-                "clear",
-                button("Clear recent analyses", idle, Action::ClearHistory),
-            ));
         }
     }
 
@@ -1846,6 +1748,7 @@ impl PageState {
             fields.push(KeyedView::new("attach", control));
         }
         if self.editable() {
+            let sequence = self.sequence;
             if self.command.is_some() {
                 fields.push(KeyedView::new(
                     "include",
@@ -1868,7 +1771,9 @@ impl PageState {
                         .text_wrapping(TextWrapping::Wrap)
                         .is_enabled(idle)
                         .text(self.draft_text())
-                        .on_text_changed(ctx.callback(move |text| message(Action::Edit(id, text)))),
+                        .on_text_changed(
+                            ctx.callback(move |text| message(Action::Edit(id, sequence, text))),
+                        ),
                 ),
             ]);
             if let Some(editor) = &self.redaction {
@@ -2050,6 +1955,7 @@ impl PageState {
         let button = panel_button(id, ctx);
         let task = self.task.unwrap_or(Task::Draft);
         if task != Task::Draft || !self.turns.is_empty() {
+            let sequence = self.sequence;
             let label = if self.turns.is_empty() {
                 "Question or context (optional)"
             } else {
@@ -2071,7 +1977,9 @@ impl PageState {
                     .max_height(140.0)
                     .text(&self.question)
                     .is_enabled(idle)
-                    .on_text_changed(ctx.callback(move |text| message(Action::Question(id, text)))),
+                    .on_text_changed(
+                        ctx.callback(move |text| message(Action::Question(id, sequence, text))),
+                    ),
             ));
         }
         let usage = self.context_usage();

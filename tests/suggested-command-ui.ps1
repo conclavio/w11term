@@ -10,7 +10,7 @@ $peer = [IO.File]::ReadAllText((Join-Path $State 'peer'))
 $wire = Join-Path $peer 'keyboard-input.bin'
 $providerKey = 'sk-or-v1-w11term-fixture'
 function Check-EmptyInput {
-    if ([IO.File]::ReadAllBytes($wire).Length -or (Test-Path -LiteralPath $env:W11TERM_TEST_COPY_FILE)) {
+    if ((Read-PeerTrace $traceReader).Length -or (Test-Path -LiteralPath $env:W11TERM_TEST_COPY_FILE)) {
         throw 'A suggestion wrote to the clipboard or SSH before approval'
     }
 }
@@ -20,6 +20,7 @@ try {
     $window = Wait-AnalysisWindow
     $ssh = (Sessions | Where-Object label -eq 'palette-ssh').id
     Wait-Text $ssh 'check-one$'
+    $traceReader = Open-PeerTraceReader $wire
     $neighbor = (Control @('open','--profile','Palette PowerShell')).pane
     Wait-Text $neighbor 'PS '
     Wait-Focus $ssh
@@ -70,7 +71,7 @@ try {
     Set-Field 'Suggested SSH command' 'whoami'
     Click 'Insert without Enter'
     $null = Wait-Until 'only the edited command arrived at the source SSH pane' {
-        [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($wire)) -ceq "$([char]27)[200~whoami$([char]27)[201~"
+        [Text.Encoding]::UTF8.GetString((Read-PeerTrace $traceReader)) -ceq "$([char]27)[200~whoami$([char]27)[201~"
     }
     Wait-Focus $ssh
     if ((Control @('get-text','--pane',"$neighbor")).text.Contains('whoami') -or (Test-Path -LiteralPath $env:W11TERM_TEST_COPY_FILE)) {
@@ -248,6 +249,12 @@ try {
         (Find-Element 'Saved quote received') -and (Find-Element 'Attached saved reply') -and
             (Find-Element 'Attach latest command output' $button)
     }
+    Click 'Attach latest command output'
+    $null = Wait-Until 'last output can be edited' { Find-Element 'Include command line' $button }
+    Set-Field $preview 'edited staged result'
+    Set-Field 'Ask a follow-up' 'unsent follow-up'
+    Click 'Review follow-up'
+    $null = Wait-Until 'draft awaits approval before switching' { Find-Element 'Send reviewed request' $button }
     Click 'Recent analyses'
     $original = Wait-Until 'the original five exchanges can be restored' {
         $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
@@ -258,8 +265,24 @@ try {
     Invoke-Button $original
     $null = Wait-Until 'restored original retains its last snapshot' {
         (Find-Element 'Snapshot received') -and (Find-Element 'Attached pane snapshot') -and
-            !(Find-Element 'Selected exchanges received')
+            !(Find-Element 'Selected exchanges received') -and !(Find-Element 'Include command line' $button) -and
+            (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -ceq ''
+    }
+    Click 'Recent analyses'
+    $draft = Wait-Until 'the shorter path is marked as a draft without revealing its contents' {
+        $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+        $buttons = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ControlTypeProperty, $button)
+        $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $buttons) |
+            Where-Object { $_.Current.Name -like '*Draft*4 replies' -and $_.Current.Name -notmatch 'unsent|edited staged' } | Select-Object -First 1
+    }
+    Invoke-Button $draft
+    $null = Wait-Until 'draft restores the edited attachment and command option without approval' {
+        (Find-Element 'Saved quote received') -and (Find-Element 'Include command line' $button) -and
+            (Find-Element $preview $edit).GetCurrentPattern($value).Current.Value -ceq 'edited staged result' -and
+            (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -ceq 'unsent follow-up' -and
+            !(Find-Element 'Send reviewed request' $button)
     }
 } finally {
+    if ($traceReader) { $traceReader.Dispose() }
     Close-FixtureApp $app
 }

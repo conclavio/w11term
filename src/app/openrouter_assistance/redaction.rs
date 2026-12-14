@@ -35,6 +35,7 @@ impl PageState {
                     .unwrap_or(&mut self.evidence),
                 edit,
             );
+            self.input_edited |= self.turns.is_empty() && editor.undo.is_some();
         }
     }
 }
