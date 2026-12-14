@@ -1866,7 +1866,7 @@ try {
             !(Find-Element 'east record row 79') -and !(Find-Element 'west record row 03') -and
             (Find-Element 'Attention inbox, 0 unread' $button)
     }
-    Click 'Back to inbox'
+    Click 'Go back in active view'
     $readOutputNotice = $outputNotice -creplace '^Unread', 'Read'
     $null = Wait-Until 'returning from the excerpt keeps the notice read' { Find-Element $readOutputNotice $button }
     Click $viewMatch

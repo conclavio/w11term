@@ -161,6 +161,19 @@ const MARK_UNREAD: &str = "Mark as unread";
 const COPY_MESSAGE: &str = "Copy message";
 
 impl AttentionState {
+    pub(super) fn back_message(&self) -> Option<Message> {
+        Some(Message::Attention(match &self.page {
+            AttentionPage::Inbox => return None,
+            AttentionPage::GroupOutput(view) => Action::BackFromGroupOutput(view.target),
+            AttentionPage::Logins { target, .. } => Action::BackFromLoginResults(*target),
+            AttentionPage::Reconnect { target, offered } => Action::FinishLoginReconnect {
+                target: *target,
+                offered: offered.clone(),
+                reconnect: false,
+            },
+        }))
+    }
+
     fn row_menu(
         &self,
         arrival: u64,
@@ -1260,6 +1273,40 @@ pub(super) fn flash_background_window(hwnd: windows::Win32::Foundation::HWND) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn toolbar_back_cancels_only_the_visible_offer_before_returning_to_alerts() {
+        let target = NoticeTarget::GroupLogins {
+            tab: 40,
+            sequence: 23,
+        };
+        let offered: Arc<[FailedLogin]> = Arc::from([]);
+        let mut state = AttentionState {
+            scope: InboxScope::Window,
+            page: AttentionPage::Reconnect {
+                target,
+                offered: offered.clone(),
+            },
+            filter: Default::default(),
+            row_menus: Default::default(),
+        };
+        assert!(matches!(
+            state.back_message(),
+            Some(Message::Attention(Action::FinishLoginReconnect {
+                target: seen, offered: visible, reconnect: false,
+            })) if seen == target && Arc::ptr_eq(&visible, &offered)
+        ));
+        state.page = AttentionPage::Logins {
+            target,
+            changed: true,
+        };
+        assert!(matches!(
+            state.back_message(),
+            Some(Message::Attention(Action::BackFromLoginResults(seen))) if seen == target
+        ));
+        state.page = AttentionPage::Inbox;
+        assert!(state.back_message().is_none());
+    }
 
     #[test]
     fn unread_counts_follow_live_panes_and_keep_group_notices_with_their_run() {

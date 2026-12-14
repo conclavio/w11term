@@ -99,6 +99,13 @@ try {
     $null = Wait-Until 'both original failed attempts are in the review' {
         (Find-Element 'Review SSH reconnects') -and (Find-Element $eastHost) -and (Find-Element $northHost)
     }
+    Click-Button 'Go back in active view'
+    $null = Wait-Until 'Back cancels the review without retrying a login' {
+        (Find-Element 'Review failed logins' $button) -and
+            (Control @('events','--pane',"$east")).restart_token -eq $eastExit -and
+            (Control @('events','--pane',"$north")).restart_token -eq $northExit
+    }
+    Click-Button 'Review failed logins'
     Click-Button 'Cancel reconnect review'
     Click-Button 'Review failed logins'
     $null = Wait-Until 'the reconnect offer awaits explicit approval' {
@@ -152,7 +159,7 @@ try {
         (Find-Element 'Mark matches read' $button) -and (Find-Element $viewResults $button)
     }
     Click-Button $viewResults
-    Click-Button 'Back to inbox'
+    Click-Button 'Go back in active view'
     $null = Wait-Until 'returning from the login report keeps the SSH group scope and query' {
         $field = Find-Element 'Filter alerts' ([System.Windows.Automation.ControlType]::Edit) -Visible
         (Find-Element "Alerts for $groupTitle" -Visible) -and $field -and

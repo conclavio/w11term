@@ -231,6 +231,7 @@ impl TerminalApp {
         }
         let tab = self.tabs.active_id()?;
         match &self.tabs.get(tab)?.page {
+            Page::Attention(page) => page.back_message(),
             Page::SyscallTrace(page) => page.back_message(tab),
             Page::CommandHistory(page) => page.back_message(),
             Page::OpenRouter(page) => page
