@@ -36,16 +36,29 @@ function Set-MaskedKey([string]$Name = 'OpenRouter API key', [string]$Key = $pro
 
 function Wait-AnalysisWindow {
     $window = Wait-InputWindow
-    if (![FixtureMessages]::HasForegroundInput($window) -and
-        ![FixtureMessages]::SetForegroundWindow($window)) {
-        # Restore the fixture on its GUI thread if Windows declines background activation.
-        $null = [FixtureMessages]::ShowWindowAsync($window, 7)
-        $null = Wait-Until 'OpenRouter fixture window to minimize' { [FixtureMessages]::IsIconic($window) }
+    # The HWND title can be set before WinUI finishes its first layout. Wait
+    # for the live toolbar instead of forcing a minimize during activation.
+    if ([FixtureMessages]::IsIconic($window)) {
         $null = [FixtureMessages]::ShowWindowAsync($window, 9)
     }
+    $null = Wait-Until 'OpenRouter fixture toolbar to finish loading' {
+        Find-Element 'New tab' ([System.Windows.Automation.ControlType]::Button) -Visible
+    }
+    if (![FixtureMessages]::HasForegroundInput($window)) {
+        $null = [FixtureMessages]::SetForegroundWindow($window)
+    }
     $null = Wait-Until 'OpenRouter fixture window to receive keyboard input' {
-        # A WinUI input host can own focus under the same top-level window.
-        [FixtureMessages]::HasForegroundInput($window) -and ![FixtureMessages]::IsIconic($window)
+        if ([FixtureMessages]::IsIconic($window)) { return $false }
+        if ([FixtureMessages]::HasForegroundInput($window)) { return $true }
+        # Windows can decline background activation. Focus a real UIA child
+        # in this fixture, re-resolving it if startup remounts the toolbar.
+        try {
+            $control = Find-Element 'New tab' ([System.Windows.Automation.ControlType]::Button) -Visible
+            if ($control -and $control.Current.IsEnabled) { $control.SetFocus() }
+        } catch [System.Windows.Automation.ElementNotAvailableException] {
+            return $false
+        }
+        [FixtureMessages]::HasForegroundInput($window)
     }
     return $window
 }
