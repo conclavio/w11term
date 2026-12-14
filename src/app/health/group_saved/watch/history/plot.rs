@@ -51,6 +51,13 @@ impl Metric {
         }
     }
 
+    pub(in crate::app::health::group_saved) fn review_value(
+        self,
+        sample: HostDeltas,
+    ) -> Option<String> {
+        self.value(sample).map(|value| self.format(value))
+    }
+
     fn value(self, sample: HostDeltas) -> Option<f64> {
         match self {
             Self::Cpu => sample.cpu_percent_points.map(f64::from),

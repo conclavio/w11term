@@ -1,7 +1,7 @@
 use super::{Action as GroupAction, WatchComparison, *};
 use w11term::ssh::health::group::watch::evidence::HostHistoryComparison;
 use w11term::ssh::health::group::watch::evidence::comparison::{
-    ArchiveSide, HostEvidenceFilter, HostRound, HostSort, WatchReview,
+    ArchiveSide, HostEvidenceFilter, HostSort, WatchReview,
 };
 
 mod export;
@@ -149,7 +149,9 @@ impl WatchPair {
                         inspect::Request::Watch(side, inspect::Target::Repeat) => {
                             !export_idle || !self.active_comparison().has_embedded_baseline(*side)
                         }
-                        inspect::Request::HostHistory(_) => !export_idle,
+                        inspect::Request::HostHistory(_) | inspect::Request::Chart(_) => {
+                            !export_idle
+                        }
                         _ => false,
                     }
             }
@@ -215,6 +217,23 @@ impl WatchPair {
         self.inspection.can_open() && self.policy.waiting.is_none() && !self.rows.is_empty()
     }
 
+    pub(super) fn reviewed_chart(
+        &self,
+        source: &std::sync::Weak<WatchComparison>,
+    ) -> Option<WatchPoint> {
+        if self.policy.waiting.is_some()
+            || !source.ptr_eq(&Arc::downgrade(self.active_comparison()))
+        {
+            return None;
+        }
+        self.inspection.chart().map(history::Pair::point)
+    }
+
+    pub(super) fn reading(&self, point: WatchPoint, withheld: [bool; 2]) -> Option<String> {
+        let chart = self.inspection.chart()?;
+        (chart.point() == point).then(|| chart.reading(withheld))
+    }
+
     pub(super) fn accepts_link(&self, source: &std::sync::Weak<WatchComparison>) -> bool {
         self.inspection.can_open()
             && self.policy.waiting.is_none()
@@ -224,15 +243,15 @@ impl WatchPair {
     pub(super) fn reviewed_link(
         &mut self,
         visit: &Arc<()>,
-        host: usize,
-        round: Option<(ArchiveSide, HostRound)>,
+        location: WatchLocation,
         ctx: &ComponentContext<TerminalApp>,
     ) {
-        let request = match round {
-            Some((side, location)) => {
+        let request = match location {
+            WatchLocation::Chart(point) => inspect::Request::Chart(point),
+            WatchLocation::Round(side, location) => {
                 inspect::Request::Watch(side, inspect::Target::Inspect(Some(location.into())))
             }
-            None => inspect::Request::HostHistory(host),
+            WatchLocation::History(host) => inspect::Request::HostHistory(host),
         };
         self.inspect(
             InspectAction::Open(visit.clone(), request),

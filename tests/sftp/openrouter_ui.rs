@@ -21,6 +21,8 @@ mod suggested_command;
 mod syscall_analysis;
 #[path = "triage_analysis.rs"]
 mod triage_analysis;
+#[path = "watch_analysis.rs"]
+mod watch_analysis;
 #[path = "webui.rs"]
 mod webui;
 #[path = "webui_model.rs"]

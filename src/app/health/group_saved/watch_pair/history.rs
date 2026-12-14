@@ -41,6 +41,7 @@ impl Alignment {
 }
 
 pub struct Pair {
+    index: usize,
     report: Arc<HostHistoryComparison>,
     changes: [Vec<Option<HostDeltas>>; 2],
     timeline: elapsed::Timeline,
@@ -68,6 +69,7 @@ impl Pair {
                 .collect()
         });
         let mut pair = Self {
+            index,
             report,
             changes,
             timeline,
@@ -81,6 +83,67 @@ impl Pair {
         };
         pair.metric = Metric::initial_pair(pair.series());
         Ok(pair)
+    }
+
+    pub(super) fn point(&self) -> WatchPoint {
+        WatchPoint {
+            host: self.index,
+            elapsed: self.alignment == Alignment::Elapsed,
+            slot: self.selected,
+            metric: self.metric.index(),
+        }
+    }
+
+    pub(super) fn focus(&mut self, point: WatchPoint) -> Result<()> {
+        let alignment = if point.elapsed {
+            Alignment::Elapsed
+        } else {
+            Alignment::Round
+        };
+        self.select_alignment(alignment);
+        self.select_metric(
+            *Metric::ALL
+                .get(point.metric)
+                .context("Chart metric unavailable")?,
+        );
+        self.select_round(alignment, point.slot);
+        anyhow::ensure!(self.point() == point, "The reviewed reading is unavailable");
+        Ok(())
+    }
+
+    pub(super) fn reading(&self, withheld: [bool; 2]) -> String {
+        let at = match self.alignment {
+            Alignment::Round => format!("Round {}", self.selected + 1),
+            Alignment::Elapsed => format!("Elapsed {}", self.timeline.slots[self.selected].label()),
+        };
+        let mut text = format!("{} · {at}", self.metric.label());
+        let selections = self.selected_rounds();
+        for (i, label) in ["Before", "After"].into_iter().enumerate() {
+            text.push_str(&format!("\n{label}"));
+            if withheld[i] {
+                text.push_str(" · [withheld after edits]");
+                continue;
+            }
+            let Some(index) = selections[i] else {
+                text.push_str(" · No round at this position");
+                continue;
+            };
+            let round = &self.report.sides()[i].rounds[index];
+            text.push_str(&format!(" round {}", index + 1));
+            if let Some(host) = &round.host {
+                let value = host
+                    .deltas()
+                    .and_then(|d| self.metric.review_value(d))
+                    .unwrap_or_else(|| "Reading unavailable".to_owned());
+                text.push_str(&format!(
+                    " · {value} · Host verdict {}",
+                    host.outcome.label()
+                ));
+            } else {
+                text.push_str(" · Host absent");
+            }
+        }
+        text
     }
 
     pub(super) fn report(&self) -> Arc<HostHistoryComparison> {

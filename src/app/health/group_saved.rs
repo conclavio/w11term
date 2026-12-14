@@ -19,6 +19,7 @@ use w11term::{
     },
 };
 
+use crate::app::openrouter_assistance::watch::{Location as WatchLocation, Point as WatchPoint};
 mod verdict;
 use verdict::Verdict;
 mod verdict_pair;
@@ -614,21 +615,45 @@ impl TerminalApp {
         );
     }
 
+    fn analysis_watch(&self) -> Option<&WatchPair> {
+        if !self.health.open || self.export.pending.is_some() {
+            return None;
+        }
+        match self.health.saved.as_ref()? {
+            ViewState::GroupHealth(State::Ready {
+                loaded: Loaded::WatchPair { pair, .. },
+                ..
+            }) => Some(pair),
+            _ => None,
+        }
+    }
+
+    pub(in crate::app) fn reviewed_chart(
+        &self,
+        source: &std::sync::Weak<WatchComparison>,
+    ) -> Option<WatchPoint> {
+        self.analysis_watch()?.reviewed_chart(source)
+    }
+
+    pub(in crate::app) fn watch_reading(
+        &self,
+        point: WatchPoint,
+        withheld: [bool; 2],
+    ) -> Option<String> {
+        self.analysis_watch()?.reading(point, withheld)
+    }
+
     pub(in crate::app) fn reviewed_watch_available(
         &self,
         source: &std::sync::Weak<WatchComparison>,
     ) -> bool {
-        self.health.open
-            && self.export.pending.is_none()
-            && matches!(&self.health.saved,Some(ViewState::GroupHealth(State::Ready {
-                loaded: Loaded::WatchPair { pair, .. }, ..
-            })) if pair.accepts_link(source))
+        self.analysis_watch()
+            .is_some_and(|pair| pair.accepts_link(source))
     }
 
     pub(in crate::app) fn open_reviewed_watch(
         &mut self,
-        host: usize,
-        round: Option<(watch_evidence::ArchiveSide, watch_evidence::HostRound)>,
+        location: WatchLocation,
         ctx: &ComponentContext<Self>,
     ) {
         if let Some(ViewState::GroupHealth(State::Ready {
@@ -636,7 +661,7 @@ impl TerminalApp {
             loaded: Loaded::WatchPair { pair, .. },
         })) = &mut self.health.saved
         {
-            pair.reviewed_link(visit, host, round, ctx);
+            pair.reviewed_link(visit, location, ctx);
         }
     }
 

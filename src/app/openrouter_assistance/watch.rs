@@ -1,24 +1,42 @@
 //! Shown host numbers belong to one ordered comparison under one policy.
 //! A change to search or sort may hide a host but cannot renumber a link.
 use super::*;
+mod point;
+pub(super) use point::Extra;
+pub use point::{Point, Target};
 use std::{collections::BTreeSet, sync::Weak};
-use w11term::ssh::health::group::watch::evidence::comparison::{Comparison, WatchReference};
+use w11term::ssh::health::group::watch::evidence::comparison::{
+    ArchiveSide, Comparison, HostRound, WatchReference,
+};
+
+pub(in crate::app) enum Location {
+    History(usize),
+    Round(ArchiveSide, HostRound),
+    Chart(Point),
+}
 
 #[derive(Clone)]
 pub(super) struct Source {
     comparison: Weak<Comparison>,
     links: Vec<WatchReference>,
+    pub(super) aliases: point::Aliases,
 }
 
 impl Source {
-    pub(super) fn new(comparison: &Arc<Comparison>, links: Vec<WatchReference>) -> Self {
+    pub(super) fn new(
+        comparison: &Arc<Comparison>,
+        links: Vec<WatchReference>,
+        text: &str,
+    ) -> Self {
         Self {
             comparison: Arc::downgrade(comparison),
+            aliases: point::Aliases::new(&links, text),
             links,
         }
     }
 
     pub(super) fn retain_reviewed(&mut self, text: &str) {
+        self.aliases.reviewed(text);
         self.links.retain_mut(|link| {
             let mut lines = text
                 .split(['\n', '\r'])
@@ -57,7 +75,13 @@ pub struct Citation {
     tab: TabId,
     sequence: u64,
     turns: usize,
-    index: usize,
+    destination: Destination,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Destination {
+    Host(usize),
+    Chart(Point),
 }
 
 impl PageState {
@@ -71,30 +95,46 @@ impl PageState {
         {
             return Vec::new();
         }
-        source
-            .cited(&last.reply.text)
-            .into_iter()
-            .map(|index| {
-                let reference = &source.links[index];
-                let mut label = format!("watch host {}", reference.number);
-                if let Some((side, location)) = reference.round {
-                    let _ = write!(
-                        label,
-                        " · {} round {}",
-                        side.label(),
-                        location.round_index + 1
-                    );
-                }
-                (
+        let answer = &last.reply.text;
+        let mut hits = Vec::new();
+        let mut add = |token: &str, destination: Destination, label: String| {
+            if let Some(pos) = answer.find(token) {
+                hits.push((
+                    pos,
                     Citation {
                         tab,
                         sequence: self.sequence,
                         turns: self.turns.len(),
-                        index,
+                        destination,
                     },
                     label,
-                )
-            })
+                ));
+            }
+        };
+        for index in source.cited(answer) {
+            let link = &source.links[index];
+            let mut label = format!("watch host {}", link.number);
+            if let Some((side, location)) = link.round {
+                let _ = write!(
+                    label,
+                    " · {} round {}",
+                    side.label(),
+                    location.round_index + 1
+                );
+            }
+            add(&link.token, Destination::Host(index), label);
+        }
+        for extra in self.watch_points().filter(|extra| extra.approved) {
+            add(
+                &format!("[watch-point:{}]", extra.number),
+                Destination::Chart(extra.point),
+                format!("watch host {} · reading {}", extra.alias, extra.number),
+            );
+        }
+        hits.sort_unstable_by_key(|(pos, _, _)| *pos);
+        hits.into_iter()
+            .take(8)
+            .map(|(_, link, label)| (link, label))
             .collect()
     }
 }
@@ -111,12 +151,19 @@ impl TerminalApp {
                 .watch_citations(citation.tab, self)
                 .iter()
                 .any(|(candidate, _)| *candidate == citation)
-            && let Some(link) = page
-                .watch_source
-                .as_ref()
-                .and_then(|source| source.links.get(citation.index))
+            && let Some(source) = &page.watch_source
         {
-            self.open_reviewed_watch(link.host, link.round, ctx);
+            let location = match citation.destination {
+                Destination::Host(index) => {
+                    let link = &source.links[index];
+                    match link.round {
+                        Some((side, round)) => Location::Round(side, round),
+                        None => Location::History(link.host),
+                    }
+                }
+                Destination::Chart(point) => Location::Chart(point),
+            };
+            self.open_reviewed_watch(location, ctx);
         }
     }
 }
@@ -124,13 +171,13 @@ impl TerminalApp {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use w11term::ssh::health::group::watch::evidence::comparison::{ArchiveSide, HostRound};
 
     #[test]
     fn edited_ambiguous_and_orphaned_rounds_do_not_link() {
         let mut source = Source {
             comparison: Weak::new(),
             links: Vec::new(),
+            aliases: Default::default(),
         };
         let mut text = String::new();
         for n in 1..=4 {

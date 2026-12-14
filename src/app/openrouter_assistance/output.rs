@@ -160,6 +160,12 @@ impl PageState {
                 self.last_result = source.ordinal;
                 source.retain_reviewed(text);
             }
+            (CapturedOutput::WatchPoint(extra), Attachment::WatchPoint { watch_point }) => {
+                self.watch_source
+                    .as_mut()?
+                    .aliases
+                    .approve(extra, watch_point);
+            }
             (CapturedOutput::TriageChange(extra), Attachment::TriageChange { triage_change }) => {
                 self.triage_changes.as_mut()?.approve(extra, triage_change);
             }
@@ -201,6 +207,7 @@ impl PageState {
                 | CapturedOutput::LogChange(_)
                 | CapturedOutput::CpuChange(_)
                 | CapturedOutput::TriageChange(_)
+                | CapturedOutput::WatchPoint(_)
                 | CapturedOutput::Cpu(_)
                 | CapturedOutput::HealthLog(_) => None,
             });

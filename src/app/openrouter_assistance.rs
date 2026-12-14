@@ -38,7 +38,7 @@ mod source;
 mod suggestion;
 pub(super) mod syscalls;
 pub(super) mod triage_changes;
-mod watch;
+pub(super) mod watch;
 mod webui;
 
 pub(super) const LABEL: &str = "OpenRouter assistance";
@@ -97,6 +97,7 @@ pub enum Action {
     AttachLogChange(log_comparison::Target),
     AttachCpuChange(cpu_comparison::Target),
     AttachTriageChange(triage_changes::Target),
+    AttachWatchPoint(watch::Target),
     InspectSyscall(syscalls::Citation),
     AttachSyscall(syscalls::Target),
     Opinion(TabId, opinion::Action),
@@ -342,6 +343,7 @@ enum CapturedOutput {
     LogChange(log_comparison::Source),
     CpuChange(cpu_comparison::Extra),
     TriageChange(triage_changes::Extra),
+    WatchPoint(watch::Extra),
 }
 
 struct Turn {
@@ -895,7 +897,7 @@ impl TerminalApp {
         review: w11term::ssh::health::group::watch::evidence::comparison::WatchReview,
         ctx: &ComponentContext<Self>,
     ) {
-        let source = watch::Source::new(comparison, review.links);
+        let source = watch::Source::new(comparison, review.links, &review.text);
         self.show_openrouter(
             Task::WatchComparison,
             Evidence::Watch(source, review.text),
@@ -1226,6 +1228,10 @@ impl TerminalApp {
             }
             Action::InspectInterval(citation) => {
                 self.inspect_interval_citation(*citation);
+                return;
+            }
+            Action::AttachWatchPoint(target) => {
+                self.attach_watch_point(*target);
                 return;
             }
             Action::AttachTriageChange(target) => {
@@ -2264,6 +2270,7 @@ impl PageState {
                 | Attachment::LogChange { .. }
                 | Attachment::CpuChange { .. }
                 | Attachment::TriageChange { .. }
+                | Attachment::WatchPoint { .. }
                 | Attachment::CpuProfile { .. }
                 | Attachment::HealthLog { .. }
                 | Attachment::LogEntry { .. }
@@ -2316,6 +2323,7 @@ impl PageState {
                 Attachment::LogChange { .. } => "Remove log change",
                 Attachment::CpuChange { .. } => "Remove CPU change",
                 Attachment::TriageChange { .. } => "Remove triage change",
+                Attachment::WatchPoint { .. } => "Remove watch readings",
                 _ => "Remove attached output",
             };
             fields.push(KeyedView::new(
@@ -3093,6 +3101,9 @@ impl PageState {
         self.citation_fields(id, app, ctx, &mut fields);
         self.syscall_alias_fields(id, app, ctx, &mut fields);
         self.evidence_fields(id, app, ctx, idle, &mut fields);
+        if let Some(target) = app.watch_target() {
+            fields.push(target.button(ctx));
+        }
         if let Some(target) = app.triage_change_target() {
             fields.push(target.button(ctx));
         }

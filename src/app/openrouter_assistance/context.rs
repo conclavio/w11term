@@ -38,6 +38,10 @@ impl PageState {
                 "Review selected text",
                 "How does this selection relate to the issue? Point out which details matter and why.",
             ),
+            Attachment::WatchPoint { .. } => (
+                "Compare watch readings",
+                "What do these readings tell us about this host? Compare them with the earlier watch evidence and explain how the baseline, limits and any missing rounds affect the conclusion.",
+            ),
             Attachment::TriageChange { .. } => (
                 "Compare triage changes",
                 "Does this additional reading support the earlier diagnosis? Account for the sampling and any missing data, and distinguish correlation from cause.",
