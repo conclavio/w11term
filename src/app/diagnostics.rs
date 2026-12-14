@@ -6,7 +6,9 @@ pub(super) use w11term::diagnostic_text::{safe_text, ssh_endpoint};
 use w11term::options::DiagnosticLaunch;
 use w11term::syscall_trace::{Trace, TraceInput};
 
+mod capture_clock;
 mod deployment_package;
+pub(super) use capture_clock::progress as capture_progress;
 mod files;
 mod search;
 pub(super) use search::{DeploymentInput, HistorySearch, baseline_caption};
@@ -244,18 +246,26 @@ enum ActivityState {
         ticket: Arc<()>,
         stopping: bool,
         progress: Option<String>,
+        timing: Option<capture_clock::Timing>,
     },
     Finished(String),
 }
 
 impl Activity {
-    pub(super) fn start(ticket: &Arc<()>, user: &str, host: &str, port: u16) -> Self {
+    pub(super) fn start(
+        ticket: &Arc<()>,
+        user: &str,
+        host: &str,
+        port: u16,
+        capture_limit: Option<u8>,
+    ) -> Self {
         Self {
             endpoint: ssh_endpoint(user, host, port),
             state: ActivityState::Running {
                 ticket: ticket.clone(),
                 stopping: false,
                 progress: None,
+                timing: capture_limit.map(capture_clock::Timing::start),
             },
         }
     }
@@ -1779,6 +1789,9 @@ impl TerminalApp {
                     ),
                     overview_row_caption(&triage::display_output(&activity.endpoint)),
                     overview_row_caption(&triage::display_output(activity.summary())),
+                    Border::new()
+                        .margin(Thickness::new(32., 0., 0., 0.))
+                        .content(activity.clock()),
                 )),
             );
             (matches!(activity.state, ActivityState::Finished(_)), item)
@@ -1865,7 +1878,7 @@ mod tests {
     #[test]
     fn activity_retains_original_endpoint_and_ignores_unrelated_completion() {
         let ticket = Arc::new(());
-        let mut activity = Activity::start(&ticket, "pilot", "2001:db8::1", 2222);
+        let mut activity = Activity::start(&ticket, "pilot", "2001:db8::1", 2222, None);
         assert_eq!(activity.endpoint, "pilot@[2001:db8::1]:2222");
         assert_eq!(activity.summary(), "Running");
         activity.record_progress(&Arc::new(()), "Unrelated".into());

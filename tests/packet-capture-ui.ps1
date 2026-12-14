@@ -1376,7 +1376,7 @@ try {
     $null = Wait-Until 'tcpdump is running on the reviewed SSH pane' { [IO.File]::Exists($startMarker) }
     $null = Wait-Until 'progress and Stop stay on screen during capture' {
         (Find-Element 'Stop and save' $button -Visible) -and
-            (Find-VisibleProgressBar 'Packet capture progress')
+            (Find-VisibleProgressBar 'Packet capture progress') -and (Find-CaptureClock 15)
     }
     Click 'Return to diagnostics overview'
     $null = Control @('focus-pane','--pane',"$local")

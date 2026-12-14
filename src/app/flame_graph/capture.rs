@@ -945,12 +945,22 @@ impl TerminalApp {
             keep_raw,
             original,
         } = recording;
-        let (user, host, port) = match &review.plan {
-            ReviewedTarget::Process(plan) => (&plan.user, &plan.host, plan.port),
-            ReviewedTarget::Command(plan) => (&plan.user, &plan.host, plan.port),
+        let (user, host, port, limit) = match &review.plan {
+            ReviewedTarget::Process(plan) => {
+                (&plan.user, &plan.host, plan.port, plan.options.seconds)
+            }
+            ReviewedTarget::Command(plan) => {
+                (&plan.user, &plan.host, plan.port, plan.options.seconds)
+            }
         };
         let ticket = self.flame_graph.begin("Recording the CPU profile…");
-        self.flame_graph.activity = Some(diagnostics::Activity::start(&ticket, user, host, port));
+        self.flame_graph.activity = Some(diagnostics::Activity::start(
+            &ticket,
+            user,
+            host,
+            port,
+            Some(limit),
+        ));
         let stop = CaptureStop::default();
         self.flame_graph.stop = Some(stop.clone());
         let rejected = message(ViewerAction::Finished(

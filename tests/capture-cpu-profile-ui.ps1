@@ -128,7 +128,7 @@ try {
     $null = Wait-Until 'recording started on the reviewed process' { [IO.File]::Exists($marker) }
     $null = Wait-Until 'progress and Stop remain visible during recording' {
         (Find-Element 'Stop and save profile' $button -Visible) -and
-            (Find-VisibleProgressBar 'CPU capture progress')
+            (Find-VisibleProgressBar 'CPU capture progress') -and (Find-CaptureClock 2)
     }
     Click-CaptureButton 'Return to diagnostics overview'
     $null = Control @('focus-pane','--pane',"$localPane")

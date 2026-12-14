@@ -647,7 +647,11 @@ impl TerminalApp {
         let ticket =
             page.begin("Tracing system calls. The completed file will be saved and opened here.");
         page.capture.activity = Some(diagnostics::Activity::start(
-            &ticket, &plan.user, &plan.host, plan.port,
+            &ticket,
+            &plan.user,
+            &plan.host,
+            plan.port,
+            Some(plan.options.seconds),
         ));
         run(ctx, tab, ticket, move || {
             let capture = target.save_syscall_capture_blocking(source.pane, plan, path, stop)?;
@@ -969,9 +973,7 @@ impl ViewState {
         if !idle {
             header.push(KeyedView::new(
                 "progress",
-                ProgressBar::new()
-                    .automation_name("Syscall capture progress")
-                    .is_indeterminate(true),
+                diagnostics::capture_progress("Syscall capture progress", self.activity.as_ref()),
             ));
         }
         if self.stop.is_none() {

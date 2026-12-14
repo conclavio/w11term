@@ -358,9 +358,7 @@ impl Panel {
         if !idle && self.capture.is_some() {
             bar.push(KeyedView::new(
                 "progress",
-                ProgressBar::new()
-                    .automation_name("CPU capture progress")
-                    .is_indeterminate(true),
+                diagnostics::capture_progress("CPU capture progress", self.activity.as_ref()),
             ));
         }
         if let Some((stop, ticket)) = self.stop.as_ref().zip(self.pending.as_ref()) {

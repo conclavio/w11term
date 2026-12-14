@@ -359,6 +359,16 @@ function Copy-ModeOpen {
     }
     return $false
 }
+function Find-CaptureClock([int]$Limit) {
+    $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+    $id = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'w11term-capture-elapsed')
+    $item = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $id)
+    if ($item -and !$item.Current.IsOffscreen -and $item.Current.Name -match "^Elapsed \d+:\d\d . Capture limit $Limit s$") {
+        return $item.Current.Name
+    }
+}
+
 function Find-VisibleProgressBar([string]$Name) {
     # WinUI's ProgressBarAutomationPeer prefixes the name with localized
     # status text while the bar is indeterminate.

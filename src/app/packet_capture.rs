@@ -1233,9 +1233,7 @@ impl Panel {
         if !idle || self.discovery.is_some() {
             bar.push(KeyedView::new(
                 "progress",
-                ProgressBar::new()
-                    .automation_name("Packet capture progress")
-                    .is_indeterminate(true),
+                diagnostics::capture_progress("Packet capture progress", self.activity.as_ref()),
             ));
         }
         if let Some((stop, ticket)) = self.stop.as_ref().zip(self.pending.as_ref()) {
@@ -2453,7 +2451,11 @@ impl TerminalApp {
             plan.options.interface, plan.options.seconds
         ));
         panel.activity = Some(diagnostics::Activity::start(
-            &ticket, &plan.user, &plan.host, plan.port,
+            &ticket,
+            &plan.user,
+            &plan.host,
+            plan.port,
+            Some(plan.options.seconds),
         ));
         let stop = CaptureStop::default();
         panel.stop = Some(stop.clone());

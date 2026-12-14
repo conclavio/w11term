@@ -864,7 +864,9 @@ impl TerminalApp {
             let (user, host, port) = (plan.user.clone(), plan.host.clone(), plan.port);
             let total = plan.probes.len();
             let ticket = self.triage.begin("Collecting Linux performance samples…");
-            self.triage.activity = Some(diagnostics::Activity::start(&ticket, &user, &host, port));
+            self.triage.activity = Some(diagnostics::Activity::start(
+                &ticket, &user, &host, port, None,
+            ));
             let stop = CaptureStop::default();
             self.triage.stop = Some(stop.clone());
             let (progress, observed) = tokio::sync::watch::channel(0);
