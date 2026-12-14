@@ -14,11 +14,22 @@ fn native_health_interval_review_freezes_only_the_chosen_measurements() {
                 23 => Some((times[1], 85)),
                 _ => None,
             };
+            let logical: Vec<_> = (0..10)
+                .map(|id| {
+                    let percent = match (i, id) {
+                        (23, 0) => 2,
+                        (23, 1) => 49,
+                        (23, _) => 100,
+                        _ => 0,
+                    };
+                    json!({"id":id, "percent":percent})
+                })
+                .collect();
             json!({
                 "seconds_before_latest_interval": (23 - i) * 5,
                 "last_sampled_at": sample.map(|(time, _)| time),
                 "peaks": sample.map(|(_, cpu)| json!({
-                    "cpu": {"total_percent":cpu, "logical_cpus":[]},
+                    "cpu": {"total_percent":cpu, "logical_cpus":logical},
                     "memory": {"ram_used_percent":65},
                     "pressure": {"window_seconds":10},
                     "network": {"interfaces":[{
@@ -60,7 +71,14 @@ fn native_health_interval_review_freezes_only_the_chosen_measurements() {
         assert_eq!(messages.len(), 3);
         let task = messages[0]["content"].as_str().unwrap();
         assert!(task.contains("Individual peaks") && task.contains("pinned baseline"));
+        assert!(task.contains("On chart"));
         let evidence = messages[1]["content"].as_str().unwrap();
+        assert!(
+            evidence.contains("CPU 1 · Before 0% · After 49% · Change +49 pp · On chart"),
+            "{evidence}"
+        );
+        assert!(evidence.contains("8 of 10 shown") && !evidence.contains("CPU 0 ·"));
+        assert_eq!(evidence.matches(" · On chart").count(), 1);
         assert!(evidence.contains("Change +85 pp") && evidence.contains("Changes only"));
         assert!(evidence.contains("Coverage warning") && evidence.contains("10 s before latest"));
         for hidden in ["private", "RAM used", "Interface", "2026-01", "2345"] {

@@ -112,7 +112,7 @@ pub enum Action {
     SavedHistoryInterval(Arc<()>, usize, Option<u32>),
     SavedHistoryPeak(Arc<()>, usize),
     SavedHistorySource(Arc<()>, resource_history::saved_view::ChartSource),
-    ReviewSavedHistoryInterval(Arc<()>, resource_history::saved_view::Inspection),
+    ReviewSavedHistoryInterval(Arc<()>, resource_history::saved_view::IntervalReview),
     SavedIntervalLogs(resource_history::saved_view::LogRequest),
     SavedLogLoaded(
         Arc<()>,
@@ -1106,8 +1106,8 @@ impl TerminalApp {
             Action::SavedHistorySource(visit, source) => {
                 self.select_saved_history_source(&visit, source)
             }
-            Action::ReviewSavedHistoryInterval(visit, inspection) => {
-                self.review_saved_health_interval(&visit, inspection, ctx)
+            Action::ReviewSavedHistoryInterval(visit, review) => {
+                self.review_saved_health_interval(&visit, review, ctx)
             }
             Action::SavedIntervalLogs(request) => self.open_health_interval_logs(request),
             Action::SavedLogLoaded(ticket, result) => {

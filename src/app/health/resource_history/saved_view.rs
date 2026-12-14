@@ -335,6 +335,29 @@ pub struct Inspection {
     changes_only: bool,
 }
 
+#[derive(Clone, Copy)]
+pub struct IntervalReview {
+    inspection: Inspection,
+    sources: timeline::Sources,
+}
+
+#[derive(Default)]
+struct Charted<'a> {
+    core: Option<u32>,
+    link: Option<&'a network::InterfaceId>,
+    disk: Option<&'a disk::Device>,
+}
+
+impl Loaded {
+    fn charted(&self) -> Charted<'_> {
+        Charted {
+            core: self.sources.core,
+            link: self.sources.link.and_then(|i| self.links.get(i)),
+            disk: self.sources.disk.and_then(|i| self.disks.get(i)),
+        }
+    }
+}
+
 pub(in crate::app::health) enum State {
     Loading(Pending),
     Ready {
@@ -733,7 +756,7 @@ impl TerminalApp {
     pub(in crate::app::health) fn review_saved_health_interval(
         &mut self,
         expected: &Arc<()>,
-        offered: Inspection,
+        offered: IntervalReview,
         ctx: &ComponentContext<Self>,
     ) {
         if self.health.open
@@ -747,9 +770,14 @@ impl TerminalApp {
             })) = &self.health.saved
             && Arc::ptr_eq(visit, expected)
             && expanded[0]
-            && *inspection == offered
-            && let Some(text) =
-                interval::review_evidence(&loaded.doc.window, *inspection, loaded.doc.stale)
+            && *inspection == offered.inspection
+            && loaded.sources == offered.sources
+            && let Some(text) = interval::review_evidence(
+                &loaded.doc.window,
+                *inspection,
+                loaded.doc.stale,
+                loaded.charted(),
+            )
         {
             self.review_health_interval_with_openrouter(text, ctx);
         }

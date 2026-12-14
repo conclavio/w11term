@@ -26,11 +26,22 @@ try {
     $windowId = ((Control @('list-windows')).windows | Select-Object -First 1).window_id
     $null = Control @('open-diagnostic','--window',"$windowId",'--kind','health-history','--file',(Join-Path $State 'private-health.json'))
     Set-NativeExpansion 'Inspect interval' $true
+    Click 'Show CPU cores'
+    Click 'Previous CPU group'
+    $null = Wait-Until 'a low ranked core is selected' {
+        Find-Element "CPU core history${dot}CPU 0${dot}2%${dot}Host 85%"
+    }
     Click $review
     $null = Wait-Until 'single interval, anonymized devices and no terminal attachment' {
         $text = Get-Draft
         $text -and $text.Contains("Total CPU${dot}85%") -and $text.Contains('Interface 1') -and
+            $text.Contains("CPU 0${dot}2%${dot}On chart") -and $text.Contains('8 of 10 shown') -and
             $text -notmatch 'Pinned baseline|private|2026-01' -and (Find-Element 'CPU and RAM interval history')
+    }
+    Select-NativeComboItem 'Timeline CPU' 'CPU 1' -Close
+    $null = Wait-Until 'switching cores leaves the original draft untouched' {
+        (Find-Element "CPU core history${dot}CPU 1${dot}49%${dot}Host 85%") -and
+            (Get-Draft).Contains("CPU 0${dot}2%${dot}On chart")
     }
     Set-MaskedKey
     Click 'Save OpenRouter key'
@@ -51,7 +62,8 @@ try {
     Click $comparison
     $null = Wait-Until 'the comparison replaces the review and honors the filter' {
         $text = Get-Draft
-        $text -and $text.Contains('Change +85 pp') -and $text -notmatch 'RAM used|Interface|private' -and
+        $text -and $text.Contains("CPU 1${dot}Before 0%${dot}After 49%${dot}Change +49 pp${dot}On chart") -and
+            $text.Contains('Change +85 pp') -and $text -notmatch 'RAM used|Interface|private' -and
             !(Find-Element 'Send reviewed request' $button)
     }
     Set-Field 'Question or context (optional)' 'What else should I measure?'

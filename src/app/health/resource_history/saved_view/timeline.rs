@@ -18,9 +18,9 @@ pub enum ChartSource {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Sources {
-    core: Option<u32>,
-    link: Option<usize>,
-    disk: Option<usize>,
+    pub(super) core: Option<u32>,
+    pub(super) link: Option<usize>,
+    pub(super) disk: Option<usize>,
 }
 
 impl Sources {

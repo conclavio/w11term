@@ -76,6 +76,10 @@ pub(super) fn view(
     );
     let interval_visit = visit.clone();
     let review_visit = visit.clone();
+    let review = IntervalReview {
+        inspection,
+        sources: loaded.sources,
+    };
     let review_label = if baseline.is_some() {
         "Review interval comparison with OpenRouter…"
     } else {
@@ -116,7 +120,7 @@ pub(super) fn view(
                     .on_click(ctx.callback(move |_| {
                         Message::Health(Action::ReviewSavedHistoryInterval(
                             review_visit.clone(),
-                            inspection,
+                            review,
                         ))
                     }))
                     .content(

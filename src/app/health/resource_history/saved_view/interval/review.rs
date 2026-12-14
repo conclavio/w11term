@@ -7,6 +7,7 @@ pub(in super::super) fn review_evidence(
     window: &Window,
     inspection: Inspection,
     stale: bool,
+    charted: Charted<'_>,
 ) -> Option<String> {
     let read = |index| {
         let (age, slot) = window.intervals().nth(index)?;
@@ -82,46 +83,71 @@ pub(in super::super) fn review_evidence(
 
     // Match devices by the same identities as the viewer before assigning
     // aliases. A replacement with the same Linux name must stay a separate row.
-    let mut cores: Vec<_> = data.cores.iter().collect();
-    cores.sort_by_key(|(_, pair)| Reverse(pair.iter().max()));
-    if !cores.is_empty() {
-        lines.push(format!(
-            "Logical CPUs by highest usage · {} of {} shown",
-            cores.len().min(8),
-            cores.len()
-        ));
-        for (id, pair) in cores.into_iter().take(8) {
-            lines.push(format!("CPU {id} · {}", mode.percent(*pair)));
-        }
-    }
-    let mut devices: Vec<_> = data.devices.iter().collect();
-    devices.sort_by_key(|(_, pair)| Reverse(pair.iter().flatten().map(|d| d.busy_percent).max()));
-    if !devices.is_empty() {
-        lines.push(format!(
-            "Disks by highest busy percentage · {} of {} shown",
-            devices.len().min(4),
-            devices.len()
-        ));
-        for (i, (_, pair)) in devices.into_iter().take(4).enumerate() {
-            lines.push(format!("Disk {} · {}", i + 1, mode.device(*pair)));
-        }
-    }
-    let mut links: Vec<_> = data.links.iter().collect();
-    links.sort_by_key(|(_, pair)| Reverse(pair.iter().flatten().map(|(rx, tx)| rx.max(tx)).max()));
-    if !links.is_empty() {
-        lines.push(format!(
-            "Interfaces by highest RX or TX rate · {} of {} shown",
-            links.len().min(4),
-            links.len()
-        ));
-        for (i, (_, pair)) in links.into_iter().take(4).enumerate() {
-            lines.push(format!("Interface {} · {}", i + 1, mode.link(*pair)));
-        }
-    }
+    ranked(
+        &mut lines,
+        "Logical CPUs by highest usage",
+        &data.cores,
+        charted.core.as_ref(),
+        8,
+        |pair| pair.iter().copied().max(),
+        |_, id, pair| format!("CPU {id} · {}", mode.percent(*pair)),
+    );
+    ranked(
+        &mut lines,
+        "Disks by highest busy percentage",
+        &data.devices,
+        charted.disk,
+        4,
+        |pair| pair.iter().flatten().map(|d| d.busy_percent).max(),
+        |alias, _, pair| format!("Disk {alias} · {}", mode.device(*pair)),
+    );
+    ranked(
+        &mut lines,
+        "Interfaces by highest RX or TX rate",
+        &data.links,
+        charted.link,
+        4,
+        |pair| pair.iter().flatten().map(|&(rx, tx)| rx.max(tx)).max(),
+        |alias, _, pair| format!("Interface {alias} · {}", mode.link(*pair)),
+    );
     if lines.len() == start {
         lines.push("No differences in the readings.".into());
     }
     Some(lines.join("\n"))
+}
+
+// Rank only rows retained by the viewer. Reserve the last place for the
+// charted source if it would have been cut, without exposing the source name.
+fn ranked<K: Eq, T, Score: Ord>(
+    lines: &mut Vec<String>,
+    title: &str,
+    readings: &[(K, T)],
+    charted: Option<&K>,
+    limit: usize,
+    score: impl Fn(&T) -> Score,
+    format_row: impl Fn(usize, &K, &T) -> String,
+) {
+    let count = readings.len();
+    let shown = count.min(limit);
+    if shown == 0 {
+        return;
+    }
+    let mut rows: Vec<_> = readings.iter().collect();
+    rows.sort_by_key(|(_, pair)| Reverse(score(pair)));
+    if let Some(id) = charted
+        && let Some(index) = rows.iter().position(|(key, _)| key == id)
+        && index >= shown
+    {
+        rows.swap(index, shown - 1);
+    }
+    lines.push(format!("{title} · {shown} of {count} shown"));
+    for (i, (key, pair)) in rows.into_iter().take(shown).enumerate() {
+        let mut line = format_row(i + 1, key, pair);
+        if Some(key) == charted {
+            line.push_str(" · On chart");
+        }
+        lines.push(line);
+    }
 }
 
 #[cfg(test)]
@@ -181,7 +207,7 @@ mod tests {
     #[test]
     fn selection_keeps_peaks_and_gaps_distinct_and_excludes_identity() {
         let (window, mut selection) = sample();
-        let text = review_evidence(&window, selection, true).unwrap();
+        let text = review_evidence(&window, selection, true, Charted::default()).unwrap();
         for expected in [
             "Coverage warning",
             "Total CPU · 82%",
@@ -203,10 +229,94 @@ mod tests {
             assert!(!text.contains(excluded), "{text}");
         }
         selection.selected -= 1;
-        assert!(review_evidence(&window, selection, false).is_none());
+        assert!(review_evidence(&window, selection, false, Charted::default()).is_none());
         selection.selected = SLOTS - 1;
         selection.baseline = Some(SLOTS - 2);
-        assert!(review_evidence(&window, selection, false).is_none());
+        assert!(review_evidence(&window, selection, false, Charted::default()).is_none());
+    }
+
+    #[test]
+    fn charted_sources_keep_one_place_within_each_limit_without_disclosing_device_names() {
+        let mut history = History::default();
+        history.advance(Instant::now(), 100);
+        history.add(
+            Some(25),
+            (0..12).map(|id| (id, id as u8)),
+            MemoryUsage::default(),
+        );
+        let slot = history.current_slot().unwrap();
+        let link = |index| network::InterfaceId {
+            name: (&b"private0"[..]).into(),
+            index,
+        };
+        let disk = |sequence| disk::Device {
+            name: b"private-disk".to_vec(),
+            number: (8, 0),
+            sequence,
+        };
+        for n in 1..=6 {
+            slot.network.insert(link(n), (u64::from(n), 0));
+            slot.block.insert(
+                disk(u64::from(n)),
+                BlockIoUsage {
+                    busy_percent: n as u8,
+                    read_bytes_per_second: 0,
+                    write_bytes_per_second: 0,
+                    timing: BlockIoTiming::default(),
+                },
+            );
+        }
+        let selection = Inspection {
+            selected: SLOTS - 1,
+            baseline: None,
+            changes_only: false,
+        };
+        let focus = Charted {
+            core: Some(0),
+            link: Some(&link(2)),
+            disk: Some(&disk(1)),
+        };
+        let text = review_evidence(&history.window(), selection, false, focus).unwrap();
+        for expected in [
+            "CPU 11 · 11%",
+            "CPU 0 · 0% · On chart",
+            "8 of 12 shown",
+            "Disk 4 · 1% busy",
+            "Interface 4 · RX 2 B/s",
+            "Disk 1 · 6% busy",
+            "Interface 1 · RX 6 B/s",
+        ] {
+            assert!(text.contains(expected), "{text}");
+        }
+        assert_eq!(text.matches(" · On chart").count(), 3);
+        assert_eq!(text.matches("4 of 6 shown").count(), 2);
+        for hidden in ["CPU 4 ·", "private", "Disk 5 ·", "Interface 5 ·"] {
+            assert!(!text.contains(hidden), "{text}");
+        }
+    }
+
+    #[test]
+    fn chart_focus_never_bypasses_the_filter_or_follows_a_reused_name() {
+        let (window, mut selection) = sample();
+        selection.baseline = Some(SLOTS - 3);
+        selection.changes_only = true;
+        let latest = window.measured.last().unwrap();
+        let focus = Charted {
+            core: Some(31),
+            link: latest.network.keys().next(),
+            disk: latest.block.keys().next(),
+        };
+        let text = review_evidence(&window, selection, false, focus).unwrap();
+        let marked: Vec<_> = text
+            .lines()
+            .filter(|line| line.ends_with(" · On chart"))
+            .collect();
+        assert_eq!(marked.len(), 1, "{text}");
+        assert!(
+            marked[0].contains("Before Unavailable · After 40%"),
+            "{text}"
+        );
+        assert!(!text.contains("CPU 31 ·") && !text.contains("Interface"));
     }
 
     #[test]
@@ -214,14 +324,14 @@ mod tests {
         let (window, mut selection) = sample();
         selection.baseline = Some(SLOTS - 3);
         selection.changes_only = true;
-        let text = review_evidence(&window, selection, false).unwrap();
+        let text = review_evidence(&window, selection, false, Charted::default()).unwrap();
         assert!(text.contains("Before 0% · After 82% · Change +82 pp"));
         assert!(text.contains("Before 40% · After Unavailable"));
         assert!(text.contains("Before Unavailable · After 40%"));
         assert!(!text.contains("RAM used") && !text.contains("Interface"));
         selection.baseline = Some(selection.selected);
         assert!(
-            review_evidence(&window, selection, false)
+            review_evidence(&window, selection, false, Charted::default())
                 .unwrap()
                 .contains("No differences")
         );
