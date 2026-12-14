@@ -53,6 +53,10 @@ impl Entry {
 }
 
 impl Origin {
+    pub fn key(self) -> u64 {
+        self.id
+    }
+
     pub fn has_more(self, replies: usize) -> bool {
         self.replies < replies
     }
@@ -146,6 +150,58 @@ pub fn remove(id: u64) -> Result<Vec<Entry>> {
     delete(&path()?, id)
 }
 
+/// Rename only the exact version the user previewed. Rotating the revision
+/// also invalidates any outstanding confirmation from another window.
+pub fn rename(expected: Origin, title: String) -> Result<(Vec<Entry>, Origin)> {
+    rename_at(&path()?, expected, title)
+}
+
+fn rename_at(path: &Path, expected: Origin, title: String) -> Result<(Vec<Entry>, Origin)> {
+    let title = title.trim();
+    let next = Origin {
+        id: rand::random(),
+        ..expected
+    };
+    let items = update(path, |items| {
+        let index = items
+            .iter()
+            .position(|item| item.origin() == expected)
+            .context("This analysis changed or was deleted. Reopen the list to refresh it.")?;
+        check_name(items, Some(expected), title)?;
+        items[index].title = title.to_owned();
+        items[index].id = next.id;
+        Ok(())
+    })?;
+    Ok((items, next))
+}
+
+/// Report name conflicts while editing and repeat the check under the lock.
+pub fn check_name(items: &[Entry], expected: Option<Origin>, title: &str) -> Result<()> {
+    let title = title.trim();
+    validate_title(title)?;
+    for item in items {
+        if Some(item.origin()) == expected {
+            ensure!(item.title != title, "Enter a different name.");
+        } else {
+            ensure!(
+                !item.title.eq_ignore_ascii_case(title),
+                "An analysis with this name already exists. Choose another name."
+            );
+        }
+    }
+    Ok(())
+}
+
+fn validate_title(title: &str) -> Result<()> {
+    ensure!(
+        !title.trim().is_empty()
+            && title.chars().count() <= 96
+            && !title.chars().any(char::is_control),
+        "Choose a single-line name of up to 96 characters"
+    );
+    Ok(())
+}
+
 fn validate(items: &[Entry]) -> Result<()> {
     ensure!(
         items.len() <= LIMIT,
@@ -154,12 +210,7 @@ fn validate(items: &[Entry]) -> Result<()> {
     let mut seen = HashSet::new();
     for entry in items {
         ensure!(seen.insert(entry.id), "Duplicate saved analysis identifier");
-        ensure!(
-            !entry.title.trim().is_empty()
-                && entry.title.chars().count() <= 96
-                && !entry.title.chars().any(char::is_control),
-            "Choose a single-line name of up to 96 characters"
-        );
+        validate_title(&entry.title)?;
         let data = &entry.transcript;
         ensure!(
             (1..=13).contains(&data.turns.len())
@@ -231,10 +282,7 @@ fn update(path: &Path, edit: impl FnOnce(&mut Vec<Entry>) -> Result<()>) -> Resu
 fn insert(path: &Path, title: String, transcript: Transcript) -> Result<Origin> {
     let items = update(path, |items| {
         let title = title.trim().to_owned();
-        ensure!(
-            !items.iter().any(|e| e.title.eq_ignore_ascii_case(&title)),
-            "An analysis with this name already exists. Choose another name."
-        );
+        check_name(items, None, &title)?;
         items.insert(
             0,
             Entry {
@@ -251,9 +299,10 @@ fn insert(path: &Path, title: String, transcript: Transcript) -> Result<Origin> 
 
 fn delete(path: &Path, id: u64) -> Result<Vec<Entry>> {
     update(path, |items| {
-        let index = items.iter().position(|e| e.id == id).context(
-            "That saved analysis has already been deleted. Reopen the list to refresh it.",
-        )?;
+        let index = items
+            .iter()
+            .position(|e| e.id == id)
+            .context("This analysis changed or was deleted. Reopen the list to refresh it.")?;
         items.remove(index);
         Ok(())
     })
@@ -262,6 +311,36 @@ fn delete(path: &Path, id: u64) -> Result<Vec<Entry>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn renaming_keeps_the_transcript_and_timestamp_and_retires_the_old_revision() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("rename.dpapi");
+        let original = insert(&file, "Original".into(), sample())?;
+        let stale = original.prepare(&file, continued())?;
+        let other = insert(&file, "Other".into(), sample())?;
+        let before = std::fs::read(&file)?;
+        for name in [" ", "Original", "OTHER ", "two\nlines", &"a".repeat(97)] {
+            assert!(rename_at(&file, original, name.into()).is_err());
+            assert_eq!(std::fs::read(&file)?, before);
+        }
+        let timestamp = load(&file)?[1].saved_at;
+        let (items, current) = rename_at(&file, original, "  ORIGINAL  ".into())?;
+        assert_eq!(items[0].origin(), other);
+        assert_eq!(items[1].title, "ORIGINAL");
+        assert_eq!(items[1].saved_at, timestamp);
+        assert_eq!(items[1].origin(), current);
+        assert_eq!(
+            serde_json::to_value(&items[1].transcript)?,
+            serde_json::to_value(sample())?
+        );
+        assert!(rename_at(&file, original, "Old".into()).is_err());
+        assert!(stale.apply(&file).is_err());
+        assert!(delete(&file, original.id).is_err());
+        current.prepare(&file, continued())?.apply(&file)?;
+        assert_eq!(load(&file)?[0].title, "ORIGINAL");
+        Ok(())
+    }
+
     fn continued() -> Transcript {
         let mut data = sample();
         data.turns.push(Exchange {

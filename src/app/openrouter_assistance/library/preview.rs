@@ -130,11 +130,25 @@ pub(super) fn fields(
     ));
     fields.push(KeyedView::new(
         "title",
-        TextBlock::new()
-            .text(approval_text_preview(&item.title, 96))
-            .text_wrapping(TextWrapping::Wrap)
-            .font_size(19.0)
-            .font_weight(FontWeight::SEMI_BOLD),
+        Grid::new()
+            .columns([GridLength::STAR, GridLength::Auto])
+            .column_spacing(8.0)
+            .children((
+                TextBlock::new()
+                    .text(approval_text_preview(&item.title, 96))
+                    .text_wrapping(TextWrapping::Wrap)
+                    .vertical_alignment(VerticalAlignment::Center)
+                    .font_size(19.0)
+                    .font_weight(FontWeight::SEMI_BOLD),
+                title_tools::button("Rename saved analysis")
+                    .grid_column(1)
+                    .on_click(ctx.callback(move |_| event(id, Action::StartRename(position))))
+                    .content(
+                        FontIcon::new()
+                            .glyph("\u{e70f}")
+                            .tooltip_with(title_tools::below("Rename saved analysis")),
+                    ),
+            )),
     ));
     fields.push(KeyedView::new(
         "steps",

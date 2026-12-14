@@ -6,6 +6,11 @@ mod search;
 
 pub(super) enum Detail {
     Delete(u64),
+    Rename {
+        position: preview::Position,
+        name: String,
+        ticket: Arc<()>,
+    },
     Read(preview::Position, std::cell::OnceCell<View>),
 }
 
@@ -43,6 +48,9 @@ pub enum Action {
     Inside(bool),
     Open(u64),
     Preview(u64),
+    StartRename(preview::Position),
+    EditName(Arc<()>, String),
+    Rename(Arc<()>, String),
     Step(preview::Position, bool),
     Attach(preview::Position, SavedPart),
     QuoteMatch(preview::Position, Arc<()>),
@@ -60,6 +68,12 @@ pub enum Change {
     Updated(saved::Origin),
     Loaded(Vec<Entry>),
     Deleted(Vec<Entry>),
+    Renamed {
+        items: Vec<Entry>,
+        original: saved::Origin,
+        updated: saved::Origin,
+        index: usize,
+    },
 }
 
 fn event(id: TabId, action: Action) -> Message {
@@ -213,6 +227,39 @@ impl PageState {
                     search: Default::default(),
                     detail: None,
                 }
+            }
+            Change::Renamed {
+                items,
+                original,
+                updated,
+                index,
+            } => {
+                if let Panel::List {
+                    entries,
+                    search,
+                    detail,
+                } = &mut self.library
+                {
+                    *entries = items;
+                    search.refresh(entries);
+                    *detail = Some(Detail::Read(
+                        preview::Position {
+                            key: updated.key(),
+                            index,
+                        },
+                        Default::default(),
+                    ));
+                }
+                for origin in std::iter::once(&mut self.saved_origin).chain(
+                    self.recent
+                        .iter_mut()
+                        .map(|analysis| &mut analysis.saved_origin),
+                ) {
+                    if *origin == Some(original) {
+                        *origin = Some(updated);
+                    }
+                }
+                self.status = Some("Saved analysis renamed on this PC".into());
             }
             Change::Deleted(items) => {
                 if let Panel::List {
@@ -414,6 +461,71 @@ impl PageState {
                     Ok(Outcome::Library(Change::Deleted(saved::remove(selected)?)))
                 });
             }
+            (
+                Panel::List {
+                    entries, detail, ..
+                },
+                Action::StartRename(position),
+            ) if matches!(detail.as_ref(), Some(Detail::Read(current, _)) if *current == position) => {
+                if let Some(item) = entries.iter().find(|item| item.id == position.key) {
+                    *detail = Some(Detail::Rename {
+                        position,
+                        name: item.title.clone(),
+                        ticket: Arc::new(()),
+                    });
+                    self.status = None;
+                }
+            }
+            (
+                Panel::List {
+                    detail: Some(Detail::Rename { name, ticket, .. }),
+                    ..
+                },
+                Action::EditName(input, value),
+            ) if Arc::ptr_eq(ticket, &input) && *name != value => {
+                *name = value;
+                self.status = None;
+            }
+            (
+                Panel::List {
+                    entries,
+                    detail:
+                        Some(Detail::Rename {
+                            position,
+                            name,
+                            ticket,
+                        }),
+                    ..
+                },
+                Action::Rename(key, value),
+            ) if Arc::ptr_eq(ticket, &key) && *name == value => {
+                let Some(item) = entries.iter().find(|item| item.id == position.key) else {
+                    return;
+                };
+                let original = item.origin();
+                if saved::check_name(entries, Some(original), &value).is_err() {
+                    return;
+                }
+                let index = position.index;
+                let (ticket, _) = self.begin("Renaming the saved analysis…", false);
+                run(ctx, id, ticket, move |_| {
+                    let (items, updated) = saved::rename(original, value)?;
+                    Ok(Outcome::Library(Change::Renamed {
+                        items,
+                        original,
+                        updated,
+                        index,
+                    }))
+                });
+            }
+            (Panel::List { detail, .. }, Action::Cancel)
+                if matches!(detail.as_ref(), Some(Detail::Rename { .. })) =>
+            {
+                if let Some(Detail::Rename { position, .. }) = detail.take() {
+                    *detail = Some(Detail::Read(position, Default::default()));
+                    self.status = None;
+                }
+            }
             (Panel::List { detail, .. }, Action::Cancel) if detail.is_some() => {
                 *detail = None;
                 self.status = None;
@@ -437,6 +549,10 @@ impl PageState {
         let heading = match self.library {
             Panel::Name(_) => "Save analysis",
             Panel::Update { .. } => "Update saved analysis",
+            Panel::List {
+                detail: Some(Detail::Rename { .. }),
+                ..
+            } => "Rename saved analysis",
             Panel::Export { .. } => "Review Open WebUI copy",
             _ => SAVED,
         };
@@ -529,6 +645,59 @@ impl PageState {
                                 !title.trim().is_empty(),
                                 || Action::ReviewExport,
                             ),
+                            button("Cancel", true, || Action::Cancel),
+                        )),
+                ));
+            }
+            Panel::List {
+                entries,
+                detail:
+                    Some(Detail::Rename {
+                        position,
+                        name,
+                        ticket,
+                    }),
+                ..
+            } => {
+                let Some(item) = entries.iter().find(|item| item.id == position.key) else {
+                    return View::empty();
+                };
+                let error = saved::check_name(entries, Some(item.origin()), name).err();
+                let input = ticket.clone();
+                let apply = ticket.clone();
+                let name = name.clone();
+                fields.push(line(
+                    "original",
+                    format!(
+                        "Rename “{}” on this PC",
+                        approval_text_preview(&item.title, 96)
+                    ),
+                ));
+                fields.push(KeyedView::new(
+                    "rename",
+                    TextBox::new()
+                        .automation_name("New analysis name")
+                        .text(&name)
+                        .is_enabled(idle)
+                        .on_text_changed(ctx.callback(move |value| {
+                            event(id, Action::EditName(input.clone(), value))
+                        })),
+                ));
+                if let Some(error) = &error {
+                    fields.push(line("reason", error.to_string()));
+                }
+                fields.push(KeyedView::new(
+                    "actions",
+                    StackPanel::new()
+                        .orientation(Orientation::Horizontal)
+                        .spacing(8.0)
+                        .children((
+                            Button::new()
+                                .is_enabled(idle && error.is_none())
+                                .on_click(ctx.callback(move |_| {
+                                    event(id, Action::Rename(apply.clone(), name.clone()))
+                                }))
+                                .content("Rename"),
                             button("Cancel", true, || Action::Cancel),
                         )),
                 ));

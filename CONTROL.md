@@ -4663,6 +4663,8 @@ Turn on **Search transcript text** to look for a literal phrase in the saved inp
 
 Choose the **Preview** icon beside a saved analysis to read one exchange at a time. Transcript searches open at the match. Otherwise the preview starts at the latest reply. Use the arrows to move through the conversation. The first exchange includes the original input. **Back to results** keeps your filter and **Back to analysis** returns to your unsent draft. **Open conversation** loads the entire saved conversation, regardless of which reply you previewed.
 
+Select the pencil beside the title to **Rename saved analysis**. Enter a unique single-line name up to 96 characters. **Rename** keeps the current reply in view, preserves the original save time and refreshes your search. **Cancel** restores the same preview. The new title applies only to this PC. A conversation open in this tab can still add follow-ups to the renamed copy. If another window changed it first, reopen the library for the latest version.
+
 ### Find a passage in the open analysis
 
 Use the magnifying glass beside the reply heading or press **Ctrl+Shift+F**. **Find in analysis** searches the original input, submitted questions, attachments and replies on this PC. Type a literal phrase such as `[UFW BLOCK]`. Case does not matter. The reader opens at the newest occurrence. The arrows wrap through every occurrence, including repeated text in one answer.

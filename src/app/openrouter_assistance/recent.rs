@@ -86,7 +86,7 @@ pub enum Change {
 
 pub(super) struct Analysis {
     pub(super) destination: provider::Destination,
-    saved_origin: Option<openrouter::saved::Origin>,
+    pub(super) saved_origin: Option<openrouter::saved::Origin>,
     report: std::sync::Weak<TriageReport>,
     log_source: Option<u64>,
     output_source: Option<output::Source>,

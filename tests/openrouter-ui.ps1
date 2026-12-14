@@ -1087,12 +1087,40 @@ try {
     Confirm-NoRequest 16
     Click 'Send reviewed request'
     $null = Wait-Until 'continued the same analysis after restarting' { Find-Element 'saved results summarized' }
+    Click 'Saved analyses'
+    Click 'Preview saved analysis Retry investigation'
+    Click 'Previous saved reply'
+    $null = Wait-Until 'rename starts on an earlier reply' { Find-Element 'Reply 2 of 3' }
+    Click 'Rename saved analysis'
+    Set-Field 'New analysis name' '   '
+    $null = Wait-Until 'an empty name explains why rename is disabled' {
+        (Find-Element 'Choose a single-line name of up to 96 characters') -and
+            !(Find-Element 'Rename' $button).Current.IsEnabled
+    }
+    Click 'Cancel'
+    $null = Wait-Until 'cancel preserves the copy and current reply' {
+        (Find-Element 'Retry investigation') -and (Find-Element 'Reply 2 of 3')
+    }
+    Click 'Rename saved analysis'
+    Set-Field 'New analysis name' 'Retry investigation continued'
+    Click 'Rename'
+    $null = Wait-Until 'renaming retains the preview position' {
+        (Find-Element 'Saved analysis renamed on this PC') -and
+            (Find-Element 'Retry investigation continued') -and (Find-Element 'Reply 2 of 3')
+    }
+    Click 'Back to results'
+    $null = Wait-Until 'only the new name remains' {
+        (Find-Element 'Open saved analysis Retry investigation continued' $button) -and
+            !(Find-Element 'Open saved analysis Retry investigation' $button)
+    }
+    Click 'Back to analysis'
+    Confirm-NoRequest 17
     Set-Field 'Ask a follow-up' 'unsent-on-update'
     $beforeUpdate = [Convert]::ToBase64String([IO.File]::ReadAllBytes($library))
     $save = 'Save analysis' + [char]0x2026
     Click $save
     $null = Wait-Until 'the review identifies the existing local copy and one additional reply' {
-        ((Get-NativeTextLabels) -like 'Add 1 reply to *Retry investigation*') -and (Find-Element 'Update saved copy' $button)
+        ((Get-NativeTextLabels) -like 'Add 1 reply to *Retry investigation continued*') -and (Find-Element 'Update saved copy' $button)
     }
     Click ('Save as' + [char]0x2026)
     $null = Wait-Until 'a new local name or remote export remains available' {
@@ -1108,17 +1136,17 @@ try {
     }
     Confirm-NoRequest 17
     Click 'Saved analyses'
-    Click 'Preview saved analysis Retry investigation'
-    $null = Wait-Until 'the reopened copy has four replies under the original name' {
+    Click 'Preview saved analysis Retry investigation continued'
+    $null = Wait-Until 'the updated copy has four replies under the new name' {
         (Find-Element 'Reply 4 of 4') -and (Find-Element 'saved results summarized')
     }
     Click 'Back to results'
-    Click 'Delete saved analysis Retry investigation'
+    Click 'Delete saved analysis Retry investigation continued'
     Click 'Cancel'
-    Click 'Delete saved analysis Retry investigation'
+    Click 'Delete saved analysis Retry investigation continued'
     Click 'Delete saved copy'
     $null = Wait-Until 'delete removed just the stored copy' {
-        (Find-Element 'Saved copy deleted') -and !(Find-Element 'Open saved analysis Retry investigation' $button)
+        (Find-Element 'Saved copy deleted') -and !(Find-Element 'Open saved analysis Retry investigation continued' $button)
     }
     Click 'Back to analysis'
     $null = Wait-Until 'the open conversation survived deletion' { Find-Element 'saved results summarized' }

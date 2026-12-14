@@ -2356,7 +2356,7 @@ For the newest completed shell integration block, choose **More → OpenRouter �
 
 In a Linux performance report, choose **Review report with OpenRouter…** and ask about the selected sample. After a reply, choose another check and click the paperclip beside the sample selector. Review the numbered output and errors before sharing them in the same conversation. Expand **Cited evidence** under a reply to check its references against the original local rows. If you close the drawer, **Show source report** brings it back without losing your draft.
 
-To reuse a finding from a local analysis in a follow-up, open **Saved analyses**, enable **Search transcript text** and preview a result. **Quote matching lines** attaches a passage from a long saved input, reply or attachment. Check the excerpt alongside your question before sending.
+To reuse a finding from a local analysis in a follow-up, open **Saved analyses**, enable **Search transcript text** and preview a result. **Quote matching lines** attaches a passage from a long saved input, reply or attachment. Check the excerpt alongside your question before sending. Use the pencil beside the title in **Preview** to rename a local copy without losing your place.
 
 Press **Ctrl+Shift+F** or use [Find in analysis](CONTROL.md#find-a-passage-in-the-open-analysis) beside a reply to locate a line in the original evidence, an attachment or an earlier exchange. **F3** and **Shift+F3** move through matches. These defaults follow your scrollback shortcut settings. Searching stays local. **New analysis from match** starts a separate draft from the passage and keeps your previous work in **Recent analyses**.
 
