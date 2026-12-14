@@ -137,6 +137,7 @@ struct Scene {
     hover_row: Option<usize>,
     selected: usize,
     baseline: Option<usize>,
+    full_range: bool,
     hover: Option<usize>,
 }
 
@@ -155,6 +156,7 @@ pub(super) fn view(
         visit: visit.clone(),
         selected: inspection.selected,
         baseline: inspection.baseline,
+        full_range: inspection.full_range,
         sender: ctx.sender(),
     })
 }
@@ -169,6 +171,7 @@ struct Input {
     visit: Arc<()>,
     selected: usize,
     baseline: Option<usize>,
+    full_range: bool,
     sender: LocalSender<Message>,
 }
 
@@ -177,6 +180,7 @@ impl PartialEq for Input {
         Arc::ptr_eq(&self.visit, &other.visit)
             && self.selected == other.selected
             && self.baseline == other.baseline
+            && self.full_range == other.full_range
             && self.sources == other.sources
     }
 }
@@ -227,6 +231,7 @@ impl Component for Timeline {
             hover_row: None,
             selected: input.selected,
             baseline: input.baseline,
+            full_range: input.full_range,
             hover: None,
         }));
         let invalidators: Rc<[Invalidator; BANDS]> = Rc::default();
@@ -278,6 +283,7 @@ impl Component for Timeline {
             let mut state = self.scene.borrow_mut();
             state.selected = input.selected;
             state.baseline = input.baseline;
+            state.full_range = input.full_range;
             state.hover = None;
             state.hover_row = None;
             if self.sources.core != input.sources.core {
@@ -426,6 +432,23 @@ fn draw(
     if width <= LEFT {
         return Ok(());
     }
+    if scene.full_range
+        && let Some(base) = scene.baseline
+    {
+        let step = (width - LEFT) / SLOTS as f32;
+        let start = base.min(scene.selected);
+        let count = base.abs_diff(scene.selected) + 1;
+        let rail = ctx.create_solid_brush(rgb(185, 145, 80))?;
+        ctx.fill_rect(
+            &Rect::from_xywh(
+                LEFT + start as f32 * step,
+                HEADER - 1.5,
+                count as f32 * step,
+                1.5,
+            ),
+            &rail,
+        );
+    }
     if band == CORE_BAND {
         if let Some(page) = &scene.cores {
             page.draw(ctx, scene, format)?;
@@ -554,6 +577,7 @@ mod tests {
             ],
             selected: SLOTS - 1,
             baseline: Some(0),
+            full_range: true,
             hover: Some(1),
         };
         assert!(
@@ -586,6 +610,7 @@ mod tests {
                 let i = (y * 414 + x) * 4;
                 [pixels[i + 2], pixels[i + 1], pixels[i]]
             };
+            assert_eq!(rgb(204, 29), [185, 145, 80]);
             assert_eq!(rgb(60, 31), [255, 207, 118]);
             assert_eq!(rgb(60, 42), first);
             assert_eq!(rgb(60, 87), [25, 28, 33]);

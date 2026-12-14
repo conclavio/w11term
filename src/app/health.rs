@@ -123,6 +123,7 @@ pub enum Action {
     SavedLogBookmarkLocated(Arc<()>, Result<Option<PathBuf>, String>),
     ToggleSavedHistoryBaseline(Arc<()>),
     SavedHistoryChangesOnly(Arc<()>, bool),
+    SavedHistoryFullRange(Arc<()>, bool),
     ExportSavedHistoryIntervals(Arc<()>),
     SavedHistoryOomBudget(
         Arc<()>,
@@ -1115,8 +1116,10 @@ impl TerminalApp {
                 self.saved_health_log_loaded(ticket, result, ctx)
             }
             Action::ToggleSavedHistoryBaseline(visit) => self.toggle_saved_health_baseline(&visit),
-            Action::SavedHistoryChangesOnly(visit, enabled) => {
-                self.filter_saved_health_intervals(&visit, enabled)
+            Action::SavedHistoryChangesOnly(visit, enabled) => self
+                .set_saved_history_filter(&visit, |inspection| inspection.changes_only = enabled),
+            Action::SavedHistoryFullRange(visit, enabled) => {
+                self.set_saved_history_filter(&visit, |inspection| inspection.full_range = enabled)
             }
             Action::ExportSavedHistoryIntervals(visit) => {
                 self.export_saved_health_intervals(&visit, ctx)

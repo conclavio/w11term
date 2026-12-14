@@ -730,8 +730,17 @@ try {
             (Find-Element "I/O some${dot}Before 9.75%${dot}After 2.50%${dot}Change ${minus}7.25 pp") -and
             (Find-Element "RX Before 4.0 KiB/s${dot}After 8.0 KiB/s${dot}Change +4.0 KiB/s${dot}TX Before 0 B/s${dot}After 0 B/s${dot}Change 0 B/s")
     }
+    (Wait-CheckBox 'Full range' Off).Toggle()
+    $steady = "TX${dot}Median 0 B/s${dot}Peak 0 B/s${dot}Latest${dot}$latestLabel${dot}Seen 2/3"
+    $null = Wait-Until 'the range keeps gaps, idle directions, local dates and replacement device coverage' {
+        (Find-Element "Plotted range${dot}2 of 3 sampled") -and
+            (Find-Element "RAM${dot}Median 49.5%${dot}Peak 74%${dot}10 s before latest${dot}$olderLabel${dot}Seen 2/3") -and
+            (Find-Element "Read${dot}Median 4.0 KiB/s${dot}Peak 4.0 KiB/s${dot}Latest${dot}$latestLabel${dot}Seen 1/3") -and
+            (Find-Element $steady)
+    }
     (Wait-CheckBox 'Changes only' Off).Toggle()
     $null = Wait-Until 'the filter hides unchanged directions and keeps recorded changes' {
+        !(Find-Element $steady) -and
         (Find-Element "RX Before 4.0 KiB/s${dot}After 8.0 KiB/s${dot}Change +4.0 KiB/s") -and
             !(Find-Element "RX Before 4.0 KiB/s${dot}After 8.0 KiB/s${dot}Change +4.0 KiB/s${dot}TX Before 0 B/s${dot}After 0 B/s${dot}Change 0 B/s") -and
             !(Find-Element "Swap used${dot}Before Unavailable${dot}After Unavailable")
@@ -756,6 +765,10 @@ try {
         !$intervalText.Contains("Before${dot}10 s before latest interval${dot}$olderStamp") -or
         !$intervalText.Contains("After${dot}Latest interval${dot}$latestStamp") -or
         !$intervalText.Contains("Scope${dot}Changes only") -or
+        !$intervalText.Contains("Plotted range${dot}2 of 3 sampled") -or
+        !$intervalText.Contains("| RAM | 49.5% | 74% | 10 s before latest${dot}$olderLabel | 2/3 |") -or
+        !$intervalText.Contains("| RX | 6.0 KiB/s | 8.0 KiB/s | Latest${dot}$latestLabel | 2/3 |") -or
+        $intervalText.Contains('| TX |') -or
         !$intervalText.Contains("Before 74%${dot}After 25%${dot}Change ${minus}49 pp") -or
         $intervalText.Contains('TX Before 0 B/s') -or $intervalText.Contains($State)) {
         throw 'Markdown did not preserve the displayed interval comparison and filter'
@@ -770,6 +783,9 @@ try {
             (Find-Element "RAM used${dot}Before 74%${dot}After Unavailable")
     }
     Click-HealthSnapshot 'Clear interval baseline'
+    $null = Wait-Until 'clearing the baseline dismisses range inspection' {
+        !(Find-Element 'Full range') -and !(Find-Element 'No matching plotted readings.')
+    }
     $null = Wait-Until 'clearing the baseline restores the gap without comparison rows' {
         (Find-Element 'No readings were recorded in this interval.') -and
             !(Find-Element 'Changes only') -and

@@ -7,6 +7,7 @@ pub(in crate::app::health) struct Report {
     source: String,
     stale_notice: Option<&'static str>,
     changes_only: bool,
+    range: Option<range::Summary>,
     before: Interval,
     after: Interval,
 }
@@ -53,6 +54,7 @@ impl Report {
             source,
             stale_notice: loaded.doc.stale.then_some(stale_notice),
             changes_only: inspection.changes_only,
+            range: range::Summary::new(&loaded.doc.window, inspection, &loaded.charted()),
             before: Interval::new(before),
             after: Interval::new(after),
         })
@@ -82,6 +84,9 @@ impl Report {
         writeln!(output, "- Before · {}", self.before.label)?;
         writeln!(output, "- After · {}\n", self.after.label)?;
 
+        if let Some(range) = &self.range {
+            range.write(&mut output)?;
+        }
         let data = Readings::new(
             [self.before.slot.as_deref(), self.after.slot.as_deref()],
             self.changes_only,
@@ -204,6 +209,7 @@ mod tests {
             source: filename.into(),
             stale_notice: Some("Source history was stale when saved"),
             changes_only: true,
+            range: None,
             before,
             after: Interval::new((5, None)),
         };

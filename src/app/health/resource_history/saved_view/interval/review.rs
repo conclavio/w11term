@@ -196,6 +196,7 @@ mod tests {
                 selected: SLOTS - 1,
                 baseline: None,
                 changes_only: false,
+                full_range: false,
             },
         )
     }
@@ -266,6 +267,7 @@ mod tests {
             selected: SLOTS - 1,
             baseline: None,
             changes_only: false,
+            full_range: false,
         };
         let focus = Charted {
             core: Some(0),

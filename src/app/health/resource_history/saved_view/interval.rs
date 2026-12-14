@@ -2,6 +2,7 @@ use super::*;
 
 mod compare;
 mod markdown;
+mod range;
 mod review;
 use compare::Readings;
 pub(super) use markdown::Report;
@@ -135,8 +136,10 @@ pub(super) fn view(
             )),
         timeline::view(loaded, inspection, visit, ctx),
         baseline.map_or_else(View::empty, |_| {
-            comparison_tools(changes_only, export_idle, visit, ctx)
+            comparison_tools(inspection, export_idle, visit, ctx)
         }),
+        range::Summary::new(&loaded.doc.window, inspection, &loaded.charted())
+            .map_or_else(View::empty, |range| range.view()),
         match (
             source,
             current
@@ -152,20 +155,22 @@ pub(super) fn view(
 }
 
 fn comparison_tools(
-    changes_only: bool,
+    inspection: Inspection,
     export_idle: bool,
     visit: &Arc<()>,
     ctx: &ViewContext<TerminalApp>,
 ) -> View {
     let filter_visit = visit.clone();
+    let range_visit = visit.clone();
     let export_visit = visit.clone();
     let label = "Export interval comparison as Markdown…";
     Grid::new()
-        .columns([GridLength::STAR, GridLength::Auto])
+        .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
+        .column_spacing(4.)
         .children((
             CheckBox::new()
                 .automation_name("Changes only")
-                .is_checked(changes_only)
+                .is_checked(inspection.changes_only)
                 .on_is_checked_changed(ctx.callback(move |enabled| {
                     Message::Health(Action::SavedHistoryChangesOnly(
                         filter_visit.clone(),
@@ -173,8 +178,16 @@ fn comparison_tools(
                     ))
                 }))
                 .content("Changes only"),
-            title_tools::button(label)
+            CheckBox::new()
                 .grid_column(1)
+                .automation_name("Full range")
+                .is_checked(inspection.full_range)
+                .on_is_checked_changed(ctx.callback(move |enabled| {
+                    Message::Health(Action::SavedHistoryFullRange(range_visit.clone(), enabled))
+                }))
+                .content(TextBlock::new().text("Full range").tooltip_with(title_tools::below("Summarize plotted readings from the baseline through the selected column"))),
+            title_tools::button(label)
+                .grid_column(2)
                 .width(32.0)
                 .height(32.0)
                 .is_enabled(export_idle)

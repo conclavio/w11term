@@ -332,7 +332,8 @@ fn chart_rows<T: 'static>(rows: Arc<[T]>, view: impl Fn(&T) -> View + 'static) -
 pub struct Inspection {
     selected: usize,
     baseline: Option<usize>,
-    changes_only: bool,
+    pub(in crate::app::health) changes_only: bool,
+    pub(in crate::app::health) full_range: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -669,6 +670,7 @@ impl TerminalApp {
                         selected,
                         baseline: None,
                         changes_only: false,
+                        full_range: false,
                     },
                     oom_budget: oom_budget::Draft::default(),
                     baseline_picker: None,
@@ -890,6 +892,7 @@ impl TerminalApp {
             && Arc::ptr_eq(current, visit)
         {
             inspection.changes_only = false;
+            inspection.full_range = false;
             inspection.baseline = if inspection.baseline.is_none()
                 && loaded
                     .doc
@@ -905,10 +908,10 @@ impl TerminalApp {
         }
     }
 
-    pub(in crate::app::health) fn filter_saved_health_intervals(
+    pub(in crate::app::health) fn set_saved_history_filter(
         &mut self,
         visit: &Arc<()>,
-        enabled: bool,
+        update: impl FnOnce(&mut Inspection),
     ) {
         if let Some(saved::ViewState::History(State::Ready {
             visit: current,
@@ -918,7 +921,7 @@ impl TerminalApp {
             && Arc::ptr_eq(current, visit)
             && inspection.baseline.is_some()
         {
-            inspection.changes_only = enabled;
+            update(inspection);
         }
     }
 

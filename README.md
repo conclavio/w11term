@@ -1748,6 +1748,8 @@ Use **Jump to peak** beside the interval selector to find the highest recorded r
 
 Choose **Use interval as baseline** on a sampled bucket, then choose another bucket to see both readings and the change from the baseline. Percentages use percentage points for the change. Missing readings and replacement devices have no numeric delta. Use **Clear interval baseline** to return to a single interval.
 
+Check **Full range** to catch spikes between those two readings. A gold line marks the included columns. The table shows each plotted metric’s median and highest interval peak, the offset of that peak and the number of readings. Hover over an offset for the local timestamp. The Markdown export includes this table.
+
 Check **Changes only** to hide unchanged measurements, including unchanged directions on a network interface or disk. A reading that appears or disappears stays visible. The filter stays on while you switch intervals and clears when you remove the baseline.
 
 Choose **Export interval comparison as Markdown…** beside **Changes only** to save the displayed comparison for sharing. The report freezes both intervals and the filter when the Save dialog opens. It includes the SSH endpoint, history filename, and Windows-local sample times.
