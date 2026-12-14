@@ -58,7 +58,7 @@ pub(super) fn fields(
     entries: &[Entry],
     position: Position,
     answer: &std::cell::OnceCell<View>,
-    attach_from: Option<&search::Search>,
+    attach_from: Option<(&search::Search, &'static str)>,
     id: TabId,
     ctx: &ViewContext<TerminalApp>,
     fields: &mut Vec<KeyedView>,
@@ -82,11 +82,12 @@ pub(super) fn fields(
                     .tooltip_with(title_tools::below(label)),
             )
     };
-    let attach = |part, label: &'static str| -> View {
-        if !can_attach {
+    let attach = |part, subject: &str| -> View {
+        let Some((_, target)) = attach_from else {
             return View::empty();
-        }
-        title_tools::button(label)
+        };
+        let label = format!("Attach saved {subject} to {target}");
+        title_tools::button(&label)
             .on_click(ctx.callback(move |_| event(id, Action::Attach(position, part))))
             .content(
                 FontIcon::new()
@@ -165,10 +166,10 @@ pub(super) fn fields(
                         transcript.turns.len()
                     )),
                 step("Next saved reply", "\u{e76c}", true),
-                attach(SavedPart::Reply, "Attach saved reply to follow-up"),
+                attach(SavedPart::Reply, "reply"),
             )),
     ));
-    if let Some((snippet, hit)) = attach_from.and_then(|search| search.passage(position)) {
+    if let Some((snippet, hit)) = attach_from.and_then(|(search, _)| search.passage(position)) {
         let ticket = hit.ticket.clone();
         fields.push(KeyedView::new(
             "quote-match",
@@ -177,34 +178,30 @@ pub(super) fn fields(
                 Button::new()
                     .automation_name("Quote matching lines")
                     .style(ButtonStyle::Subtle)
-                    .on_click(ctx.callback(move |_| {
-                        event(id, Action::QuoteMatch(position, ticket.clone()))
-                    }))
-                    .content(
-                        TextBlock::new().text("Quote matching lines").tooltip_with(
-                            title_tools::below("Attach the match and up to two lines on either side to your follow-up.")
+                    .on_click(
+                        ctx.callback(move |_| {
+                            event(id, Action::QuoteMatch(position, ticket.clone()))
+                        }),
+                    )
+                    .content(TextBlock::new().text("Quote matching lines").tooltip_with(
+                        title_tools::below(
+                            "Attach the match and up to two lines on either side to your question.",
                         ),
-                    ),
+                    )),
             ),
         ));
     }
     if position.index == 0 {
         fields.push(KeyedView::new(
             "source",
-            heading(
-                transcript.task.purpose(),
-                attach(SavedPart::Input, "Attach saved input to follow-up"),
-            ),
+            heading(transcript.task.purpose(), attach(SavedPart::Input, "input")),
         ));
         fields.push(KeyedView::new("input", quoted(&transcript.evidence)));
     }
     if let Some(output) = &turn.attachment {
         fields.push(KeyedView::new(
             "attachment-title",
-            heading(
-                output.label(),
-                attach(SavedPart::Attachment, "Attach saved evidence to follow-up"),
-            ),
+            heading(output.label(), attach(SavedPart::Attachment, "evidence")),
         ));
         fields.push(KeyedView::new("attachment", quoted(output)));
     }

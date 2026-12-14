@@ -66,9 +66,9 @@ impl Panel {
                     if let Some(row) = self.results.get(key).filter(|row| row.index == *index) {
                         fields.push(line("match", &row.snippet));
                     }
-                    let quote = if page.can_attach() {
-                        let label = "Attach recent reply to follow-up";
-                        title_tools::button(label)
+                    let quote = if let Some(target) = page.quote_target() {
+                        let label = format!("Attach recent reply to {target}");
+                        title_tools::button(&label)
                             .on_click(ctx.callback(self.event(id, Change::Attach(*key))))
                             .content(
                                 FontIcon::new()

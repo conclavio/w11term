@@ -167,7 +167,7 @@ impl PageState {
         else {
             return;
         };
-        if *current != position || !self.can_attach() {
+        if *current != position || self.quote_target().is_none() {
             return;
         }
         let Some((_, hit)) = search.passage(position) else {
@@ -197,7 +197,7 @@ impl PageState {
         else {
             return;
         };
-        if *current != position || !self.can_attach() {
+        if *current != position || self.quote_target().is_none() {
             return;
         }
         if let Some(text) = position.excerpt(entries, saved) {
@@ -850,7 +850,7 @@ impl PageState {
                     entries,
                     *position,
                     answer,
-                    self.can_attach().then_some(search),
+                    self.quote_target().map(|target| (search, target)),
                     id,
                     ctx,
                     &mut fields,

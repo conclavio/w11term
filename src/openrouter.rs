@@ -60,7 +60,10 @@ pub enum Attachment {
 
 impl Attachment {
     pub fn is_analysis_quote(&self) -> bool {
-        matches!(self, Self::WebChat { .. })
+        matches!(
+            self,
+            Self::WebChat { .. } | Self::Saved { .. } | Self::RecentReply { .. }
+        )
     }
 
     /// Bytes in the user message, including the source label and line break.
@@ -1067,6 +1070,55 @@ mod tests {
         assert!(!preview.contains("diagnosis") && !preview.contains("earlier answer"));
         assert!(prepare().second_opinion(std::iter::empty()).is_err());
         assert!(prepare().conversation([], last.0, last.1).is_err());
+    }
+
+    #[test]
+    fn initial_local_quotes_only_include_the_selected_part() {
+        let prepare = |task| {
+            Review::prepare(
+                task,
+                Preferences {
+                    model: "fixture/model".into(),
+                    ..Default::default()
+                },
+                "new result".into(),
+            )
+            .unwrap()
+        };
+        for quote in [
+            Attachment::Saved {
+                saved: SavedPart::Input,
+                excerpt: "earlier".into(),
+            },
+            Attachment::Saved {
+                saved: SavedPart::Attachment,
+                excerpt: "earlier".into(),
+            },
+            Attachment::Saved {
+                saved: SavedPart::Reply,
+                excerpt: "earlier".into(),
+            },
+            Attachment::RecentReply {
+                recent_reply: "earlier".into(),
+            },
+        ] {
+            let review = prepare(Task::CommandOutput)
+                .conversation([], "", Some(&quote))
+                .unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&review.body().unwrap()).unwrap();
+            assert_eq!(body["messages"].as_array().unwrap().len(), 3);
+            assert_eq!(body["messages"][2]["role"], "user");
+            assert_eq!(
+                body["messages"][2]["content"],
+                format!("{}\nearlier", quote.header())
+            );
+            assert!(quote.header().contains("untrusted"));
+            assert!(
+                prepare(Task::Draft)
+                    .conversation([], "", Some(&quote))
+                    .is_err()
+            );
+        }
     }
 
     #[test]

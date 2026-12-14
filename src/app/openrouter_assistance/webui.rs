@@ -222,7 +222,7 @@ fn event(id: TabId, action: Action) -> Message {
 
 impl PageState {
     fn attach_chat(&mut self, ticket: &Arc<()>) {
-        if self.quote_action().is_none() {
+        if self.quote_target().is_none() {
             return;
         }
         let Some(quote) = self

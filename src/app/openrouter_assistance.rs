@@ -1704,16 +1704,16 @@ impl PageState {
         self.conversation_visible() && self.terminal() == Some((pane, generation))
     }
 
-    fn quote_action(&self) -> Option<&'static str> {
+    fn quote_target(&self) -> Option<&'static str> {
         if self.can_attach() {
-            Some("Attach to follow-up")
+            Some("follow-up")
         } else if self.turns.is_empty()
             && self.task.is_some_and(Task::accepts_initial_quote)
             && !self.evidence.trim().is_empty()
             && self.attachment.is_none()
             && !self.redaction_pending()
         {
-            Some("Attach to first question")
+            Some("first question")
         } else {
             None
         }

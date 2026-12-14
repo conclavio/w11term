@@ -64,6 +64,45 @@ try {
         (Find-Element 'Checked both sources') -and (Find-Element 'Ask a follow-up' $edit) -and
             !(Find-Element 'Edit terminal text' $button)
     }
+
+    Click ('Save analysis' + [char]0x2026)
+    Set-Field 'Analysis name' 'Prior comparison'
+    Click 'Save protected copy'
+    $null = Wait-Until 'protected local copy' { Find-Element 'Analysis saved for this Windows user' }
+    Click 'Edit evidence and start over'
+    Set-Field $preview 'later output'
+    Set-Field $question 'Which reading changed?'
+    Click 'Saved analyses'
+    Click 'Preview saved analysis Prior comparison'
+    Click 'Attach saved evidence to first question'
+    $null = Wait-Until 'only the previously submitted masked evidence is quoted' {
+        (Read-Preview).Trim() -match '^Assistant\s+\*\*Check the \[redacted\]\*\*$' -and
+            (Find-Element $question $edit).GetCurrentPattern($value).Current.Value -ceq 'Which reading changed?'
+    }
+    Click 'Remove saved excerpt'
+    $null = Wait-Until 'terminal draft survives detaching the saved quote' { (Read-Preview) -ceq 'later output' }
+    Click 'Recent analyses'
+    Set-Field 'Search recent analyses' 'Checked both sources'
+    $entry = Wait-Until 'the previous response is searchable in this tab' {
+        $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+        $buttons = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ControlTypeProperty, $button)
+        foreach ($row in $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $buttons)) {
+            if ($row.Current.Name -match '^Preview matching reply #\d+$') { return $row.Current.Name }
+        }
+    }
+    Click $entry
+    Click 'Attach recent reply to first question'
+    $null = Wait-Until 'the earlier reply is the only quoted item' { (Read-Preview) -ceq 'Checked both sources' }
+    Click 'Edit terminal text'
+    $null = Wait-Until 'fresh output and question survive switching sources' {
+        (Read-Preview) -ceq 'later output' -and
+            (Find-Element $question $edit).GetCurrentPattern($value).Current.Value -ceq 'Which reading changed?'
+    }
+    Click 'Review OpenRouter request'
+    $null = Wait-Until 'both local sources can be reviewed before sending' {
+        (Find-Element 'Send reviewed request' $button) -and
+            ((Get-NativeTextLabels) -like '*Quoted model reply from another recent analysis*Checked both sources*')
+    }
 } finally {
     Close-FixtureApp $app
 }

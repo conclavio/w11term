@@ -374,7 +374,7 @@ impl PageState {
             }
             (Detail::Preview(entry, index, _), Change::Attach(id)) if *entry == id => {
                 let index = *index;
-                if self.can_attach()
+                if self.quote_target().is_some()
                     && let Some(turn) = self.item(id).and_then(|item| item.turns.get(index))
                 {
                     self.stage_excerpt(Attachment::RecentReply {

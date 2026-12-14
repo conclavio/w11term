@@ -198,13 +198,13 @@ mod tests {
         let old = page.sequence;
         page.redact(redaction::Edit::Toggle);
         page.redact(redaction::Edit::Find("private".into()));
-        assert!(page.quote_action().is_none());
+        assert!(page.quote_target().is_none());
         page.redact(redaction::Edit::Toggle);
-        assert_eq!(page.quote_action(), Some("Attach to first question"));
+        assert_eq!(page.quote_target(), Some("first question"));
         page.stage_excerpt(Attachment::WebChat {
             web_chat: "older private result".into(),
         });
-        assert!(page.quote_action().is_none());
+        assert!(page.quote_target().is_none());
         page.switch_excerpt(old);
         page.change_command(page.sequence, false);
         page.redact(redaction::Edit::Toggle);
