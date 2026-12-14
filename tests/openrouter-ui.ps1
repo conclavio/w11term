@@ -147,6 +147,31 @@ function Review-VisibleSshPane {
         $field = Find-Element $preview $edit
         $field -and $field.GetCurrentPattern($value).Current.Value -ceq 'local-only alternate edit'
     }
+    Click 'Include command line'
+    $null = Wait-Until 'the edited alternate includes the private command' {
+        (Find-Element $preview $edit).GetCurrentPattern($value).Current.Value.Contains('private retry')
+    }
+    Click 'Review OpenRouter request'
+    $null = Wait-Until 'an alternate review is available' { Get-ReviewedInput }
+    Invoke-NativeMenuAction 'Refresh analysis preview' 'Keep current preview'
+    $null = Wait-Until 'declining replacement leaves the draft untouched' {
+        $field = Get-ReviewedInput
+        $field -and $field.Current.Name.Contains('local-only alternate edit') -and
+            !(Find-Element 'Keep current preview' ([System.Windows.Automation.ControlType]::MenuItem) -Visible)
+    }
+    Invoke-NativeMenuAction 'Refresh analysis preview' 'Replace edits and redactions'
+    $null = Wait-Until 'refresh invalidates the alternate approval' { !(Get-ReviewedInput) }
+    $null = Wait-Until 'refresh recaptures the command output without arguments' {
+        $field = Find-Element $preview $edit
+        if ($field -and $field.Current.IsEnabled) {
+            $fresh = $field.GetCurrentPattern($value).Current.Value
+            $fresh.Contains('probe failed') -and $fresh.Contains('exit 17') -and
+                $fresh -notmatch 'local-only|private|secret42|probe ready|neighbor' -and
+                !(Get-ReviewedInput) -and (Find-Element 'Include command line' $button) -and
+                (Find-Element 'Question or context (optional)' $edit).GetCurrentPattern($value).Current.Value -ceq 'Which endpoint is repeated?'
+        }
+    }
+    Confirm-NoRequest 4
     Click 'Visible pane'
     $null = Wait-Until 'the final choice requires a fresh review' {
         $field = Find-Element $preview $edit
@@ -348,6 +373,14 @@ function Review-LastCommand {
             $field.GetCurrentPattern($value).Current.Value.Length -gt 0 -and
             !$field.GetCurrentPattern($value).Current.Value.Contains('Command line (quoted)')
     }
+    Click 'Review OpenRouter request'
+    $null = Wait-Until 'review a fresh screen before refreshing' { Get-ReviewedInput }
+    Click 'Refresh analysis preview'
+    $null = Wait-Until 'an untouched screen refreshes directly and requires a new review' {
+        $field = Find-Element $preview $edit
+        $field -and $field.Current.IsEnabled -and
+            $field.GetCurrentPattern($value).Current.Value.Length -gt 0 -and !(Get-ReviewedInput)
+    }
     Click 'Last command output'
     $null = Wait-Until 'returning restores the opted-in command and question' {
         $field = Find-Element $preview $edit
@@ -403,6 +436,12 @@ function Review-LastCommand {
         (Read-ClipboardFixture) -ceq "## Result`n`n**Exit status**`n`n| PID | RSS |`n|---|---|`n| 22 | 3 MiB |`n`n~~~text`nprobe failed`n~~~`n`n~~~bash`nfirst`n  second`n~~~"
     }
     Click 'Edit evidence and start over'
+    Invoke-NativeMenuAction 'Refresh analysis preview' 'Keep current preview'
+    $null = Wait-Until 'the restarted preview stays protected' {
+        $field = Find-Element $preview $edit
+        $field -and $field.GetCurrentPattern($value).Current.Value.Contains('private retry') -and
+            !(Find-Element 'Keep current preview' ([System.Windows.Automation.ControlType]::MenuItem) -Visible)
+    }
     Click 'Recent analyses'
     $resume = Wait-Until 'the last analysis is available in this tab' {
         $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)

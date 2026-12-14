@@ -2,6 +2,12 @@
 //! a review, a completed conversation, or a saved/exported transcript.
 use super::*;
 
+#[derive(Clone, Copy)]
+pub enum Request {
+    Switch(Task),
+    Refresh { replace_edits: bool },
+}
+
 pub(super) struct Draft {
     task: Task,
     evidence: String,
@@ -11,27 +17,29 @@ pub(super) struct Draft {
 }
 
 impl TerminalApp {
-    pub(super) fn switch_analysis_source(
+    pub(super) fn change_analysis_source(
         &mut self,
         id: TabId,
         sequence: u64,
-        task: Task,
+        request: Request,
         ctx: &ComponentContext<Self>,
     ) {
         if self.tabs.active_id() != Some(id) {
             return;
         }
-        let Some(page) = self
-            .openrouter_page(id)
-            .filter(|p| p.can_switch_source(sequence, task))
-        else {
+        let Some(page) = self.openrouter_page(id) else {
+            return;
+        };
+        let Some(task) = page.requested_source(sequence, request) else {
             return;
         };
         page.review = None;
         page.status = None;
         // Switching back is local, even if the original session has since ended.
         // Never silently replace a preview the user has seen or redacted.
-        if let Some(draft) = page.alternate.take() {
+        if matches!(request, Request::Switch(_))
+            && let Some(draft) = page.alternate.take()
+        {
             page.exchange_preview(draft);
             return;
         }
@@ -72,6 +80,13 @@ impl TerminalApp {
 }
 
 impl PageState {
+    pub(super) fn restart_evidence(&mut self) {
+        self.switch_away();
+        // Reviewed evidence can contain deliberate omissions and masks.
+        // Never treat it like a fresh, untouched capture after a restart.
+        self.input_edited = self.initial_source().is_some();
+    }
+
     fn initial_source(&self) -> Option<Task> {
         self.pane?;
         // History pages may refer to older commands or a filtered subset.
@@ -82,16 +97,27 @@ impl PageState {
             .filter(|task| matches!(task, Task::Viewport | Task::CommandOutput))
     }
 
-    fn can_switch_source(&self, sequence: u64, task: Task) -> bool {
-        self.loaded
-            && self.sequence == sequence
-            && self.conversation_visible()
-            && self.redaction.is_none()
-            && matches!(
-                (self.initial_source(), task),
-                (Some(Task::Viewport), Task::CommandOutput)
-                    | (Some(Task::CommandOutput), Task::Viewport)
-            )
+    fn requested_source(&self, sequence: u64, request: Request) -> Option<Task> {
+        if !self.loaded
+            || self.sequence != sequence
+            || !self.conversation_visible()
+            || self.redaction.is_some()
+        {
+            return None;
+        }
+        let current = self.initial_source()?;
+        match request {
+            Request::Switch(task)
+                if task != current && matches!(task, Task::Viewport | Task::CommandOutput) =>
+            {
+                Some(task)
+            }
+            // A click queued before the first edit cannot discard it.
+            Request::Refresh { replace_edits } if replace_edits == self.input_edited => {
+                Some(current)
+            }
+            _ => None,
+        }
     }
 
     fn exchange_preview(&mut self, mut draft: Box<Draft>) {
@@ -104,11 +130,15 @@ impl PageState {
         std::mem::swap(&mut self.command, &mut draft.command);
         std::mem::swap(&mut self.output_source, &mut draft.output);
         std::mem::swap(&mut self.input_edited, &mut draft.edited);
-        draft.task = self
-            .task
-            .replace(draft.task)
-            .expect("initial terminal source");
-        self.alternate = Some(draft);
+        // Refresh replaces just this source. The displaced text, including
+        // any old command line, must never become the other tab's preview.
+        if self.task != Some(draft.task) {
+            draft.task = self
+                .task
+                .replace(draft.task)
+                .expect("initial terminal source");
+            self.alternate = Some(draft);
+        }
     }
 
     pub(super) fn receive_viewport(&mut self, capture: Result<String, &'static str>) {
@@ -166,9 +196,9 @@ impl PageState {
                     })
                     .is_enabled(idle && self.redaction.is_none())
                     .horizontal_alignment(HorizontalAlignment::Stretch)
-                    .on_click(
-                        ctx.callback(move |_| message(Action::SwitchSource(id, sequence, task))),
-                    )
+                    .on_click(ctx.callback(move |_| {
+                        message(Action::Source(id, sequence, Request::Switch(task)))
+                    }))
                     .content(name),
                 if active {
                     Border::new()
@@ -183,6 +213,59 @@ impl PageState {
                 },
             ))
         };
+        let replace_edits = self.input_edited;
+        let note = if replace_edits {
+            "Refresh from the original pane. This replaces edits and redactions."
+        } else if source == Task::CommandOutput {
+            "Capture the latest completed command from the original pane"
+        } else {
+            "Capture the visible text in the original pane again"
+        };
+        let refresh = title_tools::button("Refresh analysis preview")
+            .grid_column(2)
+            .is_enabled(idle && self.redaction.is_none());
+        let icon = FontIcon::new()
+            .glyph("\u{e72c}")
+            .tooltip_with(title_tools::below(note));
+        let action = move || {
+            message(Action::Source(
+                id,
+                sequence,
+                Request::Refresh { replace_edits },
+            ))
+        };
+        let refresh = if replace_edits {
+            const REPLACE: &str = "Replace edits and redactions";
+            // Replacing a Menu callback during background pane redraws
+            // invalidates an open flyout. Cache just its target, never text.
+            let mut cached = self.refresh_menu.borrow_mut();
+            let menu = if let Some((tab, revision, menu)) = cached.as_ref()
+                && (*tab, *revision) == (id, sequence)
+            {
+                menu.clone()
+            } else {
+                let menu = Menu::new(
+                    [
+                        MenuItem::item("keep", "Keep current preview"),
+                        MenuItem::item("replace", REPLACE),
+                    ],
+                    ctx.callback(move |choice: String| {
+                        if choice == REPLACE {
+                            action()
+                        } else {
+                            Message::ControlIdle
+                        }
+                    }),
+                );
+                *cached = Some((id, sequence, menu.clone()));
+                menu
+            };
+            refresh.content(icon).menu(menu)
+        } else {
+            refresh
+                .on_click(ctx.callback(move |_| action()))
+                .content(icon)
+        };
         Some(KeyedView::new(
             "source-picker",
             Border::new()
@@ -192,10 +275,11 @@ impl PageState {
                 .padding(2.0)
                 .content(
                     Grid::new()
-                        .columns([GridLength::Auto, GridLength::Auto])
+                        .columns([GridLength::Auto, GridLength::Auto, GridLength::Auto])
                         .children((
                             tab(0, Task::Viewport, "Visible pane"),
                             tab(1, Task::CommandOutput, "Last command output"),
+                            refresh,
                         )),
                 ),
         ))
@@ -234,7 +318,10 @@ mod tests {
             .unwrap(),
         );
         let initial = page.sequence;
-        assert!(page.can_switch_source(initial, Task::Viewport));
+        assert!(
+            page.requested_source(initial, Request::Switch(Task::Viewport))
+                .is_some()
+        );
         page.receive_viewport(Ok("private viewport\r\nnext row".into()));
         assert_eq!(page.evidence, "private viewport\rnext row");
         assert!(
@@ -243,11 +330,20 @@ mod tests {
                 && page.command.is_none()
                 && page.output_source.is_none()
         );
-        assert!(!page.can_switch_source(initial, Task::CommandOutput));
-        assert!(page.can_switch_source(page.sequence, Task::CommandOutput));
+        assert!(
+            page.requested_source(initial, Request::Switch(Task::CommandOutput))
+                .is_none()
+        );
+        assert!(
+            page.requested_source(page.sequence, Request::Switch(Task::CommandOutput))
+                .is_some()
+        );
         page.redact(redaction::Edit::Toggle);
         page.redact(redaction::Edit::Find("private".into()));
-        assert!(!page.can_switch_source(page.sequence, Task::CommandOutput));
+        assert!(
+            page.requested_source(page.sequence, Request::Switch(Task::CommandOutput))
+                .is_none()
+        );
         page.redact(redaction::Edit::Apply);
         page.redact(redaction::Edit::Toggle);
         page.switch_away();
@@ -280,7 +376,10 @@ mod tests {
     fn a_failed_or_stale_capture_cannot_replace_the_input() {
         let mut page = command();
         let (ticket, _) = page.begin("capturing", false);
-        assert!(!page.can_switch_source(page.sequence, Task::Viewport));
+        assert!(
+            page.requested_source(page.sequence, Request::Switch(Task::Viewport))
+                .is_none()
+        );
         page.finish(
             Arc::new(()),
             Ok(Outcome::SourceViewport(Ok("stale".into()))),
@@ -295,6 +394,76 @@ mod tests {
         page.source_tab = None;
         page.pane = None;
         assert!(page.initial_source().is_none());
+    }
+
+    #[test]
+    fn refresh_requires_current_consent_and_replaces_only_the_chosen_source() {
+        let mut page = command();
+        page.question = "What changed?".into();
+        page.receive_viewport(Ok("old screen".into()));
+        let old = page.sequence;
+        let refresh = Request::Refresh {
+            replace_edits: false,
+        };
+        let replace = Request::Refresh {
+            replace_edits: true,
+        };
+        assert!(page.requested_source(old, refresh) == Some(Task::Viewport));
+        assert!(page.requested_source(old, replace).is_none());
+        page.evidence = "old [redacted]".into();
+        page.input_edited = true;
+        assert!(page.requested_source(old, refresh).is_none());
+        assert!(page.requested_source(old, replace) == Some(Task::Viewport));
+        page.redact(redaction::Edit::Toggle);
+        assert!(page.requested_source(old, replace).is_none());
+        page.redact(redaction::Edit::Toggle);
+        page.receive_viewport(Ok("   ".into()));
+        assert_eq!(page.evidence, "old [redacted]");
+        assert!(page.input_edited);
+        page.receive_viewport(Ok("new screen".into()));
+        assert_eq!(page.evidence, "new screen");
+        assert!(!page.input_edited && page.command.is_none());
+        assert!(page.requested_source(old, refresh).is_none());
+        let other = page.alternate.take().unwrap();
+        page.exchange_preview(other);
+        assert_eq!(page.evidence, "edited [redacted]");
+        assert_eq!(page.command.as_ref().unwrap().omitted(), "private command");
+        assert_eq!(page.question, "What changed?");
+        assert!(page.requested_source(page.sequence, replace) == Some(Task::CommandOutput));
+    }
+
+    #[test]
+    fn a_restarted_request_protects_the_reviewed_version() {
+        let mut page = command();
+        let (ticket, _) = page.begin("waiting", false);
+        page.finish(
+            ticket,
+            Ok(Outcome::Reply(Reply {
+                text: "answer".into(),
+                model: None,
+                usage: None,
+                truncated: false,
+            })),
+        );
+        page.restart_evidence();
+        assert_eq!(page.evidence, "edited [redacted]");
+        assert!(
+            page.requested_source(
+                page.sequence,
+                Request::Refresh {
+                    replace_edits: false
+                }
+            )
+            .is_none()
+        );
+        assert!(
+            page.requested_source(
+                page.sequence,
+                Request::Refresh {
+                    replace_edits: true
+                }
+            ) == Some(Task::CommandOutput)
+        );
     }
 
     #[test]

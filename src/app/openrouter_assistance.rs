@@ -78,7 +78,7 @@ pub enum Action {
     Show(Task),
     ExplainViewport(clipboard_paste::Origin),
     ExplainLast(CommandTarget),
-    SwitchSource(TabId, u64, Task),
+    Source(TabId, u64, source::Request),
     AttachLast(FollowUpTarget),
     AttachReviewed(FollowUpTarget),
     AttachReviewedHere(FollowUpTarget),
@@ -390,6 +390,7 @@ pub(super) struct PageState {
     staged_output: Option<output::Source>,
     output_focus: Option<output::Target>,
     log_trim_menu: RefCell<Option<logs::TrimMenu>>,
+    refresh_menu: RefCell<Option<(TabId, u64, Menu)>>,
     pane: Option<(u64, u64)>,
     reviewed_prompt: Option<w11term::events::PromptToken>,
     staged_review: bool,
@@ -1043,8 +1044,8 @@ impl TerminalApp {
                 self.go_to_analysis_pane(*target, ctx);
                 return;
             }
-            Action::SwitchSource(id, sequence, task) => {
-                self.switch_analysis_source(*id, *sequence, *task, ctx);
+            Action::Source(id, sequence, request) => {
+                self.change_analysis_source(*id, *sequence, *request, ctx);
                 return;
             }
             Action::Attach(id, pane, generation)
@@ -1640,7 +1641,7 @@ impl PageState {
                 self.review = None;
             }
             Action::Branch(_, sequence, keep) => self.branch(sequence, keep),
-            Action::Restart(_) if !self.turns.is_empty() => self.switch_away(),
+            Action::Restart(_) if !self.turns.is_empty() => self.restart_evidence(),
             Action::Question(_, sequence, question)
                 if sequence == self.sequence && self.question != question =>
             {
