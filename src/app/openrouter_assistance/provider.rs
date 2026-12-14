@@ -6,12 +6,14 @@ use openrouter::webui::Server;
 pub(super) struct WebModel {
     pub server: Server,
     pub model: String,
+    pub preferred: Option<String>,
     pub current: bool,
     pub picker: Option<ModelPicker>,
 }
 
 impl PageState {
-    pub(super) fn use_server(&mut self, server: Server) {
+    pub(super) fn use_server(&mut self, profile: openrouter::webui::Profile) {
+        let openrouter::webui::Profile { server, preferred } = profile;
         if self
             .web_model
             .as_ref()
@@ -19,7 +21,8 @@ impl PageState {
         {
             self.web_model = Some(Box::new(WebModel {
                 server,
-                model: String::new(),
+                model: preferred.clone().unwrap_or_default(),
+                preferred,
                 current: true,
                 picker: None,
             }));
@@ -140,16 +143,75 @@ impl PageState {
         }
         fields.push(self.provider_controls(id, ctx, idle));
         fields.push(line("route-info", "This tab uses the selected server until you switch back or close it. The server controls model routing, filters and retention. OpenRouter privacy settings do not apply."));
+        let saved = active.preferred.as_ref() == Some(&active.model);
+        let name = if saved {
+            "Forget preferred Open WebUI model"
+        } else {
+            "Set as preferred Open WebUI model"
+        };
+        let hint = if saved {
+            name.to_owned()
+        } else if let Some(previous) = &active.preferred {
+            format!("Replace preferred model {previous} with this model")
+        } else {
+            "Use this model when you choose this Open WebUI connection".into()
+        };
+        let expected = active.preferred.clone();
+        let model = active.model.clone();
+        let target = server.clone();
+        let restore = if let Some(preferred) = active.preferred.clone().filter(|_| !saved) {
+            let target = server.clone();
+            let hint = format!("Use {preferred}");
+            title_tools::button("Use preferred Open WebUI model")
+                .grid_column(2)
+                .is_enabled(idle && active.current)
+                .on_click(ctx.callback(move |_| {
+                    message(Action::WebModel(id, target.clone(), preferred.clone()))
+                }))
+                .content(
+                    FontIcon::new()
+                        .glyph("\u{e7a7}")
+                        .tooltip_with(title_tools::below(hint)),
+                )
+        } else {
+            View::empty()
+        };
         fields.push(KeyedView::new(
             "web-model",
-            TextBox::new()
-                .automation_name("Open WebUI model ID")
-                .placeholder_text("Open WebUI model ID")
-                .text(&active.model)
-                .is_enabled(idle && active.current)
-                .on_text_changed(
-                    ctx.callback(move |model| message(Action::WebModel(id, server.clone(), model))),
-                ),
+            Grid::new()
+                .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
+                .column_spacing(4.0)
+                .children((
+                    TextBox::new()
+                        .automation_name("Open WebUI model ID")
+                        .placeholder_text("Open WebUI model ID")
+                        .text(&active.model)
+                        .is_enabled(idle && active.current)
+                        .on_text_changed(ctx.callback(move |model| {
+                            message(Action::WebModel(id, server.clone(), model))
+                        })),
+                    title_tools::button(name)
+                        .grid_column(1)
+                        .is_enabled(
+                            idle && active.current && openrouter::webui::valid_model(&active.model),
+                        )
+                        .on_click(ctx.callback(move |_| {
+                            message(Action::WebUi(
+                                id,
+                                webui::Action::Prefer(
+                                    target.clone(),
+                                    expected.clone(),
+                                    model.clone(),
+                                ),
+                            ))
+                        }))
+                        .content(
+                            FontIcon::new()
+                                .glyph(if saved { "\u{e735}" } else { "\u{e734}" })
+                                .tooltip_with(title_tools::below(hint)),
+                        ),
+                    restore,
+                )),
         ));
         if active.current {
             self.catalog_fields(id, ctx, fields);
@@ -174,7 +236,7 @@ mod tests {
         let old = Review::prepare(Task::Draft, page.prefs.clone(), "test".into()).unwrap();
         let ticket = old.ticket();
         page.review = Some(old);
-        page.use_server(lab(1));
+        page.use_server(lab(1).into());
         assert!(page.review.is_none() && page.selected_model().is_empty());
         let review =
             Review::prepare_via(Task::Draft, page.prefs.clone(), "test".into(), Some(lab(1)))
@@ -188,7 +250,7 @@ mod tests {
         assert_eq!(page.prefs.model, "router/model");
         assert_eq!(page.question, "keep this");
         page.saved_key = false;
-        page.use_server(lab(2));
+        page.use_server(lab(2).into());
         assert!(page.can_submit());
         page.check_server(None);
         assert!(!page.can_submit());

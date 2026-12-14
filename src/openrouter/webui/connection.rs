@@ -18,10 +18,28 @@ pub struct Server {
     revision: u64,
 }
 
+/// A local convenience for the next explicit provider selection. The preference
+/// is independent of the credential revision bound to requests already reviewed.
+pub struct Profile {
+    pub server: Server,
+    pub preferred: Option<String>,
+}
+
+impl From<Server> for Profile {
+    fn from(server: Server) -> Self {
+        Self {
+            server,
+            preferred: None,
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 struct Record<'a> {
     server: Server,
     token: &'a str,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    preferred: Option<String>,
 }
 
 fn path() -> Result<PathBuf> {
@@ -86,6 +104,17 @@ fn read<T>(path: &Path, inspect: impl FnOnce(Record<'_>) -> Result<T>) -> Result
     inspect(data).map(Some)
 }
 
+pub fn profile() -> Result<Option<Profile>> {
+    read(&path()?, |data| {
+        Ok(Profile {
+            server: data.server,
+            preferred: data
+                .preferred
+                .filter(|id| super::completions::valid_model(id)),
+        })
+    })
+}
+
 pub fn configured() -> Result<Option<Server>> {
     read(&path()?, |data| Ok(data.server))
 }
@@ -114,17 +143,55 @@ fn store(
     crate::stored_json::locked(path, "Open WebUI connection", |directory| {
         let current = read(path, |data| Ok(data.server))?;
         ensure!(current.as_ref() == expected, CHANGED);
-        let data = Record { server, token };
-        let plaintext = Zeroizing::new(serde_json::to_vec(&data)?);
-        let encrypted = crate::keys::crypt(&plaintext, true)?;
-        let mut file = tempfile::NamedTempFile::new_in(directory)?;
-        crate::keys::current_user_acl(file.path())?;
-        file.write_all(MAGIC)?;
-        file.write_all(&encrypted)?;
-        file.as_file().sync_all()?;
-        file.persist(path)
-            .context("Saving the Open WebUI connection")?;
-        Ok(data.server)
+        persist(
+            path,
+            directory,
+            Record {
+                server,
+                token,
+                preferred: None,
+            },
+        )
+    })
+}
+
+fn persist(path: &Path, directory: &Path, data: Record<'_>) -> Result<Server> {
+    let plaintext = Zeroizing::new(serde_json::to_vec(&data)?);
+    let encrypted = crate::keys::crypt(&plaintext, true)?;
+    let mut file = tempfile::NamedTempFile::new_in(directory)?;
+    crate::keys::current_user_acl(file.path())?;
+    file.write_all(MAGIC)?;
+    file.write_all(&encrypted)?;
+    file.as_file().sync_all()?;
+    file.persist(path)
+        .context("Saving the Open WebUI connection")?;
+    Ok(data.server)
+}
+
+pub fn set_preference(server: &Server, expected: Option<&str>, model: Option<&str>) -> Result<()> {
+    prefer(&path()?, server, expected, model)
+}
+
+fn prefer(path: &Path, server: &Server, expected: Option<&str>, model: Option<&str>) -> Result<()> {
+    ensure!(
+        model.is_none_or(super::completions::valid_model),
+        "Enter a valid Open WebUI model ID"
+    );
+    crate::stored_json::locked(path, "Open WebUI connection", |directory| {
+        read(path, |mut data| {
+            ensure!(data.server == *server, CHANGED);
+            ensure!(
+                data.preferred
+                    .as_deref()
+                    .filter(|id| super::completions::valid_model(id))
+                    == expected,
+                "The preferred model changed. Reopen Open WebUI history to refresh it."
+            );
+            data.preferred = model.map(str::to_owned);
+            persist(path, directory, data)?;
+            Ok(())
+        })?
+        .context(CHANGED)
     })
 }
 
@@ -184,6 +251,53 @@ mod tests {
         assert!(base("https://chat.example.org:1234/subpath/").is_ok());
         assert!(base("http://127.0.0.1:8080").is_ok());
         assert!(validate("server", "token\r\nHost: elsewhere").is_err());
+    }
+
+    #[test]
+    fn a_model_preference_belongs_to_one_credential_and_never_overwrites_a_newer_choice()
+    -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("models.dpapi");
+        let server = store(&file, None, "Desk", "https://chat.example", "token-a")?;
+        let model = "my-private-model:latest";
+        assert!(prefer(&file, &server, None, Some("bad model")).is_err());
+        prefer(&file, &server, None, Some(model))?;
+        assert!(
+            !std::fs::read(&file)?
+                .windows(model.len())
+                .any(|s| s == model.as_bytes())
+        );
+        assert!(prefer(&file, &server, None, Some("other")).is_err());
+        read(&file, |data| {
+            assert_eq!(data.server, server);
+            assert_eq!(data.token, "token-a");
+            assert_eq!(data.preferred.as_deref(), Some(model));
+            Ok(())
+        })?
+        .unwrap();
+        prefer(&file, &server, Some(model), Some("replacement"))?;
+        assert!(prefer(&file, &server, Some(model), None).is_err());
+        prefer(&file, &server, Some("replacement"), None)?;
+        prefer(&file, &server, None, Some(model))?;
+        let updated = store(
+            &file,
+            Some(&server),
+            "Desk",
+            "https://chat.example",
+            "token-b",
+        )?;
+        assert!(prefer(&file, &server, Some(model), None).is_err());
+        read(&file, |data| {
+            assert_eq!(data.server, updated);
+            assert_eq!(data.token, "token-b");
+            assert!(data.preferred.is_none());
+            Ok(())
+        })?
+        .unwrap();
+        std::fs::remove_file(&file)?;
+        assert!(prefer(&file, &updated, None, Some(model)).is_err());
+        assert!(!file.exists());
+        Ok(())
     }
 
     #[test]

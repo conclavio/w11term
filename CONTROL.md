@@ -4705,7 +4705,9 @@ Choose **Review Open WebUI request**. Check the full URL, model, instructions an
 
 w11term requests text, displays streamed or ordinary replies, and omits tool requests, terminal access, saved chat IDs and OpenRouter routing fields. Saving a copy to the server is a separate action. Model requests use only the protected Open WebUI credential. A redirect or changed credential stops the request without retrying on another service. If the connection changed, reopen **Open WebUI history…**, select the connection again and make a new review.
 
-**Model settings → Use OpenRouter** restores the original OpenRouter settings and clears any outstanding review. The Open WebUI model choice lasts until you switch back or close the analysis tab. Reading a chat leaves the selected provider unchanged.
+The star beside **Open WebUI model ID** saves that model for the next time you select this connection. The filled star clears the preference and leaves the current model in place. Try a different model and use **Use preferred Open WebUI model** to restore your saved choice, or star the new ID to replace it. A second opinion leaves the preference alone. Saving and clearing happen locally in the Windows-protected connection file. Editing or forgetting the connection clears the preference.
+
+**Model settings → Use OpenRouter** restores the original OpenRouter settings and clears any outstanding review. New analysis tabs still start with OpenRouter. Unstarred Open WebUI model choices last until you switch back or close the analysis tab. Reading a chat leaves the selected provider unchanged.
 
 ### Read Open WebUI chats
 

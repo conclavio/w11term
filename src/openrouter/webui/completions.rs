@@ -10,7 +10,7 @@ pub(crate) struct Target {
     pub url: Url,
 }
 
-pub(crate) fn valid_model(id: &str) -> bool {
+pub fn valid_model(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 200
         && id

@@ -44,11 +44,34 @@ try {
     $null = Wait-Until 'setup selects the saved connection in this tab' {
         (Find-Element 'Open WebUI model ID' $edit) -and !(Find-Element 'Open WebUI history')
     }
+    $modelField = 'Open WebUI model ID'
+    $remember = 'Set as preferred Open WebUI model'
+    $forget = 'Forget preferred Open WebUI model'
+    Set-Field $modelField 'starter:latest'
+    Click $remember
+    $null = Wait-Until 'the selected model is saved locally' { Find-Element $forget $button }
     Click 'Use OpenRouter'
     Click $history
     Click 'Use for analysis'
+    $null = Wait-Until 'selecting the connection in history restores the preferred model' {
+        (Find-Element $modelField $edit).GetCurrentPattern($value).Current.Value -ceq 'starter:latest' -and
+            (Find-Element $forget $button)
+    }
+    Set-Field $modelField 'other'
+    Click 'Use preferred Open WebUI model'
+    $null = Wait-Until 'restore returns to the stored model' {
+        (Find-Element $modelField $edit).GetCurrentPattern($value).Current.Value -ceq 'starter:latest'
+    }
+    Click $forget
+    $null = Wait-Until 'forgetting a model leaves the current selection intact' {
+        (Find-Element 'Cleared the preferred Open WebUI model') -and
+            (Find-Element $modelField $edit).GetCurrentPattern($value).Current.Value -ceq 'starter:latest'
+    }
     Click 'Use OpenRouter'
     Click 'Use Open WebUI'
+    $null = Wait-Until 'the forgotten model stays forgotten' {
+        (Find-Element $modelField $edit).GetCurrentPattern($value).Current.Value -ceq ''
+    }
     $preview = 'Open WebUI request preview'
     $null = Wait-Until 'model settings and draft survive without an OpenRouter credential' {
         (Find-Element $preview $edit).GetCurrentPattern($value).Current.Value -ceq 'Show disk usage' -and
@@ -69,6 +92,10 @@ try {
     Select-NativeComboItem 'Open WebUI model catalog' ('Lab Assistant ' + [char]0xb7 + ' local:latest') -Close
     $null = Wait-Until 'model change cancels approval' { !(Find-Element $send $button) }
     Click 'Review Open WebUI request'
+    Click $remember
+    $null = Wait-Until 'saving the reviewed model keeps the same destination and approval' {
+        (Find-Element $forget $button) -and (Find-Element $send $button)
+    }
     Send-ToFixture 0
     $null = Wait-Until 'rendered streamed answer with no retrieval metadata' {
         (Find-Element 'Disk summary') -and ((Get-NativeTextLabels) -like 'Response from Open WebUI*local:latest') -and

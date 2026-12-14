@@ -11,6 +11,7 @@ pub(super) use view::entry;
 pub(super) struct Panel {
     choose_provider: bool,
     server: Option<Server>,
+    preferred: Option<String>,
     edit: Option<Draft>,
     confirm: bool,
     query: String,
@@ -163,6 +164,7 @@ pub enum Action {
     Start,
     ChooseProvider,
     UseServer(Server),
+    Prefer(Server, Option<String>, String),
     Close,
     Stop,
     Edit,
@@ -187,7 +189,8 @@ pub enum Action {
 }
 
 pub enum Change {
-    Connection(Option<Server>),
+    Connection(Option<api::Profile>),
+    Preference(api::Profile),
     Titles(List),
     Chat(String, api::Branches),
 }
@@ -229,29 +232,55 @@ impl PageState {
     }
 
     pub(super) fn finish_web(&mut self, change: Change) {
-        if let Change::Connection(server) = &change
-            && self.web.is_some()
-        {
-            self.check_server(server.as_ref());
-        }
-        let Some(web) = self.web.as_deref_mut() else {
-            return;
-        };
         match change {
-            Change::Connection(Some(server)) if web.choose_provider => self.use_server(server),
-            Change::Connection(server) => {
+            Change::Preference(profile) => {
+                if let Some(active) = &mut self.web_model
+                    && active.server == profile.server
+                {
+                    self.status = Some(if let Some(model) = &profile.preferred {
+                        format!("Preferred Open WebUI model · {model}")
+                    } else {
+                        "Cleared the preferred Open WebUI model".into()
+                    });
+                    active.preferred = profile.preferred;
+                }
+            }
+            Change::Connection(profile) if self.web.is_some() => {
+                self.check_server(profile.as_ref().map(|p| &p.server));
+                if let Some(active) = &mut self.web_model
+                    && active.current
+                {
+                    active.preferred = profile.as_ref().and_then(|p| p.preferred.clone());
+                }
+                let Some(web) = self.web.as_deref_mut() else {
+                    return;
+                };
+                if web.choose_provider
+                    && let Some(profile) = profile
+                {
+                    self.use_server(profile);
+                    return;
+                }
                 *web = Panel {
                     choose_provider: web.choose_provider,
-                    edit: server.is_none().then(Draft::default),
-                    server,
+                    edit: profile.is_none().then(Draft::default),
+                    preferred: profile.as_ref().and_then(|p| p.preferred.clone()),
+                    server: profile.map(|p| p.server),
                     ..Default::default()
                 };
             }
+            Change::Connection(_) => (),
             Change::Titles(list) => {
-                web.query = list.query.clone();
-                web.list = Some(list);
+                if let Some(web) = &mut self.web {
+                    web.query = list.query.clone();
+                    web.list = Some(list);
+                }
             }
-            Change::Chat(title, history) => web.reader = Reader::from_history(title, history),
+            Change::Chat(title, history) => {
+                if let Some(web) = &mut self.web {
+                    web.reader = Reader::from_history(title, history);
+                }
+            }
         }
     }
 
@@ -272,6 +301,25 @@ impl PageState {
             }
             return;
         }
+        if let Action::Prefer(server, expected, model) = action {
+            if self.show_settings
+                && self.web.is_none()
+                && matches!(self.library, library::Panel::Closed)
+                && let Some(active) = &self.web_model
+                && active.current
+                && active.server == server
+                && active.preferred == expected
+                && active.model == model
+                && api::valid_model(&model)
+            {
+                let preferred = (expected.as_ref() != Some(&model)).then_some(model);
+                self.web_job(id, ctx, "Saving the preferred model…", false, move |_| {
+                    api::set_preference(&server, expected.as_deref(), preferred.as_deref())?;
+                    Ok(Change::Preference(api::Profile { server, preferred }))
+                });
+            }
+            return;
+        }
         let choose_provider = matches!(action, Action::ChooseProvider)
             && self.web_model.is_none()
             && self.show_settings
@@ -284,7 +332,7 @@ impl PageState {
                 ..Default::default()
             }));
             self.web_job(id, ctx, "Reading Open WebUI settings…", false, |_| {
-                Ok(Change::Connection(api::configured()?))
+                Ok(Change::Connection(api::profile()?))
             });
             return;
         }
@@ -298,7 +346,8 @@ impl PageState {
                     && web.reader.is_none()
                     && web.edit.is_none() =>
             {
-                self.use_server(server);
+                let preferred = web.preferred.clone();
+                self.use_server(api::Profile { server, preferred });
             }
             Action::Close => {
                 self.web = None;
@@ -353,12 +402,9 @@ impl PageState {
                     "Protecting the Open WebUI connection…",
                     false,
                     move |_| {
-                        Ok(Change::Connection(Some(api::save(
-                            expected.as_ref(),
-                            &name,
-                            &address,
-                            &token,
-                        )?)))
+                        Ok(Change::Connection(Some(
+                            api::save(expected.as_ref(), &name, &address, &token)?.into(),
+                        )))
                     },
                 );
             }
@@ -512,7 +558,7 @@ mod tests {
         .unwrap();
         let mut page = PageState::default();
         page.web = Some(Box::default());
-        page.finish_web(Change::Connection(Some(server.clone())));
+        page.finish_web(Change::Connection(Some(server.clone().into())));
         assert!(page.server().is_none());
         page.web = Some(Box::new(Panel {
             choose_provider: true,
@@ -521,11 +567,11 @@ mod tests {
         page.finish_web(Change::Connection(None));
         assert!(page.server().is_none());
         assert!(page.web.as_ref().unwrap().edit.is_some());
-        page.finish_web(Change::Connection(Some(server.clone())));
+        page.finish_web(Change::Connection(Some(server.clone().into())));
         assert_eq!(page.server(), Some(&server));
         assert!(page.web.is_none());
         page.web_model = None;
-        page.finish_web(Change::Connection(Some(server)));
+        page.finish_web(Change::Connection(Some(server.into())));
         assert!(page.server().is_none());
     }
 
