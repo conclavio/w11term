@@ -22,6 +22,14 @@ fn seconds(token: &str) -> Option<u64> {
 }
 
 fn reviewed_offset(line: &str) -> Option<u64> {
+    if let Some(range) = line.strip_prefix("Range · ") {
+        let (heading, values) = range.split_once("] · ")?;
+        let (_, token) = heading.rsplit_once(" [interval:")?;
+        let age = seconds(token)?;
+        return (!values.trim().is_empty()
+            && health::review_offset(age).strip_suffix(']') == Some(heading))
+        .then_some(age);
+    }
     let value = [
         "Selected · ",
         "Before · Pinned baseline · ",
@@ -113,6 +121,26 @@ impl TerminalApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reviewed_range_rows_require_a_canonical_offset_and_readings() {
+        assert_eq!(
+            reviewed_offset("Range · 15 s before latest [interval:15] · CPU 85%"),
+            Some(15)
+        );
+        assert_eq!(
+            reviewed_offset("Range · Latest interval [interval:0] · RX 0 B/s"),
+            Some(0)
+        );
+        for invalid in [
+            "Range · 15 s before latest [interval:10] · CPU 85%",
+            "Range · 15 s before latest [interval:15] · ",
+            "Gap · 15 s before latest [interval:15]",
+            "Range · Latest interval [interval:0]",
+        ] {
+            assert_eq!(reviewed_offset(invalid), None);
+        }
+    }
 
     #[test]
     fn only_complete_matching_headings_in_reviewed_intervals_enable_citations() {

@@ -358,6 +358,9 @@ impl IntervalReview {
         let selected = offset(self.inspection.selected);
         match self.inspection.baseline {
             None => format!("Attach selected interval · {selected}"),
+            Some(index) if self.inspection.full_range => {
+                format!("Attach full range · {} → {selected}", offset(index))
+            }
             Some(index) => format!(
                 "Attach interval comparison · {} → {selected}",
                 offset(index)

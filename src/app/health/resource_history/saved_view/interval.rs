@@ -81,7 +81,9 @@ pub(super) fn view(
         inspection,
         sources: loaded.sources,
     };
-    let review_label = if baseline.is_some() {
+    let review_label = if inspection.full_range && baseline.is_some() {
+        "Review full range with OpenRouter…"
+    } else if baseline.is_some() {
         "Review interval comparison with OpenRouter…"
     } else {
         "Review interval with OpenRouter…"
@@ -185,7 +187,7 @@ fn comparison_tools(
                 .on_is_checked_changed(ctx.callback(move |enabled| {
                     Message::Health(Action::SavedHistoryFullRange(range_visit.clone(), enabled))
                 }))
-                .content(TextBlock::new().text("Full range").tooltip_with(title_tools::below("Summarize plotted readings from the baseline through the selected column"))),
+                .content(TextBlock::new().text("Full range").tooltip_with(title_tools::below("Include plotted readings between both markers in the summary, export and analysis preview"))),
             title_tools::button(label)
                 .grid_column(2)
                 .width(32.0)

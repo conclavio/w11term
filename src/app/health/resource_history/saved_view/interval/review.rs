@@ -107,7 +107,17 @@ pub(in super::super) fn review_evidence(
         |alias, _, pair| format!("Interface {alias} · {}", mode.link(*pair)),
     );
     if lines.len() == start {
-        lines.push("No differences in the readings.".into());
+        lines.push(
+            if inspection.full_range {
+                "No differences between endpoints."
+            } else {
+                "No differences in the readings."
+            }
+            .into(),
+        );
+    }
+    if let Some(range) = range::Summary::new(window, inspection, &charted) {
+        range.append_review(&mut lines);
     }
     Some(lines.join("\n"))
 }
@@ -199,6 +209,117 @@ mod tests {
                 full_range: false,
             },
         )
+    }
+
+    #[test]
+    fn plotted_range_is_opt_in_and_uses_only_the_visible_device_instance() {
+        let (window, mut inspection) = sample();
+        inspection.baseline = Some(SLOTS - 1);
+        inspection.selected = SLOTS - 3;
+        inspection.changes_only = true;
+        let latest = window.measured.last().unwrap();
+        let focus = || Charted {
+            core: Some(1),
+            link: latest.network.keys().next(),
+            disk: latest.block.keys().next(),
+        };
+        let endpoints = review_evidence(&window, inspection, false, focus()).unwrap();
+        assert!(!endpoints.contains("Plotted range"));
+        inspection.full_range = true;
+        let text = review_evidence(&window, inspection, false, focus()).unwrap();
+        assert!(text.starts_with(&endpoints));
+        let (_, range) = text.split_once("Plotted range · 2 of 3 sampled").unwrap();
+        let expected = [
+            "Range · 10 s before latest [interval:10] · CPU 0% · Read – · Write –",
+            "Gap · 5 s before latest",
+            "Range · Latest interval [interval:0] · CPU 82% · Read 0 B/s · Write 1 B/s",
+        ];
+        assert!(range.ends_with(&expected.join("\n")), "{range}");
+        for excluded in [
+            "[interval:5]",
+            "CPU 1 ",
+            "RX",
+            "TX",
+            "RAM",
+            "private",
+            "Sequence",
+            "2026",
+        ] {
+            assert!(!range.contains(excluded), "{range}");
+        }
+    }
+
+    #[test]
+    fn dense_full_range_and_endpoint_comparison_fit_the_request_budget() {
+        let mut history = History::default();
+        let start = Instant::now();
+        for i in 0..SLOTS as u32 {
+            history.advance(start + POLL * i, 120 + u64::from(i) * POLL.as_secs());
+            history.add(
+                Some(100),
+                (0..10).map(|n| (u32::MAX - n, 100)),
+                MemoryUsage {
+                    ram: Some(100),
+                    swap: Some(100),
+                },
+            );
+            let slot = history.current_slot().unwrap();
+            slot.pressure.fill(Some(10_000));
+            let value = if i == 0 { 0 } else { u64::MAX };
+            slot.memory_activity = memory_activity::Rates {
+                swap_in_millipages_per_second: Some(value),
+                swap_out_millipages_per_second: Some(value),
+                major_millifaults_per_second: Some(value),
+            };
+            for n in 0..4u32 {
+                slot.network.insert(
+                    network::InterfaceId {
+                        name: format!("secret{n}").into_bytes().into(),
+                        index: n + 1,
+                    },
+                    (value, value),
+                );
+                slot.block.insert(
+                    disk::Device {
+                        name: format!("secret{n}").into_bytes(),
+                        number: (259, n),
+                        sequence: u64::from(n),
+                    },
+                    BlockIoUsage {
+                        busy_percent: 100,
+                        read_bytes_per_second: value,
+                        write_bytes_per_second: value,
+                        timing: BlockIoTiming {
+                            read_wait_micros: Some(value),
+                            write_wait_micros: Some(value),
+                            average_queue_thousandths: Some(value),
+                        },
+                    },
+                );
+            }
+        }
+        let window = history.window();
+        let latest = window.measured.last().unwrap();
+        let inspection = Inspection {
+            selected: SLOTS - 1,
+            baseline: Some(0),
+            changes_only: false,
+            full_range: true,
+        };
+        let focus = Charted {
+            core: Some(u32::MAX),
+            link: latest.network.keys().next(),
+            disk: latest.block.keys().next(),
+        };
+        let text = review_evidence(&window, inspection, true, focus).unwrap();
+        assert!(
+            text.len() <= w11term::openrouter::MAX_INPUT,
+            "{} bytes",
+            text.len()
+        );
+        assert_eq!(text.matches("Range · ").count(), SLOTS);
+        assert!(!text.contains("secret"));
+        assert!(text.contains("Write 18446744073709551615 B/s"));
     }
 
     #[test]

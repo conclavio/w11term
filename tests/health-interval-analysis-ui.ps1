@@ -138,6 +138,42 @@ try {
     Click 'Clear interval baseline'
     Click $inspectLatest
     $null = Wait-Until 'latest is a valid zero offset' { Find-Element $latest $button }
+    Click 'Use interval as baseline'
+    Click $inspect
+    (Wait-CheckBox 'Changes only' Off).Toggle()
+    (Wait-CheckBox 'Full range' Off).Toggle()
+    $attachRange = "Attach full range${dot}Latest ${arrow} ${minus}20 s"
+    $rangeReview = 'Review full range with OpenRouter' + [char]0x2026
+    $null = Wait-Until 'the range explicitly replaces endpoint-only review' {
+        (Find-Element $rangeReview $button) -and (Find-Element $attachRange $button) -and
+            (Find-Element "Plotted range${dot}4 of 5 sampled")
+    }
+    Click $attachRange
+    $middle = "Range${dot}15 s before latest [interval:15]${dot}CPU 70%${dot}CPU 1 70%"
+    $null = Wait-Until 'range preview retains intermediate peaks, filters and gaps in chronological order' {
+        $text = Get-Draft
+        $text -and $text.Contains($middle) -and $text.Contains("Gap${dot}5 s before latest") -and
+            $text -notmatch 'RAM|Interface|private|2026-01|\[interval:5\]' -and
+            !(Find-Element 'Send reviewed request' $button)
+    }
+    Click 'Clear interval baseline'
+    $null = Wait-Until 'the range remains staged after the pin is cleared' {
+        !(Find-Element 'Full range') -and (Get-Draft).Contains($middle)
+    }
+    Set-Field 'Ask a follow-up' 'What happened between the two readings?'
+    Click 'Review follow-up'
+    $null = Wait-Until 'the range is included in a fresh review' { Find-Element 'Send reviewed request' $button }
+    [IO.File]::WriteAllText((Join-Path $State 'approved-range'), 'yes')
+    Click 'Send reviewed request'
+    $null = Wait-Until 'the newly shared interior point now has a citation' {
+        (Find-Element "Cited evidence${dot}1") -and (Find-Element $earlier $button)
+    }
+    Set-NativeExpansion 'Cited evidence' $true
+    $middleTime = Local-Stamp '2026-01-01T00:07:25Z'
+    Click "Inspect interval${dot}15 s before latest${dot}$middleTime"
+    $null = Wait-Until 'the link opens the cited intermediate reading' {
+        Find-Element "CPU core history${dot}CPU 1${dot}70%${dot}Host 70%"
+    }
     $null = Control @('open-diagnostic','--window',"$windowId",'--kind','health-history','--file',(Join-Path $State 'private-health.json'))
     Set-NativeExpansion 'Inspect interval' $true
     $null = Wait-Until 'reopening the same file cannot redirect a conversation' {

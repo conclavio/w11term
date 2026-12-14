@@ -63,6 +63,7 @@ fn native_health_interval_review_freezes_only_the_chosen_measurements() {
     .unwrap();
     let approval = dir.join("approved");
     let approved_follow_up = dir.join("approved-follow-up");
+    let approved_range = dir.join("approved-range");
     let server = std::thread::spawn(move || {
         let (mut client, _) = listener.accept().unwrap();
         assert!(approval.is_file(), "Request reached provider before review");
@@ -77,6 +78,7 @@ fn native_health_interval_review_freezes_only_the_chosen_measurements() {
         let task = messages[0]["content"].as_str().unwrap();
         assert!(task.contains("Individual peaks") && task.contains("pinned baseline"));
         assert!(task.contains("On chart") && task.contains("[interval:N]"));
+        assert!(task.contains("intermediate spikes"));
         let evidence = messages[1]["content"].as_str().unwrap();
         assert!(
             evidence.contains("CPU 1 · Before 0% · After 49% · Change +49 pp · On chart"),
@@ -144,6 +146,53 @@ fn native_health_interval_review_freezes_only_the_chosen_measurements() {
         );
         let reply =
             json!({"choices":[{"message":{"content":"Earlier interval received [interval:20] [interval:0] [interval:20] [interval:5] [interval:15] [interval:10]"}}]}).to_string();
+        write!(client,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len()).unwrap();
+        drop(client);
+
+        let (mut client, _) = listener.accept().unwrap();
+        assert!(approved_range.is_file(), "Unreviewed range");
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let (method, _, body) = receive(&mut client);
+        assert_eq!(method, "POST /api/v1/chat/completions HTTP/1.1");
+        let third: Value = serde_json::from_slice(&body).unwrap();
+        let conversation = third["messages"].as_array().unwrap();
+        assert_eq!(conversation.len(), 9);
+        assert_eq!(&conversation[..6], &turns[..]);
+        assert_eq!(conversation[6]["role"], "assistant");
+        assert_eq!(conversation[7]["role"], "user");
+        let range = conversation[7]["content"].as_str().unwrap();
+        assert!(range.contains("Plotted range · 4 of 5 sampled"));
+        let samples = range
+            .lines()
+            .filter(|line| line.starts_with("Range · ") || line.starts_with("Gap · "))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            samples,
+            [
+                "Range · 20 s before latest [interval:20] · CPU 15% · CPU 1 15%",
+                "Range · 15 s before latest [interval:15] · CPU 70% · CPU 1 70%",
+                "Range · 10 s before latest [interval:10] · CPU 0% · CPU 1 0%",
+                "Gap · 5 s before latest",
+                "Range · Latest interval [interval:0] · CPU 85% · CPU 1 49%",
+            ]
+        );
+        for hidden in [
+            "private",
+            "2026-01",
+            "2345",
+            "RAM",
+            "Interface",
+            "[interval:5]",
+        ] {
+            assert!(!range.contains(hidden), "{range}");
+        }
+        assert_eq!(
+            conversation[8],
+            json!({"role":"user","content":"What happened between the two readings?"})
+        );
+        let reply = json!({"choices":[{"message":{"content":"An intermediate peak [interval:15] and missing data [interval:5]"}}]}).to_string();
         write!(client,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len()).unwrap();
     });
     super::super::drive_gui("health-interval-analysis-ui.ps1", dir);

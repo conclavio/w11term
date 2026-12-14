@@ -16,6 +16,8 @@ struct Row {
     peak: String,
     peak_column: usize,
     seen: usize,
+    percent: bool,
+    readings: Vec<Option<u64>>,
 }
 
 pub(super) struct Summary {
@@ -63,10 +65,11 @@ impl Summary {
         let mut rows = Vec::new();
         let mut sources = Vec::new();
         let mut add = |name: &str, percent: bool, read: &dyn Fn(&Slot) -> Option<u64>| {
-            let mut points: Vec<_> = slots
+            let readings: Vec<_> = slots.iter().map(|slot| slot.and_then(read)).collect();
+            let mut points: Vec<_> = readings
                 .iter()
                 .enumerate()
-                .filter_map(|(index, slot)| Some((read((*slot)?)?, index)))
+                .filter_map(|(index, value)| Some(((*value)?, index)))
                 .collect();
             points.sort_unstable();
             let Some(&(peak, peak_column)) = points.last() else {
@@ -87,6 +90,8 @@ impl Summary {
                 peak: value(peak, false, percent),
                 peak_column,
                 seen,
+                percent,
+                readings,
             });
         };
         add("CPU", true, &|s| s.total.map(u64::from));
@@ -182,6 +187,47 @@ impl Summary {
             StackPanel::new().spacing(3.).keyed_children(rows),
             caption("Median of measured peaks · Times relative to latest"),
         ))
+    }
+
+    // Use only local metric labels, relative offsets and numeric values.
+    // The local source labels and wall clock belong in the export alone.
+    pub(super) fn append_review(&self, lines: &mut Vec<String>) {
+        lines.push(self.title());
+        if self.rows.is_empty() {
+            lines.push("No matching plotted readings.".into());
+            return;
+        }
+        lines.push("Interval peaks in chronological order. A dash means unavailable. Each series tracks the same source across the range.".into());
+        for (i, column) in self.columns.iter().enumerate() {
+            if !column.sampled {
+                lines.push(format!("Gap · {} s before latest", column.age));
+                continue;
+            }
+            if self.rows.iter().all(|r| r.readings[i].is_none()) {
+                lines.push(format!(
+                    "No matching values · {} s before latest",
+                    column.age
+                ));
+                continue;
+            }
+            let metrics = self
+                .rows
+                .iter()
+                .map(|row| {
+                    let reading = match row.readings[i] {
+                        Some(n) if row.percent => format!("{n}%"),
+                        Some(n) => format!("{n} B/s"),
+                        None => "–".into(),
+                    };
+                    format!("{} {reading}", row.name)
+                })
+                .collect::<Vec<_>>();
+            lines.push(format!(
+                "Range · {} · {}",
+                review_offset(column.age),
+                metrics.join(" · ")
+            ));
+        }
     }
 
     pub(super) fn write(&self, output: &mut impl Write) -> io::Result<()> {
