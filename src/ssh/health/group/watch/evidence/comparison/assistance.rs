@@ -1,14 +1,94 @@
-use super::Comparison;
+use super::{ArchiveSide, Comparison, Host, HostRound};
 use std::fmt::Write as _;
 
 const REVIEW_HOST_LIMIT: usize = 8;
 
+/// A local, non-serialized destination for a metric in a comparison review.
+#[derive(Clone)]
+pub struct WatchReference {
+    pub host: usize,
+    pub number: usize,
+    pub round: Option<(ArchiveSide, HostRound)>,
+    pub token: String,
+    pub line: String,
+}
+
+pub struct WatchReview {
+    pub text: String,
+    pub links: Vec<WatchReference>,
+}
+
+impl WatchReview {
+    fn append(
+        &mut self,
+        host: usize,
+        number: usize,
+        round: Option<(ArchiveSide, HostRound)>,
+        mut line: String,
+    ) {
+        let token = match round {
+            Some((side, position)) => format!(
+                "[host:{number}:{}:{}]",
+                side.label().to_ascii_lowercase(),
+                position.round_index + 1
+            ),
+            None => format!("[host:{number}]"),
+        };
+        // A breach and one or more peaks may have the same destination.
+        if !self.links.iter().any(|entry| entry.token == token) {
+            let _ = write!(line, " · {token}");
+            self.links.push(WatchReference {
+                host,
+                number,
+                round,
+                token,
+                line: line.clone(),
+            });
+        }
+        let _ = writeln!(self.text, "{line}");
+    }
+
+    fn host(&mut self, host: &Host, index: usize, number: usize, include_peaks: bool) {
+        self.text.push('\n');
+        self.append(
+            index,
+            number,
+            None,
+            format!("Shown host {number} · {}", host.verdict_caption()),
+        );
+        for side in [ArchiveSide::Before, ArchiveSide::After] {
+            let label = side.label();
+            let coverage = side.pick([&host.before, &host.after]);
+            let line = coverage.caption(label, false);
+            if let Some(location) = host.breach_location(side) {
+                self.append(index, number, Some((side, location)), line);
+            } else {
+                let _ = writeln!(self.text, "{line}");
+            }
+            if include_peaks {
+                for peak in coverage.peaks.lines(coverage.recorded_rounds(), false) {
+                    let line = format!("{label} peak · {}", peak.text);
+                    if let Some(location) = peak.location {
+                        self.append(index, number, Some((side, location)), line);
+                    } else {
+                        let _ = writeln!(self.text, "{line}");
+                    }
+                }
+            }
+        }
+    }
+}
+
 impl Comparison {
     /// Prepare bounded evidence from the shown rows using numbered host labels.
     pub fn review_evidence(&self, shown_hosts: &[usize], include_peaks: bool) -> String {
+        self.watch_review(shown_hosts, include_peaks).text
+    }
+
+    pub fn watch_review(&self, shown_hosts: &[usize], include_peaks: bool) -> WatchReview {
         let hosts = shown_hosts
             .iter()
-            .filter_map(|&index| self.hosts.get(index));
+            .filter_map(|&index| self.hosts.get(index).map(|host| (index, host)));
         let shown = hosts.clone().count();
         let included = shown.min(REVIEW_HOST_LIMIT);
         let mut text = format!(
@@ -58,22 +138,13 @@ impl Comparison {
             self.repeat_gate.caption(),
             self.regression_gate.caption(),
         );
-        for (index, host) in hosts.take(REVIEW_HOST_LIMIT).enumerate() {
-            let _ = writeln!(
-                text,
-                "\nShown host {} · {}",
-                index + 1,
-                host.verdict_caption()
-            );
-            for (label, coverage) in [("Before", &host.before), ("After", &host.after)] {
-                let _ = writeln!(text, "{}", coverage.caption(label, false));
-                if include_peaks {
-                    for peak in coverage.peaks.lines(coverage.recorded_rounds(), false) {
-                        let _ = writeln!(text, "{label} peak · {}", peak.text);
-                    }
-                }
-            }
+        let mut review = WatchReview {
+            text,
+            links: Vec::new(),
+        };
+        for (ordinal, (index, host)) in hosts.take(REVIEW_HOST_LIMIT).enumerate() {
+            review.host(host, index, ordinal + 1, include_peaks);
         }
-        text
+        review
     }
 }

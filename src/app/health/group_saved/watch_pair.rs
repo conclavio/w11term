@@ -1,7 +1,7 @@
 use super::{Action as GroupAction, WatchComparison, *};
 use w11term::ssh::health::group::watch::evidence::HostHistoryComparison;
 use w11term::ssh::health::group::watch::evidence::comparison::{
-    ArchiveSide, HostEvidenceFilter, HostSort,
+    ArchiveSide, HostEvidenceFilter, HostRound, HostSort, WatchReview,
 };
 
 mod export;
@@ -215,10 +215,37 @@ impl WatchPair {
         self.inspection.can_open() && self.policy.waiting.is_none() && !self.rows.is_empty()
     }
 
-    pub(super) fn review_evidence(&self, revision: u64) -> Option<String> {
+    pub(super) fn accepts_link(&self, source: &std::sync::Weak<WatchComparison>) -> bool {
+        self.inspection.can_open()
+            && self.policy.waiting.is_none()
+            && source.ptr_eq(&Arc::downgrade(self.active_comparison()))
+    }
+
+    pub(super) fn reviewed_link(
+        &mut self,
+        visit: &Arc<()>,
+        host: usize,
+        round: Option<(ArchiveSide, HostRound)>,
+        ctx: &ComponentContext<TerminalApp>,
+    ) {
+        let request = match round {
+            Some((side, location)) => {
+                inspect::Request::Watch(side, inspect::Target::Inspect(Some(location.into())))
+            }
+            None => inspect::Request::HostHistory(host),
+        };
+        self.inspect(
+            InspectAction::Open(visit.clone(), request),
+            visit,
+            true,
+            ctx,
+        );
+    }
+
+    pub(super) fn review_evidence(&self, revision: u64) -> Option<WatchReview> {
         (self.rows_revision == revision && self.can_review()).then(|| {
             self.active_comparison()
-                .review_evidence(&self.rows, self.show_peaks)
+                .watch_review(&self.rows, self.show_peaks)
         })
     }
 

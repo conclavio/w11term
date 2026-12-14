@@ -94,6 +94,7 @@ pub(super) struct Analysis {
     compared_logs: Option<log_comparison::Source>,
     cpu_comparison: Option<cpu_comparison::Source>,
     triage_changes: Option<triage_changes::Source>,
+    watch_source: Option<watch::Source>,
     cpu_source: Option<cpu::Source>,
     log_source: Option<u64>,
     output_source: Option<output::Source>,
@@ -206,6 +207,7 @@ impl PageState {
         self.compared_logs = None;
         self.cpu_comparison = None;
         self.triage_changes = None;
+        self.watch_source = None;
         self.cpu_source = None;
         self.log_source = None;
         self.output_source = None;
@@ -252,6 +254,7 @@ impl PageState {
                 compared_logs: self.compared_logs.clone(),
                 cpu_comparison: self.cpu_comparison.clone(),
                 triage_changes: self.triage_changes.clone(),
+                watch_source: self.watch_source.clone(),
                 cpu_source: self.cpu_source.clone(),
                 log_source: self.log_source,
                 output_source: self.output_source.clone(),
@@ -290,6 +293,7 @@ impl PageState {
         self.compared_logs = saved.compared_logs;
         self.cpu_comparison = saved.cpu_comparison;
         self.triage_changes = saved.triage_changes;
+        self.watch_source = saved.watch_source;
         self.cpu_source = saved.cpu_source;
         self.log_source = saved.log_source;
         self.output_source = saved.output_source;

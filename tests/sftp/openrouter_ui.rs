@@ -407,6 +407,9 @@ fn serve(listener: TcpListener, directory: &Path) {
                 let prompt = request["messages"][0]["content"].as_str().unwrap();
                 assert!(prompt.contains("quoted diagnostic evidence"));
                 assert!(prompt.contains("shown host number, watch side, and round"));
+                assert!(prompt.contains("[host:N:after:R]"));
+                assert_eq!(text.matches("[host:1:after:2]").count(), 1);
+                assert!(text.contains("[host:1:before:1]") && text.contains("[host:1]"));
                 assert!(request.get("tools").is_none());
             } else if index == 11 {
                 assert_eq!(
@@ -568,7 +571,7 @@ fn serve(listener: TcpListener, directory: &Path) {
             ),
             10 => (
                 "200 OK",
-                json!({"choices": [{"message": {"content": "reviewed the SSH rollout comparison"}}]}),
+                json!({"choices": [{"message": {"content": "reviewed the SSH rollout comparison\n\n[host:1] [host:1:before:1] [host:1:after:2] [host:2] [host:01] [host:1] [host:1:after:4]"}}]}),
             ),
             11 => (
                 "200 OK",

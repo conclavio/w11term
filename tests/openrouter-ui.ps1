@@ -920,7 +920,45 @@ function Review-WatchComparison {
     [IO.File]::WriteAllText((Join-Path $State 'approved-watch-comparison'), $edited.Replace("`r", "`n"))
     Click 'Send reviewed request'
     $null = Wait-Until 'the reply leaves the filtered rollout comparison visible' {
-        (Find-Element 'reviewed the SSH rollout comparison') -and (Find-Element 'Showing 1 of 3 hosts')
+        (Find-Element "Cited evidence${dot}2") -and (Find-Element 'Showing 1 of 3 hosts')
+    }
+    Set-Field 'Ask a follow-up' 'How long did this last?'
+    Select-NativeComboItem 'Filter watch host evidence' 'Gaps in either watch' -Close
+    $null = Wait-Until 'the current list has a different first host' {
+        Find-Element "Compare watch history for Private cobalt${dot}ops@private-cobalt:2203" $button
+    }
+    Set-NativeExpansion 'Cited evidence' $true
+    $null = Wait-Until 'only reviewed host and unedited Before peak are linked' {
+        (Find-Element ('Cited evidence' + $dot + '2')) -and
+            (Find-Element "Inspect watch host 1${dot}Before round 1" $button) -and
+            !(Find-Element "Inspect watch host 1${dot}After round 2" $button)
+    }
+    Click 'Inspect watch host 1'
+    $null = Wait-Until 'original host history opens despite a changed filter' {
+        (Find-Element 'Watch host history comparison') -and
+            (Find-Element "Private amber${dot}ops@private-amber:2201")
+    }
+    Click 'Back to watch comparison'
+    $null = Wait-Until 'the active evidence filter survived the jump' {
+        Find-Element "Compare watch history for Private cobalt${dot}ops@private-cobalt:2203" $button
+    }
+    Set-NativeExpansion 'Cited evidence' $true
+    Click "Inspect watch host 1${dot}Before round 1"
+    $null = Wait-Until 'the cited Before round is selected without changing the question' {
+        $round = Find-Element 'Saved Health watch round' ([System.Windows.Automation.ControlType]::ComboBox)
+        $question = Find-Element 'Ask a follow-up' $edit
+        if ($round -and $question) {
+            $selected = @($round.GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection())
+            $selected.Count -eq 1 -and $selected[0].Current.Name -ceq "Round 1${dot}Passed" -and
+                (Find-Element "Before watch${dot}private before watch.json") -and
+                $question.GetCurrentPattern($value).Current.Value -ceq 'How long did this last?'
+        }
+    }
+    Click 'Back to watch comparison'
+    Set-Field 'Ask a follow-up' ''
+    $null = Control @('open-diagnostic','--window',"$windowId",'--kind','group-health-watch-comparison','--file',$archive)
+    $null = Wait-Until 'opening the same archive again retires old watch links' {
+        (Find-Element 'Showing 3 of 3 hosts') -and !(Find-Element 'Cited evidence')
     }
 }
 

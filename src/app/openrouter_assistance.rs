@@ -38,6 +38,7 @@ mod source;
 mod suggestion;
 pub(super) mod syscalls;
 pub(super) mod triage_changes;
+mod watch;
 mod webui;
 
 pub(super) const LABEL: &str = "OpenRouter assistance";
@@ -91,6 +92,7 @@ pub enum Action {
     InspectOutput(output::Target),
     InspectCpuChange(cpu_comparison::Citation),
     InspectTriageChange(triage_changes::Citation),
+    InspectWatch(watch::Citation),
     InspectComparedLog(log_comparison::Citation),
     AttachLogChange(log_comparison::Target),
     AttachCpuChange(cpu_comparison::Target),
@@ -267,6 +269,7 @@ enum Evidence {
     },
     CpuComparison(cpu_comparison::Source, String),
     TriageComparison(triage_changes::Source, String),
+    Watch(watch::Source, String),
     LogComparison(log_comparison::Source, String),
     Text(String),
     Command {
@@ -302,6 +305,7 @@ impl Evidence {
             | Self::LogEntry { text, .. }
             | Self::CpuComparison(_, text)
             | Self::TriageComparison(_, text)
+            | Self::Watch(_, text)
             | Self::LogComparison(_, text)
             | Self::Report(_, text)
             | Self::Interval(_, _, text)
@@ -454,6 +458,7 @@ pub(super) struct PageState {
     compared_logs: Option<log_comparison::Source>,
     cpu_comparison: Option<cpu_comparison::Source>,
     triage_changes: Option<triage_changes::Source>,
+    watch_source: Option<watch::Source>,
     cpu_source: Option<cpu::Source>,
     log_source: Option<u64>,
     output_source: Option<output::Source>,
@@ -886,10 +891,16 @@ impl TerminalApp {
 
     pub(super) fn review_watch_comparison_with_openrouter(
         &mut self,
-        evidence: String,
+        comparison: &Arc<w11term::ssh::health::group::watch::evidence::comparison::Comparison>,
+        review: w11term::ssh::health::group::watch::evidence::comparison::WatchReview,
         ctx: &ComponentContext<Self>,
     ) {
-        self.show_openrouter(Task::WatchComparison, Evidence::Text(evidence), ctx);
+        let source = watch::Source::new(comparison, review.links);
+        self.show_openrouter(
+            Task::WatchComparison,
+            Evidence::Watch(source, review.text),
+            ctx,
+        );
     }
 
     pub(super) fn review_health_interval_with_openrouter(
@@ -983,6 +994,10 @@ impl TerminalApp {
         page.source_tab = match &mut evidence {
             Evidence::CpuProfile(profile, _) => {
                 page.cpu_source = Some(cpu::Source::new(profile));
+                None
+            }
+            Evidence::Watch(source, _) => {
+                page.watch_source = Some(source.clone());
                 None
             }
             Evidence::TriageComparison(source, _) => {
@@ -1223,6 +1238,10 @@ impl TerminalApp {
             }
             Action::AttachLogChange(target) => {
                 self.attach_log_change(*target);
+                return;
+            }
+            Action::InspectWatch(citation) => {
+                self.inspect_watch_citation(*citation, ctx);
                 return;
             }
             Action::InspectTriageChange(citation) => {
