@@ -4457,8 +4457,11 @@ impl russh_sftp::server::Handler for Files {
         while offset > 0 && self.root.join("hold-next-chunk").exists() {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
-        // Keep the SFTP channel busy long enough to verify independent terminal input.
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        // Concurrency scenarios need a busy SFTP channel. Packet-boundary
+        // tests drive many sequential reads and do not need artificial latency.
+        if !self.root.join("no-read-delay").is_file() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
         if self.root.join("pause-reads").exists() {
             tokio::time::sleep(Duration::from_secs(2)).await;
         }

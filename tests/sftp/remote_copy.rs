@@ -83,6 +83,7 @@ async fn copy_uses_the_extension_or_relays_bounded_packets() {
         fs::write(root.join("original.bin"), &bytes).unwrap();
         fs::create_dir(root.join("archive")).unwrap();
         fs::write(root.join("small-reads"), []).unwrap();
+        fs::write(root.join("no-read-delay"), []).unwrap();
         fs::write(root.join("transfer-trace"), []).unwrap();
         if advertised {
             fs::write(root.join("fixture-copy-data"), []).unwrap();
@@ -111,16 +112,22 @@ async fn copy_uses_the_extension_or_relays_bounded_packets() {
         assert_eq!(fs::read(root.join("original.bin")).unwrap(), bytes);
         let trace = fs::read_to_string(root.join("transfer-trace")).unwrap();
         assert_eq!(trace.contains("COPY-DATA"), advertised, "{trace}");
-        assert_eq!(
-            trace.contains("READ 512"),
-            !advertised || rejects,
-            "{trace}"
-        );
-        assert_eq!(
-            trace.contains("WRITE 512"),
-            !advertised || rejects,
-            "{trace}"
-        );
+        let offsets = |prefix: &str| {
+            trace
+                .lines()
+                .filter_map(|line| line.strip_prefix(prefix))
+                .map(|offset| offset.parse::<usize>().unwrap())
+                .collect::<Vec<_>>()
+        };
+        let mut expected = Vec::new();
+        if !advertised || rejects {
+            expected.extend((0..bytes.len()).step_by(512));
+        }
+        assert_eq!(offsets("WRITE "), expected);
+        if !expected.is_empty() {
+            expected.push(bytes.len()); // Verify EOF after the final short packet.
+        }
+        assert_eq!(offsets("READ "), expected);
         server.abort();
     }
 }
