@@ -540,7 +540,7 @@ impl Inbox {
         source: Arc<str>,
         mut message: String,
         details: NoticeDetails,
-        (mut effect, eviction): (Effect, Option<Arc<Notify>>),
+        (effect, eviction): (Effect, Option<Arc<Notify>>),
     ) {
         let mut state = self.state.lock().unwrap();
         let mut bell_count = 1;
@@ -556,9 +556,8 @@ impl Inbox {
             {
                 bell_count = row.bell_count.saturating_add(1);
                 message = format!("Bell ×{bell_count}");
-                effect = row.effect;
-            } else {
-                effect = Effect::None;
+                // Keep the newest live pulse. The renderer throttles outlines
+                // independently, and an earlier bell may have been invisible.
             }
         }
         if state.rows.len() == CAPACITY
@@ -1151,6 +1150,11 @@ mod tests {
         assert_eq!(inbox.unread_count(), 2);
         assert_eq!(inbox.rows()[0].message, "Bell ×19");
         assert_eq!(inbox.rows()[1].message, "Bell");
+        // The first pulse can arrive with visual bells disabled. A later
+        // bell in the same audio burst still reaches the renderer once.
+        let wake = inbox.acknowledge_wake();
+        assert_eq!(wake.bells.len(), 1);
+        assert_eq!(wake.bells[0].0, 1);
         assert!(inbox.acknowledge_wake().bells.is_empty());
         assert!(!inbox.mark_read(1, 1));
         assert!(inbox.mark_read(1, 19));
