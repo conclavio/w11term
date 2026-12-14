@@ -53,6 +53,7 @@ fn tab_pin_command(label: &str) -> Option<bool> {
 mod agent_key_picker;
 mod attention;
 mod bulk_tab_close;
+mod capture_process;
 mod clipboard_paste;
 mod close_review;
 mod command_history;

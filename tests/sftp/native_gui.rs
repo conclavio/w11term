@@ -421,6 +421,23 @@ async fn native_cpu_profile_uses_top_when_pidstat_is_missing() {
     record_cpu_profile_from_triage(true).await;
 }
 
+fn capture_process_fixture(root: &std::path::Path) {
+    for (name, value) in [
+        ("health-mode", "sample"),
+        ("health-trace", ""),
+        (
+            "health-sample",
+            "w11term-health-v1\nuptime\t100.5\nload\t0.1\t0.2\t0.3\ncpu\tcpu\t100\t0\t0\t400\nmemory\tMemTotal\t8192\nmemory\tMemFree\t4096\nend\n",
+        ),
+        (
+            "health-process-sample",
+            "process-units\t100.50\t100\t4096\nprocess-linked\t42\t1\t800\t20\t10\t256\tworker\nprocess-linked\t817\t1\t33\t10\t5\t512\tdaemon\nprocess-end\tcomplete\n",
+        ),
+    ] {
+        fs::write(root.join(name), value).unwrap();
+    }
+}
+
 async fn record_cpu_profile_from_triage(top_fallback: bool) {
     use base64::{Engine as _, engine::general_purpose::STANDARD};
 
@@ -486,10 +503,11 @@ async fn record_cpu_profile_from_triage(top_fallback: bool) {
         remote.path().join("profile-start-ticks").to_str().unwrap(),
     )
     .unwrap();
+    capture_process_fixture(remote.path());
     drive_mixed_gui("capture-cpu-profile-ui.ps1", &ssh, state.path());
     assert!(captured.exists());
     assert_eq!(transports.load(Ordering::Relaxed), 1);
-    assert_eq!(channels.load(Ordering::Relaxed), 6);
+    assert_eq!(channels.load(Ordering::Relaxed), 7);
     server.abort();
 }
 

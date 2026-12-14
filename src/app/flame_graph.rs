@@ -57,6 +57,7 @@ pub enum Outcome {
     ComparisonSymbols(Arc<SymbolComparison>),
     ComparisonCallPaths(compare::call_paths::Results),
     ComparisonReport(ProfileSide, report::Verified),
+    Processes(capture_process::Picker),
     Reviewed(Box<capture::Review>),
     Destination(Box<capture::Recording>),
     Captured(Arc<Profile>, PathBuf, Box<CapturedProfile>),
@@ -1417,6 +1418,11 @@ impl TerminalApp {
                                 Some(report_path),
                                 ctx,
                             );
+                        }
+                    }
+                    Ok(Some(Outcome::Processes(picker))) => {
+                        if let Some(form) = &mut panel.capture {
+                            form.picker = Some(picker);
                         }
                     }
                     Ok(Some(Outcome::Reviewed(review))) => {

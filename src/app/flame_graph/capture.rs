@@ -27,6 +27,7 @@ pub enum Action {
     RepeatReport,
     Settings(settings::Choice),
     Back,
+    Processes(capture_process::Action),
     Edit(Field, String),
     Mode(usize),
     TargetMode(usize),
@@ -99,6 +100,7 @@ pub(super) struct Form {
     source: Option<(Connection, ProcessOrigin)>,
     expected_process: Option<(Connection, u64)>,
     original: Option<ProfileSource>,
+    pub(super) picker: Option<capture_process::Picker>,
     review: Option<Review>,
     pub(super) scroll_revision: u64,
 }
@@ -114,6 +116,7 @@ impl Form {
             source: None,
             expected_process: None,
             original: None,
+            picker: None,
             review: None,
             scroll_revision: 0,
         }
@@ -166,6 +169,7 @@ impl Form {
         self.mode = mode;
         self.source = None;
         self.expected_process = None;
+        self.picker = None;
         self.review = None;
         self.scroll_revision = self.scroll_revision.wrapping_add(1);
     }
@@ -327,7 +331,16 @@ impl Form {
                 fields.push(if self.health_start_ticks().is_some() {
                     text("pid", format!("Linux process ID: {pid}"))
                 } else {
-                    input("pid", Field::Pid, "Linux process ID", pid)
+                    capture_process::editor(
+                        pid,
+                        TextBox::new().is_enabled(idle).on_text_changed(
+                            ctx.callback(|value| send(Action::Edit(Field::Pid, value))),
+                        ),
+                        self.picker.as_ref().filter(|p| p.current(active)),
+                        idle && self.available(active),
+                        |action| send(Action::Processes(action)),
+                        ctx,
+                    )
                 });
                 !pid.trim().is_empty()
             }
@@ -650,6 +663,7 @@ impl TerminalApp {
                 }
             }
             Action::Settings(choice) => self.choose_cpu_settings(choice, ctx),
+            Action::Processes(action) => self.cpu_process_picker(action, ctx),
             Action::Back => {
                 self.flame_graph.status = None;
                 self.flame_graph.capture = None;
@@ -672,6 +686,7 @@ impl TerminalApp {
                         *current = value;
                         if matches!(field, Field::Pid) {
                             form.expected_process = None;
+                            form.picker = None;
                         }
                         form.review = None;
                         self.flame_graph.status = None;
@@ -693,6 +708,7 @@ impl TerminalApp {
                         TargetInput::Process(String::new())
                     };
                     form.expected_process = None;
+                    form.picker = None;
                     form.review = None;
                     self.flame_graph.status = None;
                 }
@@ -718,6 +734,66 @@ impl TerminalApp {
             Action::Review => self.review_cpu_capture(ctx),
             Action::Record => self.record_cpu_capture(ctx),
         }
+    }
+
+    fn cpu_process_picker(
+        &mut self,
+        action: capture_process::Action,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let Some(source) = self.profile_connection() else {
+            return;
+        };
+        let Some(form) = &mut self.flame_graph.capture else {
+            return;
+        };
+        if form.launches() || !form.available(Some(source)) || form.health_start_ticks().is_some() {
+            return;
+        }
+        if !matches!(action, capture_process::Action::Toggle) {
+            if let Some(picker) = &mut form.picker
+                && let Some((pid, started)) = picker.apply(Some(source), action)
+            {
+                form.target = TargetInput::Process(pid.to_string());
+                form.expected_process = Some((source, started));
+                form.picker = None;
+                form.review = None;
+                self.flame_graph.status = None;
+            }
+            return;
+        }
+        if form
+            .picker
+            .take()
+            .is_some_and(|picker| picker.current(Some(source)))
+        {
+            return;
+        }
+        form.review = None;
+        let Some(session) = self.triage_session() else {
+            return;
+        };
+        let target = match session.health_target(source.generation) {
+            Ok(target) => target,
+            Err(error) => {
+                self.flame_graph.status = Some(error.to_string());
+                return;
+            }
+        };
+        let ticket = self.flame_graph.begin("Reading Linux processes…");
+        let rejected = message(ViewerAction::Finished(
+            ticket.clone(),
+            Err("Process search worker unavailable".into()),
+        ));
+        ctx.spawn_background_with_rejection(
+            move |_| {
+                let result = capture_process::Picker::load(source, target)
+                    .map(|list| Some(Outcome::Processes(list)))
+                    .map_err(|error| format!("{error:#}"));
+                message(ViewerAction::Finished(ticket, result))
+            },
+            rejected,
+        );
     }
 
     fn review_cpu_capture(&mut self, ctx: &ComponentContext<Self>) {
@@ -750,6 +826,7 @@ impl TerminalApp {
         };
         if let Some(form) = &mut self.flame_graph.capture {
             form.review = None;
+            form.picker = None;
         }
         let ticket = self.flame_graph.begin("Reviewing the CPU profile target…");
         let rejected = message(ViewerAction::Finished(

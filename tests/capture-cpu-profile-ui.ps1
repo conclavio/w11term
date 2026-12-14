@@ -93,7 +93,21 @@ try {
             $rate -and $rate.GetCurrentPattern($valuePattern).Current.Value -eq '99' -and
             $review -and !$review.Current.IsEnabled) { $pidField }
     }
-    $pidField.GetCurrentPattern($valuePattern).SetValue('42')
+    Click-CaptureButton 'Find Linux process'
+    $filter = Wait-Until 'the Linux process list has loaded' {
+        if (Find-Element "Select PID 817${dot}daemon" $button) {
+            Find-Element 'Filter Linux processes' $editType
+        }
+    }
+    $filter.GetCurrentPattern($valuePattern).SetValue('WORk')
+    $null = Wait-Until 'case-insensitive process search' {
+        (Find-Element "Select PID 42${dot}worker" $button) -and !(Find-Element "Select PID 817${dot}daemon" $button)
+    }
+    Click-CaptureButton "Select PID 42${dot}worker"
+    $null = Wait-Until 'choosing a process fills the PID without starting a recording' {
+        (Find-Element 'Linux process ID' $editType).GetCurrentPattern($valuePattern).Current.Value -eq '42' -and
+            !(Find-Element 'Filter Linux processes') -and !(Find-Element 'Record CPU profile' $button)
+    }
     Click-CaptureButton 'Review CPU profile'
     $null = Wait-Until 'recording approval after reviewing again' { Find-Element 'Record CPU profile' $button }
     if ([IO.File]::Exists($marker)) { throw 'Review started recording before approval' }
