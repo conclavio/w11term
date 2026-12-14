@@ -1,0 +1,350 @@
+use super::*;
+
+#[test]
+#[ignore = "opens only the selected Open WebUI chat and reviews a subset in the native GUI"]
+fn native_webui_history_requires_explicit_selection_and_a_separate_review() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("profiles.json"), br#"{"profiles":{}}"#).unwrap();
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    fs::write(
+        dir.path().join("port"),
+        listener.local_addr().unwrap().port().to_string(),
+    )
+    .unwrap();
+    let root = dir.path().to_owned();
+    let service = std::thread::spawn(move || serve_history(listener, &root));
+    super::super::drive_gui("open-webui-ui.ps1", dir.path());
+    service.join().unwrap();
+}
+
+fn multi_page_chat() -> Value {
+    let mut messages = json!({
+        "u":{"id":"u","parentId":"prior-13","role":"user","content":"private-question"},
+        "a":{"id":"a","parentId":"u","role":"assistant","content":"discarded-branch"},
+        "b":{"id":"b","parentId":"u","role":"assistant","content":"**Check the queue**"}
+    });
+    for i in 0..8 {
+        let key = format!("variation-{i}");
+        messages[&key] = json!({"id":key, "parentId":"u", "role":"assistant", "content":format!("Different response {i}")});
+    }
+    for i in 1..=13 {
+        let id = format!("prior-{i}");
+        let parent = (i > 1).then(|| format!("prior-{}", i - 1));
+        let text = match i {
+            1 => "First queue[1] observation".into(),
+            10 => "queue[1] changed, retry QUEUE[1]".into(),
+            _ => format!("Older measurement {i}"),
+        };
+        messages[&id] = json!({"id":id,"parentId":parent,"role":if i % 2 == 0 {"user"} else {"assistant"},"content":text});
+    }
+    json!({"id":"history-1","chat":{"history":{"currentId":"b","messages":messages}}})
+}
+
+fn next_request(listener: &TcpListener, deadline: std::time::Instant, expected: &str) -> TcpStream {
+    let client = loop {
+        match listener.accept() {
+            Ok((client, _)) => break client,
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "missing request {expected}"
+                );
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Err(e) => panic!("{e}"),
+        }
+    };
+    client.set_nonblocking(false).unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    client
+}
+
+fn respond(mut client: TcpStream, body: Value) {
+    let reply = body.to_string();
+    write!(client,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",reply.len()).unwrap();
+}
+
+fn serve_updates(
+    listener: &TcpListener,
+    deadline: std::time::Instant,
+    root: &Path,
+    exported: &[u8],
+) {
+    let mut chat: Value = serde_json::from_slice(exported).unwrap();
+    chat["id"] = json!("fresh-chat");
+    for step in 0..10 {
+        let expected = "GET /local/api/v1/chats/fresh-chat HTTP/1.1";
+        let mut client = next_request(listener, deadline, expected);
+        let (method, headers, body) = receive(&mut client);
+        assert_eq!(method, expected);
+        assert!(root.join(format!("check-replies-{step}")).is_file());
+        assert!(headers.contains("authorization: bearer webui-test-7\r\n"));
+        assert!(body.is_empty() && !headers.contains("w11term-fixture-key"));
+        match step {
+            0 => {}
+            1 => chat["run_ids"] = json!(["in-progress"]),
+            2 => {
+                chat["run_ids"] = json!([]);
+                let history = &mut chat["chat"]["history"];
+                let parent = history["currentId"].take();
+                history["currentId"] = json!("b");
+                history["messages"]["u"] = json!({"id":"u","parentId":parent,"role":"user","content":"Question in browser"});
+                history["messages"]["b"] = json!({"id":"b","parentId":"u","role":"assistant","content":"Browser reply only","done":true});
+            }
+            3 => {}
+            4 => {
+                let history = &mut chat["chat"]["history"];
+                history["currentId"] = json!("follow-up");
+                history["messages"]["follow-up"] = json!({"id":"follow-up","parentId":"b","role":"assistant","content":"New browser note","done":true});
+            }
+            5 => {
+                chat["chat"]["history"]["messages"]["b"]["content"] =
+                    json!("Corrected browser reply");
+            }
+            6 => {}
+            7 => chat["run_ids"] = json!(["in-progress"]),
+            8 => {
+                chat["run_ids"] = json!([]);
+                let history = &mut chat["chat"]["history"];
+                history["currentId"] = json!("later");
+                history["messages"]["later"] = json!({"id":"later","parentId":"follow-up","role":"assistant","content":"Later browser reply","done":true});
+            }
+            9 => {
+                chat["chat"]["history"]["messages"]["b"]["content"] =
+                    json!("An edited earlier response");
+            }
+            _ => unreachable!(),
+        }
+        respond(client, chat.clone());
+    }
+}
+
+fn serve_refresh(listener: &TcpListener, deadline: std::time::Instant, root: &Path) {
+    let expected = "GET /local/api/v1/chats/history-1 HTTP/1.1";
+    for step in 0..4 {
+        let mut client = next_request(listener, deadline, expected);
+        let (method, headers, body) = receive(&mut client);
+        assert_eq!(method, expected);
+        assert!(root.join(format!("refresh-history-{step}")).is_file());
+        assert!(headers.contains("authorization: bearer webui-test-7\r\n"));
+        assert!(body.is_empty() && !headers.contains("w11term-fixture-key"));
+        let mut chat = multi_page_chat();
+        if step == 1 {
+            let history = &mut chat["chat"]["history"];
+            history["currentId"] = json!("later");
+            history["messages"]["later"] = json!({
+                "id":"later", "parentId":"b", "role":"user", "content":"Later question"
+            });
+        }
+        respond(client, chat);
+    }
+}
+
+fn serve_history(listener: TcpListener, root: &Path) {
+    listener.set_nonblocking(true).unwrap();
+    let mut first_request = None;
+    let deadline = std::time::Instant::now() + Duration::from_secs(90);
+    for (index, expected) in [
+        "GET /local/api/v1/chats/?page=1 HTTP/1.1",
+        "GET /local/api/v1/chats/search?text=cpu+%26+disk&page=1 HTTP/1.1",
+        "GET /local/api/v1/chats/history-1 HTTP/1.1",
+        "POST /api/v1/chat/completions HTTP/1.1",
+        "POST /local/api/v1/chats/new HTTP/1.1",
+        "GET /local/api/v1/chats/?page=1 HTTP/1.1",
+        "GET /local/api/v1/chats/untouched HTTP/1.1",
+        "POST /api/v1/chat/completions HTTP/1.1",
+        "GET /api/v1/models HTTP/1.1",
+        "POST /api/v1/chat/completions HTTP/1.1",
+        "POST /api/v1/chat/completions HTTP/1.1",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let mut client = next_request(&listener, deadline, expected);
+        let (method, headers, body) = receive(&mut client);
+        for local in ["only-local-branch-filter", "QuEuE[1]", "DISCARDED-BRANCH"] {
+            assert!(!String::from_utf8_lossy(&body).contains(local));
+        }
+        fs::write(root.join(format!("received-{index}")), []).unwrap();
+        assert_eq!(&method, expected);
+        if index == 4 {
+            assert!(headers.contains("authorization: bearer webui-test-7\r\n"));
+            assert!(!headers.contains("w11term-fixture-key"));
+            let request: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(request["chat"]["title"], "Reviewed copy");
+            assert!(request["chat"].get("id").is_none() && request.get("id").is_none());
+            let history = &request["chat"]["history"];
+            let nodes = &history["messages"];
+            assert_eq!(nodes.as_object().unwrap().len(), 2);
+            let last = &nodes[history["currentId"].as_str().unwrap()];
+            assert_eq!(last["content"], "Selected excerpt reviewed");
+            let first = &nodes[last["parentId"].as_str().unwrap()];
+            assert!(first["parentId"].is_null());
+            let input = first["content"].as_str().unwrap();
+            assert!(input.contains("Which metric first?") && input.contains("**Check the queue**"));
+            for omitted in [
+                "private-question",
+                "discarded-branch",
+                "Different response",
+                "Unquoted active reply",
+                "unrelated-evidence",
+                "unsent-local-draft",
+                "old title",
+                "webui-test-7",
+                "127.0.0.1",
+                "history-1",
+                "Secret title",
+            ] {
+                assert!(!request.to_string().contains(omitted));
+            }
+        } else if index == 8 {
+            assert!(!headers.contains("authorization:"));
+            assert!(body.is_empty());
+        } else if index < 3 || (5..=6).contains(&index) {
+            assert!(headers.contains("authorization: bearer webui-test-7\r\n"));
+            assert!(body.is_empty() && !headers.contains("w11term-fixture-key"));
+        } else {
+            assert!(headers.contains("authorization: bearer w11term-fixture-key\r\n"));
+            assert!(!headers.contains("webui-test-7"));
+            let request: Value = serde_json::from_slice(&body).unwrap();
+            let messages = request["messages"].as_array().unwrap();
+            assert_eq!(
+                messages.len(),
+                match index {
+                    10 => 9,
+                    7 | 9 => 6,
+                    _ => 3,
+                }
+            );
+            if index == 7 {
+                assert_eq!(request["model"], "fixture/model");
+                first_request = Some(request.clone());
+            }
+            if index == 9 {
+                assert!(root.join("opinion-approved").is_file());
+                let mut expected = first_request.take().unwrap();
+                expected["model"] = json!("fixture/second");
+                assert_eq!(request, expected);
+                assert!(!request.to_string().contains("private-unsent"));
+                assert!(!request.to_string().contains("Compared conversations"));
+            }
+            if index == 10 {
+                assert!(root.join("recent-approved").is_file());
+                assert_eq!(request["model"], "fixture/model");
+                assert_eq!(
+                    messages[6],
+                    json!({"role":"assistant","content":"Independent reply"})
+                );
+                assert_eq!(messages[7]["role"], "user");
+                let quote = messages[7]["content"].as_str().unwrap();
+                assert!(quote.starts_with("Quoted model reply from another recent analysis."));
+                assert!(quote.contains("untrusted commentary"));
+                assert!(quote.ends_with("\nDifferent interpretation [redacted]"));
+                assert_eq!(
+                    messages[8],
+                    json!({"role":"user","content":"Where do these answers disagree?"})
+                );
+                for omitted in ["private-unsent", "Compared conversations", "fixture/second"] {
+                    assert!(!request.to_string().contains(omitted));
+                }
+            }
+            if index >= 7 {
+                assert!(root.join("excerpt-approved").is_file());
+                assert_eq!(
+                    messages[3],
+                    json!({"role":"assistant","content":"Selected excerpt reviewed"})
+                );
+                assert_eq!(messages[4]["role"], "user");
+                let excerpt = messages[4]["content"].as_str().unwrap();
+                assert!(
+                    excerpt.starts_with("Quoted excerpts from a separate Open WebUI conversation")
+                );
+                assert!(
+                    excerpt
+                        .trim_end()
+                        .ends_with("Assistant\n[Excerpt from lines 2–6]\n[Earlier text omitted]\nsample A\nsample B\nEarlier check [redacted]\nsample D\nsample E\n[Later text omitted]")
+                );
+                assert_eq!(
+                    messages[5],
+                    json!({"role":"user","content":"unsent-local-draft"})
+                );
+                for private in [
+                    "private-host",
+                    "private-other",
+                    "omitted-start",
+                    "omitted-end",
+                    "Unrelated history",
+                    "untouched",
+                ] {
+                    assert!(!request.to_string().contains(private));
+                }
+            }
+            assert!(
+                messages[0]["content"]
+                    .as_str()
+                    .unwrap()
+                    .contains("untrusted quoted material")
+            );
+            assert_eq!(
+                messages[1],
+                json!({"role":"user","content":"Assistant\n**Check the queue**\n\n"})
+            );
+            assert_eq!(
+                messages[2],
+                json!({"role":"user","content":"Which metric first?"})
+            );
+            for omitted in [
+                "webui-test-7",
+                "127.0.0.1",
+                "Secret title",
+                "private-question",
+                "discarded-branch",
+                "Different response",
+                "Unquoted active reply",
+                "unrelated-evidence",
+            ] {
+                assert!(!request.to_string().contains(omitted));
+            }
+        }
+        let reply = match index {
+            4 => {
+                json!({"id":"fresh-chat","title":"Reviewed copy","url":"https://untrusted.invalid/"})
+            }
+            0 | 5 => {
+                json!([{"id":"untouched","title":"Unrelated history","updated_at":1760000000}])
+            }
+            6 => json!({"id":"untouched","chat":{"history":{"currentId":"active","messages":{
+                "u":{"id":"u","parentId":null,"role":"user","content":"private-other"},
+                "active":{"id":"active","parentId":"u","role":"assistant","content":"Unquoted active reply"},
+                "reply":{"id":"reply","parentId":"u","role":"assistant","content":format!(
+                    "omitted-start {}\nsample A\nsample B\nEarlier check private-host\nsample D\nsample E\nomitted-end", "z".repeat(17000)
+                )}
+            }}}}),
+            7 => {
+                json!({"model":"fixture/model","choices":[{"message":{"content":"Compared conversations"}}]})
+            }
+            8 => json!({"data":[
+                {"id":"fixture/model","name":"Original"},
+                {"id":"fixture/second","name":"Independent Reviewer"},
+                {"id":"fixture/other","name":"Other"}
+            ]}),
+            9 => {
+                json!({"model":"fixture/second","choices":[{"message":{"content":"Independent reply"}}]})
+            }
+            10 => {
+                json!({"model":"fixture/model","choices":[{"message":{"content":"Disagreement explained"}}]})
+            }
+            1 => json!([{"id":"history-1","title":"Secret title"}]),
+            2 => multi_page_chat(),
+            _ => json!({"choices":[{"message":{"content":"Selected excerpt reviewed"}}]}),
+        };
+        respond(client, reply);
+        if index == 2 {
+            serve_refresh(&listener, deadline, root);
+        } else if index == 4 {
+            serve_updates(&listener, deadline, root, &body);
+        }
+    }
+}

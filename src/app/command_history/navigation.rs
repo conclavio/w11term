@@ -68,6 +68,19 @@ pub(in crate::app) fn adjacent(
     })
 }
 
+pub enum Request {
+    Step(bool),
+    Lines(Box<matching_lines::Offer>, matching_lines::Destination),
+    Browse(Box<matching_lines::Offer>, Option<usize>),
+}
+
+pub enum PreviewResult {
+    Moved(Option<OutputHit>),
+    Browser(Option<Box<browser::Browser>>),
+    Lines(matching_lines::Destination, Option<matching_lines::Lines>),
+    Busy,
+}
+
 pub(super) struct Step {
     pub(super) link: CommandLink,
     request: Arc<()>,
@@ -82,6 +95,17 @@ impl Drop for Step {
 }
 
 impl HistoryPage {
+    // The same command can match both searches. Local output matches take
+    // precedence without changing the saved window search.
+    fn output_query(&self, frame: &Snapshot, link: CommandLink) -> Option<(&str, bool)> {
+        if self.search.output_match(frame, link.id).is_some() {
+            Some((self.search.terms().text, false))
+        } else {
+            let saved = self.window_search.as_ref()?;
+            Some((saved.output_terms(self.pane, link)?, true))
+        }
+    }
+
     pub(super) fn preview_hit(
         &self,
         frame: &Snapshot,
@@ -122,7 +146,7 @@ impl TerminalApp {
                 .on_click(ctx.callback(move |_| {
                     Message::History(Action::InPane(
                         pane,
-                        HistoryAction::StepOutput(link, previous),
+                        HistoryAction::Preview(link, Request::Step(previous)),
                     ))
                 }))
                 .content(FontIcon::new().glyph(glyph))
@@ -137,6 +161,15 @@ impl TerminalApp {
             end: range.end,
         };
         let can_copy = page.stepping.is_none() && single_line_hit(text, range);
+        let offer = page
+            .output_query(frame, link)
+            .filter(|_| can_copy)
+            .map(|(query, _)| {
+                Box::new(matching_lines::Offer {
+                    query: query.to_owned(),
+                    range: range.clone(),
+                })
+            });
         Grid::new()
             .columns([
                 GridLength::Auto,
@@ -156,25 +189,35 @@ impl TerminalApp {
                         output_excerpt(text, range)
                     ))
                     .text_trimming(TextTrimming::CharacterEllipsis),
-                title_tools::button("Copy matching output line")
+                StackPanel::new()
                     .grid_column(3)
-                    .is_enabled(can_copy)
-                    .on_click(ctx.callback(move |_| {
-                        Message::History(Action::InPane(
+                    .orientation(Orientation::Horizontal)
+                    .children((
+                        title_tools::button("Copy matching output line")
+                            .is_enabled(can_copy)
+                            .on_click(ctx.callback(move |_| {
+                                Message::History(Action::InPane(
+                                    pane,
+                                    HistoryAction::Copy(link.generation, link.id, copy),
+                                ))
+                            }))
+                            .content(FontIcon::new().glyph("\u{e8c8}"))
+                            .tooltip_with(title_tools::below("Copy matching output line")),
+                        View::component::<CommandMenuButton>(CommandMenu {
+                            kind: MenuKind::MatchingLines(offer),
                             pane,
-                            HistoryAction::Copy(link.generation, link.id, copy),
-                        ))
-                    }))
-                    .content(FontIcon::new().glyph("\u{e8c8}"))
-                    .tooltip_with(title_tools::below("Copy matching output line")),
+                            link,
+                            sender: ctx.sender(),
+                        }),
+                    )),
             ))
     }
 
-    pub(in crate::app) fn step_history_preview(
+    pub(in crate::app) fn request_history_preview(
         &mut self,
         id: TabId,
         expected: Option<CommandLink>,
-        previous: bool,
+        operation: Request,
         ctx: &ComponentContext<Self>,
     ) {
         if self.picker.is_some() || self.tabs.active_id() != Some(id) {
@@ -205,37 +248,46 @@ impl TerminalApp {
         let Some(current) = page.preview_match(&frame, &entry) else {
             return;
         };
-        // A local search can match the same command. Only advance the saved
-        // window search when the visible occurrence belongs to that search.
-        let from_window = page.search.output_match(&frame, command).is_none();
-        let query = if from_window {
-            let Some(terms) = page
-                .window_search
-                .as_ref()
-                .and_then(|saved| saved.output_terms(page.pane, link))
-            else {
-                return;
-            };
-            terms.to_owned()
-        } else {
-            page.search.terms().text.to_owned()
+        let Some((query, from_window)) = page.output_query(&frame, link) else {
+            return;
         };
+        if let Request::Lines(offer, _) | Request::Browse(offer, _) = &operation
+            && (offer.query != query || offer.range != current)
+        {
+            return;
+        }
+        let query = query.to_owned();
         let request = Arc::new(());
         let token = request.clone();
-        let ready = move |hit| {
-            Message::History(Action::Stepped {
+        let ready = move |result| {
+            Message::History(Action::PreviewReady {
                 page: id,
                 link,
                 request: token.clone(),
-                hit,
+                result,
             })
         };
-        let rejected = ready(None);
+        let rejected = ready(PreviewResult::Busy);
         let task = ctx.spawn_background_with_rejection(
             move |cancel| {
-                ready(entry.output.as_deref().ok().and_then(|text| {
-                    adjacent(text, &query, current, previous, || cancel.is_cancelled())
-                }))
+                let output = entry.output.as_deref().ok();
+                let cancelled = || cancel.is_cancelled();
+                ready(match operation {
+                    Request::Step(previous) => PreviewResult::Moved(
+                        output
+                            .and_then(|text| adjacent(text, &query, current, previous, cancelled)),
+                    ),
+                    Request::Lines(_, destination) => PreviewResult::Lines(
+                        destination,
+                        output.and_then(|text| matching_lines::collect(text, &query, cancelled)),
+                    ),
+                    Request::Browse(offer, page) => {
+                        PreviewResult::Browser(output.and_then(|text| {
+                            browser::scan(text, link, *offer, page, from_window, cancelled)
+                                .map(Box::new)
+                        }))
+                    }
+                })
             },
             rejected,
         );
@@ -250,12 +302,13 @@ impl TerminalApp {
         });
     }
 
-    pub(super) fn finish_history_preview_step(
+    pub(super) fn finish_history_preview(
         &mut self,
         id: TabId,
         link: CommandLink,
         request: Arc<()>,
-        hit: Option<OutputHit>,
+        result: PreviewResult,
+        ctx: &ComponentContext<Self>,
     ) {
         let Some(Page::CommandHistory(page)) = self.tabs.get(id).map(|tab| &tab.page) else {
             return;
@@ -279,15 +332,50 @@ impl TerminalApp {
         if !retained || !page.shows_command(pane, link) {
             return;
         }
-        let Some(hit) = hit else {
-            page.feedback = "Could not move to another match. Try again.".to_owned();
-            return;
+        let hit = match result {
+            PreviewResult::Moved(Some(hit)) => hit,
+            PreviewResult::Moved(None) => {
+                page.feedback = "Could not move to another match. Try again.".into();
+                return;
+            }
+            PreviewResult::Busy => {
+                page.feedback = "Output search is busy. Try again.".into();
+                return;
+            }
+            PreviewResult::Browser(browser) => {
+                if let Some(browser) = browser {
+                    page.browser = Some(browser);
+                    page.feedback.clear();
+                } else {
+                    page.feedback = "Matching lines unavailable. Try again.".into();
+                }
+                return;
+            }
+            PreviewResult::Lines(destination, lines) => {
+                if self.tabs.active_id() == Some(id) && self.picker.is_none() {
+                    self.deliver_history_lines(id, pane, link, destination, lines, ctx);
+                }
+                return;
+            }
         };
-        if from_window && let Some(saved) = &mut page.window_search {
-            saved.remember_hit(pane, link, &hit);
+        page.jump_to_output_match(link, hit, from_window);
+    }
+}
+
+impl HistoryPage {
+    pub(super) fn jump_to_output_match(
+        &mut self,
+        link: CommandLink,
+        hit: OutputHit,
+        from_window: bool,
+    ) {
+        if from_window && let Some(saved) = &mut self.window_search {
+            saved.remember_hit(self.pane, link, &hit);
         }
-        page.output_hit = Some((link, Box::new(hit)));
-        page.feedback.clear();
+        self.output_hit = Some((link, Box::new(hit)));
+        self.output_page = None;
+        self.browser = None;
+        self.feedback.clear();
     }
 }
 

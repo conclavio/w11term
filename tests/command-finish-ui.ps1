@@ -222,8 +222,10 @@ try {
     Assert-CompletionCodes @(17, $null)
     Send-PeerOutput 'long-command-started'
     $running = [Diagnostics.Stopwatch]::StartNew()
-    Picker-Query 'Palette PowerShell'
-    Press-Key 13
+    # The manual notification case above already exercises Find pane and Enter.
+    # The OSC start marker updates the tab menu's command actions. Target the
+    # existing PowerShell pane directly while those WinUI items are changing.
+    $null = Control @('focus-pane','--pane',"$local")
     Wait-Focus $local
     # Wait for the measured threshold after the peer's start marker was committed.
     $remaining = 10000 - $running.ElapsedMilliseconds
@@ -234,6 +236,9 @@ try {
         Where-Object kind -CEQ 'command-finished' | Select-Object -Last 1
     if ($completion.data.duration_ms -lt 10000) { throw 'The automatic alert must report the elapsed time' }
     Wait-Focus $local
+    if ((Read-ActiveShellPid 'shell-after-timed-command') -ne $shellPid) {
+        throw 'The timed command alert interrupted the existing PowerShell session'
+    }
     Visit-Notification 'exit code 23'
     Run-Palette 'Notify for long commands: On'
 

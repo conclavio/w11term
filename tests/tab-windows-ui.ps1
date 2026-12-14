@@ -600,7 +600,7 @@ function Test-ProfileInNewWindow {
 
     $window = $origin
     $bounds = [TabFixtureWindows]::Bounds($origin)
-    Invoke-Button (Get-NativeMenuAction 'Tab menu' 'Always on top: Off    F13')
+    Invoke-Button (Get-NativeMenuAction 'Tab menu' 'Always on top: Off    F13' -Submenu 'Window')
     $null = Wait-Until 'the source window is topmost' { [TabFixtureWindows]::IsTopmost($origin) }
     $null = Wait-Until 'only the source window publishes Always on top' {
         $topmost = @((Control @('list-windows')).windows | Where-Object always_on_top)
@@ -691,7 +691,7 @@ function Test-WindowFocusMode([IntPtr]$Sibling) {
     $terminal = 'Terminal ' + [char]0xb7 + ' window-ssh'
     $document = [System.Windows.Automation.ControlType]::Document
     $normalArea = (Wait-Until 'the source terminal document' { Find-Here $origin $terminal $document }).Current.BoundingRectangle
-    Invoke-Button (Get-NativeMenuAction 'Tab menu' 'Enter focus mode    F14')
+    Invoke-Button (Get-NativeMenuAction 'Tab menu' 'Enter focus mode    F14' -Submenu 'Window')
     $null = Wait-Until 'focus mode hides the source tab strip and toolbar' {
         (Find-Here $origin 'Exit focus mode') -and !(Find-Here $origin 'Tab menu') -and
             !(Find-Here $origin 'Cockpit tools' ([System.Windows.Automation.ControlType]::TabItem))

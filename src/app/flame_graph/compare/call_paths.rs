@@ -40,7 +40,7 @@ pub(super) struct ViewState {
     sort: HotspotSort,
     results: Option<Results>,
     page: usize,
-    selected: usize,
+    pub(super) selected: usize,
     revision: u64,
 }
 
@@ -93,7 +93,12 @@ impl ViewState {
         self.comparison()?.changes().get(self.selected)?.frame_ids()[side]
     }
 
-    pub(super) fn openrouter_preview(&self) -> Option<String> {
+    pub(super) fn focus_reviewed(&mut self, index: usize) {
+        self.page = index / PAGE_SIZE;
+        self.selected = index;
+    }
+
+    pub(super) fn openrouter_preview(&self) -> Option<(String, ReviewSource)> {
         let result = self.comparison()?;
         let symbol = result.display_symbol(result.changes().get(self.selected)?);
         let [before, after] = result.totals();
@@ -119,6 +124,7 @@ impl ViewState {
         }
         ranked_review(
             preview,
+            Ranking::Caller(Arc::downgrade(result)),
             result.changes(),
             self.selected,
             ["caller path", "caller paths"],
@@ -314,12 +320,12 @@ impl ViewState {
     }
 }
 
-const METRICS: [(&str, &str, HotspotSort); 2] = [
+pub(super) const METRICS: [(&str, &str, HotspotSort); 2] = [
     ("caller-path-self", "Self", HotspotSort::SelfSamples),
     ("caller-path-inclusive", "Inclusive", HotspotSort::Inclusive),
 ];
 
-fn detail(
+pub(super) fn detail(
     result: &CallPathComparison,
     change: &CallPathChange,
     label: &str,

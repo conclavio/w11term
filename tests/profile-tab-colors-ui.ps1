@@ -89,6 +89,7 @@ try {
     Selected-Tab 'Palette PowerShell (Purple tab)'
 
     Click 'Tab menu'
+    Expand-TabCategory 'Tabs'
     $menuItem = Wait-Until 'Tab color submenu' { Find-Element 'Tab color' $menu }
     $menuItem.GetCurrentPattern($expand).Expand()
     $null = Wait-Until 'current tab color shown in the menu' { Find-Element 'Set tab color to Purple (current)' $menu }

@@ -3,7 +3,7 @@ mod wait;
 use crate::{
     diagnostic_text::approval_text_preview,
     sftp::{
-        ComparisonArchive, PaneTextSide, TransferCancel, comparison_lines, first_text_difference,
+        ComparisonArchive, PaneTextSide, TextComparison, TransferCancel, comparison_lines,
         local_preview_text,
     },
     ssh::triage::diagnostic_destination,
@@ -37,6 +37,8 @@ pub struct PaneTextComparison {
     pub view: TextView,
     #[serde(default)]
     pub ignore_line_endings: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ignore_timestamps: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wait_seconds: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -108,17 +110,20 @@ fn report(
     before: Side,
     after: Side,
     view: TextView,
-    ignore_endings: bool,
+    options: TextComparison,
     save: Option<PathBuf>,
 ) -> Result<Value> {
     ensure!(
         !after.text.is_empty(),
         "The target pane has no visible text"
     );
-    let first = first_text_difference(&before.text, &after.text, ignore_endings);
+    let first = options.first_difference(&before.text, &after.text);
     let mut report = json!({
         "view": view, "matches": first.is_none(), "first_difference": first,
-        "ignore_line_endings": ignore_endings, "before": before.details(), "after": after.details(),
+        "ignore_line_endings": options.ignore_line_endings,
+        "ignore_timestamps": options.ignore_timestamps,
+        "exact_output_matches": before.text == after.text,
+        "before": before.details(), "after": after.details(),
     });
     if let Some(path) = save {
         diagnostic_destination(&path, "pane comparison")?;
@@ -143,9 +148,14 @@ impl Registry {
             against,
             view,
             ignore_line_endings,
+            ignore_timestamps,
             wait_seconds,
             save_comparison,
         } = comparison;
+        let options = TextComparison {
+            ignore_line_endings,
+            ignore_timestamps,
+        };
         ensure!(
             wait_seconds.is_none_or(|s| (1..=3600).contains(&s)),
             "Wait must be 1 to 3600 seconds"
@@ -176,7 +186,7 @@ impl Registry {
                     before.read()?,
                     Side::pane(&target, &after.frame)?,
                     view,
-                    ignore_line_endings,
+                    options,
                     save_comparison,
                 )
             })
@@ -193,12 +203,12 @@ impl Registry {
             &target,
             after,
             reference,
-            ignore_line_endings,
+            options,
             Duration::from_secs(seconds),
         )
         .await?;
         tokio::task::spawn_blocking(move || {
-            let mut result = report(before, after, view, ignore_line_endings, save_comparison)?;
+            let mut result = report(before, after, view, options, save_comparison)?;
             result["wait"] = outcome;
             Ok(result)
         })
@@ -227,6 +237,7 @@ impl Reference {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sftp::first_text_difference;
 
     #[test]
     fn reports_the_first_logical_line_including_endings_and_real_blank_rows() {
@@ -264,13 +275,18 @@ mod tests {
                 side("private\n"),
                 side("private"),
                 TextView::Screen,
-                true,
+                TextComparison {
+                    ignore_line_endings: true,
+                    ..Default::default()
+                },
                 Some(path.clone()),
             )
         };
         let summary = save().unwrap();
         assert!(!summary.to_string().contains("private"));
         assert_eq!(summary["matches"], true);
+        assert_eq!(summary["ignore_timestamps"], false);
+        assert_eq!(summary["exact_output_matches"], false);
         assert_eq!(summary["before"]["bytes"], 8);
         assert_eq!(summary["after"]["lines"], 1);
         assert!(save().is_err());

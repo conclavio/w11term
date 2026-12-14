@@ -53,6 +53,57 @@ pub struct TextDifference {
     pub reason: &'static str,
 }
 
+/// Comparison keys borrow their original lines. Archives and change reports
+/// can always use the unmodified sources, regardless of the chosen options.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TextComparison {
+    pub ignore_line_endings: bool,
+    pub ignore_timestamps: bool,
+}
+
+impl TextComparison {
+    pub fn line_key(self, line: &str) -> (&str, &str) {
+        let body = line.trim_end_matches(['\r', '\n']);
+        let ending = if self.ignore_line_endings {
+            ""
+        } else {
+            &line[body.len()..]
+        };
+        let message = if self.ignore_timestamps {
+            crate::ssh::health::log_snapshot::text::without_timestamp(body)
+        } else {
+            body
+        };
+        (message, ending)
+    }
+
+    pub fn first_difference(self, before: &str, after: &str) -> Option<TextDifference> {
+        let mut first = comparison_lines(before);
+        let mut second = comparison_lines(after);
+        for line in 1usize.. {
+            let reason = match (first.next(), second.next()) {
+                (None, None) => return None,
+                (Some(_), None) => "missing-line",
+                (None, Some(_)) => "extra-line",
+                (Some(left), Some(right)) if left == right => continue,
+                (Some(left), Some(right)) => {
+                    let (left, left_end) = self.line_key(left);
+                    let (right, right_end) = self.line_key(right);
+                    if left != right {
+                        "content"
+                    } else if left_end != right_end {
+                        "line-ending"
+                    } else {
+                        continue;
+                    }
+                }
+            };
+            return Some(TextDifference { line, reason });
+        }
+        None
+    }
+}
+
 /// Report the first differing logical line without putting its contents on
 /// stdout. Exact comparison includes line endings and the final newline.
 pub fn first_text_difference(
@@ -60,27 +111,11 @@ pub fn first_text_difference(
     after: &str,
     ignore_endings: bool,
 ) -> Option<TextDifference> {
-    let mut first = comparison_lines(before);
-    let mut second = comparison_lines(after);
-    for line in 1usize.. {
-        let reason = match (first.next(), second.next()) {
-            (None, None) => return None,
-            (Some(_), None) => "missing-line",
-            (None, Some(_)) => "extra-line",
-            (Some(left), Some(right)) if left == right => continue,
-            (Some(left), Some(right)) => {
-                if left.trim_end_matches(['\r', '\n']) != right.trim_end_matches(['\r', '\n']) {
-                    "content"
-                } else if ignore_endings {
-                    continue;
-                } else {
-                    "line-ending"
-                }
-            }
-        };
-        return Some(TextDifference { line, reason });
+    TextComparison {
+        ignore_line_endings: ignore_endings,
+        ..Default::default()
     }
-    None
+    .first_difference(before, after)
 }
 
 /// Two captured text previews and their display labels in a self-contained file.
@@ -144,29 +179,95 @@ impl ComparisonArchive {
         before: (u64, u64, &wezterm_term::CompletedCommand),
         after: (u64, u64, &wezterm_term::CompletedCommand),
     ) -> Result<Self> {
-        let side = |name: &str,
-                    (pane, generation, entry): (u64, u64, &wezterm_term::CompletedCommand)|
-         -> Result<_> {
-            let text = entry
-                .output
-                .as_deref()
-                .map_err(|&reason| anyhow::Error::msg(reason))?;
-            ensure!(
-                text.len() <= TEXT_PREVIEW_MAX_BYTES,
-                "Command {} exceeds 256 KiB. Save full differences or export the command separately.",
-                entry.id
-            );
-            let status = entry
-                .exit_code
-                .map_or_else(|| "status unknown".into(), |code| format!("exit {code}"));
-            let label = format!(
-                "{name} · Pane {pane} · Connection {generation} · Capture {} · {status}",
-                entry.id
-            );
-            Ok((label, text.to_owned()))
-        };
-        let mut archive = Self::pane_text(side("Reference", before)?, side("Current", after)?)?;
+        let mut archive = Self::pane_text(
+            Self::command_snapshot("Reference", before)?,
+            Self::command_snapshot("Current", after)?,
+        )?;
         archive.command_exit_codes = Some([before.2.exit_code, after.2.exit_code]);
+        Ok(archive)
+    }
+
+    fn command_snapshot(
+        name: &str,
+        (pane, generation, entry): (u64, u64, &wezterm_term::CompletedCommand),
+    ) -> Result<(String, String)> {
+        let text = entry
+            .output
+            .as_deref()
+            .map_err(|&reason| anyhow::Error::msg(reason))?;
+        ensure!(
+            text.len() <= TEXT_PREVIEW_MAX_BYTES,
+            "Command {} exceeds 256 KiB. Save full differences or export the command separately.",
+            entry.id
+        );
+        let status = entry
+            .exit_code
+            .map_or_else(|| "status unknown".into(), |code| format!("exit {code}"));
+        let label = format!(
+            "{name} · Pane {pane} · Connection {generation} · Capture {} · {status}",
+            entry.id
+        );
+        Ok((label, text.to_owned()))
+    }
+
+    /// Unlike a screen capture, a command can legitimately produce no text.
+    /// Never use a file's labels to infer command metadata or source identity.
+    pub fn command_side(&self, side: PaneTextSide) -> Result<(&str, Option<i32>)> {
+        ensure!(
+            self.is_pane_text(),
+            "Choose a saved command or pane comparison"
+        );
+        Ok(match side {
+            PaneTextSide::Before => (
+                self.before().1,
+                self.command_exit_codes.and_then(|codes| codes[0]),
+            ),
+            PaneTextSide::After => (
+                self.after().1,
+                self.command_exit_codes.and_then(|codes| codes[1]),
+            ),
+        })
+    }
+
+    pub fn compare_with_command(
+        &self,
+        side: PaneTextSide,
+        after: (u64, u64, &wezterm_term::CompletedCommand),
+    ) -> Result<Self> {
+        let (text, code) = self.command_side(side)?;
+        let name = match side {
+            PaneTextSide::Before => "First saved capture",
+            PaneTextSide::After => "Second saved capture",
+        };
+        let status = match (self.command_exit_codes, code) {
+            (None, _) => "text only".to_owned(),
+            (_, Some(code)) => format!("exit {code}"),
+            (_, None) => "status unknown".to_owned(),
+        };
+        let mut archive = Self::pane_text(
+            (format!("Reference · {name} · {status}"), text.to_owned()),
+            Self::command_snapshot("Current", after)?,
+        )?;
+        archive.command_exit_codes = self.command_exit_codes.map(|_| [code, after.2.exit_code]);
+        Ok(archive)
+    }
+
+    /// A text file has no shell status. Only record a pair of statuses if
+    /// the caller supplied an explicit expectation for the reference.
+    pub fn command_with_file(
+        text: String,
+        expected_exit_code: Option<i32>,
+        after: (u64, u64, &wezterm_term::CompletedCommand),
+    ) -> Result<Self> {
+        let status = expected_exit_code.map_or_else(
+            || "text only".to_owned(),
+            |code| format!("expected exit {code}"),
+        );
+        let mut archive = Self::pane_text(
+            (format!("Reference · Local text file · {status}"), text),
+            Self::command_snapshot("Current", after)?,
+        )?;
+        archive.command_exit_codes = expected_exit_code.map(|code| [Some(code), after.2.exit_code]);
         Ok(archive)
     }
 
@@ -258,6 +359,43 @@ impl ComparisonArchive {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn timestamp_matching_keeps_body_spacing_line_numbers_and_endings() {
+        let options = TextComparison {
+            ignore_timestamps: true,
+            ..Default::default()
+        };
+        let left = "[2026-11-01T01:30:00.125-07:00] ready\r\n2026-11-01 01:30:00-0800\t雪\n";
+        assert_eq!(
+            options.first_difference(left, "2026-11-01T09:30:00Z ready\r\n雪\n"),
+            None
+        );
+        for (right, reason) in [
+            ("ready\r\n雪\r", "line-ending"),
+            ("ready\r\n 雪\n", "content"),
+            ("ready\r\n", "missing-line"),
+        ] {
+            assert_eq!(
+                options.first_difference(left, right),
+                Some(TextDifference { line: 2, reason })
+            );
+        }
+        assert_eq!(
+            options.first_difference("2026-10-11T00:00:00Z\r\n", "\r\n"),
+            None
+        );
+        for prefix in [
+            "2026-02-30T00:00:00Z ",
+            "2026-10-11 00:00:00 ",
+            "id=2026-10-11T00:00:00Z ",
+            "[2026-10-11T00:00:00Z ",
+            "2026-10-11T00:00:00Z",
+        ] {
+            let text = format!("{prefix}ready");
+            assert_eq!(options.line_key(&text).0, text);
+        }
+    }
 
     #[test]
     fn archive_round_trips_exact_snapshots_and_source_labels() -> Result<()> {

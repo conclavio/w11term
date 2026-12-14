@@ -4,6 +4,7 @@ mod compare;
 pub mod flame_graph;
 mod hotspots;
 mod profile;
+mod review;
 
 pub use compare::{
     CallPathChange, CallPathComparison, Change, Comparison, FilteredComparison, SymbolChange,

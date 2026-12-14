@@ -253,6 +253,48 @@ impl Comparison {
         }
     }
 
+    /// A single follow-up carries the measurement, never the resource name,
+    /// command, user, PID, raw output or local filename.
+    pub fn change_measurement(&self, change: &Change) -> String {
+        let probe = &self.reports[0].target.probes[change.probe].id;
+        let label = match &change.kind {
+            Kind::Named(reading) => reading.metric.label().to_owned(),
+            Kind::Process(_) => crate::ssh::triage::Metric::ProcessCpu.label().to_owned(),
+            Kind::Finding(_) | Kind::Check => self.title(change),
+        };
+        let [before, after] = self
+            .reports
+            .each_ref()
+            .map(|report| check_status(report, change.probe));
+        if matches!(change.kind, Kind::Check) {
+            return format!("{label} · Before {before} · After {after}");
+        }
+        let value = |side: usize| match &change.kind {
+            Kind::Process(reading) => reading.peaks[side].map_or_else(
+                || "Observation unavailable".to_owned(),
+                |peak| format!("{:.1}%", peak.cpu),
+            ),
+            Kind::Finding(indices) => indices[side].map_or_else(
+                || "Observation unavailable".to_owned(),
+                |index| self.reports[side].findings[index].anonymous_value(),
+            ),
+            Kind::Named(_) | Kind::Check => self.value(change, side),
+        };
+        let delta = change
+            .delta
+            .map_or_else(String::new, |value| format!(" · {value}"));
+        let sampling = if same_recipe(self.reports.each_ref().map(Arc::as_ref), change.probe) {
+            "Same sampling"
+        } else {
+            "Sampling changed"
+        };
+        format!(
+            "{probe} · {label} · Before {} ({before}) · After {} ({after}){delta} · {sampling}",
+            value(0),
+            value(1)
+        )
+    }
+
     pub fn title(&self, change: &Change) -> String {
         let probe = &self.reports[0].target.probes[change.probe];
         match &change.kind {

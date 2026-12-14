@@ -18,6 +18,7 @@ function Recording-Dialog([string]$Title, [switch]$Menu) {
     $label = $Title + [char]0x2026
     if ($Menu) {
         Invoke-Button (Wait-Until 'tab menu' { Find-Element 'Tab menu' })
+        Expand-TabCategory 'Terminal'
         $group = Wait-Until 'Recordings submenu' { Find-Element 'Recordings' ([System.Windows.Automation.ControlType]::MenuItem) }
         $group.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
         Invoke-Button (Wait-Until "$label menu item" { Find-Element $label ([System.Windows.Automation.ControlType]::MenuItem) })

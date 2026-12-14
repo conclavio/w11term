@@ -1,8 +1,10 @@
 use super::*;
+use crate::app::openrouter_assistance::packets::Source as PacketReview;
 use w11term::ssh::{PacketConversationChange, PacketConversationQuery};
 
 mod review;
 mod timeline;
+pub(super) use timeline::interval_label;
 
 const ROWS_PER_PAGE: usize = 12;
 const SOURCE_LABELS: [&str; 2] = ["Before capture", "After capture"];
@@ -41,7 +43,9 @@ pub enum Change {
     Source(usize),
     ProtocolsExpanded(bool),
     TimelineExpanded(bool),
+    TimelineMetric(plot::Metric),
     TimelineInterval(usize),
+    PickTimeline(RangeInclusive<usize>),
     TimelineEnd { first: usize, last: usize },
     OpenTimelineInterval(usize, RangeInclusive<usize>),
     SaveTimelineExcerpt(usize, RangeInclusive<usize>),
@@ -121,7 +125,9 @@ pub(super) struct Comparison {
     source: usize,
     protocols_expanded: bool,
     timeline_expanded: bool,
+    timeline_anchor: ElementRef<Grid>,
     timeline_range: Option<RangeInclusive<usize>>,
+    timeline_metric: plot::Metric,
     limit_elapsed_interval: bool,
 }
 
@@ -147,7 +153,9 @@ impl Comparison {
             source: 1,
             protocols_expanded: false,
             timeline_expanded: false,
+            timeline_anchor: ElementRef::new(),
             timeline_range: None,
+            timeline_metric: plot::Metric::default(),
             limit_elapsed_interval: false,
         }
     }
@@ -271,14 +279,54 @@ impl Comparison {
             .map_or(&self.model, |(_, model)| model)
     }
 
-    pub(super) fn openrouter_preview(&self, revision: &Arc<()>) -> Option<String> {
+    pub(super) fn openrouter_preview(&self, revision: &Arc<()>) -> Option<(PacketReview, String)> {
         if !Arc::ptr_eq(revision, &self.revision) {
             return None;
         }
         let selected = self
             .selected
             .and_then(|row| self.row(self.page * ROWS_PER_PAGE + row));
-        Some(review::preview(self.visible_model(), selected))
+        let mut text = review::preview(self.visible_model(), selected);
+        let mut source = PacketReview::new(revision);
+        review::append_highlights(
+            &mut text,
+            &mut source,
+            &self.model,
+            self.elapsed_model.as_ref().map(|(range, _)| range.clone()),
+        );
+        Some((source, text))
+    }
+
+    pub(super) fn matches_review(&self, revision: &std::sync::Weak<()>) -> bool {
+        revision.ptr_eq(&Arc::downgrade(&self.revision))
+    }
+
+    pub(super) fn review_range(&self) -> Option<RangeInclusive<usize>> {
+        if !self.timeline_expanded {
+            return None;
+        }
+        self.selected_timeline_range()
+    }
+
+    pub(super) fn range_summary(&self, range: RangeInclusive<usize>) -> Option<(String, String)> {
+        if self.review_range().as_ref() != Some(&range) {
+            return None;
+        }
+        review::range_summary(&self.model, range)
+    }
+
+    pub(super) fn inspect_range(&mut self, range: RangeInclusive<usize>) {
+        if self
+            .model
+            .timeline
+            .as_ref()
+            .and_then(|chart| chart.offset_range(range.clone()))
+            .is_some()
+        {
+            self.timeline_expanded = true;
+            self.timeline_range = Some(range);
+            let _ = self.timeline_anchor.request_bring_into_view();
+        }
     }
 
     pub(super) fn elapsed_request(
@@ -498,6 +546,9 @@ impl Comparison {
             Change::Source(source) if source < self.captures.len() => self.source = source,
             Change::ProtocolsExpanded(expanded) => self.protocols_expanded = expanded,
             Change::TimelineExpanded(expanded) => self.timeline_expanded = expanded,
+            Change::TimelineMetric(metric) if self.timeline_expanded => {
+                self.timeline_metric = metric;
+            }
             Change::CompareWholeCaptures if self.elapsed_model.take().is_some() => {
                 self.apply_filter();
             }
@@ -505,6 +556,10 @@ impl Comparison {
                 if !limit || self.selected_timeline_range().is_some() =>
             {
                 self.limit_elapsed_interval = limit;
+            }
+            Change::PickTimeline(range) if self.timeline_expanded => {
+                self.model.timeline.as_ref()?.offset_range(range.clone())?;
+                self.timeline_range = Some(range);
             }
             Change::TimelineInterval(index) if self.timeline_expanded => {
                 let range = self.selected_timeline_range()?;

@@ -384,6 +384,10 @@ function Find-Element([string]$Name, [System.Windows.Automation.ControlType]$Typ
 function Invoke-Button($Element) {
     $Element.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
 }
+function Expand-TabCategory([string]$Name) {
+    $category = Wait-Until "'$Name' tab menu category" { Find-Element $Name ([System.Windows.Automation.ControlType]::MenuItem) }
+    $category.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+}
 function Invoke-TabMenuAction([string]$Name, [string]$Submenu) {
     Invoke-NativeFlyoutAction 'Tab menu' $Name 'Settings' -Submenu $Submenu -VisibleItem:([bool]$Submenu)
 }
@@ -446,6 +450,7 @@ function Get-NativeMenuAction([string]$TriggerName, [string]$Name, [string]$Subm
         $trigger = Find-Element $TriggerName $button
         throw "$_ Trigger=$($trigger.Current.Name) Enabled=$($trigger.Current.IsEnabled) Offscreen=$($trigger.Current.IsOffscreen) Bounds=$($trigger.Current.BoundingRectangle)"
     }
+    if ($TriggerName -eq 'Tab menu' -and $Submenu -eq 'Move all terminal tabs to another window') { Expand-TabCategory 'Window' }
     if ($Submenu) {
         $category = Wait-Until "'$Submenu' submenu" { Find-Element $Submenu $menu -Visible:$VisibleItem }
         $category.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
@@ -473,8 +478,8 @@ function Get-SftpEntryAction([string]$Name, [switch]$AllowDisabled) {
 function Invoke-SftpEntryAction([string]$Name) {
     Invoke-Button (Get-SftpEntryAction $Name)
 }
-function Invoke-NativeMenuAction([string]$Trigger, [string]$Name) {
-    Invoke-Button (Get-NativeMenuAction $Trigger $Name)
+function Invoke-NativeMenuAction([string]$Trigger, [string]$Name, [string]$Submenu) {
+    Invoke-Button (Get-NativeMenuAction $Trigger $Name -Submenu $Submenu)
 }
 function Find-NativeVerticalScroll($Element) {
     $walker = [System.Windows.Automation.TreeWalker]::RawViewWalker
@@ -541,28 +546,80 @@ function Select-NativeComboItem([string]$Selector, [string]$Name, [switch]$Close
     $item = [System.Windows.Automation.ControlType]::ListItem
     $expand = [System.Windows.Automation.ExpandCollapsePattern]::Pattern
     $select = [System.Windows.Automation.SelectionItemPattern]::Pattern
-    $search = @{ scroll = $null }
-    $null = Wait-Until "select '$Name' in '$Selector'" {
+    $search = @{ scroll = $null; opened = [Diagnostics.Stopwatch]::new()
+        retried = 0; revealed = $false; next = 0.0; scanned = 0; last = 'waiting for control' }
+    $probe = {
         try {
             $control = Find-Element $Selector $combo
-            if (!$control -or !$control.Current.IsEnabled) { return }
-            if ($control.Current.IsOffscreen) {
-                Move-NativeControlIntoView $control $search
-                return
-            }
+            if (!$control) { $search.last = 'control missing'; return }
+            if (!$control.Current.IsEnabled) { $search.last = 'control disabled'; return }
             $popup = $control.GetCurrentPattern($expand)
             if ($popup.Current.ExpandCollapseState -eq 'Collapsed') {
+                if ($control.Current.IsOffscreen) {
+                    $search.last = 'revealing control'
+                    Move-NativeControlIntoView $control $search
+                    return
+                }
+                $search.last = 'expanding'
                 $popup.Expand()
+                $search.opened.Restart()
+                $search.revealed = $false
+                $search.next = 0.0
+                $search.scanned = 0
                 return
             }
+            # The popup can cover its own trigger. Moving the outer drawer
+            # at this point can dismiss the very list we are waiting for.
+            if (!$search.opened.IsRunning) { $search.opened.Start() }
             $choice = Find-Element $Name $item -Visible
             if ($choice) {
+                if (!$choice.Current.IsEnabled) { $search.last = 'item disabled'; return }
                 $choice.GetCurrentPattern($select).Select()
                 return $true
             }
-        } catch [System.Windows.Automation.ElementNotAvailableException] {
-            # WinUI can replace the controls while it lays out the dropdown.
+            $search.last = 'expanded without visible item'
+            if (!$search.revealed -and $search.opened.ElapsedMilliseconds -ge 300) {
+                $hidden = Find-Element $Name $item
+                $scrollItem = $null
+                if ($hidden -and $hidden.Current.IsOffscreen -and
+                    $hidden.TryGetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern, [ref]$scrollItem)) {
+                    $search.revealed = $true
+                    $scrollItem.ScrollIntoView()
+                    return
+                }
+            }
+            # In long WinUI lists the requested row may not have an automation
+            # peer yet. Page the popup itself and let the next probe find it.
+            $elapsed = $search.opened.ElapsedMilliseconds
+            if ($elapsed -ge 300 -and $search.next -le 100 -and $elapsed -ge $search.scanned + 150) {
+                $list = $null
+                if ($control.TryGetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern, [ref]$list) -and
+                    $list.Current.VerticallyScrollable) {
+                    $list.SetScrollPercent([System.Windows.Automation.ScrollPattern]::NoScroll, $search.next)
+                    $step = [Math]::Max(1.0, $list.Current.VerticalViewSize * 0.8)
+                    $search.next = if ($search.next -eq 100) { 101 } else { [Math]::Min(100.0, $search.next + $step) }
+                    $search.scanned = $elapsed
+                    return
+                }
+            }
+            # Rapid successive selections can leave WinUI reporting Expanded
+            # with no popup. Reopen only before a selection is dispatched.
+            if ($search.retried -lt 2 -and $elapsed -ge 1500 -and $elapsed -ge $search.scanned + 300) {
+                $search.retried++
+                $search.scroll = $null
+                $search.opened.Restart()
+                $popup.Collapse()
+            }
+        } catch {
+            if (!(Test-RetiredNativeProvider $_)) { throw }
+            $search.last = 'control replaced during layout'
+            $search.scroll = $null
         }
+    }
+    try {
+        $null = Wait-Until "select '$Name' in '$Selector'" $probe
+    } catch {
+        throw "$_ Last state=$($search.last). Reopens=$($search.retried)."
     }
     if ($Close) {
         $null = Wait-Until "'$Selector' dropdown to close" {
@@ -802,7 +859,7 @@ function Wait-Focus([int]$Pane) {
     }
 }
 function Open-PanePicker([string]$Query) {
-    Invoke-TabMenuAction ('Find pane' + [char]0x2026 + '    Ctrl+Shift+P')
+    Invoke-TabMenuAction ('Find pane' + [char]0x2026 + '    Ctrl+Shift+P') -Submenu 'Find'
     Wait-PickerEditor 'Find pane' "the tab menu item for '$Query'"
 }
 function Open-PickerQuery([string]$Query) {

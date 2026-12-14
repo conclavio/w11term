@@ -2,6 +2,7 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+$env:W11TERM_TEST_COPY_FILE = Join-Path $State 'copied-matches.txt'
 
 foreach ($platform in 'linux','windows') {
     $pages = Join-Path $env:W11TERM_DATA_DIR "command-reference/pages/$platform"
@@ -78,6 +79,35 @@ try {
         $labels = Get-NativeTextLabels
         !(Picker-Search) -and ($labels -like 'Output match 2 of 2 *') -and
             ($labels | Where-Object { $_.Contains('TRACE-KEY second') -and !$_.StartsWith('Output match') -and !$_.Contains('trace-key first') })
+    }
+    Click 'First output page'
+    $null = Wait-Until 'paging to the start leaves the later match selected' {
+        $labels = Get-NativeTextLabels
+        ($labels -like 'Output page 1 of *') -and ($labels -like 'Output match 2 of 2 *') -and
+            ($labels | Where-Object { $_.StartsWith('trace-key first') }) -and
+            (Find-Element 'Return to output match' $button).Current.IsEnabled
+    }
+    Click 'Return to output match'
+    $null = Wait-Until 'return to the selected match without advancing' {
+        $labels = Get-NativeTextLabels
+        ($labels -like 'Output match 2 of 2 *') -and
+            ($labels | Where-Object { $_.Contains('TRACE-KEY second') -and !$_.StartsWith('Output match') }) -and
+            !(Find-Element 'Return to output match' $button).Current.IsEnabled
+    }
+    Invoke-NativeMenuAction 'Matching output options' 'Copy all matching output lines'
+    $null = Wait-Until 'copy both scoped matches across the 9000-character gap' {
+        (Read-ClipboardFixture) -ceq ('trace-key first' + [Environment]::NewLine + 'TRACE-KEY second') -and
+            ((Get-NativeTextLabels) -like 'Output match 2 of 2 *')
+    }
+    Invoke-NativeMenuAction 'Matching output options' 'Show matching output lines'
+    Click ('Line 1' + $dot + 'trace-key first')
+    $null = Wait-Until 'select the earlier match in the scoped search' {
+        (Get-NativeTextLabels) -like 'Output match 1 of 2 *'
+    }
+    Invoke-NativeMenuAction 'Matching output options' 'Show matching output lines'
+    Click ('Line 3' + $dot + 'TRACE-KEY second')
+    $null = Wait-Until 'the line number skips the long nonmatching line' {
+        (Get-NativeTextLabels) -like 'Output match 2 of 2 *'
     }
     Press-Key 0x72
     $null = Wait-Until 'F3 inside the preview wraps to the start of the capture' {

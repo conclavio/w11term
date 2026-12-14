@@ -39,9 +39,10 @@ pub(crate) fn drive_gui(script: &str, state: &std::path::Path) {
         .unwrap();
     assert!(
         output.status.success(),
-        "{}\n{}\n{}",
+        "{}\n{}\n{}\n{}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr),
-        fs::read_to_string(state.join("gui.log")).unwrap_or_default()
+        fs::read_to_string(state.join("gui.log")).unwrap_or_default(),
+        fs::read_to_string(state.join("reopen.log")).unwrap_or_default()
     );
 }

@@ -8,10 +8,10 @@ use w11term::ssh::health::{
 
 const SLOTS: usize = w11term::ssh::health::HISTORY_SLOTS;
 const LONG_INTERVAL: Duration = Duration::from_secs(12);
-const HEIGHTS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
 
 mod export;
 mod import;
+mod process_peaks;
 pub(in crate::app::health) mod saved_view;
 
 #[derive(Default)]
@@ -27,6 +27,7 @@ pub(super) struct History {
 #[derive(Clone)]
 struct Slot {
     number: u64,
+    processes: process_peaks::Peaks,
     last_sampled_at: Option<DateTime<FixedOffset>>,
     total: Option<u8>,
     cores: BTreeMap<u32, u8>,
@@ -148,6 +149,12 @@ pub(super) struct Sample {
     pub(super) window: Window,
 }
 
+pub(super) struct Observation<'a> {
+    pub(super) timestamp: DateTime<FixedOffset>,
+    pub(super) oom_increase: Option<OomIncrease>,
+    pub(super) rankings: Option<&'a Rankings>,
+}
+
 pub(super) struct SampleTime {
     pub(super) slot_at: Instant,
     pub(super) observed_at: Instant,
@@ -215,6 +222,7 @@ impl History {
         {
             self.measured.push_back(Arc::new(Slot {
                 number: self.slot,
+                processes: Default::default(),
                 last_sampled_at: None,
                 total,
                 cores: cores.collect(),
@@ -258,7 +266,7 @@ impl History {
     pub(super) fn observe<'a>(
         &mut self,
         time: SampleTime,
-        (timestamp, oom_increase): (DateTime<FixedOffset>, Option<OomIncrease>),
+        observation: Observation<'_>,
         snapshot: &Snapshot,
         previous: Option<&Snapshot>,
         network: impl Iterator<Item = (&'a network::InterfaceId, (u64, u64))> + Clone,
@@ -270,16 +278,28 @@ impl History {
         let consecutive = self.advance_sample(time, snapshot.uptime_seconds);
         self.boot_id.clone_from(&snapshot.boot_id);
         let previous = previous.filter(|_| consecutive);
+        let Observation {
+            timestamp,
+            oom_increase,
+            rankings,
+        } = observation;
         let w11term::ssh::health::CpuUsage { total, cores } = snapshot.cpu_usage(previous);
+        let memory = MemoryUsage::new(&snapshot.memory);
         self.add(
             total,
             cores
                 .iter()
                 .filter_map(|&(id, usage)| usage.map(|usage| (id, usage))),
-            MemoryUsage::new(&snapshot.memory),
+            memory,
         );
         if let Some(slot) = self.current_slot() {
             slot.last_sampled_at = Some(timestamp);
+            slot.processes.observe(
+                timestamp,
+                [slot.total, slot.memory.ram],
+                [total, memory.ram],
+                rankings,
+            );
             slot.memory_activity
                 .retain_peaks(snapshot.memory_activity(previous));
             slot.oom_kills_since_boot = snapshot.oom_kills;
@@ -354,7 +374,11 @@ pub(super) fn from_recording(
             .collect();
         let ready = history.observe(
             SampleTime::recorded(recording.start + POLL * index as u32),
-            (sample.timestamp, sample.oom_increase),
+            Observation {
+                timestamp: sample.timestamp,
+                oom_increase: sample.oom_increase,
+                rankings: None,
+            },
             snapshot,
             previous,
             network.iter().map(|(id, rates)| (id, *rates)),
@@ -370,6 +394,14 @@ impl Window {
     pub(super) fn oom_age(&self, increase: OomIncrease) -> Option<u64> {
         self.intervals()
             .find_map(|(age, slot)| (slot?.oom_increase == Some(increase)).then_some(age))
+    }
+
+    pub(super) fn coverage(&self) -> String {
+        format!(
+            "{} of {SLOTS} sampled intervals · {} seconds each",
+            self.measured.len(),
+            POLL.as_secs()
+        )
     }
 
     fn intervals(&self) -> impl ExactSizeIterator<Item = (u64, Option<&Arc<Slot>>)> {
@@ -404,7 +436,7 @@ impl Window {
         StackPanel::new().spacing(3.0).children((
             TextBlock::new().text("Recent CPU usage"),
             caption("Last 2 minutes · Dots mark missing intervals"),
-            self.cpu_chart("Total CPU", None, 13.0),
+            chart_row("Total CPU", self.cpu_chart("Total CPU", None, 12.0)),
         ))
     }
 
@@ -599,10 +631,18 @@ fn rate_charts(
 }
 
 fn chart_row(name: &str, plot: View) -> View {
+    chart_grid().children((
+        caption(name)
+            .text_wrapping(TextWrapping::Wrap)
+            .vertical_alignment(VerticalAlignment::Center),
+        Border::new().grid_column(1).content(plot),
+    ))
+}
+
+fn chart_grid() -> Grid {
     Grid::new()
-        .columns([GridLength::Star(1.0), GridLength::Auto])
+        .columns([GridLength::Pixel(80.0), GridLength::STAR])
         .column_spacing(6.0)
-        .children((caption(name), Border::new().grid_column(1).content(plot)))
 }
 
 fn percent_chart(name: &str, points: [Option<u8>; SLOTS], font_size: f64) -> Option<View> {
@@ -625,18 +665,23 @@ pub(super) fn chart(
     let points = points.as_ref();
     let peak = format_value(points.iter().copied().flatten().max()?);
     let label = format!("{name} history · Peak {peak}");
-    let plot: String = points
-        .iter()
-        .copied()
-        .map(|point| match point {
-            None => '·',
-            Some(0) => '_',
-            Some(value) => {
-                let level = (u128::from(value) * HEIGHTS.len() as u128).div_ceil(u128::from(scale));
-                HEIGHTS[level as usize - 1]
-            }
-        })
-        .collect();
+    let height = (font_size * 1.8).round();
+    let bars = points.iter().enumerate().map(|(i, value)| {
+        let bar = Border::new().grid_column(i as i32).corner_radius(1.0);
+        let bar = if let Some(value) = *value {
+            let ratio = value as f64 / scale.max(1) as f64;
+            bar.height((ratio * height).clamp(if value == 0 { 1.0 } else { 2.0 }, height))
+                .vertical_alignment(VerticalAlignment::Bottom)
+                .background(Color::rgb(137, 195, 240))
+        } else {
+            bar.width(2.0)
+                .height(2.0)
+                .vertical_alignment(VerticalAlignment::Center)
+                .horizontal_alignment(HorizontalAlignment::Center)
+                .background(Color::rgb(132, 149, 167))
+        };
+        KeyedView::new(i, bar)
+    });
     let observed = points
         .iter()
         .position(Option::is_some)
@@ -646,19 +691,17 @@ pub(super) fn chart(
         .map(|point| point.map_or_else(|| "–".into(), &format_value))
         .collect();
     Some(
-        RichTextBlock::new()
+        Border::new()
             .automation_name(&label)
-            .font_family("Consolas")
-            .font_size(font_size)
-            .text_wrapping(TextWrapping::NoWrap)
+            .height(height)
+            .background(Color::rgb(32, 35, 39))
             .vertical_alignment(VerticalAlignment::Center)
-            .paragraphs(RichText::single_paragraph([RichTextInline::Run(
-                RichTextRun {
-                    text: plot,
-                    foreground: Some(Color::rgb(137, 195, 240)),
-                    ..Default::default()
-                },
-            )]))
+            .content(
+                Grid::new()
+                    .columns((0..points.len()).map(|_| GridLength::STAR))
+                    .column_spacing(1.0)
+                    .keyed_children(bars),
+            )
             .tooltip_with(title_tools::below(format!(
                 "{label}\nOldest to newest\n{}",
                 samples.join("  ")
@@ -666,40 +709,47 @@ pub(super) fn chart(
     )
 }
 
-pub(super) fn core_rows(
-    data: Arc<[(u32, Option<u8>)]>,
-    window: Window,
-    previous: Option<&Reading>,
-) -> VirtualSource {
-    let len = data.len();
-    let keys: Rc<[u32]> = data.iter().map(|&(id, _)| id).collect();
-    let revision = previous.map_or(0, |before| {
-        let changed = before
-            .snapshot
-            .cores
-            .keys()
-            .copied()
-            .ne(keys.iter().copied());
-        before.cores.key_revision().wrapping_add(u64::from(changed))
-    });
-    VirtualSource::new(
-        revision,
-        len,
-        move |index| keys[index],
-        move |index| {
-            let (id, value) = data[index];
-            let name = format!("CPU {id}");
-            Grid::new()
-                .columns([GridLength::Star(1.0), GridLength::Auto])
-                .column_spacing(6.0)
+// A virtual repeater sizes each realized child to its intrinsic width. Keep
+// the charts on the same stretch grid as the total and bound large hosts by page.
+pub(super) fn core_rows(reading: &Reading, page: usize, ctx: &ViewContext<TerminalApp>) -> View {
+    const COUNT: usize = 16;
+    let data = &reading.core_usage;
+    let pages = data.len().div_ceil(COUNT);
+    let page = page.min(pages.saturating_sub(1));
+    let mut rows = Vec::new();
+    if pages > 1 {
+        let step = |label: &'static str, target, enabled| {
+            Button::new()
+                .is_enabled(enabled)
+                .on_click(ctx.callback(move |_| Message::Health(Action::CorePage(target))))
+                .content(label)
+        };
+        rows.push(KeyedView::new(
+            "pages",
+            StackPanel::new()
+                .orientation(Orientation::Horizontal)
+                .spacing(6.0)
                 .children((
-                    detail(&name, &percent(value)),
-                    Border::new()
-                        .grid_column(1)
-                        .content(window.cpu_chart(&name, Some(id), 11.0)),
-                ))
-        },
-    )
+                    step("Previous", page.saturating_sub(1), page > 0),
+                    caption(&format!("{} / {pages}", page + 1))
+                        .vertical_alignment(VerticalAlignment::Center),
+                    step("Next", page + 1, page + 1 < pages),
+                )),
+        ));
+    }
+    for &(id, value) in data.iter().skip(page * COUNT).take(COUNT) {
+        let name = format!("CPU {id}");
+        rows.push(KeyedView::new(
+            name.clone(),
+            chart_grid().children((
+                detail(&name, &percent(value)),
+                Border::new()
+                    .grid_column(1)
+                    .content(reading.history.cpu_chart(&name, Some(id), 12.0)),
+            )),
+        ));
+    }
+    StackPanel::new().keyed_children(rows)
 }
 
 #[cfg(test)]
@@ -731,6 +781,31 @@ mod tests {
         assert_eq!(
             &history.window().cpu_series(None)[SLOTS - 5..],
             &[Some(10), Some(20), None, None, Some(40)],
+        );
+    }
+
+    #[test]
+    fn frozen_live_coverage_counts_intervals_not_refreshes() {
+        let start = Instant::now();
+        let mut history = History::default();
+        for seconds in [0, 1, 15] {
+            history.advance(start + Duration::from_secs(seconds), 100 + seconds);
+            history.add(Some(15), std::iter::empty(), MemoryUsage::default());
+        }
+        let frozen = history.window();
+        history.advance(start + Duration::from_secs(20), 120);
+        history.add(Some(90), std::iter::empty(), MemoryUsage::default());
+        assert_eq!(
+            frozen.coverage(),
+            "2 of 24 sampled intervals · 5 seconds each"
+        );
+        assert_eq!(
+            history.window().coverage(),
+            "3 of 24 sampled intervals · 5 seconds each"
+        );
+        assert_eq!(
+            &frozen.cpu_series(None)[SLOTS - 4..],
+            &[Some(15), None, None, Some(15)]
         );
     }
 

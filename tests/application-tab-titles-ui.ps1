@@ -125,7 +125,7 @@ try {
     Wait-Titles 'unfocused-watch'
 
     $rename = 'Rename tab' + [char]0x2026
-    Menu-Action @($rename)
+    Menu-Action @('Tabs',$rename)
     $field = Wait-Until 'tab name edit' { Find-Element 'Tab name' ([System.Windows.Automation.ControlType]::Edit) }
     $field.GetCurrentPattern($valuePattern).SetValue('Operations')
     Click 'Save'
@@ -141,7 +141,7 @@ try {
         ($panes | Where-Object id -eq $remote).title -cne 'renamed-build') { throw 'Application titles changed the saved name or raw pane metadata' }
     Menu-Action @('Panes','Focus left    Ctrl+Alt+Left')
     Wait-Focus $remote
-    Menu-Action @($rename)
+    Menu-Action @('Tabs',$rename)
     Click 'Use default'
     Wait-Titles 'renamed-build'
     if (@((Control @('list')).sessions | Where-Object tab_title).Count) { throw 'Application title was persisted as a manual rename' }

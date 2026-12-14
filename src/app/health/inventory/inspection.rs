@@ -788,7 +788,7 @@ impl Inspection {
                 Some(panel.fields(pending.is_some(), can_navigate, ctx))
             }
             Section::Runs(runs) => Some(runs.fields(&self.visit, pending, app, ctx)),
-            Section::Process(process) => Some(process.fields(files_allowed, ctx)),
+            Section::Process(process) => Some(process.fields(files_allowed, app, ctx)),
             Section::Dependencies(dependencies) => {
                 Some(dependencies.fields(pending.is_some(), can_navigate, ctx))
             }
@@ -1045,10 +1045,20 @@ impl Inspection {
 }
 
 impl MainProcess {
-    fn fields(&self, files_allowed: bool, ctx: &ViewContext<TerminalApp>) -> Vec<KeyedView> {
+    fn fields(
+        &self,
+        files_allowed: bool,
+        app: &TerminalApp,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> Vec<KeyedView> {
         let mut fields = vec![KeyedView::new(
             "main-pid",
-            caption(&format!("Main PID · {}", self.target.pid)),
+            super::super::process_tools::heading(
+                format!("Main PID · {}", self.target.pid),
+                &self.visit,
+                app,
+                ctx,
+            ),
         )];
         match &self.result {
             Some(Ok(details)) => {

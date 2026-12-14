@@ -120,6 +120,18 @@ try {
         (Find-Element 'Back to SSH Health' $button) -and
             (Read-DisplayedHealthLog $window) -like '*Out of memory: Killed process 891*'
     }
+    Click-OomControl 'Pop out log snapshot'
+    $reader = Wait-Until 'a separate kernel journal window with the same evidence' {
+        $byProcess = [System.Windows.Automation.PropertyCondition]::new(
+            [System.Windows.Automation.AutomationElement]::ProcessIdProperty, $app.Id)
+        $windows = [System.Windows.Automation.AutomationElement]::RootElement.FindAll(
+            [System.Windows.Automation.TreeScope]::Children, $byProcess)
+        foreach ($view in $windows) {
+            if ($view.Current.Name -like 'w11term *Kernel journal*Snapshot' -and
+                (Read-DisplayedHealthLog ([IntPtr]$view.Current.NativeWindowHandle)) -like '*Killed process 891*') { return $view }
+        }
+    }
+    $reader.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
     $liveBundle = Save-OomEvidence 'live incident.w11oom'
     $live = & $Cli unpack-ssh-oom-evidence $liveBundle --output-dir (Join-Path $State 'live evidence') | ConvertFrom-Json
     if ($LASTEXITCODE -ne 0 -or !$live.ok -or $live.result.evidence.oom_increase.kills -ne 2 -or

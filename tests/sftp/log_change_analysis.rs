@@ -1,0 +1,77 @@
+use super::*;
+
+#[test]
+#[ignore = "attaches a second SSH log change from the same native comparison"]
+fn native_log_change_analysis_uses_the_reviewed_order_and_only_committed_messages() {
+    let state = tempfile::tempdir().unwrap();
+    let dir = state.path();
+    fs::write(dir.join("profiles.json"), br#"{"profiles":{}}"#).unwrap();
+    let header = "w11term SSH log snapshot\nSSH user@private-host:22\nSystemd journal for private-unit.service\nRecent entries\nOriginal log timestamps\n\n";
+    for (file, rows) in [
+        (
+            "before",
+            "first private-A\nfirst private-A\nsecond private-B\n",
+        ),
+        (
+            "after",
+            "first private-A\nsecond private-B\nsecond private-B\n",
+        ),
+    ] {
+        fs::write(dir.join(format!("{file}.txt")), format!("{header}{rows}")).unwrap();
+    }
+
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    fs::write(
+        dir.join("port"),
+        listener.local_addr().unwrap().port().to_string(),
+    )
+    .unwrap();
+    let root = dir.to_path_buf();
+    let server = std::thread::spawn(move || {
+        let mut previous = Vec::new();
+        for (approval, reply) in [
+            ("approved", "Check the other message [before:2]"),
+            (
+                "approved-follow-up",
+                "Compare [before:3] [after:2] [after:3] [before:2]",
+            ),
+        ] {
+            let (mut client, _) = listener.accept().unwrap();
+            assert!(root.join(approval).is_file());
+            client
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let (method, _, body) = receive(&mut client);
+            assert_eq!(method, "POST /api/v1/chat/completions HTTP/1.1");
+            let request: Value = serde_json::from_slice(&body).unwrap();
+            let turns = request["messages"].as_array().unwrap();
+            assert!(!request["messages"].to_string().contains("private-"));
+            if previous.is_empty() {
+                let text = turns[1]["content"].as_str().unwrap();
+                assert!(text.contains("first [redacted]") && !text.contains("second"));
+                previous = turns.clone();
+            } else {
+                assert_eq!(turns[..previous.len()], previous);
+                let extra = turns[turns.len() - 2]["content"].as_str().unwrap();
+                assert!(
+                    extra.contains("second [redacted]") && !extra.contains("first [redacted]"),
+                    "{extra}"
+                );
+                assert!(extra.contains("Before 1 · After 2 · First lines Before 3, After 2"));
+                assert!(
+                    extra.contains("[before:3]")
+                        && extra.contains("[after:3]")
+                        && !extra.contains("[after:2]")
+                );
+                assert_eq!(
+                    turns.last().unwrap()["content"],
+                    "How did the frequency change?"
+                );
+            }
+            let body = json!({"choices":[{"message":{"content":reply}}]}).to_string();
+            write!(client,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+        }
+    });
+    super::super::drive_gui("log-change-analysis-ui.ps1", dir);
+    server.join().unwrap();
+}

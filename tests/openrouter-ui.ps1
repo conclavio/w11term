@@ -11,41 +11,7 @@ $providerKey = 'sk-or-v1-w11term-fixture'
 $explain = 'Explain visible pane with OpenRouter'
 $env:W11TERM_TEST_COPY_FILE = Join-Path $State 'clipboard-write'
 
-function Click([string]$Name) {
-    Invoke-Button (Wait-Until "enabled '$Name' button" {
-        $element = Find-Element $Name $button
-        if ($element -and $element.Current.IsEnabled) { $element }
-    })
-}
-
-function Set-Field([string]$Name, [string]$Text) {
-    $field = Wait-Until "enabled '$Name' field" {
-        $element = Find-Element $Name $edit
-        if ($element -and $element.Current.IsEnabled) { $element }
-    }
-    $field.GetCurrentPattern($value).SetValue($Text)
-    $null = Wait-Until "'$Name' contains edited text" {
-        $element = Find-Element $Name $edit
-        $element -and $element.GetCurrentPattern($value).Current.Value -ceq $Text
-    }
-}
-
-function Set-MaskedKey {
-    $field = Wait-Until 'masked OpenRouter key field' {
-        $element = Find-Element 'OpenRouter API key' $edit
-        if ($element -and $element.Current.IsPassword -and $element.Current.IsEnabled) { $element }
-    }
-    $field.SetFocus()
-    $target = Wait-Until 'focused key field and its native input window' {
-        $focused = [FixtureMessages]::FocusedWindow($window, $app.Id)
-        if ($field.Current.HasKeyboardFocus -and $focused -ne [IntPtr]::Zero) { $focused }
-    }
-    foreach ($character in $providerKey.ToCharArray()) {
-        if (![FixtureMessages]::PostKey($target, 0x102, [uint32]$character)) {
-            throw 'Could not enter the fixture key'
-        }
-    }
-}
+. (Join-Path $PSScriptRoot 'support/analysis.ps1')
 
 function Confirm-NoRequest([int]$Number) {
     if (Test-Path -LiteralPath (Join-Path $State "openrouter-request-$Number")) {
@@ -60,20 +26,7 @@ function Get-ReviewedInput {
     $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
 }
 
-function Review-VisibleSshPane {
-    $local = (Sessions | Where-Object label -eq 'Palette PowerShell').id
-    $null = Control @('focus-pane','--pane',"$local")
-    Wait-Focus $local
-    Type-Line "'neighbor-private-' + '42'"
-    Wait-Text $local 'neighbor-private-42'
-    Run-Palette 'Split right with palette-ssh'
-    $ssh = Wait-Until 'SSH split becomes active' {
-        (Sessions | Where-Object { $_.label -eq 'palette-ssh' -and $_.active }).id
-    }
-    Wait-Text $ssh 'ssh-live-tail'
-    if ((Control @('get-text','--pane',"$ssh")).text.Contains('ssh-visible-issue')) {
-        throw 'The SSH fixture issue is still on the live screen'
-    }
+function Select-VisibleSshText {
     $document = Wait-Until 'accessible SSH pane' {
         Find-Element ('Terminal ' + [char]0xb7 + ' palette-ssh') ([System.Windows.Automation.ControlType]::Document)
     }
@@ -94,6 +47,23 @@ function Review-VisibleSshPane {
         $selected = $range.GetSelection()[0].GetText(-1)
         $selected.StartsWith('safe-a') -and $selected.EndsWith('safe-b')
     }
+}
+
+function Review-VisibleSshPane {
+    $local = (Sessions | Where-Object label -eq 'Palette PowerShell').id
+    $null = Control @('focus-pane','--pane',"$local")
+    Wait-Focus $local
+    Type-Line "'neighbor-private-' + '42'"
+    Wait-Text $local 'neighbor-private-42'
+    Run-Palette 'Split right with palette-ssh'
+    $ssh = Wait-Until 'SSH split becomes active' {
+        (Sessions | Where-Object { $_.label -eq 'palette-ssh' -and $_.active }).id
+    }
+    Wait-Text $ssh 'ssh-live-tail'
+    if ((Control @('get-text','--pane',"$ssh")).text.Contains('ssh-visible-issue')) {
+        throw 'The SSH fixture issue is still on the live screen'
+    }
+    Select-VisibleSshText
     Run-Palette 'Explain selected text with OpenRouter' -Enter
     $null = Wait-Until 'selection preview preserves spacing and omits concealed cells' {
         $field = Find-Element $preview $edit
@@ -139,6 +109,7 @@ function Review-VisibleSshPane {
     $expectedSnapshot = $approved.Replace('\', '\\').Replace("`t", '\t').Replace($formatting, 'format=\u{200b}\u{e0061}')
     $byteCount = [Text.Encoding]::UTF8.GetByteCount($approved)
     Set-Field $preview $edited
+    Set-Field 'Question or context (optional)' 'Which endpoint is repeated?'
     Confirm-NoRequest 4
     Click 'Review OpenRouter request'
     $null = Wait-Until 'the read-only viewport approval exposes invisible formatting and shows the original byte count' {
@@ -152,9 +123,115 @@ function Review-VisibleSshPane {
         }
     }
     Confirm-NoRequest 4
+    Click 'Last command output'
+    $null = Wait-Until 'switching sources revokes approval and reads only the last command in the SSH split' {
+        $field = Find-Element $preview $edit
+        $question = Find-Element 'Question or context (optional)' $edit
+        if ($field -and $question) {
+            $text = $field.GetCurrentPattern($value).Current.Value
+            $text.Contains('exit 17') -and $text.Contains('probe failed') -and
+                $text -notmatch 'private|ssh-visible-issue|neighbor|secret42|probe ready' -and
+                $question.GetCurrentPattern($value).Current.Value -ceq 'Which endpoint is repeated?' -and
+                (Find-Element 'Include command line' $button) -and !(Get-ReviewedInput)
+        }
+    }
+    Set-Field $preview 'local-only alternate edit'
+    Click 'Visible pane'
+    $null = Wait-Until 'switching back preserves the exact edited, masked screen' {
+        $field = Find-Element $preview $edit
+        $field -and $field.GetCurrentPattern($value).Current.Value -ceq $edited -and
+            !(Find-Element 'Include command line' $button)
+    }
+    Click 'Last command output'
+    $null = Wait-Until 'the other draft also retained its own edits' {
+        $field = Find-Element $preview $edit
+        $field -and $field.GetCurrentPattern($value).Current.Value -ceq 'local-only alternate edit'
+    }
+    Click 'Include command line'
+    $null = Wait-Until 'the edited alternate includes the private command' {
+        (Find-Element $preview $edit).GetCurrentPattern($value).Current.Value.Contains('private retry')
+    }
+    Click 'Review OpenRouter request'
+    $null = Wait-Until 'an alternate review is available' { Get-ReviewedInput }
+    Invoke-NativeMenuAction 'Refresh analysis preview' 'Keep current preview'
+    $null = Wait-Until 'declining replacement leaves the draft untouched' {
+        $field = Get-ReviewedInput
+        $field -and $field.Current.Name.Contains('local-only alternate edit') -and
+            !(Find-Element 'Keep current preview' ([System.Windows.Automation.ControlType]::MenuItem) -Visible)
+    }
+    Invoke-NativeMenuAction 'Refresh analysis preview' 'Replace edits and redactions'
+    $null = Wait-Until 'refresh invalidates the alternate approval' { !(Get-ReviewedInput) }
+    $null = Wait-Until 'refresh recaptures the command output without arguments' {
+        $field = Find-Element $preview $edit
+        if ($field -and $field.Current.IsEnabled) {
+            $fresh = $field.GetCurrentPattern($value).Current.Value
+            $fresh.Contains('probe failed') -and $fresh.Contains('exit 17') -and
+                $fresh -notmatch 'local-only|private|secret42|probe ready|neighbor' -and
+                !(Get-ReviewedInput) -and (Find-Element 'Include command line' $button) -and
+                (Find-Element 'Question or context (optional)' $edit).GetCurrentPattern($value).Current.Value -ceq 'Which endpoint is repeated?'
+        }
+    }
+    Confirm-NoRequest 4
+    Click 'Visible pane'
+    $null = Wait-Until 'the final choice requires a fresh review' {
+        $field = Find-Element $preview $edit
+        $field -and $field.GetCurrentPattern($value).Current.Value -ceq $edited -and !(Get-ReviewedInput)
+    }
+    Click 'Review OpenRouter request'
+    $null = Wait-Until 'only the active source is reviewed' {
+        $field = Get-ReviewedInput
+        $field -and $field.Current.Name.Contains('ip-1') -and !(Find-Element 'Include command line' $button)
+    }
+    Confirm-NoRequest 4
     [IO.File]::WriteAllText((Join-Path $State 'approved-viewport'), $approved)
     Click 'Send reviewed request'
-    $null = Wait-Until 'reviewed viewport response' { Find-Element 'explained the reviewed viewport' }
+    $null = Wait-Until 'reviewed viewport response' {
+        (Find-Element 'explained the reviewed viewport') -and !(Find-Element 'Last command output' $button)
+    }
+    Click 'Attach latest command output'
+    $null = Wait-Until 'the attached block belongs to the SSH source, omits its command and skips hidden cells' {
+        $field = Find-Element $preview $edit
+        if ($field) {
+            $text = $field.GetCurrentPattern($value).Current.Value
+            $text.Contains('probe failed') -and $text -notmatch 'private|secret42|neighbor-private|ssh-visible-issue'
+        }
+    }
+    Set-Field 'Ask a follow-up' 'What changed?'
+    Click 'Review follow-up'
+    $null = Wait-Until 'original masked input is frozen' {
+        $field = Get-ReviewedInput
+        $field -and $field.Current.Name.Contains('ip-1')
+    }
+    Click 'Remove attached output'
+    $null = Wait-Until 'removal discards the attachment and its approval' {
+        !(Find-Element $preview $edit) -and !(Find-Element 'Send reviewed request' $button)
+    }
+    Click 'Review follow-up'
+    $null = Wait-Until 'review ready before switching to SSH' { Find-Element 'Send reviewed request' $button }
+    $null = Wait-Until 'analysis heading identifies the original profile and split' {
+        Find-Element ("Pane $ssh " + [char]0xb7 + ' palette-ssh')
+    }
+    Click "Go to source pane $ssh"
+    Wait-Focus $ssh
+    Select-VisibleSshText
+    Run-Palette 'Attach selected text to OpenRouter follow-up' -Enter
+    $null = Wait-Until 'just the selection returns to the existing question, without approval' {
+        $field = Find-Element $preview $edit
+        $question = Find-Element 'Ask a follow-up' $edit
+        $field -and $question -and $field.Current.IsEnabled -and
+            $field.GetCurrentPattern($value).Current.Value -ceq 'safe-a        safe-b' -and
+            $question.GetCurrentPattern($value).Current.Value -ceq 'What changed?' -and
+            !(Find-Element 'Send reviewed request' $button) -and !(Find-Element 'Include command line' $button)
+    }
+    Click 'Review follow-up'
+    $null = Wait-Until 'selection and frozen original evidence are reviewed together' {
+        $inputField = Get-ReviewedInput
+        $inputField -and $inputField.Current.Name.Contains('ip-1') -and
+            (Find-Element 'Send reviewed request' $button)
+    }
+    Click 'Remove attached output'
+    $null = Wait-Until 'removing the selection revokes approval' { !(Find-Element 'Send reviewed request' $button) }
+    Confirm-NoRequest 5
 }
 
 function Review-CommandOutput {
@@ -175,11 +252,36 @@ function Review-CommandOutput {
         }
     }
     Confirm-NoRequest 11
+    Click ('Redact text' + [char]0x2026)
+    Set-Field 'Text to redact' 'shared context'
+    Click 'Replace all'
+    $null = Wait-Until 'numbering survives local redaction' {
+        (Find-Element $preview $edit).GetCurrentPattern($value).Current.Value.Contains('2: [redacted]')
+    }
     Click 'Review OpenRouter request'
     $null = Wait-Until 'the command review is ready' { Find-Element 'Send reviewed request' $button }
     Confirm-NoRequest 11
     Click 'Send reviewed request'
-    $null = Wait-Until 'command explanation appears' { Find-Element 'reviewed the completed command' }
+    $null = Wait-Until 'command explanation has verified references and a follow-up editor' {
+        (Find-Element 'Cited evidence') -and (Find-Element 'Ask a follow-up' $edit)
+    }
+    Set-Field 'Ask a follow-up' 'Keep this question'
+    Set-NativeExpansion 'Cited evidence' $true
+    $null = Wait-Until 'only supplied command lines become links' {
+        (Find-Element 'Inspect output line 2' $button) -and (Find-Element 'Inspect output line 1' $button) -and
+            !(Find-Element 'Inspect output line 3' $button) -and (Find-Element ('Cited evidence ' + [char]0xb7 + ' 2'))
+    }
+    Click 'Inspect output line 2'
+    $null = Wait-Until 'original row and context open locally without disturbing the next draft' {
+        (Find-Element ('Original output ' + [char]0xb7 + ' line 2')) -and
+            (Read-NativeDocumentText (Find-Element 'Original command output')) -like '*1  probe failed*end*2  shared context*' -and
+            (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -ceq 'Keep this question' -and
+            !(Find-Element 'Send reviewed request' $button)
+    }
+    Click 'Hide original output'
+    $null = Wait-Until 'the unredacted original closes' { !(Find-Element 'Original command output') }
+    Set-Field 'Ask a follow-up' ''
+    Confirm-NoRequest 12
     Click 'Back to command history'
     $null = Wait-Until 'return restores the selected command and filter' {
         (Find-Element $entry $button) -and
@@ -215,7 +317,26 @@ function Review-CommandOutput {
     $null = Wait-Until 'comparison review is ready' { Find-Element 'Send reviewed request' $button }
     Confirm-NoRequest 12
     Click 'Send reviewed request'
-    $null = Wait-Until 'received command comparison explanation' { Find-Element 'reviewed both command results' }
+    $null = Wait-Until 'command comparison explanation links to both sides' {
+        (Find-Element 'Cited evidence') -and (Find-Element 'Ask a follow-up' $edit)
+    }
+    Set-NativeExpansion 'Cited evidence' $true
+    $null = Wait-Until 'only changed lines have local links in the comparison' {
+        (Find-Element ('Cited evidence ' + [char]0xb7 + ' 2')) -and
+            (Find-Element 'Inspect reference line 1' $button) -and (Find-Element 'Inspect selected line 1' $button) -and
+            !(Find-Element 'Inspect reference line 2' $button) -and !(Find-Element 'Inspect output line 1' $button)
+    }
+    Click 'Inspect reference line 1'
+    $null = Wait-Until 'original baseline opens with its local context' {
+        (Read-NativeDocumentText (Find-Element 'Original command output')) -like '*1  probe ready*2  shared context*'
+    }
+    Click 'Inspect selected line 1'
+    $null = Wait-Until 'the same line number on the selected side shows the retry' {
+        $text = Read-NativeDocumentText (Find-Element 'Original command output')
+        $text -like '*1  probe failed*end*2  shared context*' -and $text -notmatch 'secret42|probe ready'
+    }
+    Click 'Hide original output'
+    Confirm-NoRequest 13
     Click 'Back to command differences'
     $null = Wait-Until 'comparison survives review' {
         (Find-Element 'Command output differences') -and (Find-Element ('Removed line 1 ' + [char]0xb7 + ' probe ready'))
@@ -224,6 +345,146 @@ function Review-CommandOutput {
     $null = Wait-Until 'the new comparison draft needs fresh approval' {
         (Find-Element 'Review command output differences') -and !(Find-Element 'Send reviewed request' $button)
     }
+}
+
+function Review-LastCommand {
+    $ssh = (Sessions | Where-Object { $_.label -eq 'palette-ssh' }).id
+    $null = Control @('focus-pane','--pane',"$ssh")
+    Wait-Focus $ssh
+    Run-Palette 'Explain last command output with OpenRouter' -Enter
+    $null = Wait-Until 'the last OSC 133 block starts without arguments' {
+        $field = Find-Element $preview $edit
+        if ($field -and $field.Current.IsEnabled) {
+            $text = $field.GetCurrentPattern($value).Current.Value
+            $text.Contains('exit 17') -and $text.Contains('probe failed') -and $text -notmatch 'private|secret42|probe ready'
+        }
+    }
+    Click 'Review OpenRouter request'
+    $null = Wait-Until 'command review without arguments' { Get-ReviewedInput }
+    Click 'Include command line'
+    $null = Wait-Until 'adding the command invalidates approval' {
+        !(Get-ReviewedInput) -and (Find-Element $preview $edit).GetCurrentPattern($value).Current.Value.Contains('private retry')
+    }
+    Set-Field 'Question or context (optional)' 'Why did this retry fail?'
+    Click 'Visible pane'
+    $null = Wait-Until 'a pane snapshot can also be taken from a command draft' {
+        $field = Find-Element $preview $edit
+        $field -and $field.Current.IsEnabled -and
+            $field.GetCurrentPattern($value).Current.Value.Length -gt 0 -and
+            !$field.GetCurrentPattern($value).Current.Value.Contains('Command line (quoted)')
+    }
+    Click 'Review OpenRouter request'
+    $null = Wait-Until 'review a fresh screen before refreshing' { Get-ReviewedInput }
+    Click 'Refresh analysis preview'
+    $null = Wait-Until 'an untouched screen refreshes directly and requires a new review' {
+        $field = Find-Element $preview $edit
+        $field -and $field.Current.IsEnabled -and
+            $field.GetCurrentPattern($value).Current.Value.Length -gt 0 -and !(Get-ReviewedInput)
+    }
+    Click 'Last command output'
+    $null = Wait-Until 'returning restores the opted-in command and question' {
+        $field = Find-Element $preview $edit
+        $field -and $field.GetCurrentPattern($value).Current.Value.Contains('private retry') -and
+            (Find-Element 'Question or context (optional)' $edit).GetCurrentPattern($value).Current.Value -ceq 'Why did this retry fail?' -and
+            (Find-Element 'Remove command line' $button)
+    }
+    Click 'Review OpenRouter request'
+    $null = Wait-Until 'the opted-in command can be reviewed' {
+        $field = Get-ReviewedInput
+        $field -and $field.Current.Name.Contains('private retry')
+    }
+    Click 'Remove command line'
+    $null = Wait-Until 'removal preserves just the output and clears approval' {
+        $field = Find-Element $preview $edit
+        if ($field) {
+            $text = $field.GetCurrentPattern($value).Current.Value
+            $text.Contains('exit 17') -and $text.Contains('probe failed') -and $text -notmatch 'private retry|Command line' -and
+                !(Get-ReviewedInput) -and (Find-Element 'Include command line' $button)
+        }
+    }
+    Click 'Include command line'
+    $null = Wait-Until 'the command is back once, without automatic approval' {
+        $field = Find-Element $preview $edit
+        $field -and ([regex]::Matches($field.GetCurrentPattern($value).Current.Value,'private retry').Count -eq 1) -and
+            !(Find-Element 'Send reviewed request' $button)
+    }
+    Click 'Review OpenRouter request'
+    Confirm-NoRequest 13
+    Click 'Send reviewed request'
+    $null = Wait-Until 'the formatted answer has a table, code, and a follow-up editor' {
+        $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+        foreach ($name in 'sftp-markdown-code','sftp-markdown-table') {
+            $id = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::AutomationIdProperty, $name)
+            if (!$root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $id)) { return $false }
+        }
+        Find-Element 'Ask a follow-up' $edit
+    }
+    if (Test-Path -LiteralPath $env:W11TERM_TEST_COPY_FILE) {
+        throw 'OpenRouter wrote to the clipboard without a copy action'
+    }
+    Click 'Copy code block 2'
+    $null = Wait-Until 'only the second block, without a trailing Enter' {
+        (Find-Element 'Copied code block') -and
+            (Read-ClipboardFixture) -ceq "first`n  second"
+    }
+    Click 'Copy code block 1'
+    $null = Wait-Until 'the first snippet has no Markdown fences or language label' {
+        (Read-ClipboardFixture) -ceq 'probe failed'
+    }
+    Click 'Copy response'
+    $null = Wait-Until 'copy response keeps the complete Markdown' {
+        (Read-ClipboardFixture) -ceq "## Result`n`n**Exit status**`n`n| PID | RSS |`n|---|---|`n| 22 | 3 MiB |`n`n~~~text`nprobe failed`n~~~`n`n~~~bash`nfirst`n  second`n~~~"
+    }
+    Click 'Edit evidence and start over'
+    Invoke-NativeMenuAction 'Refresh analysis preview' 'Keep current preview'
+    $null = Wait-Until 'the restarted preview stays protected' {
+        $field = Find-Element $preview $edit
+        $field -and $field.GetCurrentPattern($value).Current.Value.Contains('private retry') -and
+            !(Find-Element 'Keep current preview' ([System.Windows.Automation.ControlType]::MenuItem) -Visible)
+    }
+    Click 'Recent analyses'
+    $resume = Wait-Until 'the last analysis is available in this tab' {
+        $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+        $buttons = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ControlTypeProperty, $button)
+        $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $buttons) |
+            Where-Object { $_.Current.Name -like '*Why did this retry fail*' } | Select-Object -First 1
+    }
+    Invoke-Button $resume
+    Set-Field 'Ask a follow-up' 'What can I check?'
+    Click 'Review follow-up'
+    $null = Wait-Until 'review includes the previous answer' { Find-Element 'Questions and replies included in this request' }
+    Set-Field 'Ask a follow-up' 'Which checks are read-only?'
+    $null = Wait-Until 'follow-up edits invalidate approval' { !(Find-Element 'Send reviewed request' $button) }
+    Click 'Review follow-up'
+    Confirm-NoRequest 14
+    Click 'Send reviewed request'
+    $null = Wait-Until 'second reply is displayed' { Find-Element 'follow-up answered' }
+    Click 'Attach latest command output'
+    Click ('Redact text' + [char]0x2026)
+    Set-Field 'Text to redact' 'shared context'
+    Click 'Replace all'
+    $null = Wait-Until 'attachment has its own redaction editor' {
+        (Find-Element $preview $edit).GetCurrentPattern($value).Current.Value.Contains('[redacted]')
+    }
+    Click 'Done redacting'
+    Set-Field 'Ask a follow-up' 'What does the attached check show?'
+    Click 'Review follow-up'
+    Confirm-NoRequest 15
+    Click 'Send reviewed request'
+    $null = Wait-Until 'the model saw the edited attachment' {
+        (Find-Element 'attachment reviewed') -and (Find-Element 'Attached command output')
+    }
+    $null = Control @('close-pane','--pane',"$ssh")
+    $null = Wait-Until 'the source link retires without targeting the neighboring shell' {
+        (Find-Element ("Pane $ssh " + [char]0xb7 + ' Source unavailable')) -and
+            !(Find-Element "Go to source pane $ssh" $button)
+    }
+    Click 'Attach latest command output'
+    $null = Wait-Until 'a closed source cannot silently switch to the neighboring pane' {
+        (Find-Element 'The original pane closed, reconnected or is busy. No output was added.') -and
+            !(Find-Element $preview $edit) -and !(Find-Element 'Send reviewed request' $button)
+    }
+    Confirm-NoRequest 16
 }
 
 function Review-SyscallComparison {
@@ -309,13 +570,39 @@ function Review-SyscallComparison {
     $null = Wait-Until 'the source can start another draft' { Find-Element 'Review syscall comparison evidence' }
 }
 
+function Write-ReviewCpuReport([string]$Path, [int]$Samples, [int]$Frequency, [int]$Unresolved) {
+    $bytes = [IO.File]::ReadAllBytes($Path)
+    $hash = [Security.Cryptography.SHA256]::Create()
+    try { $digest = [BitConverter]::ToString($hash.ComputeHash($bytes)).Replace('-', '') }
+    finally { $hash.Dispose() }
+    $report = @{
+        schema_version = 1; kind = 'cpu-profile-capture'; samples = $Samples; distinct_stacks = 4
+        unresolved_frames = $Unresolved; stopped_by_user = $false
+        folded = @{
+            file_name = [IO.Path]::GetFileName($Path); bytes = $bytes.Length
+            sha256 = $digest
+        }
+        reviewed = @{
+            host = 'private-host'; user = 'private-user'; port = 22; host_key_fingerprint = 'SHA256:private-key'
+            event = 'cpu-clock:u'; raw_perf_data_requested = $false
+            target = @{
+                mode = 'process'; process_name = 'private-program'; process_start_ticks = 987654
+                options = @{ target_pid = 456789; seconds = 2; frequency = $Frequency; call_graph = 'fp' }
+            }
+        }
+    }
+    [IO.File]::WriteAllText("$Path.json", ($report | ConvertTo-Json -Depth 8))
+}
+
 function Review-CpuComparison {
     $before = Join-Path $State 'private before profile.folded'
     $after = Join-Path $State 'private after profile.folded'
     [IO.File]::WriteAllText($before, "worker;scan;hot 40`nworker;scan;warm 10`nworker;scan;cold 10`nworker;outside-filter 40`n")
     [IO.File]::WriteAllText($after, "worker;scan;hot 15`nworker;scan;warm 15`nworker;scan;cold 30`nworker;outside-filter 20`n")
+    Write-ReviewCpuReport $before 100 71 0
+    Write-ReviewCpuReport $after 80 79 3
     $windowId = ((Control @('list-windows')).windows | Select-Object -First 1).window_id
-    $null = Control @('open-diagnostic','--window',"$windowId",'--kind','cpu-profile','--file',$before,'--compare-with',$after)
+    $null = Control @('open-diagnostic','--window',"$windowId",'--kind','cpu-profile','--file',$before,'--before-report',"$before.json",'--compare-with',$after,'--after-report',"$after.json")
     Set-Field 'Filter changed call stacks' 'scan'
     Click 'Apply filter'
     $dot = ' ' + [char]0xb7 + ' '
@@ -339,6 +626,9 @@ function Review-CpuComparison {
             $lines = $text.Replace("`r`n", "`n").Replace("`r", "`n")
             if ($text.Contains("Before: 100 samples total${dot}After: 80 samples total") -and
                 $text.Contains('3 of 4 changed stacks match the applied filter') -and
+                $text.Contains("Sampling settings differ${dot}frequency") -and
+                $text.Contains("Before${dot}Process${dot}Requested 2 s at 71 Hz") -and
+                $text.Contains("After${dot}Process${dot}Requested 2 s at 79 Hz") -and
                 $lines.Contains("Selected stack`n$stack`n$detail") -and
                 $text.Contains("worker${arrow}scan${arrow}cold") -and
                 $text.Contains("worker${arrow}scan${arrow}warm")) { $text }
@@ -348,7 +638,7 @@ function Review-CpuComparison {
         if ($seed.Contains($excluded)) { throw "CPU review unexpectedly included '$excluded'" }
     }
     Confirm-NoRequest 6
-    $edited = $seed.Replace("`r`n", "`r").Replace("`n", "`r").Replace($stack, "worker${arrow}scan${arrow}[redacted leaf]")
+    $edited = $seed.Replace("`r`n", "`r").Replace("`n", "`r").Replace($stack, "worker${arrow}scan${arrow}[redacted leaf]").Replace('[stack:4]', '')
     Set-Field $preview $edited
     Click 'Review OpenRouter request'
     $null = Wait-Until 'the revised CPU evidence is ready to send' { Find-Element 'Send reviewed request' $button }
@@ -356,7 +646,25 @@ function Review-CpuComparison {
     [IO.File]::WriteAllText((Join-Path $State 'approved-cpu'), $edited.Replace("`r", "`n"))
     Click 'Send reviewed request'
     $null = Wait-Until 'the CPU response and original comparison remain visible' {
-        (Find-Element 'reviewed the CPU profile changes') -and (Find-Element $detail)
+        (Find-Element "Cited evidence${dot}2") -and (Find-Element $detail)
+    }
+    Set-Field 'Ask a follow-up' 'Keep the question while checking both stacks'
+    Set-NativeExpansion 'Cited evidence' $true
+    Click 'Inspect CPU stack 1'
+    $null = Wait-Until 'the other cited stack opens in the applied filter' {
+        Find-Element "Before 10 samples (10.00%)${dot}After 30 samples (37.50%)${dot}+27.50 pp"
+    }
+    Click 'Inspect CPU stack 2'
+    $null = Wait-Until 'the original stack and drafts survive citation inspection' {
+        (Find-Element $detail) -and
+            (Find-Element 'Filter changed call stacks' $edit).GetCurrentPattern($value).Current.Value -ceq 'unapplied-cpu-filter' -and
+            (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -ceq 'Keep the question while checking both stacks'
+    }
+    Set-Field 'Ask a follow-up' ''
+    Set-Field 'Filter changed call stacks' 'cold'
+    Click 'Apply filter'
+    $null = Wait-Until 'only a still-visible ranking can be inspected' {
+        !(Find-Element 'Inspect CPU stack 2' $button) -and (Find-Element "Cited evidence${dot}1")
     }
 }
 
@@ -382,7 +690,7 @@ function Review-CpuCallerComparison {
         if ($field -and $field.Current.IsEnabled) {
             $text = $field.GetCurrentPattern($value).Current.Value
             $lines = $text.Replace("`r`n", "`n").Replace("`r", "`n")
-            if ($lines.Contains("Selected symbol`nlookup`n$aggregate")) { $text }
+            if ($lines.Contains("Selected symbol`nlookup`n$aggregate") -and $text.Contains("[symbol:1]")) { $text }
         }
     }
     foreach ($excluded in @('unapplied-symbol-draft','unrelated','private callers',"app${arrow}")) {
@@ -425,7 +733,13 @@ function Review-CpuCallerComparison {
     [IO.File]::WriteAllText((Join-Path $State 'approved-cpu-callers'), $edited.Replace("`r", "`n"))
     Click 'Send reviewed request'
     $null = Wait-Until 'the caller review response and selected path remain visible' {
-        (Find-Element 'reviewed the CPU caller paths') -and (Find-Element $detail)
+        (Find-Element "Cited evidence${dot}1") -and (Find-Element $detail)
+    }
+    Set-NativeExpansion 'Cited evidence' $true
+    Click 'Inspect CPU caller 1'
+    $null = Wait-Until 'the first caller opens without applying the draft query' {
+        (Find-Element "Inclusive${dot}Before 10 samples (10.00%)${dot}After 30 samples (30.00%)${dot}+20.00 pp") -and
+            (Find-Element 'Exact CPU symbol for caller paths' $edit).GetCurrentPattern($value).Current.Value -ceq 'unapplied-path-draft'
     }
 }
 
@@ -454,23 +768,37 @@ function Review-PacketComparison {
             $text = $field.GetCurrentPattern($value).Current.Value
             if ($text.Contains("Scope${dot}Whole captures") -and
                 $text.Contains("Selected UDP pair${dot}Endpoint A port 49152${dot}Endpoint B port 4321") -and
-                $text.Contains("Before${dot}A to B 1 packets") -and $text.Contains("After${dot}A to B 2 packets")) { $text }
+                $text.Contains("Before${dot}A to B 3 packets") -and $text.Contains("After${dot}A to B 2 packets")) { $text }
         }
     }
     foreach ($excluded in @('192.0.2.41','198.51.100.72','private before.pcap','private after.pcap','private fixture packet payload')) {
         if ($seed.Contains($excluded)) { throw "Packet review unexpectedly included '$excluded'" }
     }
     Confirm-NoRequest 8
-    $edited = $seed.Replace("`r`n", "`r").Replace("`n", "`r").Replace('49152', '[redacted]')
+    $edited = $seed.Replace("`r`n", "`r").Replace("`n", "`r").Replace('49152', '[redacted]').Replace('busiest combined', '[removed]')
     Set-Field $preview $edited
     Click 'Review OpenRouter request'
     $null = Wait-Until 'the edited packet evidence is ready to send' { Find-Element 'Send reviewed request' $button }
     Confirm-NoRequest 8
     [IO.File]::WriteAllText((Join-Path $State 'approved-packets'), $edited.Replace("`r", "`n"))
     Click 'Send reviewed request'
-    $null = Wait-Until 'the packet response and source comparison are both visible' {
-        (Find-Element 'reviewed the packet capture changes') -and (Find-Element $pairLabel)
+    $null = Wait-Until 'only the unchanged packet interval has a citation' {
+        (Find-Element "Cited evidence${dot}1") -and (Find-Element $pairLabel)
     }
+    Set-Field 'Ask a follow-up' 'Preserve this packet question'
+    Set-NativeExpansion 'Cited evidence' $true
+    Click 'Inspect packet interval +0.98304 to +1.015808 s'
+    $null = Wait-Until 'the cited chart interval opens with the filter and question intact' {
+        (Find-Element "Before interval${dot}1 packets${dot}58 captured bytes") -and
+        (Find-Element "After interval${dot}0 packets${dot}0 captured bytes") -and
+        (Find-Element 'Filter conversations' $edit).GetCurrentPattern($value).Current.Value -ceq '192.0.2.41' -and
+        (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -ceq 'Preserve this packet question'
+    }
+    Click 'Swap captures'
+    $null = Wait-Until 'swapping the source files retires the old chart references' {
+        !(Find-Element "Cited evidence${dot}1") -and (Find-Element 'Swap captures' $button).Current.IsEnabled
+    }
+    Confirm-NoRequest 9
 }
 
 function Review-LogComparison {
@@ -498,15 +826,19 @@ function Review-LogComparison {
     $null = Wait-Until 'the expanded message brings its source lines into the comparison' {
         Find-Element $firstLines
     }
+    (Wait-CheckBox 'Last occurrence' Off).Toggle()
+    $lastLines = "Last entry${dot}Before line 4${dot}After line 2"
+    $null = Wait-Until 'the last occurrence is selected for review' { Find-Element $lastLines }
     Set-Field 'Filter log messages' 'private-unapplied-query'
     Click ('Review comparison with OpenRouter' + [char]0x2026)
     $seed = Wait-Until 'the review has the filtered page and expanded evidence in swapped order' {
         $field = Find-Element $preview $edit
-        if ($field -and $field.Current.IsEnabled -and (Find-Element $firstLines)) {
+        if ($field -and $field.Current.IsEnabled -and (Find-Element $lastLines)) {
             $text = $field.GetCurrentPattern($value).Current.Value
             if ($text.Contains('SSH log comparison') -and
                 $text.Contains("Rows 1${dash}2 of 2 matching rows") -and
                 $text.Contains("Before 2${dot}After 1${dot}First lines Before 3, After 2") -and
+                $text.Contains("Last lines Before 2, After 1${dot}[before:2]") -and
                 $text.Contains('An applied message filter limits these results.') -and
                 $text.IndexOf($expanded, [StringComparison]::Ordinal) -ge 0 -and
                 $text.IndexOf($expanded, [StringComparison]::Ordinal) -lt
@@ -518,7 +850,7 @@ function Review-LogComparison {
         if ($seed.Contains($excluded)) { throw "Log review unexpectedly included '$excluded'" }
     }
     Confirm-NoRequest 9
-    $edited = $seed.Replace("`r`n", "`r").Replace("`n", "`r").Replace('redact-log-secret', '[redacted]')
+    $edited = $seed.Replace("`r`n", "`r").Replace("`n", "`r").Replace('redact-log-secret', '[redacted]').Replace('[after:1]', '')
     Set-Field $preview $edited
     Click 'Review OpenRouter request'
     $null = Wait-Until 'the edited log evidence is ready to send' { Find-Element 'Send reviewed request' $button }
@@ -526,8 +858,44 @@ function Review-LogComparison {
     [IO.File]::WriteAllText((Join-Path $State 'approved-log-comparison'), $edited.Replace("`r", "`n"))
     Click 'Send reviewed request'
     $null = Wait-Until 'the reply leaves the filtered comparison and expanded row visible' {
-        (Find-Element 'reviewed the SSH log comparison') -and (Find-Element $firstLines) -and (Find-Element $page)
+        (Find-Element "Cited evidence${dot}4") -and (Find-Element $lastLines) -and (Find-Element $page)
     }
+    Set-Field 'Ask a follow-up' 'Keep this question while inspecting the source'
+    Set-NativeExpansion 'Cited evidence' $true
+    $null = Wait-Until 'both last occurrences and no removed references' {
+        (Find-Element 'Inspect reviewed Before log line 2' $button) -and
+            !(Find-Element 'Inspect reviewed After log line 1' $button)
+    }
+    Click 'Inspect reviewed Before log line 4'
+    $null = Wait-Until 'last entry links to the end of the occurrence list' {
+        (Find-Element 'Opened at line 4') -and (Find-Element 'Previous occurrence of compared message' $button)
+    }
+    Click 'Previous occurrence of compared message'
+    $null = Wait-Until 'the previous occurrence is available from the cited endpoint' { Find-Element 'Showing line 3' }
+    Click 'Return to SSH log comparison'
+    $null = Wait-Until 'return retains the last occurrence selection' { Find-Element $lastLines }
+    Set-NativeExpansion 'Cited evidence' $true
+    Click 'Inspect reviewed Before log line 3'
+    $null = Wait-Until 'Before opens the first occurrence on the reviewed side' {
+        (Find-Element 'Opened at line 3') -and (Find-Element 'Next occurrence of compared message' $button)
+    }
+    Click 'Return to SSH log comparison'
+    $null = Wait-Until 'the filtered log and draft survive inspection' {
+        (Find-Element $lastLines) -and (Find-Element $page) -and
+            (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -eq 'Keep this question while inspecting the source'
+    }
+    Click 'Swap Before and After logs'
+    $null = Wait-Until 'the sidebar changes capture order again' {
+        Find-Element "Frequency changed${dot}Before 1${dot}After 2${dot}Change +1"
+    }
+    Set-NativeExpansion 'Cited evidence' $true
+    Click 'Inspect reviewed After log line 2'
+    $null = Wait-Until 'After still references the source reviewed as After' {
+        (Find-Element 'Opened at line 2') -and !(Find-Element 'Next occurrence of compared message' $button)
+    }
+    Click 'Return to SSH log comparison'
+    $null = Wait-Until 'the comparison returned' { Find-Element $page }
+    Set-Field 'Ask a follow-up' ''
 }
 
 function Review-WatchComparison {
@@ -566,23 +934,51 @@ function Review-WatchComparison {
     [IO.File]::WriteAllText((Join-Path $State 'approved-watch-comparison'), $edited.Replace("`r", "`n"))
     Click 'Send reviewed request'
     $null = Wait-Until 'the reply leaves the filtered rollout comparison visible' {
-        (Find-Element 'reviewed the SSH rollout comparison') -and (Find-Element 'Showing 1 of 3 hosts')
+        (Find-Element "Cited evidence${dot}2") -and (Find-Element 'Showing 1 of 3 hosts')
+    }
+    Set-Field 'Ask a follow-up' 'How long did this last?'
+    Select-NativeComboItem 'Filter watch host evidence' 'Gaps in either watch' -Close
+    $null = Wait-Until 'the current list has a different first host' {
+        Find-Element "Compare watch history for Private cobalt${dot}ops@private-cobalt:2203" $button
+    }
+    Set-NativeExpansion 'Cited evidence' $true
+    $null = Wait-Until 'only reviewed host and unedited Before peak are linked' {
+        (Find-Element ('Cited evidence' + $dot + '2')) -and
+            (Find-Element "Inspect watch host 1${dot}Before round 1" $button) -and
+            !(Find-Element "Inspect watch host 1${dot}After round 2" $button)
+    }
+    Click 'Inspect watch host 1'
+    $null = Wait-Until 'original host history opens despite a changed filter' {
+        (Find-Element 'Watch host history comparison') -and
+            (Find-Element "Private amber${dot}ops@private-amber:2201")
+    }
+    Click 'Back to watch comparison'
+    $null = Wait-Until 'the active evidence filter survived the jump' {
+        Find-Element "Compare watch history for Private cobalt${dot}ops@private-cobalt:2203" $button
+    }
+    Set-NativeExpansion 'Cited evidence' $true
+    Click "Inspect watch host 1${dot}Before round 1"
+    $null = Wait-Until 'the cited Before round is selected without changing the question' {
+        $round = Find-Element 'Saved Health watch round' ([System.Windows.Automation.ControlType]::ComboBox)
+        $question = Find-Element 'Ask a follow-up' $edit
+        if ($round -and $question) {
+            $selected = @($round.GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection())
+            $selected.Count -eq 1 -and $selected[0].Current.Name -ceq "Round 1${dot}Passed" -and
+                (Find-Element "Before watch${dot}private before watch.json") -and
+                $question.GetCurrentPattern($value).Current.Value -ceq 'How long did this last?'
+        }
+    }
+    Click 'Back to watch comparison'
+    Set-Field 'Ask a follow-up' ''
+    $null = Control @('open-diagnostic','--window',"$windowId",'--kind','group-health-watch-comparison','--file',$archive)
+    $null = Wait-Until 'opening the same archive again retires old watch links' {
+        (Find-Element 'Showing 3 of 3 hosts') -and !(Find-Element 'Cited evidence')
     }
 }
 
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles', ('"' + $profiles + '"'), '--profile', '"Palette PowerShell"', '--cols', '120', '--rows', '24') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
-    $window = Wait-InputWindow
-    if ([FixtureMessages]::GetForegroundWindow() -ne $window -and
-        ![FixtureMessages]::SetForegroundWindow($window)) {
-        # Restore the fixture on its GUI thread if Windows declines background activation.
-        $null = [FixtureMessages]::ShowWindowAsync($window, 7)
-        $null = Wait-Until 'OpenRouter fixture window to minimize' { [FixtureMessages]::IsIconic($window) }
-        $null = [FixtureMessages]::ShowWindowAsync($window, 9)
-    }
-    $null = Wait-Until 'OpenRouter fixture window to receive keyboard input' {
-        [FixtureMessages]::GetForegroundWindow() -eq $window -and ![FixtureMessages]::IsIconic($window)
-    }
+    $window = Wait-AnalysisWindow
     # The startup review uses UI Automation for selection. Keyboard entry is
     # exercised after the request form and the SSH viewport are open.
     Invoke-NativeMenuAction 'Tab menu' ('Command palette' + [char]0x2026 + '    F7')
@@ -678,6 +1074,7 @@ try {
     if (Test-Path -LiteralPath (Join-Path $State 'executed-provider-reply')) {
         throw 'The provider response was executed in PowerShell'
     }
+    Click 'Edit evidence and start over'
     Set-Field $preview 'try provider rejection'
     Click 'Review OpenRouter request'
     Click 'Send reviewed request'
@@ -705,6 +1102,252 @@ try {
     Review-LogComparison
     Review-WatchComparison
     Review-CommandOutput
+    Review-LastCommand
+    $library = Join-Path $env:W11TERM_DATA_DIR 'openrouter-analyses.dpapi'
+    if (Test-Path -LiteralPath $library) { throw 'The app saved conversations without a user action' }
+    Set-Field 'Ask a follow-up' 'unsent-sentinel'
+    Click ('Save analysis' + [char]0x2026)
+    Set-Field 'Analysis name' 'Retry investigation'
+    Click 'Save protected copy'
+    $null = Wait-Until 'Windows protected the saved conversation' {
+        (Find-Element 'Analysis saved for this Windows user') -and (Test-Path -LiteralPath $library)
+    }
+    $bytesOnDisk = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($library))
+    foreach ($text in 'Retry investigation','Why did this retry fail?','private retry','attachment reviewed',$providerKey) {
+        if ($bytesOnDisk.Contains($text)) { throw 'The saved analysis contains plaintext' }
+    }
+    Confirm-NoRequest 16
+} finally {
+    Close-FixtureApp $app
+}
+
+# Use the palette in a fresh process without the SSH pane. Startup title
+# changes can dismiss the window menu before UI Automation opens its submenu.
+$app = Start-Process -FilePath $Gui -ArgumentList @('--profiles', ('"' + $profiles + '"'), '--profile', '"Palette PowerShell"', '--cols', '120', '--rows', '24') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'reopen.log')
+try {
+    $window = Wait-AnalysisWindow
+    Press-Key 0x76 # F7 opens the palette. Use UI Automation like the first launch.
+    Set-Field 'Search commands' 'Saved OpenRouter analyses'
+    Invoke-PaletteResult 'Saved OpenRouter analyses'
+    Set-Field 'Search saved analyses' 'nomatches-9087'
+    $null = Wait-Until 'unmatched analyses are hidden' { Find-Element 'No matching saved analyses' }
+    Set-Field 'Search saved analyses' 'ATTACHMENT REVIEWED'
+    $null = Wait-Until 'body text stays out of normal library search' { Find-Element 'No matching saved analyses' }
+    (Wait-CheckBox 'Search transcript text' Off).Toggle()
+    $null = Wait-CheckBox 'Search transcript text' On
+    $null = Wait-Until 'reply search locates an offline copy with a turn excerpt' {
+        $item = Find-Element 'Open saved analysis Retry investigation' $button
+        if (!$item) { return $false }
+        $names = $item.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition) |
+            ForEach-Object { $_.Current.Name }
+        $names -like '*Reply 3*attachment reviewed*'
+    }
+    Set-Field 'Search saved analyses' 'unsent-sentinel'
+    $null = Wait-Until 'unsent text is absent from the library' { Find-Element 'No matching saved analyses' }
+    Set-Field 'Search saved analyses' '[redacted]'
+    $null = Wait-Until 'an attachment matches literal brackets' { Find-Element 'Open saved analysis Retry investigation' $button }
+    Set-Field 'Search saved analyses' 'follow-up answered'
+    $null = Wait-Until 'second response appears in search' {
+        $item = Find-Element 'Open saved analysis Retry investigation' $button
+        if (!$item) { return $false }
+        $names = $item.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition) |
+            ForEach-Object { $_.Current.Name }
+        $names -like '*Reply 2*follow-up answered*'
+    }
+    Click 'Preview saved analysis Retry investigation'
+    $null = Wait-Until 'read-only preview goes straight to the matching reply' {
+        (Find-Element 'Reply 2 of 3') -and (Find-Element 'follow-up answered') -and
+        !(Find-Element 'Ask a follow-up' $edit) -and !(Find-Element 'Review command' $button)
+    }
+    Click 'Previous saved reply'
+    $null = Wait-Until 'first reply includes the initial question' {
+        (Find-Element 'Reply 1 of 3') -and (Find-Element 'Why did this retry fail?') -and
+            !(Find-Element 'Previous saved reply' $button).Current.IsEnabled
+    }
+    Click 'Next saved reply'
+    $null = Wait-Until 'second reply again' { Find-Element 'Reply 2 of 3' }
+    Click 'Next saved reply'
+    $null = Wait-Until 'last reply includes its attachment' {
+        (Find-Element 'Reply 3 of 3') -and (Find-Element 'Attached command output') -and
+            !(Find-Element 'Next saved reply' $button).Current.IsEnabled
+    }
+    Click 'Back to results'
+    $null = Wait-Until 'returned to the same search' {
+        $field = Find-Element 'Search saved analyses' $edit
+        $field -and $field.GetCurrentPattern($value).Current.Value -ceq 'follow-up answered'
+    }
+    Confirm-NoRequest 16
+    (Wait-CheckBox 'Search transcript text' On).Toggle()
+    $null = Wait-CheckBox 'Search transcript text' Off
+    Set-Field 'Search saved analyses' '^retry invst'
+    Click 'Preview saved analysis Retry investigation'
+    Click 'Open conversation'
+    $null = Wait-Until 'the conversation reopened with no draft, approval, SSH binding or execution' {
+        $question = Find-Element 'Ask a follow-up' $edit
+        $question -and !$question.GetCurrentPattern($value).Current.Value -and
+            (Find-Element 'attachment reviewed') -and (Find-Element 'Attached command output') -and
+            !(Find-Element 'Send reviewed request' $button) -and !(Find-Element 'Attach latest command output' $button)
+    }
+    Confirm-NoRequest 16
+    Click 'Reuse a question'
+    Set-Field 'Search questions' 'unsent-sentinel'
+    $null = Wait-Until 'the unsent draft stays out of the picker' { Find-Element 'No matching questions' }
+    Set-Field 'Search questions' 'saved ^why'
+    Click 'Preview question Why did this retry fail?'
+    $null = Wait-Until 'found the submitted question in the protected copy' {
+        (Find-Element 'Why did this retry fail?') -and ((Get-NativeTextLabels) -like 'Saved * Retry investigation')
+    }
+    Click 'Back to questions'
+    Click 'Preview question Why did this retry fail?'
+    Click 'Use question'
+    $null = Wait-Until 'only the question is drafted and the answer stays in place' {
+        (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -ceq 'Why did this retry fail?' -and
+            (Find-Element 'attachment reviewed') -and !(Find-Element 'Send reviewed request' $button)
+    }
+    Click 'Review follow-up'
+    $null = Wait-Until 'there is a pending approval' { Find-Element 'Send reviewed request' $button }
+    Click 'Reuse a question'
+    Click 'Preview question Which checks are read-only?'
+    Click 'Append to question'
+    $null = Wait-Until 'appending keeps text and clears the earlier approval' {
+        (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -like 'Why did this retry fail?*Which checks are read-only?' -and
+            !(Find-Element 'Send reviewed request' $button)
+    }
+    Confirm-NoRequest 16
+    Set-Field 'Ask a follow-up' 'Summarize the saved results'
+    Click 'Saved analyses'
+    Click 'Preview saved analysis Retry investigation'
+    Click 'Back to results'
+    Click 'Back to analysis'
+    $null = Wait-Until 'checking another answer preserved the unsent follow-up' {
+        $field = Find-Element 'Ask a follow-up' $edit
+        $field -and $field.GetCurrentPattern($value).Current.Value -ceq 'Summarize the saved results'
+    }
+    Click 'Review follow-up'
+    $null = Wait-Until 'pending review before quoting a local match' { Find-Element 'Send reviewed request' $button }
+    Click 'Saved analyses'
+    (Wait-CheckBox 'Search transcript text' Off).Toggle()
+    $null = Wait-CheckBox 'Search transcript text' On
+    Set-Field 'Search saved analyses' '3 MiB'
+    Click 'Preview saved analysis Retry investigation'
+    $null = Wait-Until 'the matching table row can be quoted separately' {
+        (Find-Element 'Reply 1 of 3') -and (Find-Element 'Quote matching lines' $button)
+    }
+    Click 'Next saved reply'
+    $null = Wait-Until 'other replies do not inherit the quote action' {
+        (Find-Element 'Reply 2 of 3') -and !(Find-Element 'Quote matching lines' $button)
+    }
+    Click 'Previous saved reply'
+    Click 'Quote matching lines'
+    $null = Wait-Until 'only the matching passage is attached with omission markers and the unsent question' {
+        $field = Find-Element $preview $edit
+        if ($field) {
+            $text = $field.GetCurrentPattern($value).Current.Value
+            $text.Contains('[Excerpt from lines 5' + [char]0x2013 + '9]') -and
+                $text.Contains('[Earlier text omitted]') -and $text.Contains('[Later text omitted]') -and
+                $text.Contains('| 22 | 3 MiB |') -and $text -notmatch 'Exit status|probe failed|private retry' -and
+                (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -ceq 'Summarize the saved results' -and
+                !(Find-Element 'Send reviewed request' $button)
+        }
+    }
+    Confirm-NoRequest 16
+    Click 'Remove saved excerpt'
+    $null = Wait-Until 'removing the excerpt restores the original question alone' { !(Find-Element $preview $edit) }
+    Click 'Review follow-up'
+    Confirm-NoRequest 16
+    Click 'Send reviewed request'
+    $null = Wait-Until 'continued the same analysis after restarting' { Find-Element 'saved results summarized' }
+    Click 'Saved analyses'
+    Click 'Preview saved analysis Retry investigation'
+    Click 'Previous saved reply'
+    $null = Wait-Until 'rename starts on an earlier reply' { Find-Element 'Reply 2 of 3' }
+    Click 'Rename saved analysis'
+    Set-Field 'New analysis name' '   '
+    $null = Wait-Until 'an empty name explains why rename is disabled' {
+        (Find-Element 'Choose a single-line name of up to 96 characters') -and
+            !(Find-Element 'Rename' $button).Current.IsEnabled
+    }
+    Click 'Cancel'
+    $null = Wait-Until 'cancel preserves the copy and current reply' {
+        (Find-Element 'Retry investigation') -and (Find-Element 'Reply 2 of 3')
+    }
+    Click 'Rename saved analysis'
+    Set-Field 'New analysis name' 'Retry investigation continued'
+    Click 'Rename'
+    $null = Wait-Until 'renaming retains the preview position' {
+        (Find-Element 'Saved analysis renamed on this PC') -and
+            (Find-Element 'Retry investigation continued') -and (Find-Element 'Reply 2 of 3')
+    }
+    Click 'Back to results'
+    $null = Wait-Until 'only the new name remains' {
+        (Find-Element 'Open saved analysis Retry investigation continued' $button) -and
+            !(Find-Element 'Open saved analysis Retry investigation' $button)
+    }
+    Click 'Back to analysis'
+    Confirm-NoRequest 17
+    Set-Field 'Ask a follow-up' 'unsent-on-update'
+    $beforeUpdate = [Convert]::ToBase64String([IO.File]::ReadAllBytes($library))
+    $save = 'Save analysis' + [char]0x2026
+    Click $save
+    $null = Wait-Until 'the review identifies the existing local copy and one additional reply' {
+        ((Get-NativeTextLabels) -like 'Add 1 reply to *Retry investigation continued*') -and (Find-Element 'Update saved copy' $button)
+    }
+    Click ('Save as' + [char]0x2026)
+    $null = Wait-Until 'a new local name or remote export remains available' {
+        (Find-Element 'Analysis name' $edit) -and (Find-Element 'Save protected copy' $button)
+    }
+    Click 'Cancel'
+    if ($beforeUpdate -cne [Convert]::ToBase64String([IO.File]::ReadAllBytes($library))) { throw 'Cancellation changed the stored copy' }
+    Click $save
+    Click 'Update saved copy'
+    $null = Wait-Until 'a local update preserves the unsent question' {
+        (Find-Element 'Saved analysis updated on this PC') -and
+            (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -ceq 'unsent-on-update'
+    }
+    Confirm-NoRequest 17
+    Click 'Saved analyses'
+    Click 'Preview saved analysis Retry investigation continued'
+    $null = Wait-Until 'the updated copy has four replies under the new name' {
+        (Find-Element 'Reply 4 of 4') -and (Find-Element 'saved results summarized')
+    }
+    Click 'Back to results'
+    Click 'Delete saved analysis Retry investigation continued'
+    Click 'Cancel'
+    Click 'Delete saved analysis Retry investigation continued'
+    Click 'Delete saved copy'
+    $null = Wait-Until 'delete removed just the stored copy' {
+        (Find-Element 'Saved copy deleted') -and !(Find-Element 'Open saved analysis Retry investigation continued' $button)
+    }
+    Click 'Back to analysis'
+    $null = Wait-Until 'the open conversation survived deletion' { Find-Element 'saved results summarized' }
+    Set-Field 'Ask a follow-up' 'Investigate another cause'
+    Click 'Review follow-up'
+    $null = Wait-Until 'full conversation is ready to send' { Find-Element 'Send reviewed request' $button }
+    Set-NativeExpansion 'Instructions to the model' $true
+    Set-NativeExpansion 'Instructions to the model' $false
+    Set-NativeExpansion 'Original input' $true
+    Set-NativeExpansion 'Earlier replies' $true
+    Click 'Branch from reply 1'
+    $null = Wait-Until 'the branch keeps the question and discards later replies and approval' {
+        (Find-Element 'Branched from reply 1. The original is in Recent analyses.') -and
+            (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -ceq 'Investigate another cause' -and
+            !(Find-Element 'Send reviewed request' $button) -and !(Find-Element 'saved results summarized') -and
+            !(Find-Element 'Attached command output') -and !(Find-Element 'Attach latest command output' $button)
+    }
+    Click 'Review follow-up'
+    Confirm-NoRequest 17
+    Click 'Send reviewed request'
+    $null = Wait-Until 'the shorter history reached the fixture' { Find-Element 'alternative reviewed' }
+    Click 'Recent analyses'
+    $original = Wait-Until 'the four-reply original remains available' {
+        $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+        $buttons = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ControlTypeProperty, $button)
+        $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $buttons) |
+            Where-Object { $_.Current.Name -like '*Why did this retry fail*4 replies' } | Select-Object -First 1
+    }
+    Invoke-Button $original
+    $null = Wait-Until 'the entire original reopens' { Find-Element 'saved results summarized' }
+    Click 'Model settings'
     Click 'Remove OpenRouter key'
     $null = Wait-Until 'saved key is removed' { Find-Element 'Saved OpenRouter API key removed' }
     if ((Find-Element 'late fixture reply') -or (Test-Path -LiteralPath $credential)) {

@@ -20,6 +20,10 @@ pub enum ClipboardPaste {
         connection: u64,
         command: u64,
     },
+    InsertReviewed {
+        text: String,
+        prompt: crate::events::PromptToken,
+    },
     Confirm(PendingPaste),
 }
 
@@ -121,6 +125,13 @@ pub(super) enum Decision {
 }
 
 impl ClipboardPaste {
+    pub fn reviewable_line(text: &str) -> bool {
+        valid_command_text(text)
+            && !text
+                .chars()
+                .any(crate::diagnostic_text::approval_requires_escape)
+    }
+
     pub(super) fn evaluate(
         self,
         origin: &Arc<()>,
@@ -129,12 +140,21 @@ impl ClipboardPaste {
     ) -> Result<Decision, String> {
         let expected = match &self {
             Self::New { connection, .. } | Self::InsertHistory { connection, .. } => *connection,
+            Self::InsertReviewed { prompt, .. } => prompt.connection,
             Self::Confirm(pending) => pending.connection,
         };
         if expected != connection {
             return Err("The pane reconnected. Paste again to use the new connection.".into());
         }
         match self {
+            Self::InsertReviewed { text, .. } => {
+                if !Self::reviewable_line(&text) {
+                    return Err(
+                        "Use one line of up to 4096 bytes without hidden formatting.".into(),
+                    );
+                }
+                Ok(Decision::Send { text, raw: false })
+            }
             Self::InsertHistory { text, .. } => {
                 if !valid_command_text(&text) {
                     return Err("History insertion requires one line of up to 4096 bytes.".into());
@@ -336,6 +356,24 @@ mod tests {
         assert_eq!(preview.text, "first\n2\n3");
         assert_eq!(preview.omitted_bytes, "\nmiddle\n5\n".len());
         assert_eq!(preview.tail, "6\nlast\n");
+    }
+
+    #[test]
+    fn reviewed_lines_refuse_controls_and_invisible_formatting() {
+        assert!(ClipboardPaste::reviewable_line("printf '%s\\n' 'café'"));
+        for line in [
+            "",
+            " \t",
+            "uptime\r",
+            "first\nsecond",
+            "\x1b[201~",
+            "ab\u{200b}cd",
+            "a\u{202e}b",
+            "a\u{2028}b",
+        ] {
+            assert!(!ClipboardPaste::reviewable_line(line));
+        }
+        assert!(!ClipboardPaste::reviewable_line(&"x".repeat(4097)));
     }
 
     #[test]

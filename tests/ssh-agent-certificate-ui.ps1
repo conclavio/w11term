@@ -71,7 +71,7 @@ try {
         $gateway.key_fingerprint -cne $fixture.gateway_pin -or $gateway.certificate_authority_fingerprint -cne $fixture.gateway_ca) {
         throw 'The authenticated route did not report the accepted user certificate at each endpoint'
     }
-    Invoke-NativeMenuAction 'Tab menu' 'Terminal inspector: Off'
+    Invoke-NativeMenuAction 'Tab menu' 'Terminal inspector: Off' -Submenu 'Terminal'
     Set-NativeExpansion 'Verified SSH route' $true
     $null = Wait-Until 'inspector shows the two user certificate fingerprints' {
         (Find-Element 'Authentication   User certificate (SSH agent)') -and

@@ -1,11 +1,15 @@
 use super::*;
-use crate::app::openrouter_assistance::clip;
+use crate::app::openrouter_assistance::{
+    clip,
+    triage_changes::{Selection, Source},
+};
 use std::fmt::Write as _;
 use w11term::triage_comparison::{
     Change, Filter, ProcessIntervals, SIDES, check_complete, check_status, coverage_summary,
 };
 
 mod interval_chart;
+mod review_intervals;
 
 const NOT_OBSERVED: &str = "Process not observed";
 const OUTSIDE_INTERVALS: &str = "Outside reported intervals";
@@ -24,6 +28,77 @@ pub struct Comparison {
     swapped: bool,
     intervals_expanded: bool,
     selected_interval: Option<usize>,
+}
+
+impl Panel {
+    pub(in crate::app) fn selected_change(&self) -> Option<Selection> {
+        if !self.open || self.pending.is_some() {
+            return None;
+        }
+        let view = self.comparison.as_ref()?;
+        let scope = view.model.scope();
+        Some(Selection {
+            scope,
+            index: view.selected?,
+            interval: view
+                .selected_interval
+                .filter(|_| scope == Scope::Processes && view.intervals_expanded),
+        })
+    }
+
+    pub(in crate::app) fn change_metric(&self, selection: Selection) -> Option<String> {
+        if self.selected_change()? != selection {
+            return None;
+        }
+        let model = &self.comparison.as_ref()?.model;
+        let change = model.changes().get(selection.index)?;
+        if let Some(n) = selection.interval {
+            let before = model.process_intervals(change, 0)?;
+            let after = model.process_intervals(change, 1)?;
+            if n == 0 || n > before.reported.max(after.reported) {
+                return None;
+            }
+            return Some(format!(
+                "pidstat interval {n} · Before {} · After {} · {} · {}",
+                review_intervals::reading(&before, n),
+                review_intervals::reading(&after, n),
+                before.coverage_label("Before"),
+                after.coverage_label("After")
+            ));
+        }
+        Some(model.change_measurement(change))
+    }
+
+    pub(in crate::app) fn matches_pair(&self, source: &Source) -> bool {
+        self.pending.is_none()
+            && self
+                .comparison
+                .as_ref()
+                .is_some_and(|view| source.matches(&view.visit, view.swapped))
+    }
+
+    pub(in crate::app) fn focus_change(
+        &mut self,
+        scope: Scope,
+        index: usize,
+        interval: Option<usize>,
+    ) {
+        let Some(view) = &mut self.comparison else {
+            return;
+        };
+        if view.model.scope() != scope {
+            view.model = Arc::new(view.model.with_scope(scope));
+        }
+        view.selected = Some(index);
+        view.selected_interval = interval;
+        view.intervals_expanded |= interval.is_some();
+        view.refresh_visible();
+        if view.selected != Some(index) {
+            view.filter = Filter::default();
+            view.selected = Some(index);
+            view.refresh_visible();
+        }
+    }
 }
 
 impl Comparison {
@@ -195,7 +270,8 @@ impl Comparison {
         StackPanel::new().spacing(4.0).keyed_children(fields)
     }
 
-    pub fn openrouter_preview(&self) -> String {
+    pub(super) fn openrouter_preview(&self) -> (String, Source) {
+        let mut source = Source::new(&self.visit, self.swapped, self.model.scope());
         let mut preview = String::from("Linux performance triage comparison\n\n");
         let endpoint_matches = self.model.same_endpoint();
         preview.push_str(if endpoint_matches {
@@ -240,6 +316,15 @@ impl Comparison {
                         probe.id,
                         clip(text, 512),
                     );
+                } else if self.model.scope() != Scope::Summary {
+                    // A missing resource has no source line. A general excerpt here
+                    // would include other users and resources excluded by the filter.
+                    let _ = writeln!(
+                        preview,
+                        "{label} {}: {} · No matching reading",
+                        probe.id,
+                        check_status(report, change.probe)
+                    );
                 } else {
                     for (stream, text) in [
                         ("stdout", &sample.stdout.text),
@@ -267,11 +352,15 @@ impl Comparison {
         if self.visible.is_empty() {
             let _ = writeln!(preview, "{}", self.model.empty_result_message());
         }
-        for &index in self.visible.iter() {
+        for index in self.selected.into_iter().chain(
+            self.visible
+                .iter()
+                .copied()
+                .filter(|&i| Some(i) != self.selected),
+        ) {
             let change = &self.model.changes()[index];
             let probe = &self.model.reports()[0].target.probes[change.probe];
-            let _ = writeln!(
-                preview,
+            let metric = format!(
                 "{} · {}: Before {} · After {}{}",
                 probe.id,
                 self.model.title(change),
@@ -282,8 +371,25 @@ impl Comparison {
                     .as_ref()
                     .map_or_else(String::new, |delta| format!(" · {delta}")),
             );
+            if !source.append(&mut preview, index, None, &metric) {
+                preview.push_str("[Additional rows omitted from this preview]\n");
+                break;
+            }
+            if self.selected == Some(index)
+                && let [Some(before), Some(after)] =
+                    [0, 1].map(|side| self.model.process_intervals(change, side))
+            {
+                let interval = self.selected_interval.filter(|_| self.intervals_expanded);
+                review_intervals::append(
+                    &mut source,
+                    &mut preview,
+                    index,
+                    [before, after],
+                    interval,
+                );
+            }
         }
-        preview
+        (preview, source)
     }
 
     pub fn fields(

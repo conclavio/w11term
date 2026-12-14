@@ -58,6 +58,7 @@ try {
     }
 
     Invoke-Button (Wait-Until 'tab menu' { Find-Element 'Tab menu' $button })
+    Expand-TabCategory 'Tabs'
     Invoke-Button (Wait-Until 'Close other tabs' { Find-Element 'Close other tabs' $menu })
     $null = Wait-Until 'only pinned SSH and the reopened PowerShell remain' {
         $panes = @(Sessions)

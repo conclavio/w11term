@@ -13,7 +13,7 @@ use w11term::ssh::{
 };
 
 const SAVE: &str = "Save SSH Health snapshot…";
-const SAVE_HISTORY: &str = "Save SSH Health history…";
+pub(super) const SAVE_HISTORY: &str = "Save SSH Health history…";
 const COMPARE: &str = "Compare with saved SSH Health snapshot…";
 const NO_HISTORY: &str = "Open SSH Health on the requested pane and wait for a sample";
 
@@ -28,6 +28,10 @@ pub(super) struct HistoryReport {
 
 pub struct RecordedHistory {
     report: HistoryReport,
+    timed: Option<SampleCounts>,
+}
+
+struct SampleCounts {
     successful_samples: usize,
     missed_samples: usize,
 }
@@ -48,9 +52,15 @@ impl RecordedHistory {
         };
         Ok(Self {
             report,
-            successful_samples,
-            missed_samples,
+            timed: Some(SampleCounts {
+                successful_samples,
+                missed_samples,
+            }),
         })
+    }
+
+    pub(super) fn is_recent(&self) -> bool {
+        self.timed.is_none()
     }
 
     pub(super) fn endpoint(&self) -> String {
@@ -77,10 +87,13 @@ impl RecordedHistory {
     }
 
     pub(super) fn sample_summary(&self) -> String {
+        let Some(counts) = &self.timed else {
+            return self.report.history.coverage();
+        };
         format!(
             "{} of {} samples collected{}",
-            self.successful_samples,
-            self.successful_samples + self.missed_samples,
+            counts.successful_samples,
+            counts.successful_samples + counts.missed_samples,
             if self.report.stale {
                 " · Final sample missed"
             } else {
@@ -102,8 +115,10 @@ impl RecordedHistory {
         let mut receipt = self
             .report
             .control_result(source, output_file, frozen_history)?;
-        receipt["successful_samples"] = json!(self.successful_samples);
-        receipt["missed_samples"] = json!(self.missed_samples);
+        if let Some(counts) = &self.timed {
+            receipt["successful_samples"] = json!(counts.successful_samples);
+            receipt["missed_samples"] = json!(counts.missed_samples);
+        }
         Ok(receipt)
     }
 }
@@ -222,6 +237,30 @@ impl TerminalApp {
             move |file| report.write(file),
             ctx,
         );
+    }
+
+    pub(super) fn inspect_recent_health(
+        &mut self,
+        source: flame_graph::Connection,
+        ctx: &ComponentContext<Self>,
+    ) {
+        if self.health.section() != Some(Section::Overview)
+            || self.health.baseline_picker.is_some()
+            || self.export.pending.is_some()
+        {
+            return;
+        }
+        // Keep the exact rolling window, including gaps. This is independent
+        // of any timed recording in progress or waiting for the user to save.
+        if let Some(report) = self.freeze_health_history(source) {
+            self.open_recorded_health_history(
+                Arc::new(RecordedHistory {
+                    report,
+                    timed: None,
+                }),
+                ctx,
+            );
+        }
     }
 
     pub(super) fn save_health_history(

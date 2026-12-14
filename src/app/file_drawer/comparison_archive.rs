@@ -1,7 +1,9 @@
 use super::*;
+use crate::app::command_history::{OutputCapture, ReferenceFile};
 use crate::app::pane_text::Refresh;
 use comparison_view::Differences;
 use w11term::sftp::{ComparisonArchive, PaneTextSide as Side};
+use wezterm_term::CompletedCommand;
 
 #[derive(Clone)]
 pub enum Action {
@@ -19,6 +21,42 @@ pub enum Action {
 pub struct Review {
     pub(super) archive: ComparisonArchive,
     pub(super) difference: Differences,
+    saved_run: Option<SavedRun>,
+}
+
+// Switching sides reuses the exact file and command that were reviewed,
+// even if the file changes or the command rotates out of pane history.
+#[derive(Clone)]
+struct SavedRun {
+    pair: Arc<ComparisonArchive>,
+    side: Side,
+    selected: OutputCapture,
+    command: Arc<CompletedCommand>,
+}
+
+impl SavedRun {
+    fn review(self) -> Result<Arc<Review>> {
+        let archive = self.pair.compare_with_command(
+            self.side,
+            (
+                self.selected.pane,
+                self.selected.link.generation,
+                &self.command,
+            ),
+        )?;
+        Ok(Review::build(archive, Some(self)))
+    }
+
+    fn other(&self) -> Self {
+        let side = match self.side {
+            Side::Before => Side::After,
+            Side::After => Side::Before,
+        };
+        Self {
+            side,
+            ..self.clone()
+        }
+    }
 }
 
 impl Review {
@@ -27,10 +65,15 @@ impl Review {
     }
 
     pub(super) fn new(archive: ComparisonArchive) -> Arc<Self> {
+        Self::build(archive, None)
+    }
+
+    fn build(archive: ComparisonArchive, saved_run: Option<SavedRun>) -> Arc<Self> {
         let difference = Differences::new(archive.before().1, archive.after().1);
         Arc::new(Self {
             archive,
             difference,
+            saved_run,
         })
     }
 
@@ -117,6 +160,23 @@ impl Review {
         let sources = StackPanel::new().spacing(6.0).children((
             source(self.archive.before().0, Side::Before),
             source(self.archive.after().0, Side::After),
+            match self.archive.command_exit_codes() {
+                Some([before, after]) if before != after => {
+                    let status = |code: Option<i32>| {
+                        code.map_or_else(|| "unknown".to_string(), |c| c.to_string())
+                    };
+                    label(&format!(
+                        "Exit code changed from {} to {}.",
+                        status(before),
+                        status(after)
+                    ))
+                    .into()
+                }
+                None if self.saved_run.is_some() => {
+                    label("Comparing text only. The saved file has no recorded exit codes.").into()
+                }
+                _ => View::empty(),
+            },
         ));
         let difference = self.difference.selected(state);
         if difference.is_empty() {
@@ -162,11 +222,20 @@ impl Review {
             },
             context,
         );
-        let tools = if let SourceKind::Pane(Some(target)) = &panel.source {
-            let (name, label) = match target {
-                Refresh::Both(_) => ("Refresh both panes", "Refresh both"),
-                Refresh::Current(..) => ("Refresh current pane", "Refresh current"),
-            };
+        let refresh_action = match (&panel.source, &self.saved_run) {
+            (SourceKind::Command, Some(saved)) => Some(match saved.side {
+                Side::After => ("Use first saved capture", "Use first capture", "\u{e8ab}"),
+                Side::Before => ("Use second saved capture", "Use second capture", "\u{e8ab}"),
+            }),
+            (SourceKind::Pane(Some(Refresh::Both(_))), _) => {
+                Some(("Refresh both panes", "Refresh both", "\u{e72c}"))
+            }
+            (SourceKind::Pane(Some(Refresh::Current(..))), _) => {
+                Some(("Refresh current pane", "Refresh current", "\u{e72c}"))
+            }
+            _ => None,
+        };
+        let tools = if let Some((name, label, glyph)) = refresh_action {
             let refresh = ticket.clone();
             StackPanel::new()
                 .orientation(Orientation::Horizontal)
@@ -185,7 +254,7 @@ impl Review {
                                 .orientation(Orientation::Horizontal)
                                 .spacing(5.0)
                                 .children((
-                                    FontIcon::new().glyph("\u{e72c}"),
+                                    FontIcon::new().glyph(glyph),
                                     TextBlock::new().text(label),
                                 )),
                         ),
@@ -234,6 +303,8 @@ impl Review {
 enum SourceKind {
     // Only an explicit Diagnostics open participates in Diagnostics history.
     Archive(Option<PathBuf>),
+    Command,
+    CommandFile,
     HostGroup,
     Pane(Option<Refresh>),
 }
@@ -255,10 +326,15 @@ impl Panel {
 
     pub(in crate::app) fn title(&self) -> &'static str {
         match self.source {
+            SourceKind::Archive(_) if matches!(&self.review, Some(Ok(r)) if r.archive.command_exit_codes().is_some()) => {
+                "Saved command comparison"
+            }
             SourceKind::Archive(_) if matches!(&self.review, Some(Ok(r)) if r.archive.is_pane_text()) => {
                 "Saved pane text comparison"
             }
             SourceKind::Archive(_) => "Saved file comparison",
+            SourceKind::Command => "Compare with saved command",
+            SourceKind::CommandFile => "Compare command with text file",
             SourceKind::HostGroup => "SSH file comparison",
             SourceKind::Pane(_) => "Pane text comparison",
         }
@@ -280,6 +356,10 @@ impl Panel {
                     self.pinned = None;
                 }
                 self.review = Some(Ok(review));
+                if matches!(self.source, SourceKind::Command) {
+                    self.status = None;
+                    return;
+                }
                 self.status = Some(
                     if current_only {
                         "Current pane refreshed"
@@ -395,6 +475,55 @@ impl TerminalApp {
         );
     }
 
+    pub(in crate::app) fn compare_with_saved_command(
+        &mut self,
+        selected: OutputCapture,
+        command: Arc<CompletedCommand>,
+        source: ReferenceFile,
+        context: &ComponentContext<Self>,
+    ) {
+        let owner = crate::input::window().map(|window| window.0 as usize);
+        let (kind, purpose) = match source {
+            ReferenceFile::Comparison => (
+                SourceKind::Command,
+                file_picker::Purpose::FileComparisonArchive { save: false },
+            ),
+            ReferenceFile::Text => (
+                SourceKind::CommandFile,
+                file_picker::Purpose::CompareLocalFile,
+            ),
+        };
+        self.start_file_comparison(
+            kind,
+            move || {
+                let owner = owner.context("The window is unavailable")?;
+                let Some(file) = file_picker::pick(owner, purpose)? else {
+                    return Ok(None);
+                };
+                if source == ReferenceFile::Text {
+                    let text = w11term::sftp::local_preview_text(
+                        &file.path,
+                        &w11term::sftp::TransferCancel::default(),
+                    )?;
+                    let archive = ComparisonArchive::command_with_file(
+                        text,
+                        None,
+                        (selected.pane, selected.link.generation, &command),
+                    )?;
+                    return Ok(Some(Review::new(archive)));
+                }
+                let saved = SavedRun {
+                    pair: Arc::new(ComparisonArchive::open(&file.path)?),
+                    side: Side::After,
+                    selected,
+                    command,
+                };
+                saved.review().map(Some)
+            },
+            context,
+        );
+    }
+
     pub(in crate::app) fn open_saved_file_comparison(
         &mut self,
         path: PathBuf,
@@ -498,29 +627,45 @@ impl TerminalApp {
                 else {
                     return;
                 };
-                let SourceKind::Pane(Some(target)) = &panel.source else {
-                    return;
+                type Reader = Box<dyn FnOnce() -> Result<Arc<Review>> + Send>;
+                let read: Option<Reader> = match &panel.source {
+                    SourceKind::Command => {
+                        let Some(saved) = panel
+                            .review
+                            .as_ref()
+                            .and_then(|r| r.as_ref().ok())
+                            .and_then(|review| review.saved_run.as_ref())
+                        else {
+                            return;
+                        };
+                        let next = saved.other();
+                        Some(Box::new(move || next.review()))
+                    }
+                    SourceKind::Pane(Some(target)) => target
+                        .recapture(self)
+                        .map(|read| Box::new(move || read().map(Review::new)) as Reader),
+                    _ => return,
                 };
-                let read = target.recapture(self);
                 let panel = self.saved_file_comparison.as_mut().unwrap();
                 let Some(read) = read else {
                     panel.refreshed(Err("A pane has changed sessions or is unavailable.".into()));
                     return;
                 };
                 panel.busy = true;
-                panel.status = Some("Refreshing…".into());
+                panel.status = Some(
+                    if matches!(panel.source, SourceKind::Command) {
+                        "Comparing…"
+                    } else {
+                        "Refreshing…"
+                    }
+                    .into(),
+                );
                 let done = move |result| {
                     Message::SavedFileComparison(Action::Refreshed(ticket.clone(), result))
                 };
                 let rejected = done(Err("The comparison reader is unavailable.".into()));
                 context.spawn_background_with_rejection(
-                    move |_| {
-                        done(
-                            read()
-                                .map(Review::new)
-                                .map_err(|error| format!("{error:#}")),
-                        )
-                    },
+                    move |_| done(read().map_err(|error| format!("{error:#}"))),
                     rejected,
                 );
             }

@@ -267,6 +267,11 @@ impl Panel {
                     ),
                 };
                 fields.extend(self.conversation_interval_checkbox(capture, scope_label, idle, ctx));
+                let available =
+                    !self.limit_conversation_interval || self.local_interval(capture).is_some();
+                if !available {
+                    fields.push(text("empty-interval", "The selected interval has no packets. Select a different range or clear the limit."));
+                }
                 fields.extend(
                     [
                         (open, PairDestination::Wireshark),
@@ -279,7 +284,7 @@ impl Panel {
                         KeyedView::new(
                             label,
                             Button::new()
-                                .is_enabled(idle && row.is_some())
+                                .is_enabled(idle && available && row.is_some())
                                 .on_click(ctx.callback(move |_| {
                                     message(Action::LocalConversations(
                                         capture.clone(),

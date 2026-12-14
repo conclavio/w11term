@@ -1,0 +1,655 @@
+//! Volatile, tab-local history. Persistent copies and exports use completed() only.
+use super::*;
+
+mod view;
+
+#[derive(Default)]
+pub(super) struct Panel {
+    ticket: Arc<()>,
+    detail: Detail,
+    // Text edits can be queued in a burst. Keep the field live for this visit
+    // to the list, but retire the row actions on each change to the results.
+    input: Arc<()>,
+    query: String,
+    results: std::collections::BTreeMap<u64, ResultRow>,
+    error: Option<&'static str>,
+}
+
+struct ResultRow {
+    index: usize,
+    snippet: String,
+}
+
+impl Panel {
+    fn filtered(&self) -> bool {
+        !self.query.trim().is_empty()
+    }
+
+    fn visible(&self, id: u64) -> bool {
+        !self.filtered() || self.results.contains_key(&id)
+    }
+
+    fn filter(&mut self, query: String, recent: &[Analysis]) {
+        if self.query == query {
+            return;
+        }
+        self.ticket = Arc::new(());
+        self.results.clear();
+        self.error = None;
+        self.query = query;
+        if !self.filtered() {
+            return;
+        }
+        let pattern = match literal_search(self.query.trim()) {
+            Ok(pattern) => pattern,
+            Err(error) => {
+                self.error = Some(error);
+                return;
+            }
+        };
+        // Before the first reply even the original evidence is private draft text.
+        for item in recent.iter().filter(|item| !item.turns.is_empty()) {
+            let turns = item.turns.iter().map(Turn::parts);
+            if let Some(hit) = matches::latest(&item.evidence, turns, &pattern) {
+                self.results.insert(
+                    item.id,
+                    ResultRow {
+                        index: hit.index,
+                        snippet: hit.snippet,
+                    },
+                );
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+enum Detail {
+    #[default]
+    List,
+    Preview(u64, usize, std::cell::OnceCell<View>),
+    Remove(Option<u64>),
+}
+
+#[derive(Clone)]
+pub enum Change {
+    Filter(String),
+    Close,
+    List,
+    Resume(u64),
+    Preview(u64),
+    Step(bool),
+    Attach(u64),
+    Remove(Option<u64>),
+    Confirm(Option<u64>),
+}
+
+pub(super) struct Analysis {
+    pub(super) destination: provider::Destination,
+    pub(super) saved_origin: Option<openrouter::saved::Origin>,
+    pub(super) created_chat: Option<webui::Snapshot>,
+    report: std::sync::Weak<TriageReport>,
+    health_history: std::sync::Weak<()>,
+    interval_source: Option<health_interval::Source>,
+    syscall_source: Option<syscalls::Source>,
+    compared_logs: Option<log_comparison::Source>,
+    cpu_comparison: Option<cpu_comparison::Source>,
+    triage_changes: Option<triage_changes::Source>,
+    watch_source: Option<watch::Source>,
+    packet_source: Option<packets::Source>,
+    cpu_source: Option<cpu::Source>,
+    log_source: Option<u64>,
+    output_source: Option<output::Source>,
+    comparison: Option<Arc<output::Comparison>>,
+    last_result: u32,
+    switched_at: chrono::DateTime<chrono::Local>,
+    pub(super) pane: Option<(u64, u64)>,
+    linked: Option<(u64, u64)>,
+    reviewed_prompt: Option<w11term::events::PromptToken>,
+    id: u64,
+    task: Task,
+    source: Option<TabId>,
+    evidence: String,
+    pub(super) turns: Vec<Turn>,
+    draft: Option<Draft>,
+}
+
+struct Draft {
+    alternate: Option<Box<source::Draft>>,
+    staged_output: Option<CapturedOutput>,
+    input_edited: bool,
+    staged_review: bool,
+    question: String,
+    attachment: Option<Attachment>,
+    command: Option<command::Line>,
+    redaction: Option<redaction::Editor>,
+}
+
+impl Analysis {
+    fn title(&self) -> String {
+        // Never surface a private unsent question, command or capture in the list.
+        let title = self
+            .turns
+            .first()
+            .map(|t| t.question.as_str())
+            .filter(|q| !q.is_empty())
+            .unwrap_or_else(|| {
+                self.task
+                    .purpose()
+                    .split(" · ")
+                    .next()
+                    .unwrap_or("Analysis")
+            });
+        approval_text_preview(title, 72)
+    }
+
+    fn details(&self) -> String {
+        let mut label = self.switched_at.format("%Y-%m-%d %H:%M:%S %:z").to_string();
+        if let Some(turn) = self.turns.last() {
+            if let Some(model) = &turn.reply.model {
+                label.push_str(&format!("  ·  {}", approval_text_preview(model, 80)));
+            }
+            if turn.reply.truncated {
+                label.push_str("  ·  Incomplete");
+            }
+        }
+        label.push_str(&format!(
+            "  ·  Reopens with {}",
+            self.destination.provider()
+        ));
+        if self.created_chat.is_some() {
+            label.push_str("  ·  Open WebUI copy");
+        }
+        if self.draft.is_some() {
+            label.push_str("  ·  Draft");
+        }
+        match self.turns.len() {
+            0 => (),
+            1 => label.push_str("  ·  1 reply"),
+            n => label.push_str(&format!("  ·  {n} replies")),
+        }
+        label
+    }
+
+    fn label(&self) -> String {
+        format!("#{}  {}  ·  {}", self.id, self.title(), self.details())
+    }
+}
+
+impl PageState {
+    pub(super) fn switch_away(&mut self) {
+        let alternate = self.take_edited_alternate();
+        // Untouched captures can contain secrets. Only retain an initial
+        // request when the user has worked on it.
+        let draft = (self.input_edited
+            || !self.question.is_empty()
+            || self.attachment.is_some()
+            || self.redaction_pending())
+        .then(|| {
+            let mut redaction = self.redaction.take();
+            if let Some(editor) = &mut redaction {
+                // Keep unfinished replacements blocking review, never the pre-mask text.
+                editor.clear_undo();
+            }
+            Draft {
+                alternate,
+                staged_output: self.staged_output.take(),
+                input_edited: std::mem::take(&mut self.input_edited),
+                staged_review: std::mem::take(&mut self.staged_review),
+                question: std::mem::take(&mut self.question),
+                attachment: self.attachment.take(),
+                command: self.command.take(),
+                redaction,
+            }
+        });
+        self.archive_with(draft);
+        self.saved_origin = None;
+        self.report = Default::default();
+        self.health_history = Default::default();
+        self.interval_source = None;
+        self.syscall_source = None;
+        self.compared_logs = None;
+        self.cpu_comparison = None;
+        self.triage_changes = None;
+        self.watch_source = None;
+        self.packet_source = None;
+        self.cpu_source = None;
+        self.log_source = None;
+        self.output_source = None;
+        self.comparison = None;
+        self.last_result = 0;
+        self.reviewed_prompt = None;
+        self.linked = None;
+        self.link_picker = None;
+        self.recent_panel = None;
+    }
+
+    // Branches carry the draft forward and only archive the previous answers.
+    pub(super) fn archive(&mut self) {
+        self.archive_with(None);
+    }
+
+    fn archive_with(&mut self, draft: Option<Draft>) {
+        self.find = None;
+        self.link_commands = false;
+        self.output_focus = None;
+        self.process_focus = None;
+        self.opinion = None;
+        self.suggestion = None;
+        self.picker = None;
+        self.expanded.clear();
+        self.detach();
+        for turn in &mut self.turns {
+            turn.formatted.take();
+        }
+        // A branch can omit part of the exported transcript. Only the
+        // original conversation retains its server snapshot.
+        let created_chat = self.created_chat.take();
+        // Invalidate callbacks even when abandoning an untouched capture.
+        self.sequence += 1;
+        if self.turns.is_empty() && draft.is_none() {
+            return;
+        }
+        self.recent.insert(
+            0,
+            Analysis {
+                destination: provider::Destination::capture(self),
+                saved_origin: self.saved_origin,
+                created_chat,
+                report: self.report.clone(),
+                health_history: self.health_history.clone(),
+                interval_source: self.interval_source.clone(),
+                syscall_source: self.syscall_source.clone(),
+                compared_logs: self.compared_logs.clone(),
+                cpu_comparison: self.cpu_comparison.clone(),
+                triage_changes: self.triage_changes.clone(),
+                watch_source: self.watch_source.clone(),
+                packet_source: self.packet_source.clone(),
+                cpu_source: self.cpu_source.clone(),
+                log_source: self.log_source,
+                output_source: self.output_source.clone(),
+                comparison: self.comparison.clone(),
+                last_result: self.last_result,
+                switched_at: chrono::Local::now(),
+                pane: self.pane,
+                linked: self.linked,
+                reviewed_prompt: self.reviewed_prompt,
+                id: self.sequence,
+                task: self.task.unwrap_or(Task::Draft),
+                source: self.source_tab,
+                evidence: self.evidence.clone(),
+                turns: std::mem::take(&mut self.turns),
+                draft,
+            },
+        );
+        self.recent.truncate(8);
+    }
+
+    pub(super) fn resume(&mut self, entry: u64) {
+        let Some(index) = self.recent.iter().position(|item| item.id == entry) else {
+            return;
+        };
+        let saved = self.recent.remove(index);
+        self.switch_away();
+        saved.destination.restore(self);
+        self.saved_origin = saved.saved_origin;
+        self.created_chat = saved.created_chat;
+        self.task = Some(saved.task);
+        self.pane = saved.pane;
+        self.linked = saved.linked;
+        self.report = saved.report;
+        self.health_history = saved.health_history;
+        self.interval_source = saved.interval_source;
+        self.syscall_source = saved.syscall_source;
+        self.compared_logs = saved.compared_logs;
+        self.cpu_comparison = saved.cpu_comparison;
+        self.triage_changes = saved.triage_changes;
+        self.watch_source = saved.watch_source;
+        self.packet_source = saved.packet_source;
+        self.cpu_source = saved.cpu_source;
+        self.log_source = saved.log_source;
+        self.output_source = saved.output_source;
+        self.comparison = saved.comparison;
+        self.last_result = saved.last_result;
+        self.reviewed_prompt = saved.reviewed_prompt;
+        self.source_tab = saved.source;
+        self.evidence = saved.evidence;
+        self.turns = saved.turns;
+        if let Some(draft) = saved.draft {
+            self.alternate = draft.alternate;
+            self.staged_output = draft.staged_output;
+            self.input_edited = draft.input_edited;
+            self.staged_review = draft.staged_review;
+            self.question = draft.question;
+            self.attachment = draft.attachment;
+            self.command = draft.command;
+            self.redaction = draft.redaction;
+            self.status = Some("Draft restored. Review before sending.".into());
+        }
+    }
+
+    fn item(&self, entry: u64) -> Option<&Analysis> {
+        self.recent.iter().find(|s| s.id == entry)
+    }
+
+    pub(super) fn recent_action(&mut self, ticket: Arc<()>, change: Change) {
+        let Some(panel) = self.recent_panel.as_deref_mut() else {
+            return;
+        };
+        if let Change::Filter(query) = change {
+            if matches!(panel.detail, Detail::List) && Arc::ptr_eq(&panel.input, &ticket) {
+                panel.filter(query, &self.recent);
+            }
+            return;
+        }
+        if !Arc::ptr_eq(&ticket, &panel.ticket) {
+            return;
+        }
+        let item = |id| self.recent.iter().find(|entry| entry.id == id);
+        let detail = match (&panel.detail, change) {
+            (_, Change::Close) => {
+                self.recent_panel = None;
+                return;
+            }
+            (_, Change::List) => Detail::List,
+            (Detail::List, Change::Resume(id)) if panel.visible(id) => return self.resume(id),
+            (Detail::Preview(entry, ..), Change::Resume(id)) if *entry == id => {
+                return self.resume(id);
+            }
+            (Detail::Preview(entry, index, _), Change::Step(later)) => {
+                let Some(next) = (if later {
+                    index.checked_add(1)
+                } else {
+                    index.checked_sub(1)
+                }) else {
+                    return;
+                };
+                if item(*entry).and_then(|item| item.turns.get(next)).is_none() {
+                    return;
+                }
+                Detail::Preview(*entry, next, Default::default())
+            }
+            (Detail::Preview(entry, index, _), Change::Attach(id)) if *entry == id => {
+                let index = *index;
+                if self.can_attach()
+                    && let Some(turn) = self.item(id).and_then(|item| item.turns.get(index))
+                {
+                    self.stage_excerpt(Attachment::RecentReply {
+                        recent_reply: turn.reply.text.clone(),
+                    });
+                }
+                return;
+            }
+            (Detail::List, Change::Preview(id))
+                if panel.visible(id)
+                    && let Some(last) = item(id).and_then(|a| a.turns.len().checked_sub(1)) =>
+            {
+                let index = panel.results.get(&id).map_or(last, |found| found.index);
+                Detail::Preview(id, index, Default::default())
+            }
+            (Detail::List, Change::Remove(target))
+                if target.map_or(!panel.filtered(), |id| {
+                    panel.visible(id) && item(id).is_some()
+                }) =>
+            {
+                Detail::Remove(target)
+            }
+            (Detail::Remove(expected), Change::Confirm(target)) if *expected == target => {
+                self.recent
+                    .retain(|item| target.is_some_and(|id| item.id != id));
+                if let Some(id) = target {
+                    panel.results.remove(&id);
+                }
+                if self.recent.is_empty() {
+                    self.recent_panel = None;
+                    return;
+                }
+                Detail::List
+            }
+            _ => return,
+        };
+        panel.ticket = Arc::new(());
+        panel.input = Arc::new(());
+        panel.detail = detail;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn turn(text: &str) -> Turn {
+        Turn {
+            output: None,
+            question: "private question".into(),
+            attachment: Some(Attachment::Command("private attachment".into())),
+            reply: Reply {
+                text: text.into(),
+                model: None,
+                truncated: false,
+                usage: None,
+            },
+            formatted: Default::default(),
+        }
+    }
+
+    fn ticket(page: &PageState) -> Arc<()> {
+        page.recent_panel.as_ref().unwrap().ticket.clone()
+    }
+
+    #[test]
+    fn recent_search_only_uses_submitted_messages_and_never_changes_the_active_draft() {
+        let mut page = PageState::default();
+        page.evidence = "unsent initial evidence".into();
+        page.input_edited = true;
+        page.switch_away();
+        page.evidence = "original [7]".into();
+        page.turns = vec![turn("a result"), turn("another result")];
+        page.attachment = Some(Attachment::Command("unsent attachment".into()));
+        page.question = "unsent follow-up".into();
+        page.switch_away();
+        page.question = "active draft".into();
+        let mut panel = Panel::default();
+        for query in ["unsent", "active draft", ".*"] {
+            panel.filter(query.into(), &page.recent);
+            assert!(panel.results.is_empty() && panel.error.is_none());
+        }
+        for (query, snippet, index) in [
+            ("[7]", "Original input · original [7]", 0),
+            ("A ReSuLt", "Reply 1 · a result", 0),
+            ("result", "Reply 2 · another result", 1),
+            ("question", "Question 2 · private question", 1),
+            ("attachment", "Attachment 2 · private attachment", 1),
+        ] {
+            panel.filter(query.into(), &page.recent);
+            assert_eq!(panel.results.len(), 1);
+            assert_eq!(panel.results[&2].snippet, snippet);
+            assert_eq!(panel.results[&2].index, index);
+        }
+        panel.filter("x".repeat(1025), &page.recent);
+        assert!(panel.error.is_some() && panel.results.is_empty());
+        assert_eq!(page.question, "active draft");
+    }
+
+    #[test]
+    fn recent_filter_invalidates_old_rows_and_survives_navigation_and_removal() {
+        let mut page = PageState::default();
+        page.turns.push(turn("other"));
+        page.switch_away();
+        page.turns = vec![turn("first"), turn("second")];
+        page.switch_away();
+        page.recent_panel = Some(Box::default());
+        let input = page.recent_panel.as_ref().unwrap().input.clone();
+        let old = ticket(&page);
+        for query in ["f", "first"] {
+            page.recent_action(input.clone(), Change::Filter(query.into()));
+        }
+        page.recent_action(old, Change::Preview(2));
+        for action in [
+            Change::Resume(1),
+            Change::Remove(None),
+            Change::Remove(Some(1)),
+            Change::Preview(1),
+        ] {
+            page.recent_action(ticket(&page), action);
+            assert!(matches!(
+                page.recent_panel.as_ref().unwrap().detail,
+                Detail::List
+            ));
+        }
+        page.recent_action(ticket(&page), Change::Preview(2));
+        assert!(matches!(
+            page.recent_panel.as_ref().unwrap().detail,
+            Detail::Preview(2, 0, _)
+        ));
+        page.recent_action(ticket(&page), Change::List);
+        page.recent_action(input, Change::Filter("late".into()));
+        page.recent_action(ticket(&page), Change::Remove(Some(2)));
+        page.recent_action(ticket(&page), Change::Confirm(Some(2)));
+        let panel = page.recent_panel.as_ref().unwrap();
+        assert_eq!(panel.query, "first");
+        assert!(panel.results.is_empty() && !panel.visible(1));
+        page.recent_action(panel.input.clone(), Change::Filter(String::new()));
+        assert!(page.recent_panel.as_ref().unwrap().visible(1));
+        assert_eq!(page.recent.len(), 1);
+    }
+
+    #[test]
+    fn a_quote_only_includes_the_visible_answer_and_never_replaces_a_staged_attachment() {
+        let mut page = PageState::default();
+        page.prefs.model = "original/router".into();
+        page.turns = vec![turn("other reply"), turn("quoted\r\nreply")];
+        page.question = "private draft".into();
+        page.switch_away();
+        let server: openrouter::webui::Server = serde_json::from_value(serde_json::json!({
+            "name":"Lab", "address":"https://chat.example/", "revision": 1
+        }))
+        .unwrap();
+        page.use_server(openrouter::webui::Profile {
+            server: server.clone(),
+            preferred: Some("local:latest".into()),
+        });
+        page.turns.push(turn("active reply"));
+        page.question = "current question".into();
+        page.pane = Some((4, 6));
+        page.recent_panel = Some(Box::default());
+        let list = ticket(&page);
+        page.recent_action(list.clone(), Change::Preview(1));
+        let view = ticket(&page);
+        page.recent_action(list, Change::Attach(1));
+        page.recent_action(view.clone(), Change::Attach(2));
+        assert!(page.attachment.is_none());
+        page.recent_action(view.clone(), Change::Step(true));
+        assert!(Arc::ptr_eq(&view, &ticket(&page)));
+        page.recent_action(view.clone(), Change::Step(false));
+        let first = ticket(&page);
+        page.recent_action(view, Change::Attach(1));
+        assert!(page.attachment.is_none());
+        page.recent_action(first.clone(), Change::Step(false));
+        assert!(Arc::ptr_eq(&first, &ticket(&page)));
+        page.recent_action(first, Change::Attach(1));
+        assert_eq!(page.draft_text(), "other reply");
+        page.detach();
+        page.recent_panel = Some(Box::default());
+        page.recent_action(ticket(&page), Change::Preview(1));
+        page.recent_action(ticket(&page), Change::Step(false));
+        page.recent_action(ticket(&page), Change::Step(true));
+        let view = ticket(&page);
+        page.attachment = Some(Attachment::Command("already staged".into()));
+        page.recent_action(view.clone(), Change::Attach(1));
+        assert_eq!(page.draft_text(), "already staged");
+        page.detach();
+        page.recent_action(view, Change::Attach(1));
+        assert!(page.recent_panel.is_none() && page.bound_to(4, 6));
+        assert_eq!(page.turns[0].reply.text, "active reply");
+        assert_eq!(page.question, "current question");
+        assert_eq!(page.draft_text(), "quoted\rreply");
+        assert_eq!(page.server(), Some(&server));
+        assert_eq!(page.selected_model(), "local:latest");
+        assert_eq!(
+            page.recent[0].draft.as_ref().unwrap().question,
+            "private draft"
+        );
+    }
+
+    #[test]
+    fn only_the_current_confirmation_can_remove_the_requested_entry() {
+        let mut page = PageState::default();
+        for question in ["first", "second"] {
+            page.question = question.into();
+            page.switch_away();
+        }
+        page.question = "current".into();
+        page.recent_panel = Some(Box::default());
+        let list = ticket(&page);
+        page.recent_action(list.clone(), Change::Preview(1));
+        assert!(Arc::ptr_eq(&list, &ticket(&page)), "no reply to preview");
+        page.recent_action(list.clone(), Change::Remove(Some(1)));
+        let confirm = ticket(&page);
+        page.recent_action(list, Change::Confirm(Some(1)));
+        page.recent_action(confirm.clone(), Change::Confirm(None));
+        page.recent_action(confirm.clone(), Change::Confirm(Some(2)));
+        assert_eq!(page.recent.len(), 2);
+        page.recent_action(confirm, Change::Confirm(Some(1)));
+        assert_eq!(page.recent.len(), 1);
+        assert_eq!(page.recent[0].id, 2);
+        page.recent_action(ticket(&page), Change::Remove(None));
+        page.recent_action(ticket(&page), Change::Confirm(None));
+        assert!(page.recent.is_empty() && page.recent_panel.is_none());
+        assert_eq!(page.question, "current");
+    }
+
+    #[test]
+    fn switching_keeps_edits_and_unfinished_redactions_but_drops_untouched_captures() {
+        let mut page = PageState::default();
+        page.task = Some(Task::Viewport);
+        page.set_evidence(Ok("private original".into()));
+        page.command = Some(command::Line::Omitted(Zeroizing::new(
+            "private command".into(),
+        )));
+        page.switch_away();
+        assert!(page.recent.is_empty() && page.command.is_none());
+
+        page.redact(redaction::Edit::Toggle);
+        page.redact(redaction::Edit::Find("private".into()));
+        page.redact(redaction::Edit::Apply);
+        page.switch_away();
+        let id = page.recent[0].id;
+        assert!(page.recent[0].label().contains("Draft"));
+        assert!(!page.recent[0].label().contains("original"));
+        page.set_evidence(Ok("different".into()));
+        page.resume(id);
+        page.redact(redaction::Edit::Undo);
+        assert_eq!(page.evidence, "[redacted] original");
+        page.redact(redaction::Edit::Find("original".into()));
+        page.switch_away();
+        assert!(!page.redaction_pending());
+        page.resume(page.recent[0].id);
+        assert!(page.redaction_pending());
+        page.redact(redaction::Edit::Apply);
+        assert_eq!(page.evidence, "[redacted] [redacted]");
+    }
+
+    #[test]
+    fn the_eight_entry_limit_applies_to_drafts_and_stale_ids_cannot_replace_work() {
+        let mut page = PageState::default();
+        for n in 1..=9 {
+            page.question = format!("private question {n}");
+            page.switch_away();
+        }
+        assert_eq!(page.recent.len(), 8);
+        assert!(
+            page.recent
+                .iter()
+                .all(|item| !item.label().contains("private"))
+        );
+        page.question = "current".into();
+        page.resume(1);
+        assert_eq!(page.question, "current");
+        page.resume(2);
+        assert_eq!(page.question, "private question 2");
+        assert_eq!(page.recent.len(), 8);
+        page.resume(page.recent[0].id);
+        assert_eq!(page.question, "current");
+    }
+}

@@ -7,7 +7,10 @@ use serde_json::Value;
 use std::{
     collections::VecDeque,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tokio::sync::Notify;
@@ -284,6 +287,8 @@ struct State {
 #[derive(Debug)]
 struct CommandWatch {
     generation: u64,
+    reviewed_input: Option<ReviewedInput>,
+    reviewed_results: VecDeque<(PromptToken, CommandLink)>,
     output: OutputWatch,
     find: MatchWatch,
     quiet_deadline: Option<tokio::time::Instant>,
@@ -306,6 +311,16 @@ pub struct PromptToken {
     serial: u64,
 }
 
+/// A local observation of one insertion. A start marker alone cannot establish
+/// which command actually ran. Only completion checks the line's digest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReviewedCommand {
+    AwaitingStart,
+    AwaitingCompletion,
+    Completed(CommandLink),
+    Unmatched,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShellPrompt {
     Unverified,
@@ -319,6 +334,8 @@ impl CommandWatch {
     fn new(generation: u64) -> Self {
         Self {
             generation,
+            reviewed_input: None,
+            reviewed_results: VecDeque::new(),
             output: OutputWatch::new(generation),
             find: MatchWatch {
                 generation,
@@ -336,6 +353,8 @@ impl CommandWatch {
     fn reset(&mut self) {
         self.armed = None;
         self.running = None;
+        self.reviewed_input = None;
+        self.reviewed_results.clear();
         // Resetting the terminal drops its capture while the shell command can keep running.
         self.prompt = if self.prompt_command.is_some() {
             ShellPrompt::InUse
@@ -353,6 +372,11 @@ impl CommandWatch {
             return;
         }
         self.saw_markers = true;
+        // Only the first command starting at the claimed prompt can match.
+        // A redraw or cancellation must not carry this over to a later prompt.
+        if !matches!(marker, MarkEndOfInputAndStartOfOutput { .. }) {
+            self.reviewed_input = None;
+        }
         if let Some(command) = &self.prompt_command {
             if command.ended_by(marker) {
                 self.prompt_command = None;
@@ -407,7 +431,19 @@ impl PromptCommand {
 }
 
 #[derive(Debug)]
+struct ReviewedInput {
+    prompt: PromptToken,
+    digest: [u8; 32],
+}
+
+fn command_digest(line: &str) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(line.as_bytes()).into()
+}
+
+#[derive(Debug)]
 struct RunningCommand {
+    reviewed: Option<ReviewedInput>,
     /// Keep a fixed-size identity even if the shell supplies a large OSC 133 aid.
     aid: Option<[u8; 32]>,
     started: Instant,
@@ -439,6 +475,7 @@ pub struct Events {
     state: Arc<Mutex<State>>,
     changed: Arc<Notify>,
     activity_changed: Arc<Notify>,
+    review_changed: Arc<AtomicBool>,
 }
 impl Events {
     pub(crate) fn with_group_prompt_pattern(pattern: Option<GroupPromptPattern>) -> Self {
@@ -449,6 +486,7 @@ impl Events {
             })),
             changed: Arc::new(Notify::new()),
             activity_changed: Arc::new(Notify::new()),
+            review_changed: Arc::default(),
         }
     }
 
@@ -909,17 +947,84 @@ impl Events {
     }
 
     pub(crate) fn claim_shell_prompt(&self, token: PromptToken) -> bool {
+        self.claim_prompt(token, None)
+    }
+
+    pub(crate) fn claim_reviewed_prompt(&self, token: PromptToken, text: &str) -> bool {
+        self.claim_prompt(
+            token,
+            Some(ReviewedInput {
+                prompt: token,
+                digest: command_digest(text),
+            }),
+        )
+    }
+
+    fn claim_prompt(&self, token: PromptToken, reviewed: Option<ReviewedInput>) -> bool {
         let mut state = self.state.lock().unwrap();
         let Some(watch) = &mut state.command_watch else {
             return false;
         };
         if watch.prompt_command.is_some()
+            || (reviewed.is_some() && watch.prompt != ShellPrompt::Ready(token))
             || !matches!(watch.prompt, ShellPrompt::Ready(current) | ShellPrompt::Matched(current) if current == token)
         {
             return false;
         }
         watch.prompt = ShellPrompt::InUse;
+        watch.reviewed_input = reviewed;
         true
+    }
+
+    /// Local navigation only. The caller must still resolve the capture in
+    /// this pane's current history. No input or digest enters the event journal.
+    pub fn reviewed_command(&self, prompt: PromptToken) -> ReviewedCommand {
+        let state = self.state.lock().unwrap();
+        let Some(watch) = &state.command_watch else {
+            return ReviewedCommand::Unmatched;
+        };
+        if watch
+            .reviewed_input
+            .as_ref()
+            .is_some_and(|input| input.prompt == prompt)
+        {
+            return ReviewedCommand::AwaitingStart;
+        }
+        if let Some(running) = &watch.running
+            && running.linkable
+            && running
+                .reviewed
+                .as_ref()
+                .is_some_and(|input| input.prompt == prompt)
+        {
+            return ReviewedCommand::AwaitingCompletion;
+        }
+        watch
+            .reviewed_results
+            .iter()
+            .rev()
+            .find_map(|(token, link)| {
+                (*token == prompt).then_some(ReviewedCommand::Completed(*link))
+            })
+            .unwrap_or(ReviewedCommand::Unmatched)
+    }
+
+    pub fn reviewed_result(&self, prompt: PromptToken) -> Option<CommandLink> {
+        match self.reviewed_command(prompt) {
+            ReviewedCommand::Completed(link) => Some(link),
+            _ => None,
+        }
+    }
+
+    // The parser sees OSC 133 before the corresponding frame is readable.
+    // Coalesce changes and refresh the owning window only after publication.
+    pub(crate) fn publish_review_change(&self) {
+        if self.review_changed.load(Ordering::Relaxed)
+            && self.review_changed.swap(false, Ordering::Relaxed)
+            && let Some((_, _, inbox)) = &self.state.lock().unwrap().inbox
+        {
+            inbox.refresh();
+        }
     }
 
     pub(crate) fn observe_group_command(
@@ -1152,6 +1257,12 @@ impl Events {
                 .send(Err("terminal reset before command completion"));
         }
         if let Some(watch) = &mut state.command_watch {
+            if watch.reviewed_input.is_some()
+                || !watch.reviewed_results.is_empty()
+                || watch.running.as_ref().is_some_and(|r| r.reviewed.is_some())
+            {
+                self.review_changed.store(true, Ordering::Relaxed);
+            }
             watch.reset();
         }
         state.refresh_watch(previous);
@@ -1220,7 +1331,7 @@ impl Events {
             marker,
             completed
                 .filter(|ended| ended.had_output_start)
-                .map(|ended| ended.command.id),
+                .map(|ended| (ended.command.id, ended.command.command.as_deref())),
             now,
         );
     }
@@ -1232,14 +1343,19 @@ impl Events {
         completed: Option<u64>,
         now: Instant,
     ) {
-        self.process_semantic_prompt(self.state.lock().unwrap(), marker, completed, now);
+        self.process_semantic_prompt(
+            self.state.lock().unwrap(),
+            marker,
+            completed.map(|id| (id, None)),
+            now,
+        );
     }
 
     fn process_semantic_prompt(
         &self,
         mut state: std::sync::MutexGuard<'_, State>,
         marker: &wezterm_term::FinalTermSemanticPrompt,
-        completed: Option<u64>,
+        completed: Option<(u64, Option<&str>)>,
         now: Instant,
     ) {
         use wezterm_term::FinalTermSemanticPrompt::*;
@@ -1253,9 +1369,15 @@ impl Events {
         let Some(watch) = command_watch else {
             return;
         };
+        if watch.reviewed_input.is_some()
+            || watch.running.as_ref().is_some_and(|r| r.reviewed.is_some())
+        {
+            self.review_changed.store(true, Ordering::Relaxed);
+        }
         watch.observe_prompt(marker, next_prompt);
         let (aid, exit_code) = match marker {
             MarkEndOfInputAndStartOfOutput { aid, .. } => {
+                let reviewed = watch.reviewed_input.take();
                 if matches!(watch.armed, Some(ManualCommandWatch::Running(_))) {
                     watch.armed = None;
                 }
@@ -1265,6 +1387,7 @@ impl Events {
                     running.linkable = false;
                 } else {
                     watch.running = Some(RunningCommand {
+                        reviewed,
                         aid: application_id(aid.as_deref()),
                         started: now,
                         linkable: true,
@@ -1306,10 +1429,21 @@ impl Events {
         };
         let command = completed
             .filter(|_| running.linkable)
-            .map(|id| CommandLink {
+            .map(|(id, _)| CommandLink {
                 generation: watch.generation,
                 id,
             });
+        if let (Some(input), Some(link), Some((_, Some(line)))) =
+            (&running.reviewed, command, completed)
+            && command_digest(line) == input.digest
+        {
+            // Match the terminal's maximum history depth without retaining
+            // copies of the commands or their output.
+            if watch.reviewed_results.len() >= 64 {
+                watch.reviewed_results.pop_front();
+            }
+            watch.reviewed_results.push_back((input.prompt, link));
+        }
         let elapsed = now.saturating_duration_since(running.started);
         let automatic = notify_long_commands && elapsed >= LONG_COMMAND_THRESHOLD;
         watch.running = None;

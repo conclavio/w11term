@@ -112,6 +112,7 @@ struct State {
     selection: bool,
     profile_editor: Option<u64>,
     history_page: Option<u64>,
+    analysis: Option<AnalysisTarget>,
     switcher: bool,
     grid: Option<Grid>,
     search: bool,
@@ -229,9 +230,27 @@ pub enum TabSidebarWidth {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InView {
+    Open,
+    CopyCommand,
+    CopyOutput,
+}
+
+impl InView {
+    pub fn action(self) -> Action {
+        match self {
+            Self::Open => Action::InspectCommand,
+            Self::CopyCommand => Action::CopyCommandInView,
+            Self::CopyOutput => Action::CopyCommandOutputInView,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MarkAction {
     Toggle,
     Bookmark(bool),
+    CommandOutput(bool),
     Failed(bool),
 }
 
@@ -242,11 +261,29 @@ impl MarkAction {
                 .bookmark_target()
                 .map(Command::ToggleScrollbackBookmark),
             Self::Bookmark(older) => frame.adjacent_bookmark(older).map(Command::ScrollViewport),
+            Self::CommandOutput(older) => frame
+                .adjacent_command_output(older)
+                .map(Command::ScrollViewport),
             Self::Failed(older) => frame
                 .adjacent_failed_command(older)
                 .map(|(view, row)| view.scroll_to(Some(row))),
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AnalysisTarget {
+    pub tab: u64,
+    pub sequence: u64,
+    pub open: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AnalysisKey {
+    Find,
+    Next,
+    Previous,
+    Close,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -268,6 +305,7 @@ pub enum Shortcut {
     CaretPresentationChanged,
     DrawerFocusChanged,
     SubmitSessionSearch(u64, u64, u64),
+    AnalysisSearch(AnalysisTarget, AnalysisKey),
     SubmitHealthLog(u64, LogNavigation),
     SubmitFileLog(u64, u64, u64, LogNavigation), // pane, generation, preview, action
     StepFilePreview(u64, u64, u64, bool),        // pane, generation, preview, forward
@@ -313,6 +351,7 @@ pub enum Shortcut {
     ClearSelection,
     ClearScrollback,
     ScrollMark(MarkAction),
+    CommandInView(InView, Option<w11term::events::CommandLink>),
     FindBookmark,
     FindWindowBookmarks,
     Zoom(i32),
@@ -797,13 +836,36 @@ impl KeyboardBridge {
         format!("{}-scrollback-find", self.bootstrap)
     }
 
+    pub fn set_analysis_search(&self, target: Option<AnalysisTarget>) {
+        let _native = self.scope.enter();
+        let watch = with_input_mut(|input| {
+            let state = input.as_mut()?;
+            if state.analysis == target {
+                return None;
+            }
+            state.analysis = target;
+            if !state.search {
+                state.find_field_focused = false;
+            }
+            Some(state.watch_find())
+        });
+        if let Some(watch) = watch {
+            self.watch_find(watch);
+        }
+    }
+
     pub fn set_search(&self, visible: bool) {
         let _native = self.scope.enter();
-        with_input(|i| {
-            if let Some(s) = i.borrow_mut().as_mut() {
-                s.set_search(visible);
-            }
+        let watch = with_input_mut(|input| {
+            let Some(state) = input else { return false };
+            state.set_search(visible);
+            state.watch_find()
         });
+        self.watch_find(watch);
+        ime::sync_context();
+    }
+
+    fn watch_find(&self, visible: bool) {
         // Only the Find edit owns history arrows. The adjacent options and
         // other WinUI controls keep their normal keyboard navigation.
         if !visible {
@@ -825,10 +887,9 @@ impl KeyboardBridge {
                 }
             }) {
                 Ok(watch) => *self.find_watch.borrow_mut() = Some(watch),
-                Err(error) => log::warn!("Tracking scrollback Find focus: {error}"),
+                Err(error) => log::warn!("Tracking Find focus: {error}"),
             }
         }
-        ime::sync_context();
     }
     pub fn set_picker(&self, stage: Option<PickerStage>) {
         let _native = self.scope.enter();
@@ -1661,6 +1722,7 @@ impl State {
             selection: false,
             profile_editor: None,
             history_page: None,
+            analysis: None,
             switcher: false,
             grid: None,
             search: false,
@@ -1745,6 +1807,10 @@ impl State {
             && self.local_mode.is_none()
     }
 
+    fn watch_find(&self) -> bool {
+        self.search || self.analysis.is_some_and(|target| target.open)
+    }
+
     fn set_search(&mut self, visible: bool) {
         if self.search == visible {
             return;
@@ -1803,11 +1869,31 @@ impl State {
         vk: u32,
         mods: KeyModifiers,
     ) -> bool {
-        if let Some(focused) = self.focused_field
-            && message.message == WM_KEYDOWN
-            && let Some(shortcut) = self
-                .search_field
+        if message.message != WM_KEYDOWN {
+            return false;
+        }
+        let shortcut = if let Some(focused) = self.focused_field {
+            self.search_field
                 .and_then(|field| field.shortcut(focused, vk, mods))
+        } else if let Some(target) = self.analysis.filter(|target| {
+            target.open && self.find_field_focused && self.target.is_none() && !self.modal
+        }) {
+            match (vk, mods) {
+                (0x0d, KeyModifiers::NONE) => {
+                    Some(Shortcut::AnalysisSearch(target, AnalysisKey::Next))
+                }
+                (0x0d, KeyModifiers::SHIFT) => {
+                    Some(Shortcut::AnalysisSearch(target, AnalysisKey::Previous))
+                }
+                (0x1b, KeyModifiers::NONE) => {
+                    Some(Shortcut::AnalysisSearch(target, AnalysisKey::Close))
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+        if let Some(shortcut) = shortcut
             && !ime::native_composing(message.hwnd)
         {
             self.local_held.insert(slot, false);
@@ -2479,6 +2565,22 @@ impl State {
                         Action::TestConnection => Shortcut::TestConnection(Some(id)),
                         _ => Shortcut::from(action),
                     })
+            } else if let Some(target) = self.analysis.filter(|_| {
+                self.target.is_none() && !self.drawer_focused && !self.search_field_owns_keys()
+            }) {
+                self.keymap
+                    .resolve_in_find(vk, mods, right_alt)
+                    .and_then(|action| {
+                        let key = match action {
+                            Action::Find => AnalysisKey::Find,
+                            Action::FindNext if target.open => AnalysisKey::Next,
+                            Action::FindPrevious if target.open => AnalysisKey::Previous,
+                            Action::FindNext | Action::FindPrevious => return None,
+                            other => return Some(Shortcut::from(other)),
+                        };
+                        (!ime::native_composing(message.hwnd))
+                            .then_some(Shortcut::AnalysisSearch(target, key))
+                    })
             } else if let Some(page) = self.history_page.filter(|_| {
                 self.target.is_none() && !self.drawer_focused && !self.search_field_owns_keys()
             }) {
@@ -2616,7 +2718,13 @@ impl State {
                             repeat: Some((mods, direction)),
                         });
                     }
-                    if let Shortcut::ScrollMark(action) = shortcut {
+                    if let Shortcut::CommandInView(operation, _) = shortcut {
+                        if let Some(target) = &self.target
+                            && let Some(link) = target.frames.load().command_in_view()
+                        {
+                            (self.shortcut)(Shortcut::CommandInView(operation, Some(link)));
+                        }
+                    } else if let Shortcut::ScrollMark(action) = shortcut {
                         // Bind the mark and screen to the pane that owned the keydown.
                         if let Some(target) = &self.target
                             && let Some(command) = action.command(&target.frames.load())
@@ -3007,9 +3115,14 @@ impl From<Action> for Shortcut {
             Action::FindClosedTab => Self::FindClosedTab,
             Action::FindClosedPane => Self::FindClosedPane,
             Action::FindCommandHistory => Self::FindCommandHistory,
+            Action::InspectCommand => Self::CommandInView(InView::Open, None),
+            Action::CopyCommandInView => Self::CommandInView(InView::CopyCommand, None),
+            Action::CopyCommandOutputInView => Self::CommandInView(InView::CopyOutput, None),
             Action::ToggleBookmark => Self::ScrollMark(MarkAction::Toggle),
             Action::PreviousBookmark => Self::ScrollMark(MarkAction::Bookmark(true)),
             Action::NextBookmark => Self::ScrollMark(MarkAction::Bookmark(false)),
+            Action::PreviousCommandOutput => Self::ScrollMark(MarkAction::CommandOutput(true)),
+            Action::NextCommandOutput => Self::ScrollMark(MarkAction::CommandOutput(false)),
             Action::PreviousFailedCommand => Self::ScrollMark(MarkAction::Failed(true)),
             Action::NextFailedCommand => Self::ScrollMark(MarkAction::Failed(false)),
             Action::FindBookmark => Self::FindBookmark,
@@ -3433,6 +3546,63 @@ mod tests {
         assert!(state.handle(&find_key(WM_KEYUP, 0x71, 0x3c, false)));
         assert_eq!(*actions.borrow(), [Shortcut::FindMark]);
         assert!(input.try_recv().is_err());
+    }
+
+    #[test]
+    fn analysis_find_routes_only_bound_keys_and_the_focused_edit() {
+        let _scope = WindowScope::default().enter();
+        let _keys = preserve_keyboard_state();
+        unsafe { SetKeyboardState(&[0; 256]).unwrap() };
+        let closed = AnalysisTarget {
+            tab: 9,
+            sequence: 12,
+            open: false,
+        };
+        let open = AnalysisTarget {
+            sequence: 13,
+            open: true,
+            ..closed
+        };
+        let actions = std::rc::Rc::new(RefCell::new(Vec::new()));
+        let seen = actions.clone();
+        let mut bindings = Shortcuts::default();
+        for (action, chord) in [(Action::Find, "F1"), (Action::FindPrevious, "F2")] {
+            bindings.set(action, Some(chord.parse().unwrap())).unwrap();
+        }
+        let mut state = State {
+            analysis: Some(closed),
+            keymap: bindings.keymap().unwrap(),
+            ..State::new(move |s| seen.borrow_mut().push(s))
+        };
+        assert!(!state.watch_find());
+        assert!(!state.handle(&find_key(WM_KEYDOWN, 0x71, 0x3c, false)));
+        assert!(state.handle(&find_key(WM_KEYDOWN, 0x70, 0x3b, false)));
+        assert!(state.handle(&find_key(WM_KEYUP, 0x70, 0x3b, false)));
+        state.analysis = Some(open);
+        assert!(state.watch_find() && !state.search);
+        assert!(state.handle(&find_key(WM_KEYDOWN, 0x71, 0x3c, false)));
+        assert!(state.handle(&find_key(WM_KEYUP, 0x71, 0x3c, false)));
+        let enter = find_key(WM_KEYDOWN, 0x0d, 0x1c, false);
+        let slot = KeySlot::Virtual(0x0d);
+        assert!(!state.submit_focused_field(&enter, slot, 0x0d, KeyModifiers::SHIFT));
+        state.find_field_focused = true;
+        assert!(!state.submit_focused_field(&enter, slot, 0x0d, KeyModifiers::CTRL));
+        assert!(state.submit_focused_field(&enter, slot, 0x0d, KeyModifiers::SHIFT));
+        assert!(state.handle(&find_key(WM_KEYUP, 0x0d, 0x1c, false)));
+        assert!(state.handle(&find_key(WM_KEYDOWN, 0x1b, 1, false)));
+        state.analysis = None;
+        assert!(state.handle(&find_key(WM_KEYDOWN, 0x1b, 1, true)));
+        assert!(state.handle(&find_key(WM_CHAR, 0x1b, 1, false)));
+        assert!(state.handle(&find_key(WM_KEYUP, 0x1b, 1, false)));
+        assert_eq!(
+            *actions.borrow(),
+            [
+                Shortcut::AnalysisSearch(closed, AnalysisKey::Find),
+                Shortcut::AnalysisSearch(open, AnalysisKey::Previous),
+                Shortcut::AnalysisSearch(open, AnalysisKey::Previous),
+                Shortcut::AnalysisSearch(open, AnalysisKey::Close),
+            ]
+        );
     }
 
     #[test]

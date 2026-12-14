@@ -1,7 +1,7 @@
 use super::{Action as GroupAction, WatchComparison, *};
 use w11term::ssh::health::group::watch::evidence::HostHistoryComparison;
 use w11term::ssh::health::group::watch::evidence::comparison::{
-    ArchiveSide, HostEvidenceFilter, HostSort,
+    ArchiveSide, HostEvidenceFilter, HostSort, WatchReview,
 };
 
 mod export;
@@ -149,7 +149,9 @@ impl WatchPair {
                         inspect::Request::Watch(side, inspect::Target::Repeat) => {
                             !export_idle || !self.active_comparison().has_embedded_baseline(*side)
                         }
-                        inspect::Request::HostHistory(_) => !export_idle,
+                        inspect::Request::HostHistory(_) | inspect::Request::Chart(_) => {
+                            !export_idle
+                        }
                         _ => false,
                     }
             }
@@ -215,10 +217,61 @@ impl WatchPair {
         self.inspection.can_open() && self.policy.waiting.is_none() && !self.rows.is_empty()
     }
 
-    pub(super) fn review_evidence(&self, revision: u64) -> Option<String> {
+    pub(super) fn reviewed_chart(
+        &self,
+        source: &std::sync::Weak<WatchComparison>,
+    ) -> Option<WatchPoint> {
+        if self.policy.waiting.is_some()
+            || !source.ptr_eq(&Arc::downgrade(self.active_comparison()))
+        {
+            return None;
+        }
+        self.inspection.chart().map(history::Pair::point)
+    }
+
+    pub(super) fn reading(&self, point: WatchPoint, withheld: [bool; 2]) -> Option<String> {
+        let chart = self.inspection.chart()?;
+        (chart.point() == point).then(|| chart.reading(withheld))
+    }
+
+    pub(super) fn accepts_link(&self, source: &std::sync::Weak<WatchComparison>) -> bool {
+        self.inspection.can_open()
+            && self.policy.waiting.is_none()
+            && source.ptr_eq(&Arc::downgrade(self.active_comparison()))
+    }
+
+    pub(super) fn reviewed_link(
+        &mut self,
+        visit: &Arc<()>,
+        location: WatchLocation,
+        ctx: &ComponentContext<TerminalApp>,
+    ) {
+        let request = match location {
+            WatchLocation::Chart(point) => inspect::Request::Chart(point),
+            WatchLocation::Round(side, location) => {
+                inspect::Request::Watch(side, inspect::Target::Inspect(Some(location.into())))
+            }
+            WatchLocation::History(host) => inspect::Request::HostHistory(host),
+        };
+        self.inspect(
+            InspectAction::Open(visit.clone(), request),
+            visit,
+            true,
+            ctx,
+        );
+    }
+
+    pub(super) fn review_evidence(&self, revision: u64) -> Option<WatchReview> {
         (self.rows_revision == revision && self.can_review()).then(|| {
-            self.active_comparison()
-                .review_evidence(&self.rows, self.show_peaks)
+            self.active_comparison().watch_review(
+                watch_evidence::HostSelection {
+                    indices: &self.rows,
+                    query: &self.host_query,
+                    evidence: self.evidence_filter,
+                    sort: self.host_sort,
+                },
+                self.show_peaks,
+            )
         })
     }
 

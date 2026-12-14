@@ -451,6 +451,10 @@ impl TerminalApp {
     }
 
     pub(in crate::app::health::inventory) fn copy_health_log_entry(&mut self, visit: &Arc<()>) {
+        if let Some(source) = &mut self.health.sftp_review {
+            source.copy_entry(visit);
+            return;
+        }
         if let Some(saved::ViewState::Log(state)) = &mut self.health.saved {
             state.copy_entry(visit);
             return;

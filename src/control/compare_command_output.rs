@@ -2,7 +2,7 @@
 //! new output or including the command or its text in the control response.
 use super::*;
 use crate::events::CommandLink;
-use crate::sftp::{comparison_lines, first_text_difference};
+use crate::sftp::{ComparisonArchive, PaneTextSide, TextComparison, comparison_lines};
 use wezterm_term::CompletedCommand;
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -10,6 +10,15 @@ use wezterm_term::CompletedCommand;
 pub enum CommandOutputReference {
     Previous,
     PreviousSuccess,
+    File {
+        path: PathBuf,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_exit_code: Option<i32>,
+    },
+    Comparison {
+        path: PathBuf,
+        side: PaneTextSide,
+    },
     Capture {
         pane: NonZeroU64,
         connection_generation: u64,
@@ -26,6 +35,10 @@ pub struct CommandOutputComparison {
     pub against: CommandOutputReference,
     #[serde(default)]
     pub ignore_line_endings: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ignore_timestamps: bool,
+    #[serde(default)]
+    pub output_only: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub save_comparison: Option<PathBuf>,
 }
@@ -57,31 +70,82 @@ impl Capture {
     }
 }
 
+enum Reference {
+    Live(Capture),
+    Saved(ComparisonArchive, PaneTextSide),
+    File(String, Option<i32>),
+}
+
 fn compare(
-    before: Capture,
+    before: Reference,
     after: Capture,
-    ignore_endings: bool,
+    options: TextComparison,
+    output_only: bool,
     save: Option<PathBuf>,
 ) -> Result<Value> {
-    let left = before.output()?;
     let right = after.output()?;
-    let first = first_text_difference(left, right, ignore_endings);
-    let same_exit = before.entry.exit_code == after.entry.exit_code;
+    let (left, details, same_exit) = match &before {
+        Reference::File(text, code) => {
+            let details = json!({
+                "kind": "file", "exit_code": code,
+                "bytes": text.len(), "lines": comparison_lines(text).count(),
+            });
+            (
+                text.as_str(),
+                details,
+                code.map(|expected| Some(expected) == after.entry.exit_code),
+            )
+        }
+        Reference::Live(capture) => {
+            let text = capture.output()?;
+            (
+                text,
+                capture.summary(text),
+                Some(capture.entry.exit_code == after.entry.exit_code),
+            )
+        }
+        Reference::Saved(pair, side) => {
+            let (text, code) = pair.command_side(*side)?;
+            let same_exit = pair
+                .command_exit_codes()
+                .map(|_| code == after.entry.exit_code);
+            ensure!(
+                output_only || same_exit.is_some(),
+                "This comparison has no recorded exit codes. Use --output-only to compare text alone"
+            );
+            let details = json!({
+                "kind": "comparison", "side": side, "exit_code": code,
+                "bytes": text.len(), "lines": comparison_lines(text).count(),
+            });
+            (text, details, same_exit)
+        }
+    };
+    let first = options.first_difference(left, right);
     let mut report = json!({
-        "matches": first.is_none() && same_exit,
+        "matches": first.is_none() && (output_only || same_exit == Some(true)),
         "output_matches": first.is_none(),
         "exit_codes_match": same_exit,
+        "exit_codes_compared": !output_only,
         "first_difference": first,
-        "ignore_line_endings": ignore_endings,
-        "before": before.summary(left),
+        "ignore_line_endings": options.ignore_line_endings,
+        "ignore_timestamps": options.ignore_timestamps,
+        "exact_output_matches": left == right,
+        "before": details,
         "after": after.summary(right),
     });
     if let Some(path) = save {
         crate::ssh::triage::diagnostic_destination(&path, "command comparison")?;
-        let archive = crate::sftp::ComparisonArchive::command_output(
-            (before.pane, before.generation, &before.entry),
-            (after.pane, after.generation, &after.entry),
-        )?;
+        let current = (after.pane, after.generation, after.entry.as_ref());
+        let archive = match before {
+            Reference::Live(capture) => ComparisonArchive::command_output(
+                (capture.pane, capture.generation, &capture.entry),
+                current,
+            )?,
+            Reference::Saved(pair, side) => pair.compare_with_command(side, current)?,
+            Reference::File(text, code) => {
+                ComparisonArchive::command_with_file(text, code, current)?
+            }
+        };
         archive.save_new(&path)?;
         report["saved_comparison"] = json!(path);
     }
@@ -115,6 +179,30 @@ impl Registry {
         // Same-pane comparisons use one committed snapshot, even if the
         // selected command is about to roll out of the history ring.
         let before = match query.against {
+            CommandOutputReference::File {
+                path,
+                expected_exit_code,
+            } => {
+                ensure!(
+                    path.is_absolute(),
+                    "The reference file path must be absolute"
+                );
+                ensure!(
+                    query.output_only != expected_exit_code.is_some(),
+                    "For a file reference choose either --output-only or --expect-exit-code"
+                );
+                let text = tokio::task::spawn_blocking(move || {
+                    crate::sftp::local_preview_text(&path, &crate::sftp::TransferCancel::default())
+                })
+                .await??;
+                Reference::File(text, expected_exit_code)
+            }
+            CommandOutputReference::Comparison { path, side } => {
+                ensure!(path.is_absolute(), "The comparison path must be absolute");
+                let pair =
+                    tokio::task::spawn_blocking(move || ComparisonArchive::open(&path)).await??;
+                Reference::Saved(pair, side)
+            }
             CommandOutputReference::Capture {
                 pane: other,
                 connection_generation,
@@ -132,13 +220,13 @@ impl Registry {
                     self.retained_command(other, id.get(), connection_generation)
                         .await?
                 };
-                Capture {
+                Reference::Live(Capture {
                     pane: other,
                     generation: connection_generation,
                     entry,
-                }
+                })
             }
-            kind => {
+            kind @ (CommandOutputReference::Previous | CommandOutputReference::PreviousSuccess) => {
                 let success = matches!(kind, CommandOutputReference::PreviousSuccess);
                 let entry = frame
                     .previous_command_run(selected, success)
@@ -148,18 +236,22 @@ impl Registry {
                     } else {
                         "No previous run with the same command and directory is retained"
                     })?;
-                Capture {
+                Reference::Live(Capture {
                     pane,
                     generation,
                     entry,
-                }
+                })
             }
         };
         tokio::task::spawn_blocking(move || {
             compare(
                 before,
                 after,
-                query.ignore_line_endings,
+                TextComparison {
+                    ignore_line_endings: query.ignore_line_endings,
+                    ignore_timestamps: query.ignore_timestamps,
+                },
+                query.output_only,
                 query.save_comparison,
             )
         })

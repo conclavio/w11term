@@ -17,7 +17,7 @@ mod compare;
 pub mod oom;
 pub mod oom_bundle;
 pub(super) use archive::{ARCHIVE_FILE_LIMIT, ARCHIVE_KIND};
-pub use archive::{ComparisonArchive, TIMED_RECORDING_NAME};
+pub use archive::{ComparisonArchive, RECENT_HISTORY_NAME, TIMED_RECORDING_NAME};
 pub use compare::{
     Budgets, CheckReport, Comparison, DEFAULT_MIN_SAMPLES, DiskBudgets, DiskCheck, DiskPeakBudget,
     DiskPeakMetric, HistoryHeader, Measurement, MeasurementCheck, MemoryCheck, MemoryPeakBudget,

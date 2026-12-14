@@ -115,6 +115,7 @@ try {
     Type-Text 'after-right;'
     $null = Control @('wait-for-text','--pane',"$ssh",'--timeout','12','after-right;')
     Invoke-Button (Wait-Until 'tab menu' { Find-Element 'Tab menu' $button })
+    Expand-TabCategory 'Tabs'
     $null = Wait-Until 'right edge action disabled in the native menu' {
         $row = Find-Element $right $menu
         $row -and !$row.Current.IsEnabled
@@ -162,6 +163,7 @@ try {
     Wait-Strip 'Pinned: palette-ssh' 'Settings' 'Pinned: palette-ssh'
 
     Invoke-Button (Wait-Until 'tab menu to unpin the tab' { Find-Element 'Tab menu' $button })
+    Expand-TabCategory 'Tabs'
     Invoke-Button (Wait-Until 'Unpin tab menu item' { Find-Element 'Unpin tab' $menu })
     Wait-Strip 'palette-ssh' 'Settings' 'palette-ssh'
     Press-Key 0x71

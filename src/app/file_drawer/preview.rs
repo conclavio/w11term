@@ -1297,6 +1297,25 @@ impl FileDrawer {
             .capture_export(endpoint, kind)
     }
 
+    pub(super) fn take_log_review(
+        &mut self,
+        serial: u64,
+        page: Arc<crate::app::log_index::Page>,
+        number: std::num::NonZeroUsize,
+        timestamps: crate::app::log_text::TimestampFormat,
+        busy: bool,
+    ) -> Option<log_document::ReviewCapture> {
+        let capture = self
+            .preview
+            .as_mut()
+            .filter(|p| p.serial == serial)?
+            .log
+            .as_mut()?
+            .review_capture(page, number, timestamps, busy)?;
+        self.cancel_preview();
+        Some(capture)
+    }
+
     pub(super) fn copy_log_entry(&mut self, serial: u64, endpoint: &str) {
         if let Some(log) = self
             .preview

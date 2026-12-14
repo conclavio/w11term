@@ -16,7 +16,9 @@ mod batch;
 mod batch_budget;
 mod compare;
 mod processes;
+mod source;
 use flame_graph::Connection;
+pub(super) use source::Focus;
 
 pub enum Action {
     Open,
@@ -48,6 +50,7 @@ pub enum Action {
     ComparisonIntervalSelected(Arc<TriageComparison>, Option<usize>),
     ComparisonScope(Arc<TriageComparison>, Scope),
     Sample(usize),
+    BackToSample,
     LocalTimestamps(bool),
     Resource(usize),
     Finding(usize),
@@ -116,7 +119,7 @@ pub(super) struct Panel {
     sample: usize,
     original_timestamps: bool,
     resource: TriageResource,
-    evidence_line: Option<usize>,
+    evidence_line: Option<Focus>,
     status: Option<String>,
     pub(super) pending: Option<Arc<()>>,
     stop: Option<CaptureStop>,
@@ -147,6 +150,21 @@ fn endpoint(plan: &TriagePlan) -> String {
 }
 
 impl Panel {
+    pub(super) fn report_selection(&self) -> Option<(&Arc<TriageReport>, usize, Option<Focus>)> {
+        if !self.open {
+            return None;
+        }
+        Some((self.report_source()?, self.sample, self.evidence_line))
+    }
+
+    pub(super) fn report_source(&self) -> Option<&Arc<TriageReport>> {
+        let Content::Report { report, .. } = self.content.as_ref()? else {
+            return None;
+        };
+        (self.pending.is_none() && self.repeat.is_none() && self.comparison.is_none())
+            .then_some(report)
+    }
+
     pub(super) fn has_comparison_filter(&self) -> bool {
         self.open && self.comparison.is_some()
     }
@@ -183,9 +201,15 @@ impl Panel {
         &self,
         active: Option<Connection>,
         export_idle: bool,
+        attach: View,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         let idle = self.pending.is_none();
+        if let Some((report, index, Some(focus))) = self.report_selection()
+            && !matches!(focus, Focus::Finding(_))
+        {
+            return source::view(report, index, focus, attach, ctx);
+        }
         let send = |action: fn() -> Action| ctx.callback(move |_| message(action()));
         let button = |label: &str, enabled, action: fn() -> Action| {
             Button::new()
@@ -353,7 +377,7 @@ impl Panel {
                             }),
                         )),
                 ));
-                self.report_view(report, active, &mut fields, ctx);
+                self.report_view(report, active, attach, &mut fields, ctx);
             }
             (None, Some(Content::Batch(batch)), None) => {
                 fields.extend(batch::fields(batch, idle, ctx));
@@ -403,6 +427,7 @@ impl Panel {
         &self,
         report: &TriageReport,
         active: Option<Connection>,
+        attach: View,
         fields: &mut Vec<KeyedView>,
         ctx: &ViewContext<TerminalApp>,
     ) {
@@ -452,18 +477,24 @@ impl Panel {
         ));
         fields.push(KeyedView::new(
             "samples",
-            ComboBox::new()
-                .automation_name("Triage samples")
-                .items_source(
-                    collection
-                        .samples
-                        .iter()
-                        .map(|sample| format!("{} · {}", sample.id, status_label(sample.status))),
-                )
-                .selected_index(self.sample)
-                .on_selection_changed(ctx.callback(|index: Option<usize>| {
-                    index.map_or(Message::ControlIdle, |index| message(Action::Sample(index)))
-                })),
+            Grid::new()
+                .columns([GridLength::STAR, GridLength::Auto])
+                .column_spacing(4.0)
+                .children((
+                    ComboBox::new()
+                        .automation_name("Triage samples")
+                        .horizontal_alignment(HorizontalAlignment::Stretch)
+                        .items_source(collection.samples.iter().map(|sample| {
+                            format!("{} · {}", sample.id, status_label(sample.status))
+                        }))
+                        .selected_index(self.sample)
+                        .on_selection_changed(ctx.callback(|index: Option<usize>| {
+                            index.map_or(Message::ControlIdle, |index| {
+                                message(Action::Sample(index))
+                            })
+                        })),
+                    attach,
+                )),
         ));
         let Some((probe, sample)) = report
             .target
@@ -485,14 +516,9 @@ impl Panel {
                 |exit| format!("{} · Exit {exit}", status_label(sample.status)),
             ),
         ));
-        if let Some((line, text)) = self.evidence_line.and_then(|line| {
-            sample
-                .stdout
-                .text
-                .lines()
-                .nth(line.checked_sub(1)?)
-                .map(|text| (line, text))
-        }) {
+        if let Some(Focus::Finding(line)) = self.evidence_line
+            && let Some(text) = sample.stdout.text.lines().nth(line.saturating_sub(1))
+        {
             fields.push(detail(
                 "evidence-line",
                 format!("Evidence · {} output line {line}", sample.id),
@@ -684,7 +710,12 @@ impl TerminalApp {
         } else {
             (self.workspace_width() * 0.4).clamp(265.0, 520.0)
         };
-        let panel = self.triage.view(active, self.export.pending.is_none(), ctx);
+        let panel = self.triage.view(
+            active,
+            self.export.pending.is_none(),
+            self.attach_sample_button(ctx),
+            ctx,
+        );
         self.diagnostics_layout(content, "triage", panel, width)
     }
 
@@ -693,8 +724,8 @@ impl TerminalApp {
             if self.triage.pending.is_none()
                 && let Some(comparison) = &self.triage.comparison
             {
-                let evidence = comparison.openrouter_preview();
-                self.review_triage_comparison_with_openrouter(evidence, ctx);
+                let (evidence, source) = comparison.openrouter_preview();
+                self.review_triage_comparison_with_openrouter(evidence, source, ctx);
             }
             return;
         }
@@ -865,7 +896,11 @@ impl TerminalApp {
                 panel.repeat = None;
                 panel.status = None;
             }
+            Action::BackToSample => panel.evidence_line = None,
             Action::Close => {
+                if !matches!(panel.evidence_line, Some(Focus::Finding(_))) {
+                    panel.evidence_line = None;
+                }
                 panel.open = false;
                 self.close_empty_diagnostics_window(ctx);
             }
@@ -914,7 +949,7 @@ impl TerminalApp {
                         .position(|sample| sample.id == finding.sample_id)
                 {
                     panel.sample = sample;
-                    panel.evidence_line = finding.stdout_line;
+                    panel.evidence_line = finding.stdout_line.map(Focus::Finding);
                 }
             }
             Action::SwapComparison(revision) if panel.pending.is_none() => {

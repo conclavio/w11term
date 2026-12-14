@@ -7,7 +7,7 @@ pub(super) async fn for_match(
     target: &Pane,
     capture: TextFrame,
     reference: Side,
-    ignore_endings: bool,
+    options: TextComparison,
     timeout: Duration,
 ) -> Result<(Side, Side, Value)> {
     let login = capture.frame.connection_generation;
@@ -30,8 +30,9 @@ pub(super) async fn for_match(
             // accumulating work or re-reading the reference from the file system.
             let (original, after, matched) = tokio::task::spawn_blocking(move || {
                 let after = Side::pane(&pane, &frame)?;
-                let matched =
-                    first_text_difference(&before.text, &after.text, ignore_endings).is_none();
+                let matched = options
+                    .first_difference(&before.text, &after.text)
+                    .is_none();
                 anyhow::Ok((before, after, matched))
             })
             .await??;
@@ -130,13 +131,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn timestamp_wait_rechecks_each_frame_and_keeps_actual_text() {
+        let (pane, capture, _, expected) = fixture("2026-12-13T00:00:00Z busy");
+        capture
+            .updates
+            .publish(frame(2, "2026-12-13T00:00:01Z ready"));
+        let options = TextComparison {
+            ignore_line_endings: true,
+            ignore_timestamps: true,
+        };
+        let (_, after, status) =
+            for_match(&pane, capture, expected, options, Duration::from_secs(5))
+                .await
+                .unwrap();
+        assert_eq!(status["frames_checked"], 2);
+        assert_eq!(status["timed_out"], false);
+        assert_eq!(after.text, "2026-12-13T00:00:01Z ready");
+    }
+
+    const IGNORE_ENDINGS: TextComparison = TextComparison {
+        ignore_line_endings: true,
+        ignore_timestamps: false,
+    };
+
+    #[tokio::test]
     async fn a_change_before_the_subscription_wakes_an_initially_blank_pane() {
         let (pane, capture, _, expected) = fixture("");
         capture.updates.publish(frame(2, "ready"));
-        let (before, after, status) =
-            for_match(&pane, capture, expected, true, Duration::from_secs(5))
-                .await
-                .unwrap();
+        let (before, after, status) = for_match(
+            &pane,
+            capture,
+            expected,
+            IGNORE_ENDINGS,
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
         assert_eq!(before.text, "ready\n");
         assert_eq!(after.text, "ready");
         assert_eq!(after.details["generation"], 2);
@@ -147,10 +177,15 @@ mod tests {
     #[tokio::test]
     async fn a_quiet_mismatch_times_out_without_recapturing_the_same_frame() {
         let (pane, capture, _, expected) = fixture("busy");
-        let (_, after, status) =
-            for_match(&pane, capture, expected, false, Duration::from_millis(25))
-                .await
-                .unwrap();
+        let (_, after, status) = for_match(
+            &pane,
+            capture,
+            expected,
+            TextComparison::default(),
+            Duration::from_millis(25),
+        )
+        .await
+        .unwrap();
         assert_eq!(after.text, "busy");
         assert_eq!(status["frames_checked"], 1);
         assert_eq!(status["timed_out"], true);
@@ -160,10 +195,16 @@ mod tests {
     async fn another_login_cannot_satisfy_a_wait_even_with_identical_output() {
         let (pane, capture, events, expected) = fixture("ready");
         events.terminal_connected(8, true);
-        let error = for_match(&pane, capture, expected, true, Duration::from_secs(5))
-            .await
-            .err()
-            .unwrap();
+        let error = for_match(
+            &pane,
+            capture,
+            expected,
+            IGNORE_ENDINGS,
+            Duration::from_secs(5),
+        )
+        .await
+        .err()
+        .unwrap();
         assert!(error.to_string().contains("changed connection"));
     }
 }

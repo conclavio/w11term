@@ -1,4 +1,5 @@
 use super::*;
+mod popout;
 use crate::app::log_navigation::{History, Travel};
 use crate::app::log_text::{self, Query, TimestampFormat};
 use chrono::{DateTime, Utc};
@@ -7,10 +8,14 @@ use std::{borrow::Cow, cell::OnceCell, num::NonZeroUsize};
 use w11term::sftp::TransferCancel;
 use w11term::ssh::health::{LogFollowState, RecentLogSnapshot};
 
+mod assistance;
+pub(in crate::app::health) use assistance::SftpReview;
 mod bookmark_report;
 mod bookmarks;
 mod disk;
 mod export;
+mod interval;
+use crate::app::health::resource_history::saved_view::LogTimes;
 mod live_filter;
 mod navigation;
 mod occurrences;
@@ -135,7 +140,7 @@ impl Lines {
                 Ok(PageRead::TimeEntry { line, page: None })
             }
             Self::Indexed(index) => {
-                let (line, page) = index.page_at_time(time, cancel)?;
+                let (line, page) = index.page_at_time(time, false, cancel)?;
                 Ok(PageRead::TimeEntry {
                     line,
                     page: Some(page),
@@ -147,11 +152,14 @@ impl Lines {
 
 #[derive(Clone)]
 pub enum Action {
+    PopOut(String),
     StartFollow,
     Save(SaveKind),
     SaveFiltered(Arc<()>),
     SaveBookmarks(BookmarkSaveKind),
     CopyEntry,
+    ReviewEntry(log_text::ReviewTarget),
+    InspectLine(usize),
     Bookmark(bookmarks::Action),
     PauseFollow(Arc<()>, Option<usize>),
     PauseOnMatch(Arc<()>),
@@ -176,6 +184,7 @@ pub enum Action {
     GoToLine,
     TimeInput(String),
     GoToTime,
+    NearestSample(DateTime<Utc>),
     Page(bool),
     Boundary(bool),
     Back,
@@ -439,6 +448,8 @@ impl Document {
     }
 
     pub(super) fn start_follow(&mut self, stream: LogFollow, ctx: &ComponentContext<TerminalApp>) {
+        // The stream replaces the buffer and can reuse its original line numbers.
+        self.search_id = log_text::next_view_id();
         self.invalidate_search();
         self.history = History::default();
         self.paused_hit = None;
@@ -728,6 +739,10 @@ impl Document {
         if !self.matches_visit(visit) {
             return;
         }
+        if let Action::PopOut(name) = action {
+            self.open_snapshot(name, ctx);
+            return;
+        }
         if let Action::PauseFollow(ticket, anchor) = action {
             if self
                 .follow
@@ -971,6 +986,20 @@ impl Document {
                     });
                 }
             }
+            Action::InspectLine(number)
+                if self.search.is_none()
+                    && self.page_request.is_none()
+                    && self.follow.is_none()
+                    && !self.results.visible =>
+            {
+                if let Ok(line) = log_text::original_line_index(
+                    Some(number),
+                    self.snapshot.first,
+                    self.snapshot.len(),
+                ) {
+                    self.show_line(line, ctx);
+                }
+            }
             Action::GoToLine if self.search.is_none() && self.page_request.is_none() => {
                 match log_text::line_index(
                     &self.line_input,
@@ -979,6 +1008,22 @@ impl Document {
                 ) {
                     Ok(line) => self.show_line(line, ctx),
                     Err(error) => self.page_error = Some(error),
+                }
+            }
+            Action::NearestSample(time)
+                if self.search.is_none()
+                    && self.page_request.is_none()
+                    && self.follow.is_none()
+                    && !self.results.visible =>
+            {
+                if let Some(index) = self.snapshot.index().cloned() {
+                    self.request_page(movement, ctx, move |cancel| {
+                        let (line, page) = index.page_at_time(time, true, cancel)?;
+                        Ok(PageRead::TimeEntry {
+                            line,
+                            page: Some(page),
+                        })
+                    });
                 }
             }
             Action::GoToTime if self.search.is_none() && self.page_request.is_none() => {
@@ -1108,7 +1153,8 @@ impl Document {
         name: &str,
         empty: &str,
         save_allowed: bool,
-        live: bool,
+        live_tools: Option<&TerminalApp>,
+        times: Option<LogTimes>,
         ctx: &ViewContext<TerminalApp>,
     ) -> Vec<KeyedView> {
         let dispatch = || {
@@ -1170,6 +1216,16 @@ impl Document {
         if !self.can_search() && self.follow.is_none() {
             body.push(KeyedView::new("log-empty", caption(empty)));
             return body;
+        }
+        if self.snapshot.len() > 0 {
+            body.push(KeyedView::new(
+                "pop-out",
+                button(
+                    "Pop out log snapshot",
+                    true,
+                    Action::PopOut(name.to_owned()),
+                ),
+            ));
         }
         if let Some(index) = self.snapshot.index()
             && index.long_lines > 0
@@ -1477,16 +1533,19 @@ impl Document {
         }
         let edit_time = dispatch();
         let jump_time = dispatch();
-        body.push(KeyedView::new(
-            "log-time",
-            log_text::time_navigation(
-                crate::input::HEALTH_LOG_TIME_TAG,
-                &self.time_input,
-                self.search.is_none() && self.page_request.is_none(),
-                ctx.callback(move |text| edit_time(Action::TimeInput(text))),
-                ctx.callback(move |_| jump_time(Action::GoToTime)),
-            ),
-        ));
+        let times = times.filter(|_| self.snapshot.index().is_some() && self.follow.is_none());
+        let navigation = log_text::time_navigation(
+            crate::input::HEALTH_LOG_TIME_TAG,
+            &self.time_input,
+            self.search.is_none() && self.page_request.is_none(),
+            ctx.callback(move |text| edit_time(Action::TimeInput(text))),
+            ctx.callback(move |_| jump_time(Action::GoToTime)),
+        );
+        let navigation = match times {
+            Some(times) => self.with_sample_times(navigation, times, ctx),
+            None => navigation,
+        };
+        body.push(KeyedView::new("log-time", navigation));
         if let Some(status) = self
             .page_error
             .as_deref()
@@ -1498,13 +1557,28 @@ impl Document {
                 "log-page-status",
                 caption(&format!("Showing line {}", self.snapshot.first + line + 1)),
             ));
+            if let Some(offset) = times.and_then(|times| self.sample_offset(line, times)) {
+                body.push(KeyedView::new("log-sample-offset", caption(&offset)));
+            }
         }
         if let Some(line) = self.copyable_line() {
             let mut row = vec![KeyedView::new(
                 "copy",
                 button("Copy log entry", true, Action::CopyEntry),
             )];
-            if live && let Some(line) = NonZeroUsize::new(self.snapshot.first + line + 1) {
+            row.push(KeyedView::new(
+                "explain",
+                page_button(
+                    log_text::REVIEW_ENTRY,
+                    "\u{e897}",
+                    true,
+                    Action::ReviewEntry(self.review_target(line)),
+                ),
+            ));
+            if let Some(app) = live_tools
+                && let Some(line) = NonZeroUsize::new(self.snapshot.first + line + 1)
+            {
+                row.extend(app.interval_log_attachment_button(ctx));
                 row.push(KeyedView::new(
                     "bookmark",
                     page_button(
@@ -1635,10 +1709,11 @@ impl Document {
 
 impl crate::app::health::Panel {
     fn searchable_log(&self) -> Option<&Document> {
-        let document = match &self.saved {
-            Some(saved::ViewState::Log(state)) => state.document()?,
-            Some(_) => return None,
-            None => self.inventory.as_ref()?.log.as_ref()?,
+        let document = match (&self.saved, &self.sftp_review) {
+            (Some(saved::ViewState::Log(state)), _) => state.document()?,
+            (Some(_), _) => return None,
+            (None, Some(source)) => &source.document,
+            (None, None) => self.inventory.as_ref()?.log.as_ref()?,
         };
         (self.open && document.can_search()).then_some(document)
     }

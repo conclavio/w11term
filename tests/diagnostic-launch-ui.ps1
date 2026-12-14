@@ -159,6 +159,21 @@ function Open-Artifact([string[]]$LaunchArguments, [string]$Title) {
     if ((Control @('list')).sessions.Count -ne 0) { throw 'Opening the saved file started a terminal session' }
 }
 
+function Open-RestartedDiagnosticOverview {
+    Open-Artifact @('--open-cpu-profile','"saved CPU.folded"') 'CPU flame graph'
+    # The viewer title and Back button can appear while the profile is loading.
+    # Wait for the loaded view before resolving its navigation control.
+    $back = Wait-Until 'the restarted profile and its navigation are ready' {
+        if (Find-Element '5 samples') {
+            Find-Element 'Return to diagnostics overview' $button -Visible
+        }
+    }
+    Invoke-Button $back
+    $null = Wait-Until 'the overview is open before checking restored history' {
+        Find-Element ('Open saved diagnostic' + [char]0x2026) $button
+    }
+}
+
 function Close-Artifact {
     if ($script:app) {
         Close-FixtureApp $script:app
@@ -369,9 +384,7 @@ try {
     }
     Close-Artifact
 
-    Open-Artifact @('--open-cpu-profile','"saved CPU.folded"') 'CPU flame graph'
-    $null = Wait-Until 'saved CPU profile is ready' { Find-Element '5 samples' }
-    Invoke-Button (Find-Element 'Return to diagnostics overview' $button)
+    Open-RestartedDiagnosticOverview
     $cpuPair = "CPU profiles${dot}baseline CPU.folded $([char]0x2192) candidate CPU.folded"
     Invoke-Button (Wait-Until 'saved comparison is available after restart' {
         Find-Element "Reopen comparison $cpuPair" $button
@@ -428,9 +441,7 @@ try {
     $null = Wait-Until 'the working side reopens as a merged trace' { Find-Element 'Files merged by epoch timestamp' }
     Close-Artifact
 
-    Open-Artifact @('--open-cpu-profile','"saved CPU.folded"') 'CPU flame graph'
-    $null = Wait-Until 'saved CPU profile is ready before returning to the overview' { Find-Element '5 samples' }
-    Invoke-Button (Find-Element 'Return to diagnostics overview' $button)
+    Open-RestartedDiagnosticOverview
     $browse = Wait-Until 'open a diagnostic directly from the overview' {
         Find-Element ('Open saved diagnostic' + [char]0x2026) $button
     }
@@ -468,9 +479,7 @@ try {
     $null = Wait-Until 'the diagnostic drop opens both parts of the trace' { Find-Element 'Files merged by epoch timestamp' }
     Close-Artifact
 
-    Open-Artifact @('--open-cpu-profile','"saved CPU.folded"') 'CPU flame graph'
-    $null = Wait-Until 'profile is ready before comparing files from the overview' { Find-Element '5 samples' }
-    Invoke-Button (Find-Element 'Return to diagnostics overview' $button)
+    Open-RestartedDiagnosticOverview
     Start-SavedComparison
     Choose-Diagnostic 'Choose baseline diagnostic' (Join-Path $State 'cancelled CPU.folded')
     $picker = Wait-Until 'the baseline determines the type of the after dialog' {
@@ -697,8 +706,7 @@ try {
     }
     Close-Artifact
 
-    Open-Artifact @('--open-cpu-profile','"saved CPU.folded"') 'CPU flame graph'
-    Invoke-Button (Wait-Until 'return to diagnostics after restart' { Find-Element 'Return to diagnostics overview' $button })
+    Open-RestartedDiagnosticOverview
     Invoke-Button (Wait-Until 'remembered working trace on restart' { Find-Element 'Reopen reported working.strace' $button })
     $null = Wait-Until 'reopening history restores its verified report' {
         Find-Element "Capture coverage${dot}Complete${dot}Command exit status 0"
@@ -740,8 +748,7 @@ try {
         Close-Artifact
     }
 
-    Open-Artifact @('--open-cpu-profile','"saved CPU.folded"') 'CPU flame graph'
-    Invoke-Button (Wait-Until 'open diagnostics history after restart' { Find-Element 'Return to diagnostics overview' $button })
+    Open-RestartedDiagnosticOverview
     Invoke-Button (Wait-Until 'the baseline packet file is listed' { Find-Element 'Reopen baseline packets.pcap' $button })
     $null = Wait-Until 'reopening the baseline restores its verified report' {
         (Find-Element "PCAP${dot}24 bytes") -and (Find-Element "Capture matches report${dot}24 bytes verified")

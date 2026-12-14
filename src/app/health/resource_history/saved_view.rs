@@ -9,26 +9,36 @@ use w11term::{
     sftp::TransferCancel,
     ssh::health::saved::{
         display,
-        history::{TIMED_RECORDING_NAME, oom, oom_bundle, oom_bundle::victims},
+        history::{
+            RECENT_HISTORY_NAME, TIMED_RECORDING_NAME, oom, oom_bundle, oom_bundle::victims,
+        },
         read_history,
     },
 };
 
 mod interval;
+pub use interval::RangeNavigation;
 mod logs;
 pub(in crate::app::health) mod oom_budget;
 mod peaks;
+mod processes;
+pub use processes::{SearchAction, TraceAction};
+mod timeline;
+pub use timeline::{ChartSource, Pick};
 mod victims_view;
 pub(in crate::app::health) use logs::Request as LogRequest;
 
 const TITLE: &str = "Saved SSH Health history";
 const RECORDING_TITLE: &str = "SSH Health recording";
+const RECENT_TITLE: &str = "Recent SSH Health history";
 const BUNDLE_TITLE: &str = "SSH OOM evidence";
 const BUNDLE_JOURNAL: &str = "Open bundled kernel journal";
 const VICTIMS_SECTION: usize = 1;
-const SECTIONS: [&str; 7] = [
+const PROCESSES_SECTION: usize = 2;
+const SECTIONS: [&str; 8] = [
     "Inspect interval",
     "Kernel journal victims",
+    "Processes at interval peaks",
     "CPU",
     "Memory",
     "Pressure stalls",
@@ -37,11 +47,19 @@ const SECTIONS: [&str; 7] = [
 ];
 
 pub struct Loaded {
+    // Analysis belongs to the immutable capture. Returning from a journal
+    // renews the control visit to reject old UI events, but keeps this link.
+    analysis: Arc<()>,
     source: Source,
     doc: Opened,
     cores: Arc<[u32]>,
     links: Arc<[network::InterfaceId]>,
     disks: Arc<[disk::Device]>,
+    sources: timeline::Sources,
+    process_review: Option<Inspection>,
+    tracked_process: Option<(u32, u64)>,
+    process_search: processes::Search,
+    return_range: Option<IntervalReview>,
     peaks: Arc<[peaks::Jump]>,
     oom: oom::Evidence,
     bundled_journal: Option<BundledJournal>,
@@ -63,6 +81,7 @@ enum Source {
 pub(in crate::app::health) enum SourceKind {
     File,
     Recording,
+    Recent,
     Bundle,
 }
 
@@ -70,6 +89,7 @@ impl Source {
     fn kind(&self) -> SourceKind {
         match self {
             Self::File(_) => SourceKind::File,
+            Self::Recording(report) if report.is_recent() => SourceKind::Recent,
             Self::Recording(_) => SourceKind::Recording,
             Self::Bundle(_) => SourceKind::Bundle,
         }
@@ -77,16 +97,34 @@ impl Source {
 }
 
 impl SourceKind {
+    fn in_memory(self) -> bool {
+        matches!(self, Self::Recording | Self::Recent)
+    }
+
     fn title(self) -> &'static str {
         match self {
             Self::File => TITLE,
             Self::Recording => RECORDING_TITLE,
+            Self::Recent => RECENT_TITLE,
             Self::Bundle => BUNDLE_TITLE,
         }
     }
 }
 
 impl Loaded {
+    fn interval_review(&self, inspection: Inspection) -> IntervalReview {
+        IntervalReview {
+            inspection,
+            sources: self.sources,
+            processes: self.process_review == Some(inspection),
+        }
+    }
+
+    fn choose_source(&mut self, source: ChartSource) {
+        self.sources
+            .choose(source, &self.cores, self.links.len(), self.disks.len());
+    }
+
     fn open(source: Source, cancel: &TransferCancel) -> anyhow::Result<Box<Self>> {
         let mut bundled_journal = None;
         let mut original = None;
@@ -120,7 +158,8 @@ impl Loaded {
         let cores = unique(slots.clone().flat_map(|slot| slot.cores.keys()));
         let links = unique(slots.clone().flat_map(|slot| slot.network.keys()));
         let disks = unique(slots.flat_map(|slot| slot.block.keys()));
-        let peaks = peaks::catalog(&doc.window);
+        let sources = timeline::Sources::busiest(&doc.window, &links, &disks);
+        let peaks = peaks::catalog(&doc.window, &links, &disks);
         let oom = oom::Evidence::new(
             doc.endpoint.label(),
             doc.window.boot_id.as_deref(),
@@ -133,11 +172,17 @@ impl Loaded {
             }),
         );
         Ok(Box::new(Self {
+            analysis: Arc::new(()),
             source,
             doc,
             cores,
             links,
             disks,
+            sources,
+            process_review: None,
+            tracked_process: None,
+            process_search: Default::default(),
+            return_range: None,
             peaks,
             oom,
             bundled_journal,
@@ -174,7 +219,7 @@ impl Loaded {
         expanded: &[bool; SECTIONS.len()],
         inspection: Inspection,
         oom_budget: &oom_budget::Draft,
-        (export_idle, connection): (bool, Option<Connection>),
+        (export_idle, connection): (bool, Option<logs::Origin>),
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         let time = self
@@ -188,13 +233,12 @@ impl Loaded {
             "Last sampled"
         };
         let (source, coverage) = match &self.source {
-            Source::File(path) | Source::Bundle(path) => (
-                display(&path.to_string_lossy()),
-                format!(
-                    "{} of {SLOTS} sampled intervals · {} seconds each",
-                    self.doc.window.measured.len(),
-                    POLL.as_secs()
-                ),
+            Source::File(path) | Source::Bundle(path) => {
+                (display(&path.to_string_lossy()), self.doc.window.coverage())
+            }
+            Source::Recording(report) if report.is_recent() => (
+                format!("{RECENT_HISTORY_NAME} · Live sampling paused"),
+                report.sample_summary(),
             ),
             Source::Recording(report) => (TIMED_RECORDING_NAME.into(), report.sample_summary()),
         };
@@ -209,24 +253,23 @@ impl Loaded {
             .zip(expanded)
             .enumerate()
             .filter(|(index, _)| *index != VICTIMS_SECTION || self.bundled_journal.is_some())
+            .filter(|(index, _)| {
+                *index != PROCESSES_SECTION || self.source.kind() == SourceKind::Recent
+            })
             .map(|(index, (name, open))| {
                 let content = match (*open, index) {
                     (false, _) => View::empty(),
-                    (true, 0) => interval::view(
-                        &self.doc.window,
-                        inspection,
-                        &self.peaks,
-                        export_idle,
-                        (visit, connection),
-                        ctx,
-                    ),
+                    (true, 0) => {
+                        interval::view(self, inspection, export_idle, (visit, connection), ctx)
+                    }
                     (true, VICTIMS_SECTION) => self
                         .bundled_journal
                         .as_ref()
                         .map_or_else(View::empty, |journal| {
                             victims_view::view(&journal.summary, visit, export_idle, ctx)
                         }),
-                    (true, index) => self.section(index - 2),
+                    (true, PROCESSES_SECTION) => processes::view(self, inspection, visit, ctx),
+                    (true, index) => self.section(index - 3),
                 };
                 let visit = visit.clone();
                 KeyedView::new(
@@ -323,11 +366,120 @@ fn chart_rows<T: 'static>(rows: Arc<[T]>, view: impl Fn(&T) -> View + 'static) -
         .into()
 }
 
-#[derive(Clone, Copy)]
-pub(in crate::app::health) struct Inspection {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Inspection {
     selected: usize,
     baseline: Option<usize>,
-    changes_only: bool,
+    pub(in crate::app::health) changes_only: bool,
+    pub(in crate::app::health) full_range: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::app::health) struct LogTimes {
+    pub selected: DateTime<chrono::Utc>,
+    pub baseline: Option<DateTime<chrono::Utc>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct IntervalReview {
+    inspection: Inspection,
+    sources: timeline::Sources,
+    processes: bool,
+}
+
+pub fn review_offset(age: u64) -> String {
+    match age {
+        0 => "Latest interval [interval:0]".to_owned(),
+        _ => format!("{age} s before latest [interval:{age}]"),
+    }
+}
+
+impl IntervalReview {
+    pub(in crate::app) fn includes_processes(self) -> bool {
+        self.processes
+    }
+
+    #[cfg(test)]
+    pub(in crate::app) fn with_processes(self) -> Self {
+        Self {
+            processes: true,
+            ..self
+        }
+    }
+
+    #[cfg(test)]
+    pub(in crate::app) fn for_core(core: u32) -> Self {
+        Self {
+            processes: false,
+            inspection: Inspection {
+                selected: SLOTS - 1,
+                baseline: None,
+                changes_only: false,
+                full_range: false,
+            },
+            sources: timeline::Sources {
+                core: Some(core),
+                link: None,
+                disk: None,
+                stalls: None,
+            },
+        }
+    }
+
+    pub(in crate::app) fn offsets(self) -> (u64, Option<u64>) {
+        let age = |index: usize| (SLOTS - 1 - index) as u64 * POLL.as_secs();
+        (
+            age(self.inspection.selected),
+            self.inspection.baseline.map(age),
+        )
+    }
+
+    pub(in crate::app) fn restore_label(self) -> &'static str {
+        match self.inspection.baseline {
+            None => "Restore interval",
+            Some(_) if self.inspection.full_range => "Restore range",
+            Some(_) => "Restore comparison",
+        }
+    }
+
+    pub(in crate::app) fn attachment_label(self) -> String {
+        let offset = |seconds| match seconds {
+            0 => "Latest".to_owned(),
+            age => format!("−{age} s"),
+        };
+        let (age, baseline) = self.offsets();
+        let selected = offset(age);
+        let mut label = match baseline {
+            None => format!("Attach selected interval · {selected}"),
+            Some(age) if self.inspection.full_range => {
+                format!("Attach full range · {} → {selected}", offset(age))
+            }
+            Some(age) => format!("Attach interval comparison · {} → {selected}", offset(age)),
+        };
+        if self.processes {
+            label.push_str(" · Process rankings");
+        }
+        label
+    }
+}
+
+#[derive(Default)]
+struct Charted<'a> {
+    core: Option<u32>,
+    stalls: Option<timeline::Stalls>,
+    link: Option<&'a network::InterfaceId>,
+    disk: Option<&'a disk::Device>,
+}
+
+impl Loaded {
+    fn charted(&self) -> Charted<'_> {
+        Charted {
+            core: self.sources.core,
+            stalls: self.sources.stalls,
+            link: self.sources.link.and_then(|i| self.links.get(i)),
+            disk: self.sources.disk.and_then(|i| self.disks.get(i)),
+        }
+    }
 }
 
 pub(in crate::app::health) enum State {
@@ -373,15 +525,9 @@ impl State {
 
     pub(in crate::app::health) fn recording_visit(&self) -> Option<&Arc<()>> {
         match self {
-            Self::Loading(pending) if pending.kind == SourceKind::Recording => Some(&pending.visit),
-            Self::Failed {
-                visit,
-                kind: SourceKind::Recording,
-                ..
-            } => Some(visit),
-            Self::Ready { visit, loaded, .. } if loaded.source.kind() == SourceKind::Recording => {
-                Some(visit)
-            }
+            Self::Loading(pending) if pending.kind.in_memory() => Some(&pending.visit),
+            Self::Failed { visit, kind, .. } if kind.in_memory() => Some(visit),
+            Self::Ready { visit, loaded, .. } if loaded.source.kind().in_memory() => Some(visit),
             _ => None,
         }
     }
@@ -397,13 +543,14 @@ impl State {
     pub(in crate::app::health) fn view(
         &self,
         export_idle: bool,
-        session: Option<&Session>,
+        app: &TerminalApp,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         let mut action = None;
         let content = match self {
             Self::Loading(pending) => match pending.kind {
                 SourceKind::Recording => caption("Opening SSH Health recording…").into(),
+                SourceKind::Recent => caption("Preparing recent SSH Health history…").into(),
                 SourceKind::File => caption("Opening saved SSH Health history…").into(),
                 SourceKind::Bundle => caption("Verifying SSH OOM evidence…").into(),
             },
@@ -417,9 +564,9 @@ impl State {
                 baseline_error,
             } => {
                 let enabled = export_idle && baseline_picker.is_none();
-                let source = session.filter(|_| enabled).and_then(|session| {
-                    saved_logs::connection(session, loaded.doc.endpoint.parts())
-                });
+                let source = enabled
+                    .then(|| logs::Origin::resolve(app, loaded))
+                    .flatten();
                 let body = loaded.view(
                     visit,
                     expanded,
@@ -428,7 +575,7 @@ impl State {
                     (enabled, source),
                     ctx,
                 );
-                if loaded.recording().is_some() {
+                if let Some(report) = loaded.recording() {
                     let compare = visit.clone();
                     let save = visit.clone();
                     action = Some(
@@ -448,7 +595,11 @@ impl State {
                                     }),
                                 ),
                                 saved::comparison_button(
-                                    recording::SAVE,
+                                    if report.is_recent() {
+                                        super::super::report::SAVE_HISTORY
+                                    } else {
+                                        recording::SAVE
+                                    },
                                     "\u{e74e}",
                                     enabled,
                                     ctx.callback(move |_| {
@@ -490,6 +641,7 @@ impl State {
         });
         let close = match self.title() {
             RECORDING_TITLE => "Close SSH Health recording",
+            RECENT_TITLE => "Close recent SSH Health history",
             BUNDLE_TITLE => "Close SSH OOM evidence",
             _ => "Close saved SSH Health history",
         };
@@ -599,6 +751,7 @@ impl TerminalApp {
                     Source::Recording(_) => {}
                 }
                 let mut expanded = [false; SECTIONS.len()];
+                expanded[0] = kind == SourceKind::Recent;
                 let selected = loaded
                     .bundled_journal
                     .as_ref()
@@ -617,6 +770,7 @@ impl TerminalApp {
                         selected,
                         baseline: None,
                         changes_only: false,
+                        full_range: false,
                     },
                     oom_budget: oom_budget::Draft::default(),
                     baseline_picker: None,
@@ -655,20 +809,272 @@ impl TerminalApp {
         }
     }
 
-    pub(in crate::app::health) fn select_saved_health_interval(
+    pub(in crate::app::health) fn jump_to_saved_health_peak(
         &mut self,
         visit: &Arc<()>,
         index: usize,
     ) {
         if let Some(saved::ViewState::History(State::Ready {
             visit: current,
+            loaded,
             inspection,
+            expanded,
             ..
         })) = &mut self.health.saved
             && Arc::ptr_eq(current, visit)
-            && index < SLOTS
+            && expanded[0]
+            && let Some(peak) = loaded.peaks.get(index)
         {
-            inspection.selected = index;
+            // Resolve the interval and the device together from this frozen
+            // catalog. Neither a sample click nor a host peak switches devices.
+            inspection.selected = peak.interval;
+            if let Some(source) = peak.source {
+                loaded.choose_source(source);
+            }
+        }
+    }
+
+    pub(in crate::app::health) fn select_saved_history_source(
+        &mut self,
+        visit: &Arc<()>,
+        source: ChartSource,
+    ) {
+        if let Some(saved::ViewState::History(State::Ready {
+            visit: current,
+            loaded,
+            expanded,
+            ..
+        })) = &mut self.health.saved
+            && Arc::ptr_eq(current, visit)
+            && expanded[0]
+        {
+            loaded.choose_source(source);
+        }
+    }
+
+    pub(in crate::app::health) fn select_saved_health_interval(
+        &mut self,
+        visit: &Arc<()>,
+        pick: Pick,
+    ) {
+        if let Some(saved::ViewState::History(State::Ready {
+            visit: current,
+            inspection,
+            loaded,
+            expanded,
+            ..
+        })) = &mut self.health.saved
+            && Arc::ptr_eq(current, visit)
+            && expanded[0]
+            && pick.index < SLOTS
+        {
+            if let Some(id) = pick.core {
+                if !loaded.sources.shows_core(&loaded.cores, id) {
+                    return;
+                }
+                loaded.choose_source(ChartSource::Core(Some(id)));
+            }
+            pick.apply(inspection);
+            if inspection.baseline.is_some() {
+                loaded.return_range = None;
+            }
+        }
+    }
+
+    pub(in crate::app::health) fn interval_log_times(&self) -> Option<LogTimes> {
+        let saved::ViewState::History(State::Ready {
+            loaded, inspection, ..
+        }) = self.health.log_inspection.as_ref()?
+        else {
+            return None;
+        };
+        let at = |index| {
+            Some(
+                loaded
+                    .doc
+                    .window
+                    .intervals()
+                    .nth(index)?
+                    .1?
+                    .last_sampled_at?
+                    .to_utc(),
+            )
+        };
+        let selected = at(inspection.selected)?;
+        let baseline = inspection
+            .baseline
+            .and_then(at)
+            .filter(|&time| time != selected);
+        Some(LogTimes { selected, baseline })
+    }
+
+    pub(in crate::app) fn interval_log_anchor(&self) -> Option<(DateTime<chrono::Utc>, u64)> {
+        let saved::ViewState::History(State::Ready {
+            loaded, inspection, ..
+        }) = self.health.log_inspection.as_ref()?
+        else {
+            return None;
+        };
+        let (age, slot) = loaded.doc.window.intervals().nth(inspection.selected)?;
+        Some((slot?.last_sampled_at?.to_utc(), age))
+    }
+
+    pub(in crate::app) fn owns_interval_log(&self, expected: &Arc<()>) -> bool {
+        self.health.open
+            && self.health.saved.is_none()
+            && matches!(
+                &self.health.log_inspection,
+                Some(saved::ViewState::History(State::Ready { loaded, .. }))
+                    if Arc::ptr_eq(&loaded.analysis, expected)
+            )
+    }
+
+    pub(in crate::app) fn health_citation(
+        &self,
+        expected: &Arc<()>,
+        age: u64,
+    ) -> Option<(usize, String)> {
+        let Some(saved::ViewState::History(State::Ready {
+            loaded,
+            baseline_picker: None,
+            ..
+        })) = &self.health.saved
+        else {
+            return None;
+        };
+        if !self.health.open || !Arc::ptr_eq(&loaded.analysis, expected) {
+            return None;
+        }
+        let (index, (_, slot)) = loaded
+            .doc
+            .window
+            .intervals()
+            .enumerate()
+            .find(|(_, (offset, _))| *offset == age)?;
+        Some((index, interval::interval_label(age, slot?.last_sampled_at)))
+    }
+
+    pub(in crate::app) fn show_health_review(
+        &mut self,
+        expected: &Arc<()>,
+        reviewed: IntervalReview,
+        citation: Option<u64>,
+    ) {
+        // The selectors index the immutable catalog of this exact visit.
+        let age = citation.unwrap_or_else(|| reviewed.offsets().0);
+        if let Some((index, _)) = self.health_citation(expected, age)
+            && let Some(saved::ViewState::History(State::Ready {
+                loaded,
+                expanded,
+                inspection,
+                ..
+            })) = &mut self.health.saved
+        {
+            expanded[0] = true;
+            if citation.is_some() {
+                // Following a citation keeps the current pin and filters.
+                inspection.selected = index;
+            } else {
+                *inspection = reviewed.inspection;
+                loaded.process_review = reviewed.processes.then_some(*inspection);
+                loaded.return_range = None;
+            }
+            loaded.sources = reviewed.sources;
+        }
+    }
+
+    fn reviewable_history(&self, expected: &Arc<()>) -> Option<(&Loaded, IntervalReview)> {
+        let Some(saved::ViewState::History(State::Ready {
+            loaded,
+            expanded,
+            inspection,
+            baseline_picker: None,
+            ..
+        })) = &self.health.saved
+        else {
+            return None;
+        };
+        if !self.health.open
+            || self.export.pending.is_some()
+            || !Arc::ptr_eq(&loaded.analysis, expected)
+            || !expanded[0]
+            || loaded
+                .doc
+                .window
+                .intervals()
+                .nth(inspection.selected)?
+                .1
+                .is_none()
+        {
+            return None;
+        }
+        Some((loaded, loaded.interval_review(*inspection)))
+    }
+
+    pub(in crate::app) fn selected_health_interval(
+        &self,
+        expected: &Arc<()>,
+    ) -> Option<IntervalReview> {
+        self.reviewable_history(expected).map(|(_, review)| review)
+    }
+
+    pub(in crate::app) fn health_interval_evidence(
+        &self,
+        expected: &Arc<()>,
+        offered: IntervalReview,
+    ) -> Option<String> {
+        let (loaded, current) = self.reviewable_history(expected)?;
+        if offered != current {
+            return None;
+        }
+        let mut text = interval::review_evidence(
+            &loaded.doc.window,
+            current.inspection,
+            loaded.doc.stale,
+            loaded.charted(),
+        )?;
+        if current.processes {
+            processes::append_review(&mut text, &loaded.doc.window, current.inspection);
+        }
+        Some(text)
+    }
+
+    pub(in crate::app::health) fn toggle_process_review(
+        &mut self,
+        visit: &Arc<()>,
+        offered: IntervalReview,
+        enabled: bool,
+    ) {
+        if let Some(saved::ViewState::History(State::Ready {
+            visit: current,
+            loaded,
+            inspection,
+            expanded,
+            baseline_picker: None,
+            ..
+        })) = &mut self.health.saved
+            && Arc::ptr_eq(current, visit)
+            && expanded[0]
+            && loaded.interval_review(*inspection) == offered
+            && processes::available(loaded, *inspection)
+        {
+            loaded.process_review = enabled.then_some(*inspection);
+        }
+    }
+
+    pub(in crate::app::health) fn review_saved_health_interval(
+        &mut self,
+        expected: &Arc<()>,
+        offered: IntervalReview,
+        ctx: &ComponentContext<Self>,
+    ) {
+        if let Some(saved::ViewState::History(State::Ready { visit, loaded, .. })) =
+            &self.health.saved
+            && Arc::ptr_eq(visit, expected)
+            && let Some(text) = self.health_interval_evidence(&loaded.analysis, offered)
+        {
+            let analysis = loaded.analysis.clone();
+            self.review_health_interval_with_openrouter(&analysis, offered, text, ctx);
         }
     }
 
@@ -681,7 +1087,9 @@ impl TerminalApp {
         })) = &mut self.health.saved
             && Arc::ptr_eq(current, visit)
         {
+            loaded.return_range = None;
             inspection.changes_only = false;
+            inspection.full_range = false;
             inspection.baseline = if inspection.baseline.is_none()
                 && loaded
                     .doc
@@ -697,10 +1105,10 @@ impl TerminalApp {
         }
     }
 
-    pub(in crate::app::health) fn filter_saved_health_intervals(
+    pub(in crate::app::health) fn set_saved_history_filter(
         &mut self,
         visit: &Arc<()>,
-        enabled: bool,
+        update: impl FnOnce(&mut Inspection),
     ) {
         if let Some(saved::ViewState::History(State::Ready {
             visit: current,
@@ -710,7 +1118,7 @@ impl TerminalApp {
             && Arc::ptr_eq(current, visit)
             && inspection.baseline.is_some()
         {
-            inspection.changes_only = enabled;
+            update(inspection);
         }
     }
 

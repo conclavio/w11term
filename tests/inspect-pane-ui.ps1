@@ -88,7 +88,7 @@ try {
     }
     $null = Wait-Until 'control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
     $remote = Wait-Until 'the SSH pane to appear' { ((Control @('list')).sessions | Where-Object label -eq 'palette-ssh').id }
-    Invoke-NativeMenuAction 'Tab menu' 'Terminal inspector: Off'
+    Invoke-NativeMenuAction 'Tab menu' 'Terminal inspector: Off' -Submenu 'Terminal'
     $null = Wait-Until 'inspector and CLI show the SSH step while the server withholds the shell' {
         $m = Inspect
         $m.ssh_connection.phase -ceq 'connecting' -and $m.ssh_progress.step -ceq 'requesting-terminal' -and
@@ -346,7 +346,7 @@ try {
     }
     Wait-Focus $localPane
     if ($foreground -ne $window -and [FixtureMessages]::GetForegroundWindow() -eq $window) { throw 'Running output activated the fixture window' }
-    Invoke-NativeMenuAction 'Tab menu' ('Find running commands' + [char]0x2026)
+    Invoke-NativeMenuAction 'Tab menu' ('Find running commands' + [char]0x2026) -Submenu 'Find'
     Wait-PickerEditor 'Search running commands' 'the running command picker'
     $field = Find-Element 'Search running commands' ([System.Windows.Automation.ControlType]::Edit)
     $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('INTERRUPTED FIXTURE')
@@ -454,7 +454,7 @@ try {
                 $moreBounds.Right -le ($caption.Current.BoundingRectangle.Left + 1)
         }
     }
-    Invoke-NativeMenuAction 'Tab menu' 'Terminal inspector: Off'
+    Invoke-NativeMenuAction 'Tab menu' 'Terminal inspector: Off' -Submenu 'Terminal'
     $null = Wait-Until 'the SSH route appears when reopening the inspector' { Get-NativeExpander 'Verified SSH route' }
     $null = Wait-Until 'the unfinished command is visible before disconnect' {
         (Inspect).running_command.command -ceq 'interrupted fixture' -and (Find-Element 'Running command   interrupted fixture')

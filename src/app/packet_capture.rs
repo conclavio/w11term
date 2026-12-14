@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::openrouter_assistance::packets::Origin as PacketOrigin;
 use chrono::{DateTime, Local, TimeZone};
 use std::{
     num::NonZeroU64,
@@ -21,7 +22,9 @@ use w11term::{
 
 mod compare;
 mod conversations;
+mod plot;
 mod report;
+mod timeline;
 pub(super) use report::CaptureInput;
 use report::OpenedCapture;
 
@@ -50,8 +53,7 @@ pub enum Action {
     ListInterfaces,
     SelectInterface(flame_graph::Connection, String),
     SelectSavedInterface(PathBuf, usize),
-    TimelineExpanded(bool),
-    SelectTimelineInterval(PathBuf, usize),
+    LocalTimeline(Arc<LocalPacketCapture>, timeline::Change),
     ProtocolsExpanded(bool),
     LocalConversations(
         Arc<LocalPacketCapture>,
@@ -76,8 +78,6 @@ pub enum Action {
     BackToCapture,
     ChooseWireshark,
     OpenWireshark,
-    OpenTimelineInterval(PathBuf),
-    SaveTimelineExcerpt(PathBuf),
     Finished(Arc<()>, Result<Option<Outcome>, String>),
 }
 
@@ -327,7 +327,9 @@ pub(super) struct Panel {
     comparison: Option<compare::Comparison>,
     saved_interface: usize,
     timeline_expanded: bool,
-    timeline_interval: Option<usize>,
+    timeline_anchor: ElementRef<Grid>,
+    timeline_range: Option<RangeInclusive<usize>>,
+    timeline_metric: plot::Metric,
     protocols_expanded: bool,
     ip_conversations: conversations::List,
     transport_conversations: conversations::List,
@@ -478,7 +480,8 @@ impl Panel {
         self.comparison = None;
         self.saved_interface = 0;
         self.timeline_expanded = false;
-        self.timeline_interval = None;
+        self.timeline_range = None;
+        self.timeline_metric = plot::Metric::default();
         self.protocols_expanded = false;
         self.ip_conversations = conversations::List::default();
         self.transport_conversations = conversations::List::default();
@@ -557,7 +560,7 @@ impl Panel {
     ) -> Option<KeyedView> {
         let timeline = capture.summary.timeline.as_ref()?;
         let start = timeline.start_unix_ns()?;
-        let interval = timeline.selected_interval(self.timeline_interval)?;
+        let interval = timeline.selection(self.timeline_range.clone())?.bounds;
         let path = capture.path.clone();
         Some(KeyedView::new(
             "conversation-interval",
@@ -933,130 +936,7 @@ impl Panel {
                     format!("First packet {first} · Last packet {last}"),
                 ));
             }
-            if let Some(timeline) = &summary.timeline {
-                let buckets: Vec<_> = timeline.buckets().collect();
-                if let Some((peak_index, peak)) = timeline.peak() {
-                    const CHART_HEIGHT: f64 = 56.0;
-                    let width = timeline.bucket_width_ns();
-                    let selected = self
-                        .timeline_interval
-                        .filter(|&index| {
-                            buckets.get(index).is_some_and(|bucket| bucket.packets != 0)
-                        })
-                        .unwrap_or(peak_index);
-                    let occupied: Vec<_> = buckets
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, bucket)| bucket.packets != 0)
-                        .map(|(index, _)| index)
-                        .collect();
-                    let labels = occupied
-                        .iter()
-                        .map(|&index| {
-                            let bucket = &buckets[index];
-                            let unit = if bucket.packets == 1 {
-                                "packet"
-                            } else {
-                                "packets"
-                            };
-                            format!(
-                                "+{} s · {} {unit}",
-                                seconds_text(width * index as u128),
-                                bucket.packets
-                            )
-                        })
-                        .collect::<Vec<_>>();
-                    let selected_option = occupied.iter().position(|&index| index == selected);
-                    let timeline_path = capture.path.clone();
-                    let open_path = capture.path.clone();
-                    let excerpt_path = capture.path.clone();
-                    let selection = ComboBox::new()
-                        .automation_name("Packet timeline intervals")
-                        .items_source(labels)
-                        .selected_index(selected_option)
-                        .is_enabled(idle)
-                        .on_selection_changed(ctx.callback(move |option: Option<usize>| {
-                            option.and_then(|index| occupied.get(index)).map_or(
-                                Message::ControlIdle,
-                                |&index| {
-                                    message(Action::SelectTimelineInterval(
-                                        timeline_path.clone(),
-                                        index,
-                                    ))
-                                },
-                            )
-                        }));
-                    let bars = Grid::new()
-                        .columns((0..buckets.len()).map(|_| GridLength::Star(1.0)))
-                        .column_spacing(1.0)
-                        .keyed_children(
-                            buckets
-                                .iter()
-                                .enumerate()
-                                .filter(|(_, bucket)| bucket.packets > 0)
-                                .map(|(column, bucket)| {
-                                    KeyedView::new(
-                                        column.to_string(),
-                                        Border::new()
-                                            .grid_column(column as i32)
-                                            .vertical_alignment(VerticalAlignment::Bottom)
-                                            .height(
-                                                (f64::from(bucket.packets)
-                                                    / f64::from(peak.packets)
-                                                    * CHART_HEIGHT)
-                                                    .max(1.0),
-                                            )
-                                            .background(if column == selected {
-                                                Color::rgb(161, 205, 246)
-                                            } else {
-                                                Color::rgb(96, 165, 230)
-                                            }),
-                                    )
-                                }),
-                        );
-                    let unit = if peak.packets == 1 {
-                        "packet"
-                    } else {
-                        "packets"
-                    };
-                    let chart_name = format!(
-                        "Packet timeline chart · selected +{} s",
-                        seconds_text(width * selected as u128)
-                    );
-                    let interval_times = timeline
-                        .selected_interval(Some(selected))
-                        .and_then(|range| packet_interval_times(range, &Local))
-                        .map_or_else(View::empty, |times| {
-                            TextBlock::new()
-                                .text(format!("Selected interval · {times}"))
-                                .text_wrapping(TextWrapping::Wrap)
-                                .into()
-                        });
-                    files.push(KeyedView::new("local-timeline",
-                        Expander::new().automation_name("Packet timeline").automation_id("packet-timeline")
-                            .is_expanded(self.timeline_expanded)
-                            .on_is_expanded_changed(ctx.callback(|expanded| message(Action::TimelineExpanded(expanded))))
-                            .slots([
-                            SlotView::new(ExpanderSlot::Header, TextBlock::new().text("Packet timeline")),
-                            SlotView::new(ExpanderSlot::Content, StackPanel::new().spacing(6.0).children((
-                                TextBlock::new().text(format!("Bucket width {} s", seconds_text(width))),
-                                Border::new().height(CHART_HEIGHT).background(Color::rgb(44, 44, 48))
-                                    .automation_name(chart_name).content(bars),
-                                TextBlock::new().text(format!("Peak {} {unit} · {} bytes · +{} s from timeline start",
-                                    peak.packets, peak.captured_bytes, seconds_text(width * peak_index as u128)))
-                                    .text_wrapping(TextWrapping::Wrap),
-                                selection,
-                                interval_times,
-                                Button::new().is_enabled(idle)
-                                    .on_click(ctx.callback(move |_| message(Action::OpenTimelineInterval(open_path.clone()))))
-                                    .content("Open interval in Wireshark"),
-                                Button::new().is_enabled(idle)
-                                    .on_click(ctx.callback(move |_| message(Action::SaveTimelineExcerpt(excerpt_path.clone()))))
-                                    .content("Save capture excerpt…"),
-                            ))),
-                        ])));
-                }
-            }
+            files.extend(self.timeline_view(capture, idle, ctx));
             if stats.packets != 0 {
                 let protocols = &summary.ip_protocols;
                 let mut rows = Vec::new();
@@ -1305,6 +1185,22 @@ impl Panel {
     }
 }
 
+#[cfg(test)]
+fn timeline_fixture(path: &Path, timestamps: &[u32]) -> LocalPacketCapture {
+    // A tiny synthetic classic pcap with one-byte records.
+    let mut file = vec![
+        0xd4, 0xc3, 0xb2, 0xa1, 2, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 128, 0, 0, 0, 101, 0, 0, 0,
+    ];
+    for &micros in timestamps {
+        for field in [123456789, micros, 1, 1] {
+            file.extend(field.to_le_bytes());
+        }
+        file.push(0);
+    }
+    std::fs::write(path, file).unwrap();
+    LocalPacketCapture::open(path.to_owned()).unwrap()
+}
+
 fn seconds_text(ns: u128) -> String {
     let fraction = format!("{:09}", ns % 1_000_000_000);
     let digits = fraction.trim_end_matches('0').len().max(3);
@@ -1394,8 +1290,66 @@ impl TerminalApp {
         true
     }
 
+    pub(super) fn reviewed_packets_available(&self, revision: &PacketOrigin) -> bool {
+        let panel = &self.packet_capture;
+        panel.open
+            && panel.pending.is_none()
+            && match revision {
+                PacketOrigin::Compared(revision) => panel
+                    .comparison
+                    .as_ref()
+                    .is_some_and(|view| view.matches_review(revision)),
+                PacketOrigin::Local(source) => panel
+                    .local_recording()
+                    .is_some_and(|capture| source.ptr_eq(&Arc::downgrade(capture))),
+            }
+    }
+
+    pub(super) fn selected_packet_range(
+        &self,
+        revision: &PacketOrigin,
+    ) -> Option<RangeInclusive<usize>> {
+        if !self.reviewed_packets_available(revision) {
+            return None;
+        }
+        let panel = &self.packet_capture;
+        if let Some(view) = &panel.comparison {
+            return view.review_range();
+        }
+        panel.selected_local_bins()
+    }
+
+    pub(super) fn packet_range_summary(
+        &self,
+        range: RangeInclusive<usize>,
+    ) -> Option<(String, String)> {
+        let panel = &self.packet_capture;
+        if let Some(view) = &panel.comparison {
+            return view.range_summary(range);
+        }
+        if panel.selected_local_bins()? != range {
+            return None;
+        }
+        timeline::review::summary(panel.local_recording()?, range)
+    }
+
+    pub(super) fn inspect_packet_range(&mut self, range: RangeInclusive<usize>) {
+        let panel = &mut self.packet_capture;
+        if let Some(view) = panel.comparison.as_mut() {
+            view.inspect_range(range);
+        } else if let Some(capture) = panel.local_recording()
+            && let Some(chart) = &capture.summary.timeline
+            && let Some(selection) = chart.selection(Some(range))
+        {
+            panel.timeline_expanded = true;
+            panel.timeline_range = Some(selection.bins);
+            let _ = panel.timeline_anchor.request_bring_into_view();
+        }
+    }
+
     pub(super) fn with_packet_capture(&self, content: View, ctx: &ViewContext<Self>) -> View {
-        let review_visible = self.packet_capture.comparison.is_some()
+        let review_visible = (self.packet_capture.comparison.is_some()
+            || self.packet_capture.local_recording().is_some())
             && self
                 .tabs
                 .active()
@@ -1566,7 +1520,9 @@ impl TerminalApp {
                     panel.saved_interface = index;
                 }
             }
-            Action::TimelineExpanded(expanded) => panel.timeline_expanded = expanded,
+            Action::LocalTimeline(capture, change) => {
+                self.local_timeline_action(capture, change, ctx)
+            }
             Action::ProtocolsExpanded(expanded) => panel.protocols_expanded = expanded,
             Action::LocalConversations(capture, view, change) => {
                 if panel.comparison.is_some()
@@ -1587,19 +1543,6 @@ impl TerminalApp {
                     && capture.summary.timeline.is_some()
                 {
                     panel.limit_conversation_interval = limit;
-                }
-            }
-            Action::SelectTimelineInterval(path, index) => {
-                if let Some(LoadedCapture::Local(capture)) = &panel.loaded
-                    && capture.path == path
-                    && capture
-                        .summary
-                        .timeline
-                        .as_ref()
-                        .and_then(|timeline| timeline.occupied_interval(index))
-                        .is_some()
-                {
-                    panel.timeline_interval = Some(index);
                 }
             }
             Action::Review => self.review_packet_capture(ctx),
@@ -1638,7 +1581,7 @@ impl TerminalApp {
                     .as_ref()
                     .and_then(|comparison| comparison.openrouter_preview(&revision))
                 {
-                    self.review_packet_comparison_with_openrouter(evidence, ctx);
+                    self.review_packets_with_openrouter(evidence, ctx);
                 }
             }
             Action::Comparison(revision, compare::Change::Export) => {
@@ -1730,42 +1673,10 @@ impl TerminalApp {
                 }
             }
             Action::ChooseWireshark => self.choose_capture_file(FileChoice::Wireshark, ctx),
-            Action::SaveTimelineExcerpt(path) => {
-                let Some(LoadedCapture::Local(capture)) = &panel.loaded else {
-                    return;
-                };
-                if !panel.timeline_expanded || capture.path != path {
-                    return;
-                }
-                let Some(bounds) = capture
-                    .summary
-                    .timeline
-                    .as_ref()
-                    .and_then(|timeline| timeline.selected_interval(panel.timeline_interval))
-                else {
-                    return;
-                };
-                let capture = Arc::clone(capture);
-                self.save_capture_excerpt(move || capture.prepare_excerpt(bounds), ctx);
-            }
-            Action::OpenWireshark | Action::OpenTimelineInterval(..) => {
+            Action::OpenWireshark => {
                 let Some(capture) = &panel.loaded else { return };
-                let filter = match (action, capture) {
-                    (Action::OpenWireshark, _) => None,
-                    (Action::OpenTimelineInterval(path), LoadedCapture::Local(local))
-                        if panel.timeline_expanded && local.path == path =>
-                    {
-                        let Some(interval) = local.summary.timeline.as_ref().and_then(|timeline| {
-                            timeline.selected_interval(panel.timeline_interval)
-                        }) else {
-                            return;
-                        };
-                        Some(WiresharkFilter::Interval(interval))
-                    }
-                    _ => return,
-                };
-                let capture = capture.path().to_owned();
-                self.open_packet_viewer(capture, filter, ctx);
+                let path = capture.path().to_owned();
+                self.open_packet_viewer(path, None, ctx);
             }
             _ => (),
         }
@@ -1780,12 +1691,7 @@ impl TerminalApp {
     ) {
         let panel = &self.packet_capture;
         let interval = if panel.limit_conversation_interval {
-            let Some(interval) = local
-                .summary
-                .timeline
-                .as_ref()
-                .and_then(|timeline| timeline.selected_interval(panel.timeline_interval))
-            else {
+            let Some(interval) = panel.local_interval(&local) else {
                 return;
             };
             Some(interval)

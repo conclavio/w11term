@@ -10,25 +10,24 @@ use std::{
 use w11term::{
     diagnostic_text::approval_text_preview,
     sftp::{
-        ComparisonArchive, TransferCancel, comparison_lines, first_text_difference,
-        local_preview_text,
+        ComparisonArchive, TextComparison, TransferCancel, comparison_lines, local_preview_text,
     },
 };
 
 pub(super) const COMPARE_VERB: &str = "compare-text-files";
 pub(super) const COMPARE_HELP: &str = concat!(
-    "w11term-cli compare-text-files BEFORE AFTER [--ignore-line-endings] [--require-match] [--save-comparison PATH]\n",
+    "w11term-cli compare-text-files BEFORE AFTER [--ignore-line-endings] [--ignore-timestamps] [--require-match] [--save-comparison PATH]\n",
     "Compare two local UTF-8 files up to 256 KiB each. With --require-match a difference exits 2."
 );
 pub(super) const CHECK_VERB: &str = "check-file-comparison";
 pub(super) const CHECK_HELP: &str = concat!(
-    "w11term-cli check-file-comparison PATH [--ignore-line-endings] [--output-only] [--require-match]\n",
+    "w11term-cli check-file-comparison PATH [--ignore-line-endings] [--ignore-timestamps] [--output-only] [--require-match]\n",
     "Recheck saved text and any recorded command exit codes. Use --output-only to ignore exit codes. With --require-match a difference exits 2."
 );
 
 #[derive(Default)]
 struct Options {
-    ignore_endings: bool,
+    comparison: TextComparison,
     require_match: bool,
     output_only: bool,
     save: Option<PathBuf>,
@@ -46,7 +45,12 @@ fn options(args: &[String], allow_save: bool) -> Result<Options> {
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            "--ignore-line-endings" if !options.ignore_endings => options.ignore_endings = true,
+            "--ignore-line-endings" if !options.comparison.ignore_line_endings => {
+                options.comparison.ignore_line_endings = true
+            }
+            "--ignore-timestamps" if !options.comparison.ignore_timestamps => {
+                options.comparison.ignore_timestamps = true
+            }
             "--require-match" if !options.require_match => options.require_match = true,
             "--output-only" if !allow_save && !options.output_only => options.output_only = true,
             "--save-comparison" if allow_save && options.save.is_none() => {
@@ -92,7 +96,7 @@ pub(super) fn check(args: &[String], out: &mut dyn Write) -> Result<ExitCode> {
 fn report(pair: ComparisonArchive, options: Options, out: &mut dyn Write) -> Result<ExitCode> {
     let before = pair.before().1;
     let after = pair.after().1;
-    let difference = first_text_difference(before, after, options.ignore_endings);
+    let difference = options.comparison.first_difference(before, after);
     let codes = pair.command_exit_codes();
     let same_exit = codes.map(|[left, right]| left == right);
     let compare_codes = codes.is_some() && !options.output_only;
@@ -103,7 +107,9 @@ fn report(pair: ComparisonArchive, options: Options, out: &mut dyn Write) -> Res
         "matches": matches, "first_difference": difference,
         "output_matches": difference.is_none(), "exit_codes_match": same_exit,
         "exit_codes_compared": compare_codes,
-        "ignore_line_endings": options.ignore_endings,
+        "ignore_line_endings": options.comparison.ignore_line_endings,
+        "ignore_timestamps": options.comparison.ignore_timestamps,
+        "exact_output_matches": before == after,
         "before": counts(before), "after": counts(after),
     });
     if let Some([left, right]) = codes {
@@ -130,6 +136,7 @@ mod tests {
     fn validates_each_option_before_opening_inputs() {
         for flags in [
             &["--ignore-line-endings", "--ignore-line-endings"][..],
+            &["--ignore-timestamps", "--ignore-timestamps"],
             &["--require-match", "--require-match"],
             &["--output-only"],
             &["--save-comparison"],

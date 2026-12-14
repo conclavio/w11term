@@ -9,13 +9,17 @@ use w11term::{
             rollout_setup::{self, NamedPolicy},
             watch::{
                 JournalWindow,
-                evidence::{WatchDocument, comparison::Comparison as WatchComparison},
+                evidence::{
+                    WatchDocument,
+                    comparison::{self as watch_evidence, Comparison as WatchComparison},
+                },
             },
         },
         log_snapshot::WatchRound,
     },
 };
 
+use crate::app::openrouter_assistance::watch::{Location as WatchLocation, Point as WatchPoint};
 mod verdict;
 use verdict::Verdict;
 mod verdict_pair;
@@ -611,6 +615,56 @@ impl TerminalApp {
         );
     }
 
+    fn analysis_watch(&self) -> Option<&WatchPair> {
+        if !self.health.open || self.export.pending.is_some() {
+            return None;
+        }
+        match self.health.saved.as_ref()? {
+            ViewState::GroupHealth(State::Ready {
+                loaded: Loaded::WatchPair { pair, .. },
+                ..
+            }) => Some(pair),
+            _ => None,
+        }
+    }
+
+    pub(in crate::app) fn reviewed_chart(
+        &self,
+        source: &std::sync::Weak<WatchComparison>,
+    ) -> Option<WatchPoint> {
+        self.analysis_watch()?.reviewed_chart(source)
+    }
+
+    pub(in crate::app) fn watch_reading(
+        &self,
+        point: WatchPoint,
+        withheld: [bool; 2],
+    ) -> Option<String> {
+        self.analysis_watch()?.reading(point, withheld)
+    }
+
+    pub(in crate::app) fn reviewed_watch_available(
+        &self,
+        source: &std::sync::Weak<WatchComparison>,
+    ) -> bool {
+        self.analysis_watch()
+            .is_some_and(|pair| pair.accepts_link(source))
+    }
+
+    pub(in crate::app) fn open_reviewed_watch(
+        &mut self,
+        location: WatchLocation,
+        ctx: &ComponentContext<Self>,
+    ) {
+        if let Some(ViewState::GroupHealth(State::Ready {
+            visit,
+            loaded: Loaded::WatchPair { pair, .. },
+        })) = &mut self.health.saved
+        {
+            pair.reviewed_link(visit, location, ctx);
+        }
+    }
+
     pub(super) fn group_saved_action(&mut self, action: Action, ctx: &ComponentContext<Self>) {
         let (ticket, result) = match action {
             Action::Loaded(ticket, result) => (ticket, result),
@@ -697,7 +751,7 @@ impl TerminalApp {
                     && Arc::ptr_eq(visit, &expected)
                     && let Some(evidence) = pair.review_evidence(revision)
                 {
-                    self.review_watch_comparison_with_openrouter(evidence, ctx);
+                    self.review_watch_comparison_with_openrouter(&pair.comparison(), evidence, ctx);
                 }
                 return;
             }

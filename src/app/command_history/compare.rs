@@ -5,11 +5,14 @@ const REFERENCE: &str = "Use output as reference";
 const COMPARE: &str = "Compare with reference";
 const CLEAR: &str = "Clear reference";
 const IDENTICAL: &str = "No output changes.";
+const SAVED: &str = "Saved comparison…";
+const TEXT_FILE: &str = "Local text file…";
 
 #[derive(Clone)]
 pub enum Request {
     SetReference(OutputCapture),
     ClearReference(OutputCapture),
+    Saved(CommandLink, ReferenceFile),
     Earlier {
         selected: CommandLink,
         expected: u64,
@@ -30,6 +33,7 @@ pub(super) fn earlier_menu(
     selected: CommandLink,
     previous: Option<u64>,
     successful: Option<u64>,
+    available: bool,
     sender: LocalSender<Message>,
 ) -> View {
     let choices = [
@@ -37,24 +41,41 @@ pub(super) fn earlier_menu(
         ("Previous successful run", successful, true),
     ];
     title_tools::button("Compare earlier runs")
+        .is_enabled(available)
         .width(32.0)
         .height(32.0)
         .content(
             FontIcon::new()
                 .glyph("\u{e81c}")
                 .tooltip_with(title_tools::below(
-                    "Compare with an earlier run of this command in the same pane and directory",
+                    "Compare with a previous run, saved comparison or local text file",
                 )),
         )
         .menu(Menu::new(
-            choices.map(|(label, id, _)| {
-                if id.is_some() {
-                    MenuItem::item(label, label)
-                } else {
-                    MenuItem::disabled(label, label)
-                }
-            }),
+            choices
+                .map(|(label, id, _)| {
+                    if id.is_some() {
+                        MenuItem::item(label, label)
+                    } else {
+                        MenuItem::disabled(label, label)
+                    }
+                })
+                .into_iter()
+                .chain([
+                    MenuItem::item(SAVED, SAVED),
+                    MenuItem::item(TEXT_FILE, TEXT_FILE),
+                ]),
             sender.callback(move |choice: String| {
+                if let Some(source) = match choice.as_str() {
+                    SAVED => Some(ReferenceFile::Comparison),
+                    TEXT_FILE => Some(ReferenceFile::Text),
+                    _ => None,
+                } {
+                    return Message::History(Action::InPane(
+                        pane,
+                        HistoryAction::Compare(Request::Saved(selected, source)),
+                    ));
+                }
                 let Some((_, Some(expected), successful)) =
                     choices.into_iter().find(|(label, _, _)| *label == choice)
                 else {
@@ -139,6 +160,12 @@ impl TerminalApp {
             Request::ClearReference(capture) if self.history_reference == Some(capture) => {
                 self.history_reference = None;
             }
+            Request::Saved(link, source) if history.shows_command(pane, link) => {
+                let capture = OutputCapture { pane, link };
+                if let Some(entry) = self.capture_output(capture) {
+                    self.compare_with_saved_command(capture, entry, source, ctx);
+                }
+            }
             Request::Earlier {
                 selected: link,
                 expected,
@@ -201,7 +228,13 @@ impl TerminalApp {
                     &command_status(&after),
                     [left, right],
                 );
-                self.review_command_comparison(page, text, ctx);
+                self.review_command_comparison(
+                    page,
+                    text,
+                    [panel.reference, panel.selected],
+                    [left, right],
+                    ctx,
+                );
             }
             Request::Save(request) => self.save_history_comparison(page, &request, false, ctx),
             Request::SaveArchive(request) => {

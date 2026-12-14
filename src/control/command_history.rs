@@ -396,6 +396,184 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn timestamp_policy_keeps_command_status_and_the_raw_archive() {
+        let (registry, _session) = pane(concat!(
+            "\x1b]133;C;cmdline_url=test\x072026-12-13T01:00:00Z private\x1b]133;D;0\x07\r\n",
+            "\x1b]133;C;cmdline_url=test\x072026-12-13T02:00:00Z private\x1b]133;D;9\x07\r\n",
+        ));
+        let history = execute(&registry, json!({"verb":"list-commands","pane":23}))
+            .await
+            .unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("pair.w11diff");
+        let mut request = json!({"verb":"compare-command-output", "pane":23, "id":2,
+            "connection_generation": history["connection_generation"], "against":{"kind":"previous"}});
+        assert_eq!(
+            execute(&registry, request.clone()).await.unwrap()["output_matches"],
+            false
+        );
+        request["ignore_timestamps"] = json!(true);
+        request["save_comparison"] = json!(path);
+        let filtered = execute(&registry, request.clone()).await.unwrap();
+        assert_eq!(filtered["output_matches"], true);
+        assert_eq!(filtered["exact_output_matches"], false);
+        assert_eq!(filtered["matches"], false);
+        assert_eq!(filtered["exit_codes_match"], false);
+        assert!(!filtered.to_string().contains("private"));
+        let pair = crate::sftp::ComparisonArchive::open(&path).unwrap();
+        assert_eq!(pair.before().1, "2026-12-13T01:00:00Z private");
+        assert_eq!(pair.after().1, "2026-12-13T02:00:00Z private");
+        request["save_comparison"] = Value::Null;
+        request["output_only"] = json!(true);
+        request["against"] = json!({"kind":"comparison","path":path,"side":"before"});
+        assert_eq!(execute(&registry, request).await.unwrap()["matches"], true);
+    }
+
+    #[tokio::test]
+    async fn compares_a_fresh_run_with_either_saved_command_and_keeps_the_original() {
+        use crate::sftp::ComparisonArchive;
+        let (registry, _session) = pane(concat!(
+            "\x1b]133;C;cmdline_url=private\x07same\x1b]133;D;7\x07\r\n",
+            "\x1b]133;C;cmdline_url=private\x07same\x1b]133;D;0\x07\r\n",
+        ));
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("private baseline.w11diff");
+        let output = temp.path().join("new.w11diff");
+        let history = execute(&registry, json!({"verb":"list-commands","pane":23}))
+            .await
+            .unwrap();
+        let generation = &history["connection_generation"];
+        let mut request = json!({"verb":"compare-command-output", "pane":23, "id":2,
+            "connection_generation":generation, "against":{"kind":"previous"}, "save_comparison":path});
+        execute(&registry, request.clone()).await.unwrap();
+        let original = std::fs::read(&path).unwrap();
+        request["against"] = json!({"kind":"comparison","path":path,"side":"before"});
+        assert!(execute(&registry, request.clone()).await.is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        request["save_comparison"] = json!(output);
+        let result = execute(&registry, request.clone()).await.unwrap();
+        assert_eq!(result["output_matches"], true);
+        assert_eq!(result["exit_codes_match"], false);
+        assert_eq!(result["exit_codes_compared"], true);
+        assert_eq!(result["matches"], false);
+        assert_eq!(
+            result["before"],
+            json!({"kind":"comparison","side":"before","exit_code":7,"bytes":4,"lines":1})
+        );
+        assert!(!result.to_string().contains("private"));
+        assert!(!result.to_string().contains("same"));
+        let saved = ComparisonArchive::open(&output).unwrap();
+        assert_eq!(saved.command_exit_codes(), Some([Some(7), Some(0)]));
+        assert_eq!(saved.before().1, "same");
+        assert_eq!(saved.after().1, "same");
+        request.as_object_mut().unwrap().remove("save_comparison");
+        request["output_only"] = json!(true);
+        let text_only = execute(&registry, request.clone()).await.unwrap();
+        assert_eq!(text_only["exit_codes_compared"], false);
+        assert_eq!(text_only["matches"], true);
+        request["output_only"] = json!(false);
+        request["against"]["side"] = json!("after");
+        assert_eq!(
+            execute(&registry, request.clone()).await.unwrap()["matches"],
+            true
+        );
+        request["connection_generation"] = json!(generation.as_u64().unwrap() + 1);
+        assert!(execute(&registry, request).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn saved_command_requires_explicit_text_only_for_unrecorded_status() {
+        use crate::sftp::ComparisonArchive;
+        let (registry, _session) = pane("\x1b]133;C\x07\x1b]133;D;0\x07");
+        let history = execute(&registry, json!({"verb":"list-commands","pane":23}))
+            .await
+            .unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("pane.w11diff");
+        let empty = ("exit 9".into(), String::new());
+        ComparisonArchive::pane_text(empty.clone(), empty.clone())
+            .unwrap()
+            .save_new(&path)
+            .unwrap();
+        let mut request = json!({"verb":"compare-command-output","pane":23,"id":1,
+            "connection_generation":history["connection_generation"],
+            "against":{"kind":"comparison","side":"before","path":path}});
+        assert!(
+            execute(&registry, request.clone())
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("--output-only")
+        );
+        request["output_only"] = json!(true);
+        let result = execute(&registry, request.clone()).await.unwrap();
+        assert_eq!(result["matches"], true);
+        assert_eq!(result["exit_codes_compared"], false);
+        assert!(result["exit_codes_match"].is_null());
+        let other = temp.path().join("files.w11diff");
+        ComparisonArchive::new(empty.clone(), empty)
+            .unwrap()
+            .save_new(&other)
+            .unwrap();
+        for invalid in [other, "relative.w11diff".into()] {
+            request["against"]["path"] = json!(invalid);
+            assert!(execute(&registry, request.clone()).await.is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn local_expected_output_requires_an_exit_policy_and_never_discloses_input() {
+        let (registry, _session) = pane("\x1b]133;C\x07private output\x1b]133;D;7\x07");
+        let history = execute(&registry, json!({"verb":"list-commands","pane":23}))
+            .await
+            .unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("private reference.txt");
+        std::fs::write(&path, "private output\r\n").unwrap();
+        let mut request = json!({"verb":"compare-command-output","pane":23,"id":1,
+            "connection_generation":history["connection_generation"],
+            "against":{"kind":"file","path":path}});
+        assert!(execute(&registry, request.clone()).await.is_err());
+        request["output_only"] = json!(true);
+        let exact = execute(&registry, request.clone()).await.unwrap();
+        assert_eq!(exact["first_difference"]["reason"], "line-ending");
+        assert_eq!(exact["matches"], false);
+        assert!(exact["exit_codes_match"].is_null());
+        request["ignore_line_endings"] = json!(true);
+        let text = execute(&registry, request.clone()).await.unwrap();
+        assert_eq!(text["matches"], true);
+        assert_eq!(text["exit_codes_compared"], false);
+        assert!(!text.to_string().contains("private"));
+        request["against"]["expected_exit_code"] = json!(7);
+        assert!(execute(&registry, request.clone()).await.is_err());
+        request["output_only"] = json!(false);
+        assert_eq!(
+            execute(&registry, request.clone()).await.unwrap()["matches"],
+            true
+        );
+        request["against"]["expected_exit_code"] = json!(0);
+        let output = temp.path().join("check.w11diff");
+        request["save_comparison"] = json!(output);
+        let result = execute(&registry, request.clone()).await.unwrap();
+        assert_eq!(result["before"]["kind"], "file");
+        assert_eq!(result["output_matches"], true);
+        assert_eq!(result["exit_codes_match"], false);
+        assert_eq!(result["matches"], false);
+        assert!(!result.to_string().contains("private"));
+        let saved = crate::sftp::ComparisonArchive::open(&output).unwrap();
+        assert_eq!(saved.command_exit_codes(), Some([Some(0), Some(7)]));
+        assert_eq!(saved.before().1, "private output\r\n");
+        assert!(!saved.before().0.contains("private"));
+        request.as_object_mut().unwrap().remove("save_comparison");
+        for bytes in [vec![0], vec![255], vec![b'a'; 256 * 1024 + 1]] {
+            std::fs::write(&path, bytes).unwrap();
+            assert!(execute(&registry, request.clone()).await.is_err());
+        }
+        request["against"]["path"] = json!("relative.txt");
+        assert!(execute(&registry, request).await.is_err());
+    }
+
+    #[tokio::test]
     async fn output_search_pages_logical_lines_and_does_not_move_the_pane() {
         let (registry, _session) = pane(concat!(
             "\x1b]133;C\x07WARN.x WARN.X\n\n  warn.X older\x1b]133;D;7\x07\n",

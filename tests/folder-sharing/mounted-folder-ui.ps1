@@ -60,7 +60,7 @@ try {
     $pane = $session.id
     $cwd = (Control @('sftp','--pane',"$pane",'realpath','.')).sftp.entries[0].filename
     if ($cwd -cne '/tmp') { throw "The guest must start SFTP away from the mount. Reported '$cwd'." }
-    Invoke-TabMenuAction ('Shared folders' + [char]0x2026)
+    Invoke-TabMenuAction ('Shared folders' + [char]0x2026) -Submenu 'SSH & profiles'
     $dialog = Open-SharedFolderPicker ('guest-ssh ' + [char]0xb7 + " ${guestUser}@127.0.0.1:$Port")
     Select-DialogItem $dialog $leaf
     $null = Wait-Until 'confirm selected directory' { [FixtureDialog]::ClickButton($dialog, 1) }

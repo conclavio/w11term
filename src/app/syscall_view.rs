@@ -356,6 +356,7 @@ impl PageState {
         &self,
         id: TabId,
         targets: Vec<capture::Candidate>,
+        attach_pair: Option<View>,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         let idle = self.pending.is_none();
@@ -435,7 +436,7 @@ impl PageState {
             return self.timing.view(id, trace, header, idle, ctx);
         }
         if self.comparison.open {
-            return self.comparison.view(id, header, idle, ctx);
+            return self.comparison.view(id, header, idle, attach_pair, ctx);
         }
         if trace.file_count() == 1 {
             header.push(self.report.view(id, trace, idle, ctx));

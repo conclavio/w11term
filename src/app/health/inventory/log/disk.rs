@@ -27,7 +27,7 @@ use w11term::{
 };
 
 pub(super) struct Snapshot {
-    index: Mutex<Index>,
+    index: Arc<Mutex<Index>>,
     pub(super) len: usize,
     pub(super) long_lines: usize,
     pub(super) initial: Page,
@@ -115,11 +115,33 @@ impl Snapshot {
         };
         let initial = read_page(&index, first, cancel)?;
         Ok(Self {
-            index: Mutex::new(index),
+            index: Arc::new(Mutex::new(index)),
             len: stats.lines,
             long_lines: stats.long_lines,
             initial,
         })
+    }
+
+    pub(super) fn from_sftp(
+        capture: &crate::app::file_drawer::log_document::ReviewCapture,
+    ) -> Self {
+        // Fit the 48-row SFTP page into the 32-row sidebar. Keep all visible
+        // neighbors of the highlighted line, even at either page boundary.
+        let page = &capture.page;
+        let offset = capture.number.get() - 1 - page.first;
+        let start = offset
+            .saturating_sub(MATCH_CONTEXT)
+            .min(page.lines.len().saturating_sub(PAGE_LINES));
+        let end = (start + PAGE_LINES).min(page.lines.len());
+        Self {
+            index: capture.index.clone(),
+            len: capture.stats.lines,
+            long_lines: capture.stats.long_lines,
+            initial: Page {
+                first: page.first + start,
+                lines: page.lines[start..end].into(),
+            },
+        }
     }
 
     pub(super) fn page(&self, first: usize, cancel: &TransferCancel) -> Result<Page> {
@@ -155,13 +177,19 @@ impl Snapshot {
     pub(super) fn page_at_time(
         &self,
         time: DateTime<Utc>,
+        nearest: bool,
         cancel: &TransferCancel,
     ) -> Result<(usize, Page)> {
         let index = self
             .index
             .lock()
             .map_err(|_| anyhow::anyhow!("Log index unavailable"))?;
-        let (line, _) = time_lookup::find_entry(&mut index.reader()?, time, cancel)?;
+        let mut reader = index.reader()?;
+        let (line, _) = if nearest {
+            time_lookup::find_nearest_entry(&mut reader, time, cancel)?
+        } else {
+            time_lookup::find_entry(&mut reader, time, cancel)?
+        };
         let page = read_page(&index, line.saturating_sub(log_text::LINE_CONTEXT), cancel)?;
         Ok((line, page))
     }

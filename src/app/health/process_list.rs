@@ -305,6 +305,14 @@ impl Browser {
     }
 
     pub(super) fn replace(&mut self, reading: Option<&Reading>) {
+        // A direct jump to details never displays a sorted process list.
+        if self
+            .inspection
+            .as_ref()
+            .is_some_and(|inspection| inspection.from_overview)
+        {
+            return;
+        }
         self.status = match reading.map(|reading| &reading.snapshot.processes) {
             Some(Processes::Unavailable) => Some("Process readings are unavailable"),
             Some(Processes::Sample(_)) => None,
@@ -453,14 +461,7 @@ impl Browser {
         can_profile: bool,
         ctx: &ViewContext<TerminalApp>,
     ) -> Vec<KeyedView> {
-        let visit = self.visit.clone();
-        let mut body = vec![KeyedView::new(
-            "back",
-            Button::new()
-                .style(ButtonStyle::Subtle)
-                .on_click(ctx.callback(move |_| message(Action::Back(visit.clone()))))
-                .content("Back to Health"),
-        )];
+        let mut body = Vec::new();
         if !eligible {
             return body;
         }
@@ -629,7 +630,11 @@ impl TerminalApp {
 
     pub(super) fn open_process_service_journal(&mut self, visit: &Arc<()>, pid: u32, started: u64) {
         if let Some((pid, _, _)) = self.selected_health_process(visit, pid, started) {
-            self.open_health_inventory(inventory::Browser::for_process(pid, started));
+            self.open_health_inventory(inventory::Browser::for_process(
+                pid,
+                started,
+                "Back to processes",
+            ));
         }
     }
 }

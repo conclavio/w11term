@@ -23,6 +23,7 @@ use std::{
 
 mod archive;
 mod assistance;
+pub use assistance::{WatchReference, WatchReview};
 mod filter;
 mod gate;
 mod peaks;

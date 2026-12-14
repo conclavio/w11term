@@ -46,7 +46,17 @@ try {
 
     Click-Health 'Return to SSH Health'
     $null = Wait-Until 'returning to Health shows the completed service read without refreshing' {
-        (Find-Element '1 of 1 services') -and (Find-Element 'Inspect service overlay-worker.service' $button)
+        (Find-Element '4 of 4 services') -and (Find-Element 'Inspect service overlay-worker.service' $button)
+    }
+    Select-NativeComboItem 'Service status' 'Running' -Close
+    $null = Wait-Until 'running skips failed and active exited services' {
+        (Find-Element '2 of 4 services') -and !(Find-Element 'Inspect service a-once.service' $button)
+    }
+    Select-NativeComboItem 'Service order' 'Recent starts' -Close
+    $null = Wait-Until 'newer worker sorts above the older worker' {
+        $recent = Find-Element 'Inspect service z-restarted.service' $button
+        $older = Find-Element 'Inspect service overlay-worker.service' $button
+        $recent -and $older -and $recent.Current.BoundingRectangle.Top -lt $older.Current.BoundingRectangle.Top
     }
 } finally {
     Close-FixtureApp $app

@@ -1457,7 +1457,13 @@ impl TerminalApp {
                     && Arc::ptr_eq(&browser.visit, &visit)
                     && browser.can_review()
                 {
-                    self.review_log_comparison_with_openrouter(browser.review_evidence(), ctx);
+                    let model = browser.model.clone();
+                    self.review_log_comparison_with_openrouter(
+                        &model,
+                        browser.page.selection.sides(),
+                        browser.review_evidence(),
+                        ctx,
+                    );
                 }
             }
             Action::InspectSource(visit, row, side) => {

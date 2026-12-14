@@ -12,6 +12,31 @@ $diskTrace = Join-Path $fixture 'disk-trace'
 $diskRelease = Join-Path $fixture 'disk-release'
 $tick = [char]9
 
+function Test-ChartEdges([string[]]$Labels) {
+    $first = $null
+    foreach ($label in $Labels) {
+        $chart = Find-Element $label
+        if (!$chart) { return $false }
+        $box = $chart.Current.BoundingRectangle
+        if ($box.Width -le 0) { return $false }
+        if (!$first) { $first = $box }
+        if ([Math]::Abs($box.Left - $first.Left) -gt 2 -or [Math]::Abs($box.Right - $first.Right) -gt 2) { throw "Misaligned $label, $box vs $first" }
+    }
+    return $true
+}
+function Test-RankedRow([string]$ProcessId, [string]$Name, [string]$Metric, [string]$Value) {
+    $cells = foreach ($label in 'PID','Name',$Metric,$ProcessId,$Name,$Value) {
+        $item = Find-Element $label
+        if (!$item -or $item.Current.BoundingRectangle.IsEmpty) { return $false }
+        $item.Current.BoundingRectangle
+    }
+    if (!($cells[3].Left -lt $cells[4].Left -and $cells[4].Left -lt $cells[5].Left -and
+        [Math]::Abs($cells[0].Left - $cells[3].Left) -lt 2 -and
+        [Math]::Abs($cells[1].Left - $cells[4].Left) -lt 2 -and
+        [Math]::Abs($cells[2].Right - $cells[5].Right) -lt 2)) { throw "Misaligned $cells" }
+    return $true
+}
+
 function Write-Snapshot([switch]$Second, [switch]$Cooled, [switch]$Replaced, [switch]$PartialDisk) {
     $sampleTime = if ($Cooled) { '86471.60' } elseif ($Second) { '86466.35' } else { '86461.10' }
     $totalUser = if ($Second -or $Cooled) { 1200 } else { 1000 }
@@ -151,7 +176,7 @@ function Write-ProcessSnapshot([switch]$Second) {
     $coverage = if ($Second) { 'partial' } else { 'complete' }
     $lines = @(
         "process-units${tick}${uptime}${tick}100${tick}4096",
-        "process${tick}22${tick}7${tick}${user}${tick}${system}${tick}64000${tick}checker busy",
+        "process${tick}42${tick}7${tick}${user}${tick}${system}${tick}64000${tick}checker busy",
         "process${tick}33${tick}8${tick}12${tick}1${tick}128000${tick}database",
         "process-end${tick}$coverage"
     )
@@ -160,6 +185,7 @@ function Write-ProcessSnapshot([switch]$Second) {
 
 Write-Snapshot
 Write-ProcessSnapshot
+[IO.File]::WriteAllText((Join-Path $fixture 'process-details-mode'), 'same-directory')
 [IO.File]::WriteAllText($mode, 'hold')
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','"Palette PowerShell"') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
@@ -297,9 +323,18 @@ try {
             (Find-Element "CPU 0 history${dot}Peak 100%")
     }
     $null = Wait-Until 'ranked CPU can exceed one busy logical CPU and reports partial data' {
-        (Find-Element 'checker busy (PID 22)') -and (Find-Element '160.0% CPU') -and
+        (Test-RankedRow '42' 'checker busy' 'CPU %' '160.0%') -and
+            (Test-ChartEdges @("Total CPU history$($dot)Peak 25%","CPU 0 history$($dot)Peak 100%","CPU 7 history$($dot)Peak 0%")) -and
             (Find-Element 'Partial process sample')
     }
+    Click-Health "Inspect CPU process checker busy${dot}PID 42"
+    $null = Wait-Until 'CPU ranking opens the selected live process' {
+        (Find-Element "checker busy${dot}PID 42") -and (Find-Element '/usr/bin/worker') -and
+            !(Find-Element 'Filter processes') -and !(Find-Element 'Back to processes')
+    }
+    Assert-LiveShell $remote 'shell-live-in-ranked-process/'
+    Click-Health 'Back to Health'
+    $null = Wait-Until 'CPU history is still expanded' { Find-Element "Total CPU history${dot}Peak 25%" }
     Set-NativeExpansion 'CPU' $false
     Set-NativeExpansion 'Memory' $true
     $null = Wait-Until 'memory and swap charts retain earlier peaks alongside current readings' {
@@ -315,9 +350,56 @@ try {
     $paging = (Control @('ssh-health-history','--pane',"$remote")).history.buckets |
         Where-Object { $_.peaks.memory.activity.swap_out_millipages_per_second -eq 4000 }
     if (!$paging) { throw 'The retained history lost the measured swap-out peak' }
+    $null = Wait-Until 'memory chart edges align' {
+        Test-ChartEdges @("RAM used history$($dot)Peak 75%","Swap used history$($dot)Peak 75%","Major page faults history$($dot)Peak 20.000 faults/s")
+    }
+    $memoryScroll = @{}
     $null = Wait-Until 'memory ranks by reported RSS while CPU is collapsed' {
-        (Find-Element 'database (PID 33)') -and (Find-Element '500.0 MiB resident') -and
+        Move-NativeControlIntoView (Find-Element 'database') $memoryScroll
+        (Test-RankedRow '33' 'database' 'RSS' '500.0 MiB') -and
             (Find-Element 'Resident memory includes shared pages')
+    }
+    if ($memoryScroll.scroll) { $memoryScroll.scroll.SetScrollPercent(-1, 0) }
+    Click-Health "Inspect memory process checker busy${dot}PID 42"
+    [IO.File]::WriteAllText((Join-Path $fixture 'process-service-current-start'), '7')
+    [IO.File]::WriteAllText((Join-Path $fixture 'services-mode'), 'sample')
+    $serviceTrace = Join-Path $fixture 'services-trace'
+    [IO.File]::WriteAllText($serviceTrace, '')
+    [IO.File]::WriteAllText((Join-Path $fixture 'journal-output'), "Journal for the ranked process`n")
+    Click-Health 'Open process service journal'
+    $null = Wait-Until 'exact service log from the inspected PID' {
+        $log = Find-Element 'Service journal'
+        if ($log) {
+            $text = $log.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1)
+            $text.Contains('Journal for the ranked process') -and (Find-Element 'worker@demo.service') -and
+                (Find-Element 'From PID 42')
+        }
+    }
+    Assert-LiveShell $remote 'journal-live/'
+    Click-Health 'Back to process details'
+    $null = Wait-Until 'the same inspector returns without looking up another PID' {
+        (Find-Element '/usr/bin/worker') -and (Find-Element 'Profile this process' $button)
+    }
+    [IO.File]::WriteAllText((Join-Path $fixture 'process-service-current-start'), '8')
+    Click-Health 'Open process service journal'
+    $null = Wait-Until 'a changed process cannot read another service journal' {
+        (Get-NativeTextLabels | Where-Object { $_.Contains('This PID now belongs to a different process.') }) -and
+            !(Find-Element 'Service journal')
+    }
+    $events = Get-Content -LiteralPath $serviceTrace
+    if (@($events -match '^process-service [0-9]+ 42 7$').Count -ne 2 -or
+        @($events -match '^journal ').Count -ne 1 -or ($events -contains "journal $shell")) {
+        throw "Expected two identity checks and one separate service journal channel. Got $events"
+    }
+    Click-Health 'Back to process details'
+    $null = Wait-Until 'the second memory row opens its own process' {
+        (Find-Element '/usr/bin/worker') -and (Find-Element "checker busy${dot}PID 42")
+    }
+    $details = @(Get-HealthChannels 'process-details')
+    if ($details.Count -ne 2 -or $details -contains $shell) { throw 'Unexpected process detail channels' }
+    Click-Health 'Back to Health'
+    $null = Wait-Until 'Memory is still expanded and CPU is still collapsed' {
+        (Find-Element "RAM used history${dot}Peak 75%") -and !(Find-Element 'Top CPU processes')
     }
     Set-NativeExpansion 'Memory' $false
     Set-NativeExpansion 'Pressure stalls' $true
@@ -471,6 +553,30 @@ try {
     Assert-LiveShell $remote 'shell-live-after-health/'
     Start-Sleep -Milliseconds 5500
     if (@(Get-Probes).Count -ne $count) { throw 'Health kept sampling after closing the sidebar' }
+    [IO.File]::WriteAllText($mode, 'sample')
+    [IO.File]::WriteAllText((Join-Path $fixture 'profile-start-ticks'), '7')
+    Run-Palette 'SSH Health'
+    $null = Wait-Until 'a fresh Health overview' { Find-Element 'Memory' }
+    Set-NativeExpansion 'Memory' $true
+    Click-Health "Inspect memory process checker busy${dot}PID 42"
+    Click-Health 'Profile this process'
+    $null = Wait-Until 'the selected identity is locked into a draft' {
+        (Find-Element 'Linux process ID: 42') -and !(Find-Element 'Record CPU profile' $button)
+    }
+    $duration = Find-Element 'Duration in seconds' ([System.Windows.Automation.ControlType]::Edit)
+    $duration.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('2')
+    Click-Health 'Review CPU profile'
+    $null = Wait-Until 'the verified process can be recorded' {
+        (Find-Element "PID 42${dot}worker") -and (Find-Element 'Record CPU profile' $button)
+    }
+    [IO.File]::WriteAllText((Join-Path $fixture 'profile-start-ticks'), '8')
+    Click-Health 'Review CPU profile'
+    $null = Wait-Until 'a recycled PID invalidates the draft approval' {
+        (Find-Element 'This PID now belongs to a different process. Select a current process in SSH Health.') -and
+            !(Find-Element 'Record CPU profile' $button)
+    }
+    # Opening the capture drawer can leave just 21 columns for the shell.
+    Assert-LiveShell $remote 'profile-live/'
 } catch {
     throw "$_ at $($_.ScriptStackTrace)"
 } finally {

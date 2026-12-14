@@ -15,9 +15,15 @@ $selectedPath = Join-Path $State 'selected-health.json'
 $stalePath = Join-Path $State 'stale-health.json'
 
 function Click-HealthSnapshot([string]$Name) {
+    $search = @{ scroll = $null }
     Invoke-Button (Wait-Until "enabled '$Name'" {
-        $item = Find-Element $Name $button -Visible
-        if ($item -and $item.Current.IsEnabled) { $item }
+        $item = Find-Element $Name $button
+        if (!$item -or !$item.Current.IsEnabled) { return }
+        if ($item.Current.IsOffscreen) {
+            Move-NativeControlIntoView $item $search
+            return
+        }
+        $item
     })
 }
 
@@ -330,6 +336,45 @@ try {
     $null = Wait-Until 'return restores the live sidebar and the completed recording' {
         (Find-Element 'SSH Health panel') -and (Find-Element 'SSH Health recording ready')
     }
+
+    # Inspect the rolling readings without saving first or replacing the timed run.
+    Click-HealthSnapshot 'Inspect recent SSH Health history'
+    $recent = 'Recent SSH Health history'
+    $null = Wait-Until 'recent history opens directly on the latest measured column' {
+        (Find-Element $recent) -and (Find-Element "Frozen live history${dot}Live sampling paused") -and
+            (Find-Element 'CPU and RAM interval history') -and (Find-Element "RAM used${dot}25%") -and
+            !(Find-Element 'Timed recording')
+    }
+    if (Find-OwnedDialog 'Save SSH Health history') { throw 'Opening recent history prompted for a file' }
+    $null = Control @('send-text','--pane',"$remote",'--no-paste',"`r`nrecent-history-shell")
+    $null = Control @('wait-for-text','--pane',"$remote",'--timeout','3','recent-history-shell')
+    Click-HealthSnapshot 'Use interval as baseline'
+    Click-HealthSnapshot $compareRecording
+    $baselineDialog = Wait-OwnedDialog $chooseRecordingBaseline
+    Enter-OpenDialogPath $baselineDialog $recordedPath
+    $null = Wait-Until 'compare the frozen live history with a file' {
+        [FixtureDialog]::ClickButton($baselineDialog, 1)
+    }
+    $null = Wait-Until 'the comparison identifies the rolling source' {
+        (Find-Element 'SSH Health history comparison') -and (Find-Element "After${dot}Frozen live history")
+    }
+    Click-HealthSnapshot 'Return to recent SSH Health history'
+    $null = Wait-Until 'the interval pin survives the comparison' {
+        (Find-Element $recent) -and (Find-Element 'Clear interval baseline')
+    }
+    Click-HealthSnapshot ('Save SSH Health history' + [char]0x2026)
+    Save-Json (Wait-OwnedDialog 'Save SSH Health history') 'recent-health.json' 'ssh-health-history.json'
+    $frozen = [IO.File]::ReadAllText((Join-Path $State 'recent-health.json')) | ConvertFrom-Json
+    if ($frozen.kind -cne 'w11term-ssh-health-history' -or $frozen.buckets.Count -ne 24 -or
+        $frozen.buckets[-1].peaks.memory.ram_used_percent -ne 25 -or
+        $frozen.buckets[-1].last_sampled_at -cne $frozen.sampled_at) {
+        throw 'The frozen recent history did not preserve the latest measurements'
+    }
+    Click-HealthSnapshot 'Return to SSH Health'
+    $null = Wait-Until 'return resumes sampling without replacing the completed recording' {
+        (Find-Element 'Inspect recent SSH Health history') -and (Find-Element 'SSH Health recording ready') -and
+            (Control @('ssh-health-history','--pane',"$remote",'--connection-generation',"$generation")).sampled_at -cne $frozen.sampled_at
+    }
     Click-HealthSnapshot 'Dismiss SSH Health recording'
     $null = Wait-Until 'dismiss clears the saved recording' { !(Find-Element 'SSH Health recording ready') }
 
@@ -572,10 +617,22 @@ try {
     $older.last_sampled_at = $olderTime.UtcDateTime.ToString('yyyy-MM-ddTHH:mm:ss.fffZ', $invariant)
     $older.peaks = $inspection.buckets[-1].peaks | ConvertTo-Json -Depth 16 | ConvertFrom-Json
     $older.peaks.cpu.total_percent = 0
+    $older.peaks.cpu.logical_cpus = @(0..7 | ForEach-Object { [pscustomobject]@{ id = $_; percent = 0 } })
+    $inspection.buckets[-1].peaks.cpu.total_percent = 50
+    $inspection.buckets[-1].peaks.cpu.logical_cpus = @(
+        [pscustomobject]@{ id = 0; percent = 0 }
+        [pscustomobject]@{ id = 12; percent = 99 }
+        [pscustomobject]@{ id = 19; percent = 51 }
+    )
     $older.peaks.memory.ram_used_percent = 74
     $older.peaks.pressure.io_some_percent = 9.75
+    $older.peaks.pressure.io_full_percent = 1.25
+    $inspection.buckets[-1].peaks.pressure.io_full_percent = 0.0
+    $inspection.buckets[-1].peaks.pressure.cpu_some_percent = 0.01
     $older.peaks.network.interfaces = @([pscustomobject]@{
         name = 'eth0'; ifindex = 12; receive_bytes_per_second = 4096; transmit_bytes_per_second = 0
+    }, [pscustomobject]@{
+        name = 'eth1'; ifindex = 24; receive_bytes_per_second = 0; transmit_bytes_per_second = 2048
     })
     $older.peaks.block_io.devices = @([pscustomobject]@{
         name = 'nvme0n1'; device_number = '259:0'; device_sequence = 21
@@ -597,7 +654,75 @@ try {
     $null = Control @('open-diagnostic','--window',"$windowId",'--kind','health-history','--file',$inspectionPath)
     Set-NativeExpansion 'Inspect interval' $true
     $null = Wait-Until 'interval inspection initially shows the latest readings' {
-        Find-Element "RAM used${dot}25%"
+        (Find-Element 'CPU and RAM interval history') -and (Find-Element "RAM used${dot}25%")
+    }
+    $gap = [char]0x2013
+    $linkChart = "Network interval history${dot}eth0${dot}Interface index 12${dot}"
+    $disk21 = "nvme0n1${dot}Device 259:0${dot}Sequence 21"
+    $disk22 = "nvme0n1${dot}Device 259:0${dot}Sequence 22"
+    $diskChart = "Disk interval history${dot}"
+    $null = Wait-Until 'the busiest disk and network are aligned with the utilization plot' {
+        $cpu = Find-Element 'CPU and RAM interval history'
+        $rx = Find-Element ($linkChart + "RX 8.0 KiB/s${dot}TX 0 B/s")
+        $read = Find-Element ($diskChart + $disk22 + "${dot}Read 4.0 KiB/s${dot}Write 0 B/s")
+        if (!$cpu -or !$rx -or !$read) { return $false }
+        $box = $cpu.Current.BoundingRectangle
+        foreach ($plot in @($rx, $read)) {
+            $bounds = $plot.Current.BoundingRectangle
+            if ($box.Width -le 0 -or [Math]::Abs($bounds.Left - $box.Left) -gt 1 -or
+                [Math]::Abs($bounds.Width - $box.Width) -gt 1) { return $false }
+        }
+        return $true
+    }
+    Click-HealthSnapshot 'Show CPU cores'
+    $coreChart = "CPU core history${dot}CPU "
+    try {
+        $null = Wait-Until 'the busiest recorded core lines up with host CPU even on a later page' {
+            $total = Find-Element 'CPU and RAM interval history'
+            $hot = Find-Element ($coreChart + "12${dot}99%${dot}Host 50%")
+            if (!$total -or !$hot) { return $false }
+            $a = $total.Current.BoundingRectangle
+            $b = $hot.Current.BoundingRectangle
+            $b.Width -gt 0 -and [Math]::Abs($a.Left - $b.Left) -le 1 -and [Math]::Abs($a.Width - $b.Width) -le 1
+        }
+    } catch {
+        $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+        $names = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition) |
+            ForEach-Object { $_.Current.Name } | Where-Object { $_ -match 'CPU|core' }
+        throw "$_ CPU controls: $($names -join ', ')"
+    }
+    Select-NativeComboItem 'Timeline CPU' 'CPU 19' -Close
+    $null = Wait-Until 'keyboard core selection uses the real ID' {
+        Find-Element ($coreChart + "19${dot}51%${dot}Host 50%")
+    }
+    Click-HealthSnapshot 'Previous CPU group'
+    $null = Wait-Until 'the first CPU group includes measured idle cores' {
+        Find-Element ($coreChart + "0${dot}0%${dot}Host 50%")
+    }
+    Select-NativeComboItem 'Timeline CPU' 'CPU 3' -Close
+    $null = Wait-Until 'offline cores keep a gap even when the host has readings' {
+        Find-Element ($coreChart + "3${dot}$gap${dot}Host 50%")
+    }
+    Click-HealthSnapshot 'Hide CPU cores'
+    Click-HealthSnapshot 'Show pressure stalls'
+    $ioPlot = "Pressure interval history${dot}I/O${dot}"
+    $null = Wait-Until 'one CPU pressure series shares the time axis but takes less height' {
+        $total = Find-Element 'CPU and RAM interval history'
+        $psi = Find-Element "Pressure interval history${dot}CPU${dot}Some 0.01%"
+        if (!$total -or !$psi) { return $false }
+        $a = $total.Current.BoundingRectangle
+        $b = $psi.Current.BoundingRectangle
+        $b.Height -gt 0 -and $b.Height -lt $a.Height -and
+            [Math]::Abs($a.Left - $b.Left) -le 1 -and [Math]::Abs($a.Width - $b.Width) -le 1
+    }
+    Select-NativeComboItem 'Timeline pressure resource' 'I/O pressure' -Close
+    $null = Wait-Until 'pressure keeps sub-percent precision and known zero' {
+        Find-Element ($ioPlot + "Some 2.50%${dot}Full 0.00%")
+    }
+    Select-NativeComboItem 'Timeline disk device' $disk21 -Close
+    $null = Wait-Until 'a different device at the same number has a gap in the latest interval' {
+        (Find-Element ($diskChart + $disk21 + "${dot}Read $gap${dot}Write $gap")) -and
+            (Find-Element "RAM used${dot}25%")
     }
     $selector = 'SSH Health history interval'
     $olderLabel = $olderTime.ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz', $invariant)
@@ -606,9 +731,12 @@ try {
     $null = Wait-Until 'the older interval shows its local timestamp, idle CPU, memory and pressure' {
         (Find-Element "Last sample in interval${dot}$olderStamp") -and
             (Find-Element "Total CPU${dot}0%") -and (Find-Element "RAM used${dot}74%") -and
-            (Find-Element "I/O some${dot}9.75%")
+            (Find-Element "I/O some${dot}9.75%") -and
+            (Find-Element ($ioPlot + "Some 9.75%${dot}Full 1.25%"))
     }
     $null = Wait-Until 'the same interval distinguishes device identities and known zero rates' {
+        (Find-Element ($linkChart + "RX 4.0 KiB/s${dot}TX 0 B/s")) -and
+            (Find-Element ($diskChart + $disk21 + "${dot}Read 2.0 KiB/s${dot}Write 0 B/s")) -and
         (Find-Element "eth0${dot}Interface index 12") -and
             (Find-Element "RX 4.0 KiB/s${dot}TX 0 B/s") -and
             (Find-Element "nvme0n1${dot}Device 259:0${dot}Sequence 21") -and
@@ -616,11 +744,19 @@ try {
     }
     Select-NativeComboItem $selector "5 s before latest${dot}No sample" -Close
     $null = Wait-Until 'a missing interval clears earlier metrics' {
+        (Find-Element ($ioPlot + "Some $gap${dot}Full $gap")) -and
+        (Find-Element ($linkChart + "RX $gap${dot}TX $gap")) -and
+            (Find-Element ($diskChart + $disk21 + "${dot}Read $gap${dot}Write $gap")) -and
         (Find-Element 'No readings were recorded in this interval.') -and !(Find-Element "RAM used${dot}74%")
     }
-    Invoke-Button (Get-NativeMenuAction 'Jump to peak' "Read wait nvme0n1${dot}20.000 ms" -VisibleItem)
+    Select-NativeComboItem 'Timeline disk device' $disk22 -Close
+    $null = Wait-Until 'the newer device is selected before jumping to the older device' {
+        Find-Element ($diskChart + $disk22 + "${dot}Read $gap${dot}Write $gap")
+    }
+    Invoke-Button (Get-ScrollableMenuAction 'Jump to peak' "Read wait nvme0n1${dot}20.000 ms${dot}259:0${dot}Sequence 21" -VisibleItem)
     try {
-        $null = Wait-Until 'jumping to a peak restores its recorded interval and other readings' {
+        $null = Wait-Until 'jumping to a peak restores its recorded device, interval and other readings' {
+            (Find-Element ($diskChart + $disk21 + "${dot}Read 2.0 KiB/s${dot}Write 0 B/s")) -and
             (Find-Element "Last sample in interval${dot}$olderStamp") -and
                 (Find-Element "RAM used${dot}74%") -and (Find-Element "I/O some${dot}9.75%")
         }
@@ -632,15 +768,52 @@ try {
     Click-HealthSnapshot 'Use interval as baseline'
     $latestLabel = $latestTime.ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz', $invariant)
     Select-NativeComboItem $selector "Latest${dot}$latestLabel" -Close
+    Invoke-Button (Get-ScrollableMenuAction 'Jump to peak' "TX eth1${dot}2.0 KiB/s" -VisibleItem)
+    $null = Wait-Until 'the transmit peak switches the network chart without changing the disk or baseline' {
+        (Find-Element "Network interval history${dot}eth1${dot}Interface index 24${dot}RX 0 B/s${dot}TX 2.0 KiB/s") -and
+            (Find-Element ($diskChart + $disk21 + "${dot}Read 2.0 KiB/s${dot}Write 0 B/s")) -and
+            (Find-Element "Baseline${dot}$olderStamp")
+    }
+    Invoke-Button (Get-ScrollableMenuAction 'Jump to peak' "CPU 12${dot}99%" -VisibleItem)
+    $null = Wait-Until 'a CPU peak opens the right core and keeps both devices and the baseline' {
+        (Find-Element ($coreChart + "12${dot}99%${dot}Host 50%")) -and
+            (Find-Element "Network interval history${dot}eth1${dot}Interface index 24${dot}RX $gap${dot}TX $gap") -and
+            (Find-Element ($diskChart + $disk21 + "${dot}Read $gap${dot}Write $gap")) -and
+            (Find-Element "Baseline${dot}$olderStamp")
+    }
+    Click-HealthSnapshot 'Hide CPU cores'
+    Click-HealthSnapshot 'Hide pressure stalls'
+    $null = Wait-Until 'the pressure chart closes' { Find-Element 'Show pressure stalls' $button }
+    Invoke-Button (Get-ScrollableMenuAction 'Jump to peak' "I/O some${dot}9.75%" -VisibleItem)
+    $null = Wait-Until 'the pressure peak opens its resource and preserves the pinned baseline' {
+        (Find-Element ($ioPlot + "Some 9.75%${dot}Full 1.25%")) -and (Find-Element "Baseline${dot}$olderStamp")
+    }
+    Invoke-Button (Get-ScrollableMenuAction 'Jump to peak' "RX eth0${dot}8.0 KiB/s" -VisibleItem)
+    $null = Wait-Until 'the receive peak is on the other interface at a later time' {
+        Find-Element ($linkChart + "RX 8.0 KiB/s${dot}TX 0 B/s")
+    }
+    Select-NativeComboItem 'Timeline disk device' $disk22 -Close
     $minus = [char]0x2212
     $null = Wait-Until 'an interval baseline shows signed percentage point and throughput changes' {
-        (Find-Element "Baseline${dot}$olderStamp") -and
+        (Find-Element ($diskChart + $disk22 + "${dot}Read 4.0 KiB/s${dot}Write 0 B/s")) -and
+            (Find-Element "Baseline${dot}$olderStamp") -and
             (Find-Element "RAM used${dot}Before 74%${dot}After 25%${dot}Change ${minus}49 pp") -and
             (Find-Element "I/O some${dot}Before 9.75%${dot}After 2.50%${dot}Change ${minus}7.25 pp") -and
             (Find-Element "RX Before 4.0 KiB/s${dot}After 8.0 KiB/s${dot}Change +4.0 KiB/s${dot}TX Before 0 B/s${dot}After 0 B/s${dot}Change 0 B/s")
     }
+    (Wait-CheckBox 'Full range' Off).Toggle()
+    $steady = "TX${dot}Median 0 B/s${dot}Peak 0 B/s${dot}Latest${dot}$latestLabel${dot}Seen 2/3"
+    $null = Wait-Until 'the range keeps gaps, idle directions, local dates and replacement device coverage' {
+        (Find-Element "Plotted range${dot}2 of 3 sampled") -and
+            (Find-Element "PSI I/O some${dot}Median 6.125%${dot}Peak 9.75%${dot}10 s before latest${dot}$olderLabel${dot}Seen 2/3") -and
+            (Find-Element "PSI I/O full${dot}Median 0.625%${dot}Peak 1.25%${dot}10 s before latest${dot}$olderLabel${dot}Seen 2/3") -and
+            (Find-Element "RAM${dot}Median 49.5%${dot}Peak 74%${dot}10 s before latest${dot}$olderLabel${dot}Seen 2/3") -and
+            (Find-Element "Read${dot}Median 4.0 KiB/s${dot}Peak 4.0 KiB/s${dot}Latest${dot}$latestLabel${dot}Seen 1/3") -and
+            (Find-Element $steady)
+    }
     (Wait-CheckBox 'Changes only' Off).Toggle()
     $null = Wait-Until 'the filter hides unchanged directions and keeps recorded changes' {
+        !(Find-Element $steady) -and
         (Find-Element "RX Before 4.0 KiB/s${dot}After 8.0 KiB/s${dot}Change +4.0 KiB/s") -and
             !(Find-Element "RX Before 4.0 KiB/s${dot}After 8.0 KiB/s${dot}Change +4.0 KiB/s${dot}TX Before 0 B/s${dot}After 0 B/s${dot}Change 0 B/s") -and
             !(Find-Element "Swap used${dot}Before Unavailable${dot}After Unavailable")
@@ -665,6 +838,12 @@ try {
         !$intervalText.Contains("Before${dot}10 s before latest interval${dot}$olderStamp") -or
         !$intervalText.Contains("After${dot}Latest interval${dot}$latestStamp") -or
         !$intervalText.Contains("Scope${dot}Changes only") -or
+        !$intervalText.Contains("Plotted range${dot}2 of 3 sampled") -or
+        !$intervalText.Contains("| PSI I/O some | 6.125% | 9.75% | 10 s before latest${dot}$olderLabel | 2/3 |") -or
+        !$intervalText.Contains("| PSI I/O full | 0.625% | 1.25% | 10 s before latest${dot}$olderLabel | 2/3 |") -or
+        !$intervalText.Contains("| RAM | 49.5% | 74% | 10 s before latest${dot}$olderLabel | 2/3 |") -or
+        !$intervalText.Contains("| RX | 6.0 KiB/s | 8.0 KiB/s | Latest${dot}$latestLabel | 2/3 |") -or
+        $intervalText.Contains('| TX |') -or
         !$intervalText.Contains("Before 74%${dot}After 25%${dot}Change ${minus}49 pp") -or
         $intervalText.Contains('TX Before 0 B/s') -or $intervalText.Contains($State)) {
         throw 'Markdown did not preserve the displayed interval comparison and filter'
@@ -679,6 +858,9 @@ try {
             (Find-Element "RAM used${dot}Before 74%${dot}After Unavailable")
     }
     Click-HealthSnapshot 'Clear interval baseline'
+    $null = Wait-Until 'clearing the baseline dismisses range inspection' {
+        !(Find-Element 'Full range') -and !(Find-Element 'No matching plotted readings.')
+    }
     $null = Wait-Until 'clearing the baseline restores the gap without comparison rows' {
         (Find-Element 'No readings were recorded in this interval.') -and
             !(Find-Element 'Changes only') -and

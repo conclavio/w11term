@@ -34,25 +34,38 @@ pub(super) fn command_context(
     })
 }
 
-pub(super) fn failed_command_rows(
+pub(super) struct CommandRows {
+    pub spans: Arc<[(u64, isize, isize)]>,
+    pub failed: Arc<[isize]>,
+}
+
+pub(super) fn command_rows(
     terminal: &wezterm_term::TerminalState,
     previous: Option<&Snapshot>,
-) -> Arc<[isize]> {
-    let rows = || {
-        let history = terminal.command_history();
-        terminal
-            .screen()
-            .command_output_rows()
-            .filter_map(move |(id, row)| {
-                let entry = &history[history.binary_search_by_key(&id, |entry| entry.id).ok()?];
-                entry.exit_code.is_some_and(|code| code != 0).then_some(row)
-            })
-    };
-    if let Some(old) = previous.filter(|old| rows().eq(old.failed_command_rows.iter().copied())) {
-        old.failed_command_rows.clone()
-    } else {
-        rows().collect()
+) -> CommandRows {
+    let history = terminal.command_history();
+    let screen = terminal.screen();
+    // Ordinary redraws need neither new arrays nor per-command status lookups.
+    if let Some(old) = previous
+        && Arc::ptr_eq(history, &old.command_history)
+        && screen
+            .command_output_spans()
+            .eq(old.command_output_spans.iter().copied())
+    {
+        return CommandRows {
+            spans: old.command_output_spans.clone(),
+            failed: old.failed_command_rows.clone(),
+        };
     }
+    let spans: Arc<[_]> = screen.command_output_spans().collect();
+    let failed = spans
+        .iter()
+        .filter_map(|&(id, row, _)| {
+            let entry = &history[history.binary_search_by_key(&id, |entry| entry.id).ok()?];
+            entry.exit_code.is_some_and(|code| code != 0).then_some(row)
+        })
+        .collect();
+    CommandRows { spans, failed }
 }
 
 pub(super) fn bookmark_rows(
@@ -228,7 +241,7 @@ impl Snapshot {
         Some(ScrollbackTarget {
             view,
             top: Some(row),
-            require_retained: true,
+            anchor: Anchor::Row,
         })
     }
 
@@ -238,7 +251,55 @@ impl Snapshot {
         Some(ScrollbackTarget {
             view,
             top: Some(start),
-            require_retained: true,
+            anchor: Anchor::Row,
+        })
+    }
+
+    /// At the live edge prefer the latest visible completion. In scrollback
+    /// follow the first visible output, even if its start is above the view.
+    pub fn command_in_view(&self) -> Option<crate::events::CommandLink> {
+        if self.alternate || self.prompt.is_some() || self.rows.is_empty() {
+            return None;
+        }
+        let top = self.first_stable_row;
+        let bottom = top.saturating_add_unsigned(self.rows.len());
+        let visible = self
+            .command_output_spans
+            .iter()
+            .copied()
+            .filter(|&(_, start, limit)| start < bottom && top < limit);
+        let (id, _, _) = if self.scroll_offset == 0 {
+            visible.max_by_key(|&(id, _, _)| id)?
+        } else {
+            visible.min_by_key(|&(id, start, _)| (start.max(top), std::cmp::Reverse(id)))?
+        };
+        let link = crate::events::CommandLink {
+            generation: self.connection_generation,
+            id,
+        };
+        self.has_command(link).then_some(link)
+    }
+
+    pub fn adjacent_command_output(&self, older: bool) -> Option<ScrollbackTarget> {
+        let view = self.scrollback_view()?;
+        // Cursor movement can place a later command above an earlier one.
+        // Travel in screen order, skipping all starts on the current row.
+        let rows = self
+            .command_output_spans
+            .iter()
+            .map(|&(id, row, _)| (id, row));
+        let (id, row) = if older {
+            rows.filter(|&(_, row)| row < view.top)
+                .max_by_key(|&(_, row)| row)?
+        } else {
+            (view.top < view.live).then_some(())?;
+            rows.filter(|&(_, row)| row > view.top)
+                .min_by_key(|&(_, row)| row)?
+        };
+        Some(ScrollbackTarget {
+            view,
+            top: Some(row),
+            anchor: Anchor::Command(id),
         })
     }
 
@@ -304,7 +365,7 @@ impl ScrollbackView {
         ScrollbackTarget {
             view: *self,
             top,
-            require_retained: false,
+            anchor: Anchor::Clamp,
         }
     }
 
@@ -314,21 +375,32 @@ impl ScrollbackView {
 }
 
 #[derive(Clone, Copy, Debug)]
+enum Anchor {
+    Clamp,
+    Row,
+    Command(u64),
+}
+
+#[derive(Clone, Copy, Debug)]
 pub struct ScrollbackTarget {
     view: ScrollbackView,
     top: Option<isize>,
-    require_retained: bool,
+    anchor: Anchor,
 }
 
 impl ScrollbackTarget {
     pub(crate) fn offset(&self, term: &Terminal, connection: u64) -> Option<usize> {
         let max = self.view.max_offset(term, connection)?;
-        if self.require_retained
-            && self
-                .top
-                .is_some_and(|top| term.screen().stable_row_to_phys(top).is_none())
-        {
-            return None;
+        match self.anchor {
+            Anchor::Clamp => {}
+            Anchor::Row => {
+                term.screen().stable_row_to_phys(self.top?)?;
+            }
+            Anchor::Command(id) => {
+                if term.command_output_row(id)? != self.top? {
+                    return None;
+                }
+            }
         }
         let live = term.screen().visible_row_to_stable_row(0);
         Some(

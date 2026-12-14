@@ -42,7 +42,7 @@ try {
     $originalProcess = Read-Process $first.id 'first' 'original-project'
     Shell-Command $first.id 'Set-Location -LiteralPath $env:W11TERM_LATER'
     Wait-Text $first.id 'Later>'
-    Invoke-NativeMenuAction 'Tab menu' $save
+    Invoke-NativeMenuAction 'Tab menu' $save -Submenu 'SSH & profiles'
     (Name-Field).SetValue('Discarded')
     Click 'Cancel'
     $null = Wait-Until 'dialog closes' { !(Find-Element 'Profile name' $edit) }
@@ -64,7 +64,7 @@ try {
         [FixtureDialog]::DirectoryPath($saved.cwd) -ine [FixtureDialog]::DirectoryPath($project)) {
         throw 'The profile lost the launch folder or system shell'
     }
-    $disabled = Get-NativeMenuAction 'Tab menu' $save -AllowDisabled
+    $disabled = Get-NativeMenuAction 'Tab menu' $save -Submenu 'SSH & profiles' -AllowDisabled
     if ($disabled.Current.IsEnabled) { throw 'Already named shell offered to save again' }
     Press-Key 27
     $child = (Control @('open','--profile',$name,'--activate')).pane

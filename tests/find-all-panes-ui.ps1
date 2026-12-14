@@ -16,6 +16,23 @@ $valuePattern = [System.Windows.Automation.ValuePattern]::Pattern
 $globalAction = 'Find in all panes' + [char]0x2026
 $query = 'fleet.target'
 
+# The result text can be readable before a replacement button is arranged.
+# Wait for its invoke provider, then issue the action exactly once.
+function Invoke-FindButton([string]$Name) {
+    $invoke = Wait-Until "visible, enabled Find button '$Name'" {
+        try {
+            $button = Find-Element $Name $buttonType -Visible
+            $pattern = $null
+            if ($button -and $button.Current.IsEnabled -and
+                $button.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) {
+                $pattern
+            }
+        } catch {
+            if (!(Test-RetiredNativeProvider $_)) { throw }
+        }
+    }
+    $invoke.Invoke()
+}
 function Find-Edit([string]$Name) {
     Wait-Until "focus in $Name" {
         $field = Find-Element $Name $editType
@@ -42,11 +59,8 @@ function Close-LocalFind {
 function Viewport([string]$Label, [string]$Witness) {
     return Wait-Until "$Witness visible in $Label" {
         $doc = Find-Element ('Terminal ' + [char]0xb7 + ' ' + $Label)
-        if ($doc) {
-            $range = $doc.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange
-            $visible = $range.GetText(-1)
-            if ($visible.Contains($Witness)) { $visible }
-        }
+        $visible = Read-NativeDocumentText $doc
+        if ($visible -and $visible.Contains($Witness)) { $visible }
     }
 }
 function Set-Anchor([string]$Label, [string]$Anchor) {
@@ -164,6 +178,7 @@ try {
 
     # Open through the caret while ordinary Find owns focus.
     Invoke-Button (Wait-Until 'caret menu' { Find-Element 'Tab menu' $buttonType })
+    Expand-TabCategory 'Find'
     Invoke-Button (Wait-Until 'Find in all panes menu action' { Find-Element ($globalAction + '    F6') })
     $all = Find-Edit 'Find in all panes'
     Assert-Query $all 'local-prior-anchor'
@@ -199,7 +214,7 @@ try {
     Copy-PreviewMatch 'FLEET.TARGET' $query
     Press-Key 0x73 # F4 previews just the highlighted session
     Wait-ContextLines '*SSH history row 103*ssh-second FLEET.TARGET south*SSH history row 107*'
-    Invoke-Button (Find-Element 'Copy surrounding lines' $buttonType -Visible)
+    Invoke-FindButton 'Copy surrounding lines'
     $excerpt = @('SSH history row 103','SSH history row 104','ssh-second FLEET.TARGET south',
         'SSH history row 106','SSH history row 107') -join ([string][char]13 + [char]10)
     Wait-CopyNotice 'Surrounding lines copied'
@@ -210,7 +225,7 @@ try {
     Copy-PreviewMatch 'FLEET.TARGET' $query
     Invoke-NativeMenuAction 'Surrounding line count' 'Matching line only'
     Wait-ContextLines '*ssh-second FLEET.TARGET south*' 'SSH history row'
-    Invoke-Button (Find-Element 'Copy surrounding lines' $buttonType -Visible)
+    Invoke-FindButton 'Copy surrounding lines'
     Wait-CopyNotice 'Surrounding lines copied'
     if ([IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -cne 'ssh-second FLEET.TARGET south') {
         throw 'Expected only the selected matching line'
@@ -233,14 +248,14 @@ try {
     Open-MatchList
     $null = Wait-SshMatches 1 2
     Press-Key 38
-    Invoke-Button (Find-Element 'Show surrounding lines' $buttonType -Visible)
+    Invoke-FindButton 'Show surrounding lines'
     Wait-ContextLines '*SSH history row 10*ssh-first Fleet.Target north*SSH history row 14*'
     Press-Key 27
     $null = Wait-SshMatches 1 2
     Copy-PreviewMatch 'Fleet.Target' $query
     Press-Key 0x73
     Wait-ContextLines '*ssh-first Fleet.Target north*'
-    Invoke-Button (Find-Element 'Back to matching panes' $buttonType -Visible)
+    Invoke-FindButton 'Back to matching panes'
     $null = Wait-Until 'the original preview survives Back' { Find-Element '2 matching panes' }
     Copy-PreviewMatch 'FLEET.TARGET' $query
     Press-Key 0x72 # wrap to the first occurrence
@@ -323,7 +338,7 @@ try {
     $null = Wait-Results
     Open-MatchList
     $null = Wait-SshMatches 1 2
-    Invoke-Button (Find-Element 'Show newest matches first' $buttonType -Visible)
+    Invoke-FindButton 'Show newest matches first'
     $null = Wait-Until 'newest SSH match first in the expanded list' {
         $rows = @(Get-PickerRows '^Pane [0-9]+ ')
         $rows.Count -eq 2 -and $rows[0] -clike "Pane $remote *1 of 2 matches*FLEET.TARGET south*" -and
@@ -336,7 +351,7 @@ try {
     Wait-Focus $remote
     Assert-Query (Find-Edit 'Find in scrollback') $regex
     Wait-LocalStatus '2 / 2'
-    Invoke-Button (Find-Element '2 / 2' $buttonType -Visible)
+    Invoke-FindButton '2 / 2'
     Assert-Query (Find-Edit 'Find in all panes') $regex
     $null = Wait-SshMatches 1 2
     $null = Wait-Until 'reopened match list keeps newest first' { Find-Element 'Show oldest matches first' $buttonType -Visible }
@@ -393,7 +408,7 @@ try {
     Assert-Query (Find-Edit 'Find in scrollback') $regex
     Press-Key 13
     Wait-LocalStatus '1 / 2'
-    Invoke-Button (Find-Element 'Copy current match' $buttonType -Visible)
+    Invoke-FindButton 'Copy current match'
     Wait-LocalStatus ('1 / 2 ' + [char]0xb7 + ' Match copied')
     if ([IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -cne 'Fleet.Target north') {
         throw 'Focused Find reused a previous match after navigation'
@@ -451,6 +466,8 @@ try {
     Press-Key 27
     Assert-Query (Find-Edit 'Find in scrollback') $regex
     Wait-Focus $remote
+} catch {
+    throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"
 } finally {
     Close-FixtureApp $app
 }

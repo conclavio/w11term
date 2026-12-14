@@ -25,6 +25,7 @@ foreach ($mode in @('profile', 'workspace')) {
         }
         $null = Control @('wait-for-text','--pane',"$pane",'--timeout','12','ready')
         Invoke-Button (Wait-Until 'tab menu' { Find-Element 'Tab menu' })
+        Expand-TabCategory 'SSH & profiles'
         Invoke-Button (Wait-Until 'workspace startup' { Find-Element ('Workspace startup' + [char]0x2026) })
         # Exercise consecutive changes to both fields before applying the draft.
         Set-Field 'Remote startup command' 'initial command'

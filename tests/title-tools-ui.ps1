@@ -368,7 +368,7 @@ try {
     $null = Wait-Until 'compact SSH files open the original drawer' { Find-Element 'title-tools.txt' }
     Invoke-NativeMenuAction 'Terminal tools' 'Hide SFTP files'
     $null = Wait-Until 'compact SSH files close the same drawer' { !(Find-Element 'title-tools.txt') }
-    Invoke-NativeMenuAction 'Tab menu' 'Find in scrollback    Ctrl+Shift+F'
+    Invoke-NativeMenuAction 'Tab menu' 'Find in scrollback    Ctrl+Shift+F' -Submenu 'Find'
     $null = Wait-PickerEditor 'Find in scrollback' 'Find from More'
     Press-Key 0x1b
     $null = Wait-Until 'Find from More closes' { !(Find-Element 'Find in scrollback' $edit) }

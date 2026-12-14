@@ -60,7 +60,7 @@ pub enum Action {
     ),
     Export(TabId),
     Restore(restore::Action),
-    OpenRouter(TabId),
+    OpenRouter(TabId, bool),
     Aggregate(aggregate::Action),
     Coverage(coverage::Action),
 }
@@ -412,13 +412,13 @@ impl TerminalApp {
                     );
                 }
             }
-            Action::OpenRouter(tab) => {
+            Action::OpenRouter(tab, use_aliases) => {
                 if self.tabs.active_id() == Some(tab)
-                    && let Some(text) = self
+                    && let Some((text, source)) = self
                         .comparison_input(tab)
-                        .and_then(|state| state.openrouter_preview())
+                        .and_then(|state| state.openrouter_preview(use_aliases))
                 {
-                    self.review_syscall_comparison_with_openrouter(tab, text, ctx);
+                    self.review_syscall_comparison_with_openrouter(tab, text, source, ctx);
                 }
             }
         }
@@ -426,6 +426,72 @@ impl TerminalApp {
 
     fn comparison_input(&mut self, tab: TabId) -> Option<&mut ViewState> {
         self.comparison_page(tab).map(|page| &mut page.comparison)
+    }
+
+    pub(in crate::app) fn selected_syscall_pair(
+        &self,
+        tab: TabId,
+        expected: &std::sync::Weak<Comparison>,
+    ) -> Option<(usize, usize)> {
+        let Page::SyscallTrace(page) = &self.tabs.get(tab)?.page else {
+            return None;
+        };
+        let state = &page.comparison;
+        let index = state.selected?;
+        self.reviewed_syscall_page(tab, expected, index, state.sample)?;
+        Some((index, state.sample))
+    }
+
+    pub(in crate::app) fn syscall_pair_attachment(
+        &mut self,
+        tab: TabId,
+        earlier: &openrouter_assistance::syscalls::Source,
+    ) -> Option<(String, openrouter_assistance::syscalls::Source)> {
+        self.comparison_input(tab)?.pair_attachment(earlier)
+    }
+
+    pub(in crate::app) fn reviewed_syscall_page(
+        &self,
+        tab: TabId,
+        expected: &std::sync::Weak<Comparison>,
+        index: usize,
+        sample: usize,
+    ) -> Option<usize> {
+        let Page::SyscallTrace(page) = &self.tabs.get(tab)?.page else {
+            return None;
+        };
+        let state = &page.comparison;
+        if page.pending.is_some() || !state.open || state.aggregate.open || state.timing_picker.open
+        {
+            return None;
+        }
+        let current = state.compare.as_ref()?;
+        if !std::sync::Weak::ptr_eq(&Arc::downgrade(current), expected)
+            || sample >= current.rows().get(index)?.evidence_count()
+        {
+            return None;
+        }
+        Some(state.visible.binary_search(&index).ok()? / ROWS)
+    }
+
+    pub(in crate::app) fn show_reviewed_syscall(
+        &mut self,
+        tab: TabId,
+        expected: &std::sync::Weak<Comparison>,
+        index: usize,
+        sample: usize,
+        ctx: &ComponentContext<Self>,
+    ) {
+        if let Some(page) = self.reviewed_syscall_page(tab, expected, index, sample)
+            && let Some(state) = self.comparison_input(tab)
+        {
+            state.page = page;
+            state.selected = Some(index);
+            state.sample = sample;
+            self.tabs.select(tab);
+            self.sync_selection(ctx);
+            self.activate(ctx);
+        }
     }
 
     fn comparison_page(&mut self, tab: TabId) -> Option<&mut PageState> {
@@ -866,6 +932,7 @@ impl ViewState {
         tab: TabId,
         mut header: Vec<KeyedView>,
         idle: bool,
+        attach_pair: Option<View>,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         let Some(comparison) = &self.compare else {
@@ -1013,9 +1080,13 @@ impl ViewState {
                     .column_spacing(16.0)
                     .children((
                         self.differences(tab, comparison, idle, ctx),
-                        Border::new()
-                            .grid_column(1)
-                            .content(self.evidence(tab, comparison, idle, ctx)),
+                        Border::new().grid_column(1).content(self.evidence(
+                            tab,
+                            comparison,
+                            idle,
+                            attach_pair,
+                            ctx,
+                        )),
                     )),
             ))
     }
@@ -1185,6 +1256,7 @@ impl ViewState {
         tab: TabId,
         compare: &Comparison,
         idle: bool,
+        attach_pair: Option<View>,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         let current = self.current().map(|(_, row)| row);
@@ -1276,10 +1348,22 @@ impl ViewState {
             ));
             heading.push(KeyedView::new(
                 "review-with-openrouter",
-                Button::new()
-                    .is_enabled(idle)
-                    .on_click(ctx.callback(move |_| message(Action::OpenRouter(tab))))
-                    .content("Review comparison with OpenRouter…"),
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(4.)
+                    .children((
+                        Button::new()
+                            .is_enabled(idle)
+                            .on_click(ctx.callback(move |_| message(Action::OpenRouter(tab, false))))
+                            .content("Review comparison with OpenRouter…"),
+                        title_tools::button("Review comparison with aliases…")
+                            .is_enabled(idle)
+                            .on_click(ctx.callback(move |_| message(Action::OpenRouter(tab, true))))
+                            .content(FontIcon::new().glyph("\u{ea18}").tooltip_with(
+                                title_tools::below("Review with aliases · Replace resource names, executable names and PIDs in this draft and follow-ups"),
+                            )),
+                        attach_pair.unwrap_or_else(View::empty),
+                    )),
             ));
         } else {
             let text = if compare.rows().is_empty() {

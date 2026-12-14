@@ -57,8 +57,12 @@ function Find-OutputDialog {
         }
     }
 }
-function Pick-Output([string]$Path, [int]$ButtonId, [string]$Suggestion) {
-    Click $saveOutput
+function Pick-Output([string]$Path, [int]$ButtonId, [string]$Suggestion, [switch]$Matches) {
+    if ($Matches) {
+        Invoke-NativeMenuAction 'Matching output options' ('Save matching output lines' + [char]0x2026)
+    } else {
+        Click $saveOutput
+    }
     $dialog = Wait-Until 'save dialog for the selected command' { Find-OutputDialog }
     $null = Wait-Until 'set the output filename' { [FixtureDialog]::SetFilename($dialog, $Path, $Suggestion) }
     $null = Wait-Until 'close the output save dialog' { [FixtureDialog]::ClickButton($dialog, $ButtonId) }
@@ -142,9 +146,24 @@ try {
         }
         $true
     }
+    $null = Wait-Until 'long command opens on page one without match controls' {
+        (Find-Element 'Output page 1 of 2') -and (Find-Element 'Next output page' $button -Visible) -and
+            !(Find-Element 'Previous output page' $button).Current.IsEnabled -and
+            !(Find-Element 'Return to output match' $button)
+    }
+    Click 'Next output page'
+    $null = Wait-Until 'the second page contains the final Unicode line without a search' {
+        (Find-Element 'Output page 2 of 2') -and !(Find-Element 'Next output page' $button).Current.IsEnabled -and
+            ((Get-NativeTextLabels) | Where-Object { $_.Contains("$word appears only in this output") })
+    }
+    Click 'Previous output page'
+    $null = Wait-Until 'previous restores the first page' { Find-Element 'Output page 1 of 2' }
+    Click 'Last output page'
+    $null = Wait-Until 'last jumps to the end again' { Find-Element 'Output page 2 of 2' }
     Change-Status 'All commands' 'Failed'
     $null = Wait-Until 'both failures visible and newest failure selected' {
         (Find-Element "Selected, $retry" $button) -and (Find-Element $old $button) -and
+            !(Find-Element 'Next output page' $button) -and
             !(Find-Element $recent $button) -and !(Find-Element $unknown $button)
     }
     Click $old
@@ -254,9 +273,58 @@ try {
             [FixtureClipboard]::ContainsNewText($before, 'progress details for finding the final line beyond the preview')
         }
     }
+    $recentId = ((Control @('list-commands','--pane',"$remote")).commands |
+        Where-Object command -CEQ 'check-status').id
+    $matchPath = Join-Path $State 'matching-output.txt'
+    Pick-Output $matchPath 1 "pane-$remote-command-$recentId-matches.txt" -Matches
+    $expectedLines = (@('progress details for finding the final line beyond the preview') * 150) -join [Environment]::NewLine
+    $null = Wait-Until 'the saved output includes all 150 matching lines and no unrelated lines' {
+        [IO.File]::Exists($matchPath) -and [IO.File]::ReadAllText($matchPath) -ceq $expectedLines
+    }
+    $null = Wait-Until 'export preserves the preview occurrence' {
+        (Get-NativeTextLabels) -like 'Output match 2 of 150 *'
+    }
     Click 'Previous output match'
     $null = Wait-Until 'per-pane history steps back to the first match' {
         (Get-NativeTextLabels) -like 'Output match 1 of 150 *'
+    }
+    $lineText = 'progress details for finding the final line beyond the preview'
+    Invoke-NativeMenuAction 'Matching output options' 'Show matching output lines'
+    $null = Wait-Until 'matching records open on the selected page and omit later pages' {
+        (Find-Element ("Line 1" + $dot + $lineText) $button -Visible) -and
+            !(Find-Element ("Line 33" + $dot + $lineText) $button) -and
+            !(Find-Element 'Previous matching lines' $button).Current.IsEnabled
+    }
+    Click 'Last matching lines'
+    $targetLine = 'Line 129' + $dot + $lineText
+    $null = Wait-Until 'the last page starts at record 129' {
+        (Find-Element $targetLine $button -Visible) -and !(Find-Element 'Next matching lines' $button).Current.IsEnabled
+    }
+    Click ('Explain this page of matches with OpenRouter' + [char]0x2026)
+    $null = Wait-Until 'draft has only the displayed matches without the command or the unmatched final line' {
+        $field = Find-Element 'OpenRouter request preview' $edit
+        if ($field -and $field.Current.IsEnabled) {
+            $text = $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value
+            $text.Contains('exit 0') -and $text.Contains("129: $lineText") -and $text.Contains("150: $lineText") -and
+                $text -notmatch '128:|check-status|appears only in this output|palette-ssh' -and
+                (Find-Element 'Include command line' $button) -and !(Find-Element 'Send reviewed request' $button)
+        }
+    }
+    Click 'Back to command history'
+    $null = Wait-Until 'return restores the last page of matches' {
+        (Find-Element $targetLine $button -Visible) -and !(Find-Element 'Next matching lines' $button).Current.IsEnabled
+    }
+    Click $targetLine
+    $null = Wait-Until 'choosing the line moves directly to match 129' {
+        ((Get-NativeTextLabels) -like 'Output match 129 of 150 *') -and !(Find-Element 'Back to output' $button)
+    }
+    Invoke-NativeMenuAction 'Matching output options' 'Show matching output lines'
+    $null = Wait-Until 'reopening finds the page containing the selected line' { Find-Element $targetLine $button -Visible }
+    Click 'First matching lines'
+    $null = Wait-Until 'browse back to the first page' { Find-Element ("Line 1" + $dot + $lineText) $button -Visible }
+    Click 'Back to output'
+    $null = Wait-Until 'leaving the list without choosing another line preserves match 129' {
+        ((Get-NativeTextLabels) -like 'Output match 129 of 150 *') -and !(Find-Element 'Back to output' $button)
     }
     Search $word
     $null = Wait-Until 'changing the query clears the old count' {

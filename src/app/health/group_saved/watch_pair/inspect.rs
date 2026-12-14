@@ -20,6 +20,7 @@ pub enum Action {
 pub enum Request {
     Watch(ArchiveSide, Target),
     HostHistory(usize),
+    Chart(WatchPoint),
 }
 
 pub enum Loaded {
@@ -44,7 +45,7 @@ impl Request {
         match self {
             Self::Watch(side, Target::Inspect(_)) => Kind::Watch(*side),
             Self::Watch(side, Target::Repeat) => Kind::Repeat(*side),
-            Self::HostHistory(_) => Kind::HostHistory,
+            Self::HostHistory(_) | Self::Chart(_) => Kind::HostHistory,
         }
     }
 }
@@ -95,6 +96,16 @@ enum State {
 }
 
 impl Inspection {
+    pub(super) fn chart(&self) -> Option<&history::Pair> {
+        match &self.state {
+            State::Ready {
+                loaded: Loaded::HostHistory(pair),
+                ..
+            } => Some(pair),
+            _ => None,
+        }
+    }
+
     pub(super) fn can_open(&self) -> bool {
         matches!(self.state, State::Closed)
     }
@@ -349,6 +360,11 @@ fn load(comparison: &WatchComparison, request: Request) -> anyhow::Result<Loaded
             side,
             Box::new(load_watch(comparison, side, target)?),
         )),
+        Request::Chart(point) => {
+            let mut chart = history::Pair::load(comparison, point.host)?;
+            chart.focus(point)?;
+            Ok(Loaded::HostHistory(Box::new(chart)))
+        }
         Request::HostHistory(index) => Ok(Loaded::HostHistory(Box::new(history::Pair::load(
             comparison, index,
         )?))),

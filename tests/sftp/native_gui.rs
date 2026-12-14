@@ -517,6 +517,34 @@ async fn native_cpu_flame_graph_reopens_profiles_offline_and_exports_the_zoom() 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "inspects frozen process rankings at the actual CPU and RAM peaks"]
+async fn native_ssh_health_peak_processes_follow_the_selected_interval() {
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (Source::Ssh(ssh), remote, _, server) =
+        fixture_counting_accepts(false, 1, accepted.clone()).await
+    else {
+        unreachable!()
+    };
+    let root = remote.path();
+    for (name, value) in [
+        ("health-mode", "sample"),
+        ("health-trace", ""),
+        ("pty-trace", ""),
+    ] {
+        fs::write(root.join(name), value).unwrap();
+    }
+    let state = tempfile::tempdir().unwrap();
+    fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
+    let provider = openrouter_ui::peak_process_reply(state.path());
+    drive_mixed_gui("ssh-health-peak-processes-ui.ps1", &ssh, state.path());
+    provider.join().unwrap();
+    assert_eq!(accepted.load(Ordering::Relaxed), 1);
+    let trace = fs::read_to_string(root.join("health-trace")).unwrap();
+    assert!(trace.contains("process-probe ") && !trace.contains("process-details "));
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "checks native resource trees and cancellation over a tool-only SSH channel"]
 async fn native_ssh_health_samples_without_blocking_the_shell() {
     let accepted = Arc::new(AtomicUsize::new(0));
@@ -571,6 +599,10 @@ async fn native_ssh_health_returns_to_the_completed_service_inventory() {
             concat!(
                 "w11term-systemd-services-v1\nloaded\n",
                 "overlay-worker.service loaded active running Overlay worker\n",
+                "z-restarted.service loaded active running Restarted worker\n",
+                "a-once.service loaded active exited One shot\n",
+                "bad.service loaded failed failed Broken worker\n",
+                "starts\noverlay-worker.service 100\nz-restarted.service 200\nbad.service 300\n",
                 "installed\noverlay-worker.service enabled enabled\nend\n",
             ),
         ),
@@ -2548,7 +2580,9 @@ async fn native_find_scrollbar_marks_show_the_current_result_and_clear_with_find
         .map(|row| match row {
             20 | 100 | 175 => format!("line {row:03} has a rail-witness"),
             40 | 135 => format!("\x1b]133;C\x07line {row:03} failed\x1b]133;D;17\x07"),
-            60 => format!("\x1b]133;C\x07line {row:03} succeeded\x1b]133;D;0\x07"),
+            60 => format!("\x1b]133;C;cmdline_url=report%20--all\x07line {row:03} succeeded"),
+            61 => String::new(),
+            62 => "end of output\x1b]133;D;0\x07".to_owned(),
             155 => format!("\x1b]133;C\x07line {row:03} unknown\x1b]133;D\x07"),
             _ => format!("line {row:03}"),
         })
@@ -11474,6 +11508,7 @@ async fn native_ssh_health_interval_opens_logs_on_the_matching_pane() {
     let selected = "a".repeat(64);
     let boot = "9bad41f7-3825-4cc5-b7e9-28eba53a1615";
     let system_window = "--since=@1782864300 --until=@1782864599.999999 --system --boot=9bad41f738254cc5b7e928eba53a1615";
+    let between = "--since=@1767226050 --until=@1767226060.999999 --system --boot=9bad41f738254cc5b7e928eba53a1615";
     let service_window = "--since=@1782864300 --until=@1782864599.999999 --unit='retired@west.service' --boot=9bad41f738254cc5b7e928eba53a1615";
     let discovery = concat!(
         "LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --system --no-pager --quiet --reverse --output=json ",
@@ -11492,7 +11527,17 @@ async fn native_ssh_health_interval_opens_logs_on_the_matching_pane() {
     fs::write(root.join("journal-services-trace"), "").unwrap();
     fs::write(
         root.join("log-history-journal-windows"),
-        [system_window, service_window].join("\n"),
+        [system_window, service_window, between].join("\n"),
+    )
+    .unwrap();
+    fs::write(
+        root.join("log-history-journal-window-2"),
+        concat!(
+            "2026-01-01T00:07:40+0000 range endpoint event\n",
+            "undated continuation\n",
+            "2026-01-01T00:07:30.600+0000 before the spike\n",
+            "2026-01-01T00:07:30.900+0000 after the spike\n",
+        ),
     )
     .unwrap();
     let container = json!({"ID":selected,"Names":"web","Image":"nginx","State":"running","Status":"Up","Ports":""});
@@ -11605,6 +11650,7 @@ async fn native_ssh_health_interval_opens_logs_on_the_matching_pane() {
         commands,
         [
             docker,
+            format!("{journal} {between}"),
             format!("{journal} {system_window}"),
             format!("{journal} {system_window}"),
             format!("{journal} {service_window}"),

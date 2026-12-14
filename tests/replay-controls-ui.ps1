@@ -39,6 +39,7 @@ function Local-Pid([string]$Tag) {
 }
 function Replay-Menu([string]$Label) {
     Invoke-Button (Wait-Until 'tab menu' { Find-Element 'Tab menu' })
+    Expand-TabCategory 'Terminal'
     $group = Wait-Until 'Recordings submenu' { Find-Element 'Recordings' ([System.Windows.Automation.ControlType]::MenuItem) }
     $group.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
     Invoke-Button (Wait-Until "enabled $Label" {

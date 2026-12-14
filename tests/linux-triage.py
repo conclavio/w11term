@@ -38,7 +38,7 @@ def parse_report(output):
     *lines, end = records
     assert end == "end", output
     version, started, finished, status, *reason = marker.split("\t")
-    assert version == "w11term-linux-triage-v1" and int(started) <= int(finished)
+    assert version == "w11term-linux-triage-v1" and int(started) <= int(finished), marker
     checks = {}
     for line in lines:
         name, _, _, code, out, err = line.split("\t")
@@ -102,6 +102,41 @@ wait
             time.sleep(0.01)
 
 
+def output_limits(worker):
+    # A writer that hits RLIMIT_FSIZE can take longer than the short deadline
+    # below to exit. Give each stream the normal supervisor deadline.
+    worker += """
+run_check free head -c 100000 /dev/zero &
+run_check dmesg bash -c 'exec head -c 100000 /dev/zero >&2' &
+wait
+"""
+    status, progress, checks = collect(SUPERVISOR, worker)
+    assert status == 0, status
+    assert set(progress) == {"free", "dmesg"}, progress
+    for name, stream in [("free", 1), ("dmesg", 2)]:
+        code = checks[name][0]
+        assert code not in ("-", "0"), (name, code)
+        assert checks[name][stream] == bytes(16384), (name, len(checks[name][stream]))
+
+
+def deadline(worker):
+    worker += """
+run_check uptime uptime &
+run_check free free -m &
+run_check mpstat sleep 30 &
+printf '%s\\n' "$work" > "$work/top.out"
+wait
+"""
+    status, progress, checks = collect(SUPERVISOR.replace(" 50s ", " 2s "), worker)
+    assert status == 124, status
+    assert set(progress) == {"uptime", "free"}, progress
+    for name in progress:
+        assert checks[name][0] == "0" and checks[name][1], name
+    assert checks["mpstat"][0] == "-", checks["mpstat"]
+    directory = Path(checks["top"][1].decode().strip())
+    assert directory.name.startswith("w11term-triage.") and not directory.exists()
+
+
 def main():
     status, progress, checks = collect(SUPERVISOR, WORKER)
     assert status == 0, status
@@ -114,20 +149,8 @@ def main():
 
     workers = WORKER.split("run_check uptime uptime &", 1)[0]
     stop_collection(workers)
-    workers += """
-run_check uptime uptime &
-run_check free head -c 100000 /dev/zero &
-run_check mpstat sleep 30 &
-printf '%s\\n' "$work" > "$work/top.out"
-wait
-"""
-    status, progress, checks = collect(SUPERVISOR.replace(" 50s ", " 2s "), workers)
-    assert status == 124, status
-    assert set(progress) == {"uptime", "free"}, progress
-    assert len(checks["free"][1]) == 16384, checks["free"][0]
-    assert checks["mpstat"][0] == "-", checks["mpstat"]
-    directory = Path(checks["top"][1].decode().strip())
-    assert directory.name.startswith("w11term-triage.") and not directory.exists()
+    output_limits(workers)
+    deadline(workers)
 
 
 if __name__ == "__main__":

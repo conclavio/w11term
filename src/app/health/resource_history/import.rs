@@ -50,6 +50,7 @@ impl Opened {
             .map(|sample| {
                 Arc::new(Slot {
                     number: sample.number,
+                    processes: Default::default(),
                     last_sampled_at: Some(sample.sampled_at),
                     total: sample.total_cpu,
                     cores: sample.cores,

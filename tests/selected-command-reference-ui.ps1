@@ -17,7 +17,7 @@ $command = 'sudo -n /usr/bin/git log -5 --note=' + ('r' * 108) + '/end'
 
 function Lookup-Selection([string]$Text) {
     Select-NativeTerminalText 'palette-ssh' $Text
-    Invoke-NativeMenuAction 'Tab menu' 'Look up selected command'
+    Invoke-NativeMenuAction 'Tab menu' 'Look up selected command' -Submenu 'Terminal'
 }
 
 function Reference-Query {

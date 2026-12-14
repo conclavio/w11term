@@ -10,7 +10,7 @@ pub(super) const VERB: &str = "compare-pane-text";
 pub(super) const HELP: &str = concat!(
     "w11term-cli [--pid PID] compare-pane-text --pane ID [--connection-generation N] ",
     "(--against-pane ID [--against-connection-generation N] | --against-file PATH | --against-comparison PATH --side before|after) ",
-    "[--screen | --viewport] [--ignore-line-endings] [--save-comparison PATH] [--wait SECONDS] [--require-match]\n",
+    "[--screen | --viewport] [--ignore-line-endings] [--ignore-timestamps] [--save-comparison PATH] [--wait SECONDS] [--require-match]\n",
     "With --wait, freeze the reference and wait for the target to match. --wait implies --require-match. Differences exit 2 when a match is required. Errors exit 1."
 );
 
@@ -29,6 +29,7 @@ pub(super) fn parse(
     let mut save_comparison = None;
     let mut wait_seconds = None;
     let mut ignore_line_endings = false;
+    let mut ignore_timestamps = false;
     let mut require_match = false;
     while let Some(arg) = args.next() {
         let mut value = || {
@@ -71,6 +72,7 @@ pub(super) fn parse(
                 save_comparison = Some(std::path::absolute(value()?)?)
             }
             "--ignore-line-endings" if !ignore_line_endings => ignore_line_endings = true,
+            "--ignore-timestamps" if !ignore_timestamps => ignore_timestamps = true,
             "--require-match" if !require_match => require_match = true,
             _ => bail!("Unknown or duplicate {VERB} option {arg}"),
         }
@@ -105,6 +107,7 @@ pub(super) fn parse(
         against,
         view: view.unwrap_or_default(),
         ignore_line_endings,
+        ignore_timestamps,
         wait_seconds,
         save_comparison,
     });
@@ -180,6 +183,12 @@ mod tests {
             ],
             &["--against-pane", "8", "--connection-generation", "0"],
             &["--against-pane", "8", "--screen", "--viewport"],
+            &[
+                "--against-pane",
+                "8",
+                "--ignore-timestamps",
+                "--ignore-timestamps",
+            ],
             &["--against-file", "--require-match"],
             &["--against-file", "f", "--save-comparison", ""],
         ] {

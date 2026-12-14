@@ -12,6 +12,7 @@ function Reject-Close([int]$Pane, [string]$Reason) {
 
 function Tab-MenuItem([string]$Name, [switch]$Panes) {
     Invoke-Button (Wait-Until 'tab menu' { Find-Element 'Tab menu' $button })
+    if (!$Panes) { Expand-TabCategory 'Tabs' }
     $menu = [System.Windows.Automation.ControlType]::MenuItem
     if ($Panes) {
         $item = Wait-Until 'Panes submenu' { Find-Element 'Panes' $menu }
@@ -106,7 +107,10 @@ try {
 
     Run-Palette 'Pin tab'
     Reject-Close $sourceSsh.id 'pinned'
-    Run-Palette 'Unpin tab'
+    Invoke-Button (Tab-MenuItem 'Unpin tab')
+    $null = Wait-Until 'the original tab is unpinned' {
+        Find-Element 'Operations' ([System.Windows.Automation.ControlType]::TabItem)
+    }
     Wait-Focus $sourceSsh.id
     $closed = Control @('close-pane','--pane',"$background")
     $running = @(Sessions)

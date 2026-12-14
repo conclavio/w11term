@@ -87,6 +87,11 @@ pub enum Action {
     ToggleBookmark,
     PreviousBookmark,
     NextBookmark,
+    PreviousCommandOutput,
+    NextCommandOutput,
+    InspectCommand,
+    CopyCommandInView,
+    CopyCommandOutputInView,
     PreviousFailedCommand,
     NextFailedCommand,
     FindBookmark,
@@ -541,6 +546,41 @@ pub const BINDINGS: &[Binding] = &[
         Mods::NONE,
     ),
     Binding::new(
+        PreviousCommandOutput,
+        "previous_command_output",
+        "Previous command output",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
+        NextCommandOutput,
+        "next_command_output",
+        "Next command output",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
+        InspectCommand,
+        "inspect_command_in_view",
+        "Open command in view",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
+        CopyCommandInView,
+        "copy_command_in_view",
+        "Copy command in view",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
+        CopyCommandOutputInView,
+        "copy_command_output_in_view",
+        "Copy command output in view",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
         PreviousFailedCommand,
         "previous_failed_command",
         "Previous failed command",
@@ -732,6 +772,11 @@ impl Action {
                 | ToggleBookmark
                 | PreviousBookmark
                 | NextBookmark
+                | PreviousCommandOutput
+                | NextCommandOutput
+                | InspectCommand
+                | CopyCommandInView
+                | CopyCommandOutputInView
                 | PreviousFailedCommand
                 | NextFailedCommand
                 | FindBookmark
@@ -1052,6 +1097,11 @@ mod tests {
             ToggleBookmark,
             PreviousBookmark,
             NextBookmark,
+            PreviousCommandOutput,
+            NextCommandOutput,
+            InspectCommand,
+            CopyCommandInView,
+            CopyCommandOutputInView,
             PreviousFailedCommand,
             NextFailedCommand,
             FindBookmark,

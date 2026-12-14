@@ -352,10 +352,18 @@ pub enum CommandId {
     CopyPaneText(Option<u64>),
     PaneText(pane_text::Request),
     ExplainViewport(Option<clipboard_paste::Origin>),
+    ExplainLast(Option<openrouter_assistance::CommandTarget>),
+    AttachLast(Option<openrouter_assistance::FollowUpTarget>),
+    AttachReviewed(Option<openrouter_assistance::FollowUpTarget>),
+    AttachSelected(Option<openrouter_assistance::ConversationTarget>),
     PaneImage(Option<u64>, text_export::ImageDestination),
     Recording(Option<recordings::Choice>),
     ClearScrollback(Option<u64>),
     ScrollMark(Option<clipboard_paste::Origin>, MarkAction),
+    CommandInView(
+        InView,
+        Option<(clipboard_paste::Origin, w11term::events::CommandLink)>,
+    ),
     FindScrollbackBookmark(BookmarkScope),
     OpenScrollbackBookmark(clipboard_paste::Origin, BookmarkScreen, BookmarkKey),
     FindSavedManuals,
@@ -1252,6 +1260,11 @@ impl TerminalApp {
         let output_offer = self.output_offer();
         let recordings = self.recording_choices();
         menu_rows(
+            vec![MenuItem::item("inbox", "Attention inbox")],
+            false,
+            &mut rows,
+        );
+        menu_rows(
             self.caret_items(
                 exited.is_some(),
                 &arrangement,
@@ -1283,6 +1296,22 @@ impl TerminalApp {
             if matches!(&row.id, CommandId::Menu(label) if label == openrouter_assistance::EXPLAIN_VIEWPORT)
             {
                 row.id = CommandId::ExplainViewport(origin);
+            }
+            if matches!(&row.id, CommandId::Menu(label) if label == openrouter_assistance::EXPLAIN_LAST)
+            {
+                row.id = CommandId::ExplainLast(self.last_command_target());
+            }
+            if matches!(&row.id, CommandId::Menu(label) if label == openrouter_assistance::ATTACH_LAST)
+            {
+                row.id = CommandId::AttachLast(self.follow_up_target(self.last_command_target()));
+            }
+            if matches!(&row.id, CommandId::Menu(label) if label == openrouter_assistance::ATTACH_REVIEWED)
+            {
+                row.id = CommandId::AttachReviewed(self.reviewed_follow_up());
+            }
+            if matches!(&row.id, CommandId::Menu(label) if label == openrouter_assistance::ATTACH_SELECTED)
+            {
+                row.id = CommandId::AttachSelected(self.selection_follow_up());
             }
             if let CommandId::Menu(label) = &row.id
                 && let Some(destination) = text_export::ImageDestination::from_label(label)
@@ -1717,6 +1746,11 @@ impl TerminalApp {
                 .map(|chord| chord.to_string())
                 .unwrap_or_default();
             match shortcut {
+                Shortcut::CommandInView(operation, _) => {
+                    let target = origin.zip(frame.as_ref().and_then(|f| operation.target(f)));
+                    row.enabled = target.is_some();
+                    row.id = CommandId::CommandInView(operation, target);
+                }
                 Shortcut::ToggleTabSidebar => {
                     row.label = tab_sidebar::command_label(
                         appearance.interaction.tab_sidebar,
@@ -2257,6 +2291,18 @@ impl TerminalApp {
             CommandId::ExplainViewport(origin) => origin.map_or(Message::ControlIdle, |origin| {
                 Message::OpenRouter(openrouter_assistance::Action::ExplainViewport(origin))
             }),
+            CommandId::ExplainLast(target) => target.map_or(Message::ControlIdle, |target| {
+                Message::OpenRouter(openrouter_assistance::Action::ExplainLast(target))
+            }),
+            CommandId::AttachLast(target) => target.map_or(Message::ControlIdle, |target| {
+                Message::OpenRouter(openrouter_assistance::Action::AttachLast(target))
+            }),
+            CommandId::AttachReviewed(target) => target.map_or(Message::ControlIdle, |target| {
+                Message::OpenRouter(openrouter_assistance::Action::AttachReviewed(target))
+            }),
+            CommandId::AttachSelected(target) => target.map_or(Message::ControlIdle, |target| {
+                Message::OpenRouter(openrouter_assistance::Action::AttachSelected(target))
+            }),
             CommandId::PaneImage(pane, destination) => {
                 Message::Export(text_export::Action::StartPaneImage(pane, destination))
             }
@@ -2264,6 +2310,9 @@ impl TerminalApp {
                 pane.map_or(Message::ControlIdle, Message::ClearScrollback)
             }
             CommandId::ScrollMark(origin, action) => Message::ScrollMark(origin, action),
+            CommandId::CommandInView(operation, target) => {
+                Message::History(command_history::Action::InView(operation, target))
+            }
             CommandId::FindScrollbackBookmark(scope) => {
                 return self.open_bookmark_search(scope, ctx);
             }

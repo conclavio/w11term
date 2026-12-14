@@ -112,6 +112,7 @@ try {
     $window = Wait-InputWindow
     (Wait-Until 'tab menu' { Find-Element 'Tab menu' $button }).SetFocus()
     Click 'Tab menu'
+    Expand-TabCategory 'SSH & profiles'
     Click 'SSH host group' $menu
     Invoke-NativeMenuAction 'Saved group actions' $label
     (Text-Field 'Default SSH user').SetValue('test')

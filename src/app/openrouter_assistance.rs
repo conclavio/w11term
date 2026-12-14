@@ -5,43 +5,165 @@ use std::{
 };
 use w11term::{
     diagnostic_text::approval_text_preview,
-    openrouter::{self, Model, ModelCatalog, Preferences, Reply, Review, Task},
+    openrouter::{
+        self, Attachment, Model, ModelCatalog, Preferences, Reply, Review, SavedPart, Task,
+    },
     search::query::Query,
     ssh::TriageReport,
     terminal::{Snapshot, export_viewport},
 };
 use zeroize::Zeroizing;
 
+mod citations;
+mod command;
+mod context;
+mod cpu;
+pub(super) mod cpu_comparison;
+mod find;
+mod health_interval;
+mod library;
+mod link;
+pub(super) mod log_comparison;
+mod logs;
+mod matches;
+mod models;
+mod opinion;
+mod output;
+pub(super) mod packets;
+mod passage;
+mod performance;
+mod provider;
+mod recent;
 mod redaction;
+mod source;
+mod suggestion;
+pub(super) mod syscalls;
+pub(super) mod triage_changes;
+pub(super) mod watch;
+mod webui;
 
 pub(super) const LABEL: &str = "OpenRouter assistance";
+pub(super) const SAVED: &str = "Saved OpenRouter analyses";
 pub(super) const EXPLAIN: &str = "Explain selected text with OpenRouter";
 pub(super) const EXPLAIN_VIEWPORT: &str = "Explain visible pane with OpenRouter";
+pub(super) const EXPLAIN_LAST: &str = "Explain last command output with OpenRouter";
+pub(super) const ATTACH_LAST: &str = "Attach last command output to OpenRouter follow-up";
+pub(super) const ATTACH_REVIEWED: &str = "Attach reviewed command result to OpenRouter follow-up";
+pub(super) const ATTACH_SELECTED: &str = "Attach selected text to OpenRouter follow-up";
+pub type CommandTarget = (clipboard_paste::Origin, u64);
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FollowUpTarget {
+    conversation: ConversationTarget,
+    command: u64,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ConversationTarget {
+    origin: clipboard_paste::Origin,
+    analysis: TabId,
+    sequence: u64,
+    turns: usize,
+}
 pub(super) const DRAFT: &str = "Draft a Bash command with OpenRouter";
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Section {
+    Citations,
+    SyscallAliases,
+    Input,
+    Earlier,
+    Attachment(usize),
+    Instructions,
+}
+
 pub enum Action {
+    ShowReport(TabId, u64, usize),
+    InspectCitation(citations::Target),
+    AttachSample(performance::SampleTarget),
+    AttachInterval(health_interval::Target),
+    RestoreInterval(health_interval::Target),
+    InspectInterval(health_interval::Citation),
+    InspectProcess(health_interval::ProcessCitation),
+    AttachLog(logs::Target),
+    AttachFromIntervalLog(logs::Target),
+    RelativeLogTime(logs::RelativeTime),
+    TrimLog(TabId, logs::Trim),
+    InspectLog(logs::Citation),
+    InspectCpu(cpu::Citation),
+    AttachCpu(cpu::Target),
+    InspectOutput(output::Target),
+    InspectCpuChange(cpu_comparison::Citation),
+    InspectTriageChange(triage_changes::Citation),
+    InspectWatch(watch::Citation),
+    InspectPacket(packets::Citation),
+    InspectComparedLog(log_comparison::Citation),
+    AttachLogChange(log_comparison::Target),
+    AttachCpuChange(cpu_comparison::Target),
+    AttachTriageChange(triage_changes::Target),
+    AttachPacketRange(packets::Citation),
+    AttachWatchPoint(watch::Target),
+    InspectSyscall(syscalls::Citation),
+    AttachSyscall(syscalls::Target),
+    Opinion(TabId, opinion::Action),
+    Context(TabId, context::Action),
+    Find(TabId, find::Action),
+    Suggestion(TabId, suggestion::Action),
+    OpenSaved,
+    Library(TabId, library::Action),
+    Link(TabId, link::Action),
+    WebUi(TabId, webui::Action),
     Show(Task),
     ExplainViewport(clipboard_paste::Origin),
+    ExplainLast(CommandTarget),
+    Source(TabId, u64, source::Request),
+    AttachLast(FollowUpTarget),
+    AttachReviewed(FollowUpTarget),
+    AttachReviewedHere(FollowUpTarget),
+    DismissReviewed(TabId, u64, w11term::events::PromptToken),
+    AttachSelected(ConversationTarget),
+    GoToPane(ConversationTarget),
+    ChooseOutput(TabId, u64, u64),
+    CommandLine(TabId, u64, bool),
+    Attach(TabId, u64, u64),
+    AttachViewport(TabId, u64, u64, u64, usize),
+    Detach(TabId),
+    Question(TabId, u64, String),
+    Restart(TabId),
+    History(TabId),
+    Recent(TabId, Arc<()>, recent::Change),
+    Branch(TabId, u64, usize),
+    Expand(TabId, u64, Section, bool),
+    Settings(TabId),
     Key(TabId, String),
     SaveKey(TabId),
     RemoveKey(TabId),
     Model(TabId, String),
-    FilterModels(TabId, String),
-    PickModel(TabId, Arc<[String]>, usize),
+    WebModel(TabId, openrouter::webui::Server, String),
+    UseRouter(TabId),
     Zdr(TabId, bool),
     SaveSettings(TabId),
-    Catalog(TabId),
-    Edit(TabId, String),
+    Catalog(
+        TabId,
+        Option<Arc<()>>,
+        Option<openrouter::webui::Server>,
+        models::Change,
+    ),
+    Edit(TabId, u64, String),
     Redact(TabId, redaction::Edit),
     Review(TabId),
-    Send(TabId),
+    ReviewSuggested(TabId, u64, usize, context::SuggestedQuestion),
+    Send(TabId, Arc<()>),
     Cancel(TabId),
     Copy(TabId),
+    CopyCode(TabId, Arc<str>),
     BackToSource(TabId),
+    Preview(TabId, Arc<()>, String),
     Ready(TabId, Arc<()>, Result<Outcome, String>),
 }
 
 pub enum Outcome {
+    Inserted(suggestion::Target, bool),
+    WebUi(webui::Change),
+    Library(library::Change),
     Prepared {
         preferences: Option<Result<Preferences, String>>,
         saved_key: Option<Result<bool, String>>,
@@ -51,15 +173,27 @@ pub enum Outcome {
     SettingsSaved,
     Models(ModelCatalog),
     Reply(Reply),
+    Captured(Result<Attachment, &'static str>),
+    SourceViewport(Result<String, &'static str>),
 }
 
 struct Pending {
     ticket: Arc<()>,
     cancel: Option<Arc<AtomicBool>>,
+    preview: Option<String>,
+    preview_timer: Option<crate::ui_timer::RetryTimer>,
+}
+
+fn preview_tail(text: &str) -> &str {
+    let start = text.ceil_char_boundary(text.len().saturating_sub(1024));
+    let tail = &text[start..];
+    tail.rmatch_indices('\n')
+        .nth(11)
+        .map_or(tail, |(i, _)| &tail[i + 1..])
 }
 
 struct ModelPicker {
-    catalog: Vec<Model>,
+    catalog: Arc<[Model]>,
     filter: String,
     control: ComboBox,
     ids: Arc<[String]>,
@@ -70,6 +204,10 @@ impl ModelPicker {
         for model in &mut catalog {
             model.name = approval_text_preview(&model.name, 120);
         }
+        Self::from_catalog(catalog.into())
+    }
+
+    fn from_catalog(catalog: Arc<[Model]>) -> Self {
         let mut picker = Self {
             catalog,
             filter: String::new(),
@@ -103,9 +241,7 @@ impl ModelPicker {
             });
             ids.push(id.clone());
         }
-        self.control = ComboBox::new()
-            .automation_name("OpenRouter model catalog")
-            .items_source(labels);
+        self.control = ComboBox::new().items_source(labels);
         // Each filtered list gets a new identity so callbacks from a previous
         // list can never select the new model at that position.
         self.ids = ids.into();
@@ -126,8 +262,38 @@ impl ModelPicker {
 }
 
 enum Evidence {
+    Saved,
+    Report(std::sync::Weak<TriageReport>, String),
+    Interval(std::sync::Weak<()>, health::IntervalReview, String),
+    CpuProfile(Arc<w11term::cpu_profile::Profile>, usize),
+    LogEntry {
+        view: u64,
+        pane: Option<(u64, u64)>,
+        text: String,
+    },
+    CpuComparison(cpu_comparison::Source, String),
+    TriageComparison(triage_changes::Source, String),
+    Watch(watch::Source, String),
+    Packets(packets::Source, String),
+    LogComparison(log_comparison::Source, String),
     Text(String),
-    FromTab { source: TabId, text: String },
+    Command {
+        pane: (u64, u64),
+        source: Option<TabId>,
+        capture: output::Source,
+        text: String,
+        command: Option<command::Line>,
+    },
+    Comparison {
+        source: TabId,
+        capture: Arc<output::Comparison>,
+        text: String,
+    },
+    Syscalls {
+        source: TabId,
+        capture: syscalls::Source,
+        text: String,
+    },
     MissingSelection,
     Selection(tokio::sync::oneshot::Receiver<Result<String, &'static str>>),
     Viewport(Arc<Snapshot>),
@@ -136,7 +302,22 @@ enum Evidence {
 impl Evidence {
     fn read(self) -> Result<String, &'static str> {
         match self {
-            Self::Text(text) | Self::FromTab { text, .. } => Ok(text),
+            Self::Saved => Ok(String::new()),
+            Self::CpuProfile(profile, zoom) => profile
+                .review_excerpt(zoom)
+                .ok_or("That CPU profile frame is unavailable."),
+            Self::Text(text)
+            | Self::LogEntry { text, .. }
+            | Self::CpuComparison(_, text)
+            | Self::TriageComparison(_, text)
+            | Self::Watch(_, text)
+            | Self::Packets(_, text)
+            | Self::LogComparison(_, text)
+            | Self::Report(_, text)
+            | Self::Interval(_, _, text)
+            | Self::Command { text, .. }
+            | Self::Comparison { text, .. }
+            | Self::Syscalls { text, .. } => Ok(text),
             Self::MissingSelection => {
                 Err("Select terminal text or paste an excerpt into the preview.")
             }
@@ -155,19 +336,179 @@ impl Evidence {
     }
 }
 
+// Local navigation for a reviewed attachment follows the turn when branching
+// or resuming. This metadata stays out of the serialized transcript.
+#[derive(Clone)]
+enum CapturedOutput {
+    Command(output::Source),
+    Interval(health_interval::Source),
+    HealthLog(logs::HealthLog),
+    Cpu(cpu::Rows),
+    Syscall(syscalls::Source),
+    LogChange(log_comparison::Source),
+    CpuChange(cpu_comparison::Extra),
+    TriageChange(triage_changes::Extra),
+    PacketRange(packets::Reading),
+    WatchPoint(watch::Extra),
+}
+
+struct Turn {
+    output: Option<CapturedOutput>,
+    attachment: Option<Attachment>,
+    question: String,
+    reply: Reply,
+    formatted: std::cell::OnceCell<Formatted>,
+}
+
+struct Formatted {
+    view: View,
+    snippets: Vec<Arc<str>>,
+    commands: Vec<Arc<str>>,
+}
+
+impl Turn {
+    fn parts(&self) -> (&str, Option<&Attachment>, &str) {
+        (&self.question, self.attachment.as_ref(), &self.reply.text)
+    }
+
+    fn attachment_view(&self, expander: Expander) -> View {
+        let Some(output) = &self.attachment else {
+            return View::empty();
+        };
+        expander
+            .horizontal_alignment(HorizontalAlignment::Stretch)
+            .slots([
+                SlotView::new(ExpanderSlot::Header, TextBlock::new().text(output.label())),
+                SlotView::new(
+                    ExpanderSlot::Content,
+                    ScrollViewer::new().max_height(200.0).content(
+                        TextBlock::new()
+                            .text(w11term::diagnostic_text::approval_multiline_text(output))
+                            .text_wrapping(TextWrapping::Wrap)
+                            .is_text_selection_enabled(true),
+                    ),
+                ),
+            ])
+    }
+
+    fn answer(&self, id: TabId, ctx: &ViewContext<TerminalApp>, ssh: bool) -> View {
+        self.formatted
+            .get_or_init(|| {
+                let mut snippets = Vec::new();
+                let mut commands = Vec::new();
+                let view = file_drawer::markdown::Document::response(
+                    &self.reply.text,
+                    &mut |code, lang| {
+                        let snippet = Arc::<str>::from(code);
+                        snippets.push(snippet.clone());
+                        let label = format!("Copy code block {}", snippets.len());
+                        // A Markdown parser can close an unfinished fence at EOF.
+                        // Never offer a potentially partial line for insertion.
+                        let review =
+                            if ssh && !self.reply.truncated && suggestion::eligible(lang, code) {
+                                commands.push(snippet.clone());
+                                suggestion::button(id, ctx, snippet.clone())
+                            } else {
+                                View::empty()
+                            };
+                        Some(
+                            StackPanel::new()
+                                .orientation(Orientation::Horizontal)
+                                .spacing(4.0)
+                                .children((
+                                    review,
+                                    title_tools::button(&label)
+                                        .on_click(ctx.callback(move |_| {
+                                            message(Action::CopyCode(id, snippet.clone()))
+                                        }))
+                                        .content(
+                                            FontIcon::new()
+                                                .glyph("\u{e8c8}")
+                                                .tooltip_with(title_tools::below("Copy code")),
+                                        ),
+                                )),
+                        )
+                    },
+                )
+                .unwrap_or_else(|| {
+                    TextBlock::new()
+                        .text(&self.reply.text)
+                        .is_text_selection_enabled(true)
+                        .text_wrapping(TextWrapping::Wrap)
+                        .into()
+                });
+                Formatted {
+                    view,
+                    snippets,
+                    commands,
+                }
+            })
+            .view
+            .clone()
+    }
+}
+
 #[derive(Default)]
 pub(super) struct PageState {
+    find: Option<Box<find::Panel>>,
+    opinion: Option<Box<opinion::Panel>>,
+    picker: Option<context::Picker>,
+    suggestion: Option<suggestion::Draft>,
+    web: Option<Box<webui::Panel>>,
+    expanded: std::collections::BTreeSet<Section>,
+    library: library::Panel,
+    created_chat: Option<webui::Snapshot>,
+    saved_origin: Option<openrouter::saved::Origin>,
+    report: std::sync::Weak<TriageReport>,
+    health_history: std::sync::Weak<()>,
+    interval_source: Option<health_interval::Source>,
+    syscall_source: Option<syscalls::Source>,
+    compared_logs: Option<log_comparison::Source>,
+    cpu_comparison: Option<cpu_comparison::Source>,
+    triage_changes: Option<triage_changes::Source>,
+    watch_source: Option<watch::Source>,
+    packet_source: Option<packets::Source>,
+    cpu_source: Option<cpu::Source>,
+    log_source: Option<u64>,
+    output_source: Option<output::Source>,
+    alternate: Option<Box<source::Draft>>,
+    comparison: Option<Arc<output::Comparison>>,
+    last_result: u32,
+    staged_output: Option<CapturedOutput>,
+    output_focus: Option<output::Target>,
+    process_focus: Option<health_interval::ProcessCitation>,
+    log_trim_menu: RefCell<Option<logs::TrimMenu>>,
+    refresh_menu: RefCell<Option<(TabId, u64, Menu)>>,
+    pane: Option<(u64, u64)>,
+    reviewed_prompt: Option<w11term::events::PromptToken>,
+    // A chosen follow-up pane is never the source of historical evidence.
+    linked: Option<(u64, u64)>,
+    // Only the current conversation may offer insertion on a manual link.
+    link_commands: bool,
+    link_picker: Option<link::Picker>,
+    // One insertion only. Never archived in Recent or reused after a new review.
+    prepare_result: bool,
+    staged_review: bool,
+    attachment: Option<Attachment>,
     loaded: bool,
     task: Option<Task>,
     source_tab: Option<TabId>,
     prefs: Preferences,
+    web_model: Option<Box<provider::WebModel>>,
     model_picker: Option<ModelPicker>,
     key: Zeroizing<String>,
     saved_key: bool,
     evidence: String,
     redaction: Option<redaction::Editor>,
     review: Option<Review>,
-    reply: Option<Reply>,
+    command: Option<command::Line>,
+    question: String,
+    turns: Vec<Turn>,
+    input_edited: bool,
+    recent: Vec<recent::Analysis>,
+    sequence: u64,
+    recent_panel: Option<Box<recent::Panel>>,
+    show_settings: bool,
     pending: Option<Pending>,
     status: Option<String>,
 }
@@ -191,13 +532,16 @@ fn message(action: Action) -> Message {
 impl TerminalApp {
     pub(super) fn review_triage_with_openrouter(
         &mut self,
-        report: &TriageReport,
+        report: &Arc<TriageReport>,
         preview_sample: Option<usize>,
         ctx: &ComponentContext<Self>,
     ) {
         self.show_openrouter(
             Task::Triage,
-            Evidence::Text(triage_preview(report, preview_sample)),
+            Evidence::Report(
+                Arc::downgrade(report),
+                triage_preview(report, preview_sample),
+            ),
             ctx,
         );
     }
@@ -205,29 +549,262 @@ impl TerminalApp {
     pub(super) fn review_triage_comparison_with_openrouter(
         &mut self,
         evidence: String,
+        source: triage_changes::Source,
         ctx: &ComponentContext<Self>,
     ) {
-        self.show_openrouter(Task::TriageComparison, Evidence::Text(evidence), ctx);
+        self.show_openrouter(
+            Task::TriageComparison,
+            Evidence::TriageComparison(source, evidence),
+            ctx,
+        );
+    }
+
+    pub(super) fn last_command_target(&self) -> Option<CommandTarget> {
+        let (origin, frame) = self.openrouter_viewport()?;
+        let last = frame.command_history.back()?;
+        command_history::can_analyze(last).then_some((origin, last.id))
+    }
+
+    pub(super) fn follow_up_target(
+        &self,
+        command: Option<CommandTarget>,
+    ) -> Option<FollowUpTarget> {
+        let command = command?;
+        self.tabs.entries().iter().find_map(|tab| {
+            let Page::OpenRouter(page) = &tab.value.page else {
+                return None;
+            };
+            page.follow_up_target(tab.id, command)
+        })
+    }
+
+    pub(super) fn reviewed_follow_up(&self) -> Option<FollowUpTarget> {
+        self.reviewed_capture().map(|(target, _)| target)
+    }
+
+    fn reviewed_capture(&self) -> Option<(FollowUpTarget, Arc<wezterm_term::CompletedCommand>)> {
+        let pane = self.tabs.active()?.pane_id()?;
+        self.tabs.entries().iter().find_map(|tab| {
+            let Page::OpenRouter(page) = &tab.value.page else {
+                return None;
+            };
+            page.terminal().filter(|(source, _)| *source == pane)?;
+            self.reviewed_for_analysis(tab.id, page).ok()
+        })
+    }
+
+    fn reviewed_for_analysis(
+        &self,
+        id: TabId,
+        page: &PageState,
+    ) -> Result<(FollowUpTarget, Arc<wezterm_term::CompletedCommand>), &'static str> {
+        use w11term::events::ReviewedCommand;
+        let unavailable = "Original SSH connection unavailable";
+        let prompt = page.reviewed_prompt.ok_or(unavailable)?;
+        let (pane, generation) = page.terminal().ok_or(unavailable)?;
+        let (_, live) = self
+            .suggestion_source(Some((pane, generation)))
+            .ok_or(unavailable)?;
+        let (origin, frame) = self
+            .analysis_source(pane, generation)
+            .ok_or("Original SSH pane busy")?;
+        let conversation = page
+            .conversation_target(id, origin)
+            .ok_or("Finish the current draft first")?;
+        let link = match live.session.events.reviewed_command(prompt) {
+            ReviewedCommand::AwaitingStart => {
+                return Err("Inserted without Enter · Waiting for the shell to start a command");
+            }
+            ReviewedCommand::AwaitingCompletion => {
+                return Err("Waiting for the shell to report completion");
+            }
+            ReviewedCommand::Unmatched => {
+                return Err("No exact result for the reviewed line · Check command history");
+            }
+            ReviewedCommand::Completed(link) => link,
+        };
+        let entry = frame
+            .command_for_link(link)
+            .ok_or("Reviewed result unavailable · Check command history")?;
+        if !command_history::can_analyze(entry) {
+            return Err("Reviewed command has no usable capture");
+        }
+        Ok((
+            FollowUpTarget {
+                conversation,
+                command: link.id,
+            },
+            entry.clone(),
+        ))
+    }
+
+    pub(super) fn selection_follow_up(&self) -> Option<ConversationTarget> {
+        if !self.active_selection() {
+            return None;
+        }
+        let (origin, _) = self.openrouter_viewport()?;
+        self.tabs.entries().iter().find_map(|tab| {
+            let Page::OpenRouter(page) = &tab.value.page else {
+                return None;
+            };
+            page.conversation_target(tab.id, origin)
+        })
+    }
+
+    fn attach_selected(&mut self, target: ConversationTarget, ctx: &ComponentContext<Self>) {
+        // Read the selection while its original terminal is still focused.
+        // CompareSelection checks committed rows again on the terminal worker.
+        if self.selection_follow_up() != Some(target) {
+            self.window_error =
+                Some("The selection, pane or conversation changed. Select the text again.".into());
+            return;
+        }
+        let Some(selection) = self.openrouter_selection(target.origin) else {
+            self.window_error =
+                Some("The selection is no longer available. Select the text again.".into());
+            return;
+        };
+        let Some(page) = self.openrouter_page(target.analysis) else {
+            return;
+        };
+        page.review = None;
+        let (ticket, _) = page.begin("Preparing selected terminal text…", false);
+        run(ctx, target.analysis, ticket, move |_| {
+            Ok(Outcome::Captured(
+                selection
+                    .read()
+                    .map(|selection| Attachment::Selection { selection }),
+            ))
+        });
+        self.show_follow_up(target.analysis, ctx);
+    }
+
+    fn go_to_analysis_pane(&mut self, target: ConversationTarget, ctx: &ComponentContext<Self>) {
+        if self.tabs.active_id() != Some(target.analysis)
+            || !self.can_open_window_dialog()
+            || self.picker.is_some()
+            || self.switcher.is_some()
+            || self.incoming.is_some()
+            || self.outgoing.is_some()
+        {
+            return;
+        }
+        let origin = target.origin;
+        let source = self
+            .analysis_source(origin.pane, origin.connection)
+            .filter(|(current, _)| *current == origin)
+            .and_then(|_| self.tab_for_pane(origin.pane));
+        let Some(page) = self
+            .openrouter_page(target.analysis)
+            .filter(|p| p.source_target(target.analysis, origin) == Some(target))
+        else {
+            return;
+        };
+        let Some(tab) = source else {
+            page.status = Some(
+                "The original terminal changed or is unavailable. Your draft is unchanged.".into(),
+            );
+            return;
+        };
+        self.tabs.select(tab);
+        self.sync_selection(ctx);
+        self.activate(ctx);
+    }
+
+    fn attach_from_terminal(&mut self, target: FollowUpTarget, ctx: &ComponentContext<Self>) {
+        // Recheck both ends against the menu invocation. Never substitute a
+        // newer command or replace a draft in another conversation.
+        let staged = self
+            .openrouter_viewport()
+            .filter(|(origin, _)| *origin == target.conversation.origin)
+            .is_some_and(|(_, frame)| {
+                let Some(last) = frame
+                    .command_history
+                    .back()
+                    .filter(|entry| entry.id == target.command)
+                else {
+                    return false;
+                };
+                self.attach_to_follow_up(
+                    target,
+                    last,
+                    command_history::analysis_excerpt(last, None),
+                    ctx,
+                )
+            });
+        if !staged {
+            self.window_error = Some("The command or conversation changed. Check the latest output and choose the follow-up again.".into());
+        }
+    }
+
+    pub(super) fn attach_to_follow_up(
+        &mut self,
+        target: FollowUpTarget,
+        entry: &wezterm_term::CompletedCommand,
+        text: Option<command_history::Excerpt>,
+        ctx: &ComponentContext<Self>,
+    ) -> bool {
+        let conversation = target.conversation;
+        if entry.id != target.command
+            || !self
+                .openrouter_page(conversation.analysis)
+                .filter(|page| {
+                    page.conversation_target(conversation.analysis, conversation.origin)
+                        == Some(conversation)
+                })
+                .is_some_and(|page| page.attach_output(entry, text))
+        {
+            return false;
+        }
+        self.show_follow_up(conversation.analysis, ctx);
+        true
+    }
+
+    fn show_follow_up(&mut self, analysis: TabId, ctx: &ComponentContext<Self>) {
+        self.set_diagnostics_drawer(None);
+        self.command_reference.close();
+        self.tabs.select(analysis);
+        self.sync_selection(ctx);
+        self.activate(ctx);
     }
 
     pub(super) fn review_command_output(
         &mut self,
-        source: TabId,
-        text: String,
+        source: Option<TabId>,
+        pane: (u64, u64),
+        excerpt: command_history::Excerpt,
+        entry: &wezterm_term::CompletedCommand,
         ctx: &ComponentContext<Self>,
     ) {
-        self.show_openrouter(Task::CommandOutput, Evidence::FromTab { source, text }, ctx);
+        let command = command::Line::from_capture(entry);
+        self.show_openrouter(
+            Task::CommandOutput,
+            Evidence::Command {
+                pane,
+                source,
+                capture: output::Source::new(entry.id, excerpt.offsets),
+                text: excerpt.text,
+                command,
+            },
+            ctx,
+        );
     }
 
     pub(super) fn review_command_comparison(
         &mut self,
         source: TabId,
         text: String,
+        captures: [command_history::OutputCapture; 2],
+        outputs: [&str; 2],
         ctx: &ComponentContext<Self>,
     ) {
         self.show_openrouter(
             Task::CommandComparison,
-            Evidence::FromTab { source, text },
+            Evidence::Comparison {
+                source,
+                capture: Arc::new(output::Comparison::new(captures, outputs, &text)),
+                text,
+            },
             ctx,
         );
     }
@@ -236,11 +813,16 @@ impl TerminalApp {
         &mut self,
         source: TabId,
         text: String,
+        capture: syscalls::Source,
         ctx: &ComponentContext<Self>,
     ) {
         self.show_openrouter(
             Task::SyscallComparison,
-            Evidence::FromTab { source, text },
+            Evidence::Syscalls {
+                source,
+                text,
+                capture,
+            },
             ctx,
         );
     }
@@ -248,40 +830,123 @@ impl TerminalApp {
     pub(super) fn review_cpu_comparison_with_openrouter(
         &mut self,
         evidence: String,
+        source: cpu_comparison::Source,
         ctx: &ComponentContext<Self>,
     ) {
-        self.show_openrouter(Task::CpuComparison, Evidence::Text(evidence), ctx);
+        self.show_openrouter(
+            Task::CpuComparison,
+            Evidence::CpuComparison(source, evidence),
+            ctx,
+        );
     }
 
-    pub(super) fn review_packet_comparison_with_openrouter(
+    pub(super) fn review_packets_with_openrouter(
         &mut self,
+        (source, evidence): (packets::Source, String),
+        ctx: &ComponentContext<Self>,
+    ) {
+        self.show_openrouter(source.task(), Evidence::Packets(source, evidence), ctx);
+    }
+
+    pub(super) fn review_cpu_profile_with_openrouter(
+        &mut self,
+        profile: Arc<w11term::cpu_profile::Profile>,
+        zoom: usize,
+        ctx: &ComponentContext<Self>,
+    ) {
+        self.show_openrouter(Task::CpuProfile, Evidence::CpuProfile(profile, zoom), ctx);
+    }
+
+    pub(super) fn openrouter_busy(&self) -> bool {
+        self.tabs
+            .entries()
+            .iter()
+            .any(|tab| matches!(&tab.value.page, Page::OpenRouter(page) if page.pending.is_some()))
+    }
+
+    pub(super) fn review_log_entry_with_openrouter(
+        &mut self,
+        view: u64,
+        pane: Option<(u64, u64)>,
         evidence: String,
         ctx: &ComponentContext<Self>,
     ) {
-        self.show_openrouter(Task::PacketComparison, Evidence::Text(evidence), ctx);
+        let pane = pane.filter(|source| self.suggestion_source(Some(*source)).is_some());
+        self.show_openrouter(
+            Task::LogEntry,
+            Evidence::LogEntry {
+                view,
+                pane,
+                text: evidence,
+            },
+            ctx,
+        );
     }
 
     pub(super) fn review_log_comparison_with_openrouter(
         &mut self,
+        model: &Arc<w11term::ssh::health::log_snapshot::comparison::Comparison>,
+        sides: [usize; 2],
         evidence: String,
         ctx: &ComponentContext<Self>,
     ) {
-        self.show_openrouter(Task::LogComparison, Evidence::Text(evidence), ctx);
+        let source = log_comparison::Source::new(model, sides, &evidence);
+        self.show_openrouter(
+            Task::LogComparison,
+            Evidence::LogComparison(source, evidence),
+            ctx,
+        );
     }
 
     pub(super) fn review_watch_comparison_with_openrouter(
         &mut self,
+        comparison: &Arc<w11term::ssh::health::group::watch::evidence::comparison::Comparison>,
+        review: w11term::ssh::health::group::watch::evidence::comparison::WatchReview,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let source = watch::Source::new(comparison, review.links, &review.text);
+        self.show_openrouter(
+            Task::WatchComparison,
+            Evidence::Watch(source, review.text),
+            ctx,
+        );
+    }
+
+    pub(super) fn review_health_interval_with_openrouter(
+        &mut self,
+        visit: &Arc<()>,
+        selection: health::IntervalReview,
         evidence: String,
         ctx: &ComponentContext<Self>,
     ) {
-        self.show_openrouter(Task::WatchComparison, Evidence::Text(evidence), ctx);
+        self.show_openrouter(
+            Task::HealthInterval,
+            Evidence::Interval(Arc::downgrade(visit), selection, evidence),
+            ctx,
+        );
     }
 
-    fn show_openrouter(&mut self, task: Task, evidence: Evidence, ctx: &ComponentContext<Self>) {
+    fn show_openrouter(
+        &mut self,
+        task: Task,
+        mut evidence: Evidence,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let pane = match &evidence {
+            Evidence::LogEntry { pane, .. } => *pane,
+            Evidence::Command { pane, .. } => Some(*pane),
+            Evidence::Viewport(frame) => self
+                .paste_origin()
+                .map(|o| (o.pane, frame.connection_generation)),
+            Evidence::Selection(_) => self.paste_origin().map(|o| (o.pane, o.connection)),
+            _ => None,
+        };
         self.set_diagnostics_drawer(match task {
             Task::Triage | Task::TriageComparison => Some(diagnostics::Drawer::Triage),
-            Task::CpuComparison => Some(diagnostics::Drawer::FlameGraph),
-            Task::PacketComparison => Some(diagnostics::Drawer::PacketCapture),
+            Task::CpuProfile | Task::CpuComparison => Some(diagnostics::Drawer::FlameGraph),
+            Task::PacketComparison | Task::PacketInterval => {
+                Some(diagnostics::Drawer::PacketCapture)
+            }
             _ => None,
         });
         self.command_reference.close();
@@ -292,6 +957,11 @@ impl TerminalApp {
             .find(|tab| matches!(tab.value.page, Page::OpenRouter(_)))
             .map(|tab| tab.id);
         let id = if let Some(id) = current {
+            // Opening a different analysis passes through activate() before
+            // archiving the old page. Do not capture into the outgoing draft.
+            if let Some(page) = self.openrouter_page(id) {
+                page.prepare_result = false;
+            }
             self.tabs.select(id);
             id
         } else {
@@ -302,28 +972,112 @@ impl TerminalApp {
         };
         self.sync_selection(ctx);
         self.activate(ctx);
+        // A request from a diagnostic drawer may reuse an already open tab.
+        // Retire its previous Find target until the new view is ready.
+        self.keyboard.set_analysis_search(None);
         let Some(page) = self
             .openrouter_page(id)
             .filter(|page| page.pending.is_none())
         else {
             return;
         };
-        page.review = None;
-        page.reply = None;
+        page.suggestion = None;
+        page.find = None;
+        page.link_picker = None;
+        page.picker = None;
+        page.opinion = None;
+        page.web = None;
+        page.recent_panel = None;
+        if matches!(evidence, Evidence::Saved) {
+            if page.loaded {
+                page.open_library(id, ctx);
+                return;
+            }
+            page.library = library::Panel::Opening;
+        } else {
+            page.library = library::Panel::Closed;
+        }
+        page.switch_away();
+        page.pane = pane;
+        page.command = None;
+        page.question.clear();
         page.task = Some(task);
-        page.source_tab = match &evidence {
-            Evidence::FromTab { source, .. } => Some(*source),
+        page.source_tab = match &mut evidence {
+            Evidence::CpuProfile(profile, _) => {
+                page.cpu_source = Some(cpu::Source::new(profile));
+                None
+            }
+            Evidence::Packets(source, _) => {
+                page.packet_source = Some(source.clone());
+                None
+            }
+            Evidence::Watch(source, _) => {
+                page.watch_source = Some(source.clone());
+                None
+            }
+            Evidence::TriageComparison(source, _) => {
+                page.triage_changes = Some(source.clone());
+                None
+            }
+            Evidence::CpuComparison(source, _) => {
+                page.cpu_comparison = Some(source.clone());
+                None
+            }
+            Evidence::LogComparison(source, _) => {
+                page.compared_logs = Some(source.clone());
+                None
+            }
+            Evidence::LogEntry { view, .. } => {
+                page.log_source = Some(*view);
+                None
+            }
+            Evidence::Interval(visit, selection, text) => {
+                page.health_history = std::mem::take(visit);
+                page.interval_source = Some(health_interval::Source::new(*selection, text));
+                None
+            }
+            Evidence::Report(report, _) => {
+                page.report = std::mem::take(report);
+                None
+            }
+            Evidence::Command {
+                source,
+                command,
+                capture,
+                ..
+            } => {
+                page.command = command.take();
+                page.output_source = Some(capture.clone());
+                *source
+            }
+            Evidence::Comparison {
+                source, capture, ..
+            } => {
+                page.comparison = Some(capture.clone());
+                Some(*source)
+            }
+            Evidence::Syscalls {
+                source, capture, ..
+            } => {
+                page.syscall_source = Some(capture.clone());
+                Some(*source)
+            }
             _ => None,
         };
         page.evidence.clear();
         page.redaction = None;
-        let capture = matches!(evidence, Evidence::Viewport(_) | Evidence::Selection(_));
+        let capture = matches!(
+            evidence,
+            Evidence::Viewport(_) | Evidence::Selection(_) | Evidence::CpuProfile(..)
+        );
         let load_settings = !page.loaded;
         if !capture && !load_settings {
             page.set_evidence(evidence.read());
             return;
         }
-        let status = if capture {
+        let status = if task == Task::CpuProfile {
+            "Preparing the selected CPU call path…"
+        } else if capture {
             "Preparing visible terminal text…"
         } else {
             "Loading local OpenRouter settings…"
@@ -361,7 +1115,11 @@ impl TerminalApp {
             return None;
         };
         let frame = tab.session.frames.load();
-        if tab.browsing_sessions() || tab.device_busy || frame.prompt.is_some() {
+        if tab.browsing_sessions()
+            || tab.device_busy
+            || frame.prompt.is_some()
+            || tab.session.prompts.current().is_some()
+        {
             return None;
         }
         let origin = clipboard_paste::Origin {
@@ -372,6 +1130,32 @@ impl TerminalApp {
         Some((origin, frame))
     }
 
+    pub(super) fn analysis_source(
+        &self,
+        pane: u64,
+        generation: u64,
+    ) -> Option<(clipboard_paste::Origin, Arc<Snapshot>)> {
+        let tab = self.tab_for_pane(pane)?;
+        let Page::Terminal(live) = &self.tabs.get(tab)?.page else {
+            return None;
+        };
+        let frame = live.session.frames.load();
+        let group = self.tabs.group_id(tab)?;
+        (frame.connection_generation == generation
+            && frame.prompt.is_none()
+            && live.session.prompts.current().is_none()
+            && !live.device_busy
+            && !live.browsing_sessions())
+        .then_some((
+            clipboard_paste::Origin {
+                pane,
+                group,
+                connection: generation,
+            },
+            frame,
+        ))
+    }
+
     fn openrouter_page(&mut self, id: TabId) -> Option<&mut PageState> {
         match &mut self.tabs.get_mut(id)?.page {
             Page::OpenRouter(page) => Some(page),
@@ -380,7 +1164,150 @@ impl TerminalApp {
     }
 
     pub(super) fn openrouter_action(&mut self, action: Action, ctx: &ComponentContext<Self>) {
+        if let Action::Find(id, edit) = action {
+            if self.tabs.active_id() == Some(id)
+                && self.can_open_window_dialog()
+                && self.picker.is_none()
+                && self.switcher.is_none()
+                && let Some(page) = self.openrouter_page(id)
+            {
+                page.find_action(edit);
+            }
+            return;
+        }
+        if !matches!(action, Action::Ready(..) | Action::Preview(..))
+            && self.tabs.active().is_some_and(|tab| {
+                matches!(&tab.page, Page::OpenRouter(page)
+                    if page.find.is_some() || (page.link_picker.is_some() && !matches!(action, Action::Link(..))))
+            })
+        {
+            return;
+        }
+        if let Action::Suggestion(id, action) = action {
+            self.suggestion_action(id, action, ctx);
+            return;
+        }
         let id = match &action {
+            Action::Link(id, change) => {
+                self.link_action(*id, change);
+                return;
+            }
+            Action::ShowReport(id, sequence, turns) => {
+                let pair = self.tabs.active_id() == Some(*id)
+                    && matches!(self.tabs.active().map(|tab| &tab.page), Some(Page::OpenRouter(page))
+                        if page.sequence == *sequence && page.turns.len() == *turns && page.linked_pair(self).is_some());
+                if !self.triage.open
+                    && (pair || self.report_conversation(*id, *sequence, *turns).is_some())
+                {
+                    self.reveal_report();
+                }
+                return;
+            }
+            Action::InspectCitation(target) => {
+                self.inspect_citation(*target);
+                return;
+            }
+            Action::InspectLog(target) => {
+                self.inspect_log_citation(*target, ctx);
+                return;
+            }
+            Action::InspectCpu(target) => {
+                self.inspect_cpu_citation(*target);
+                return;
+            }
+            Action::AttachCpu(target) => {
+                self.attach_cpu_profile(*target, ctx);
+                return;
+            }
+            Action::InspectOutput(target) => {
+                self.inspect_command_citation(*target);
+                return;
+            }
+            Action::AttachLog(target) => {
+                self.attach_log_entry(*target);
+                return;
+            }
+            Action::AttachFromIntervalLog(target) => {
+                self.attach_from_interval_log(*target, ctx);
+                return;
+            }
+            Action::RelativeLogTime(target) => {
+                self.use_relative_log_time(*target);
+                return;
+            }
+            Action::RestoreInterval(target) => {
+                self.restore_reviewed_interval(*target);
+                return;
+            }
+            Action::InspectInterval(citation) => {
+                self.inspect_interval_citation(*citation);
+                return;
+            }
+            Action::AttachPacketRange(target) => {
+                self.attach_packet_range(*target);
+                return;
+            }
+            Action::AttachWatchPoint(target) => {
+                self.attach_watch_point(*target);
+                return;
+            }
+            Action::AttachTriageChange(target) => {
+                self.attach_triage_change(*target);
+                return;
+            }
+            Action::AttachCpuChange(target) => {
+                self.attach_cpu_change(target);
+                return;
+            }
+            Action::AttachLogChange(target) => {
+                self.attach_log_change(*target);
+                return;
+            }
+            Action::InspectPacket(citation) => {
+                self.inspect_packet_citation(*citation);
+                return;
+            }
+            Action::InspectWatch(citation) => {
+                self.inspect_watch_citation(*citation, ctx);
+                return;
+            }
+            Action::InspectTriageChange(citation) => {
+                self.inspect_triage_change(*citation);
+                return;
+            }
+            Action::InspectCpuChange(citation) => {
+                self.inspect_cpu_change(*citation);
+                return;
+            }
+            Action::InspectComparedLog(citation) => {
+                self.inspect_compared_log(*citation, ctx);
+                return;
+            }
+            Action::InspectSyscall(citation) => {
+                self.inspect_syscall_citation(*citation, ctx);
+                return;
+            }
+            Action::AttachSyscall(target) => {
+                self.attach_syscall_pair(*target, ctx);
+                return;
+            }
+            Action::InspectProcess(citation) => {
+                self.inspect_process_citation(*citation);
+                return;
+            }
+            Action::AttachInterval(target) => {
+                self.attach_health_interval(*target);
+                return;
+            }
+            Action::AttachSample(target) => {
+                self.attach_triage_sample(*target);
+                return;
+            }
+            Action::Suggestion(..) | Action::Find(..) => unreachable!(),
+            Action::OpenSaved => {
+                self.show_openrouter(Task::Draft, Evidence::Saved, ctx);
+                return;
+            }
             Action::Show(task) => {
                 let evidence = if *task == Task::Explain {
                     self.paste_origin()
@@ -392,12 +1319,141 @@ impl TerminalApp {
                 self.show_openrouter(*task, evidence, ctx);
                 return;
             }
+            Action::AttachLast(target) => {
+                self.attach_from_terminal(*target, ctx);
+                return;
+            }
+            Action::AttachReviewed(target) | Action::AttachReviewedHere(target) => {
+                let id = target.conversation.analysis;
+                let capture = if matches!(action, Action::AttachReviewedHere(_)) {
+                    let Some(Page::OpenRouter(page)) = self.tabs.active().map(|tab| &tab.page)
+                    else {
+                        return;
+                    };
+                    if self.tabs.active_id() != Some(id) {
+                        return;
+                    }
+                    self.reviewed_for_analysis(id, page).ok()
+                } else {
+                    self.reviewed_capture()
+                };
+                let attached = capture
+                    .filter(|(current, _)| current == target)
+                    .is_some_and(|(_, entry)| {
+                        self.attach_to_follow_up(
+                            *target,
+                            &entry,
+                            command_history::analysis_excerpt(&entry, None),
+                            ctx,
+                        )
+                    });
+                if attached {
+                    if let Some(page) = self.openrouter_page(id) {
+                        page.staged_review = true;
+                    }
+                } else {
+                    self.window_error = Some("The reviewed result or conversation changed. Choose a capture from command history.".into());
+                }
+                return;
+            }
+            Action::AttachSelected(target) => {
+                self.attach_selected(*target, ctx);
+                return;
+            }
+            Action::GoToPane(target) => {
+                self.go_to_analysis_pane(*target, ctx);
+                return;
+            }
+            Action::Source(id, sequence, request) => {
+                self.change_analysis_source(*id, *sequence, *request, ctx);
+                return;
+            }
+            Action::Attach(id, pane, generation)
+            | Action::ChooseOutput(id, pane, generation)
+            | Action::AttachViewport(id, pane, generation, ..) => {
+                if self.tabs.active_id() != Some(*id) {
+                    return;
+                }
+                let frame = self.analysis_source(*pane, *generation);
+                let Some(page) = self
+                    .openrouter_page(*id)
+                    .filter(|p| p.bound_to(*pane, *generation) && p.can_attach())
+                else {
+                    return;
+                };
+                if let Action::AttachViewport(_, _, _, sequence, turns) = &action
+                    && (*sequence != page.sequence || *turns != page.turns.len())
+                {
+                    return;
+                }
+                page.review = None;
+                let Some((_, frame)) = frame else {
+                    page.status = Some(
+                        "The original pane closed, reconnected or is busy. No output was added."
+                            .into(),
+                    );
+                    return;
+                };
+                if matches!(action, Action::AttachViewport(..)) {
+                    let (ticket, _) = page.begin("Preparing visible terminal text…", false);
+                    run(ctx, *id, ticket, move |_| {
+                        Ok(Outcome::Captured(
+                            Evidence::Viewport(frame)
+                                .read()
+                                .map(|viewport| Attachment::Viewport { viewport }),
+                        ))
+                    });
+                    return;
+                }
+                if matches!(action, Action::ChooseOutput(..)) {
+                    if frame.command_history.is_empty() {
+                        page.status = Some(
+                            "No completed commands available. Shell integration is required."
+                                .into(),
+                        );
+                        return;
+                    }
+                    page.status = None;
+                    self.choose_history_output(*pane, ctx);
+                    return;
+                }
+                if !frame.command_history.back().is_some_and(|entry| {
+                    page.attach_output(entry, command_history::analysis_excerpt(entry, None))
+                }) {
+                    page.status = Some(
+                        "No captured result for the last command. Check shell integration and command history."
+                            .into(),
+                    );
+                }
+                return;
+            }
+            Action::ExplainLast((target, id)) => {
+                if let Some((_, frame)) = self
+                    .openrouter_viewport()
+                    .filter(|(origin, _)| origin == target)
+                    && let Some(last) = frame.command_history.back().filter(|c| c.id == *id)
+                    && let Some(text) = command_history::analysis_excerpt(last, None)
+                {
+                    self.review_command_output(
+                        None,
+                        (target.pane, target.connection),
+                        text,
+                        last,
+                        ctx,
+                    );
+                } else {
+                    self.window_error = Some(
+                        "The pane or completed command changed. Choose the command again.".into(),
+                    );
+                }
+                return;
+            }
             Action::ExplainViewport(target) => {
                 if let Some((_, frame)) = self
                     .openrouter_viewport()
                     .filter(|(origin, _)| origin == target)
                 {
-                    self.show_openrouter(Task::Explain, Evidence::Viewport(frame), ctx);
+                    self.show_openrouter(Task::Viewport, Evidence::Viewport(frame), ctx);
                 } else {
                     self.window_error = Some("The focused pane changed. Choose the pane again to review its visible text.".into());
                 }
@@ -418,30 +1474,179 @@ impl TerminalApp {
                 return;
             }
             Action::Ready(id, ..)
+            | Action::Preview(id, ..)
+            | Action::Context(id, _)
+            | Action::Opinion(id, _)
+            | Action::Library(id, _)
+            | Action::WebUi(id, _)
+            | Action::Question(id, ..)
+            | Action::CommandLine(id, ..)
+            | Action::DismissReviewed(id, ..)
+            | Action::TrimLog(id, _)
+            | Action::Detach(id)
+            | Action::Restart(id)
+            | Action::Settings(id)
+            | Action::History(id)
+            | Action::Recent(id, ..)
+            | Action::Branch(id, ..)
+            | Action::Expand(id, ..)
             | Action::Key(id, _)
             | Action::SaveKey(id)
             | Action::RemoveKey(id)
             | Action::Model(id, _)
-            | Action::FilterModels(id, _)
-            | Action::PickModel(id, ..)
+            | Action::WebModel(id, ..)
+            | Action::UseRouter(id)
             | Action::Zdr(id, _)
             | Action::SaveSettings(id)
-            | Action::Catalog(id)
-            | Action::Edit(id, _)
+            | Action::Catalog(id, ..)
+            | Action::Edit(id, ..)
             | Action::Redact(id, _)
             | Action::Review(id)
-            | Action::Send(id)
+            | Action::ReviewSuggested(id, ..)
+            | Action::Send(id, _)
             | Action::Cancel(id)
+            | Action::CopyCode(id, _)
             | Action::Copy(id) => *id,
         };
-        if matches!(action, Action::Send(_)) && self.tabs.active_id() != Some(id) {
+        if matches!(
+            action,
+            Action::Send(..)
+                | Action::UseRouter(_)
+                | Action::TrimLog(..)
+                | Action::Context(..)
+                | Action::Opinion(..)
+                | Action::Catalog(..)
+                | Action::ReviewSuggested(..)
+                | Action::DismissReviewed(..)
+                | Action::Library(..)
+                | Action::WebUi(..)
+                | Action::CopyCode(..)
+                | Action::Copy(_)
+                | Action::Recent(..)
+                | Action::Branch(..)
+        ) && self.tabs.active_id() != Some(id)
+        {
             return;
         }
         let Some(page) = self.openrouter_page(id) else {
             return;
         };
         match action {
-            Action::Ready(_, ticket, result) => page.finish(ticket, result),
+            Action::Preview(_, ticket, text) => {
+                if let Some(pending) = &mut page.pending
+                    && Arc::ptr_eq(&ticket, &pending.ticket)
+                {
+                    pending.preview = Some(display_safe(&text));
+                }
+            }
+            Action::Ready(_, ticket, result) => {
+                let inserted = match &result {
+                    Ok(Outcome::Inserted(target, _))
+                        if page
+                            .pending
+                            .as_ref()
+                            .is_some_and(|p| Arc::ptr_eq(&p.ticket, &ticket)) =>
+                    {
+                        Some(*target)
+                    }
+                    _ => None,
+                };
+                page.finish(ticket, result);
+                if page.pending.is_none() && matches!(page.library, library::Panel::Opening) {
+                    if page.loaded {
+                        page.open_library(id, ctx);
+                    } else {
+                        page.library = library::Panel::Closed;
+                    }
+                }
+                if let Some(target) = inserted {
+                    self.show_inserted_command(id, target, ctx);
+                }
+            }
+            Action::Recent(_, ticket, change) => page.recent_action(ticket, change),
+            _ if page.recent_panel.is_some() => (),
+            _ if page.suggestion.is_some() => (),
+            Action::Catalog(_, owner, server, change)
+                if page.server() == server.as_ref()
+                    && page.web_model.as_ref().is_none_or(|active| active.current)
+                    && page.pending.is_none()
+                    && page.picker.is_none()
+                    && page.web.is_none()
+                    && matches!(page.library, library::Panel::Closed) =>
+            {
+                if let Some(preferred) = page.catalog_change(owner, change) {
+                    let status = if server.is_some() {
+                        "Fetching the Open WebUI model catalog…"
+                    } else {
+                        "Fetching the OpenRouter model catalog…"
+                    };
+                    let (ticket, cancel) = page.begin(status, true);
+                    let cancel = cancel.unwrap();
+                    run(ctx, id, ticket, move |stopped| {
+                        let cancelled = || stopped() || cancel.load(Ordering::Acquire);
+                        match server {
+                            Some(server) => {
+                                openrouter::webui::models(&server, &preferred, cancelled)
+                            }
+                            None => openrouter::models(&preferred, cancelled),
+                        }
+                        .map(Outcome::Models)
+                    });
+                }
+            }
+            Action::Opinion(_, action)
+                if page.pending.is_none()
+                    && page.picker.is_none()
+                    && page.web.is_none()
+                    && matches!(page.library, library::Panel::Closed) =>
+            {
+                if page.opinion_action(action)
+                    && let Some(review) = &page.review
+                {
+                    page.apply(id, Action::Send(id, review.ticket()), ctx);
+                }
+            }
+            _ if page.opinion.is_some()
+                && !matches!(
+                    action,
+                    Action::Cancel(_) | Action::Expand(_, _, Section::Instructions, _)
+                ) => {}
+            Action::Context(_, change)
+                if page.pending.is_none()
+                    && page.web.is_none()
+                    && matches!(page.library, library::Panel::Closed) =>
+            {
+                page.context_action(change)
+            }
+            _ if page.picker.is_some() => (),
+            Action::WebUi(_, action) => page.web_action(id, action, ctx),
+            _ if page.web.is_some() => (),
+            Action::Library(_, change) if page.pending.is_none() => {
+                page.library_action(id, change, ctx)
+            }
+            _ if !matches!(page.library, library::Panel::Closed) => (),
+            Action::Expand(_, sequence, section, open) if sequence == page.sequence => {
+                if open {
+                    page.expanded.insert(section);
+                } else {
+                    page.expanded.remove(&section);
+                }
+            }
+            Action::CopyCode(_, code) => {
+                // A queued click from an archived/replaced reply cannot write
+                // to the clipboard, even if its text happens to match.
+                if page
+                    .turns
+                    .iter()
+                    .filter_map(|turn| turn.formatted.get())
+                    .any(|reply| reply.snippets.iter().any(|s| Arc::ptr_eq(s, &code)))
+                {
+                    page.status = Some(match w11term::clipboard::write(&display_safe(&code)) {
+                        Ok(()) => "Copied code block".into(),
+                        Err(error) => format!("{error:#}"),
+                    });
+                }
+            }
             Action::Cancel(_) => {
                 if let Some(cancel) = page
                     .pending
@@ -450,7 +1655,14 @@ impl TerminalApp {
                 {
                     cancel.store(true, Ordering::Release);
                     page.pending = None;
-                    page.status = Some("Stopped waiting for OpenRouter.".into());
+                    page.status = Some(
+                        if page.web_model.is_some() {
+                            "Stopped waiting for Open WebUI."
+                        } else {
+                            "Stopped waiting for OpenRouter."
+                        }
+                        .into(),
+                    );
                 }
             }
             action if page.pending.is_none() => page.apply(id, action, ctx),
@@ -460,20 +1672,164 @@ impl TerminalApp {
 }
 
 impl PageState {
+    fn editable(&self) -> bool {
+        self.turns.is_empty() || self.attachment.is_some()
+    }
+
+    fn draft_text(&self) -> &str {
+        self.attachment.as_deref().unwrap_or(&self.evidence)
+    }
+
+    fn conversation_visible(&self) -> bool {
+        self.pending.is_none()
+            && self.find.is_none()
+            && self.link_picker.is_none()
+            && matches!(self.library, library::Panel::Closed)
+            && self.web.is_none()
+            && self.suggestion.is_none()
+            && self.recent_panel.is_none()
+            && self.picker.is_none()
+            && self.opinion.is_none()
+    }
+
+    fn bound_to(&self, pane: u64, generation: u64) -> bool {
+        self.conversation_visible() && self.terminal() == Some((pane, generation))
+    }
+
+    fn can_attach(&self) -> bool {
+        !self.turns.is_empty() && self.attachment.is_none()
+    }
+
+    fn follow_up_target(&self, analysis: TabId, command: CommandTarget) -> Option<FollowUpTarget> {
+        let (origin, command) = command;
+        Some(FollowUpTarget {
+            conversation: self.conversation_target(analysis, origin)?,
+            command,
+        })
+    }
+
+    fn conversation_target(
+        &self,
+        analysis: TabId,
+        origin: clipboard_paste::Origin,
+    ) -> Option<ConversationTarget> {
+        self.source_target(analysis, origin)
+            .filter(|_| self.can_attach())
+    }
+
+    fn source_target(
+        &self,
+        analysis: TabId,
+        origin: clipboard_paste::Origin,
+    ) -> Option<ConversationTarget> {
+        self.bound_to(origin.pane, origin.connection)
+            .then_some(ConversationTarget {
+                origin,
+                analysis,
+                sequence: self.sequence,
+                turns: self.turns.len(),
+            })
+    }
+
+    fn attach_output(
+        &mut self,
+        entry: &wezterm_term::CompletedCommand,
+        text: Option<command_history::Excerpt>,
+    ) -> bool {
+        let Some(mut excerpt) = text else {
+            return false;
+        };
+        let Some(ordinal) = self.next_result() else {
+            return false;
+        };
+        self.prepare_result = false;
+        self.staged_output = Some(CapturedOutput::Command(output::Source::result(
+            entry.id,
+            ordinal,
+            &mut excerpt,
+        )));
+        self.review = None;
+        self.command = command::Line::from_capture(entry);
+        self.attachment = Some(Attachment::Command(
+            excerpt.text.replace("\r\n", "\r").replace('\n', "\r"),
+        ));
+        self.status = None;
+        true
+    }
+
+    fn detach(&mut self) {
+        self.prepare_result = false;
+        self.staged_review = false;
+        self.staged_output = None;
+        self.attachment = None;
+        self.review = None;
+        self.redaction = None;
+        self.command = None;
+        self.status = None;
+    }
+
+    fn start_quoted_analysis(&mut self, text: String) {
+        self.web = None;
+        self.library = library::Panel::Closed;
+        self.switch_away();
+        self.show_settings = !self.can_submit() || self.selected_model().is_empty();
+        self.pane = None;
+        self.source_tab = None;
+        self.task = Some(Task::WebChat);
+        self.question.clear();
+        self.set_evidence(Ok(text));
+        self.input_edited = true;
+        if self.status.is_none() {
+            self.status = Some(
+                "Draft only. Check the quoted text and add your question before sending.".into(),
+            );
+        }
+    }
+
+    fn stage_excerpt(&mut self, mut excerpt: Attachment) {
+        self.web = None;
+        self.library = library::Panel::Closed;
+        self.recent_panel = None;
+        self.show_settings = false;
+        self.detach();
+        *excerpt.text_mut() = self.prepare_text(&excerpt);
+        self.attachment = Some(excerpt);
+    }
+
+    fn branch(&mut self, sequence: u64, keep: usize) {
+        if self.sequence != sequence || !(1..self.turns.len()).contains(&keep) {
+            return;
+        }
+        if self.attachment.is_some() {
+            self.status = Some("Finish or remove the attached output before branching.".into());
+            return;
+        }
+        self.keep_turns(|index| index < keep);
+        self.status = Some(format!(
+            "Branched from reply {keep}. The original is in Recent analyses."
+        ));
+    }
+
+    fn prepare_text(&mut self, text: &str) -> String {
+        // CRLF pairs can halve the byte count. Leave enough input to
+        // fill the limit, including one UTF-8 character at the boundary.
+        let prefix = clip(text, 2 * openrouter::MAX_INPUT + 4);
+        let clipped = prefix.len() < text.len();
+        let text = display_safe(prefix)
+            .replace("\r\n", "\r")
+            .replace('\n', "\r");
+        self.status = (clipped || text.len() > openrouter::MAX_INPUT)
+            .then(|| "The preview includes the first 16 KiB of the selected evidence.".into());
+        clip(&text, openrouter::MAX_INPUT).to_owned()
+    }
+
     fn set_evidence(&mut self, evidence: Result<String, &'static str>) {
         match evidence {
             Ok(text) => {
-                // CRLF pairs can halve the byte count. Leave enough input to
-                // fill the limit, including one UTF-8 character at the boundary.
-                let prefix = clip(&text, 2 * openrouter::MAX_INPUT + 4);
-                let clipped = prefix.len() < text.len();
-                let text = display_safe(prefix)
-                    .replace("\r\n", "\r")
-                    .replace('\n', "\r");
-                self.status = (clipped || text.len() > openrouter::MAX_INPUT).then(|| {
-                    "The preview includes the first 16 KiB of the selected evidence.".into()
-                });
-                self.evidence = clip(&text, openrouter::MAX_INPUT).to_owned();
+                if let Some(source) = &mut self.cpu_source {
+                    source.capture(&text);
+                }
+                self.evidence = self.prepare_text(&text);
             }
             Err(error) => self.status = Some(error.into()),
         }
@@ -485,6 +1841,8 @@ impl PageState {
         self.pending = Some(Pending {
             ticket: ticket.clone(),
             cancel: cancel.clone(),
+            preview: None,
+            preview_timer: None,
         });
         self.status = Some(status.into());
         (ticket, cancel)
@@ -500,6 +1858,12 @@ impl PageState {
         }
         self.status = None;
         match result {
+            Ok(Outcome::Inserted(target, prepare)) => {
+                self.reviewed_prompt = Some(target.prompt);
+                self.prepare_result = prepare && self.can_attach();
+            }
+            Ok(Outcome::Library(change)) => self.finish_library(change),
+            Ok(Outcome::WebUi(change)) => self.finish_web(change),
             Ok(Outcome::Prepared {
                 preferences,
                 saved_key,
@@ -515,13 +1879,17 @@ impl PageState {
                 }
                 if let Some(saved_key) = saved_key {
                     match saved_key {
-                        Ok(saved) => self.saved_key = saved,
+                        Ok(saved) => {
+                            self.saved_key = saved;
+                            self.show_settings = !saved || self.prefs.model.is_empty();
+                        }
                         Err(error) => self.status = Some(error),
                     }
                 }
             }
             Ok(Outcome::Key(saved)) => {
                 self.saved_key = saved;
+                self.show_settings = true;
                 self.status = Some(
                     if saved {
                         "OpenRouter API key saved"
@@ -534,22 +1902,79 @@ impl PageState {
             Ok(Outcome::SettingsSaved) => self.status = Some("OpenRouter settings saved".into()),
             Ok(Outcome::Models(catalog)) => {
                 let count = catalog.models.len();
-                self.status = Some(if catalog.shortened {
-                    format!("Showing {count} OpenRouter models. Enter any other model ID manually.")
+                let provider = if self.web_model.is_some() {
+                    "Open WebUI"
                 } else {
-                    format!("Loaded {count} OpenRouter models")
+                    "OpenRouter"
+                };
+                self.status = Some(if catalog.shortened {
+                    format!("Showing {count} {provider} models. Enter any other model ID manually.")
+                } else {
+                    format!("Loaded {count} {provider} models")
                 });
-                self.model_picker = Some(ModelPicker::new(catalog.models));
+                let mut picker = ModelPicker::new(catalog.models);
+                let current = self
+                    .web_model
+                    .as_mut()
+                    .map_or(&mut self.model_picker, |active| &mut active.picker);
+                if let Some(panel) = &mut self.opinion {
+                    panel.picker = Some(ModelPicker::from_catalog(picker.catalog.clone()));
+                    if let Some(previous) = current.as_ref() {
+                        picker.filter(previous.filter.clone());
+                    }
+                }
+                *current = Some(picker);
             }
-            Ok(Outcome::Reply(reply)) => self.reply = Some(reply),
+            Ok(Outcome::Captured(Ok(Attachment::CpuProfile { cpu_profile }))) => {
+                let rows = cpu::Rows::capture(&cpu_profile);
+                self.stage_excerpt(Attachment::CpuProfile { cpu_profile });
+                self.staged_output = Some(CapturedOutput::Cpu(rows));
+            }
+            Ok(Outcome::Captured(Ok(mut attachment))) => {
+                self.detach();
+                let text = self.prepare_text(&attachment);
+                if text.trim().is_empty() {
+                    self.status = Some("No visible text to attach.".into());
+                } else {
+                    *attachment.text_mut() = text;
+                    self.attachment = Some(attachment);
+                }
+            }
+            Ok(Outcome::Captured(Err(error))) => self.status = Some(error.into()),
+            Ok(Outcome::SourceViewport(capture)) => self.receive_viewport(capture),
+            Ok(Outcome::Reply(mut reply)) => {
+                reply.text = display_safe(&reply.text);
+                if let Some(panel) = &mut self.opinion {
+                    panel.receive(reply);
+                    return;
+                }
+                self.command = None;
+                self.alternate = None;
+                if std::mem::take(&mut self.staged_review) {
+                    self.reviewed_prompt = None;
+                }
+                self.input_edited = false;
+                self.show_settings = false;
+                self.expanded.remove(&Section::SyscallAliases);
+                let output = self.commit_output();
+                self.turns.push(Turn {
+                    output,
+                    attachment: self.attachment.take().map(Attachment::normalized),
+                    formatted: Default::default(),
+                    question: std::mem::take(&mut self.question)
+                        .replace("\r\n", "\n")
+                        .replace('\r', "\n"),
+                    reply,
+                });
+            }
             Err(error) => self.status = Some(error),
         }
     }
 
     fn apply(&mut self, id: TabId, action: Action, ctx: &ComponentContext<TerminalApp>) {
         match action {
-            Action::Key(_, value) => self.key = Zeroizing::new(value),
-            Action::SaveKey(_) => {
+            Action::Key(_, value) if self.web_model.is_none() => self.key = Zeroizing::new(value),
+            Action::SaveKey(_) if self.web_model.is_none() => {
                 let key = std::mem::take(&mut self.key);
                 self.review = None;
                 let (ticket, _) = self.begin("Protecting the OpenRouter key with Windows…", false);
@@ -558,7 +1983,7 @@ impl PageState {
                     Ok(Outcome::Key(true))
                 });
             }
-            Action::RemoveKey(_) => {
+            Action::RemoveKey(_) if self.web_model.is_none() => {
                 self.review = None;
                 let (ticket, _) = self.begin("Removing the saved OpenRouter key…", false);
                 run(ctx, id, ticket, |_| {
@@ -566,26 +1991,29 @@ impl PageState {
                     Ok(Outcome::Key(false))
                 });
             }
-            Action::Model(_, model) => self.set_model(model),
-            Action::FilterModels(_, filter) => {
-                if let Some(picker) = self.model_picker.as_mut().filter(|p| p.filter != filter) {
-                    picker.filter(filter);
-                }
+            Action::UseRouter(_) if self.web_model.is_some() && self.show_settings => {
+                self.web_model = None;
+                self.review = None;
+                self.status = None;
             }
-            Action::PickModel(_, ids, index) => {
-                if let Some(model) = self
-                    .model_picker
-                    .as_ref()
-                    .and_then(|picker| picker.choice(&ids, index))
+            Action::WebModel(_, server, model) => {
+                if let Some(active) = &mut self.web_model
+                    && active.server == server
+                    && active.model != model
+                    && active.current
                 {
-                    self.set_model(model);
+                    active.model = model;
+                    self.review = None;
                 }
             }
-            Action::Zdr(_, require) if self.prefs.require_zdr != require => {
+            Action::Model(_, model) if self.web_model.is_none() => self.set_model(model),
+            Action::Zdr(_, require)
+                if self.web_model.is_none() && self.prefs.require_zdr != require =>
+            {
                 self.review = None;
                 self.prefs.require_zdr = require;
             }
-            Action::SaveSettings(_) => {
+            Action::SaveSettings(_) if self.web_model.is_none() => {
                 let prefs = self.prefs.clone();
                 let (ticket, _) = self.begin("Saving OpenRouter settings…", false);
                 run(ctx, id, ticket, move |_| {
@@ -593,52 +2021,117 @@ impl PageState {
                     Ok(Outcome::SettingsSaved)
                 });
             }
-            Action::Catalog(_) => {
-                let preferred = self.prefs.model.clone();
-                let (ticket, cancel) = self.begin("Fetching the OpenRouter model catalog…", true);
-                let cancel = cancel.unwrap();
-                run(ctx, id, ticket, move |stopped| {
-                    openrouter::models(&preferred, || stopped() || cancel.load(Ordering::Acquire))
-                        .map(Outcome::Models)
-                });
+            Action::Settings(_) => {
+                self.show_settings = !self.show_settings;
+                self.review = None;
             }
-            Action::Edit(_, evidence) if self.evidence != evidence => {
+            Action::History(_) if !self.recent.is_empty() => {
+                self.recent_panel = Some(Box::default());
+                self.review = None;
+            }
+            Action::Branch(_, sequence, keep) => self.branch(sequence, keep),
+            Action::Restart(_) if !self.turns.is_empty() => self.restart_evidence(),
+            Action::Question(_, sequence, question)
+                if sequence == self.sequence && self.question != question =>
+            {
+                self.question = question;
+                self.review = None;
+            }
+            Action::DismissReviewed(_, sequence, prompt)
+                if self.sequence == sequence
+                    && self.reviewed_prompt == Some(prompt)
+                    && self.conversation_visible()
+                    && self.can_attach() =>
+            {
+                self.reviewed_prompt = None;
+                self.prepare_result = false;
+            }
+            Action::Detach(_) if self.attachment.is_some() => self.detach(),
+            Action::TrimLog(_, trim) => self.trim_log(trim),
+            Action::CommandLine(_, sequence, include) => self.change_command(sequence, include),
+            Action::Edit(_, sequence, evidence)
+                if sequence == self.sequence
+                    && self.editable()
+                    && self.draft_text() != evidence =>
+            {
+                self.input_edited |= self.turns.is_empty();
                 self.review = None;
                 if let Some(editor) = &mut self.redaction {
                     editor.clear_undo();
                 }
-                self.evidence = evidence;
+                let text = self
+                    .attachment
+                    .as_mut()
+                    .map(Attachment::text_mut)
+                    .unwrap_or(&mut self.evidence);
+                Self::track_command_edit(&mut self.command, text, &evidence);
+                *text = evidence;
             }
-            Action::Redact(_, edit) => self.redact(edit),
-            Action::Review(_) if !self.redaction_pending() => {
+            Action::Redact(_, edit) if self.editable() => self.redact(edit),
+            Action::Review(_) | Action::ReviewSuggested(..) if !self.redaction_pending() => {
+                if let Action::ReviewSuggested(_, sequence, turns, suggested) = action
+                    && !self.draft_suggested(sequence, turns, suggested)
+                {
+                    return;
+                }
+                self.prepare_result = false;
                 self.redaction = None;
                 self.status = None;
                 self.review = None;
-                let result = Review::prepare(
+                let mut preferences = self.prefs.clone();
+                preferences.model = self.selected_model().to_owned();
+                let result = Review::prepare_via(
                     self.task.unwrap_or(Task::Draft),
-                    self.prefs.clone(),
+                    preferences,
                     self.evidence.replace("\r\n", "\n").replace('\r', "\n"),
-                );
+                    self.server().cloned(),
+                )
+                .and_then(|review| {
+                    review.conversation(
+                        self.turns.iter().map(Turn::parts),
+                        &self.question.replace("\r\n", "\n").replace('\r', "\n"),
+                        self.attachment.clone().map(Attachment::normalized).as_ref(),
+                    )
+                });
                 match result {
                     Ok(review) => self.review = Some(review),
                     Err(error) => self.status = Some(format!("{error:#}")),
                 }
             }
-            Action::Send(_) if self.saved_key => {
-                let Some(review) = self.review.take() else {
+            Action::Send(_, ticket) => {
+                let Some(review) = self.take_review(&ticket) else {
                     return;
                 };
-                self.reply = None;
-                let (ticket, cancel) = self.begin("Waiting for OpenRouter…", true);
+                let (ticket, cancel) = self.begin(self.waiting_label(), true);
                 let cancel = cancel.unwrap();
+                // Replace a single pending update, even when the UI is busy. The
+                // final result travels independently through the normal worker.
+                let latest = Arc::new(std::sync::Mutex::new(None::<String>));
+                let reader = latest.clone();
+                let sender = ctx.sender();
+                let request = ticket.clone();
+                let pending = self.pending.as_mut().unwrap();
+                pending.preview = Some(String::new());
+                pending.preview_timer = crate::ui_timer::RetryTimer::new(move || {
+                    let next = reader.lock().unwrap().take();
+                    if let Some(text) = next {
+                        sender.send(message(Action::Preview(id, request.clone(), text)));
+                    }
+                })
+                .ok();
                 run(ctx, id, ticket, move |stopped| {
                     review
-                        .submit(|| stopped() || cancel.load(Ordering::Acquire))
+                        .submit_with_preview(
+                            || stopped() || cancel.load(Ordering::Acquire),
+                            |text| {
+                                *latest.lock().unwrap() = Some(preview_tail(text).to_owned());
+                            },
+                        )
                         .map(Outcome::Reply)
                 });
             }
             Action::Copy(_) => {
-                if let Some(reply) = &self.reply {
+                if let Some(Turn { reply, .. }) = self.turns.last() {
                     self.status = Some(
                         match w11term::clipboard::write(&display_safe(&reply.text)) {
                             Ok(()) => "Copied the response".into(),
@@ -652,273 +2145,500 @@ impl PageState {
     }
 
     fn set_model(&mut self, model: String) {
-        if self.prefs.model != model {
+        let active = self
+            .web_model
+            .as_mut()
+            .map_or(&mut self.prefs.model, |web| &mut web.model);
+        if *active != model {
             self.review = None;
-            self.prefs.model = model;
+            *active = model;
         }
     }
 
-    pub(super) fn view(&self, id: TabId, ctx: &ViewContext<TerminalApp>) -> View {
-        let idle = self.pending.is_none() && self.loaded;
-        let button = |label: &str, enabled, action: fn(TabId) -> Action| {
-            Button::new()
-                .is_enabled(enabled)
-                .on_click(ctx.callback(move |_| message(action(id))))
-                .content(label)
-        };
-        let mut fields = vec![
-            KeyedView::new("heading", TextBlock::new().text(LABEL).font_size(22.0)),
-            line(
-                "key-state",
-                if self.saved_key {
-                    "OpenRouter API key is stored with Windows protection"
-                } else {
-                    "Save an OpenRouter API key to send a request"
-                },
-            ),
-            KeyedView::new(
-                "key",
-                PasswordBox::new()
-                    .automation_name("OpenRouter API key")
-                    .password(self.key.as_str())
-                    .is_enabled(idle)
-                    .password_reveal_mode(PasswordRevealMode::Hidden)
-                    .on_password_changed(
-                        ctx.callback(move |value| message(Action::Key(id, value))),
-                    ),
-            ),
-            KeyedView::new(
-                "key-controls",
-                StackPanel::new()
-                    .orientation(Orientation::Horizontal)
-                    .spacing(8.0)
-                    .children((
-                        button(
-                            "Save OpenRouter key",
-                            idle && !self.key.is_empty(),
-                            Action::SaveKey,
+    fn settings_fields(
+        &self,
+        id: TabId,
+        ctx: &ViewContext<TerminalApp>,
+        idle: bool,
+        fields: &mut Vec<KeyedView>,
+    ) {
+        let button = panel_button(id, ctx);
+        if self.web_model.is_some() {
+            return self.web_model_fields(id, ctx, idle, fields);
+        }
+        if self.show_settings || !self.loaded {
+            fields.extend([
+                self.provider_controls(id, ctx, idle),
+                line(
+                    "key-state",
+                    if self.saved_key {
+                        "OpenRouter API key is stored with Windows protection"
+                    } else {
+                        "Save an OpenRouter key or choose Use Open WebUI for this tab."
+                    },
+                ),
+                KeyedView::new(
+                    "key",
+                    PasswordBox::new()
+                        .automation_name("OpenRouter API key")
+                        .password(self.key.as_str())
+                        .is_enabled(idle)
+                        .password_reveal_mode(PasswordRevealMode::Hidden)
+                        .on_password_changed(
+                            ctx.callback(move |value| message(Action::Key(id, value))),
                         ),
-                        button(
-                            "Remove OpenRouter key",
-                            idle && self.saved_key,
-                            Action::RemoveKey,
-                        ),
-                    )),
-            ),
-            line("model-label", "Model ID"),
-            KeyedView::new(
-                "model",
-                TextBox::new()
-                    .automation_name("OpenRouter model ID")
-                    .text(&self.prefs.model)
-                    .placeholder_text("provider/model")
-                    .is_enabled(idle)
-                    .on_text_changed(ctx.callback(move |value| message(Action::Model(id, value)))),
-            ),
-            KeyedView::new(
-                "catalog",
-                button("Refresh model catalog", idle, Action::Catalog),
-            ),
-        ];
-        if let Some(picker) = &self.model_picker {
-            fields.push(KeyedView::new(
-                "model-search",
-                Grid::new()
-                    .column_spacing(8.0)
-                    .columns([GridLength::STAR, GridLength::Auto])
-                    .children((
-                        TextBox::new()
-                            .automation_name("Filter OpenRouter models")
-                            .placeholder_text("Filter models by name or ID")
-                            .text(&picker.filter)
-                            .is_enabled(idle)
-                            .on_text_changed(
-                                ctx.callback(move |query| message(Action::FilterModels(id, query))),
+                ),
+                KeyedView::new(
+                    "key-controls",
+                    StackPanel::new()
+                        .orientation(Orientation::Horizontal)
+                        .spacing(8.0)
+                        .children((
+                            button(
+                                "Save OpenRouter key",
+                                idle && !self.key.is_empty(),
+                                Action::SaveKey,
                             ),
-                        TextBlock::new()
-                            .grid_column(1)
-                            .vertical_alignment(VerticalAlignment::Center)
-                            .text(format!(
-                                "{} of {} models",
-                                picker.ids.len(),
-                                picker.catalog.len()
-                            )),
-                    )),
-            ));
-            let ids = picker.ids.clone();
-            fields.push(KeyedView::new(
-                "model-catalog",
-                // Cloning the configured control shares the reactor's source strings.
-                picker
-                    .control
-                    .clone()
-                    .selected_index(picker.index_of(&self.prefs.model))
-                    .is_enabled(idle && !picker.ids.is_empty())
-                    .on_selection_changed(ctx.callback(move |index: Option<usize>| {
-                        index.map_or(Message::ControlIdle, |index| {
-                            message(Action::PickModel(id, ids.clone(), index))
-                        })
-                    })),
+                            button(
+                                "Remove OpenRouter key",
+                                idle && self.saved_key,
+                                Action::RemoveKey,
+                            ),
+                        )),
+                ),
+                line("model-label", "Model ID"),
+                KeyedView::new(
+                    "model",
+                    TextBox::new()
+                        .automation_name("OpenRouter model ID")
+                        .text(&self.prefs.model)
+                        .placeholder_text("provider/model")
+                        .is_enabled(idle)
+                        .on_text_changed(
+                            ctx.callback(move |value| message(Action::Model(id, value))),
+                        ),
+                ),
+            ]);
+            self.catalog_fields(id, ctx, fields);
+            fields.extend([
+                KeyedView::new(
+                    "zdr",
+                    CheckBox::new()
+                        .is_checked(self.prefs.require_zdr)
+                        .is_enabled(idle)
+                        .on_is_checked_changed(
+                            ctx.callback(move |checked| message(Action::Zdr(id, checked))),
+                        )
+                        .content("Require Zero Data Retention routing"),
+                ),
+                KeyedView::new(
+                    "save-settings",
+                    button(
+                        "Save OpenRouter settings",
+                        idle && !self.prefs.model.is_empty(),
+                        Action::SaveSettings,
+                    ),
+                ),
+            ]);
+        } else {
+            if !self.saved_key {
+                fields.push(line(
+                    "missing-key",
+                    "Open Model settings to save an OpenRouter API key.",
+                ));
+            }
+            fields.push(line(
+                "model-info",
+                format!(
+                    "{} · {}",
+                    self.prefs.model,
+                    if self.prefs.require_zdr {
+                        "Zero Data Retention required"
+                    } else {
+                        "Provider data collection denied"
+                    }
+                ),
             ));
         }
-        fields.extend([
-            KeyedView::new(
-                "zdr",
-                CheckBox::new()
-                    .is_checked(self.prefs.require_zdr)
-                    .is_enabled(idle)
-                    .on_is_checked_changed(
-                        ctx.callback(move |checked| message(Action::Zdr(id, checked))),
-                    )
-                    .content("Require Zero Data Retention routing"),
+    }
+
+    fn quoted_chat_label(&self) -> String {
+        match &self.web_model {
+            Some(active) if !active.current => {
+                "Choose a current connection before sharing quoted conversation text.".into()
+            }
+            Some(active) => format!(
+                "Review quoted conversation text before sharing with Open WebUI · {}",
+                approval_text_preview(&active.server.name, 64)
             ),
-            KeyedView::new(
-                "save-settings",
-                button(
-                    "Save OpenRouter settings",
-                    idle && !self.prefs.model.is_empty(),
-                    Action::SaveSettings,
-                ),
-            ),
-            line(
-                "task",
-                match self.task.unwrap_or(Task::Draft) {
-                    Task::Explain => "Explain terminal output",
-                    Task::CommandOutput => "Explain completed command output",
-                    Task::CommandComparison => "Review command output differences",
-                    Task::Draft => "Describe the Bash task",
-                    Task::Triage => "Review Linux performance evidence",
-                    Task::TriageComparison => "Review Linux performance changes",
-                    Task::SyscallComparison => "Review syscall comparison evidence",
-                    Task::CpuComparison => "Review CPU profile changes",
-                    Task::PacketComparison => "Review packet capture changes",
-                    Task::LogComparison => "Review SSH log changes",
-                    Task::WatchComparison => "Review SSH Health watch changes",
-                },
-            ),
-            KeyedView::new(
-                "evidence",
+            None => "Review quoted conversation text before sharing with OpenRouter".into(),
+        }
+    }
+
+    fn evidence_label(&self) -> String {
+        if let Some(attachment) = &self.attachment {
+            return match attachment {
+                Attachment::Viewport { .. } => {
+                    "Pane snapshot · Check visible commands, arguments and prompts for secrets before sending."
+                }
+                Attachment::Selection { .. } => {
+                    "Terminal selection · Review the selected text for secrets before sending."
+                }
+                Attachment::WebChat { .. } => return self.quoted_chat_label(),
+                Attachment::Saved { .. }
+                | Attachment::SyscallPair { .. }
+                | Attachment::LogChange { .. }
+                | Attachment::CpuChange { .. }
+                | Attachment::TriageChange { .. }
+                | Attachment::PacketRange { .. }
+                | Attachment::WatchPoint { .. }
+                | Attachment::CpuProfile { .. }
+                | Attachment::HealthLog { .. }
+                | Attachment::LogEntry { .. }
+                | Attachment::RecentReply { .. }
+                | Attachment::HealthInterval { .. }
+                | Attachment::TriageSample { .. } => attachment.label(),
+                Attachment::Command(_) => "Explain completed command output",
+            }.into();
+        }
+        match self.task.unwrap_or(Task::Draft) {
+            Task::Viewport => "Explain visible terminal output",
+            Task::Explain => "Explain terminal output",
+            Task::WebChat => return self.quoted_chat_label(),
+            Task::CommandOutput => "Explain completed command output",
+            Task::CommandComparison => "Review command output differences",
+            Task::Draft => "Describe the Bash task",
+            Task::Triage => "Review Linux performance evidence",
+            Task::TriageComparison => "Review Linux performance changes",
+            Task::SyscallComparison => "Review syscall comparison evidence",
+            Task::CpuComparison => "Review CPU profile changes",
+            Task::CpuProfile => "Review the selected CPU call path",
+            Task::PacketComparison => "Review packet capture changes",
+            Task::PacketInterval => "Explain selected packet interval",
+            Task::LogEntry => "Review the log excerpt for secrets before sharing it",
+            Task::LogComparison => "Review SSH log changes",
+            Task::WatchComparison => "Review SSH Health watch changes",
+            Task::HealthInterval => "Review SSH Health interval readings",
+        }
+        .into()
+    }
+
+    fn evidence_fields(
+        &self,
+        id: TabId,
+        app: &TerminalApp,
+        ctx: &ViewContext<TerminalApp>,
+        idle: bool,
+        fields: &mut Vec<KeyedView>,
+    ) {
+        let button = panel_button(id, ctx);
+        if let Some(attachment) = &self.attachment {
+            let label = match attachment {
+                Attachment::WebChat { .. } => "Remove chat excerpt",
+                Attachment::Saved { .. } => "Remove saved excerpt",
+                Attachment::RecentReply { .. } => "Remove recent reply",
+                Attachment::TriageSample { .. } => "Remove triage sample",
+                Attachment::HealthInterval { .. } => "Remove Health interval",
+                Attachment::HealthLog { .. } => "Remove Health log excerpt",
+                Attachment::CpuProfile { .. } => "Remove CPU call path",
+                Attachment::SyscallPair { .. } => "Remove syscall evidence pair",
+                Attachment::LogChange { .. } => "Remove log change",
+                Attachment::CpuChange { .. } => "Remove CPU change",
+                Attachment::TriageChange { .. } => "Remove triage change",
+                Attachment::PacketRange { .. } => "Remove packet interval",
+                Attachment::WatchPoint { .. } => "Remove watch readings",
+                _ => "Remove attached output",
+            };
+            fields.push(KeyedView::new(
+                "attach",
+                button(label, idle, Action::Detach),
+            ));
+        } else if let Some((pane, generation)) = self.terminal().filter(|_| !self.turns.is_empty())
+        {
+            let choose = "Choose output from command history";
+            let snapshot = if self.linked.is_some() {
+                "Attach visible text from the linked pane"
+            } else {
+                "Attach visible text from the original pane"
+            };
+            let latest = "Attach latest command output";
+            let attach = ctx.callback(move |_| message(Action::Attach(id, pane, generation)));
+            let (primary, alternate) = if let Some(prompt) = self.reviewed_prompt.filter(|_| idle) {
+                let primary = match app.reviewed_for_analysis(id, self) {
+                    Ok((target, entry)) => {
+                        let label = "Attach reviewed result";
+                        let status = command_history::command_status(&entry);
+                        let detail = command_history::timing_label(&entry);
+                        Button::new()
+                            .automation_name(label)
+                            .on_click(
+                                ctx.callback(move |_| message(Action::AttachReviewedHere(target))),
+                            )
+                            .content(
+                                TextBlock::new()
+                                    .text(format!("{label} · {status}"))
+                                    .tooltip_with(title_tools::below(format!(
+                                        "Command {} · {detail}",
+                                        entry.id
+                                    ))),
+                            )
+                    }
+                    Err(reason) => {
+                        let reason = if self.prepare_result {
+                            format!("Preparing follow-up · {reason}")
+                        } else {
+                            reason.to_owned()
+                        };
+                        let dismiss = "Stop tracking this reviewed command";
+                        let sequence = self.sequence;
+                        Grid::new()
+                            .columns([GridLength::STAR, GridLength::Auto])
+                            .column_spacing(4.0)
+                            .max_width(430.0)
+                            .children((
+                                TextBlock::new()
+                                    .text(reason)
+                                    .vertical_alignment(VerticalAlignment::Center)
+                                    .text_wrapping(TextWrapping::Wrap),
+                                title_tools::button(dismiss)
+                                    .grid_column(1)
+                                    .on_click(ctx.callback(move |_| {
+                                        message(Action::DismissReviewed(id, sequence, prompt))
+                                    }))
+                                    .content(
+                                        FontIcon::new()
+                                            .glyph("\u{e711}")
+                                            .tooltip_with(title_tools::below(dismiss)),
+                                    ),
+                            ))
+                    }
+                };
+                (
+                    primary,
+                    title_tools::button(latest).on_click(attach).content(
+                        FontIcon::new()
+                            .glyph("\u{e896}")
+                            .tooltip_with(title_tools::below(latest)),
+                    ),
+                )
+            } else {
+                (
+                    Button::new()
+                        .is_enabled(idle)
+                        .on_click(attach)
+                        .content(latest),
+                    View::empty(),
+                )
+            };
+            let sequence = self.sequence;
+            let turns = self.turns.len();
+            let control =
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(4.0)
+                    .children((
+                        primary,
+                        alternate,
+                        title_tools::button(choose)
+                            .is_enabled(idle)
+                            .on_click(ctx.callback(move |_| {
+                                message(Action::ChooseOutput(id, pane, generation))
+                            }))
+                            .content(
+                                FontIcon::new()
+                                    .glyph("\u{e81c}")
+                                    .tooltip_with(title_tools::below(choose)),
+                            ),
+                        title_tools::button(snapshot)
+                            .is_enabled(idle)
+                            .on_click(ctx.callback(move |_| {
+                                message(Action::AttachViewport(
+                                    id, pane, generation, sequence, turns,
+                                ))
+                            }))
+                            .content(
+                                FontIcon::new()
+                                    .glyph("\u{e722}")
+                                    .tooltip_with(title_tools::below(snapshot)),
+                            ),
+                    ));
+            fields.push(KeyedView::new("attach", control));
+        }
+        if self.editable() {
+            let sequence = self.sequence;
+            let picker = self.source_picker(id, ctx, idle);
+            if let Some(picker) = picker {
+                fields.push(picker);
+            } else {
+                fields.push(
+                    self.log_trim_heading(id, ctx, idle)
+                        .unwrap_or_else(|| line("task", self.evidence_label())),
+                );
+            }
+            if let Some(toggle) = self.command_toggle(id, ctx, idle) {
+                fields.push(toggle);
+            }
+            fields.push(KeyedView::new(
+                format!("evidence-{sequence}"),
                 TextBox::new()
-                    .automation_name("OpenRouter request preview")
+                    .automation_name(if self.web_model.is_some() {
+                        "Open WebUI request preview"
+                    } else {
+                        "OpenRouter request preview"
+                    })
                     .height(170.0)
                     .accepts_return(true)
                     .text_wrapping(TextWrapping::Wrap)
                     .is_enabled(idle)
-                    .text(&self.evidence)
-                    .on_text_changed(ctx.callback(move |text| message(Action::Edit(id, text)))),
-            ),
-        ]);
-        if let Some(editor) = &self.redaction {
-            fields.push(editor.view(id, ctx, &self.evidence, idle));
-        }
-        let pending = self.redaction_pending();
-        let redact = if pending {
-            "Cancel redaction"
-        } else if self.redaction.is_some() {
-            "Done redacting"
-        } else {
-            "Redact text…"
-        };
-        fields.push(KeyedView::new(
-            "review",
-            StackPanel::new()
-                .orientation(Orientation::Horizontal)
-                .spacing(8.0)
-                .children((
-                    button(
-                        "Review OpenRouter request",
-                        idle && !pending && !self.evidence.trim().is_empty(),
-                        Action::Review,
+                    .text(self.draft_text())
+                    .on_text_changed(
+                        ctx.callback(move |text| message(Action::Edit(id, sequence, text))),
                     ),
-                    button(redact, idle, |id| {
-                        Action::Redact(id, redaction::Edit::Toggle)
-                    }),
-                )),
-        ));
-        if self.source_tab.is_some() {
-            let label = match self.task {
-                Some(Task::SyscallComparison) => "Back to syscall viewer",
-                Some(Task::CommandComparison) => "Back to command differences",
-                _ => "Back to command history",
-            };
-            fields.insert(
-                1,
-                KeyedView::new(
-                    "return-to-source",
-                    button(label, true, Action::BackToSource),
-                ),
-            );
+            ));
+            if let Some(editor) = &self.redaction {
+                fields.push(editor.view(
+                    id,
+                    ctx,
+                    self.draft_text(),
+                    idle,
+                    self.relative_log_time(id, app),
+                ));
+            }
         }
-        if let Some(review) = &self.review {
-            fields.extend([
-                line(
-                    "destination",
-                    format!("Destination {}", Review::destination()),
-                ),
-                line("review-model", format!("Model {}", review.model())),
-                line(
-                    "review-privacy",
-                    if review.require_zdr() {
-                        "Zero Data Retention required · Provider data collection denied"
-                    } else {
-                        "Provider data collection denied"
-                    },
-                ),
-                line(
-                    "review-bytes",
-                    format!("{} bytes of reviewed input", review.bytes()),
-                ),
-                line("reviewed-input-heading", "Reviewed input"),
-                KeyedView::new(
-                    "reviewed-input",
-                    ScrollViewer::new().max_height(170.0).content(
-                        TextBlock::new()
-                            .automation_id("openrouter-reviewed-input")
-                            .text(review.preview())
-                            .text_wrapping(TextWrapping::Wrap)
-                            .is_text_selection_enabled(true),
-                    ),
-                ),
-                KeyedView::new(
-                    "send",
-                    button(
-                        "Send reviewed request",
-                        idle && self.saved_key,
-                        Action::Send,
-                    ),
-                ),
-            ]);
-        }
-        if self
-            .pending
-            .as_ref()
-            .is_some_and(|pending| pending.cancel.is_some())
-        {
+    }
+
+    fn expander(&self, id: TabId, section: Section, ctx: &ViewContext<TerminalApp>) -> Expander {
+        let sequence = self.sequence;
+        Expander::new()
+            .is_expanded(self.expanded.contains(&section))
+            .on_is_expanded_changed(
+                ctx.callback(move |open| message(Action::Expand(id, sequence, section, open))),
+            )
+    }
+
+    fn answer_fields(
+        &self,
+        id: TabId,
+        ctx: &ViewContext<TerminalApp>,
+        ssh: bool,
+        idle: bool,
+        fields: &mut Vec<KeyedView>,
+    ) {
+        let button = panel_button(id, ctx);
+        let task = self.task.unwrap_or(Task::Draft);
+        if let Some(turn) = self.turns.last() {
+            let Turn {
+                reply, question, ..
+            } = turn;
             fields.push(KeyedView::new(
-                "cancel",
-                button("Stop waiting", true, Action::Cancel),
+                "original",
+                self.expander(id, Section::Input, ctx)
+                    .automation_name("Original input")
+                    .horizontal_alignment(HorizontalAlignment::Stretch)
+                    .slots([
+                        SlotView::new(
+                            ExpanderSlot::Header,
+                            TextBlock::new().text("Original input"),
+                        ),
+                        SlotView::new(
+                            ExpanderSlot::Content,
+                            ScrollViewer::new().max_height(200.0).content(
+                                TextBlock::new()
+                                    .text(w11term::diagnostic_text::approval_multiline_text(
+                                        &self.evidence.replace('\r', "\n"),
+                                    ))
+                                    .is_text_selection_enabled(true)
+                                    .text_wrapping(TextWrapping::Wrap),
+                            ),
+                        ),
+                    ]),
             ));
-        }
-        if let Some(status) = &self.status {
-            fields.push(line("status", status));
-        }
-        if let Some(reply) = &self.reply {
-            fields.push(line(
+            if self.turns.len() > 1 {
+                let sequence = self.sequence;
+                let earlier =
+                    self.turns[..self.turns.len() - 1]
+                        .iter()
+                        .enumerate()
+                        .map(|(i, turn)| {
+                            let keep = i + 1;
+                            KeyedView::new(
+                                i,
+                                StackPanel::new().spacing(6.0).children((
+                                    TextBlock::new()
+                                        .text(if turn.question.is_empty() {
+                                            task.purpose()
+                                        } else {
+                                            &turn.question
+                                        })
+                                        .font_weight(FontWeight::SEMI_BOLD)
+                                        .text_wrapping(TextWrapping::Wrap),
+                                    turn.attachment_view(self.expander(
+                                        id,
+                                        Section::Attachment(i),
+                                        ctx,
+                                    )),
+                                    turn.answer(id, ctx, ssh),
+                                    Button::new()
+                                        .style(ButtonStyle::Subtle)
+                                        .is_enabled(idle)
+                                        .automation_name(format!("Branch from reply {keep}"))
+                                        .on_click(ctx.callback(move |_| {
+                                            message(Action::Branch(id, sequence, keep))
+                                        }))
+                                        .content("Branch from here"),
+                                )),
+                            )
+                        });
+                fields.push(KeyedView::new(
+                    "prior",
+                    self.expander(id, Section::Earlier, ctx)
+                        .automation_name("Earlier replies")
+                        .horizontal_alignment(HorizontalAlignment::Stretch)
+                        .slots([
+                            SlotView::new(
+                                ExpanderSlot::Header,
+                                TextBlock::new().text("Earlier replies"),
+                            ),
+                            SlotView::new(
+                                ExpanderSlot::Content,
+                                StackPanel::new().spacing(10.0).keyed_children(earlier),
+                            ),
+                        ]),
+                ));
+            }
+            if !question.is_empty() {
+                fields.push(line("asked", display_safe(question)));
+            }
+            if turn.attachment.is_some() {
+                fields.push(KeyedView::new(
+                    "attached",
+                    turn.attachment_view(self.expander(
+                        id,
+                        Section::Attachment(self.turns.len() - 1),
+                        ctx,
+                    )),
+                ));
+            }
+
+            fields.push(KeyedView::new(
                 "reply-model",
-                reply.model.as_deref().map_or_else(
-                    || "OpenRouter response".into(),
-                    |model| format!("Response from {}", display_safe(model)),
-                ),
+                self.reply_heading(id, ctx, reply, idle),
             ));
-            let reply_text = display_safe(&reply.text);
+            let response = turn.answer(id, ctx, ssh);
             fields.push(KeyedView::new(
                 "reply",
-                TextBlock::new()
+                Border::new()
                     .automation_id("openrouter-response")
-                    .text(reply_text)
-                    .is_text_selection_enabled(true)
-                    .text_wrapping(TextWrapping::Wrap),
+                    .padding(Thickness::uniform(14.0))
+                    .background(Color::rgb(35, 37, 41))
+                    .content(response),
             ));
+            if reply.truncated {
+                fields.push(line(
+                    "truncated",
+                    "The model reached its reply limit. Commands may be incomplete. Review a continuation or ask your own follow-up.",
+                ));
+            }
             if let Some(usage) = &reply.usage {
                 let mut pieces = Vec::new();
                 for (value, label) in [
@@ -936,16 +2656,553 @@ impl PageState {
             }
             fields.push(KeyedView::new(
                 "copy",
-                button("Copy response", idle, Action::Copy),
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(8.0)
+                    .children((
+                        button("Copy response", idle, Action::Copy),
+                        button("Save analysis…", idle, |id| {
+                            Action::Library(id, library::Action::Name)
+                        }),
+                        button("Edit evidence and start over", idle, Action::Restart),
+                    )),
             ));
+        }
+    }
+
+    fn question_fields(
+        &self,
+        id: TabId,
+        ctx: &ViewContext<TerminalApp>,
+        idle: bool,
+        fields: &mut Vec<KeyedView>,
+    ) {
+        let button = panel_button(id, ctx);
+        let task = self.task.unwrap_or(Task::Draft);
+        let suggested = self.suggested_question(self.turns.last());
+        if task != Task::Draft || !self.turns.is_empty() {
+            let sequence = self.sequence;
+            let label = if self.turns.is_empty() {
+                "Question or context (optional)"
+            } else {
+                "Ask a follow-up"
+            };
+            let count = self.turns.len();
+            fields.push(KeyedView::new(
+                "question-label",
+                Grid::new()
+                    .columns([GridLength::STAR, GridLength::Auto])
+                    .children((
+                        TextBlock::new()
+                            .text(label)
+                            .vertical_alignment(VerticalAlignment::Center)
+                            .text_wrapping(TextWrapping::Wrap),
+                        title_tools::button("Reuse a question")
+                            .grid_column(1)
+                            .is_enabled(idle)
+                            .on_click(ctx.callback(move |_| {
+                                message(Action::Library(
+                                    id,
+                                    library::Action::OpenQuestions(sequence, count),
+                                ))
+                            }))
+                            .content(
+                                FontIcon::new()
+                                    .glyph("\u{e81c}")
+                                    .tooltip_with(title_tools::below("Reuse a question")),
+                            ),
+                    )),
+            ));
+            fields.push(KeyedView::new(
+                "question",
+                TextBox::new()
+                    .automation_name(label)
+                    .placeholder_text(if let Some(question) = suggested {
+                        question.text
+                    } else if self.turns.is_empty() {
+                        "What should the model focus on?"
+                    } else {
+                        "Ask about this answer or add more detail"
+                    })
+                    .accepts_return(true)
+                    .text_wrapping(TextWrapping::Wrap)
+                    .min_height(64.0)
+                    .max_height(140.0)
+                    .text(&self.question)
+                    .is_enabled(idle)
+                    .on_text_changed(
+                        ctx.callback(move |text| message(Action::Question(id, sequence, text))),
+                    ),
+            ));
+        }
+        let usage = self.context_usage();
+        let warning = usage.warning();
+        if !self.turns.is_empty() || warning.is_some() {
+            fields.push(line("scope", usage.caption()));
+        }
+        if let Some(reason) = &warning {
+            fields.push(line("context-warning", reason.clone()));
+        }
+        let pending = self.redaction_pending();
+        let can_review = idle
+            && !pending
+            && warning.is_none()
+            && self
+                .web_model
+                .as_ref()
+                .is_none_or(|m| m.current && !m.model.trim().is_empty());
+        let redact = if pending {
+            "Cancel redaction"
+        } else if self.redaction.is_some() {
+            "Done redacting"
+        } else {
+            "Redact text…"
+        };
+        fields.push(KeyedView::new(
+            "review",
+            StackPanel::new()
+                .orientation(Orientation::Horizontal)
+                .spacing(8.0)
+                .children((
+                    if let Some(question) = suggested {
+                        let sequence = self.sequence;
+                        let turns = self.turns.len();
+                        Button::new()
+                            .is_enabled(can_review)
+                            .on_click(ctx.callback(move |_| {
+                                message(Action::ReviewSuggested(id, sequence, turns, question))
+                            }))
+                            .content(question.label)
+                    } else {
+                        button(
+                            if self.turns.is_empty() && self.web_model.is_some() {
+                                "Review Open WebUI request"
+                            } else if self.turns.is_empty() {
+                                "Review OpenRouter request"
+                            } else {
+                                "Review follow-up"
+                            },
+                            can_review
+                                && !self.draft_text().trim().is_empty()
+                                && (self.turns.is_empty() || !self.question.trim().is_empty()),
+                            Action::Review,
+                        )
+                    },
+                    if self.editable() {
+                        button(redact, idle, |id| {
+                            Action::Redact(id, redaction::Edit::Toggle)
+                        })
+                    } else {
+                        View::empty()
+                    },
+                    self.choose_replies_button(id, ctx, idle && !pending),
+                )),
+        ));
+    }
+
+    fn review_fields(
+        &self,
+        id: TabId,
+        ctx: &ViewContext<TerminalApp>,
+        idle: bool,
+        fields: &mut Vec<KeyedView>,
+    ) {
+        if let Some(review) = &self.review {
+            fields.extend([
+                line(
+                    "destination",
+                    format!("Destination {}", review.request_destination()),
+                ),
+                line("review-model", format!("Model {}", review.model())),
+                line(
+                    "review-privacy",
+                    if review.web_server().is_some() {
+                        "Open WebUI · The server controls routing, filters and retention. OpenRouter privacy settings do not apply."
+                    } else if review.require_zdr() {
+                        "Zero Data Retention required · Provider data collection denied"
+                    } else {
+                        "Provider data collection denied"
+                    },
+                ),
+                line(
+                    "review-bytes",
+                    format!("{} bytes of reviewed input", review.bytes()),
+                ),
+                KeyedView::new(
+                    "instructions",
+                    self.expander(id, Section::Instructions, ctx)
+                        .automation_name("Instructions to the model")
+                        .horizontal_alignment(HorizontalAlignment::Stretch)
+                        .slots([
+                            SlotView::new(
+                                ExpanderSlot::Header,
+                                TextBlock::new().text("Instructions to the model"),
+                            ),
+                            SlotView::new(
+                                ExpanderSlot::Content,
+                                TextBlock::new()
+                                    .text(review.instructions())
+                                    .text_wrapping(TextWrapping::Wrap)
+                                    .is_text_selection_enabled(true),
+                            ),
+                        ]),
+                ),
+                line("reviewed-input-heading", "Reviewed input"),
+                KeyedView::new(
+                    "reviewed-input",
+                    ScrollViewer::new().max_height(170.0).content(
+                        TextBlock::new()
+                            .automation_id("openrouter-reviewed-input")
+                            .text(review.preview())
+                            .text_wrapping(TextWrapping::Wrap)
+                            .is_text_selection_enabled(true),
+                    ),
+                ),
+            ]);
+            let context = review.conversation_preview();
+            if !context.is_empty() {
+                fields.push(line(
+                    "context-heading",
+                    "Questions and replies included in this request",
+                ));
+                fields.push(KeyedView::new(
+                    "context",
+                    ScrollViewer::new().max_height(200.0).content(
+                        TextBlock::new()
+                            .text(context)
+                            .text_wrapping(TextWrapping::Wrap)
+                            .is_text_selection_enabled(true),
+                    ),
+                ));
+            }
+            let send_label = if review.web_server().is_some() {
+                "Send to Open WebUI"
+            } else {
+                "Send reviewed request"
+            };
+            fields.push(KeyedView::new(
+                "send",
+                if let Some(panel) = &self.opinion {
+                    panel.send_button(id, ctx, idle && self.can_submit(), send_label)
+                } else {
+                    let ticket = review.ticket();
+                    Button::new()
+                        .is_enabled(idle && self.can_submit())
+                        .on_click(ctx.callback(move |_| message(Action::Send(id, ticket.clone()))))
+                        .content(send_label)
+                },
+            ));
+        }
+    }
+
+    fn heading(&self, id: TabId, app: &TerminalApp, ctx: &ViewContext<TerminalApp>) -> View {
+        let heading = TextBlock::new()
+            .text(if self.web_model.is_some() {
+                "Open WebUI assistance"
+            } else {
+                LABEL
+            })
+            .font_size(22.0)
+            .vertical_alignment(VerticalAlignment::Center);
+        let with_source = |heading: TextBlock, source: View| {
+            Grid::new()
+                .columns([GridLength::Auto, GridLength::STAR])
+                .column_spacing(10.0)
+                .children((heading, source))
+        };
+        let link = self.link_heading(id, app, ctx);
+        if let Some(target) = self.reviewed_interval(id, app) {
+            return Grid::new()
+                .columns([GridLength::Auto, GridLength::STAR, GridLength::Auto])
+                .column_spacing(6.0)
+                .children((
+                    heading,
+                    link.unwrap_or_else(View::empty),
+                    target.restore_button(ctx),
+                ));
+        }
+        if (self.task == Some(Task::Triage) && link.is_none() || self.triage_changes.is_some())
+            && self.conversation_visible()
+        {
+            let linked = app
+                .triage
+                .report_source()
+                .is_some_and(|report| self.linked_report(report))
+                || self.linked_pair(app).is_some();
+            if linked && app.triage.open {
+                return match link {
+                    Some(control) => with_source(heading, control),
+                    None => heading.into(),
+                };
+            }
+            let source: View = if linked {
+                let sequence = self.sequence;
+                let turns = self.turns.len();
+                Button::new()
+                    .grid_column(2)
+                    .style(ButtonStyle::Subtle)
+                    .horizontal_alignment(HorizontalAlignment::Right)
+                    .automation_name("Show source report")
+                    .on_click(
+                        ctx.callback(move |_| message(Action::ShowReport(id, sequence, turns))),
+                    )
+                    .content("Show source report")
+            } else {
+                TextBlock::new()
+                    .grid_column(2)
+                    .horizontal_alignment(HorizontalAlignment::Right)
+                    .vertical_alignment(VerticalAlignment::Center)
+                    .text("Source report unavailable")
+                    .text_trimming(TextTrimming::CharacterEllipsis)
+                    .into()
+            };
+            return Grid::new()
+                .columns([GridLength::Auto, GridLength::STAR, GridLength::Auto])
+                .column_spacing(6.0)
+                .children((heading, link.unwrap_or_else(View::empty), source));
+        }
+        if let Some(control) = link {
+            return with_source(heading, control);
+        }
+        let Some((pane, generation)) = self.pane.filter(|_| self.pending.is_none()) else {
+            return heading.into();
+        };
+        let link = app
+            .analysis_source(pane, generation)
+            .and_then(|(origin, _)| self.source_target(id, origin))
+            .and_then(|target| {
+                let tab = app.tabs.get(app.tab_for_pane(pane)?)?;
+                let label = pane_text::pane_label(pane, tab.profile_name().unwrap_or(&tab.label));
+                Some((target, label))
+            });
+        let source: View = if let Some((target, label)) = link {
+            let name = format!("Go to source pane {pane}");
+            Button::new()
+                .grid_column(1)
+                .style(ButtonStyle::Subtle)
+                .horizontal_alignment(HorizontalAlignment::Right)
+                .automation_name(name)
+                .on_click(ctx.callback(move |_| message(Action::GoToPane(target))))
+                .content(
+                    Grid::new()
+                        .columns([GridLength::Auto, GridLength::STAR])
+                        .column_spacing(6.0)
+                        .children((
+                            FontIcon::new().glyph("\u{e8a7}"),
+                            TextBlock::new()
+                                .grid_column(1)
+                                .text(label.clone())
+                                .text_trimming(TextTrimming::CharacterEllipsis)
+                                .tooltip_with(title_tools::below(format!("Go to {label}"))),
+                        )),
+                )
+        } else {
+            TextBlock::new()
+                .grid_column(1)
+                .horizontal_alignment(HorizontalAlignment::Right)
+                .vertical_alignment(VerticalAlignment::Center)
+                .text(format!("Pane {pane} · Source unavailable"))
+                .text_trimming(TextTrimming::CharacterEllipsis)
+                .into()
+        };
+        with_source(heading, source)
+    }
+
+    pub(super) fn view(
+        &self,
+        id: TabId,
+        ctx: &mut ViewContext<TerminalApp>,
+        app: &TerminalApp,
+    ) -> View {
+        if let Some(panel) = &self.find {
+            return panel.view(self, id, ctx, app.keyboard.find_tag());
+        }
+        if let Some(picker) = &self.link_picker {
+            return picker.view(id, app, ctx);
+        }
+        if let Some(panel) = &self.recent_panel {
+            return panel.view(self, id, ctx);
+        }
+        if let Some(picker) = &self.picker {
+            return picker.view(self, id, ctx);
+        }
+        if let Some(draft) = &self.suggestion {
+            return draft.view(id, ctx, app);
+        }
+        if let Some(web) = &self.web {
+            return web.view(id, self, ctx);
+        }
+        if !matches!(self.library, library::Panel::Closed) {
+            return self.library_view(id, ctx);
+        }
+        let idle = self.pending.is_none() && self.loaded;
+        let button = panel_button(id, ctx);
+        if let Some(preview) = self.pending.as_ref().and_then(|p| p.preview.as_deref()) {
+            let caption = if preview.is_empty() {
+                self.waiting_label()
+            } else {
+                "Receiving reply · latest text"
+            };
+            return ScrollViewer::new().content(
+                StackPanel::new()
+                    .margin(12.0)
+                    .max_width(900.0)
+                    .spacing(12.0)
+                    .children((
+                        TextBlock::new()
+                            .text(if self.web_model.is_some() {
+                                "Open WebUI assistance"
+                            } else {
+                                LABEL
+                            })
+                            .font_size(22.0),
+                        StackPanel::new()
+                            .orientation(Orientation::Horizontal)
+                            .spacing(12.0)
+                            .children((
+                                button("Stop waiting", true, Action::Cancel),
+                                TextBlock::new()
+                                    .text(caption)
+                                    .vertical_alignment(VerticalAlignment::Center),
+                            )),
+                        Border::new()
+                            .padding(Thickness::uniform(14.0))
+                            .background(Color::rgb(35, 37, 41))
+                            .content(
+                                TextBlock::new()
+                                    .automation_id("openrouter-preview")
+                                    .text(preview)
+                                    .text_wrapping(TextWrapping::Wrap),
+                            ),
+                    )),
+            );
+        }
+        if let Some(panel) = &self.opinion {
+            return panel.view(self, id, ctx);
+        }
+        let mut fields = vec![
+            KeyedView::new("heading", self.heading(id, app, ctx)),
+            KeyedView::new(
+                "controls",
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(8.0)
+                    .children((
+                        button(
+                            if self.show_settings {
+                                "Hide model settings"
+                            } else {
+                                "Model settings"
+                            },
+                            idle,
+                            Action::Settings,
+                        ),
+                        button(
+                            "Recent analyses",
+                            idle && !self.recent.is_empty(),
+                            Action::History,
+                        ),
+                        button("Saved analyses", idle, |id| {
+                            Action::Library(id, library::Action::Browse)
+                        }),
+                    )),
+            ),
+        ];
+        let task = self.task.unwrap_or(Task::Draft);
+        if self.conversation_visible()
+            && let Some(chat) = &self.created_chat
+        {
+            fields.push(library::handoff(&chat.link, id, ctx));
+        }
+        self.settings_fields(id, ctx, idle, &mut fields);
+        fields.push(line("purpose", task.purpose()));
+        self.answer_fields(
+            id,
+            ctx,
+            app.suggestion_source(self.suggestion_pane()).is_some(),
+            idle,
+            &mut fields,
+        );
+        self.citation_fields(id, app, ctx, &mut fields);
+        self.syscall_alias_fields(id, app, ctx, &mut fields);
+        self.evidence_fields(id, app, ctx, idle, &mut fields);
+        fields.extend(app.packet_attachment_button(ctx));
+        if let Some(target) = app.watch_target() {
+            fields.push(target.button(ctx));
+        }
+        if let Some(target) = app.triage_change_target() {
+            fields.push(target.button(ctx));
+        }
+        if let Some(target) = app.cpu_change_target() {
+            fields.push(target.button(ctx));
+        }
+        if let Some(target) = app.log_change_target() {
+            fields.push(target.button(ctx));
+        }
+        if let Some(target) = app.interval_attachment_target() {
+            fields.push(target.button(ctx));
+        }
+        if let Some(target) = app.cpu_attachment_target() {
+            fields.push(target.button(ctx));
+        }
+        if let Some(target) = app.log_attachment_target() {
+            fields.push(target.button(ctx));
+        }
+        self.question_fields(id, ctx, idle, &mut fields);
+        if self.source_tab.is_some() {
+            let label = match self.task {
+                Some(Task::SyscallComparison) => "Back to syscall viewer",
+                Some(Task::CommandComparison) => "Back to command differences",
+                _ => "Back to command history",
+            };
+            fields.insert(
+                1,
+                KeyedView::new(
+                    "return-to-source",
+                    button(label, true, Action::BackToSource),
+                ),
+            );
+        }
+        if self.editable()
+            && (self.redaction.is_some()
+                || self.draft_text().contains("[redacted]")
+                || self.draft_text().contains("ip-"))
+        {
+            fields.push(line("redaction-note","[redacted] hides text. ip-1, ip-2 and similar aliases replace addresses consistently. The model receives this explanation. Check your question for secrets too."));
+        }
+        self.review_fields(id, ctx, idle, &mut fields);
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|pending| pending.cancel.is_some())
+        {
+            fields.push(KeyedView::new(
+                "cancel",
+                button("Stop waiting", true, Action::Cancel),
+            ));
+        }
+        if let Some(status) = &self.status {
+            fields.push(line("status", status));
         }
         ScrollViewer::new().content(
             StackPanel::new()
                 .spacing(8.0)
                 .margin(12.0)
-                .max_width(760.0)
+                .max_width(900.0)
                 .keyed_children(fields),
         )
+    }
+}
+
+fn panel_button<'a>(
+    id: TabId,
+    ctx: &'a ViewContext<TerminalApp>,
+) -> impl Fn(&str, bool, fn(TabId) -> Action) -> View + 'a {
+    move |label: &str, enabled, action: fn(TabId) -> Action| {
+        Button::new()
+            .is_enabled(enabled)
+            .on_click(ctx.callback(move |_| message(action(id))))
+            .content(label)
     }
 }
 
@@ -969,12 +3226,51 @@ fn run(
     );
 }
 
+// Read-only answers never expose clipboard or SSH actions from a live turn.
+fn read_only_answer(answer: &str) -> View {
+    let text = display_safe(answer);
+    file_drawer::markdown::Document::response(&text, &mut |_, _| None).unwrap_or_else(|| {
+        TextBlock::new()
+            .text(text)
+            .is_text_selection_enabled(true)
+            .text_wrapping(TextWrapping::Wrap)
+            .into()
+    })
+}
+
 fn line(key: &str, text: impl Into<String>) -> KeyedView {
     KeyedView::new(
         key,
         TextBlock::new()
             .text(text.into())
             .text_wrapping(TextWrapping::Wrap),
+    )
+}
+
+fn literal_search(needle: &str) -> Result<regex::Regex, &'static str> {
+    if needle.len() > 1024 {
+        return Err("Limit the search phrase to 1 KiB");
+    }
+    regex::RegexBuilder::new(&regex::escape(needle))
+        .case_insensitive(true)
+        .build()
+        .map_err(|_| "Use a shorter search phrase")
+}
+
+fn match_preview(text: &str, start: usize) -> String {
+    let line = text[..start]
+        .rsplit(['\r', '\n'])
+        .next()
+        .unwrap_or_default();
+    let offset = line.char_indices().rev().nth(23).map_or(0, |(i, _)| i);
+    let prefix = &line[offset..];
+    let rest = text[start..].split(['\r', '\n']).next().unwrap_or_default();
+    let ellipsis = if offset == 0 { "" } else { "…" };
+    // Reserve space for the match even if every prefix character needs escaping.
+    format!(
+        "{ellipsis}{}{}",
+        approval_text_preview(prefix, 36),
+        approval_text_preview(rest, 100)
     )
 }
 
@@ -1030,11 +3326,220 @@ fn triage_preview(report: &TriageReport, selected: Option<usize>) -> String {
             }
             let _ = writeln!(text, "\n{} {stream} excerpt", clip(&sample.id, 48));
             for (line, row) in clip(&output.text, 1500).lines().take(20).enumerate() {
-                let _ = writeln!(text, "{}: {}", line + 1, clip(row, 200));
+                let _ = writeln!(
+                    text,
+                    "{}: {}",
+                    line + 1,
+                    clip(row, 200).replace('\r', "\\r")
+                );
             }
         }
     }
     text
+}
+
+#[cfg(test)]
+mod conversation_tests {
+    use super::*;
+
+    #[test]
+    fn preview_tracks_recent_lines_without_splitting_utf8() {
+        let text = format!("{}end", "雪".repeat(500));
+        assert!(preview_tail(&text).len() <= 1024);
+        assert!(preview_tail(&text).ends_with("雪end"));
+        let lines = format!("hidden\n{}end", "line\n".repeat(11));
+        assert_eq!(preview_tail(&lines), &lines[7..]);
+    }
+
+    #[test]
+    fn continuation_only_fills_a_blank_follow_up_on_the_same_cut_off_turn() {
+        let mut page = PageState::default();
+        page.turns.push(Turn {
+            output: None,
+            question: String::new(),
+            attachment: None,
+            reply: Reply {
+                text: "part one".into(),
+                model: None,
+                truncated: false,
+                usage: None,
+            },
+            formatted: Default::default(),
+        });
+        assert!(!page.draft_suggested(0, 1, context::CONTINUATION));
+        page.turns[0].reply.truncated = true;
+        assert!(!page.draft_suggested(1, 1, context::CONTINUATION));
+        assert!(!page.draft_suggested(0, 2, context::CONTINUATION));
+        page.question.push_str("my question");
+        assert!(!page.draft_suggested(0, 1, context::CONTINUATION));
+        assert_eq!(page.question, "my question");
+        page.question.clear();
+        page.attachment = Some(Attachment::Command("my result".into()));
+        assert!(!page.draft_suggested(0, 1, context::CONTINUATION));
+        assert_eq!(page.attachment.as_deref(), Some("my result"));
+        page.detach();
+        assert!(page.draft_suggested(0, 1, context::CONTINUATION));
+        assert!(page.question.contains("repeat it in full"));
+        assert!(!page.draft_suggested(0, 1, context::CONTINUATION));
+    }
+
+    #[test]
+    fn a_frozen_snapshot_keeps_the_draft_and_ignores_stale_capture_results() {
+        let mut page = PageState::default();
+        page.evidence = "the initial evidence".into();
+        page.question = "what changed?".into();
+        let (ticket, _) = page.begin("capturing", false);
+        page.finish(
+            Arc::new(()),
+            Ok(Outcome::Captured(Ok(Attachment::Selection {
+                selection: "stale".into(),
+            }))),
+        );
+        assert!(page.attachment.is_none() && page.pending.is_some());
+        page.finish(
+            ticket,
+            Ok(Outcome::Captured(Ok(Attachment::Viewport {
+                viewport: format!("new\r\n\u{202e}{}", "雪".repeat(6000)),
+            }))),
+        );
+        assert!(page.draft_text().starts_with("new\r\\u{202e}雪"));
+        assert!(page.draft_text().len() <= openrouter::MAX_INPUT);
+        assert!(page.status.as_ref().unwrap().contains("16 KiB"));
+        assert!(page.command.is_none());
+        page.detach();
+        assert_eq!(page.draft_text(), "the initial evidence");
+        assert_eq!(page.question, "what changed?");
+    }
+
+    #[test]
+    fn source_link_survives_unsent_edits_but_not_a_new_session_or_replaced_draft() {
+        let origin = clipboard_paste::Origin {
+            pane: 5,
+            connection: 7,
+            group: 9,
+        };
+        let mut page = PageState::default();
+        page.pane = Some((5, 7));
+        let target = page.source_target(10, origin).unwrap();
+        assert!(page.conversation_target(10, origin).is_none());
+        page.question = "unsent".into();
+        page.attachment = Some(Attachment::Viewport {
+            viewport: "text".into(),
+        });
+        assert_eq!(page.source_target(10, origin), Some(target));
+        assert!(
+            page.source_target(
+                10,
+                clipboard_paste::Origin {
+                    connection: 8,
+                    ..origin
+                }
+            )
+            .is_none()
+        );
+        assert!(
+            page.source_target(10, clipboard_paste::Origin { pane: 6, ..origin })
+                .is_none()
+        );
+        assert_ne!(
+            page.source_target(
+                10,
+                clipboard_paste::Origin {
+                    group: 11,
+                    ..origin
+                }
+            ),
+            Some(target)
+        );
+        page.archive();
+        assert!(page.recent.is_empty());
+        assert_ne!(page.source_target(10, origin), Some(target));
+        page.pane = None;
+        assert!(page.source_target(10, origin).is_none());
+    }
+
+    #[test]
+    fn follow_up_respects_the_connection_conversation_and_pending_attachment() {
+        let origin = clipboard_paste::Origin {
+            pane: 10,
+            connection: 20,
+            group: 3,
+        };
+        let mut page = PageState::default();
+        page.pane = Some((10, 20));
+        let offer = |p: &PageState| p.follow_up_target(1, (origin, 44));
+        assert!(offer(&page).is_none());
+        let turn = || Turn {
+            output: None,
+            question: String::new(),
+            attachment: None,
+            reply: Reply {
+                text: "reply".into(),
+                model: None,
+                truncated: false,
+                usage: None,
+            },
+            formatted: Default::default(),
+        };
+        page.turns.push(turn());
+        let original = offer(&page).unwrap();
+        assert_ne!(page.follow_up_target(1, (origin, 45)), Some(original));
+        for changed in [
+            clipboard_paste::Origin { pane: 11, ..origin },
+            clipboard_paste::Origin {
+                connection: 21,
+                ..origin
+            },
+        ] {
+            assert!(page.follow_up_target(1, (changed, 44)).is_none());
+        }
+        page.attachment = Some(Attachment::Command("unsent output".into()));
+        assert!(offer(&page).is_none());
+        page.detach();
+        page.turns.push(turn());
+        assert_ne!(offer(&page), Some(original));
+        page.branch(0, 1);
+        assert_ne!(offer(&page), Some(original));
+        let _ = page.begin("busy", false);
+        assert!(offer(&page).is_none());
+    }
+
+    #[test]
+    fn branching_preserves_the_full_path_and_rejects_stale_or_ambiguous_actions() {
+        let mut page = PageState::default();
+        page.question.push_str("new angle");
+        page.pane = Some((10, 20));
+        for i in 1..=3 {
+            page.turns.push(Turn {
+                output: None,
+                question: format!("question {i}"),
+                attachment: Some(Attachment::Command(format!("result {i}"))),
+                reply: Reply {
+                    text: format!("answer {i}"),
+                    model: None,
+                    truncated: false,
+                    usage: None,
+                },
+                formatted: Default::default(),
+            });
+        }
+        page.attachment = Some(Attachment::Command("in progress".into()));
+        page.branch(0, 2);
+        assert_eq!(page.attachment.as_deref(), Some("in progress"));
+        page.detach();
+        page.branch(0, 0);
+        page.branch(0, 3);
+        assert!(page.recent.is_empty());
+        page.branch(0, 2);
+        page.branch(0, 1);
+        assert_eq!(page.question, "new angle");
+        assert_eq!(page.turns.len(), 2);
+        assert_eq!(page.turns[1].attachment.as_deref(), Some("result 2"));
+        assert_eq!(page.recent.len(), 1);
+        assert_eq!(page.recent[0].turns[2].reply.text, "answer 3");
+        assert_eq!(page.pane, Some((10, 20)));
+        assert_eq!(page.recent[0].pane, page.pane);
+    }
 }
 
 #[cfg(test)]

@@ -663,6 +663,7 @@ pub struct Snapshot {
     application_title: Option<Arc<ApplicationTitle>>,
     pub command_history: Arc<std::collections::VecDeque<Arc<wezterm_term::CompletedCommand>>>,
     pub latest_command_id: u64,
+    command_output_spans: Arc<[(u64, isize, isize)]>,
     pub failed_command_rows: Arc<[isize]>,
     pub scrollback_bookmarks: Arc<[isize]>,
     pub command_context: Option<CommandContext>,
@@ -923,6 +924,7 @@ impl Snapshot {
             });
         }
         let cursor = terminal.cursor_pos();
+        let command_rows = scrollback_view::command_rows(terminal, previous);
         Self {
             generation,
             rows,
@@ -952,7 +954,8 @@ impl Snapshot {
             }),
             command_history: terminal.command_history().clone(),
             latest_command_id: terminal.latest_command_id(),
-            failed_command_rows: scrollback_view::failed_command_rows(terminal, previous),
+            command_output_spans: command_rows.spans,
+            failed_command_rows: command_rows.failed,
             scrollback_bookmarks: scrollback_view::bookmark_rows(screen, previous),
             command_context: scrollback_view::command_context(
                 terminal,
@@ -1058,6 +1061,7 @@ impl Snapshot {
             && self.application_title() == old.application_title()
             && self.latest_command_id == old.latest_command_id
             && Arc::ptr_eq(&self.command_history, &old.command_history)
+            && self.command_output_spans == old.command_output_spans
             && self.failed_command_rows == old.failed_command_rows
             && self.scrollback_bookmarks == old.scrollback_bookmarks
             && self.command_context == old.command_context
@@ -1310,6 +1314,100 @@ mod tests {
         events.command_stream(Some(2));
         assert!(!events.idle_shell(1));
         assert!(events.idle_shell(2));
+    }
+
+    #[test]
+    fn reviewed_result_follows_one_exact_command_even_across_later_output() {
+        use crate::events::ShellPrompt;
+        let (mut term, events) = watched_terminal();
+        events.command_stream(Some(7));
+        term.advance_bytes(b"\x1b]133;A\x07$ \x1b]133;B\x07");
+        let Some(ShellPrompt::Ready(prompt)) = events.shell_prompt() else {
+            panic!()
+        };
+        use crate::events::ReviewedCommand;
+        assert!(events.claim_reviewed_prompt(prompt, "id -u"));
+        assert_eq!(
+            events.reviewed_command(prompt),
+            ReviewedCommand::AwaitingStart
+        );
+        term.advance_bytes(b"id -u\r\n\x1b]133;C\x07first\r\n");
+        assert_eq!(
+            events.reviewed_command(prompt),
+            ReviewedCommand::AwaitingCompletion
+        );
+        assert!(events.reviewed_result(prompt).is_none());
+        term.advance_bytes(b"\x1b]133;D;0\x07\x1b]133;A\x07$ \x1b]133;B\x07id -u\r\n\x1b]133;C\x07second\r\n\x1b]133;D;0\x07");
+        let link = events.reviewed_result(prompt).unwrap();
+        assert_eq!(
+            events.reviewed_command(prompt),
+            ReviewedCommand::Completed(link)
+        );
+        assert_eq!(link.generation, 7);
+        assert_eq!(link.id, term.command_history()[0].id);
+        assert_ne!(link.id, term.command_history()[1].id);
+        events.command_stream(Some(8));
+        assert_eq!(events.reviewed_command(prompt), ReviewedCommand::Unmatched);
+        assert!(events.reviewed_result(prompt).is_none());
+    }
+
+    #[test]
+    fn reviewed_command_refresh_is_deferred_coalesced_and_silent_for_ordinary_commands() {
+        use crate::events::{Inbox, ShellPrompt};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = calls.clone();
+        let inbox = Inbox::new(move || {
+            counter.fetch_add(1, Ordering::Relaxed);
+        });
+        let (mut term, events) = watched_terminal();
+        events.command_stream(Some(1));
+        term.advance_bytes(b"\x1b]133;A\x07$ \x1b]133;B\x07");
+        events.connect_inbox(1, "Loopback", &inbox);
+        inbox.acknowledge_wake();
+        let Some(ShellPrompt::Ready(prompt)) = events.shell_prompt() else {
+            panic!()
+        };
+        assert!(events.claim_reviewed_prompt(prompt, "check"));
+        let before = calls.load(Ordering::Relaxed);
+        term.advance_bytes(b"check\r\n\x1b]133;C\x07first\r\n\x1b]133;D;0\x07");
+        assert_eq!(calls.load(Ordering::Relaxed), before);
+        events.publish_review_change();
+        let wake = inbox.acknowledge_wake();
+        assert!(!wake.flash_taskbar && !wake.watches_changed && wake.bells.is_empty());
+        assert_eq!(calls.load(Ordering::Relaxed), before + 1);
+        term.advance_bytes(
+            b"\x1b]133;A\x07$ \x1b]133;B\x07next\r\n\x1b]133;C\x07other\r\n\x1b]133;D;0\x07",
+        );
+        events.publish_review_change();
+        assert_eq!(calls.load(Ordering::Relaxed), before + 1);
+    }
+
+    #[test]
+    fn cancelled_changed_or_ambiguous_input_cannot_claim_a_later_capture() {
+        use crate::events::ShellPrompt;
+        for input in [
+            "other\r\n\x1b]133;C\x07",
+            "\r\n\x1b]133;A\x07$ \x1b]133;B\x07check\r\n\x1b]133;C\x07",
+            "check\r\n\x1b]133;C\x07\x1b]133;C;cmdline_url=check\x07",
+            "check\r\n\x1b]133;C;aid=other\x07",
+        ] {
+            let (mut term, events) = watched_terminal();
+            events.command_stream(Some(1));
+            term.advance_bytes(b"\x1b]133;A\x07$ \x1b]133;B\x07");
+            let Some(ShellPrompt::Ready(prompt)) = events.shell_prompt() else {
+                panic!()
+            };
+            assert!(events.claim_reviewed_prompt(prompt, "check"));
+            term.advance_bytes(input.as_bytes());
+            term.advance_bytes(b"result\r\n\x1b]133;D;0\x07\x1b]133;A\x07$ \x1b]133;B\x07check\r\n\x1b]133;C\x07later\r\n\x1b]133;D;0\x07");
+            assert_eq!(
+                events.reviewed_command(prompt),
+                crate::events::ReviewedCommand::Unmatched,
+                "{input:?}"
+            );
+            assert!(events.reviewed_result(prompt).is_none(), "{input:?}");
+        }
     }
 
     #[test]

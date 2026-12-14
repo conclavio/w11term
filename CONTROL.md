@@ -432,7 +432,10 @@ reject a changed connection on the corresponding side before saving.
 Each input must contain visible text and fit in 256 KiB. Exact comparison
 includes line endings. `--ignore-line-endings` treats CR, LF and CRLF alike
 and ignores a missing final newline. Spaces, blank lines and a UTF-8 byte
-order mark still count.
+order mark still count. Use `--ignore-timestamps` (pipe field `ignore_timestamps`)
+to skip leading timestamps with explicit time zones, as in `compare-text-files`.
+This option applies to each frame checked during `--wait` and the final result.
+`exact_output_matches` reports whether the original bytes match.
 
 The JSON result contains `matches`, `view`, `ignore_line_endings`, `before`,
 `after` and `first_difference`. Each side reports its byte and line counts.
@@ -519,6 +522,15 @@ to ignore CR, LF, CRLF and a missing final newline. Blank rows and spaces
 still count. When reviewing the archive in Windows, choose **Ignore line
 endings** to repeat that comparison. The viewer shows this option when it
 changes the visible differences.
+
+For timestamped logs, add `--ignore-timestamps` to either command. This skips a
+valid leading timestamp with a time zone, optional surrounding brackets and one
+following space or tab. For example, `[2026-11-01T01:30:00-07:00] ready` matches
+`2026-11-01 01:30:00-0800 ready` or plain `ready`. Embedded times, invalid dates
+and times without a zone remain significant. Line endings are independent.
+`exact_output_matches` reports byte equality even when the selected options
+allow a match. Saved comparisons retain the original text. Pass the flag again
+when rechecking an archive.
 
 A completed check exits 0 unless you add `--require-match`,
 which returns 2 on a difference. Invalid input or an unsuccessful save
@@ -857,6 +869,9 @@ Generation zero is valid. Pick one reference from the following options.
 | `--previous-success` | Most recent earlier run matching those conditions with exit code zero |
 | `--against-id ID` | Specific retained capture on the same pane and connection |
 | `--against-id ID --against-pane P --against-connection-generation N` | Specific retained capture from a separate listing, including a different host |
+| `--against-comparison PATH --side before\|after` | Reference or current capture in an existing command comparison, even after its pane closes |
+| `--against-file PATH --expect-exit-code N` | Local UTF-8 reference and the expected numeric shell exit code |
+| `--against-file PATH --output-only` | Local UTF-8 reference, comparing the text alone |
 
 For automatic selection, two missing directory reports match each other.
 The full command must be present, including its original case and whitespace.
@@ -868,14 +883,39 @@ if (!$history.ok) { throw $history.error }
 $latest = $history.result.commands[0]
 if (!$latest) { throw 'No retained commands' }
 & $ctl --pid 12345 compare-command-output --pane 42 --id $latest.id --connection-generation $history.result.connection_generation --previous-success --require-match
+& $ctl --pid 12345 compare-command-output --pane 42 --id $latest.id --connection-generation $history.result.connection_generation --against-comparison .\known-good.w11diff --side after --require-match --save-comparison .\today.w11diff
+& $ctl --pid 12345 compare-command-output --pane 42 --id $latest.id --connection-generation $history.result.connection_generation --against-file .\expected.txt --expect-exit-code 0 --ignore-line-endings --require-match
 ```
 
-The JSON reply identifies `before` and `after` by pane, generation and command ID,
-with exit status, timing, line count and byte count. It excludes command lines
+The JSON reply identifies live captures by pane, generation and command ID,
+with exit status, timing, line count and byte count. For a saved reference,
+`before` reports `kind: "comparison"`, the selected `side`, its recorded exit
+code and counts. It omits the source path and labels. Both forms exclude command lines
 and output text. `first_difference` is null or the first differing line number
 and reason. Use `--ignore-line-endings` to ignore line ending differences.
-`matches` requires both `output_matches` and `exit_codes_match`. Two missing
+Add `--ignore-timestamps` (pipe field `ignore_timestamps`) to compare messages
+without leading zone-qualified timestamps, as in `compare-text-files`.
+`exact_output_matches` checks the original bytes. Both options leave exit
+status checks and the saved output unchanged.
+`matches` normally requires both `output_matches` and `exit_codes_match`. Two missing
 exit codes compare equal and provide no evidence of success.
+
+Use `--output-only` to ignore exit codes. The reply still reports any
+known status difference and sets `exit_codes_compared` to false. Older
+command archives and plain pane comparisons have no structured exit codes.
+They require `--output-only`, report a null `exit_codes_match` and produce
+a text-only archive if saved again. File comparisons cannot supply command
+references. For pipe requests, use an absolute path and `"output_only":true`
+when appropriate.
+
+A local text reference must be a regular UTF-8 file of up to 256 KiB
+without NUL bytes. Empty files are allowed. Supply exactly one of
+`--expect-exit-code N` or `--output-only`. The reply identifies the
+reference with `before.kind` set to `file`, its byte and line counts and
+the expected exit code, or null for text alone. It omits the input path.
+An unknown shell status never matches a numeric expectation. If you save
+the comparison, it keeps the original file text and any explicit exit
+expectation for offline checks.
 
 With `--require-match`, a completed comparison exits 0 for a match or 2 for a
 difference. Without the flag, both results exit 0. An unavailable capture,
@@ -903,6 +943,8 @@ absent. In the latter case `exit_codes_match` is null.
 ```json
 {"verb":"compare-command-output","pane":42,"connection_generation":2,"id":11,"against":{"kind":"previous-success"}}
 {"verb":"compare-command-output","pane":42,"connection_generation":2,"id":11,"against":{"kind":"capture","pane":7,"connection_generation":3,"id":5}}
+{"verb":"compare-command-output","pane":42,"connection_generation":2,"id":11,"against":{"kind":"comparison","path":"C:\\checks\\known-good.w11diff","side":"after"}}
+{"verb":"compare-command-output","pane":42,"connection_generation":2,"id":11,"against":{"kind":"file","path":"C:\\checks\\expected.txt","expected_exit_code":0}}
 ```
 
 ### Wait for a completed command
@@ -2630,6 +2672,10 @@ $resume = (& $ctl --pid 12345 sftp --pane $pane preview-tool-bundle-resume my-to
 
 Open **More → SSH Health** or find **SSH Health** in the command palette while using a connected Linux SSH pane. The sidebar shows the verified endpoint, load averages, and uptime. Expand **CPU** for per-logical-CPU utilization, **Memory** for usage and swap, and **Disk** for the SSH session's mountpoints. CPU utilization appears after two readings. Local filesystem capacity appears when the host can report it.
 
+Select any row under **Top CPU processes** or **Top memory processes** to see that live process’s executable, owner, working directory and arguments. The row stays bound to the SSH pane, connection, PID and process start time. A refresh can change the order without changing the target. **Back to Health** restores the expanded charts. Opening the same inspector from **Processes** still returns to the filtered list.
+
+From process details, **Open process service journal** checks the process start time while resolving its owning systemd system service and opens that unit’s journal. **Back to process details** restores the inspector, including after a failed lookup. If you arrived through **Inspect main process** in a service, return to that service to see its journal.
+
 Health refreshes every five seconds on a separate channel of the pane's existing SSH connection. **Refresh SSH Health** requests another sample. If a probe fails, the last good values remain marked stale. Closing Health or changing panes retires the previous probe and its readings.
 
 Expanding **CPU** or **Memory** also collects process details. Each ranking shows up to ten processes visible to the SSH account. CPU ranks activity between consecutive samples, where 100% is one logical CPU. Memory ranks reported resident memory, which can include pages shared by several processes. Closing both sections stops process collection. A limited scan labels its ranking as partial.
@@ -3834,7 +3880,11 @@ If a PCAPNG file records interface statistics, the panel shows the newest timest
 
 Expand **Packet timeline** to see packet activity across the whole capture, with the peak bucket and its captured bytes. The timeline uses up to 64 equal-width buckets of at least one microsecond, including empty intervals, and counts packets that have usable timestamps. The JSON `timeline` object gives the start and bucket width as decimal nanosecond strings, followed by packet and byte counts for each bucket. Bucket intervals include their start and exclude their end. A capture without usable timestamps has a `null` timeline. The timeline covers the scanned prefix when the report is partial.
 
-Select a populated interval, then choose **Open interval in Wireshark** to open the original capture with a UTC display filter for that interval. The selector starts at the peak bucket. **Open in Wireshark** opens the full capture. [Wireshark display filters](https://www.wireshark.org/docs/man-pages/wireshark-filter.html)
+Hover to read packet and captured byte counts. Click one interval or drag in either direction to select a range. The highlight previews your selection until you release the pointer. For keyboard selection, choose **Start interval** and then **Range ends at**. Changing the start resets the selection to that one interval. The default selection is the earliest interval with the most packets.
+
+Switch between **Packets** and **Captured bytes** to rescale the chart without moving the selection. **Go to peak** selects the earliest interval with the highest value for that measure. If all values are zero, the button is disabled. To ask about the selection, choose **Review interval with OpenRouter…** and [review the aggregate figures](#review-terminal-text-with-openrouter) before sending.
+
+The selection includes any empty intervals between its endpoints and skips packets without usable timestamps. A range with zero packets disables opening and saving that range. **Open interval in Wireshark** uses a UTC display filter with the exact start and exclusive end. **Open in Wireshark** opens the full capture. [Wireshark display filters](https://www.wireshark.org/docs/man-pages/wireshark-filter.html)
 
 The packet capture panel shows the first and last packet times and the selected interval in the viewing machine's Windows time zone. The comparison shows how the selected elapsed range maps to the local clock for each capture. Each endpoint includes the date and the offset in effect at that instant, including across midnight or a daylight-saving transition.
 
@@ -3860,7 +3910,9 @@ Choose **Swap captures** to reverse Before and After. The conversation filter, s
 
 **Average rates over each recorded timestamp span** shows packets, captured bytes, and original packet bytes per second for each file. Each rate divides the observed total by the time between that file's earliest and latest packet timestamps. Original bytes and their rates help compare files recorded with different snap lengths, including comparisons limited to an elapsed interval. A side needs a complete scan, timestamps on every packet, and a positive span. Conversation averages for packets and captured bytes use the same full-file spans, so a pair with identical packet and byte counts can appear if its average rate changed. Transport averages also require usable TCP and UDP port coverage. JSON reports each scope's `average_rates` with `before`, `after`, and the difference when both rates are available. Capture-wide and elapsed-interval rates include `original_bytes_per_second`. It lists pairs whose counts stayed the same under `rate_only_changes`.
 
-Expand **Elapsed packet timeline** to compare bursts on two charts with the same interval widths and packet-count scale. For ordinary captures, each file's first timestamped record marks zero. Out-of-order records can appear at negative offsets. Choose a **Start interval**, then use **Range ends at** to include more consecutive intervals. The charts highlight the range and show the observed packet and byte totals for both files. The charts count timestamped records from the scanned portion. Intervals between a side's occupied buckets can show zero, and intervals outside its occupied span show unavailable coverage. The Before and After Wireshark buttons open the selected range on each file's original clock when that side has packets in it. Text and JSON exports include the aligned intervals. JSON `timeline` gives the two Unix timestamp origins, shared start offset and bucket width as decimal nanosecond strings. Each bucket contains both observations and uses `null` for a side outside its timestamped coverage.
+Expand **Elapsed packet timeline** to compare bursts on two charts with the same interval widths and vertical scale. Choose **Packets** or **Captured bytes** for both charts. **Combined peak** selects the earliest interval with the largest observed total across both files. Changing the scale alone keeps the selected range and any attached evidence intact.
+
+For ordinary captures, each file's first timestamped record marks zero. Out-of-order records can appear at negative offsets. Hover over either chart to read the same interval on both sides. Click to select one interval or drag in either direction to preview a range. Release to apply the selection. You can also choose a **Start interval**, then use **Range ends at** to include more consecutive intervals. Dots mark missing coverage. The charts highlight the range and show the observed packet and byte totals for both files. The charts count timestamped records from the scanned portion. Intervals between a side's occupied buckets can show zero, and intervals outside its occupied span show unavailable coverage. The Before and After Wireshark buttons open the selected range on each file's original clock when that side has packets in it. Text and JSON exports include the aligned intervals. JSON `timeline` gives the two Unix timestamp origins, shared start offset and bucket width as decimal nanosecond strings. Each bucket contains both observations and uses `null` for a side outside its timestamped coverage.
 
 Expand **IP protocol changes** to see which decoded protocols account for changed packet or byte totals. TCP flag observations show counts and decoded-header coverage for each file. TCP flag deltas require complete scans, no unresolved IP protocol chains, and usable headers for every classified TCP packet on both sides. Text and JSON exports include these observations. JSON uses `protocol_changes` and `tcp_flag_comparison`.
 
@@ -4130,13 +4182,49 @@ With either process flag, each process entry also includes `major_millifaults_pe
 
 Open **SSH Health** on a connected pane and wait for a sample. Run `w11term-cli ssh-health-history --pane ID [--connection-generation N] [--output-file PATH]` to read the two-minute history already retained by that window. The command uses no additional SSH probes and leaves focus and the sidebar alone. A requested generation must match the pane’s current authenticated connection.
 
+To inspect the same readings in the GUI, click **Last sampled** in the SSH Health overview. **Recent SSH Health history** opens **Inspect interval** on the last sampled column. This uses the current pane and authenticated connection, starts no additional probe and writes no file. The view pauses the live overview until you choose **Return to SSH Health**. The terminal and any independent timed recording remain available. You can save the frozen JSON from the inspector or use **Compare with saved SSH Health history…**. The comparison labels this input **Frozen live history**. Returning to the inspector preserves the interval and baseline.
+
 Each retained or timed bucket keeps its highest available swap-in, swap-out, and major fault rate under `peaks.memory.activity`. Compare histories to see each rate's peak, its sample time, and the number of intervals that measured it.
 
 The reply includes `pane`, `connection_generation`, `sampled_at`, and `stale`. It includes the offline viewer’s versioned `history` object by default. With `--output-file`, it saves a new JSON file and returns `history_path`. A stale report contains the last good readings and their original Windows-local offsets. The command fails clearly when the pane has no retained sample or the destination already exists.
 
 Each bucket keeps the largest measured read wait, write wait, and average queue depth for each block device in the optional `peaks.block_io.devices[].timing` object. The fields use the same units as snapshot timing. Missing readings remain gaps. Older history files open with the disk rates and busy time they captured.
 
+In **Inspect interval**, CPU and RAM share a 0–100% scale. When rate samples are available, the network and disk plots line up below them. RX and TX share one scale, and reads and writes share another. Each pair scales to its highest reading in the window. A dot marks a missing measurement. A short bar on the bottom edge means zero. Each value is an interval peak, so two peaks in one column may have occurred at different times.
+
+**Show pressure stalls** adds a plot on the same time axis when the history includes Linux pressure data. The resource picker lists only the recorded resources. The bars show the interval peaks of the 10-second averages in hundredths of a percent. **Some** measures time with at least one task stalled and **Full** measures time with all non-idle tasks stalled. Both rows use the same scale up to the displayed peak for the chosen resource across the recording. A row without any readings stays hidden. **Jump to peak** opens the corresponding pressure resource and preserves the baseline.
+
+When the plot is open, **Full range** includes the chosen pressure series in the table, Markdown and reviewed analysis. The PSI rows use only measured values and keep an extra decimal place when a median falls between two hundredths of a percent. **Changes only** keeps spikes between equal endpoints. Closing the plot leaves the endpoint details and any staged excerpt intact.
+
+Hover over any plot to see all the values for a column and the local time of its last sample. Click a column or use the interval picker to select it. The white underline marks the selection on each plot. **Use interval as baseline** adds a gold mark above that column.
+
+Drag with the left mouse button to select a full range. The first and last sampled columns in the direction of the drag become the baseline and selection. Missing columns between them stay visible. A shorter selection leaves any existing baseline in place. On the CPU heatmap the starting row chooses the core. The report updates on release and keeps your **Changes only** setting.
+
+Check **Full range** beside **Changes only** to include all columns between the pin and the selection, including both ends. The gold line spans the same range even when the selected interval is older. **Seen** counts measured values for that series out of all columns in the range. The table computes the median from recorded interval peaks, averages the two middle values for an even count, and gives the latest time for a tied maximum. Gaps stay out of the calculation. This describes the recorded peaks only. It cannot show how long a load lasted inside an interval.
+
+The table follows the plotted CPU, RAM, selected logical CPU, pressure metrics, network interface and disk. **Changes only** keeps a row when its values differ or when the source is missing from some sampled intervals. A gap across the whole host affects coverage alone. The endpoint comparison below still shows differences between the two chosen columns. The Markdown export captures both views. Clearing the baseline resets both options.
+
+Choose a **Peak** cell in the table to inspect that metric’s highest reading within the selected range. This opens a single interval, so logs and analysis apply to the peak alone. Explore other columns or change the plotted sources, then select **Back to range** beneath the charts to restore the previous endpoints, charts and filters. Pinning a new baseline, dragging a new range or restoring a view from the analysis heading replaces that return point.
+
+**Show CPU cores** opens the group containing the busiest logical CPU in the selected interval. The heatmap shows up to eight recorded IDs at a time. Use the arrows to change groups and the CPU picker to select a row. Amber starts at 75% and orange at 90%. A dark blue cell represents a measured zero. A dot means that CPU has no reading. Hover for the exact core and host percentages or select a cell to keep that row and interval. **Jump to peak** on a logical CPU opens its group automatically. These controls use the saved readings and leave the baseline and device choices intact.
+
+The viewer starts with the interface and disk that recorded the highest rate in either direction. If there are several, use the selector above each plot to switch sources. Interface indexes and disk sequences distinguish devices that reused a name. Switching keeps your selected interval and baseline. The measurements below the plots still cover every recorded source.
+
+**Jump to peak** selects the interval and the device that produced the peak. For example, choosing a disk read wait switches the disk plot to that drive and keeps the current network interface. The menu includes the interface index or disk number and sequence when names repeat. A CPU, memory or pressure jump keeps both device choices. The baseline stays pinned.
+
+**Processes at interval peaks** is available in recent live history. Health retains up to ten CPU and ten resident-memory rows for each interval from the existing process samples. Expand **CPU** or **Memory** in live Health to collect them. CPU requires two comparable samples. Each table shows its own sample time in the Windows time zone, including milliseconds. With several readings in one interval, the table follows the highest plotted host percentage. Ties use the newest matching process sample. A higher reading without a ranking leaves that table unavailable. CPU usage can exceed 100% across cores. RSS can count shared memory in several processes.
+
+Pin a baseline to compare process rankings at the two endpoints. Match by PID and process start time within the history. A renamed process shows both names. Rows with two values appear first, ordered by absolute change. **Not listed** means the process was absent from a sampled ranking. **No sample** means the ranking was unavailable. Neither counts as zero. **Changes only** hides unchanged rows and keeps one-sided entries. CPU deltas use percentage points and RSS deltas use bytes.
+
+Use **Search recent process rankings** to find a process across all recorded CPU and memory rankings, including earlier intervals. Enter an exact PID or words from a name in any order. Each process appears once, with the most recent name and local time that matched. A reused PID has a separate result. Choose a result to clear the search, open its matching interval and follow its charts. Clearing the field without choosing a result returns to your previous view. The search runs locally and only covers processes that appeared in the rankings.
+
+Select a row in either table or its comparison to follow that process through the open history. The two charts show its CPU and RSS at the host peaks. Hover over a reading for the process name and local sample time. Dots indicate gaps or missing ranks. **Previous ranked interval** and **Next ranked interval** skip columns where neither ranking includes the process. Each peak button jumps to the latest occurrence of the highest recorded value for that metric. The pin and filters stay in place. **Close process history** hides the charts.
+
+The charts use the original samples and never query a live PID. Process names, PIDs and start times from these rankings stay out of history JSON, Markdown and model previews. Timed recordings and reopened history files do not include the tables.
+
 In **Inspect interval**, **Logs around sample…** opens a five-minute window around the selected measurement on the matching SSH pane. System and service journals use the history's `boot_id` when it was recorded, and their saved log snapshots include that boot ID. Older histories use the time window across available boots. Docker logs use the same time window.
+
+With **Full range** enabled and two distinct sampled columns marked, **Logs between samples…** uses each column’s last recorded timestamp. It includes the whole second of each endpoint, even if you dragged backward. The displayed **Before** time is the first excluded second. Missing columns inside the selection stay in the query. These are observation times. A metric may have peaked earlier within its bucket. If the timestamps run backward in the recording or the query would exceed five minutes, the menu keeps the **Logs around sample…** label and behavior. Returning keeps the original selection, baseline and filters.
 
 **Service journal** lists exact service instances found in up to 2,048 available journal entries in the window. The picker shows when it reached that limit. **Current services** switches to the live inventory and keeps the original time and boot filters when you open a unit's journal.
 
@@ -4467,35 +4555,367 @@ Exit `2` means at least one verified pair exceeded a limit. Otherwise, exit `1` 
 
 ### Review terminal text with OpenRouter
 
+OpenRouter is the default for a new analysis tab. You can also [choose an Open WebUI model](#ask-an-open-webui-model) without an OpenRouter key. Check the destination before sending any reviewed material.
+
 Open **Settings → OpenRouter assistance** to save an API key protected by Windows and enter a model ID. **Refresh model catalog** fetches the public model list and offers up to 512 distinct text models. Filter the downloaded list locally by name or ID using the command palette’s fuzzy search syntax. For example, `^provider/ !small` excludes small variants. Filtering leaves the chosen model and current review unchanged until you select a different model. The picker keeps the configured model when it appears in the catalog, and you can enter any valid model ID in **Model ID**. **Save OpenRouter settings** remembers the model and routing preference. Zero Data Retention routing is required by default, and each request asks OpenRouter to exclude providers that collect data. [OpenRouter routing and data collection](https://openrouter.ai/docs/guides/routing/provider-selection) · [Zero Data Retention](https://openrouter.ai/docs/guides/features/zdr)
 
-Open **More → Draft a Bash command with OpenRouter** to describe a task, or select terminal text and choose **Explain selected text with OpenRouter**. To capture a pane without selecting text first, focus it and choose **Explain visible pane with OpenRouter** from **More** or the command palette. This snapshots the text rows then on screen, including a scrolled view, with no offscreen history or images. Selection and pane previews omit text concealed by the terminal (SGR 8), preserving gaps between visible characters. Check the preview for any sensitive text that was printed visibly. In a Linux performance report, **Review report with OpenRouter…** starts with local findings and excerpts from the selected sample.
+Open **More → OpenRouter → Draft a Bash command with OpenRouter** to describe a task, or select terminal text and choose **Explain selected text with OpenRouter**. To capture a pane without selecting text first, focus it and choose **Explain visible pane with OpenRouter** from **More → OpenRouter** or the command palette. This snapshots the text rows then on screen, including a scrolled view, with no offscreen history or images. Selection and pane previews omit text concealed by the terminal (SGR 8), preserving gaps between visible characters. Check the preview for any sensitive text that was printed visibly. In a Linux performance report, **Review report with OpenRouter…** starts with local findings and excerpts from the selected sample.
+
+**Explain last command output with OpenRouter** uses the focused pane’s most recent completed shell integration block (OSC 133), even after it has scrolled away. A silent command with a reported exit status shows **No visible output was captured.** The same rule applies to follow-up attachments. A missing or expired capture stays unavailable. w11term never substitutes an older command or the current screen. Use **Command history → Explain output with OpenRouter…** for an older capture. Both paths start with output and exit status. **Include command line** inserts the recorded command into the editable draft. Review its arguments for credentials before sending.
+
+**Remove command line** takes the quoted command out of the draft, keeping your edited output and question. If you include it again, you get the version you removed, including any edits and redactions. This works for attached results too. Both actions clear approval. Close the redaction editor to use them. If manual edits make the boundary unclear, the shortcut disappears and you can edit the preview directly. Always check for arguments repeated in the output itself.
+
+Before the first answer, use **Visible pane** and **Last command output** above the preview to change sources. Each tab captures the original pane on first use. Switching back restores its frozen preview and edits, including any redactions and your choice to include the command. The question stays with both. Close the redaction editor before switching. Review the selected text again before sending. Only that preview and the shared question enter the request. The other preview is discarded when the answer arrives.
+
+Use the circular arrow **Refresh analysis preview** to capture the original pane again or get its latest completed command. Your question and the other preview stay intact. If you edited the preview, redacted it, changed command inclusion or used **Edit evidence and start over**, choose **Keep current preview** to cancel or **Replace edits and redactions** to start fresh. The new capture can contain sensitive text again. Command arguments start out omitted. Check the preview and review the request again before sending. An unavailable capture leaves your text alone.
+
+If the original pane has closed, reconnected or is prompting for authentication, you can still switch between existing drafts. A new capture requires the same available connection. Opening a specific history entry or filtered match page keeps that choice fixed.
+
+Use **Question or context** to explain what you were doing and what to investigate. For example, after running `dmesg`, ask “Which of these warnings could explain intermittent storage stalls?” The review identifies the source and purpose, separates your question from terminal evidence, and explains the `[redacted]` and `ip-1` placeholders to the model. Check custom replacements and your own questions for sensitive text.
+
+To ask about another check in the **same Linux performance report**, select a sample such as `vmstat` in the report beside the reply. Click the paperclip **Attach triage sample to follow-up**. The editable draft includes the check ID, status, exit code and numbered output and error excerpts. A selected finding brings the surrounding output into view. The draft marks capture limits, shortened lines and skipped rows. It omits the connection details, but the output can still contain sensitive data. Edit or redact the excerpt, then review and send the follow-up.
+
+Changing the sample selector leaves an attached excerpt alone. **Remove triage sample** lets you choose another. Attaching a check keeps your question and clears any previous approval. The paperclip needs the original report open beside its analysis and an empty attachment slot. Reopening a file or loading a saved conversation does not reconnect the two.
+
+When a reply cites a numbered row such as `[vmstat:stdout:3]`, expand **Cited evidence** beneath the latest answer. Select a reference to inspect the original local row with up to two lines on either side. This can reveal values you removed before sending. It opens the local report without attaching anything or contacting the model. Use the paperclip for a separate, editable follow-up or **Back to triage report** to keep the cited check selected.
+
+The list shows up to eight distinct references in reply order. A citation needs a matching sample, stream and line number in both the reviewed evidence and the original report. Standard output and standard error count separately. Removing a numbered row, editing its heading, changing the report, or receiving a reply without structured citations can leave a reference unavailable. A matching row does not establish that the model interpreted it correctly.
+
+Close the report drawer for more reading space. **Show source report** beside the analysis title brings the same in-memory report back alongside your draft. Selecting a citation also reopens a hidden drawer directly at the row. Neither action reads a file, connects to the host or sends a request. **Source report unavailable** means the original report is no longer accessible to that conversation. A saved analysis contains the reviewed evidence, without a live link to a report.
 
 In a triage comparison, **Review comparison with OpenRouter…** drafts an editable preview of the changes, coverage limitations, and paired evidence for the selected row. The default preview leaves out report paths, host addresses, usernames, and host fingerprints from the report headers. It keeps the comparison open beside the review so you can check the output against both sources.
 
+The selected change comes first. **Cited evidence** opens up to eight distinct `[triage:N]` references from the latest answer in their original comparison view. A link requires a unique, unchanged row in the approved preview. It restores the side-by-side readings, clearing a filter only if it hides the row. Local details can include text you removed before sending. Swapping the reports disables links until you swap back. Reopening the files starts a separate comparison.
+
+In **Processes**, the selected command and UID also get a `pidstat` timeline. Each reading is the busiest matching PID in that interval. The review counts observed intervals on each side and distinguishes zero CPU, a missing process and an interval beyond the end of the run. Interval numbers follow collection order within each report. Choose an interval under **Process CPU by interval** before starting the review to limit the timeline to that pair. A cited interval opens the chart at that position. Missing resources in filtered views no longer pull in unrelated output.
+
+To compare another measurement in a follow-up, select a new row in the same pair of reports, even in another view or filter. Choose **Attach selected triage change**, or **Attach selected process interval** for one interval. A change includes the measured values, check status and sampling comparison. An interval includes readings and coverage. The attachment leaves out resource names, user and process IDs, commands and raw output. Earlier reviewed messages remain part of the conversation. Add the context you want, then review and send. A `[triage-extra:N]` citation returns to the local row. A reading already included in this conversation cannot be attached a second time.
+
 In a syscall comparison, select a change and its evidence pair, then choose **Review comparison with OpenRouter…**. The draft shows the selected outcomes, relative timing and numbered source lines, plus a bounded list of changes within the applied filter. The preview includes normalized remote resource and executable names. Raw syscall lines and local filenames stay in the viewer. Use **Back to syscall viewer** to return to the same comparison.
+
+For a draft without resource names, executable names or numeric PIDs, use the shield button **Review comparison with aliases…**. A resource such as `R1` keeps its label if it appears again in the summary or a follow-up pair. Executable labels start with `E`. Working and failing PIDs have separate labels such as `W1` and `F1`. Matching numbers across runs do not imply that two processes are related. Each new review starts its own numbering. Check the preview before sending. It still includes syscall names, error codes, counts and timing, and aliases do not change your question or previous conversations.
+
+After a reply, expand **Local alias key** to see which names and PIDs the labels refer to on this PC. This view uses the original comparison and its current filter. It lists only labels retained in completed reviews, even if a reply mentions more. A new answer closes the key. The lookup adds nothing to the request or saved chat. Return to the comparison to inspect long values in full.
+
+Under a reply, expand **Cited evidence**. A tag like `[change:12:3]` returns to the third evidence pair of change 12. A summary reference like `[change:7]` opens change 7 at the sample chosen when you prepared the review. Numbers refer to the whole comparison, including when you applied a filter. Keep the row tag at the start of its line when redacting a resource. Removed, duplicate or invented tags cannot open rows. Up to eight distinct reviewed references appear if their rows are visible under the current filters. The links belong to this open comparison and disappear after a rebuild, swap or close. Local source records can include text you removed from the preview.
+
+To compare another pair in the same conversation, choose **Back to syscall viewer**, select the evidence pair and click the paperclip beside **Review comparison with OpenRouter…**. The attachment includes one change, counts, outcomes, source-line numbers and available timing. It omits executable names, PIDs, resource paths and raw calls. Check the draft and your question before **Review follow-up**. **Remove syscall evidence pair** keeps your question. Later changes to the viewer leave the draft alone. Only completed exchanges supply links, including when you return to an earlier branch. The paperclip needs the original comparison and an active conversation with no pending attachment.
 
 In a CPU profile comparison, select a stack and choose **Review comparison with OpenRouter…**. The comparison stays beside the draft. The preview includes the two sample totals, the selected stack, and up to ten other stacks ranked by change in sample share within the applied filter. It uses symbol names and sample counts while leaving the local source names in the comparison. The review interprets shifts in sample share as relative measurements.
 
+When capture reports are available, the review shows the sampling settings on each side, unresolved-frame counts and any recorded stop or command outcome. It flags settings that differ. The duration is the requested collection window. A missing report leaves that side unknown. The summary omits connection details, PIDs, program arguments, artifact paths and custom event names. Stack and symbol names in the ranked rows can still identify your application, so check them before sending.
+
 The same action works in **Compare by symbol** and **Compare caller paths**. The preview includes self and inclusive shares for the selected row and up to ten other rows in the active ranking. A caller-path review also includes the symbol's aggregate shares across callers, which can reveal when individual paths changed while the total held steady. Edit the draft before approving it for sending.
+
+Expand **Cited evidence** to select a reviewed change in the local CPU comparison. The latest answer can refer to a changed stack with `[stack:N]`, a symbol with `[symbol:N]`, or a caller path with `[caller:N]`. Follow up to eight distinct links to the matching page and row. Inspect either profile there. The comparison can show the original names even if you edited them before sending. Keep the tagged metric line intact to preserve its link.
+
+Links belong to the original ranking. A stack must still match the applied filter. Changing symbol or caller results, swapping profiles, or replacing the comparison prevents a link from targeting a different row with the same number.
+
+To investigate a specific caller after reviewing an aggregate symbol, choose **Compare caller paths**, select the path, then **Attach selected CPU caller path** in the analysis. The same option is available for a selected stack or symbol that was outside the earlier review in its ranking. The attachment freezes one row from the same pair of profiles. Switching rows leaves it unchanged. Use **Remove CPU change** to replace it. Review the excerpt and question together before sending.
+
+Editing CPU evidence, including a redaction, withholds names from later CPU attachments in that conversation. Counts and sample shares remain available. Keep the tagged metric line intact if you want to inspect a cited `[cpu-extra:N]` in its original ranking. The links available under **Cited evidence** follow the active comparison view. Changes to the profile pair end the link.
+
+For one saved recording, select a range in **Packet timeline** and choose **Review interval with OpenRouter…**. The editable draft describes the time relative to the chart start, packet count, captured bytes, interval width and how many intervals contained packets. It flags partial scans, ranges extending past the recorded timestamps, and files with untimed or truncated packets. It leaves out the filename, absolute times, addresses, ports and packet contents. A zero means no timestamped packets were observed in that range.
+
+Add a question and review the request before sending. To compare another part of the same recording, select it and choose **Attach selected packet interval** in the conversation. A cited `[packet-range:F-L]` under **Cited evidence** restores the reviewed selection even if the chart is collapsed. The link requires the original recording to remain loaded. Opening another file, even an identical copy, disconnects the old links.
 
 In a packet capture comparison, choose **Review comparison with OpenRouter…** to draft a summary of the whole captures or the elapsed interval currently being compared. The draft includes packet counts, rates, coverage, and the largest recorded protocol changes. Selecting a conversation adds directional counts and, for TCP or UDP, the two port numbers. IP addresses, filenames, and packet contents stay in the local files and viewer. The original comparison remains beside the editable draft.
 
-In an SSH log comparison, choose **Review comparison with OpenRouter…** to draft evidence from up to eight messages on the current results page. The expanded message appears first. The draft follows the applied filter and Before/After order and includes counts, first matching line numbers, and capture coverage. In the timing view it also includes the first-entry timing changes. Snapshot names, SSH endpoint headers, and the text of filter or grouping rules stay in the comparison. Review the message excerpts for sensitive values before sending. The filtered comparison stays open beside the draft.
+The draft also highlights up to five intervals on the **Elapsed packet timeline**. It shows the busiest combined interval and the largest increases and decreases in packet counts and captured bytes within the compared scope. Only intervals that overlap both timestamp spans compete for increases and decreases. Partial scans or missing timestamps limit the highlights to the observed peak. These are counts for all timestamped traffic, independent of the conversation filter.
+
+In the latest answer, expand **Cited evidence** to select an interval tagged `[packet-bin:N]` in the original chart. This leaves the applied comparison scope, conversation selection and question in place. Links require a unique unchanged evidence row and the original comparison open in the same order. Swapping captures or replacing the comparison retires the links.
+
+To ask about a different time span, drag across either chart or set **Start interval** and **Range ends at**. Choose **Attach selected packet interval** in the analysis. The draft contains relative time, aggregate counts and timestamp coverage from both recordings. It can cover a different span from the applied comparison. It excludes addresses, ports, absolute timestamps, filenames and packet contents. Moving the chart leaves this draft alone. Review the new request before sending.
+
+**Remove packet interval** keeps your question. After sending, a cited `[packet-range:F-L]` opens both ends of the reviewed range. The same range is offered only once in the current conversation. A range overlapping readings edited or removed from submitted chart evidence is withheld. A saved copy keeps the text without links into later recordings.
+
+In an SSH Health log, highlight an entry with search or **Go to line**. Pause live follow first. Choose **Explain log entry with OpenRouter…** beside **Copy log entry**. The draft freezes the selected entry and up to three neighbors on each side from the displayed page. It preserves the original line numbers and timestamp mode. Long rows can be shortened. The app omits the connection header, file path and search query. The lines themselves may contain sensitive values. Edit or redact the draft and review the request before sending.
+
+For a log draft or follow-up, choose **Trim context** beside the preview. Keep just the selected line or the exact smaller range shown. The menu works on the current draft, so edits and redactions on retained lines stay in place. Trimming clears redaction undo and requires a fresh review. To include removed lines again, start a fresh excerpt and check it for secrets. If you edit the numbering or layout, you can still trim the text by hand.
+
+In **Files → Open full log…**, pause follow and highlight a row. **Explain…** closes the SFTP dialog and opens the same numbered excerpt in analysis. The sidebar uses the local index from that capture. File changes, rotation and later connection activity cannot change the captured rows. The remote path and endpoint remain available to **Copy log entry** locally and are omitted from the model request. Review the lines themselves for identifying details. Switching tabs hides the source until you return to the same analysis. The selected line, search and draft stay in place. Close the source or the analysis tab, change conversations, or open another Health view to release the local capture.
+
+After the first reply, highlight another line in the same log. Choose **Attach log line … to follow-up** in the analysis tab, check the new excerpt for secrets and review the combined request. Your draft question stays in place. Navigating after attachment leaves the excerpt unchanged. The link ends when you close or reload the capture or start following a new stream. For a live SSH source, the analysis sidebar allows local navigation while the original SSH session is connected. Returning to the original terminal restores the live controls. Saved conversations contain the reviewed text only.
+
+When an attachment overlaps earlier log evidence, w11term compares numbered rows with the excerpts still in the conversation. A different or missing row within a previously reviewed range becomes `[withheld here]` in the new preview. This keeps an edited or redacted line from silently reappearing when you choose a nearby event. A change of timestamp format or line shortening can also trigger this safeguard. The model gets an explanation. Check each new excerpt for secrets, especially on new lines or if you removed the numbering, changed conversations or dropped an earlier exchange.
+
+A review started from a live SSH journal or an SFTP log can link back to its original direct SSH shell. Use the pane name in the heading to return, or choose **Review command** on a supported one-line suggestion. Check the destination and text and choose **Insert without Enter** at a fresh shell-integration prompt. Run it yourself if appropriate. Return to analysis and choose **Attach reviewed result** to inspect the completed OSC 133 block before sharing. The target is tied to the original connection and is never inferred from a log path or saved snapshot. Command output, the current terminal and any identifying details in either are separate from the initial log excerpt.
+
+Expand **Cited evidence** to inspect up to eight distinct `[log:N]` references from the latest reply. Only numbered rows from the reviewed log excerpts still available in the same capture are linked. Clicking a reference highlights the original line locally, including any text you redacted before sending. The click leaves your draft intact and sends nothing. While the match list is open, return to the log page to inspect references.
+
+In an SSH log comparison, choose **Review comparison with OpenRouter…** to draft evidence from up to eight messages on the current results page. The expanded message appears first. The draft follows the applied filter and Before/After order and includes counts, the first and last matching line numbers for repeated messages, and capture coverage. It marks the selected occurrence of an expanded message. Single matches get one reference. Missing matches have none. In the timing view it also includes the first-entry timing changes. Snapshot names, SSH endpoint headers, and the text of filter or grouping rules stay in the comparison. Review the message excerpts for sensitive values before sending. The filtered comparison stays open beside the draft.
+
+Expand **Cited evidence** under a reply to open a reviewed `[before:N]` or `[after:N]` line in its original saved log. Before and After follow the order you sent, even if you swap them afterward. **Return to SSH log comparison** restores the page and filter. You can step between occurrences when the message is still on that page. The local log shows original text, including anything you redacted. Removing a tag from the preview removes its link. Opening another comparison, regrouping or closing the source ends the links.
+
+To ask about a different message, find it in the same comparison, expand the row and choose **Attach expanded log change** in the analysis tab. This works across pages and filters. The attachment follows the original review’s Before and After order even if you have since swapped the sidebar. Changing the filter or selection leaves the draft intact. Check the message for secrets, edit it and review the follow-up before sending. **Remove log change** keeps your question.
+
+The attachment option appears only for an additional row when no other attachment is pending. Rows from the initial draft and completed exchanges on this branch stay excluded even when you removed the message or line tags before sending. Only approved tags are eligible for links.
+
+In a saved SSH Health history or recording, expand **Inspect interval** and select a column with readings. Choose **Review interval with OpenRouter…** beside the baseline button. Pin a baseline to review a comparison instead. **Before** is always the pinned reference, even when you select an older interval. **Changes only** follows the viewer. Switching columns or chart sources leaves the current draft unchanged. Choose review again to start a draft with the new selections.
+
+By default, a comparison includes just the pinned baseline and selected interval. Check **Full range** to include the intervening columns in **Review full range with OpenRouter…** or **Attach full range**. The preview adds a chronological series for the plotted CPU, RAM, optional core and selected devices. Each row uses relative seconds, percentages and exact byte rates. A dash means that metric is missing. A gap means no sample was recorded. **Changes only** retains intermediate changes even if both endpoints look identical. Check the preview for sensitive values before sending. You can jump to a cited intermediate column under **Cited evidence**.
+
+The excerpt includes interval offsets, peak readings, observed OOM kill increases and a warning for stale history. It shows up to eight logical CPUs, four disks and four interfaces. **On chart** marks the CPU selected in the expanded heatmap, the plotted disk and the plotted interface. Each keeps a place within its category if it has readings that pass the filter. The remaining places go to the highest CPU usage, disk busy percentage and interface receive or transmit rates across both sides.
+
+Disk and interface aliases apply only to this excerpt. The endpoint, file and device names, timestamps and journal entries stay out of the draft. The analysis starts without a live shell.
+
+In **Recent SSH Health history**, **Include process rankings in analysis** starts off. When rankings are available, check it to add CPU and resident memory readings to the next preview or follow-up attachment. The option applies to the selected interval, pinned baseline and filter settings. **Full range** still includes process readings only at the two markers. **Changes only** filters the process rows too. Changing the checkbox leaves an existing draft alone.
+
+Open **Processes at interval peaks** to match *P1*, *P2* and other labels to the local rows. The same process keeps its label across CPU, memory and follow-ups within this open history. A recycled PID gets a new label. Reviews leave out process names, PIDs, start times and sample timestamps. Look for **Partial sample** or **No sample** before drawing conclusions.
+
+When a reply cites `[process:P1]`, expand **Cited evidence** and choose **process P1** to see the original names, PID, CPU and RSS readings and local sample times. Choose it again to close. The link uses the latest completed review of that process with intact readings and interval headings. Moving the chart or clearing a pin leaves the original comparison available. Only the same open history can resolve the label. Opening the card makes no request to the server or model.
+
+After a reply, select another recorded column and choose **Attach selected interval** in the analysis tab. With a baseline pinned, **Attach interval comparison** shows the baseline and selected offsets in that order. The attachment freezes the readings and filter you chose. Moving the selection afterward leaves the draft alone. Type a question or choose **Compare intervals** for an editable suggestion, review the new request and send it. **Remove Health interval** keeps your question. Each excerpt assigns its own device aliases, so two disks labeled *Disk 1* in different excerpts can be different devices.
+
+Expand **Cited evidence** under a reply to jump to a referenced interval. A tag such as `[interval:20]` identifies the column 20 seconds before the latest interval. The Windows local timestamp appears in the button. Only offsets present in both the original capture and the reviewed text with a sample in the same open history offer links. Repeated citations appear once, up to eight per reply. Selecting one expands **Inspect interval** and restores the core, pressure plot, network interface and disk from the most recent completed exchange that shared that time. Your baseline, filters and draft stay in place. The chart selections stay local to this open history, including when you resume from **Recent analyses** or use **Back to interval** after inspecting logs. Closing the history or reopening the same file ends the link. Saved transcripts and model requests omit the local navigation data.
+
+From the linked analysis you can use **Logs around sample…**, **Logs between samples…** or the OOM kernel journal action directly after a reply. The background connection must be the only verified match for the recorded host, account and port in this window. Selecting a log source rechecks the connection and time window before reading over a separate SSH channel. This leaves the question in place. No log text goes to the model until you attach and approve an excerpt. If the menu is missing, switch to a matching SSH pane and use its log menu.
+
+The clock beside **Go to time** jumps to the timestamp nearest a sample or baseline in an interval log, including in the analysis snapshot. The menu displays Windows local time with its offset. The search compares instants across offset changes and ignores rows without recognized timestamps. Equal distances favor the earlier timestamp, then the first occurrence. A jump runs locally and leaves the draft untouched. **Go to time** still finds the first timestamp at or after a typed time.
+
+Switching back to the interval analysis with its paused log open keeps a read-only snapshot beside the conversation. When exactly one matching conversation has completed a reply and is ready for another attachment, the journal’s paperclip **Attach log line … to Health analysis** opens it directly. If several conversations match, choose the destination tab yourself. **Attach log line … to follow-up** stages the selected row with up to three neighbors on each side from that page. Each capture gets its own number. Overlapping excerpts from the same capture withhold rows changed or removed within an earlier reviewed range. Review the preview again after trimming or redacting. The source label omits the SSH endpoint and log query. Check the rows themselves for sensitive data.
+
+For interval follow-ups, `[log:K:N]` refers to original line N of **Health log K**. The latest reply offers up to eight distinct links in reply order. A link requires both the original capture and the row number in a completed review. Trimmed rows, invented row numbers and placeholders marked `[withheld here]` cannot create links. Selecting a link displays the original local line, which can include text you redacted. It leaves your draft alone and makes no network request. Standalone log reviews continue to use `[log:N]`.
+
+**Use time offsets** in the redaction panel replaces recognized, zone-qualified timestamps at the start of numbered rows with signed seconds from the selected observation. The preview identifies the reference by its `[interval:N]` offset and explains the sign. Only the editable excerpt changes. Entries without recognized timestamps and dates inside messages remain as shown. The action requires the original indexed log and matching history, an intact excerpt layout and no unfinished replacement. It invalidates an earlier review and supports one undo. Trimming the result clears that undo.
+
+To return to the complete view from your last successful Health request, use the history icon in the analysis heading. Hover to see **Restore interval**, **Restore comparison** or **Restore range**. The link appears when the selection, charts or filters change or you collapse **Inspect interval**. Staging another excerpt leaves it pointed at the last submitted view. Restoring replaces your current selection, baseline, filters and chart choices. It can reveal original local values you edited out of the model request. It leaves your follow-up and attachments alone and sends nothing. Both interval endpoints must still be represented in the reviewed text for a comparison or range. Closing or reopening the history breaks the link.
+
+The attachment action is available while **Inspect interval** is expanded in the original report and the selection has measurements. **Recent analyses** can restore this link while that report stays open. Reopening a file starts a separate visit. Saved conversations keep the reviewed text only.
 
 In a saved SSH Health watch comparison, choose **Review watch comparison with OpenRouter…** to draft a review of the filtered hosts. The draft uses numbered hosts in the displayed order and includes up to eight, with coverage, outcome changes, and first breach rounds. It adds peak readings when **Show peak increases** is on. The repeat and regression gates still describe the full comparison. SSH identities, snapshot and policy names, and absolute sample timestamps stay in the comparison.
+
+**All shown hosts** summarizes the entire filtered selection. If the eight-host or byte limit leaves out details, **Shown hosts without individual detail** counts the omitted subset separately. Those hosts are already in the shown totals. A host may have both a breach and a gap. The draft names the evidence filter and sort order and indicates when a text search is active. The search terms stay local.
+
+Under **Cited evidence**, a `[host:N]` link opens the local Before and After charts. A link such as `[host:1:after:2]` opens the After watch at round 2 with that host in focus. A breach and peak in the same round share a link. Host numbers keep their reviewed meaning even after sorting or filtering. Choose **Back to watch comparison** to return to the current filter. Only unique, unchanged reference lines and their reviewed host headings can supply links. The comparison and its policy must still be available. Local views include the identities left out of the request.
+
+To follow up on one chart position, open **Compare host history…** for a host in the same pair of watches, or use a host citation. Choose CPU, RAM used or 1 min load and select a round or elapsed time. **Attach selected watch readings** stages the signed changes from each baseline and the overall host verdicts. Missing rounds, absent hosts and unavailable readings are distinct. Edit the draft and review it before sending.
+
+A host keeps its original number. A host outside the initial excerpt gets the next number when you send its first attachment. Hostnames, SSH addresses, absolute times and probe errors stay local. Editing the evidence for one side of a host withholds readings from that side in later attachments. Editing the host heading withholds both sides. Choose **Back to watch comparison** to use a `[watch-point:N]` link and reopen the reviewed chart at its original position.
 
 Edit the preview to remove any details you want to keep local. **Redact text…** counts exact, case-sensitive matches in the current preview. **Replace all** substitutes `[redacted]` or your own text locally. **Undo redaction** restores the last change until you edit the preview, close the tool or start review. Canceling a pending replacement leaves earlier changes in place. Opening the tool clears any previous approval.
 
 When the preview contains recognizable IPv4 or IPv6 literals, **Mask IP addresses** replaces them locally with aliases like `ip-1`. Repeated addresses share an alias within that edit. Ports, prefix lengths, scope names and hostnames stay visible. Check the result for unusual formats and other identifying details before sending.
 
-Review and send the revised text when ready. The preview accepts up to 16 KiB of text. **Review OpenRouter request** shows the destination, model, privacy policy, byte count, and a read-only copy of the reviewed input. Invisible formatting and literal backslashes appear as escapes. **Send reviewed request** submits the reviewed input.
+**Review OpenRouter request** shows the destination, model, privacy policy, evidence byte count and read-only text. Expand **Instructions to the model** to see the system message. Invisible formatting and literal backslashes appear as escapes. **Send reviewed request** submits that review. Changing the input, question, model or routing requires a new review. The evidence and each question can contain up to 16 KiB apiece.
 
-The response appears as selectable text. **Copy response** puts it on the Windows clipboard for manual use. Token usage appears when OpenRouter returns it. **Stop waiting** discards the eventual response in w11term. A request already sent can still finish at OpenRouter.
+While OpenRouter answers, the analysis tab shows the latest lines as plain text. **Stop waiting** discards the preview and leaves the draft available. An interrupted stream never adds a partial answer to the conversation. A request already sent can still finish at OpenRouter.
+
+Replies render Markdown locally, including code, tables and lists. Links are inert and images are never fetched. Use the copy icon on a code block to copy just that block, without Markdown fences or a trailing line break. Internal line breaks stay intact, so review multi-line snippets before pasting into a shell. Copying writes to the clipboard only. **Copy response** copies the latest reply as Markdown. Token usage appears when available.
+
+For an analysis started from a direct SSH shell or [linked with command review](#compare-a-previous-analysis-with-a-live-ssh-pane), **Review command** opens an editable line and shows the destination pane, user, host and port. This action appears on single-line code blocks marked `sh`, `bash`, `zsh`, `fish` or `shell`. Read the entire suggestion, including pipes and chained commands. **Cancel** keeps the question. **Insert without Enter** sends up to 4,096 bytes to that pane using its paste mode and leaves you to press Enter in the shell. It does not use the clipboard or send the result to the model.
+
+Insertion requires a fresh OSC 133 input prompt on the same connection. A new prompt, typing into that prompt or reconnecting invalidates the review. Leave the alternate screen and turn off broadcast typing before reviewing. The SSH session checks the prompt again when it handles the request. If a shell lacks prompt markers, you can still inspect and copy a snippet.
+
+Use **Ask a follow-up** and **Review follow-up** to continue. Each reviewed request resends the frozen evidence and the previous questions and replies to the selected model. The live context count includes the original input, up to 12 prior replies with their questions and attachments, and your current draft, including attachment labels. The 64 KiB limit counts UTF-8 bytes after line ending conversion. It excludes system instructions and JSON. Provider token usage appears separately after a reply. The editor explains what to shorten if the context or any individual 16 KiB input exceeds its limit. **Edit evidence and start over** creates a new draft from the same evidence.
+
+With an attachment and an empty **Ask a follow-up** field, the editor suggests a question based on the type of evidence. **Review command result** asks what the output confirms or rules out and what read-only check might help next. **Review comparison** asks where two analyses disagree and what evidence could settle the question. Pane updates, selections, log entries, triage samples and saved evidence have their own questions.
+
+Choose the review button to put the suggested text into the editor and inspect the request. Or type your own question. Edits require a new review. The suggestion comes from w11term, counts toward the context limit and makes no network request. Only **Send reviewed request** submits the conversation.
+
+After two or more answers, **Choose replies…** lets you continue with just the exchanges you need. Uncheck a reply to leave out its question and any attached output. Check the projected size, then choose **Keep selected replies**. The checked exchanges stay in order with the original input, your unsent question and any staged capture. A later answer may still quote a detail from an omitted exchange. Review the complete request before sending. The full conversation stays in **Recent analyses** until evicted or closed. Opening the picker clears any prior approval. Cancelling leaves the draft and conversation intact.
+
+If the full history exceeds either limit, the picker suggests the longest consecutive run of recent replies that fits with the original input and the current draft. If the newest reply alone cannot fit, or a draft field needs shortening, the picker leaves every reply checked. You can change any selection, cancel, or keep the checked exchanges and review a new request. The model instructions explain that you may have left out earlier exchanges.
+
+When the provider reports that it reached the reply length limit, **Review continuation** prepares a follow-up asking for the rest of the answer and a complete copy of any interrupted code block or table. Edit the question and review it again if needed. It requires **Send reviewed request**. Typing your own question restores the regular follow-up controls. Attaching evidence offers a question about that evidence instead. A reply marked incomplete has no **Review command** action, including when you revisit it later.
+
+Choose **Get a second opinion** beside the latest response to ask another model the same question. Enter a one-time model ID or choose one from the searchable catalog, then choose **Review second opinion**. A previously loaded catalog is available immediately. Use **Refresh model catalog** to fetch it. Filtering is local to the comparison and choosing a different model clears approval. The request includes the original input and the earlier exchanges still on this path, including the last question and its reviewed attachment. It excludes the answer you are checking, your unsent follow-up and staged evidence. The current privacy settings still apply. This is a separate, potentially billable request. Only **Send reviewed request** submits it.
+
+Compare both Markdown answers side by side. **Keep original answer** and **Use second answer** choose which one to continue with. The other answer goes into **Recent analyses** with its conversation. The draft, pane link and usual follow-up model stay in place. Neither side can insert a command while you compare.
+
+To prepare a draft automatically, check **Prepare a follow-up with this result** when reviewing a command. This is off for every new insertion and appears only when there is room for an attachment. You still press Enter in SSH. Once the shell reports a matching result, return to the analysis to inspect the output and exit status. If you are already there, the draft updates in place. w11term leaves focus where it is. The recorded command line stays separate until you choose **Include command line**.
+
+Preparation is for one insertion in the current conversation. It keeps your question and requires a separate review and send. A missing match never substitutes the latest output. Starting another analysis, reviewing another command or follow-up, changing the SSH link, or attaching other evidence cancels preparation. **Remove attached output** leaves the result out until you choose it again.
+
+After **Insert without Enter**, the analysis waits for the shell to report a command start, then for its completion. You can go back to the analysis while it runs. The result becomes available there when the shell reports the same line and w11term has captured it. **Attach reviewed result** shows the exit status when available. Hover for the command number and timing. You can remove the staged result and choose again. After the provider answers a follow-up with the reviewed result, the regular attachment control returns.
+
+If the line changed, was cancelled or has no usable capture, check command history. The download icon always means **Attach latest command output** and can pick a different command. The × beside a waiting or unavailable result stops tracking it in this conversation. This leaves the remote command, command history and your draft alone.
+
+From the terminal itself, choose **Attach reviewed command result to OpenRouter follow-up** in the original SSH pane’s command palette or OpenRouter menu. It finds the result at the reviewed prompt, even if you ran the same command again. The shell must report the same line and a completed, unambiguous block. A cancellation, changed command, lost capture or reconnect can make the action unavailable. In that case, choose the output yourself from command history. A shell report is a navigation hint. Verify the result before sharing.
+
+Each conversation tracks its most recent insertion in the open tab. The link stays out of saved copies. Attaching keeps the current question and leaves the command line out until you choose **Include command line**. Nothing gets sent to the model until you review and approve.
+
+After running a check, choose **More → OpenRouter → Attach last command output to OpenRouter follow-up** or find it in the command palette. This returns you to the existing conversation and keeps your unsent question. The shortcut requires the same pane and connection, a completed reply and room for an attachment. If the command or conversation changes while you choose it, try again. You can also switch to the analysis tab and choose **Attach latest command output**.
+
+For an earlier result, use **Choose output from command history** beside **Attach latest command output**. Search or select a capture and choose the paperclip, **Attach output to OpenRouter follow-up…**. Reopening history keeps your search and selection. For long output the excerpt includes the search match when available and the end of the capture. **Explain output with OpenRouter…** starts a new analysis.
+
+To narrow a noisy command to matching rows, search for `out:timeout` or another literal phrase, open the arrow beside **Copy matching output line** and choose **Show matching output lines**. In this view, **Explain this page of matches with OpenRouter…** and **Attach this page of matches to OpenRouter follow-up…** use the displayed page of up to 32 numbered excerpts. Check the draft for sensitive matches. It includes the exit status, page range and original line numbers. Long entries may be shortened and whitespace is condensed. Other pages, unmatched lines and the search settings stay local. The command line is optional. Use **Back to output** to review the usual command excerpt.
+
+When explaining a command or a page of matches, w11term asks the model to cite original rows as `[output:N]`. A completed command attached to any follow-up gets a separate result number. For example, `[result:2:7]` points to original line 7 of the second attached result, even when you shared only a page of matches. **Cited evidence** lists up to eight distinct command references from the latest answer. A link requires the original line number in both the generated excerpt and the text you approved. Click it to see the highlighted original with up to two surrounding lines on either side. This local view can reveal redacted text and unmatched rows. Long lines can be shortened. **Hide original output** closes it. Inspection sends nothing, leaves the draft alone and keeps command history at its current position. Links expire when the capture leaves history, the terminal reconnects or the pane closes. Saved analyses contain no live links.
+
+Keep the **Result** label and the line numbers in your edited preview for local links. Removing an attachment before sending does not consume its number. Choosing a subset of replies keeps the labels of retained results and drops links for omitted results. **Recent analyses** can restore the original conversation and its links while the source is still available.
+
+When comparing command outputs, look for `[reference:N]` and `[selected:N]` under **Cited evidence**. Each link belongs to one side, even if both runs changed line N or the captures came from different panes. Only the changed rows included in your review can become links. Each side expires independently when its original command is no longer available. Opening the local context does not transmit the surrounding lines.
+
+When the analysis is linked to a terminal, use the pane number and profile beside **OpenRouter assistance** to return to that pane. The draft stays in its tab. The heading is local and does not add the profile or pane number to a request. If the pane closes, reconnects or is busy, the link becomes unavailable. Saved copies have no live link.
+
+For live displays and shells without command history, use the camera icon, **Attach visible text from the original pane**. It freezes the rows shown in the original pane when you click, including a scrolled view. It excludes concealed cells. Visible commands, arguments and prompts can still contain secrets. Edit or redact the snapshot, add a question and review the full request. The snapshot stays separate from the original evidence and is labeled as visible rows in future turns and saved copies. A closed or reconnected pane cannot supply a new capture to the old conversation.
+
+For a smaller excerpt, select text in that same terminal, then choose **More → OpenRouter → Attach selected text to OpenRouter follow-up** or find it in the command palette. This returns to the conversation with your question intact and only the selected text staged. Concealed cells become spaces. If the selected rows have changed, select the text again. Adding or removing an attachment clears any previous approval.
+
+Each attachment opens as a separate editable draft with its exit status. Verify the result, especially if you ran several commands. The command line stays local unless you choose **Include command line**. Edit or redact the new capture separately. IP aliases are local to each capture. **Remove attached output** drops that draft and cancels its approval. The model has no shell access. A normal follow-up reads no new terminal text.
+
+**Recent analyses** keeps up to eight conversations and edited drafts in this tab. When you open another analysis, start over or import a chat, look for **Draft** to return to an unsent question, edited input or staged attachment. An untouched first capture drops out when you switch. The list omits the text of unsent questions and captures. An optional command stays separate until you include it. Unfinished redactions still block review when you return. Switching clears redaction undo and requires a fresh review before sending.
+
+The list shows the local time you switched away, the model reported on the last reply when available and the reply count. **Reopens with** names the provider for the next question. It can differ from the model that supplied the previous answer. With the search field empty, the preview icon opens at the last answer. Use the arrows to read earlier questions and formatted replies without reopening the conversation. Each reply shows its position and model when available. **Incomplete** flags a reply that reached the model limit. Previewing stays local.
+
+To find a previous diagnosis, type a phrase such as `WQ_UNBOUND` in **Search recent analyses**. Matching ignores case and treats punctuation literally. Each result shows one line from the newest matching exchange. The preview icon opens at that reply, or at the first reply for a match in the original input. Returning to the list keeps the filter. Clear the field to see unsent drafts or clear the whole list.
+
+Search runs on this PC over the original input, questions, attachments and replies in completed exchanges. It skips unsent text and makes no requests to a provider or to Open WebUI.
+
+To ask about a disagreement, preview the other answer in **Recent analyses**. Choose the paperclip beside **Open conversation** to attach the displayed reply to your current follow-up. It appears when the current conversation has a reply and no staged attachment. The editable excerpt contains up to the first 16 KiB of the displayed reply. The other conversation’s questions, attachments, model label and unsent edits stay behind. A reply can repeat private details, so check the quote before you send it. The provider sees it as untrusted commentary from a different analysis. Removing the source from the list leaves the staged text in place. Use **Remove recent reply** to discard the quote.
+
+**Open conversation** restores the entire thread and its draft regardless of which reply you previewed. Use **Back to recent analyses** and **Back to analysis** to keep working on your active draft.
+
+Reopening a recent item also restores the provider and primary model selected when you left it. It keeps **Require Zero Data Retention routing** on if either the restored OpenRouter conversation or the current settings require it. An Open WebUI conversation stays tied to its original saved connection. If you changed or removed that connection, explicitly choose a destination in **Model settings** and review again. No request runs when you resume. Quoting a reply leaves your current destination alone.
+
+Use the trash icon to remove one item or **Clear recent analyses** to remove the whole list. Both ask for confirmation and leave the active conversation and saved copies alone. Closing the tab discards the current conversation and the list. Save any completed exchanges you want to keep before you close it.
+
+To explore a different explanation, expand **Earlier replies** and choose **Branch from here** under an answer. The branch keeps the original input and every exchange through that answer, including attachments on those exchanges. It keeps your unsent question and requires a fresh review. Finish or remove any pending attachment first. The complete conversation moves to **Recent analyses**. Use **Save analysis…** on either path to keep a copy after closing the tab.
+
+**Save analysis…** creates a named copy that survives closing the tab and restarting w11term. The copy contains the reviewed input, questions, approved attachments and replies, including any command lines you chose to send. It excludes unsent drafts, redaction undo data, connection identifiers, API credentials and send approvals. Treat visible text as sensitive even after masking. Saving is optional and never automatic.
+
+Open **More → OpenRouter → Saved OpenRouter analyses**, or choose **Saved analyses** in the tab. Filter by title, question or model using command palette syntax. Opening a copy leaves your edited draft in **Recent analyses**. You can read it offline. Continuing uses your current model and privacy settings and requires a fresh review. Saved copies have no live terminal attached.
+
+To keep new replies in the same copy, choose **Save analysis…** again. Check the title and number of new replies, then choose **Update saved copy**. The updated conversation moves to the top of the local list. Unsent edits stay in the tab. This works even at the 32-copy limit, subject to the 8 MiB library limit. Nothing is posted to Open WebUI.
+
+**Save as…** keeps the original and lets you name another copy or review a new Open WebUI chat. If the original messages changed, another window updated the copy or someone deleted it, w11term leaves the stored data alone. Save under a new name or reopen the latest version.
+
+Turn on **Search transcript text** to look for a literal phrase in the saved input, questions, attachments and replies. Matching ignores case. Each result shows a short excerpt from the latest matching exchange, or from the original input. Searches run locally while the library is open. Turn it off to return to the usual title, question and model search.
+
+Choose the **Preview** icon beside a saved analysis to read one exchange at a time. Transcript searches open at the match. Otherwise the preview starts at the latest reply. Use the arrows to move through the conversation. The first exchange includes the original input. **Back to results** keeps your filter and **Back to analysis** returns to your unsent draft. **Open conversation** loads the entire saved conversation, regardless of which reply you previewed.
+
+Select the pencil beside the title to **Rename saved analysis**. Enter a unique single-line name up to 96 characters. **Rename** keeps the current reply in view, preserves the original save time and refreshes your search. **Cancel** restores the same preview. The new title applies only to this PC. A conversation open in this tab can still add follow-ups to the renamed copy. If another window changed it first, reopen the library for the latest version.
+
+### Reuse a question
+
+Choose the history icon beside **Question or context** or **Ask a follow-up**. **Reuse a question** lists pinned questions first and searches submitted questions in the current conversation, **Recent analyses** in this tab and **Saved analyses** on this PC. It skips unpinned drafts, original inputs, attachments and replies. It never fetches Open WebUI history.
+
+Filter by question, pin name or saved title using command palette syntax. For example, `^why !disk` finds questions starting with why and excludes disk. The list shows each question once. Choose a result to review its full text and source. **Back to questions** keeps the filter and page.
+
+**Use question** fills an empty question field. **Append to question** adds a blank line and the chosen question after existing text. If the result exceeds 16 KiB, shorten your draft first. Neither action switches providers, attaches old evidence or sends anything. Check paths and names for the current system before you review and send.
+
+### Pin a reusable question
+
+Open **Reuse a question** and choose the star beside the search field. Start from a blank question or your current draft. To reuse wording from a conversation, preview a result first and choose its star. Give the question a short name, edit out host details and credentials, then choose **Save pinned question**. Your current draft stays unchanged. Nothing is sent.
+
+Keep up to 32 pins with distinct single-line names (up to 96 characters) and distinct questions (up to 16 KiB each). Only the name, question and a local ID go into `%LOCALAPPDATA%\w11term\analysis-questions.dpapi`, protected with Windows DPAPI for the current user. Pins survive restarts independently of saved analyses. Preview a pin and choose its filled star to edit it or confirm **Remove pin…**. Removing a pin leaves matching questions in past conversations searchable.
+
+### Find a passage in the open analysis
+
+Use the magnifying glass beside the reply heading or press **Ctrl+Shift+F**. **Find in analysis** searches the original input, submitted questions, attachments and replies on this PC. Type a literal phrase such as `[UFW BLOCK]`. Case does not matter. The reader opens at the newest occurrence. The arrows wrap through every occurrence, including repeated text in one answer.
+
+Use **F3** for the next match and **Shift+F3** for the previous match. These shortcuts and **Ctrl+Shift+F** follow your **Find next**, **Find previous** and **Find in scrollback** bindings. Press Find again to focus the existing search. While typing in the search box, **Enter** advances, **Shift+Enter** goes back and **Esc** closes the reader.
+
+Check the source and line number above the highlighted match. Scroll the complete matching text below it. Line numbers refer to the text in the conversation, including Markdown formatting. The reader has no command actions. Close it to return to your unsent question and staged attachment. Review again before sending.
+
+The search excludes unsent edits and settings. It does not read the live pane, fetch other conversations or send a request.
+
+Choose **New analysis from match** to ask about just that passage. A separate draft quotes the matching line with up to two neighboring lines on each side. It identifies the source and line number and marks omitted text. Long lines are shortened around the match. The original conversation, unsent question and staged attachment stay in **Recent analyses**. The new draft starts without a terminal link or command permission.
+
+Check the excerpt for sensitive details, redact it as needed and add a question. **Review OpenRouter request** lets you check exactly what will go to the model. Only **Send reviewed request** submits it. The model receives the excerpt as quoted material and your question separately.
+
+### Compare a previous analysis with a live SSH pane
+
+Open a protected copy, or start an analysis from Open WebUI messages and get a reply. In a conversation without a terminal source, choose **Link SSH pane…**. Filter connected SSH shells in this window by profile, user@host or pane number. Check the account, host and port, then choose **Link for follow-ups**. Cancelling keeps your question. Opening the picker clears a pending request approval.
+
+The default **Output only** link sends nothing to the model or the shell. Use the linked pane name to return to the terminal. Attach the latest command, choose one from history, or capture visible or selected text. Check the preview, redact it and approve the follow-up. Command arguments stay out until you include them.
+
+To try a suggested check, select **Allow reviewed command insertion** when confirming a writable SSH pane. The heading changes to **Command review**. You can now choose **Review command** on a supported shell line in an earlier or new reply. An older suggestion may be for a different machine. Verify the destination and edit the line before choosing **Insert without Enter**. You decide whether to press Enter at the prompt. **Attach reviewed result** brings that run back for review before sharing it.
+
+Choosing another pane, unlinking, switching analyses or branching clears the permission. To enable it again, unlink and confirm the pane again with the box checked.
+
+Finish or remove a pending attachment before choosing **Unlink SSH pane**. Unlinking releases the live controls and local citation links. Text already included in the conversation remains there. Links stay in the tab’s **Recent analyses** and apply to the chosen SSH connection only. After a reconnect, unlink and choose again. Saving a copy or creating a chat never saves the link.
+
+### Quote earlier analysis in a follow-up
+
+To compare with earlier work, open **Saved analyses** from a conversation with a completed reply and no pending attachment. Preview the saved analysis. Use the paperclip beside the reply counter, original input on the first exchange, or attached evidence to quote only that item. Your current question, completed exchanges and live pane link stay in place. The preview uses the first 16 KiB if the item is longer. Check the editable text for secrets and quoted details, or use **Remove saved excerpt**. Review the follow-up before sending. The model sees the kind of saved material you chose. The saved title, unselected fields and file metadata stay local.
+
+For a long saved input, attachment or answer, enable **Search transcript text** and open the result with **Preview**. Choose **Quote matching lines** beside the matching passage. This attaches the match and up to two surrounding lines on each side, even if the phrase is beyond the first 16 KiB. Each side is limited to 1,536 bytes. The editable excerpt identifies its original lines and marks earlier or later omissions. The option appears only when it would shorten the item. A match in a question is for navigation only. Review and redact the excerpt before sending.
+
+w11term encrypts the names and transcripts together using Windows user protection (DPAPI). The file defaults to `%LOCALAPPDATA%\w11term\openrouter-analyses.dpapi`. Keep up to 32 copies within 8 MiB of serialized data. The trash button asks before deleting a saved copy. Deletion leaves open conversations and recent analyses in memory.
+
+### Ask an Open WebUI model
+
+Choose **Model settings → Use Open WebUI** to select your saved server for this tab. On first use, give the connection a name and enter its base URL and a separate Open WebUI key. **Save and use Open WebUI** protects the connection for this Windows user and returns to the draft. **Back to analysis** cancels setup. If you already have **Open WebUI history…** open, choose **Use for analysis** beside the connection instead. None of these actions sends a request to the server.
+
+Enter an **Open WebUI model ID** such as `llama3.2:latest`. The server must allow that key to call [POST /api/chat/completions](https://docs.openwebui.com/reference/api/completions/). A deployment under `/lab` uses `/lab/api/chat/completions`.
+
+**Refresh Open WebUI models** asks the selected server for [GET /api/models](https://docs.openwebui.com/reference/api/models/). It sends the saved Open WebUI credential and no conversation content. The picker shows up to 512 distinct IDs and skips hidden entries. If the key lacks model listing permission, enter the ID manually.
+
+Typing in **Filter models by name or ID** searches the downloaded list locally. For example, `^llama !vision` limits the results to names or IDs beginning with llama and excludes vision. Filtering preserves your review. Selecting a different model clears it. **Get a second opinion** starts with the same list and its own filter, leaving the main model unchanged. Switching back to OpenRouter restores its own catalog.
+
+Choose **Review Open WebUI request**. Check the full URL, model, instructions and evidence. **Send to Open WebUI** sends that review to the displayed server. This also applies to follow-ups and second opinions. Following up can resend prior exchanges, even ones made through a different service. Use **Choose replies…** to limit the conversation. The server controls downstream providers, filters and retention. OpenRouter privacy settings apply only to requests sent to OpenRouter.
+
+w11term requests text, displays streamed or ordinary replies, and omits tool requests, terminal access, saved chat IDs and OpenRouter routing fields. Saving a copy to the server is a separate action. Model requests use only the protected Open WebUI credential. A redirect or changed credential stops the request without retrying on another service. If the connection changed, reopen **Open WebUI history…**, select the connection again and make a new review.
+
+The star beside **Open WebUI model ID** saves that model for the next time you select this connection. The filled star clears the preference and leaves the current model in place. Try a different model and use **Use preferred Open WebUI model** to restore your saved choice, or star the new ID to replace it. A second opinion leaves the preference alone. Saving and clearing happen locally in the Windows-protected connection file. Editing or forgetting the connection clears the preference.
+
+**Model settings → Use OpenRouter** restores the original OpenRouter settings and clears any outstanding review. New analysis tabs still start with OpenRouter. Recent conversations keep their individual model selections in this tab until removed or closed. Reading a chat leaves the selected provider unchanged.
+
+### Read Open WebUI chats
+
+In **Model settings** or **Saved analyses**, choose **Open WebUI history…**. Give the connection a name, enter the base server URL, then enter an Open WebUI API key that can read chats. Include any installation path before `/api/v1`. Use HTTPS, or an explicit loopback URL such as `http://127.0.0.1:3000` on this PC. A server redirect requires changing the URL and entering a fresh key.
+
+**Save Open WebUI connection** protects one connection in `%LOCALAPPDATA%\w11term\open-webui.dpapi` for the current Windows user. It makes no network request. **Browse chats** fetches titles. **Search chats** sends your search text to that server only when you click it. Choose a title to fetch the chat. The reader opens the active branch and displays user and assistant text. It skips tools, files and embedded media.
+
+The selected chat shows its address beside **Back to chat titles**. Use **Open active chat in browser** to continue there with your browser login. The link always goes to the server’s active branch, even when you are reading an alternate reply locally. Opening a chat in the browser never passes an API key in the URL.
+
+Choose **Refresh chat** to read that chat again with the saved connection. If the active conversation grew, the reader shows the latest page, keeps checked messages and excerpts, and leaves new messages unchecked. An unchanged conversation keeps your search and page. If a reply is still generating or the refresh fails, the downloaded copy stays available. When an older message changed or you were reading another branch, choose **Keep reading** to keep your copy or **Load active branch** to clear the selection and search and show the new version. Refreshing never submits a question or writes to the chat.
+
+If the chat has alternate replies or edited prompts, open **Branch 1 of …** beside its title. The server’s active path comes first. Other paths include a preview of the final message and a local timestamp when available. Use **Next branches** to browse more than eight paths. **Back to this branch** keeps your search and selections. Choosing another branch checks up to two recent messages that fit. Only messages on that path are available for quotation. Switching works from the downloaded chat and sends nothing to either service.
+
+**Find across branches** looks for a literal phrase in the downloaded prompts and replies, ignoring case. Each matching path shows its newest match with the speaker and some surrounding text. A shared prompt can match several paths. Open a result to jump to that occurrence in **Find in this chat**. Opening the path you were already reading keeps the checked messages. Searching never checks a message just because it matched. Clear the phrase to return to the page containing your current branch. The 1 KiB phrase limit applies here too.
+
+A path can contain at most 512 messages and 512 KiB of readable text. Malformed or oversized alternatives are skipped. An invalid active branch stops the chat from opening.
+
+Use **Find in this chat** to search the downloaded conversation on this PC. It matches a literal phrase up to 1 KiB, ignores case and starts at the newest occurrence. The arrows step through individual matches across pages and wrap at either end. **Show in chat** opens the page containing the result. Clearing the search restores the page you were browsing. The search phrase stays on this PC and the counter tells you how many checked messages are outside the current view.
+
+For a long message, **Quote excerpt** selects the current match with up to two lines on each side, limited to 1,536 bytes of context in either direction. The excerpt keeps the original line numbers and marks omitted text. The button appears when it would shorten the message. It replaces the selection for that message only and opens the selection review. Other checked messages stay included. **Use whole chat message** restores the complete text. The 16 KiB limit applies to the combined quote. You can still edit and redact it before sending.
+
+Select the count (for example, **3 of 15 selected**) to review every checked message in chronological order, including messages on other pages. The review shows plain text so you can see Markdown link destinations. Remove any message with its ×, or use **Clear selection** to start over. **Back to messages** returns to the same search match or page. These changes only affect your local quote.
+
+Check which messages to quote. **Draft with selected messages** starts an editable draft for the current provider with the selected text in chronological order. Your edits stay in **Recent analyses**. The last two messages are checked initially if they fit the 16 KiB limit. Selections persist across pages. Review the plain text carefully, including any Markdown destinations. Redact it as needed and add your question. The heading above the excerpt names the selected destination, including the connection name for Open WebUI. Switching providers in **Model settings** updates the heading and keeps the quote. Check the full destination address at review. Sending the new analysis requires **Send reviewed request** or **Send to Open WebUI**. It has no link to a terminal pane. Browsing or continuing here makes no changes to the server chat.
+
+To compare a past chat with your current analysis, open **Saved analyses → Open WebUI history…**, check the relevant messages and choose **Attach to follow-up**. This option appears after the first reply when no other attachment is staged. It keeps your unsent question, conversation and any live terminal link. Edit or redact the excerpt, or choose **Remove chat excerpt**. The request labels the excerpt as untrusted text from a separate conversation, with the checked messages in order. It omits the chat title, connection settings and identifiers. Review the excerpt and your question together before sending. The chat on the server stays unchanged.
+
+**Forget connection…** removes the local Open WebUI connection after confirmation. It leaves your OpenRouter key, saved local analyses and server chats intact.
+
+### Save a new chat on Open WebUI
+
+Under a completed reply choose **Save analysis…** and give the copy a name. If the update screen appears, choose **Save as…** first. **Save protected copy** still writes only to this PC. To create a chat on the configured server instead, choose **Review Open WebUI copy…**. Your Open WebUI key must have permission to create chats.
+
+The review shows the server URL, name, completed questions, evidence, attachments, answers and reported model IDs. Submitted command lines and arguments can appear in this text. Check it carefully. Unsent drafts, alternate paths, undo buffers, provider keys and pane identifiers stay out of the transcript. The copy includes new message IDs and timestamps for the time of export. Message text is limited to 512 KiB.
+
+**Back** discards the review. **Create new Open WebUI chat** submits that copy once to the displayed connection. It does not update a previous chat, ask a model to respond or save another copy on this PC. The server controls access and retention. If delivery is uncertain, check that server’s history before trying again.
+
+After the server confirms creation, the **Open WebUI snapshot** shows the chat address. **Open in browser** opens that copy in your default browser. The link uses the reviewed server address (including its installation path) and the confirmed chat ID. It contains no API key. Sign in to the same account in your browser if prompted. **Dismiss chat link** hides the confirmation. Either choice keeps your local follow-up intact. A newer successful export replaces this shortcut.
+
+The link stays with this conversation through local follow-ups and changes of model. Look for **Open WebUI copy** under **Recent analyses** to return to it. If you branch, shorten the conversation or accept a second opinion, the original conversation keeps the link. Restoring a conversation makes no request.
+
+The chat is a snapshot. Later replies in the browser and in w11term stay independent. To bring a reply back while the snapshot link is available, use the refresh icon (**Check for replies**). You can also [open the chat from history](#read-open-webui-chats). If you enable [Open Terminal](https://docs.openwebui.com/features/open-terminal/) in the browser, it runs in the environment configured there. Opening the link gives it no access to this SSH session.
+
+### Check for replies after an Open WebUI export
+
+Choose **Check for replies** beside **Open in browser**. Each click reads that one chat using the same saved connection. You need permission to read the chat. No polling runs in the background. If the chat is unchanged or a reply is still generating, choose **Check again** when ready.
+
+The reader shows user and assistant text added to the active branch since export. Check the messages you want and choose **Attach to follow-up** to keep your unsent question, or **Draft with selected messages** to start another analysis. Review and redact the text before sending. **Back to analysis** discards the selection. Checking or quoting messages leaves your place unchanged.
+
+While you’re selecting messages, use the circular arrow **Refresh replies** to check the same chat again. Finish searching or reviewing a selection first. The reader adds completed messages at the end and leaves them unchecked. Your checked messages and edited excerpts stay intact, even if you marked them as read for the next time you open the reader.
+
+If an earlier message changed, the current selection remains on screen. To load the updated conversation, return to the analysis and choose **Check for replies** again. That discards the reader’s selection.
+
+Choose **Mark 2 messages as read** to skip those two messages on the next check. The count covers all messages in this batch, including other pages and unchecked rows. The mark stays in this tab with the snapshot link. It changes neither your quote nor the chat on the server.
+
+Use **Clear read mark** to undo it, or **Show all since export** to reveal earlier messages and clear the mark. Revealed messages stay unchecked. Neither action makes a network request. If previously read messages were edited or replaced, the reader shows all replies since export again.
+
+Only the open tab holds the chat ID and message fingerprints. The link stays out of saved analyses, model requests and other chat exports. Dismiss the link, remove the conversation from Recent analyses, or close the tab to forget it. Editing or forgetting this connection also clears its links in the tab. If the exported text or active branch changed, use **Open WebUI history…** to review the chat manually.
 
 ### Capture a Linux CPU profile
 
 In the Windows app, select a connected Linux SSH pane and open **More → Diagnostics → CPU flame graph → Capture from SSH**. Enter a PID, duration, frequency, and unwind mode. You can also choose a process under **Busy processes during triage** in the CPU findings. The list ranks processes by their peak reported `pidstat` interval CPU usage. When no positive interval rows are available, it ranks the observed `top` snapshot rows and labels their source. Choosing a process fills in its PID for review on the same SSH connection. [pidstat manual](https://github.com/sysstat/sysstat/blob/master/man/pidstat.in) · [Procps top manual](https://man7.org/linux/man-pages/man1/top.1.html)
+
+From **SSH Health**, select a row under **Top CPU processes** or **Top memory processes**, open a PID in **Processes**, or choose **Inspect main process** in a systemd service. Once the details load, choose **Profile this process** beside the process name or main PID. The draft locks the PID to the inspected process. Review refuses a changed start time, even if Linux has assigned the same PID to a new process.
 
 Choose **Review CPU profile** to check the live process and verified SSH endpoint. Then choose **Record CPU profile** and a new local folded stacks file. Changes to the settings require a fresh review. Recording stays tied to the pane, connection, and process start time from review. The resulting file opens in the flame graph with the unresolved frame count and **Perf output**, when available.
 
@@ -4575,6 +4995,16 @@ Captures use the flame graph viewer's limits of 16 MiB and 250,000 distinct call
 Open **CPU flame graph** from **More** or the command palette, then choose **Open folded stacks**. The viewer reads local UTF-8 folded stacks from w11term and tools that use the same format. It works offline and accepts files up to 16 MiB.
 
 Width represents samples. Callers are below their callees. Hover for the sample count and share of the full capture, or click a frame to zoom. Use **Up** to return to its caller and **Reset zoom** for the full capture. **Shallower** and **Deeper** move through stacks taller than the panel. Search highlights symbols and counts each matching sample once, even when multiple frames in that stack match. Use **Previous** and **Next** to zoom to matches by sample count. **Export SVG** saves the current branch at every depth to a new file. [CPU flame graphs](https://www.brendangregg.com/FlameGraphs/cpuflamegraphs.html)
+
+Choose **Review flame graph with OpenRouter…** beside the file name to review one CPU profile. Click a frame first to focus on that call path, or use **Reset zoom** to start at the root. Moving the pointer or changing the graph after opening the draft leaves the draft unchanged. The background worker includes up to eight callers, six direct callees by inclusive samples and six descendants by self samples, with up to two additional parents per hotspot. Frame numbers distinguish recursive paths. Each row appears once, with percentages relative to the entire profile. This is a sample distribution, so it cannot establish elapsed time or a regression by itself.
+
+Expand **Cited evidence** under the latest answer to zoom to a referenced call path. Up to eight distinct `[frame:N]` references appear in reply order. The number must belong to a row in the initial excerpt or a follow-up on this conversation branch, and still be present after your edits. This opens the local graph, including any symbol names you redacted. It preserves your question and sends nothing. The link works only with the same loaded profile. Reopening the file or restoring a saved transcript does not recreate the link.
+
+To compare branches, zoom to another frame or choose **Reset zoom**, then **Attach CPU frame N to follow-up**. The attachment uses the same profile and full-profile percentages. It stays fixed as you navigate. Keep your question, or choose **Compare call paths** for an editable suggestion. Check the new preview and approve the request again. **Remove CPU call path** discards just the draft attachment.
+
+After each completed exchange, w11term remembers which frame rows you changed or removed. Later attachments in this conversation show **[withheld here]** for those rows and for other frames with the same symbol name. This also applies if you trim a reply. Different symbol names can contain similar sensitive text, so check every attachment. Starting a separate review starts with the original local data.
+
+Check the preview for sensitive symbol names and edit or redact them before sending. The excerpt omits the file name, SSH endpoint, launch command, raw recording and capture diagnostics. For a differential graph use **Review comparison with OpenRouter…** from the comparison view.
 
 Choose **Hotspots** in the flame graph to rank symbols by self or inclusive samples. The view shows up to 100 symbols. Apply a literal symbol filter to narrow the results. **Show on flame graph** zooms to the selected symbol's call path with the most samples under the active ranking. **Back to flame graph** keeps the graph's prior zoom and search.
 

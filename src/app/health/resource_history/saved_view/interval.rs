@@ -2,20 +2,23 @@ use super::*;
 
 mod compare;
 mod markdown;
+mod range;
+pub use range::RangeNavigation;
+mod review;
 use compare::Readings;
 pub(super) use markdown::Report;
+pub(super) use review::review_evidence;
 
 const SELECTOR: &str = "SSH Health history interval";
 
 pub(super) fn view(
-    window: &Window,
+    loaded: &Loaded,
     inspection: Inspection,
-    peaks: &Arc<[peaks::Jump]>,
     export_idle: bool,
-    (visit, source): (&Arc<()>, Option<Connection>),
+    (visit, source): (&Arc<()>, Option<logs::Origin>),
     ctx: &ViewContext<TerminalApp>,
 ) -> View {
-    let intervals: Vec<_> = window.intervals().collect();
+    let intervals: Vec<_> = loaded.doc.window.intervals().collect();
     let labels: Vec<_> = intervals
         .iter()
         .map(|&(age, slot)| {
@@ -51,7 +54,10 @@ pub(super) fn view(
                         .horizontal_alignment(HorizontalAlignment::Left)
                         .style(ButtonStyle::Subtle)
                         .on_click(ctx.callback(move |_| {
-                            Message::Health(Action::SavedHistoryInterval(visit.clone(), index))
+                            Message::Health(Action::SavedHistoryInterval(
+                                visit.clone(),
+                                Pick::single(index),
+                            ))
                         }))
                         .content("Jump to last OOM increase")
                 })
@@ -70,6 +76,15 @@ pub(super) fn view(
         },
     );
     let interval_visit = visit.clone();
+    let review_visit = visit.clone();
+    let review = loaded.interval_review(inspection);
+    let review_label = if inspection.full_range && baseline.is_some() {
+        "Review full range with OpenRouter…"
+    } else if baseline.is_some() {
+        "Review interval comparison with OpenRouter…"
+    } else {
+        "Review interval with OpenRouter…"
+    };
     let selector = ComboBox::new()
         .automation_name(SELECTOR)
         .horizontal_alignment(HorizontalAlignment::Stretch)
@@ -77,50 +92,79 @@ pub(super) fn view(
         .selected_index(Some(inspection.selected))
         .on_selection_changed(ctx.callback(move |index: Option<usize>| {
             index.map_or(Message::ControlIdle, |index| {
-                Message::Health(Action::SavedHistoryInterval(interval_visit.clone(), index))
+                Message::Health(Action::SavedHistoryInterval(
+                    interval_visit.clone(),
+                    Pick::single(index),
+                ))
             })
         }));
     StackPanel::new().spacing(5.0).children((
         Grid::new()
-            .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
+            .columns([
+                GridLength::STAR,
+                GridLength::Auto,
+                GridLength::Auto,
+                GridLength::Auto,
+            ])
             .column_spacing(5.0)
             .children((
                 selector,
-                peaks::button(peaks, visit, ctx),
+                peaks::button(&loaded.peaks, visit, ctx),
                 baseline_button(baseline.is_some(), current.is_some(), visit, ctx),
+                title_tools::button(review_label)
+                    .grid_column(3)
+                    .width(32.0)
+                    .height(32.0)
+                    .is_enabled(export_idle && current.is_some())
+                    .on_click(ctx.callback(move |_| {
+                        Message::Health(Action::ReviewSavedHistoryInterval(
+                            review_visit.clone(),
+                            review,
+                        ))
+                    }))
+                    .content(
+                        FontIcon::new()
+                            .glyph("\u{e8f2}")
+                            .tooltip_with(title_tools::below(if current.is_none() {
+                                "Select an interval with readings first"
+                            } else {
+                                review_label
+                            })),
+                    ),
             )),
-        baseline.map_or_else(View::empty, |_| {
-            comparison_tools(changes_only, export_idle, visit, ctx)
+        timeline::view(loaded, inspection, visit, ctx),
+        processes::review_option(loaded, review, visit, ctx),
+        baseline.map_or_else(
+            || range::back(loaded.return_range, visit, ctx),
+            |_| comparison_tools(inspection, export_idle, visit, ctx),
+        ),
+        range::Summary::new(&loaded.doc.window, inspection, &loaded.charted())
+            .map_or_else(View::empty, |range| range.view(review, visit, ctx)),
+        source.map_or_else(View::empty, |source| {
+            logs::button(source, &loaded.doc.window, inspection, visit, ctx)
         }),
-        match (
-            source,
-            current
-                .and_then(|slot| slot.last_sampled_at)
-                .and_then(saved_logs::range_around),
-        ) {
-            (Some(source), Some(_)) => logs::button(source, inspection.selected, visit, ctx),
-            _ => View::empty(),
-        },
         oom,
         content,
     ))
 }
 
 fn comparison_tools(
-    changes_only: bool,
+    inspection: Inspection,
     export_idle: bool,
     visit: &Arc<()>,
     ctx: &ViewContext<TerminalApp>,
 ) -> View {
     let filter_visit = visit.clone();
+    let range_visit = visit.clone();
     let export_visit = visit.clone();
     let label = "Export interval comparison as Markdown…";
     Grid::new()
-        .columns([GridLength::STAR, GridLength::Auto])
+        .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
+        .column_spacing(4.)
         .children((
             CheckBox::new()
                 .automation_name("Changes only")
-                .is_checked(changes_only)
+                .is_checked(inspection.changes_only)
                 .on_is_checked_changed(ctx.callback(move |enabled| {
                     Message::Health(Action::SavedHistoryChangesOnly(
                         filter_visit.clone(),
@@ -128,8 +172,16 @@ fn comparison_tools(
                     ))
                 }))
                 .content("Changes only"),
-            title_tools::button(label)
+            CheckBox::new()
                 .grid_column(1)
+                .automation_name("Full range")
+                .is_checked(inspection.full_range)
+                .on_is_checked_changed(ctx.callback(move |enabled| {
+                    Message::Health(Action::SavedHistoryFullRange(range_visit.clone(), enabled))
+                }))
+                .content(TextBlock::new().text("Full range").tooltip_with(title_tools::below("Include plotted readings between both markers in the summary, export and analysis preview"))),
+            title_tools::button(label)
+                .grid_column(2)
                 .width(32.0)
                 .height(32.0)
                 .is_enabled(export_idle)
@@ -169,11 +221,13 @@ fn baseline_button(
         .content(
             FontIcon::new()
                 .glyph(glyph)
-                .tooltip_with(title_tools::below(label)),
+                .tooltip_with(title_tools::below(format!(
+                    "{label} · Drag across a chart to compare intervals"
+                ))),
         )
 }
 
-fn interval_label(age: u64, timestamp: Option<DateTime<FixedOffset>>) -> String {
+pub(super) fn interval_label(age: u64, timestamp: Option<DateTime<FixedOffset>>) -> String {
     let offset = if age == 0 {
         "Latest".into()
     } else {

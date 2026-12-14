@@ -144,7 +144,7 @@ function Expect-PaneButtonOrder([string]$Prefix, [uint64[]]$Panes) {
         $byButton = [System.Windows.Automation.PropertyCondition]::new(
             [System.Windows.Automation.AutomationElement]::ControlTypeProperty, $button)
         $actual = foreach ($entry in $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $byButton)) {
-            $name = $entry.Current.Name
+            $name = [string]$entry.Current.Name
             if ($name.StartsWith($Prefix, [StringComparison]::Ordinal)) { $name }
         }
         ($actual -join '|') -ceq $expected
@@ -788,7 +788,7 @@ try {
             $buttons = [System.Windows.Automation.PropertyCondition]::new(
                 [System.Windows.Automation.AutomationElement]::ControlTypeProperty, $button)
             foreach ($element in $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $buttons)) {
-                $name = $element.Current.Name
+                $name = [string]$element.Current.Name
                 if ($name.StartsWith($prefix, [StringComparison]::Ordinal) -and
                     [FixtureDialog]::SameFile($destination, $name.Substring($prefix.Length))) {
                     return $name
@@ -1157,7 +1157,7 @@ try {
             $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
             foreach ($item in $root.FindAll([System.Windows.Automation.TreeScope]::Descendants,
                     [System.Windows.Automation.Condition]::TrueCondition)) {
-                if ($item.Current.Name.StartsWith('Could not show the recording in File Explorer')) { return $true }
+                if ($item.Current.Name -clike 'Could not show the recording in File Explorer*') { return $true }
             }
         }
         if ([IO.File]::Exists($env:W11TERM_TEST_EXPLORER_TRACE)) {
@@ -1976,7 +1976,7 @@ try {
         $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
         foreach ($element in $root.FindAll([System.Windows.Automation.TreeScope]::Descendants,
                 [System.Windows.Automation.Condition]::TrueCondition)) {
-            if ($element.Current.Name.StartsWith('Could not prepare the recording')) { return $true }
+            if ($element.Current.Name -clike 'Could not prepare the recording*') { return $true }
         }
     }
     if ([IO.File]::ReadAllText($burstPath) -cne $beforeCollision) { throw 'The existing recording was modified' }

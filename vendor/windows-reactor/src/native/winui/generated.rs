@@ -4965,16 +4965,17 @@ pub fn subscribe_event(
                             info.window_y = f64::from(position.y);
                         }
                     }
-                    if let Err(error) = sink.release_pointer_after_event(node, &element, args) {
-                        sink.error(node, EventId::BorderPointerReleased, revision, error);
-                        return;
-                    }
+                    // ReleasePointerCapture can synchronously raise PointerCaptureLost.
+                    // Deliver the final coordinates before reporting capture loss.
                     sink.enqueue(
                         node,
                         EventId::BorderPointerReleased,
                         revision,
                         EventPayload::PointerEventInfo(info),
                     );
+                    if let Err(error) = sink.release_pointer_after_event(node, &element, args) {
+                        sink.error(node, EventId::BorderPointerReleased, revision, error);
+                    }
                 }
             })
         }

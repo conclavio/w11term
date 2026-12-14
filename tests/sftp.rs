@@ -413,7 +413,10 @@ impl server::Handler for Peer {
                 [cols, rows, width, height],
             ));
         }
-        if cfg!(feature = "ui-smoke") && self.root.join("keyboard-input.bin").exists() {
+        if cfg!(feature = "ui-smoke")
+            && self.root.join("keyboard-input.bin").exists()
+            && !self.root.join("quiet-resize").exists()
+        {
             session.data(
                 channel,
                 format!("\r\nssh-grid-{cols}x{rows}\r\n").into_bytes(),
@@ -4069,6 +4072,11 @@ impl server::Handler for Peer {
                     .write_all(data)?;
             }
             #[cfg(feature = "ui-smoke")]
+            if data == b"\r" && self.root.join("reviewed-command-result.vt").is_file() {
+                s.data(c, fs::read(self.root.join("reviewed-command-result.vt"))?)?;
+                return Ok(());
+            }
+            #[cfg(feature = "ui-smoke")]
             if data == b"\x04" && self.root.join("exit-on-eot").is_file() {
                 s.exit_status_request(c, 23)?;
                 s.eof(c)?;
@@ -4449,8 +4457,11 @@ impl russh_sftp::server::Handler for Files {
         while offset > 0 && self.root.join("hold-next-chunk").exists() {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
-        // Keep the SFTP channel busy long enough to verify independent terminal input.
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        // Concurrency scenarios need a busy SFTP channel. Packet-boundary
+        // tests drive many sequential reads and do not need artificial latency.
+        if !self.root.join("no-read-delay").is_file() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
         if self.root.join("pause-reads").exists() {
             tokio::time::sleep(Duration::from_secs(2)).await;
         }
