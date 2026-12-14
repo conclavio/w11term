@@ -104,7 +104,7 @@ async fn native_health_history_journal_analysis_round_trip() {
     let shell = fs::read_to_string(root.join("pty-trace")).unwrap();
     let trace = fs::read_to_string(root.join("log-history-trace")).unwrap();
     let commands: Vec<_> = trace.lines().collect();
-    assert_eq!(commands.len(), 3);
+    assert_eq!(commands.len(), 4);
     for row in commands {
         let (channel, command) = row.split_once(' ').unwrap();
         assert_ne!(channel, shell.trim());

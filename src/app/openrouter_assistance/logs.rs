@@ -306,6 +306,68 @@ impl TerminalApp {
         )
     }
 
+    fn interval_log_destination(&self) -> Option<Target> {
+        let entry = self.active_interval_log_entry()?;
+        if !self.can_open_window_dialog()
+            || self.picker.is_some()
+            || self.switcher.is_some()
+            || self.incoming.is_some()
+            || self.outgoing.is_some()
+        {
+            return None;
+        }
+        // Never guess between two analyses of the same open history, even
+        // when one is busy or already holds a draft attachment.
+        let mut owners = self.tabs.entries().iter().filter_map(|tab| {
+            let Page::OpenRouter(page) = &tab.value.page else {
+                return None;
+            };
+            page.linked_interval_log(self).then_some((tab.id, page))
+        });
+        let (tab, page) = owners.next()?;
+        if owners.next().is_some() || !page.conversation_visible() || !page.can_attach() {
+            return None;
+        }
+        Some(Target {
+            tab,
+            sequence: page.sequence,
+            turns: page.turns.len(),
+            entry,
+        })
+    }
+
+    pub(in crate::app) fn interval_log_attachment_button(
+        &self,
+        ctx: &ViewContext<Self>,
+    ) -> Option<KeyedView> {
+        let target = self.interval_log_destination()?;
+        let label = format!("Attach log line {} to Health analysis", target.entry.number);
+        Some(KeyedView::new(
+            "attach-to-analysis",
+            title_tools::button(&label)
+                .on_click(ctx.callback(move |_| message(Action::AttachFromIntervalLog(target))))
+                .content(
+                    FontIcon::new()
+                        .glyph("\u{e723}")
+                        .tooltip_with(title_tools::below(label)),
+                ),
+        ))
+    }
+
+    pub(super) fn attach_from_interval_log(
+        &mut self,
+        target: Target,
+        ctx: &ComponentContext<Self>,
+    ) {
+        if self.interval_log_destination() == Some(target)
+            && let Some(text) = self.health_log_excerpt(target.entry)
+            && let Some(page) = self.openrouter_page(target.tab)
+        {
+            page.stage_health_log(target.entry.view, &text);
+            self.show_follow_up(target.tab, ctx);
+        }
+    }
+
     pub(super) fn log_attachment_target(&self) -> Option<Target> {
         let Page::OpenRouter(page) = &self.tabs.active()?.page else {
             return None;

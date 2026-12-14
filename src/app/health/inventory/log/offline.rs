@@ -497,7 +497,7 @@ impl Ready {
             "SSH log snapshot",
             "No log entries in this snapshot",
             export_idle,
-            false,
+            None,
             ctx,
         ));
         StackPanel::new().spacing(5.0).keyed_children(rows)

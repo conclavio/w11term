@@ -75,6 +75,7 @@ pub enum Action {
     RestoreInterval(health_interval::Target),
     InspectInterval(health_interval::Citation),
     AttachLog(logs::Target),
+    AttachFromIntervalLog(logs::Target),
     TrimLog(TabId, logs::Trim),
     InspectLog(logs::Citation),
     InspectOutput(output::Target),
@@ -1084,6 +1085,10 @@ impl TerminalApp {
             }
             Action::AttachLog(target) => {
                 self.attach_log_entry(*target);
+                return;
+            }
+            Action::AttachFromIntervalLog(target) => {
+                self.attach_from_interval_log(*target, ctx);
                 return;
             }
             Action::RestoreInterval(target) => {

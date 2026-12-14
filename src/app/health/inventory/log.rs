@@ -1134,7 +1134,7 @@ impl Document {
         name: &str,
         empty: &str,
         save_allowed: bool,
-        live: bool,
+        live_tools: Option<&TerminalApp>,
         ctx: &ViewContext<TerminalApp>,
     ) -> Vec<KeyedView> {
         let dispatch = || {
@@ -1549,7 +1549,10 @@ impl Document {
                     Action::ReviewEntry(self.review_target(line)),
                 ),
             ));
-            if live && let Some(line) = NonZeroUsize::new(self.snapshot.first + line + 1) {
+            if let Some(app) = live_tools
+                && let Some(line) = NonZeroUsize::new(self.snapshot.first + line + 1)
+            {
+                row.extend(app.interval_log_attachment_button(ctx));
                 row.push(KeyedView::new(
                     "bookmark",
                     page_button(

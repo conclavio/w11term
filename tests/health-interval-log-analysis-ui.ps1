@@ -65,13 +65,12 @@ try {
             $question -and $question.GetCurrentPattern($value).Current.Value -ceq 'What caused this spike?'
     }
     Open-Journal
-    Return-Analysis
+    Set-Field 'Log line number' '3'
+    Click 'Go to line'
+    Click 'Attach log line 3 to Health analysis'
     $null = Wait-Until 'read the paused journal beside the analysis' {
         (Find-Element 'SSH log snapshot') -and (Find-Element 'Back to interval' $button) -and (Find-Element 'Ask a follow-up' $edit)
     }
-    Set-Field 'Log line number' '3'
-    Click 'Go to line'
-    Click 'Attach log line 3 to follow-up'
     $null = Wait-Until 'the journal excerpt requires separate approval and keeps the question' {
         $text = Get-Draft
         $question = Find-Element 'Ask a follow-up' $edit
@@ -83,6 +82,15 @@ try {
     Set-Field 'Text to redact' 'private-marker'
     Click 'Replace all'
     $null = Wait-Until 'sensitive event removed' { (Get-Draft).Contains('2: [redacted] nearby event') }
+    $null = Control @('focus-pane','--pane',"$remote")
+    $null = Wait-Until 'the journal cannot replace an existing attachment' {
+        (Find-Element 'Copy log entry' $button) -and !(Find-Element 'Attach log line 3 to Health analysis' $button)
+    }
+    Return-Analysis
+    $null = Wait-Until 'the redacted draft survives a visit to the source' {
+        $text = Get-Draft
+        $text -and $text.Contains('2: [redacted] nearby event') -and !$text.Contains('private-marker')
+    }
     Click 'Review follow-up'
     $null = Wait-Until 'review ready' { Find-Element 'Send reviewed request' $button }
     Invoke-Button (Get-ScrollableMenuAction 'Trim log context' ('Keep lines 2' + [char]0x2013 + '4'))
@@ -136,6 +144,15 @@ try {
     Show-History
     $null = Wait-Until 'reopening the same file cannot redirect this conversation' {
         (Find-Element 'Ask a follow-up' $edit) -and !(Find-Element $attach $button) -and !(Find-Element 'Cited evidence')
+    }
+    Open-Journal
+    Set-Field 'Log line number' '3'
+    Click 'Go to line'
+    $null = Wait-Until 'the line can still start its own analysis' {
+        (Find-Element 'Showing line 3') -and (Find-Element ('Explain log entry with OpenRouter' + [char]0x2026) $button)
+    }
+    if (Find-Element 'Attach log line 3 to Health analysis' $button) {
+        throw 'A reopened history linked to an unrelated conversation'
     }
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"

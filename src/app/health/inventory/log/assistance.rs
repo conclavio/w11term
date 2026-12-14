@@ -157,6 +157,19 @@ impl TerminalApp {
         Some(doc.review_target(doc.copyable_line()?))
     }
 
+    pub(in crate::app) fn active_interval_log_entry(&self) -> Option<ReviewTarget> {
+        self.health.log_inspection.as_ref()?;
+        let source = self.health.connection?;
+        let session = self.triage_session()?;
+        if source.pane != session.pane_id
+            || Some(source.generation) != session.health_connection_generation()
+            || self.health.inventory.as_ref()?.pending()
+        {
+            return None;
+        }
+        self.health_log_selection()
+    }
+
     pub(in crate::app) fn health_log_excerpt(&self, target: ReviewTarget) -> Option<String> {
         let document = self.health.searchable_log()?;
         // Use fixed source labels. Endpoint, path, query, service names and
@@ -206,7 +219,7 @@ impl TerminalApp {
         } else {
             "SSH log snapshot"
         };
-        let content = doc.view("SSH log", "Empty log", false, false, ctx);
+        let content = doc.view("SSH log", "Empty log", false, None, ctx);
         let view = doc.search_id;
         let back = self.reviewing_interval_log().then(|| {
             (
