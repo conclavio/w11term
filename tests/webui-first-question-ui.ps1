@@ -202,7 +202,39 @@ try {
     [IO.File]::WriteAllText((Join-Path $State 'second-model-approved'), '')
     Click 'Send reviewed request'
     $null = Wait-Until 'both answers display using the masked address' {
-        (Find-Element 'Compare answers') -and (Find-Element 'Original model ip-1') -and (Find-Element 'Second model ip-1')
+        (Find-Element 'Compare answers') -and (Find-Element 'Original model ip-1') -and (Find-Element 'Second model ip-1 via 203.0.113.19')
+    }
+    Click 'Use second answer'
+    Set-Field 'Ask a follow-up' 'Local export draft'
+    Click ('Save analysis' + [char]0x2026)
+    Set-Field 'Analysis name' 'Export 203.0.113.19'
+    Click ('Review Open WebUI copy' + [char]0x2026)
+    $null = Wait-Until 'both unique addresses are identified before export' {
+        (Find-Element 'Mask chat IPs' $button) -and
+            ((Get-NativeTextLabels) -like 'Unmasked IP addresses in this chat (2).*')
+    }
+    Click 'Mask chat IPs'
+    $null = Wait-Until 'the title and reply use the same alias and the model label is gone' {
+        $labels = Get-NativeTextLabels
+        ($labels -like 'New chat*Export ip-2') -and ($labels -like '*Second model ip-1 via ip-2*') -and
+            !($labels -like '*192.0.2.55*') -and !($labels -like '*203.0.113.19*') -and
+            !(Find-Element 'Mask chat IPs' $button)
+    }
+    Click 'Back'
+    $null = Wait-Until 'back restores the original local name' {
+        (Find-Element 'Analysis name' $edit).GetCurrentPattern($value).Current.Value -ceq 'Export 203.0.113.19'
+    }
+    Click ('Review Open WebUI copy' + [char]0x2026)
+    Click 'Mask chat IPs'
+    $null = Wait-Until 'the new copy requires explicit confirmation' {
+        ((Get-NativeTextLabels) -like 'New chat*Export ip-2') -and (Find-Element 'Create new Open WebUI chat' $button)
+    }
+    [IO.File]::WriteAllText((Join-Path $State 'export-approved'), '')
+    Click 'Create new Open WebUI chat'
+    $destination = "http://127.0.0.1:$env:W11TERM_OPENROUTER_FIXTURE_PORT/local/c/masked-chat"
+    $null = Wait-Until 'only the remote copy was masked and the local draft survived' {
+        (Find-Element $destination) -and ((Get-NativeTextLabels) -like '*Second model ip-1 via 203.0.113.19*') -and
+            (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -ceq 'Local export draft'
     }
 } finally {
     Close-FixtureApp $app

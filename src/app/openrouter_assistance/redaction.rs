@@ -4,6 +4,7 @@ mod addresses;
 mod copy;
 mod notice;
 
+pub(super) use copy::{chat_addresses, mask_chat};
 pub(super) use notice::Notice;
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]

@@ -1,5 +1,5 @@
-//! Build a detached transcript locally. The live analysis is untouched until
-//! every field and the complete follow-up fit the same limits as a real request.
+//! Mask a local copy for further analysis or for an Open WebUI export.
+//! Never edit a live conversation while preparing the new review.
 use super::*;
 use addresses::Aliases;
 use w11term::openrouter::saved::Transcript;
@@ -35,6 +35,54 @@ fn mask_completed(aliases: &mut Aliases, transcript: &mut Transcript) -> anyhow:
             exchange.reply.text.len() <= 1024 * 1024,
             "A masked reply exceeds 1 MiB"
         );
+    }
+    Ok(())
+}
+
+// Scan the raw fields that will be sent, before display escaping. In
+// particular the destination URL and unsent edits are not part of a chat.
+fn chat_fields<'a>(title: &'a str, data: &'a Transcript) -> impl Iterator<Item = &'a str> {
+    [title, data.evidence.as_str()]
+        .into_iter()
+        .chain(data.turns.iter().flat_map(|t| {
+            [
+                t.attachment.as_deref(),
+                Some(t.question.as_str()),
+                Some(t.reply.text.as_str()),
+                t.reply
+                    .model
+                    .as_deref()
+                    .filter(|id| openrouter::webui::Upload::includes_model(id)),
+            ]
+            .into_iter()
+            .flatten()
+        }))
+}
+
+pub(in crate::app::openrouter_assistance) fn chat_addresses(
+    title: &str,
+    data: &Transcript,
+) -> usize {
+    chat_fields(title, data)
+        .flat_map(addresses::recognized)
+        .map(|(_, _, ip)| ip)
+        .collect::<std::collections::HashSet<_>>()
+        .len()
+}
+
+pub(in crate::app::openrouter_assistance) fn mask_chat(
+    title: &mut String,
+    data: &mut Transcript,
+) -> anyhow::Result<()> {
+    let mut aliases = Aliases::new(chat_fields(title, data));
+    replace(&mut aliases, title);
+    mask_completed(&mut aliases, data)?;
+    // Do not invent identifiers that the receiving server might later
+    // interpret as real models when continuing the exported conversation.
+    for turn in &mut data.turns {
+        turn.reply
+            .model
+            .take_if(|id| addresses::recognized(id).next().is_some());
     }
     Ok(())
 }
@@ -222,6 +270,42 @@ mod tests {
         assert_eq!(page.draft_text(), "192.0.2.1 ip-2");
         assert!(page.turns[0].reply.text.contains("2001:db8::1"));
         assert!(page.review.is_none());
+    }
+
+    #[test]
+    fn chat_masks_the_title_and_completed_messages_without_using_draft_aliases() {
+        let mut page = page();
+        page.turns[0].reply.model = Some("private/203.0.113.4:80".into());
+        let mut title = "Test 192.0.2.2".to_owned();
+        let mut data = page.completed().unwrap();
+        assert_eq!(chat_addresses(&title, &data), 4);
+        mask_chat(&mut title, &mut data).unwrap();
+        assert_eq!(title, "Test ip-2");
+        assert_eq!(data.evidence, "ip-1 ip-3:22");
+        let turn = &data.turns[0];
+        assert_eq!(turn.attachment.as_deref(), Some("cmd ip-2"));
+        assert_eq!(turn.question, "is ip-2 here?");
+        assert_eq!(turn.reply.text, "check [ip-4]:22 and ip-3");
+        assert!(turn.reply.model.is_none());
+        assert_eq!(chat_addresses(&title, &data), 0);
+        assert_eq!(
+            page.turns[0].reply.model.as_deref(),
+            Some("private/203.0.113.4:80")
+        );
+        assert_eq!(page.evidence, "ip-1 192.0.2.1:22");
+        assert_eq!(page.draft_text(), "192.0.2.1 ip-2");
+    }
+
+    #[test]
+    fn chat_scan_counts_only_exportable_model_labels_and_keeps_safe_ids() {
+        let mut data = page().completed().unwrap();
+        data.turns[0].reply.model = Some("ignored\n192.0.2.9".into());
+        assert_eq!(chat_addresses("test", &data), 3);
+        data.turns[0].reply.model = Some("fixture/ip-2".into());
+        let mut title = "[2001:db8::1]".to_owned();
+        mask_chat(&mut title, &mut data).unwrap();
+        assert_eq!(title, "[ip-3]");
+        assert_eq!(data.turns[0].reply.model.as_deref(), Some("fixture/ip-2"));
     }
 
     #[test]

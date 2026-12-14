@@ -127,7 +127,7 @@ fn native_webui_initial_quote_keeps_only_reviewed_sources() {
                 "second-model-approved",
                 "fixture/second",
                 "Check ip-1",
-                "Second model ip-1",
+                "Second model ip-1 via 203.0.113.19",
             ),
         ] {
             let mut client = next_request(
@@ -150,8 +150,47 @@ fn native_webui_initial_quote_keeps_only_reviewed_sources() {
             if model == "fixture/second" {
                 assert!(!request.to_string().contains("198.51.100.10"));
             }
-            respond(client, json!({"choices":[{"message":{"content":reply}}]}));
+            respond(
+                client,
+                json!({
+                    "model": "lab/192.0.2.55:8080",
+                    "choices":[{"message":{"content":reply}}]
+                }),
+            );
         }
+        let create = "POST /local/api/v1/chats/new HTTP/1.1";
+        let mut client = next_request(
+            &listener,
+            std::time::Instant::now() + Duration::from_secs(60),
+            create,
+        );
+        assert!(root.join("export-approved").is_file());
+        let (request, headers, body) = receive(&mut client);
+        assert_eq!(request, create);
+        assert!(headers.contains("authorization: bearer webui-test-7\r\n"));
+        let export: Value = serde_json::from_slice(&body).unwrap();
+        let chat = &export["chat"];
+        assert_eq!(chat["title"], "Export ip-2");
+        assert_eq!(chat["models"], json!([]));
+        let messages = chat["history"]["messages"].as_object().unwrap();
+        assert_eq!(messages.len(), 2);
+        let reply = &messages[chat["history"]["currentId"].as_str().unwrap()];
+        assert_eq!(reply["content"], "Second model ip-1 via ip-2");
+        assert!(reply.get("model").is_none());
+        let input = &messages[reply["parentId"].as_str().unwrap()];
+        assert!(input["content"].as_str().unwrap().contains("Check ip-1"));
+        assert_eq!(input["models"], json!([]));
+        for hidden in [
+            "203.0.113.19",
+            "192.0.2.55",
+            "198.51.100.10",
+            "Private new draft",
+            "Local export draft",
+            "Original model",
+        ] {
+            assert!(!export.to_string().contains(hidden));
+        }
+        respond(client, json!({"id":"masked-chat","title":"Export ip-2"}));
     });
     super::super::drive_gui("webui-first-question-ui.ps1", dir.path());
     service.join().unwrap();

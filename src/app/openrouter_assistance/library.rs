@@ -33,8 +33,23 @@ pub(super) enum Panel {
     },
     Export {
         upload: Box<Upload>,
+        privacy: ExportPrivacy,
         ticket: Arc<()>,
     },
+}
+
+pub enum ExportPrivacy {
+    Original { addresses: usize },
+    Masked { original_title: String },
+}
+
+impl ExportPrivacy {
+    fn edit_title(&self, upload: &Upload) -> String {
+        match self {
+            Self::Original { .. } => upload.title().into(),
+            Self::Masked { original_title } => original_title.clone(),
+        }
+    }
 }
 
 pub enum Action {
@@ -48,6 +63,7 @@ pub enum Action {
     Append(Arc<()>),
     SaveAs,
     ReviewExport,
+    MaskExport(Arc<()>),
     Create(Arc<()>),
     OpenCreated(Arc<CreatedChat>),
     DismissCreated(Arc<CreatedChat>),
@@ -68,7 +84,7 @@ pub enum Action {
 }
 
 pub enum Change {
-    Reviewed(Box<Upload>),
+    Reviewed(Box<Upload>, ExportPrivacy),
     Questions(
         Vec<questions::Row>,
         Vec<openrouter::questions::Pin>,
@@ -291,9 +307,10 @@ impl PageState {
                     self.status = Some(status.into());
                 }
             }
-            Change::Reviewed(upload) => {
+            Change::Reviewed(upload, privacy) => {
                 self.library = Panel::Export {
                     upload,
+                    privacy,
                     ticket: Arc::new(()),
                 };
             }
@@ -444,26 +461,67 @@ impl PageState {
                 let Some(data) = self.completed() else { return };
                 let (ticket, _) = self.begin("Preparing the chat locally…", false);
                 run(ctx, id, ticket, move |_| {
-                    Ok(Outcome::Library(Change::Reviewed(Box::new(
-                        Upload::prepare(&title, data)?,
-                    ))))
+                    let addresses = redaction::chat_addresses(title.trim(), &data);
+                    Ok(Outcome::Library(Change::Reviewed(
+                        Box::new(Upload::prepare(&title, data)?),
+                        ExportPrivacy::Original { addresses },
+                    )))
+                });
+            }
+            (
+                Panel::Export {
+                    upload,
+                    ticket,
+                    privacy: ExportPrivacy::Original { addresses },
+                },
+                Action::MaskExport(key),
+            ) if *addresses > 0 && Arc::ptr_eq(ticket, &key) => {
+                let server = upload.server().clone();
+                let original_title = upload.title().to_owned();
+                let Some(mut data) = self.completed() else {
+                    return;
+                };
+                // Drop the previous review and authorization before doing work.
+                // Back or a failed transformation returns to the local name editor.
+                self.library = Panel::Name(original_title.clone());
+                let (ticket, _) = self.begin("Masking chat IPs locally…", false);
+                run(ctx, id, ticket, move |_| {
+                    let mut title = original_title.clone();
+                    redaction::mask_chat(&mut title, &mut data)?;
+                    let masked = Upload::prepare(&title, data)?;
+                    anyhow::ensure!(
+                        masked.server() == &server,
+                        "The Open WebUI connection changed. Review the destination again."
+                    );
+                    Ok(Outcome::Library(Change::Reviewed(
+                        Box::new(masked),
+                        ExportPrivacy::Masked { original_title },
+                    )))
                 });
             }
             (Panel::Export { ticket, .. }, Action::Create(key)) if Arc::ptr_eq(ticket, &key) => {
                 // Consume the review before dispatch. After a transport failure
                 // the server may already have created the chat.
-                let Panel::Export { upload, .. } = std::mem::take(&mut self.library) else {
+                let Panel::Export {
+                    upload, privacy, ..
+                } = std::mem::take(&mut self.library)
+                else {
                     return;
                 };
-                self.library = Panel::Name(upload.title().into());
+                self.library = Panel::Name(privacy.edit_title(&upload));
                 let (ticket, _) = self.begin("Creating a new Open WebUI chat…", false);
                 run(ctx, id, ticket, move |stopped| {
                     let chat = upload.submit(stopped)?;
                     Ok(Outcome::Library(Change::Created(Arc::new(chat))))
                 });
             }
-            (Panel::Export { upload, .. }, Action::Cancel) => {
-                self.library = Panel::Name(upload.title().into());
+            (
+                Panel::Export {
+                    upload, privacy, ..
+                },
+                Action::Cancel,
+            ) => {
+                self.library = Panel::Name(privacy.edit_title(upload));
                 self.status = None;
             }
             (Panel::Name(name), Action::Save) if !name.trim().is_empty() => {
@@ -682,25 +740,56 @@ impl PageState {
         }
         match &self.library {
             Panel::Questions(picker) => picker.fields(self, &mut fields, id, ctx),
-            Panel::Export { upload, ticket } => {
+            Panel::Export {
+                upload,
+                privacy,
+                ticket,
+            } => {
                 let ticket = ticket.clone();
                 let server = upload.server();
                 fields.extend([
                     line("destination", format!("{} · {}",approval_text_preview(&server.name,64),server.address)),
                     line("name",format!("New chat · {}",w11term::diagnostic_text::approval_multiline_text(upload.title()))),
                     line("retention","This creates a new chat on the displayed server. Its retention and access rules apply. Check the name, messages and model labels below for sensitive information. This action does not ask a model for a reply."),
-                    KeyedView::new("preview",ScrollViewer::new().max_height(380.0).content(
-                        TextBlock::new()
-                            .automation_id("open-webui-export-preview")
-                            .text(upload.preview())
-                            .text_wrapping(TextWrapping::Wrap)
-                            .is_text_selection_enabled(true),
-                    )),
-                    KeyedView::new("actions",StackPanel::new().orientation(Orientation::Horizontal).spacing(8.0).children((
-                        Button::new().is_enabled(idle).on_click(ctx.callback(move |_|event(id,Action::Create(ticket.clone()))))
-                            .content("Create new Open WebUI chat"),
-                        button("Back",true,||Action::Cancel),
-                    ))),
+                ]);
+                match privacy {
+                    ExportPrivacy::Original { addresses } if *addresses > 0 => {
+                        let key = ticket.clone();
+                        fields.push(line("chat_addresses",format!("Unmasked IP addresses in this chat ({addresses}). Check the title, messages and model IDs.")));
+                        fields.push(KeyedView::new("mask_chat", Button::new()
+                            .is_enabled(idle)
+                            .on_click(ctx.callback(move |_| event(id, Action::MaskExport(key.clone()))))
+                            .content("Mask chat IPs")));
+                    }
+                    ExportPrivacy::Masked { .. } => fields.push(line("chat_masked", "Masked recognized IP addresses in this copy only. Model IDs containing addresses are omitted. Check the new text before creating the chat.")),
+                    _ => (),
+                }
+                fields.extend([
+                    KeyedView::new(
+                        "preview",
+                        ScrollViewer::new().max_height(380.0).content(
+                            TextBlock::new()
+                                .automation_id("open-webui-export-preview")
+                                .text(upload.preview())
+                                .text_wrapping(TextWrapping::Wrap)
+                                .is_text_selection_enabled(true),
+                        ),
+                    ),
+                    KeyedView::new(
+                        "actions",
+                        StackPanel::new()
+                            .orientation(Orientation::Horizontal)
+                            .spacing(8.0)
+                            .children((
+                                Button::new()
+                                    .is_enabled(idle)
+                                    .on_click(ctx.callback(move |_| {
+                                        event(id, Action::Create(ticket.clone()))
+                                    }))
+                                    .content("Create new Open WebUI chat"),
+                                button("Back", true, || Action::Cancel),
+                            )),
+                    ),
                 ]);
             }
             Panel::Update { plan, ticket } => {

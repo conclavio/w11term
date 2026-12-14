@@ -4903,6 +4903,8 @@ Under a completed reply choose **Save analysis…** and give the copy a name. If
 
 The review shows the server URL, name, completed questions, evidence, attachments, answers and reported model IDs. Submitted command lines and arguments can appear in this text. Check it carefully. Unsent drafts, alternate paths, undo buffers, provider keys and pane identifiers stay out of the transcript. The copy includes new message IDs and timestamps for the time of export. Message text is limited to 512 KiB.
 
+If the review finds IP addresses, **Mask chat IPs** replaces recognized addresses in the title and completed messages with consistent aliases. It omits model IDs containing addresses. The destination stays visible. Check the updated preview for other sensitive details, including hostnames. This edit applies only to the export. **Back** restores the original name and leaves the conversation and draft unchanged.
+
 **Back** discards the review. **Create new Open WebUI chat** submits that copy once to the displayed connection. It does not update a previous chat, ask a model to respond or save another copy on this PC. The server controls access and retention. If delivery is uncertain, check that server’s history before trying again.
 
 After the server confirms creation, the **Open WebUI snapshot** shows the chat address. **Open in browser** opens that copy in your default browser. The link uses the reviewed server address (including its installation path) and the confirmed chat ID. It contains no API key. Sign in to the same account in your browser if prompted. **Dismiss chat link** hides the confirmation. Either choice keeps your local follow-up intact. A newer successful export replaces this shortcut.

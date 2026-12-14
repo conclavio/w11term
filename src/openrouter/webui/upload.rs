@@ -63,6 +63,11 @@ pub struct Upload {
 }
 
 impl Upload {
+    /// Only these reported model labels are part of a chat export.
+    pub fn includes_model(label: &str) -> bool {
+        !label.is_empty() && label.len() <= 256 && !label.chars().any(char::is_control)
+    }
+
     pub fn prepare(title: &str, data: Transcript) -> Result<Self> {
         let server =
             configured()?.context("Set up Open WebUI history under Model settings first.")?;
@@ -117,10 +122,7 @@ impl Upload {
                 total <= 512 * 1024,
                 "This conversation exceeds the 512 KiB chat limit."
             );
-            let model = exchange
-                .reply
-                .model
-                .filter(|s| !s.is_empty() && s.len() <= 256 && !s.chars().any(char::is_control));
+            let model = exchange.reply.model.filter(|s| Self::includes_model(s));
             if let Some(name) = &model
                 && !models.contains(name)
             {
