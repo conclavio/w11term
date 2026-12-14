@@ -1385,6 +1385,15 @@ impl TerminalApp {
         self.sidebar_layout(content, key, panel, width, None)
     }
 
+    pub(super) fn sidebar_focus_id(&self, key: &str) -> String {
+        let pane = self
+            .tabs
+            .active()
+            .and_then(AppTab::pane_id)
+            .unwrap_or_default();
+        format!("w11term-{key}-{pane}")
+    }
+
     pub(super) fn sidebar_layout(
         &self,
         content: View,
@@ -1393,7 +1402,9 @@ impl TerminalApp {
         width: f64,
         divider: Option<(f64, View)>,
     ) -> View {
-        let frame = Border::new().background(Color::rgb(35, 35, 35));
+        let frame = Border::new()
+            .automation_id(self.sidebar_focus_id(key))
+            .background(Color::rgb(35, 35, 35));
         if self.diagnostics_window_is_empty() {
             return frame.content(panel);
         }

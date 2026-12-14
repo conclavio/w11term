@@ -1109,6 +1109,7 @@ impl TerminalApp {
                 KeyedView::new(
                     "reference",
                     Border::new()
+                        .automation_id(self.sidebar_focus_id("reference"))
                         .grid_column(1)
                         .background(Color::rgb(35, 35, 35))
                         .content(

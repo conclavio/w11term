@@ -127,7 +127,7 @@ struct State {
     wheel_remainder: i32,
     zoom_remainder: i32,
     modal: bool,
-    drawer_pane: Option<u64>,
+    drawer_pane: Option<(u64, &'static str)>,
     drawer_focused: bool,
     search_field: Option<SearchField>,
     focused_field: Option<FocusedField>,
@@ -972,7 +972,7 @@ impl KeyboardBridge {
         }
     }
 
-    pub fn watch_file_drawer(&self, pane: Option<u64>) {
+    pub fn watch_drawer(&self, pane: Option<(u64, &'static str)>) {
         let _native = self.scope.enter();
         let hwnd = self.hwnd();
         if pane.is_some() && hwnd.is_none() {
@@ -993,12 +993,13 @@ impl KeyboardBridge {
         self.drawer_watch.borrow_mut().take();
         if let (Some(pane), Some(hwnd)) = (pane, hwnd) {
             let hwnd = hwnd.0 as usize;
-            match drawer_focus::Watch::new(format!("w11term-sftp-{pane}"), move |focused| {
-                notify_drawer_focus(hwnd, pane, focused)
-            }) {
+            match drawer_focus::Watch::new(
+                format!("w11term-{}-{}", pane.1, pane.0),
+                move |focused| notify_drawer_focus(hwnd, pane, focused),
+            ) {
                 Ok(watch) => *self.drawer_watch.borrow_mut() = Some(watch),
                 Err(error) => {
-                    log::warn!("Tracking SFTP drawer focus: {error}");
+                    log::warn!("Tracking sidebar focus: {error}");
                     notify_drawer_focus(hwnd, pane, true);
                 }
             }
@@ -1081,6 +1082,15 @@ impl KeyboardBridge {
                 Ok(watch) => *self.search_field_watch.borrow_mut() = Some(watch),
                 Err(error) => log::warn!("Tracking search field focus: {error}"),
             }
+        }
+    }
+
+    pub fn focus_canvas(&self) {
+        let _native = self.scope.enter();
+        if with_input(|s| s.borrow().as_ref().is_some_and(|s| s.drawer_focused)) {
+            self.finish_drawer_edit();
+        } else {
+            self.return_from_drawer();
         }
     }
 
@@ -1192,7 +1202,7 @@ impl Drop for KeyboardBridge {
     }
 }
 
-fn notify_drawer_focus(hwnd: usize, pane: u64, focused: bool) {
+fn notify_drawer_focus(hwnd: usize, pane: (u64, &'static str), focused: bool) {
     let Some(scope) = WindowScope::for_window(HWND(hwnd as *mut _)) else {
         return;
     };
@@ -1846,7 +1856,17 @@ impl State {
     fn set_drawer_focus(&mut self, focused: bool) -> bool {
         // The Win32 canvas can take focus without a WinUI focus event.
         let left_search = !focused
-            && matches!(self.search_field, Some(SearchField::Files(..)))
+            && matches!(
+                self.search_field,
+                Some(
+                    SearchField::Files(..)
+                        | SearchField::FileLog(..)
+                        | SearchField::FilePreview(..)
+                        | SearchField::HealthInventory
+                        | SearchField::HealthLog(..)
+                        | SearchField::TriageComparison
+                )
+            )
             && self.focused_field.take().is_some();
         if self.drawer_focused == focused && !left_search {
             return false;
@@ -5098,6 +5118,11 @@ mod tests {
             Command::Key { down: false, .. }
         ));
         assert!(state.set_drawer_focus(true));
+        assert!(matches!(input.try_recv().unwrap(), Command::Focus(false)));
+        for message in [WM_KEYDOWN, WM_CHAR, WM_KEYUP] {
+            assert!(!state.handle(&key(message, 0x34, 5)));
+        }
+        assert!(input.try_recv().is_err());
         assert!(state.handle(&key(WM_KEYDOWN, 0x76, 0)));
         assert!(actions.borrow().contains(&Shortcut::CommandPalette));
     }

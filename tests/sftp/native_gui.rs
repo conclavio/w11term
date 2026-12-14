@@ -2439,6 +2439,12 @@ async fn native_command_palette_opens_powershell_and_restores_ssh_input() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "returns to the same native PID editor after typing on the SSH canvas"]
+async fn native_flame_graph_recovers_pid_focus_from_terminal() {
+    run_palette_fixture("capture-drawer-focus-ui.ps1", b"canvas", None).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "reviews a portable workspace on startup without opening its panes or the default workspace"]
 async fn native_workspace_file_opens_directly_into_import_review() {
     use w11term::{

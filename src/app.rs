@@ -2316,9 +2316,6 @@ impl TerminalApp {
         }
         let editing_files =
             !self.health.open && (tab.files.entry_dialog_open() || tab.files.filter_editing());
-        self.keyboard.watch_file_drawer(
-            (tab.files.open && !self.health.open).then_some(tab.session.pane_id),
-        );
         self.clipboard.connection_changed(
             tab.session.pane_id,
             frame.connection_generation,
@@ -2983,7 +2980,9 @@ impl TerminalApp {
             self.header.borrow_mut().take();
         }
         if kind == MouseEventKind::Press {
-            self.keyboard.return_from_drawer();
+            // Move native focus off the editor too. Otherwise clicking back
+            // into the same TextBox may not send another GettingFocus event.
+            self.keyboard.focus_canvas();
         }
         if kind == MouseEventKind::Press
             && let Some(active) = self.tabs.active_id()
@@ -3904,7 +3903,7 @@ impl TerminalApp {
                     || self.saved_file_comparison.is_some()
                     || self.saved_folder_comparison.is_some(),
             );
-            self.keyboard.watch_file_drawer(None);
+            self.keyboard.watch_drawer(None);
             self.keyboard
                 .watch_search_field(if let Some(panel) = &self.saved_file_comparison {
                     panel.keyboard_field()
@@ -9976,21 +9975,36 @@ impl Component for TerminalApp {
         } else {
             Border::new().into()
         };
-        let content = if self.packet_capture.open {
-            self.with_packet_capture(content, context)
+        let (content, drawer) = if self.packet_capture.open {
+            (
+                self.with_packet_capture(content, context),
+                Some("packet-capture"),
+            )
         } else if self.flame_graph.open {
-            self.with_flame_graph(content, context)
+            (self.with_flame_graph(content, context), Some("flame-graph"))
         } else if self.triage.open {
-            self.with_triage(content, context)
+            (self.with_triage(content, context), Some("triage"))
         } else if self.diagnostics_open {
-            self.with_diagnostics(content, context)
+            (self.with_diagnostics(content, context), Some("diagnostics"))
         } else if self.command_reference.open {
-            self.with_command_reference(content, context)
+            (
+                self.with_command_reference(content, context),
+                Some("reference"),
+            )
         } else if self.health.open {
-            self.with_health(content, context)
+            (self.with_health(content, context), Some("ssh-health"))
         } else {
-            self.with_file_drawer(content, context)
+            let files = matches!(self.tabs.active().map(|tab| &tab.page),
+                Some(Page::Terminal(tab)) if tab.files.open);
+            (
+                self.with_file_drawer(content, context),
+                files.then_some("sftp"),
+            )
         };
+        // Install the focus watcher before WinUI mounts the actual visible
+        // sidebar. A file drawer may remain open underneath another tool.
+        self.keyboard
+            .watch_drawer(self.tabs.active().and_then(AppTab::pane_id).zip(drawer));
         let mut views = vec![
             KeyedView::new(
                 "header",

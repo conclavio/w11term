@@ -1,0 +1,53 @@
+param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
+      [Parameter(Mandatory)][string]$State)
+$ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'support/native-ui.ps1')
+$env:W11TERM_DATA_DIR = Join-Path $State 'data'
+$env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
+$env:W11TERM_UI_SMOKE = '1'
+$env:W11TERM_WORD_SELECTION_SMOKE = $State
+$profiles = Join-Path $State 'profiles.json'
+$button = [System.Windows.Automation.ControlType]::Button
+$edit = [System.Windows.Automation.ControlType]::Edit
+$value = [System.Windows.Automation.ValuePattern]::Pattern
+# The existing loopback-only pointer harness dispatches two clicks to a known
+# terminal cell. Disable copy-on-select in this fixture's isolated settings.
+$settings = [IO.File]::ReadAllText($env:W11TERM_SETTINGS_PATH) | ConvertFrom-Json
+$settings | Add-Member NoteProperty interaction ([pscustomobject]@{copyOnSelect=$false})
+[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, ($settings | ConvertTo-Json -Depth 8))
+
+function Enter-Digit([uint32]$Digit, [string]$Expected) {
+    (Wait-Until 'PID field' { Find-Element 'Linux process ID' $edit }).SetFocus()
+    $null = Wait-Until 'PID keyboard focus' { (Find-Element 'Linux process ID' $edit).Current.HasKeyboardFocus }
+    $null = Press-FocusedKey 0x23 # End, including when focus selected the text
+    $null = Press-FocusedKey $Digit
+    $null = Wait-Until "PID value $Expected" {
+        (Find-Element 'Linux process ID' $edit).GetCurrentPattern($value).Current.Value -ceq $Expected
+    }
+}
+function Focus-TerminalCanvas {
+    $request = Join-Path $State 'double-click'
+    $pending = Join-Path $State 'double-click.tmp'
+    [IO.File]::WriteAllText($pending,'ready')
+    [IO.File]::Move($pending,$request)
+    $null = Wait-Until 'click on the terminal canvas' { !(Test-Path -LiteralPath $request) }
+}
+
+$app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
+try {
+    $window = Wait-InputWindow
+    $null = Wait-Until 'control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
+    $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+    $root.GetCurrentPattern([System.Windows.Automation.TransformPattern]::Pattern).Resize(1150,900)
+    $pane = ((Control @('list')).sessions | Where-Object label -eq 'palette-ssh').id
+    $null = Control @('wait-for-text','--pane',"$pane",'--timeout','15','ready')
+    Run-Palette 'CPU flame graph'
+    Invoke-Button (Wait-Until 'capture' { Find-Element 'Capture from SSH' $button })
+    Enter-Digit 0x34 '4'
+    Focus-TerminalCanvas
+    foreach ($ch in 'canvas'.ToCharArray()) { Post-Key 0x102 ([uint32]$ch) }
+    $null = Control @('wait-for-text','--pane',"$pane",'--timeout','10','canvas')
+    Enter-Digit 0x32 '42'
+} finally {
+    Close-FixtureApp $app
+}
