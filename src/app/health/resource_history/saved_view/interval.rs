@@ -142,15 +142,9 @@ pub(super) fn view(
         ),
         range::Summary::new(&loaded.doc.window, inspection, &loaded.charted())
             .map_or_else(View::empty, |range| range.view(review, visit, ctx)),
-        match (
-            source,
-            current
-                .and_then(|slot| slot.last_sampled_at)
-                .and_then(saved_logs::range_around),
-        ) {
-            (Some(source), Some(_)) => logs::button(source, inspection.selected, visit, ctx),
-            _ => View::empty(),
-        },
+        source.map_or_else(View::empty, |source| {
+            logs::button(source, &loaded.doc.window, inspection, visit, ctx)
+        }),
         oom,
         content,
     ))

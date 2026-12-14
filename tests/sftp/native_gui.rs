@@ -11480,6 +11480,7 @@ async fn native_ssh_health_interval_opens_logs_on_the_matching_pane() {
     let selected = "a".repeat(64);
     let boot = "9bad41f7-3825-4cc5-b7e9-28eba53a1615";
     let system_window = "--since=@1782864300 --until=@1782864599.999999 --system --boot=9bad41f738254cc5b7e928eba53a1615";
+    let between = "--since=@1767226050 --until=@1767226060.999999 --system --boot=9bad41f738254cc5b7e928eba53a1615";
     let service_window = "--since=@1782864300 --until=@1782864599.999999 --unit='retired@west.service' --boot=9bad41f738254cc5b7e928eba53a1615";
     let discovery = concat!(
         "LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --system --no-pager --quiet --reverse --output=json ",
@@ -11498,7 +11499,12 @@ async fn native_ssh_health_interval_opens_logs_on_the_matching_pane() {
     fs::write(root.join("journal-services-trace"), "").unwrap();
     fs::write(
         root.join("log-history-journal-windows"),
-        [system_window, service_window].join("\n"),
+        [system_window, service_window, between].join("\n"),
+    )
+    .unwrap();
+    fs::write(
+        root.join("log-history-journal-window-2"),
+        "2026-01-01T00:07:40+0000 range endpoint event\n",
     )
     .unwrap();
     let container = json!({"ID":selected,"Names":"web","Image":"nginx","State":"running","Status":"Up","Ports":""});
@@ -11611,6 +11617,7 @@ async fn native_ssh_health_interval_opens_logs_on_the_matching_pane() {
         commands,
         [
             docker,
+            format!("{journal} {between}"),
             format!("{journal} {system_window}"),
             format!("{journal} {system_window}"),
             format!("{journal} {service_window}"),

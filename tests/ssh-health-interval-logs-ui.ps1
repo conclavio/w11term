@@ -11,6 +11,7 @@ $trace = Join-Path $fixture 'log-history-trace'
 $invariant = [Globalization.CultureInfo]::InvariantCulture
 $dot = ' ' + [char]0xb7 + ' '
 $menu = 'Logs around sample' + [char]0x2026
+$between = 'Logs between samples' + [char]0x2026
 $selector = 'SSH Health history interval'
 $bootId = '9bad41f738254cc5b7e928eba53a1615'
 $bootLabel = 'Boot ' + $bootId.Substring(0, 8)
@@ -44,9 +45,8 @@ function Check-Scope([string]$From, [string]$Before) {
     }
 }
 
-function Open-LogMenu([string]$Name) {
+function Open-LogMenu([string]$Name, [string]$triggerName = $menu) {
     $scroll = @{ scroll = $null }
-    $triggerName = $menu
     $triggerType = $button
     $reveal = {
         $trigger = Find-Element $triggerName $triggerType
@@ -96,6 +96,28 @@ try {
             (Get-NativeTextLabels | Where-Object { $_ -and $_.StartsWith($low) })
     }
 
+    (Wait-CheckBox 'Full range' Off).Toggle()
+    $null = Wait-Until 'the reverse range offers logs between both recorded observations' {
+        (Find-Element $between $button) -and !(Find-Element $menu $button)
+    }
+    Open-LogMenu 'System journal' $between
+    Check-Scope '2026-01-01T00:07:30Z' '2026-01-01T00:07:41Z'
+    $null = Wait-Until 'the exact interval query uses the recorded boot and includes the last second' {
+        (Find-Element $bootLabel) -and (Read-DisplayedHealthLog $window) -like '*range endpoint event*'
+    }
+    Click-Interval 'Back to interval'
+    $null = Wait-CheckBox 'Full range' On
+    $null = Wait-Until 'returning keeps the reverse order, pin and gaps' {
+        (Find-Element "Plotted range${dot}2 of 3 sampled") -and
+            (Get-NativeTextLabels | Where-Object { $_ -and $_.StartsWith($low) })
+    }
+    Open-LogMenu 'Docker logs' $between
+    Check-Scope '2026-01-01T00:07:30Z' '2026-01-01T00:07:41Z'
+    Click-Interval 'Back to interval'
+    (Wait-CheckBox 'Full range' On).Toggle()
+    $null = Wait-Until 'switching off full range restores the five-minute action' {
+        (Find-Element $menu $button) -and !(Find-Element $between $button)
+    }
     Open-History 'summer.json'
     Open-LogMenu 'System journal'
     Check-Scope '2026-07-01T00:05:00Z' '2026-07-01T00:10:00Z'

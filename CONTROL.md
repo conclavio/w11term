@@ -4204,6 +4204,8 @@ The viewer starts with the interface and disk that recorded the highest rate in 
 
 In **Inspect interval**, **Logs around sample…** opens a five-minute window around the selected measurement on the matching SSH pane. System and service journals use the history's `boot_id` when it was recorded, and their saved log snapshots include that boot ID. Older histories use the time window across available boots. Docker logs use the same time window.
 
+With **Full range** enabled and two distinct sampled columns marked, **Logs between samples…** uses each column’s last recorded timestamp. It includes the whole second of each endpoint, even if you dragged backward. The displayed **Before** time is the first excluded second. Missing columns inside the selection stay in the query. These are observation times. A metric may have peaked earlier within its bucket. If the timestamps run backward in the recording or the query would exceed five minutes, the menu keeps the **Logs around sample…** label and behavior. Returning keeps the original selection, baseline and filters.
+
 **Service journal** lists exact service instances found in up to 2,048 available journal entries in the window. The picker shows when it reached that limit. **Current services** switches to the live inventory and keeps the original time and boot filters when you open a unit's journal.
 
 The direct request uses `verb: "ssh-health-history"` with `pane`, optional `connection_generation`, and optional absolute `output_file`.
