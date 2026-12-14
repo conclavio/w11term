@@ -1,6 +1,7 @@
 use super::*;
 use openrouter::webui::{self as api, Chat, Server, Title};
 
+mod find;
 mod view;
 pub(super) use view::entry;
 
@@ -30,6 +31,7 @@ pub struct List {
 
 struct Reader {
     page: usize,
+    find: find::Find,
     title: String,
     messages: Vec<Quoted>,
     omitted: bool,
@@ -47,6 +49,12 @@ impl Reader {
     const PER_PAGE: usize = 12;
 
     fn visible(&self) -> std::ops::Range<usize> {
+        if self.find.active() {
+            return self
+                .find
+                .current()
+                .map_or(0..0, |hit| hit.index()..hit.index() + 1);
+        }
         let end = self.messages.len() - self.page * Self::PER_PAGE;
         end.saturating_sub(Self::PER_PAGE)..end
     }
@@ -74,6 +82,7 @@ impl Reader {
         }
         Self {
             page: 0,
+            find: Default::default(),
             title,
             messages,
             omitted: chat.omitted,
@@ -127,6 +136,7 @@ pub enum Action {
     Page(Arc<()>, usize),
     Read(Arc<()>, usize),
     Include(Arc<()>, usize, bool),
+    Find(Arc<()>, find::Edit),
     BrowseMessages(Arc<()>, usize),
     Import(Arc<()>),
     Attach(Arc<()>),
@@ -278,9 +288,17 @@ impl PageState {
                     },
                 );
             }
+            Action::Find(ticket, edit) => {
+                if let Some(reader) = &mut web.reader
+                    && Arc::ptr_eq(&ticket, &reader.ticket)
+                {
+                    reader.find_message(edit);
+                }
+            }
             Action::BrowseMessages(ticket, page) => {
                 if let Some(reader) = &mut web.reader
                     && Arc::ptr_eq(&ticket, &reader.ticket)
+                    && !reader.find.active()
                     && page < reader.messages.len().div_ceil(Reader::PER_PAGE)
                 {
                     let visible = reader.visible();

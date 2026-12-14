@@ -2553,6 +2553,16 @@ fn line(key: &str, text: impl Into<String>) -> KeyedView {
     )
 }
 
+fn literal_search(needle: &str) -> Result<regex::Regex, &'static str> {
+    if needle.len() > 1024 {
+        return Err("Limit the search phrase to 1 KiB");
+    }
+    regex::RegexBuilder::new(&regex::escape(needle))
+        .case_insensitive(true)
+        .build()
+        .map_err(|_| "Use a shorter search phrase")
+}
+
 pub(super) fn clip(text: &str, bytes: usize) -> &str {
     &text[..text.floor_char_boundary(bytes.min(text.len()))]
 }

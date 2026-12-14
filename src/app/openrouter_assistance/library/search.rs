@@ -22,17 +22,12 @@ impl Search {
         if !self.inside || self.text.trim().is_empty() {
             return;
         }
-        let needle = self.text.trim();
-        if needle.len() > 1024 {
-            self.error = Some("Limit the search phrase to 1 KiB");
-            return;
-        }
-        let Ok(pattern) = regex::RegexBuilder::new(&regex::escape(needle))
-            .case_insensitive(true)
-            .build()
-        else {
-            self.error = Some("Use a shorter search phrase");
-            return;
+        let pattern = match super::super::literal_search(self.text.trim()) {
+            Ok(pattern) => pattern,
+            Err(error) => {
+                self.error = Some(error);
+                return;
+            }
         };
         for item in entries {
             if let Some(snippet) = excerpt(&item.transcript, &pattern) {

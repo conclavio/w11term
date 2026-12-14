@@ -17,6 +17,25 @@ fn native_webui_history_requires_explicit_selection_and_a_separate_review() {
     service.join().unwrap();
 }
 
+fn multi_page_chat() -> Value {
+    let mut messages = json!({
+        "u":{"id":"u","parentId":"prior-13","role":"user","content":"private-question"},
+        "a":{"id":"a","parentId":"u","role":"assistant","content":"discarded-branch"},
+        "b":{"id":"b","parentId":"u","role":"assistant","content":"**Check the queue**"}
+    });
+    for i in 1..=13 {
+        let id = format!("prior-{i}");
+        let parent = (i > 1).then(|| format!("prior-{}", i - 1));
+        let text = match i {
+            1 => "First queue[1] observation".into(),
+            10 => "queue[1] changed, retry QUEUE[1]".into(),
+            _ => format!("Older measurement {i}"),
+        };
+        messages[&id] = json!({"id":id,"parentId":parent,"role":if i % 2 == 0 {"user"} else {"assistant"},"content":text});
+    }
+    json!({"id":"history-1","chat":{"history":{"currentId":"b","messages":messages}}})
+}
+
 fn serve_history(listener: TcpListener, root: &Path) {
     listener.set_nonblocking(true).unwrap();
     let mut first_request = None;
@@ -206,11 +225,7 @@ fn serve_history(listener: TcpListener, root: &Path) {
             9 => json!({"model":"fixture/second","choices":[{"message":{"content":"Independent reply"}}]}),
             10 => json!({"model":"fixture/model","choices":[{"message":{"content":"Disagreement explained"}}]}),
             1 => json!([{"id":"history-1","title":"Secret title"}]),
-            2 => json!({"id":"history-1","chat":{"history":{"currentId":"b","messages":{
-                "u":{"id":"u","parentId":null,"role":"user","content":"private-question"},
-                "a":{"id":"a","parentId":"u","role":"assistant","content":"discarded-branch"},
-                "b":{"id":"b","parentId":"u","role":"assistant","content":"**Check the queue**"}
-            }}}}),
+            2 => multi_page_chat(),
             _ => json!({"choices":[{"message":{"content":"Selected excerpt reviewed"}}]}),
         }
         .to_string();

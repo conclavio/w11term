@@ -282,6 +282,16 @@ impl Reader {
         let ticket = self.ticket.clone();
         let attach_ticket = self.ticket.clone();
         let ready = idle && (1..=openrouter::MAX_INPUT).contains(&bytes);
+        let outside = selected
+            - self.messages[self.visible()]
+                .iter()
+                .filter(|m| m.include)
+                .count();
+        let hidden = if outside == 0 {
+            String::new()
+        } else {
+            format!(" · {outside} selected outside this view")
+        };
         let reason = if bytes == 0 {
             "Check at least one message."
         } else if bytes > openrouter::MAX_INPUT {
@@ -293,7 +303,7 @@ impl Reader {
             "import",
             StackPanel::new().spacing(6.0).children((
                 label(&format!(
-                    "{selected} of {} selected · {bytes} of {} bytes · {reason}",
+                    "{selected} of {} selected{hidden} · {bytes} of {} bytes · {reason}",
                     self.messages.len(),
                     openrouter::MAX_INPUT
                 )),
@@ -320,8 +330,9 @@ impl Reader {
                     )),
             )),
         ));
+        self.find_fields(fields, id, idle, ctx);
         let visible = self.visible();
-        if self.messages.len() > Reader::PER_PAGE {
+        if !self.find.active() && self.messages.len() > Reader::PER_PAGE {
             let browse = |name: &str, page: usize, enabled: bool| {
                 let key = self.ticket.clone();
                 Button::new()
@@ -375,7 +386,12 @@ impl Reader {
                                 .on_is_checked_changed(ctx.callback(move |on| {
                                     event(id, Action::Include(ticket.clone(), index, on))
                                 }))
-                                .content(format!("{} · {} bytes", item.role(), item.size())),
+                                .content(format!(
+                                    "{} · Message {} · {} bytes",
+                                    item.role(),
+                                    index + 1,
+                                    item.size()
+                                )),
                             view.clone(),
                         )),
                     ),

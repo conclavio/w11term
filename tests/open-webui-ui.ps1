@@ -58,9 +58,36 @@ try {
     Assert-Idle 2
     Click 'Open chat Secret title'
     $null = Wait-Until 'selected branch only' { (Find-Element 'private-question') -and !(Find-Element 'discarded-branch') }
-    $box = Wait-CheckBox 'Include chat message 1' 'On'
+    $dot = ' ' + [char]0xb7 + ' '
+    $find = 'Find in this chat'
+    Set-Field $find 'discarded-branch'
+    $null = Wait-Until 'other generations stay out of search' { Find-Element 'No matches in this chat' }
+    Set-Field $find 'queue[1]'
+    $null = Wait-Until 'newest literal occurrence and both hidden checkboxes accounted for' {
+        (Find-Element ("Match 3 of 3" + $dot + 'Message 10 of 15')) -and
+            ((Get-NativeTextLabels) -like '*2 selected outside this view*')
+    }
+    Click 'Previous chat match'
+    $null = Wait-Until 'other occurrence in the same message' { Find-Element ('Match 2 of 3' + $dot + 'Message 10 of 15') }
+    Click 'Previous chat match'
+    $null = Wait-Until 'a match on the earlier page' { Find-Element ('Match 1 of 3' + $dot + 'Message 1 of 15') }
+    (Wait-CheckBox 'Include chat message 1' Off).Toggle()
+    $null = Wait-CheckBox 'Include chat message 1' On
+    Click 'Previous chat match'
+    $null = Wait-Until 'wrap to latest' { Find-Element ('Match 3 of 3' + $dot + 'Message 10 of 15') }
+    Click 'Next chat match'
+    $null = Wait-CheckBox 'Include chat message 1' On
+    Click 'Show in chat'
+    $null = Wait-Until 'context for the matching message' {
+        (Find-Element 'Older measurement 2') -and (Find-Element $find $edit).GetCurrentPattern($value).Current.Value -ceq ''
+    }
+    (Wait-CheckBox 'Include chat message 1' On).Toggle()
+    $null = Wait-CheckBox 'Include chat message 1' Off
+    Click 'Later messages'
+    Assert-Idle 3
+    $box = Wait-CheckBox 'Include chat message 14' 'On'
     $box.Toggle()
-    $null = Wait-CheckBox 'Include chat message 1' 'Off'
+    $null = Wait-CheckBox 'Include chat message 14' 'Off'
     Click 'Draft with selected messages'
     $null = Wait-Until 'only checked text and no prior approval' {
         $field = Find-Element $preview $edit

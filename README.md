@@ -2350,7 +2350,7 @@ For the newest completed shell integration block, choose **More → OpenRouter �
 
 In a Linux performance report, choose **Review report with OpenRouter…** and ask about the selected sample. After a reply, choose another check and click the paperclip beside the sample selector. Review the numbered output and errors before sharing them in the same conversation. Expand **Cited evidence** under a reply to check its references against the original local rows. If you close the drawer, **Show source report** brings it back without losing your draft.
 
-Already have a conversation on your own server? Choose **Saved analyses → Open WebUI history…** to browse titles, search, and quote messages from the active branch in a new draft or attach them to your current follow-up. The [history connection](CONTROL.md#read-open-webui-chats) uses a separate API key. You can read chats without an OpenRouter account.
+Already have a conversation on your own server? Choose **Saved analyses → Open WebUI history…** to browse titles, search, and quote messages from the active branch in a new draft or attach them to your current follow-up. **Find in this chat** searches the downloaded messages locally and highlights each occurrence across pages. The [history connection](CONTROL.md#read-open-webui-chats) uses a separate API key. You can read chats without an OpenRouter account.
 
 To compare answers, choose **Get a second opinion** beside the latest response. Pick a model, review the original question and its context, and send the separate request. Read the two answers side by side and continue with either one. The other stays in **Recent analyses**. Preview it there and use the paperclip to ask about a disagreement in your next follow-up.
 
