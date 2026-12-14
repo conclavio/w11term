@@ -106,6 +106,23 @@ fn choose_connection(
     })
 }
 
+// Use actual observation times from the recording in scheduled order.
+// Include both boundary seconds. Clock jumps and imported timestamps must
+// never broaden the probe beyond the normal five-minute sample window.
+pub(super) fn range_between(
+    first: DateTime<FixedOffset>,
+    last: DateTime<FixedOffset>,
+) -> Option<LogRange> {
+    if last < first || last.timestamp() - first.timestamp() >= 300 {
+        return None;
+    }
+    LogRange::new(
+        DateTime::from_timestamp(first.timestamp(), 0)?,
+        DateTime::from_timestamp(last.timestamp().checked_add(1)?, 0)?,
+    )
+    .ok()
+}
+
 pub(super) fn range_around(time: DateTime<FixedOffset>) -> Option<LogRange> {
     LogRange::around_sample(time)
 }

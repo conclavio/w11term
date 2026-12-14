@@ -231,6 +231,67 @@ function Compare-LiveMemoryRecording([string]$RecordingPath) {
     }
 }
 
+function Test-MemorySampleJournal([string]$Path) {
+    $history = [IO.File]::ReadAllText($Path) | ConvertFrom-Json
+    $first = [DateTimeOffset]::Parse($history.buckets[0].sampled_at)
+    $last = [DateTimeOffset]::Parse($history.buckets[1].sampled_at)
+    $from = $first.ToUnixTimeSeconds()
+    $to = $last.ToUnixTimeSeconds()
+    $journalMode = Join-Path $fixture 'log-history-mode'
+    $journalTrace = Join-Path $fixture 'log-history-trace'
+    [IO.File]::WriteAllText($journalTrace, '')
+    [IO.File]::WriteAllText($journalMode, 'journal-windows')
+    [IO.File]::WriteAllLines((Join-Path $fixture 'log-history-journal-windows'), @(
+        "--since=@$from --until=@${to}.999999 --system -- _TRANSPORT=kernel",
+        "--since=@$from --until=@${to}.999999 --system"
+    ))
+    $stamp = $last.UtcDateTime.ToString('yyyy-MM-ddTHH:mm:ss')
+    [IO.File]::WriteAllText((Join-Path $fixture 'log-history-journal-window-0'), "${stamp}+0000 sample kernel event`n")
+    [IO.File]::WriteAllText((Join-Path $fixture 'log-history-journal-window-1'), "${stamp}+0000 sample system event`n")
+
+    Select-NativeComboItem 'Process memory history sample' "+5 s${dot}RSS 8.0 MiB" -Close
+    Click-ProcessView 'Use memory sample as baseline'
+    $null = Wait-Until 'later memory sample pinned' { Find-Element "Baseline${dot}+5 s${dot}RSS 8.0 MiB" }
+    Select-NativeComboItem 'Process memory history sample' "+0 s${dot}RSS 4.0 MiB" -Close
+    Click-ProcessView 'Compare memory samples'
+    $menuName = 'Journal between memory samples' + [char]0x2026
+    $format = 'yyyy-MM-dd HH:mm:ss zzz'
+    $start = $first.ToLocalTime().ToString($format)
+    $end = $last.AddSeconds(1).ToLocalTime().ToString($format)
+    foreach ($scope in @('Kernel', 'System')) {
+        $scroll = @{ scroll = $null }
+        $reveal = {
+            $trigger = Find-Element $menuName $button
+            if ($trigger) { Move-NativeControlIntoView $trigger $scroll }
+        }.GetNewClosure()
+        Invoke-Button (Get-NativeMenuAction $menuName "Compared range${dot}$scope journal" -VisibleItem -Reveal $reveal)
+        $null = Wait-Until "$scope journal contains both sample seconds" {
+            (Find-Element "From $start${dot}Before $end") -and
+                (Find-Element "$scope journal${dot}historical range") -and
+                ((Read-DisplayedHealthLog $window) -like "*sample $scope event*")
+        }
+        Click-ProcessView 'Back to memory history'
+        $expected = if ($scope -eq 'Kernel') { 'Before 8.0 MiB*After 4.0 MiB*' } else { 'Before 4.0 MiB*After 8.0 MiB*' }
+        $null = Wait-Until 'return to the same ordered memory comparison' {
+            (Find-Element $menuName $button) -and ((Get-NativeTextLabels) -like $expected)
+        }
+        if ($scope -eq 'Kernel') {
+            Click-ProcessView 'Swap Before and After memory reports'
+            $null = Wait-Until 'the displayed samples swap' { (Get-NativeTextLabels) -like 'Before 4.0 MiB*After 8.0 MiB*' }
+        }
+    }
+    $journalCalls = @(Read-LiveLogTrace $journalTrace)
+    $interactiveChannel = [IO.File]::ReadAllText((Join-Path $fixture 'pty-trace')).Trim()
+    if ($journalCalls.Count -ne 2 -or ($journalCalls | Where-Object { $_.StartsWith("$interactiveChannel ") })) {
+        throw 'Expected a separate channel for each journal range'
+    }
+    [IO.File]::Delete($journalMode)
+    Click-ProcessView 'Back to memory samples'
+    $null = Wait-Until 'journal round trip keeps the selected sample and pin' {
+        (Find-Element '1.5 MiB') -and (Find-Element "Baseline${dot}+5 s${dot}RSS 8.0 MiB")
+    }
+}
+
 function Test-LiveMemoryRecording([uint64]$Pane, [string]$Path) {
     $record = 'Record process memory'
     $save = 'Save process memory recording' + [char]0x2026
@@ -324,6 +385,7 @@ function Test-LiveMemoryRecording([uint64]$Pane, [string]$Path) {
         $summary.resident.peak.seconds -ne 5 -or $summary.proportional.measured_buckets -ne 1) {
         throw 'The saved GUI recording did not round-trip through the offline CLI'
     }
+    Test-MemorySampleJournal $Path
 
     Click-ProcessView 'Return to SSH Health'
     $null = Wait-Until 'returning to Health restores the live memory inspector' {

@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::health::saved_logs::range_between as between;
 use crate::app::health::{LogDestination, oom::Evidence};
 use w11term::ssh::health::{HostJournal, JournalBootId, LogRange};
 
@@ -44,20 +45,6 @@ impl Scope {
             Self::Around(range) | Self::Between { range, .. } => range,
         }
     }
-}
-
-// History records each bucket's last observation, not the time of each peak.
-// Include both boundary seconds. Clock jumps and imported timestamps must
-// never broaden the probe beyond the normal five-minute sample window.
-fn between(first: DateTime<FixedOffset>, last: DateTime<FixedOffset>) -> Option<LogRange> {
-    if last < first || last.timestamp() - first.timestamp() >= 300 {
-        return None;
-    }
-    LogRange::new(
-        DateTime::from_timestamp(first.timestamp(), 0)?,
-        DateTime::from_timestamp(last.timestamp().checked_add(1)?, 0)?,
-    )
-    .ok()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

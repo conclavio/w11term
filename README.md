@@ -1554,6 +1554,8 @@ Use **Record process memory** in the same header to sample every five seconds fo
 
 To see what changed during a spike, pin a reading with **Use memory sample as baseline**. Select the peak and choose **Compare memory samples**. You can filter for changes, swap the readings, or save a comparison containing just those two samples. **Back to memory samples** restores your place. This works offline, too.
 
+To check for related events, open **Journal between memory samples…** in that comparison. Choose the system or kernel journal. This uses the matching active SSH session and keeps the terminal available.
+
 Pick a measured sample and choose **Review memory recording with OpenRouter…** beside its timestamp. The draft includes all scheduled readings and the selected sample’s detailed counters. Try asking “Did memory return to its earlier level after the spike?” Missing samples and early stops are marked. When a reply cites a reading, expand **Cited evidence** to select the original sample in Health without losing an unfinished question.
 
 Want to compare the full counters? Select another measured row and choose **Attach memory sample** under the answer. Edit the preview, then ask a follow-up. Only the chosen sample’s details are added.

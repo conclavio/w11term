@@ -1,9 +1,16 @@
 use super::*;
 use w11term::ssh::health::process_memory::history::History;
 
-pub(super) const MENU: &str = "Journal around memory peak…";
-
 impl State {
+    pub(super) fn journal_menu(&self) -> &'static str {
+        if matches!(self, Self::Ready { loaded, .. } if matches!(loaded.as_ref(), Loaded::Pair(_)))
+        {
+            "Journal between memory samples…"
+        } else {
+            "Journal around memory peak…"
+        }
+    }
+
     pub(in crate::app::health) fn journal_peaks(
         &self,
         session: &Session,
@@ -20,6 +27,24 @@ impl State {
                     review.peak_times,
                     ["RSS peak", "PSS peak", "Private swap peak"],
                 ));
+                &review.log_visit
+            }
+            Loaded::Pair(pair) => {
+                // Only a pair drawn from the same recording has a known
+                // sample order. Swapping displayed sides does not change it.
+                let compare::Source::Samples(original) = &pair.source else {
+                    return None;
+                };
+                let review = &original.review;
+                let mut slots = review.comparison_positions()?;
+                slots.sort_unstable();
+                let [first, last] = slots.map(|index| review.history.buckets()[index].as_ref());
+                let first = first?;
+                peaks.push(saved_logs::Peak {
+                    label: "Compared range",
+                    source: saved_logs::connection(session, first.endpoint())?,
+                    range: saved_logs::range_between(first.sampled_at, last?.sampled_at)?,
+                });
                 &review.log_visit
             }
             Loaded::HistoryPair(pair) => {
@@ -56,6 +81,11 @@ impl State {
             match loaded.as_mut() {
                 Loaded::History(review) => review.log_visit = Arc::new(()),
                 Loaded::HistoryPair(pair) => pair.log_visit = Arc::new(()),
+                Loaded::Pair(pair) => {
+                    if let compare::Source::Samples(original) = &mut pair.source {
+                        original.review.log_visit = Arc::new(());
+                    }
+                }
                 _ => {}
             }
         }

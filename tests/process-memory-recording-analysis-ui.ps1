@@ -34,6 +34,7 @@ try {
     Click 'Compare memory samples'
     $null = Wait-Until 'the pinned peak is Before even though the selected observation is earlier' {
         (Find-Element "Sample 3${dot}+10 s") -and (Find-Element "Sample 1${dot}+0 s") -and
+            !(Find-Element ('Journal between memory samples' + [char]0x2026) $button) -and
             ((Get-NativeTextLabels) -like 'Before 8.0 MiB*After 4.0 MiB*') -and
             (Find-Element ('Save reopenable process memory comparison' + [char]0x2026) $button)
     }
