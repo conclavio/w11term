@@ -310,6 +310,21 @@ fn serve(listener: TcpListener, directory: &Path) {
                 assert_eq!(text, expected);
                 assert!(text.contains("scan → [redacted leaf]"));
                 assert!(!text.contains("scan → hot"));
+                assert!(text.contains("Sampling settings differ · frequency"));
+                assert!(text.contains("Requested 2 s at 71 Hz"));
+                assert!(text.contains("Requested 2 s at 79 Hz"));
+                assert!(text.contains("3 unresolved frames"));
+                for hidden in [
+                    "private-host",
+                    "private-user",
+                    "private-program",
+                    "private-key",
+                    "456789",
+                    "987654",
+                    ".folded",
+                ] {
+                    assert!(!text.contains(hidden), "{text}");
+                }
                 let prompt = request["messages"][0]["content"].as_str().unwrap();
                 assert!(prompt.contains("quoted diagnostic evidence"));
                 assert!(prompt.contains("percentage-point deltas"));
@@ -320,6 +335,7 @@ fn serve(listener: TcpListener, directory: &Path) {
                 let expected = fs::read_to_string(directory.join("approved-cpu-callers")).unwrap();
                 assert_eq!(text, expected);
                 assert!(text.contains("CPU caller-path comparison"));
+                assert!(text.contains("No capture reports available."));
                 assert!(text.contains("app → [redacted caller] → lookup"));
                 assert!(!text.contains("app → parse → lookup"));
                 let prompt = request["messages"][0]["content"].as_str().unwrap();

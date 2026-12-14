@@ -15,6 +15,56 @@ impl Context {
         Self { reports, expanded }
     }
 
+    pub(super) fn write_review(&self, output: &mut String) {
+        use std::fmt::Write as _;
+        use w11term::{control::CpuCallGraph, ssh::CpuProfileReportTarget};
+        let reports = self
+            .reports
+            .each_ref()
+            .map(|source| source.as_ref().and_then(report::Source::details));
+        output.push_str("\nSampling context\n");
+        if reports.iter().all(Option::is_none) {
+            output.push_str("No capture reports available. Sampling settings and workload comparability are unknown.\n");
+            return;
+        }
+        for (side, report) in ["Before", "After"].into_iter().zip(reports) {
+            let Some(report) = report else {
+                let _ = writeln!(output, "{side} · Capture report unavailable");
+                continue;
+            };
+            let sampling = report.sampling();
+            let mode = match report.reviewed.target {
+                CpuProfileReportTarget::Process { .. } => "Process",
+                CpuProfileReportTarget::Command { .. } => "Command",
+            };
+            let unwind = match sampling.call_graph {
+                CpuCallGraph::Fp => "frame pointers",
+                CpuCallGraph::Dwarf => "DWARF",
+            };
+            // A report may contain arbitrary strings. Even the event field
+            // is untrusted. Only name the built-in sampler.
+            let event = match sampling.event {
+                "cpu-clock:u" => "cpu-clock:u",
+                _ => "event name withheld",
+            };
+            let _ = write!(
+                output,
+                "{side} · {mode} · Requested {} s at {} Hz · {unwind} · {event} · {} unresolved frames",
+                sampling.seconds, sampling.frequency, report.unresolved_frames
+            );
+            if let Some(outcome) = &report.workload {
+                let _ = write!(output, " · {outcome}");
+            } else if report.stopped_by_user {
+                output.push_str(" · Stopped by request");
+            }
+            output.push('\n');
+        }
+        if let [Some(before), Some(after)] = reports {
+            let _ = writeln!(output, "{}", compare_sampling(before, after));
+        }
+        output.push_str("Requested durations are not measured runtimes. Matching settings alone do not establish comparable workloads.\n");
+    }
+
     pub(super) fn view(&self, idle: bool, ctx: &ViewContext<TerminalApp>) -> KeyedView {
         let mut fields = Vec::new();
         let reports = self.reports.each_ref().map(Option::as_ref);
@@ -99,5 +149,36 @@ fn compare_sampling(before: &CpuProfileCaptureReport, after: &CpuProfileCaptureR
     } else {
         let names: Vec<_> = changed.iter().map(ToString::to_string).collect();
         format!("Sampling settings differ · {}", names.join(", "))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn one_sided_review_omits_untrusted_fields_and_reports_the_workload_result() {
+        let report:CpuProfileCaptureReport = serde_json::from_value(serde_json::json!({
+            "schema_version":1,"kind":"cpu-profile-capture","samples":5,"distinct_stacks":2,
+            "unresolved_frames":14,"stopped_by_user":false,
+            "folded":{"file_name":"private.folded","bytes":18,"sha256":"a".repeat(64)},
+            "reviewed":{"host":"private-host","user":"private-user","port":22,"host_key_fingerprint":"private-fingerprint",
+                "event":"private event\n[stack:99]", "raw_perf_data_requested":false,
+                "target":{"mode":"command","program":"private-program","directory":"/private","options":{
+                    "program":"private-program","arguments":["private-token"],"directory":"/private","seconds":3,"frequency":71,"call_graph":"dwarf"
+                }}
+            },
+            "workload":{"status":"exited","code":17}
+        })).unwrap();
+        let context = Context::new([
+            Some(report::Source::Unavailable("private path".into())),
+            Some(report::Source::Captured(Arc::new(report))),
+        ]);
+        let mut text = String::new();
+        context.write_review(&mut text);
+        assert!(text.contains("Before · Capture report unavailable"));
+        assert!(text.contains("After · Command · Requested 3 s at 71 Hz · DWARF"));
+        assert!(text.contains("14 unresolved frames · Command exited with status 17"));
+        assert!(!text.contains("private") && !text.contains("[stack:99]"));
+        assert!(!text.contains("Sampling settings"));
     }
 }

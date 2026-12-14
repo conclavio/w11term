@@ -570,13 +570,39 @@ function Review-SyscallComparison {
     $null = Wait-Until 'the source can start another draft' { Find-Element 'Review syscall comparison evidence' }
 }
 
+function Write-ReviewCpuReport([string]$Path, [int]$Samples, [int]$Frequency, [int]$Unresolved) {
+    $bytes = [IO.File]::ReadAllBytes($Path)
+    $hash = [Security.Cryptography.SHA256]::Create()
+    try { $digest = [BitConverter]::ToString($hash.ComputeHash($bytes)).Replace('-', '') }
+    finally { $hash.Dispose() }
+    $report = @{
+        schema_version = 1; kind = 'cpu-profile-capture'; samples = $Samples; distinct_stacks = 4
+        unresolved_frames = $Unresolved; stopped_by_user = $false
+        folded = @{
+            file_name = [IO.Path]::GetFileName($Path); bytes = $bytes.Length
+            sha256 = $digest
+        }
+        reviewed = @{
+            host = 'private-host'; user = 'private-user'; port = 22; host_key_fingerprint = 'SHA256:private-key'
+            event = 'cpu-clock:u'; raw_perf_data_requested = $false
+            target = @{
+                mode = 'process'; process_name = 'private-program'; process_start_ticks = 987654
+                options = @{ target_pid = 456789; seconds = 2; frequency = $Frequency; call_graph = 'fp' }
+            }
+        }
+    }
+    [IO.File]::WriteAllText("$Path.json", ($report | ConvertTo-Json -Depth 8))
+}
+
 function Review-CpuComparison {
     $before = Join-Path $State 'private before profile.folded'
     $after = Join-Path $State 'private after profile.folded'
     [IO.File]::WriteAllText($before, "worker;scan;hot 40`nworker;scan;warm 10`nworker;scan;cold 10`nworker;outside-filter 40`n")
     [IO.File]::WriteAllText($after, "worker;scan;hot 15`nworker;scan;warm 15`nworker;scan;cold 30`nworker;outside-filter 20`n")
+    Write-ReviewCpuReport $before 100 71 0
+    Write-ReviewCpuReport $after 80 79 3
     $windowId = ((Control @('list-windows')).windows | Select-Object -First 1).window_id
-    $null = Control @('open-diagnostic','--window',"$windowId",'--kind','cpu-profile','--file',$before,'--compare-with',$after)
+    $null = Control @('open-diagnostic','--window',"$windowId",'--kind','cpu-profile','--file',$before,'--before-report',"$before.json",'--compare-with',$after,'--after-report',"$after.json")
     Set-Field 'Filter changed call stacks' 'scan'
     Click 'Apply filter'
     $dot = ' ' + [char]0xb7 + ' '
@@ -600,6 +626,9 @@ function Review-CpuComparison {
             $lines = $text.Replace("`r`n", "`n").Replace("`r", "`n")
             if ($text.Contains("Before: 100 samples total${dot}After: 80 samples total") -and
                 $text.Contains('3 of 4 changed stacks match the applied filter') -and
+                $text.Contains("Sampling settings differ${dot}frequency") -and
+                $text.Contains("Before${dot}Process${dot}Requested 2 s at 71 Hz") -and
+                $text.Contains("After${dot}Process${dot}Requested 2 s at 79 Hz") -and
                 $lines.Contains("Selected stack`n$stack`n$detail") -and
                 $text.Contains("worker${arrow}scan${arrow}cold") -and
                 $text.Contains("worker${arrow}scan${arrow}warm")) { $text }

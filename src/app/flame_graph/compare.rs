@@ -279,6 +279,12 @@ impl ViewState {
     }
 
     pub(super) fn openrouter_preview(&self) -> Option<(String, ReviewSource)> {
+        let (mut preview, source) = self.ranking_preview()?;
+        self.capture_context.write_review(&mut preview);
+        Some((preview, source))
+    }
+
+    fn ranking_preview(&self) -> Option<(String, ReviewSource)> {
         if let Some(paths) = &self.call_paths {
             return paths.openrouter_preview();
         }
@@ -882,6 +888,7 @@ mod tests {
         state.apply_caller_paths(call_paths::Action::Query("unapplied query".into()));
         let (preview, source) = state.openrouter_preview().unwrap();
         assert!(preview.contains("[caller:17]"));
+        assert!(preview.contains("No capture reports available."));
         assert!(state.reviewed_position(&symbol_source.ranking, 0).is_none());
         state.inspect_change(&source.ranking, 0);
         assert!(
