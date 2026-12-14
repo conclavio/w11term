@@ -7,6 +7,65 @@ mod trim;
 pub use trim::Trim;
 pub(super) use trim::TrimMenu;
 
+fn row_number(row: &str) -> Option<usize> {
+    citations::number(row.split_once(": ")?.0)
+}
+
+// Only compare against log excerpts in the active conversation. In particular,
+// never keep a separate copy of a value that the user replaced or removed.
+fn protect_overlap<'a>(fresh: &str, previous: impl Iterator<Item = &'a str>) -> String {
+    let rows = fresh
+        .split('\n')
+        .filter_map(|line| Some((row_number(line)?, line)))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    let mut withheld = BTreeSet::new();
+    for prior in previous {
+        let mut seen = BTreeSet::new();
+        for line in prior.split(['\r', '\n']) {
+            if let Some(n) = row_number(line)
+                && let Some(&original) = rows.get(&n)
+            {
+                seen.insert(n);
+                if line != original {
+                    withheld.insert(n);
+                }
+            }
+        }
+        // A manual edit may have removed an entire numbered row. Check
+        // the declared range against the new rows without expanding it.
+        if let Some(range) = declared_range(prior) {
+            for &n in rows.keys() {
+                if range.contains(&n) && !seen.contains(&n) {
+                    withheld.insert(n);
+                }
+            }
+        }
+    }
+    if withheld.is_empty() {
+        return fresh.to_owned();
+    }
+    fresh
+        .split('\n')
+        .map(|row| match row_number(row) {
+            Some(n) if withheld.contains(&n) => format!("{n}: [withheld here]"),
+            _ => row.to_owned(),
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn declared_range(excerpt: &str) -> Option<RangeInclusive<usize>> {
+    let label = excerpt
+        .split(['\r', '\n'])
+        .find_map(|line| line.strip_prefix("Page excerpt, "))?;
+    let (span, _) = label.split_once('.')?;
+    if let Some(n) = span.strip_prefix("line ").and_then(citations::number) {
+        return Some(n..=n);
+    }
+    let (first, last) = span.strip_prefix("lines ")?.split_once('–')?;
+    Some(citations::number(first)?..=citations::number(last)?)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Citation {
     tab: TabId,
@@ -26,7 +85,8 @@ fn cited_numbers<'a>(
     }
     let mut rows = excerpts
         .flat_map(|text| text.split(['\n', '\r']))
-        .filter_map(|row| citations::number(row.split_once(": ")?.0))
+        .filter(|row| !row.ends_with(": [withheld here]"))
+        .filter_map(row_number)
         .filter(|number| retained.contains(number))
         .collect::<BTreeSet<_>>();
     reply
@@ -75,14 +135,7 @@ impl PageState {
         };
         // Only completed, reviewed log evidence qualifies. A pending excerpt,
         // question, pasted chat or model answer cannot add a source link.
-        let excerpts =
-            std::iter::once(self.evidence.as_str()).chain(self.turns.iter().filter_map(|turn| {
-                match &turn.attachment {
-                    Some(Attachment::LogEntry { log_entry }) => Some(log_entry.as_str()),
-                    _ => None,
-                }
-            }));
-        cited_numbers(&last.reply.text, excerpts, retained)
+        cited_numbers(&last.reply.text, self.reviewed_log_excerpts(), retained)
             .into_iter()
             .map(|number| Citation {
                 tab,
@@ -92,6 +145,15 @@ impl PageState {
                 number,
             })
             .collect()
+    }
+
+    fn reviewed_log_excerpts(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(self.evidence.as_str()).chain(self.turns.iter().filter_map(|turn| {
+            match &turn.attachment {
+                Some(Attachment::LogEntry { log_entry }) => Some(log_entry.as_str()),
+                _ => None,
+            }
+        }))
     }
 
     fn linked_log(&self, view: u64) -> bool {
@@ -148,6 +210,7 @@ impl TerminalApp {
             && let Some(log_entry) = self.health_log_excerpt(target.entry)
             && let Some(page) = self.openrouter_page(target.tab)
         {
+            let log_entry = protect_overlap(&log_entry, page.reviewed_log_excerpts());
             page.stage_excerpt(Attachment::LogEntry { log_entry });
         }
     }
@@ -156,6 +219,50 @@ impl TerminalApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overlap_keeps_new_and_unchanged_rows_but_never_restores_edited_ones() {
+        let original = "Source\nSelected log line 9\nClock\nPage excerpt, lines 7–11.\n\n7: abc\n8: secret\n9: secret\n10: secret\n11: ok";
+        let prior = [
+            "Page excerpt, lines 6–9.\r\r7: abc\r8: [redacted]\r9: custom alias",
+            "Page excerpt, lines 10–11.\r\n\r\n11: ok",
+        ];
+        let safe = protect_overlap(original, prior.into_iter());
+        assert_eq!(safe, original.replace("secret", "[withheld here]"));
+        assert_eq!(
+            cited_numbers(
+                "[log:8] [log:10] [log:11]",
+                prior.into_iter().chain([safe.as_str()]),
+                1..=11
+            ),
+            [8, 11]
+        );
+        assert_eq!(protect_overlap(original, [safe.as_str()].into_iter()), safe);
+        assert_eq!(protect_overlap(original, std::iter::empty()), original);
+    }
+
+    #[test]
+    fn selected_line_is_protected_even_on_its_own_or_after_a_timestamp_change() {
+        let row = "82: secret";
+        for text in [
+            "Page excerpt, line 82.\n\n",
+            "82: 15:03 [redacted]",
+            "82: \n82: secret",
+        ] {
+            assert_eq!(
+                protect_overlap(row, [text].into_iter()),
+                "82: [withheld here]"
+            );
+        }
+        assert_eq!(protect_overlap(row, ["182: secret"].into_iter()), row);
+        assert_eq!(
+            protect_overlap(
+                row,
+                ["Page excerpt, lines 3–18446744073709551615."].into_iter()
+            ),
+            "82: [withheld here]"
+        );
+    }
 
     #[test]
     fn only_unique_reviewed_log_rows_in_this_capture_can_be_inspected() {

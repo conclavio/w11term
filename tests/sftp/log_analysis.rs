@@ -25,6 +25,7 @@ fn native_health_log_analysis() {
         for (index, answer) in [
             "Log review received",
             "Second entry received\n\n[log:1015] [log:1045] [log:1030] [log:1045] [log:9999] [log:1016] [log:1046]",
+            "Adjacent event received",
         ]
         .into_iter()
         .enumerate()
@@ -70,7 +71,7 @@ fn native_health_log_analysis() {
                 json!({"role":"user","content":"What happened here?"})
             );
             assert!(!text.contains("record 1044"));
-            if index == 1 {
+            if index >= 1 {
                 assert_eq!(
                     messages[3],
                     json!({"role":"assistant","content":"Log review received"})
@@ -84,6 +85,12 @@ fn native_health_log_analysis() {
                     messages[5],
                     json!({"role":"user","content":"Are these related?"})
                 );
+            }
+            if index == 2 {
+                let extra = messages[7]["content"].as_str().unwrap();
+                assert!(extra.contains("marked [withheld here]"));
+                assert!(extra.contains("1015: [withheld here]\n1016: record 1016\n1017: record 1017"));
+                assert_eq!(messages[8]["content"], "What happened next?");
             }
             let reply = json!({"model":"fixture/model","choices":[{"message":{"content":answer}}]})
                 .to_string();

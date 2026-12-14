@@ -97,6 +97,25 @@ try {
     $null = Wait-Until 'a line cited from the follow-up opens on its indexed page' {
         (Find-Element 'Showing line 1045') -and (Find-Element 'Attach log line 1045 to follow-up' $button)
     }
+    Set-Field 'Log line number' '1016'
+    Click 'Go to line'
+    Click 'Attach log line 1016 to follow-up'
+    $null = Wait-Until 'an adjacent event does not reintroduce the unredacted source row' {
+        $text = Get-Draft
+        $text -and $text.Contains('1015: [withheld here]') -and $text.Contains('1016: record 1016') -and
+            !$text.Contains('private-event') -and !(Find-Element 'Send reviewed request' $button)
+    }
+    Invoke-Button (Get-ScrollableMenuAction 'Trim log context' ('Keep lines 1015' + [char]0x2013 + '1017'))
+    $null = Wait-Until 'the reduced overlap still withholds the original' {
+        $text = Get-Draft
+        $text -and $text.Contains('1015: [withheld here]') -and !$text.Contains('record 1018')
+    }
+    Set-Field 'Ask a follow-up' 'What happened next?'
+    Click 'Review follow-up'
+    $null = Wait-Until 'overlapping excerpt reviewed' { Find-Element 'Send reviewed request' $button }
+    [IO.File]::WriteAllText((Join-Path $State 'approved-2'), 'yes')
+    Click 'Send reviewed request'
+    $null = Wait-Until 'the provider saw only the protected overlap' { Find-Element 'Adjacent event received' }
     $null = Control @('open-diagnostic','--window',"$windowId",'--kind','health-log','--file',(Join-Path $State 'private-log.txt'),'--line','1044')
     $null = Wait-Until 'reloading the same path breaks the link even on the same line' {
         (Find-Element 'Opened at line 1044') -and (Find-Element 'Attached log excerpt') -and
