@@ -10019,6 +10019,9 @@ impl Component for TerminalApp {
                 files.then_some("sftp"),
             )
         };
+        self.windows
+            .borrow_mut()
+            .set_drawer_visible(drawer.is_some());
         // Install the focus watcher before WinUI mounts the actual visible
         // sidebar. A file drawer may remain open underneath another tool.
         self.keyboard

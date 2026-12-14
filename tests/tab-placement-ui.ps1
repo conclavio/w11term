@@ -127,6 +127,27 @@ try {
     Press-Key 0x77
     $null = Wait-Grid 'palette-ssh' 89 23
     if (!$bounds.Equals($root.Current.BoundingRectangle)) { throw 'Switching tabs undid an explicit resize' }
+    Run-Palette 'SSH Health'
+    $null = Wait-Until 'Health narrows the SSH viewport' {
+        (Control @('list')).sessions | Where-Object { $_.active -and $_.label -eq 'palette-ssh' -and $_.cols -lt 89 }
+    }
+    Press-Key 0x78 # F9 saves the SSH profile while Health is open.
+    $null = Wait-Until 'the full window is saved without the temporary grid' {
+        $saved = (Get-Content -LiteralPath $placement -Raw | ConvertFrom-Json).'palette-ssh'
+        $saved.width -gt 0 -and $null -eq $saved.cols -and $null -eq $saved.rows
+    }
+} finally {
+    Close-FixtureApp $app
+}
+
+# Reuse the actual saved placement. Start-PlacementFixture would replace it.
+$app = Start-Process -FilePath $Gui -ArgumentList @('--profiles', ('"' + $profiles + '"'), '--profile','palette-ssh') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'after-health.log')
+try {
+    $window = Wait-InputWindow
+    $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+    $null = Wait-Until 'control pipe after Health' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
+    $null = Wait-Grid 'palette-ssh' 89 23
+    if (!$bounds.Equals($root.Current.BoundingRectangle)) { throw 'Health changed the next launch placement' }
 } finally {
     Close-FixtureApp $app
 }

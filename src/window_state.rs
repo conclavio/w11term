@@ -183,6 +183,7 @@ pub struct Windows {
     drop_down_height: w11term::options::DropDownHeight,
     pub auto_hide: auto_hide::AutoHide,
     focus_mode: bool,
+    drawer_visible: bool,
 }
 
 fn is_topmost(hwnd: HWND) -> bool {
@@ -203,6 +204,7 @@ impl Windows {
             drop_down_height: Default::default(),
             auto_hide: Default::default(),
             focus_mode: false,
+            drawer_visible: false,
             grid: None,
         }
     }
@@ -213,16 +215,27 @@ impl Windows {
         self.focus_mode = !self.focus_mode;
         self.grid = None;
     }
+    pub fn set_drawer_visible(&mut self, visible: bool) {
+        self.drawer_visible = visible;
+        // A resized window with a drawer has neither the previous full
+        // grid nor the narrow grid for its next launch. Keep native bounds.
+        if visible {
+            self.grid = None;
+        }
+    }
     pub fn observe_grid(&mut self, grid: Option<(usize, usize)>) {
-        // A compact viewport is larger than the one used by the next launch.
-        if !self.focus_mode && !self.fixed_layout() {
+        if !self.focus_mode && !self.drawer_visible && !self.fixed_layout() {
             self.grid = grid;
         }
     }
     pub fn restore_grid(&mut self, name: &str) -> Option<(usize, usize)> {
         let placement = self.profiles.get(name)?;
         let (cols, rows) = placement.cols.zip(placement.rows)?;
-        if self.focus_mode || !(1..=1000).contains(&cols) || !(1..=500).contains(&rows) {
+        if self.focus_mode
+            || self.drawer_visible
+            || !(1..=1000).contains(&cols)
+            || !(1..=500).contains(&rows)
+        {
             return None;
         }
         // Switching again before the first paint must save this profile's
@@ -404,6 +417,20 @@ mod tests {
     }
 
     #[test]
+    fn temporary_drawers_discard_stale_grids_until_the_full_terminal_is_measured() {
+        let mut window = Windows::default();
+        window.observe_grid(Some((140, 40)));
+        window.set_drawer_visible(true);
+        assert_eq!(window.grid, None);
+        window.observe_grid(Some((88, 44)));
+        assert_eq!(window.grid, None);
+        window.set_drawer_visible(false);
+        assert_eq!(window.grid, None);
+        window.observe_grid(Some((160, 44)));
+        assert_eq!(window.grid, Some((160, 44)));
+    }
+
+    #[test]
     fn grid_correction_rejects_minimized_and_invalid_extents() {
         let current = (1100.0, 780.0);
         let delta = (20.0, -30.0);
@@ -580,6 +607,10 @@ mod tests {
         windows.observe_grid(Some((92, 24)));
         assert_eq!(windows.restore_grid("ssh"), Some((86, 22)));
         assert_eq!(windows.grid, Some((86, 22)));
+        windows.set_drawer_visible(true);
+        assert_eq!(windows.restore_grid("ssh"), None);
+        assert_eq!(windows.grid, None);
+        windows.set_drawer_visible(false);
         windows.toggle_focus_mode();
         assert_eq!(windows.restore_grid("ssh"), None);
         assert_eq!(windows.grid, None);

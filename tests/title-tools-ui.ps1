@@ -263,8 +263,7 @@ try {
     $compactWidth = [Math]::Round(680 * $scale)
     $wideSsh = Control @('inspect','--pane',"$remote")
     $resize.Resize($compactWidth, $bounds.Height)
-    # Tab activation remembers the last measured SSH grid. Set it while SSH is
-    # still active so its later restoration is itself the transition to compact.
+    # Check this compact grid again after switching back and manually resizing.
     $compactSsh = Wait-Until 'the compact SSH grid has been measured' {
         $measured = Control @('inspect','--pane',"$remote")
         if ($measured.pixel_width -gt 0 -and $measured.cols -lt $wideSsh.cols) { $measured }
@@ -357,11 +356,18 @@ try {
     $null = Wait-Until 'PowerShell shows the full toolbar before switching to SSH' {
         (Find-Element 'Pane layout' $button -Visible) -and !(Find-Element 'Terminal tools' $button -Visible)
     }
+    $wideBounds = $root.Current.BoundingRectangle
     $remoteTab = Wait-Until 'the original SSH tab remains visible' { Find-Element 'palette-ssh' $tab -Visible }
     $remoteTab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
     Wait-Focus $remote
-    Wait-CompactTitle 'selecting the SSH profile restores its compact toolbar'
-    $null = Wait-Until 'the SSH profile restores the compact cell grid' {
+    $null = Wait-Until 'clicking the SSH tab keeps the full toolbar and the wider grid' {
+        $measured = Control @('inspect','--pane',"$remote")
+        $measured.cols -gt $compactSsh.cols -and (Find-Element 'Pane layout' $button -Visible)
+    }
+    if (!$wideBounds.Equals($root.Current.BoundingRectangle)) { throw 'Selecting the SSH tab moved the window' }
+    $resize.Resize($compactWidth, $bounds.Height)
+    Wait-CompactTitle 'manual resize restores the compact toolbar'
+    $null = Wait-Until 'manual resize restores the compact SSH grid' {
         $restored = Control @('inspect','--pane',"$remote")
         $restored.cols -eq $compactSsh.cols -and $restored.rows -eq $compactSsh.rows
     }
