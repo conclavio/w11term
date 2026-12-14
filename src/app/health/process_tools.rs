@@ -28,6 +28,17 @@ impl TerminalApp {
         }
     }
 
+    pub(super) fn trace_inspected_process(
+        &mut self,
+        owner: &Arc<()>,
+        ctx: &ComponentContext<Self>,
+    ) {
+        if let Some((source, pid, started)) = self.inspected_process(owner) {
+            self.close_health();
+            self.trace_health_process(source, pid, started, ctx);
+        }
+    }
+
     pub(super) fn open_inspected_journal(&mut self, owner: &Arc<()>) {
         if self.health.inventory.is_none()
             && let Some((_, pid, started)) = self.inspected_process(owner)
@@ -63,6 +74,7 @@ pub(super) fn heading(
         } else {
             View::empty()
         };
+        let trace_owner = owner.clone();
         let owner = owner.clone();
         StackPanel::new()
             .orientation(Orientation::Horizontal)
@@ -74,6 +86,14 @@ pub(super) fn heading(
                     "\u{e9d2}",
                     app.flame_graph.pending.is_none(),
                     ctx.callback(move |_| Message::Health(Action::ProfileInspected(owner.clone()))),
+                ),
+                button(
+                    "Trace this process",
+                    "\u{e9d9}",
+                    true,
+                    ctx.callback(move |_| {
+                        Message::Health(Action::TraceInspected(trace_owner.clone()))
+                    }),
                 ),
                 journal,
             ))

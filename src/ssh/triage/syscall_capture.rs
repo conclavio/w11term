@@ -181,6 +181,27 @@ pub struct Capture {
     reviewed: Box<SyscallCaptureReportReview>,
 }
 
+impl Plan {
+    /// A Health selection is older than this review. Never approve a reused PID.
+    pub fn verify_process(&self, pid: u32, started: u64) -> Result<()> {
+        ensure!(
+            self.options.target_pid == Some(pid) && process_start(&self.identity) == Some(started),
+            "This PID now belongs to a different process. Select a current process in SSH Health."
+        );
+        Ok(())
+    }
+}
+
+// process_identity in syscall-capture.sh prefixes executable metadata with
+// /proc/<pid>/stat starttime, in the same kernel ticks used by SSH Health.
+fn process_start(identity: &str) -> Option<u64> {
+    let (ticks, metadata) = identity.split_once(':')?;
+    if metadata.is_empty() {
+        return None;
+    }
+    ticks.parse().ok()
+}
+
 impl Capture {
     pub fn options(&self) -> &SyscallOptions {
         &self.reviewed.options
@@ -462,6 +483,17 @@ async fn capture_and_download(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn attach_identity_uses_the_process_start_not_executable_metadata() {
+        assert_eq!(
+            process_start("4294967297:123:456:2026-01-01 00:00:00"),
+            Some(4294967297)
+        );
+        for malformed in ["", "7", "7:", ":7", "pid:7", "18446744073709551616:7"] {
+            assert_eq!(process_start(malformed), None);
+        }
+    }
 
     #[test]
     fn stop_requested_before_launch_prevents_the_command() {

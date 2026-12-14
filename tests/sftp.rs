@@ -3463,9 +3463,19 @@ impl server::Handler for Peer {
         {
             s.channel_success(c)?;
             if args.starts_with("inspect ") || args.starts_with("inspect-pid ") {
+                let identity = if args.starts_with("inspect-pid ") {
+                    let ticks = fs::read_to_string(self.root.join("profile-start-ticks"))
+                        .ok()
+                        .and_then(|value| value.parse::<u64>().ok())
+                        .unwrap_or(800);
+                    format!("{ticks}:fixture-identity")
+                } else {
+                    "fixture-identity".to_string()
+                };
                 s.data(
                     c,
-                    b"w11term-syscall-plan-v1\t/home/test\t/bin/sh\tfixture-identity\n".to_vec(),
+                    format!("w11term-syscall-plan-v1\t/home/test\t/bin/sh\t{identity}\n")
+                        .into_bytes(),
                 )?;
                 s.exit_status_request(c, 0)?;
                 s.eof(c)?;

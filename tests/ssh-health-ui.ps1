@@ -577,6 +577,28 @@ try {
     }
     # Opening the capture drawer can leave just 21 columns for the shell.
     Assert-LiveShell $remote 'profile-live/'
+    Click-Health 'Close CPU flame graph'
+    [IO.File]::WriteAllText((Join-Path $fixture 'profile-start-ticks'), '7')
+    Run-Palette 'SSH Health'
+    $null = Wait-Until 'fresh overview for tracing' { Find-Element 'Memory' }
+    Set-NativeExpansion 'Memory' $true
+    Click-Health "Inspect memory process checker busy${dot}PID 42"
+    Click-Health 'Trace this process'
+    $saveTrace = 'Trace and save' + [char]0x2026
+    $null = Wait-Until 'trace draft is bound to the inspected process' {
+        (Find-Element 'Linux process ID: 42') -and !(Find-Element 'Syscall capture SSH pane') -and
+            !(Find-Element 'Syscall capture target') -and !(Find-Element $saveTrace $button)
+    }
+    Click-Health 'Review syscall capture'
+    $null = Wait-Until 'reviewed trace can be captured' {
+        (Find-Element "PID 42${dot}/bin/sh") -and (Find-Element $saveTrace $button).Current.IsEnabled
+    }
+    [IO.File]::WriteAllText((Join-Path $fixture 'profile-start-ticks'), '8')
+    Click-Health 'Review syscall capture'
+    $null = Wait-Until 'a recycled PID blocks tracing an unrelated process' {
+        (Find-Element 'This PID now belongs to a different process. Select a current process in SSH Health.') -and
+            !(Find-Element $saveTrace $button)
+    }
 } catch {
     throw "$_ at $($_.ScriptStackTrace)"
 } finally {

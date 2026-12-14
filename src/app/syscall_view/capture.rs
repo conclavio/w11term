@@ -1,6 +1,6 @@
 use super::*;
 use crate::app::flame_graph::Connection;
-use std::path::PathBuf;
+use std::{num::NonZeroU32, path::PathBuf};
 use w11term::{
     control::{SyscallFilter, SyscallOptions},
     ssh::{SyscallCapture, SyscallCapturePlan, SyscallCaptureStop, TriageTarget},
@@ -169,6 +169,7 @@ pub(super) struct ViewState {
     pub(super) activity: Option<diagnostics::Activity>,
     inputs: Inputs,
     source: Option<Connection>,
+    health_process: Option<(NonZeroU32, u64)>,
     review: Option<Review>,
     stop: Option<SyscallCaptureStop>,
     settings_path: Option<PathBuf>,
@@ -247,6 +248,7 @@ impl TerminalApp {
             }
             Action::Select(tab, source) => {
                 if let Some(page) = self.syscall_capture_input(tab)
+                    && page.capture.health_process.is_none()
                     && page.capture.source != Some(source)
                 {
                     page.capture.source = Some(source);
@@ -256,6 +258,7 @@ impl TerminalApp {
             }
             Action::Attach(tab, attach) => {
                 if let Some(page) = self.syscall_capture_input(tab)
+                    && page.capture.health_process.is_none()
                     && page.capture.inputs.attach != attach
                 {
                     page.capture.inputs.attach = attach;
@@ -264,7 +267,9 @@ impl TerminalApp {
                 }
             }
             Action::Edit(tab, field, value) => {
-                if let Some(page) = self.syscall_capture_input(tab) {
+                if let Some(page) = self.syscall_capture_input(tab)
+                    && (page.capture.health_process.is_none() || !matches!(field, Field::Pid))
+                {
                     let current = page.capture.inputs.field(field);
                     if *current != value {
                         *current = value;
@@ -367,6 +372,18 @@ impl TerminalApp {
         }
     }
 
+    pub(in crate::app) fn trace_health_process(
+        &mut self,
+        source: Connection,
+        pid: NonZeroU32,
+        started: u64,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let mut page = Box::<PageState>::default();
+        page.capture.pin_process(source, pid, started);
+        self.new_syscall_viewer(page, ctx);
+    }
+
     pub(super) fn repeat_syscall_capture(
         &mut self,
         original: Arc<Trace>,
@@ -402,6 +419,9 @@ impl TerminalApp {
         let Some(page) = self.syscall_capture_input(tab) else {
             return;
         };
+        if page.capture.inputs.attach {
+            return;
+        }
         let saved_json = if matches!(choice, SettingsFile::Save) {
             match page
                 .capture
@@ -461,9 +481,13 @@ impl TerminalApp {
                 return;
             }
         };
+        let health_process = page.capture.health_process;
         let ticket = page.begin("Reviewing the target and Linux tracing tools…");
         run(ctx, tab, ticket, move || {
             let plan = target.preview_syscall_capture_blocking(options)?;
+            if let Some((pid, started)) = health_process {
+                plan.verify_process(pid.get(), started)?;
+            }
             Ok(Some(Outcome::Reviewed(source, Box::new(plan))))
         });
     }
@@ -593,8 +617,20 @@ pub(super) fn outcome_label(stop_reason: &str, exit_status: Option<u8>) -> Strin
 }
 
 impl ViewState {
+    fn pin_process(&mut self, source: Connection, pid: NonZeroU32, started: u64) {
+        self.open = true;
+        self.source = Some(source);
+        self.health_process = Some((pid, started));
+        self.inputs.attach = true;
+        self.inputs.pid = pid.to_string();
+        self.review = None;
+    }
+
     fn open(&mut self, targets: &[Candidate]) {
         self.open = true;
+        if self.health_process.is_some() {
+            return;
+        }
         if !targets
             .iter()
             .any(|candidate| Some(candidate.source) == self.source)
@@ -614,6 +650,9 @@ impl ViewState {
     }
 
     fn back(&mut self) {
+        if self.health_process.take().is_some() {
+            self.inputs.pid.clear();
+        }
         self.open = false;
         self.review = None;
         self.stop = None;
@@ -645,76 +684,89 @@ impl ViewState {
             ));
         }
         let attach = self.inputs.attach;
-        let mut fields = vec![KeyedView::new(
-            "capture-target",
-            StackPanel::new().spacing(4.0).children((
-                TextBlock::new().text("Trace target"),
-                ComboBox::new()
-                    .automation_name("Syscall capture target")
-                    .items_source(["Launch program", "Attach to PID"])
-                    .selected_index(usize::from(attach))
-                    .is_enabled(idle)
-                    .on_selection_changed(ctx.callback(move |index: Option<usize>| {
-                        index.map_or(Message::ControlIdle, |index| {
-                            message(Action::Attach(tab, index == 1))
-                        })
-                    })),
-            )),
-        )];
-        if !attach {
-            fields.push(KeyedView::new(
-                "capture-settings-files",
-                StackPanel::new()
-                    .orientation(Orientation::Horizontal)
-                    .spacing(8.0)
-                    .children((
-                        Button::new()
-                            .is_enabled(idle)
-                            .on_click(ctx.callback(move |_| {
-                                message(Action::SettingsFile(tab, SettingsFile::Open))
-                            }))
-                            .content("Load settings…"),
-                        Button::new()
-                            .is_enabled(idle && !self.inputs.program.trim().is_empty())
-                            .on_click(ctx.callback(move |_| {
-                                message(Action::SettingsFile(tab, SettingsFile::Save))
-                            }))
-                            .content("Save settings…"),
-                    )),
-            ));
-        }
-        if targets.is_empty() {
-            fields.push(text(
-                "connect",
-                "Connect a Linux SSH pane to review a target.",
-            ));
+        let mut fields = Vec::new();
+        if let Some((pid, _)) = self.health_process {
+            fields.push(text("pid", format!("Linux process ID: {pid}")));
+            if let Some(index) = selected {
+                fields.push(text("ssh-target", targets[index].label.clone()));
+            } else {
+                fields.push(text(
+                    "stale-target",
+                    "The SSH connection changed. Select a current process in SSH Health.",
+                ));
+            }
         } else {
-            let labels = targets
-                .iter()
-                .map(|candidate| candidate.label.clone())
-                .collect::<Vec<_>>();
-            let identities = targets
-                .into_iter()
-                .map(|candidate| candidate.source)
-                .collect::<Vec<_>>();
             fields.push(KeyedView::new(
-                "ssh-target",
+                "capture-target",
                 StackPanel::new().spacing(4.0).children((
-                    TextBlock::new().text("SSH pane"),
+                    TextBlock::new().text("Trace target"),
                     ComboBox::new()
-                        .automation_name("Syscall capture SSH pane")
-                        .items_source(labels)
-                        .selected_index(selected)
+                        .automation_name("Syscall capture target")
+                        .items_source(["Launch program", "Attach to PID"])
+                        .selected_index(usize::from(attach))
                         .is_enabled(idle)
                         .on_selection_changed(ctx.callback(move |index: Option<usize>| {
-                            index
-                                .and_then(|index| identities.get(index).copied())
-                                .map_or(Message::ControlIdle, |source| {
-                                    message(Action::Select(tab, source))
-                                })
+                            index.map_or(Message::ControlIdle, |index| {
+                                message(Action::Attach(tab, index == 1))
+                            })
                         })),
                 )),
             ));
+            if !attach {
+                fields.push(KeyedView::new(
+                    "capture-settings-files",
+                    StackPanel::new()
+                        .orientation(Orientation::Horizontal)
+                        .spacing(8.0)
+                        .children((
+                            Button::new()
+                                .is_enabled(idle)
+                                .on_click(ctx.callback(move |_| {
+                                    message(Action::SettingsFile(tab, SettingsFile::Open))
+                                }))
+                                .content("Load settings…"),
+                            Button::new()
+                                .is_enabled(idle && !self.inputs.program.trim().is_empty())
+                                .on_click(ctx.callback(move |_| {
+                                    message(Action::SettingsFile(tab, SettingsFile::Save))
+                                }))
+                                .content("Save settings…"),
+                        )),
+                ));
+            }
+            if targets.is_empty() {
+                fields.push(text(
+                    "connect",
+                    "Connect a Linux SSH pane to review a target.",
+                ));
+            } else {
+                let labels = targets
+                    .iter()
+                    .map(|candidate| candidate.label.clone())
+                    .collect::<Vec<_>>();
+                let identities = targets
+                    .into_iter()
+                    .map(|candidate| candidate.source)
+                    .collect::<Vec<_>>();
+                fields.push(KeyedView::new(
+                    "ssh-target",
+                    StackPanel::new().spacing(4.0).children((
+                        TextBlock::new().text("SSH pane"),
+                        ComboBox::new()
+                            .automation_name("Syscall capture SSH pane")
+                            .items_source(labels)
+                            .selected_index(selected)
+                            .is_enabled(idle)
+                            .on_selection_changed(ctx.callback(move |index: Option<usize>| {
+                                index
+                                    .and_then(|index| identities.get(index).copied())
+                                    .map_or(Message::ControlIdle, |source| {
+                                        message(Action::Select(tab, source))
+                                    })
+                            })),
+                    )),
+                ));
+            }
         }
         let input = |key, label, field, value: &str| {
             KeyedView::new(
@@ -734,12 +786,14 @@ impl ViewState {
             )
         };
         if attach {
-            fields.push(input(
-                "pid",
-                "Linux process ID",
-                Field::Pid,
-                &self.inputs.pid,
-            ));
+            if self.health_process.is_none() {
+                fields.push(input(
+                    "pid",
+                    "Linux process ID",
+                    Field::Pid,
+                    &self.inputs.pid,
+                ));
+            }
             fields.push(text("attach-note", "Tracing can slow the process and expose sensitive data. Stop or timeout detaches the tracer and leaves the process running. Linux must allow ptrace."));
         } else {
             fields.extend([
@@ -891,4 +945,38 @@ pub(super) fn text(key: &str, value: impl Into<String>) -> KeyedView {
             .text(value.into())
             .text_wrapping(TextWrapping::Wrap),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn health_draft_never_retargets_and_back_discards_the_pid() {
+        let original = Connection {
+            pane: 10,
+            generation: 2,
+        };
+        let reconnected = Connection {
+            generation: 3,
+            ..original
+        };
+        let mut state = ViewState::default();
+        let pid = NonZeroU32::new(42).unwrap();
+        state.pin_process(original, pid, 7);
+        let targets = [Candidate {
+            source: reconnected,
+            label: "reconnected".into(),
+        }];
+        state.open(&targets);
+        state.offer(Some(reconnected));
+        assert!(state.source == Some(original));
+        assert_eq!(state.health_process, Some((pid, 7)));
+        assert_eq!(state.inputs.options().unwrap().target_pid, Some(42));
+        state.back();
+        state.open(&targets);
+        assert!(state.source == Some(reconnected));
+        assert!(state.health_process.is_none());
+        assert!(state.inputs.options().is_err());
+    }
 }
