@@ -61,7 +61,7 @@ try {
     [IO.File]::WriteAllText((Join-Path $State 'approved'), '')
     Click 'Send reviewed request'
     $null = Wait-Until 'first reply with both sources' {
-        (Find-Element 'Checked both sources') -and (Find-Element 'Ask a follow-up' $edit) -and
+        (Find-Element ('Save analysis' + [char]0x2026) $button) -and (Find-Element 'Ask a follow-up' $edit) -and
             !(Find-Element 'Edit terminal text' $button)
     }
 
@@ -81,18 +81,21 @@ try {
     }
     Click 'Remove saved excerpt'
     $null = Wait-Until 'terminal draft survives detaching the saved quote' { (Read-Preview) -ceq 'later output' }
-    Click 'Recent analyses'
-    Set-Field 'Search recent analyses' 'Checked both sources'
-    $entry = Wait-Until 'the previous response is searchable in this tab' {
-        $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
-        $buttons = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ControlTypeProperty, $button)
-        foreach ($row in $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $buttons)) {
-            if ($row.Current.Name -match '^Preview matching reply #\d+$') { return $row.Current.Name }
+    function Open-RecentMatch([string]$Phrase) {
+        Click 'Recent analyses'
+        Set-Field 'Search recent analyses' $Phrase
+        $entry = Wait-Until 'the previous response is searchable in this tab' {
+            $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+            $buttons = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ControlTypeProperty, $button)
+            foreach ($row in $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $buttons)) {
+                if ($row.Current.Name -match '^Preview matching reply #\d+$') { return $row.Current.Name }
+            }
         }
+        Click $entry
     }
-    Click $entry
+    Open-RecentMatch 'Checked both sources'
     Click 'Attach recent reply to first question'
-    $null = Wait-Until 'the earlier reply is the only quoted item' { (Read-Preview) -ceq 'Checked both sources' }
+    $null = Wait-Until 'the earlier reply is the only quoted item' { (Read-Preview).StartsWith('Checked both sources') -and (Read-Preview).EndsWith('Unrelated postscript') }
     Click 'Edit terminal text'
     $null = Wait-Until 'fresh output and question survive switching sources' {
         (Read-Preview) -ceq 'later output' -and
@@ -102,6 +105,16 @@ try {
     $null = Wait-Until 'both local sources can be reviewed before sending' {
         (Find-Element 'Send reviewed request' $button) -and
             ((Get-NativeTextLabels) -like '*Quoted model reply from another recent analysis*Checked both sources*')
+    }
+    Click 'Remove recent reply'
+    Open-RecentMatch 'queue detail'
+    Click 'Quote matching lines'
+    $null = Wait-Until 'the search match is editable with just its neighboring lines' {
+        $quoted = Read-Preview
+        $quoted.Contains('First nearby line') -and $quoted.Contains('Queue detail') -and $quoted.Contains('Fourth nearby line') -and
+            $quoted.Contains('[Earlier text omitted]') -and $quoted.Contains('[Later text omitted]') -and
+            !$quoted.Contains('Previous text') -and !$quoted.Contains('Unrelated postscript') -and
+            !(Find-Element 'Send reviewed request' $button)
     }
 } finally {
     Close-FixtureApp $app

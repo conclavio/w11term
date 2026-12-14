@@ -18,6 +18,9 @@ pub(super) struct Panel {
 struct ResultRow {
     index: usize,
     snippet: String,
+    // Only answer text is available for quoting here. Searches can also
+    // match other fields of the submitted exchange.
+    reply_match: Option<std::ops::Range<usize>>,
 }
 
 impl Panel {
@@ -56,6 +59,9 @@ impl Panel {
                     ResultRow {
                         index: hit.index,
                         snippet: hit.snippet,
+                        reply_match: (hit.part == Some(SavedPart::Reply)
+                            && passage::bounds(hit.text, hit.range.clone()).is_some())
+                        .then_some(hit.range),
                     },
                 );
             }
@@ -80,6 +86,7 @@ pub enum Change {
     Preview(u64),
     Step(bool),
     Attach(u64),
+    QuoteMatch(u64),
     Remove(Option<u64>),
     Confirm(Option<u64>),
 }
@@ -372,6 +379,24 @@ impl PageState {
                 }
                 Detail::Preview(*entry, next, Default::default())
             }
+            (Detail::Preview(entry, index, _), Change::QuoteMatch(id)) if *entry == id => {
+                let Some(range) = panel
+                    .results
+                    .get(&id)
+                    .filter(|row| row.index == *index)
+                    .and_then(|row| row.reply_match.clone())
+                else {
+                    return;
+                };
+                let index = *index;
+                if self.quote_target().is_some()
+                    && let Some(turn) = self.item(id).and_then(|item| item.turns.get(index))
+                    && let Some(recent_reply) = passage::around(&turn.reply.text, range)
+                {
+                    self.stage_excerpt(Attachment::RecentReply { recent_reply });
+                }
+                return;
+            }
             (Detail::Preview(entry, index, _), Change::Attach(id)) if *entry == id => {
                 let index = *index;
                 if self.quote_target().is_some()
@@ -515,6 +540,50 @@ mod tests {
         page.recent_action(panel.input.clone(), Change::Filter(String::new()));
         assert!(page.recent_panel.as_ref().unwrap().visible(1));
         assert_eq!(page.recent.len(), 1);
+    }
+
+    #[test]
+    fn recent_passages_follow_the_open_reply_and_exclude_unmatched_or_unsent_text() {
+        let mut page = PageState::default();
+        let long = format!(
+            "private-before {}\na\nb\nneedle[1] 雪\nc\nd\nprivate-after",
+            "y".repeat(openrouter::MAX_INPUT)
+        );
+        page.turns = vec![turn(&long), turn("other answer")];
+        page.question = "unsent question".into();
+        page.switch_away();
+        page.task = Some(Task::Viewport);
+        page.evidence = "visible now".into();
+        page.question = "Compare?".into();
+        let mut panel = Panel::default();
+        for query in ["private question", "private attachment", "other answer"] {
+            panel.filter(query.into(), &page.recent);
+            assert!(panel.results[&1].reply_match.is_none());
+        }
+        panel.filter("NEEDLE[1]".into(), &page.recent);
+        page.recent_panel = Some(Box::new(panel));
+        page.recent_action(ticket(&page), Change::Preview(1));
+        let stale = ticket(&page);
+        page.recent_action(ticket(&page), Change::Step(true));
+        page.recent_action(ticket(&page), Change::QuoteMatch(1));
+        assert!(page.attachment.is_none());
+        page.recent_action(ticket(&page), Change::Step(false));
+        page.recent_action(stale, Change::QuoteMatch(1));
+        page.recent_action(ticket(&page), Change::QuoteMatch(2));
+        assert!(page.attachment.is_none());
+        page.attachment = Some(Attachment::Command("pending".into()));
+        page.recent_action(ticket(&page), Change::QuoteMatch(1));
+        assert_eq!(page.draft_text(), "pending");
+        page.detach();
+        page.recent_action(ticket(&page), Change::QuoteMatch(1));
+        assert!(page.recent_panel.is_none());
+        assert_eq!(
+            page.draft_text(),
+            "[Excerpt from lines 2–6]\r[Earlier text omitted]\ra\rb\rneedle[1] 雪\rc\rd\r[Later text omitted]"
+        );
+        assert_eq!(page.evidence, "visible now");
+        assert_eq!(page.question, "Compare?");
+        assert_eq!(page.recent[0].turns[0].reply.text, long);
     }
 
     #[test]

@@ -84,7 +84,7 @@ fn native_webui_initial_quote_keeps_only_reviewed_sources() {
         }
         respond(
             client,
-            json!({"choices":[{"message":{"content":"Checked both sources"}}]}),
+            json!({"choices":[{"message":{"content":"Checked both sources\n\nPrevious text\nFirst nearby line\nSecond nearby line\nQueue detail\nThird nearby line\nFourth nearby line\nUnrelated postscript"}}]}),
         );
     });
     super::super::drive_gui("webui-first-question-ui.ps1", dir.path());
