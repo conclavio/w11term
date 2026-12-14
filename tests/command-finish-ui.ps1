@@ -236,6 +236,9 @@ try {
         Where-Object kind -CEQ 'command-finished' | Select-Object -Last 1
     if ($completion.data.duration_ms -lt 10000) { throw 'The automatic alert must report the elapsed time' }
     Wait-Focus $local
+    if ((Read-ActiveShellPid 'shell-after-timed-command') -ne $shellPid) {
+        throw 'The timed command alert interrupted the existing PowerShell session'
+    }
     Visit-Notification 'exit code 23'
     Run-Palette 'Notify for long commands: On'
 
