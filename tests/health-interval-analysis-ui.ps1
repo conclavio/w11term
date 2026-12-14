@@ -74,4 +74,50 @@ try {
     $null = Wait-Until 'answered without acquiring a live shell' {
         (Find-Element 'Interval comparison received') -and !(Find-Element 'Attach latest command output' $button)
     }
+    $minus = [char]0x2212
+    $arrow = [char]0x2192
+    $compare = "Attach interval comparison${dot}${minus}10 s ${arrow} Latest"
+    $earlier = "Attach selected interval${dot}${minus}10 s"
+    Click $compare
+    $null = Wait-Until 'a comparison can be staged and removed without sending' {
+        (Get-Draft) -like '*Change +85 pp*' -and (Find-Element 'Compare intervals' $button)
+    }
+    Click 'Remove Health interval'
+    Click 'Clear interval baseline'
+    Select-NativeComboItem $selector ("5 s before latest" + $dot + 'No sample') -Close
+    $null = Wait-Until 'a gap has no interval attachment' {
+        (Find-Element 'No readings were recorded in this interval.') -and
+            !(Find-Element "Attach selected interval${dot}${minus}5 s" $button)
+    }
+    Set-Field 'Ask a follow-up' 'How does the earlier sample compare?'
+    Click 'Review follow-up'
+    $null = Wait-Until 'plain follow-up is ready' { Find-Element 'Send reviewed request' $button }
+    Select-NativeComboItem $selector ("10 s before latest" + $dot + (Local-Stamp '2026-01-01T00:07:30Z')) -Close
+    Click $earlier
+    $null = Wait-Until 'the earlier sample keeps the question and revokes prior approval' {
+        $text = Get-Draft
+        $question = Find-Element 'Ask a follow-up' $edit
+        $text -and $text.Contains("Total CPU${dot}0%") -and $text.Contains("CPU 1${dot}0%${dot}On chart") -and
+            $text -notmatch 'Pinned baseline|private|2026-01' -and $question -and
+            $question.GetCurrentPattern($value).Current.Value -ceq 'How does the earlier sample compare?' -and
+            !(Find-Element $earlier $button) -and !(Find-Element 'Send reviewed request' $button)
+    }
+    Select-NativeComboItem $selector ('Latest' + $dot + (Local-Stamp '2026-01-01T00:07:40Z')) -Close
+    $null = Wait-Until 'selection changes leave the attachment frozen' {
+        (Find-Element "Total CPU${dot}85%") -and (Get-Draft).Contains("Total CPU${dot}0%")
+    }
+    Click 'Review follow-up'
+    $null = Wait-Until 'review of both intervals is ready' { Find-Element 'Send reviewed request' $button }
+    [IO.File]::WriteAllText((Join-Path $State 'approved-follow-up'), 'yes')
+    Click 'Send reviewed request'
+    $latest = "Attach selected interval${dot}Latest"
+    $null = Wait-Until 'the conversation continues with the original report' {
+        (Find-Element 'Earlier interval received') -and (Find-Element $latest $button)
+    }
+    $null = Control @('open-diagnostic','--window',"$windowId",'--kind','health-history','--file',(Join-Path $State 'private-health.json'))
+    Set-NativeExpansion 'Inspect interval' $true
+    $null = Wait-Until 'reopening the same file cannot redirect a conversation' {
+        (Find-Element 'Earlier interval received') -and (Find-Element "Total CPU${dot}85%") -and
+            !(Find-Element $latest $button)
+    }
 } finally { Close-FixtureApp $app }

@@ -18,6 +18,7 @@ mod citations;
 mod command;
 mod context;
 mod find;
+mod health_interval;
 mod library;
 mod link;
 mod logs;
@@ -70,6 +71,7 @@ pub enum Action {
     ShowReport(TabId, u64, usize),
     InspectCitation(citations::Target),
     AttachSample(performance::SampleTarget),
+    AttachInterval(health_interval::Target),
     AttachLog(logs::Target),
     TrimLog(TabId, logs::Trim),
     InspectLog(logs::Citation),
@@ -235,6 +237,7 @@ impl ModelPicker {
 enum Evidence {
     Saved,
     Report(std::sync::Weak<TriageReport>, String),
+    Interval(std::sync::Weak<()>, String),
     LogEntry {
         view: u64,
         pane: Option<(u64, u64)>,
@@ -269,6 +272,7 @@ impl Evidence {
             Self::Text(text)
             | Self::LogEntry { text, .. }
             | Self::Report(_, text)
+            | Self::Interval(_, text)
             | Self::Command { text, .. }
             | Self::Comparison { text, .. }
             | Self::FromTab { text, .. } => Ok(text),
@@ -398,6 +402,7 @@ pub(super) struct PageState {
     created_chat: Option<Arc<openrouter::webui::CreatedChat>>,
     saved_origin: Option<openrouter::saved::Origin>,
     report: std::sync::Weak<TriageReport>,
+    health_history: std::sync::Weak<()>,
     log_source: Option<u64>,
     output_source: Option<output::Source>,
     alternate: Option<Box<source::Draft>>,
@@ -805,10 +810,15 @@ impl TerminalApp {
 
     pub(super) fn review_health_interval_with_openrouter(
         &mut self,
+        visit: &Arc<()>,
         evidence: String,
         ctx: &ComponentContext<Self>,
     ) {
-        self.show_openrouter(Task::HealthInterval, Evidence::Text(evidence), ctx);
+        self.show_openrouter(
+            Task::HealthInterval,
+            Evidence::Interval(Arc::downgrade(visit), evidence),
+            ctx,
+        );
     }
 
     fn show_openrouter(
@@ -888,6 +898,10 @@ impl TerminalApp {
         page.source_tab = match &mut evidence {
             Evidence::LogEntry { view, .. } => {
                 page.log_source = Some(*view);
+                None
+            }
+            Evidence::Interval(visit, _) => {
+                page.health_history = std::mem::take(visit);
                 None
             }
             Evidence::Report(report, _) => {
@@ -1056,6 +1070,10 @@ impl TerminalApp {
             }
             Action::AttachLog(target) => {
                 self.attach_log_entry(*target);
+                return;
+            }
+            Action::AttachInterval(target) => {
+                self.attach_health_interval(*target);
                 return;
             }
             Action::AttachSample(target) => {
@@ -2022,6 +2040,7 @@ impl PageState {
                 Attachment::Saved { .. }
                 | Attachment::LogEntry { .. }
                 | Attachment::RecentReply { .. }
+                | Attachment::HealthInterval { .. }
                 | Attachment::TriageSample { .. } => attachment.label(),
                 Attachment::Command(_) => "Explain completed command output",
             };
@@ -2060,6 +2079,7 @@ impl PageState {
                 Attachment::Saved { .. } => "Remove saved excerpt",
                 Attachment::RecentReply { .. } => "Remove recent reply",
                 Attachment::TriageSample { .. } => "Remove triage sample",
+                Attachment::HealthInterval { .. } => "Remove Health interval",
                 _ => "Remove attached output",
             };
             fields.push(KeyedView::new(
@@ -2810,6 +2830,9 @@ impl PageState {
         );
         self.citation_fields(id, app, ctx, &mut fields);
         self.evidence_fields(id, app, ctx, idle, &mut fields);
+        if let Some(target) = app.interval_attachment_target() {
+            fields.push(target.button(ctx));
+        }
         if let Some(target) = app.log_attachment_target() {
             fields.push(target.button(ctx));
         }

@@ -38,6 +38,10 @@ impl PageState {
                 "Review selected text",
                 "How does this selection relate to the issue? Point out which details matter and why.",
             ),
+            Attachment::HealthInterval { .. } => (
+                "Compare intervals",
+                "Compare these readings with the earlier intervals. Which changes stand out, and what evidence would help distinguish a brief spike from persistent load?",
+            ),
             Attachment::TriageSample { .. } => (
                 "Review sample",
                 "Compare this sample with the earlier measurements. Which changes matter for the issue, and why?",
@@ -520,6 +524,12 @@ mod tests {
                     log_entry: "untrusted".into(),
                 },
                 "Review log entry",
+            ),
+            (
+                Attachment::HealthInterval {
+                    health_interval: "untrusted".into(),
+                },
+                "Compare intervals",
             ),
             (
                 Attachment::TriageSample {

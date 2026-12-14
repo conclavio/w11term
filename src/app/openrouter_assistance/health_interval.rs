@@ -1,0 +1,90 @@
+//! A Health conversation follows one open history. The link never goes into
+//! a saved transcript. Each attachment contains only the reviewed readings.
+use super::*;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Target {
+    tab: TabId,
+    sequence: u64,
+    turns: usize,
+    selection: health::IntervalReview,
+}
+
+impl Target {
+    pub(super) fn button(self, ctx: &ViewContext<TerminalApp>) -> KeyedView {
+        let label = self.selection.attachment_label();
+        KeyedView::new(
+            "attach-interval",
+            Button::new()
+                .horizontal_alignment(HorizontalAlignment::Left)
+                .automation_name(&label)
+                .on_click(ctx.callback(move |_| message(Action::AttachInterval(self))))
+                .content(label),
+        )
+    }
+}
+
+impl TerminalApp {
+    fn interval_attachment(&self) -> Option<(Target, Arc<()>)> {
+        let Page::OpenRouter(page) = &self.tabs.active()?.page else {
+            return None;
+        };
+        if page.task != Some(Task::HealthInterval)
+            || !page.conversation_visible()
+            || !page.can_attach()
+        {
+            return None;
+        }
+        let visit = page.health_history.upgrade()?;
+        let selection = self.selected_health_interval(&visit)?;
+        Some((
+            Target {
+                tab: self.tabs.active_id()?,
+                sequence: page.sequence,
+                turns: page.turns.len(),
+                selection,
+            },
+            visit,
+        ))
+    }
+
+    pub(super) fn interval_attachment_target(&self) -> Option<Target> {
+        self.interval_attachment().map(|(target, _)| target)
+    }
+
+    pub(super) fn attach_health_interval(&mut self, target: Target) {
+        if let Some((current, visit)) = self.interval_attachment()
+            && current == target
+            && let Some(health_interval) = self.health_interval_evidence(&visit, target.selection)
+            && let Some(page) = self.openrouter_page(target.tab)
+        {
+            page.stage_excerpt(Attachment::HealthInterval { health_interval });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_recent_analyses_retain_the_link_and_they_do_not_keep_the_history_alive() {
+        let visit = Arc::new(());
+        let mut page = PageState::default();
+        page.task = Some(Task::HealthInterval);
+        page.health_history = Arc::downgrade(&visit);
+        page.question = "Compare these intervals".into();
+        page.stage_excerpt(Attachment::HealthInterval {
+            health_interval: "CPU 1 · 49%".into(),
+        });
+        page.switch_away();
+        assert!(page.health_history.upgrade().is_none());
+        page.resume(page.sequence);
+        assert!(Arc::ptr_eq(&page.health_history.upgrade().unwrap(), &visit));
+        assert_eq!(page.attachment.as_deref(), Some("CPU 1 · 49%"));
+        assert_eq!(page.question, "Compare these intervals");
+        drop(visit);
+        assert!(page.health_history.upgrade().is_none());
+        assert_eq!(page.attachment.as_deref(), Some("CPU 1 · 49%"));
+    }
+}

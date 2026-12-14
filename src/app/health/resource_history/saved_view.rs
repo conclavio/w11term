@@ -335,10 +335,27 @@ pub struct Inspection {
     changes_only: bool,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct IntervalReview {
     inspection: Inspection,
     sources: timeline::Sources,
+}
+
+impl IntervalReview {
+    pub(in crate::app) fn attachment_label(self) -> String {
+        let offset = |index: usize| match (SLOTS - 1 - index) as u64 * POLL.as_secs() {
+            0 => "Latest".to_owned(),
+            age => format!("−{age} s"),
+        };
+        let selected = offset(self.inspection.selected);
+        match self.inspection.baseline {
+            None => format!("Attach selected interval · {selected}"),
+            Some(index) => format!(
+                "Attach interval comparison · {} → {selected}",
+                offset(index)
+            ),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -753,33 +770,73 @@ impl TerminalApp {
         }
     }
 
+    fn reviewable_history(&self, expected: &Arc<()>) -> Option<(&Loaded, IntervalReview)> {
+        let Some(saved::ViewState::History(State::Ready {
+            visit,
+            loaded,
+            expanded,
+            inspection,
+            baseline_picker: None,
+            ..
+        })) = &self.health.saved
+        else {
+            return None;
+        };
+        if !self.health.open
+            || self.export.pending.is_some()
+            || !Arc::ptr_eq(visit, expected)
+            || !expanded[0]
+            || loaded
+                .doc
+                .window
+                .intervals()
+                .nth(inspection.selected)?
+                .1
+                .is_none()
+        {
+            return None;
+        }
+        Some((
+            loaded,
+            IntervalReview {
+                inspection: *inspection,
+                sources: loaded.sources,
+            },
+        ))
+    }
+
+    pub(in crate::app) fn selected_health_interval(
+        &self,
+        expected: &Arc<()>,
+    ) -> Option<IntervalReview> {
+        self.reviewable_history(expected).map(|(_, review)| review)
+    }
+
+    pub(in crate::app) fn health_interval_evidence(
+        &self,
+        expected: &Arc<()>,
+        offered: IntervalReview,
+    ) -> Option<String> {
+        let (loaded, current) = self.reviewable_history(expected)?;
+        if offered != current {
+            return None;
+        }
+        interval::review_evidence(
+            &loaded.doc.window,
+            current.inspection,
+            loaded.doc.stale,
+            loaded.charted(),
+        )
+    }
+
     pub(in crate::app::health) fn review_saved_health_interval(
         &mut self,
         expected: &Arc<()>,
         offered: IntervalReview,
         ctx: &ComponentContext<Self>,
     ) {
-        if self.health.open
-            && let Some(saved::ViewState::History(State::Ready {
-                visit,
-                loaded,
-                expanded,
-                inspection,
-                baseline_picker: None,
-                ..
-            })) = &self.health.saved
-            && Arc::ptr_eq(visit, expected)
-            && expanded[0]
-            && *inspection == offered.inspection
-            && loaded.sources == offered.sources
-            && let Some(text) = interval::review_evidence(
-                &loaded.doc.window,
-                *inspection,
-                loaded.doc.stale,
-                loaded.charted(),
-            )
-        {
-            self.review_health_interval_with_openrouter(text, ctx);
+        if let Some(text) = self.health_interval_evidence(expected, offered) {
+            self.review_health_interval_with_openrouter(expected, text, ctx);
         }
     }
 

@@ -58,6 +58,7 @@ fn native_health_interval_review_freezes_only_the_chosen_measurements() {
     )
     .unwrap();
     let approval = dir.join("approved");
+    let approved_follow_up = dir.join("approved-follow-up");
     let server = std::thread::spawn(move || {
         let (mut client, _) = listener.accept().unwrap();
         assert!(approval.is_file(), "Request reached provider before review");
@@ -90,6 +91,51 @@ fn native_health_interval_review_freezes_only_the_chosen_measurements() {
         );
         let reply =
             json!({"choices":[{"message":{"content":"Interval comparison received"}}]}).to_string();
+        write!(client,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len()).unwrap();
+        drop(client);
+
+        let (mut client, _) = listener.accept().unwrap();
+        assert!(approved_follow_up.is_file(), "Unreviewed follow-up");
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let (method, _, body) = receive(&mut client);
+        assert_eq!(method, "POST /api/v1/chat/completions HTTP/1.1");
+        let next: Value = serde_json::from_slice(&body).unwrap();
+        let turns = next["messages"].as_array().unwrap();
+        assert_eq!(turns.len(), 6);
+        assert_eq!(&turns[..3], &messages[..]);
+        assert_eq!(
+            turns[3],
+            json!({"role":"assistant","content":"Interval comparison received"})
+        );
+        let extra = turns[4]["content"].as_str().unwrap();
+        assert_eq!(turns[4]["role"], "user");
+        for expected in [
+            "same SSH Health history",
+            "Never match devices by alias",
+            "Selected · 10 s before latest",
+            "Total CPU · 0%",
+            "CPU 1 · 0% · On chart",
+            "Interface 1",
+        ] {
+            assert!(extra.contains(expected), "{extra}");
+        }
+        for hidden in [
+            "private",
+            "2026-01",
+            "2345",
+            "Before · Pinned",
+            "Total CPU · 85%",
+        ] {
+            assert!(!extra.contains(hidden), "{extra}");
+        }
+        assert_eq!(
+            turns[5],
+            json!({"role":"user","content":"How does the earlier sample compare?"})
+        );
+        let reply =
+            json!({"choices":[{"message":{"content":"Earlier interval received"}}]}).to_string();
         write!(client,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len()).unwrap();
     });
     super::super::drive_gui("health-interval-analysis-ui.ps1", dir);

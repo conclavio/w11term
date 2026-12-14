@@ -4577,7 +4577,11 @@ In a saved SSH Health history or recording, expand **Inspect interval** and sele
 
 The excerpt includes interval offsets, peak readings, observed OOM kill increases and a warning for stale history. It shows up to eight logical CPUs, four disks and four interfaces. **On chart** marks the CPU selected in the expanded heatmap, the plotted disk and the plotted interface. Each keeps a place within its category if it has readings that pass the filter. The remaining places go to the highest CPU usage, disk busy percentage and interface receive or transmit rates across both sides.
 
-Disk and interface aliases apply only to this excerpt. The endpoint, file and device names, timestamps and journal entries stay out of the draft. The analysis has no link to a live shell.
+Disk and interface aliases apply only to this excerpt. The endpoint, file and device names, timestamps and journal entries stay out of the draft. The analysis starts without a live shell.
+
+After a reply, select another recorded column and choose **Attach selected interval** in the analysis tab. With a baseline pinned, **Attach interval comparison** shows the baseline and selected offsets in that order. The attachment freezes the readings and filter you chose. Moving the selection afterward leaves the draft alone. Type a question or choose **Compare intervals** for an editable suggestion, review the new request and send it. **Remove Health interval** keeps your question. Each excerpt assigns its own device aliases, so two disks labeled *Disk 1* in different excerpts can be different devices.
+
+The attachment action is available while **Inspect interval** is expanded in the original report and the selection has measurements. **Recent analyses** can restore this link while that report stays open. Reopening a file starts a separate visit. Saved conversations keep the reviewed text only.
 
 In a saved SSH Health watch comparison, choose **Review watch comparison with OpenRouter…** to draft a review of the filtered hosts. The draft uses numbered hosts in the displayed order and includes up to eight, with coverage, outcome changes, and first breach rounds. It adds peak readings when **Show peak increases** is on. The repeat and regression gates still describe the full comparison. SSH identities, snapshot and policy names, and absolute sample timestamps stay in the comparison.
 

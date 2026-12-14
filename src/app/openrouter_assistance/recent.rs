@@ -88,6 +88,7 @@ pub(super) struct Analysis {
     pub(super) destination: provider::Destination,
     pub(super) saved_origin: Option<openrouter::saved::Origin>,
     report: std::sync::Weak<TriageReport>,
+    health_history: std::sync::Weak<()>,
     log_source: Option<u64>,
     output_source: Option<output::Source>,
     comparison: Option<Arc<output::Comparison>>,
@@ -193,6 +194,7 @@ impl PageState {
         self.archive_with(draft);
         self.saved_origin = None;
         self.report = Default::default();
+        self.health_history = Default::default();
         self.log_source = None;
         self.output_source = None;
         self.comparison = None;
@@ -231,6 +233,7 @@ impl PageState {
                 destination: provider::Destination::capture(self),
                 saved_origin: self.saved_origin,
                 report: self.report.clone(),
+                health_history: self.health_history.clone(),
                 log_source: self.log_source,
                 output_source: self.output_source.clone(),
                 comparison: self.comparison.clone(),
@@ -262,6 +265,7 @@ impl PageState {
         self.pane = saved.pane;
         self.linked = saved.linked;
         self.report = saved.report;
+        self.health_history = saved.health_history;
         self.log_source = saved.log_source;
         self.output_source = saved.output_source;
         self.comparison = saved.comparison;
