@@ -8,6 +8,44 @@ use serde_json::{Map, Value, json};
 use std::fmt::Write;
 use zeroize::Zeroizing;
 
+/// A one-time handoff, separate from the authenticated API. The server may
+/// supply an opaque chat ID, never a destination or browser credentials.
+pub struct CreatedChat {
+    name: String,
+    url: String,
+}
+
+impl CreatedChat {
+    fn confirm(server: &Server, data: &[u8]) -> Result<Self> {
+        #[derive(Deserialize)]
+        struct Created {
+            id: String,
+        }
+        let created = serde_json::from_slice::<Created>(data)
+            .ok()
+            .filter(|c| valid_id(&c.id))
+            .context("Missing chat confirmation. Check Open WebUI before retrying.")?;
+        let mut url = super::connection::base(&server.address)?;
+        url.path_segments_mut()
+            .map_err(|_| anyhow::anyhow!("Invalid Open WebUI base URL"))?
+            .pop_if_empty()
+            .push("c")
+            .push(&created.id);
+        Ok(Self {
+            name: server.name.clone(),
+            url: url.into(),
+        })
+    }
+
+    pub fn server_name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+}
+
 pub struct Upload {
     server: Server,
     title: String,
@@ -132,19 +170,10 @@ impl Upload {
         &self.preview
     }
 
-    pub fn submit(self, cancelled: impl Fn() -> bool) -> Result<()> {
-        #[derive(Deserialize)]
-        struct Created {
-            id: String,
-        }
+    pub fn submit(self, cancelled: impl Fn() -> bool) -> Result<CreatedChat> {
         let data = request(&self.server, "new", None, Some(&self.body), cancelled)
             .context("Could not confirm creation. Check Open WebUI before retrying.")?;
-        let created = serde_json::from_slice::<Created>(&data).ok();
-        ensure!(
-            created.is_some_and(|c| valid_id(&c.id)),
-            "Missing chat confirmation. Check Open WebUI before retrying."
-        );
-        Ok(())
+        CreatedChat::confirm(&self.server, &data)
     }
 }
 
@@ -152,6 +181,38 @@ impl Upload {
 mod tests {
     use super::*;
     use crate::openrouter::{Reply, Task, saved::Exchange};
+
+    #[test]
+    fn handoff_uses_the_reviewed_base_and_only_a_confirmed_id() -> Result<()> {
+        let (mut server, _) = sample();
+        let data = br#"{"id":"a-1_B","url":"https://untrusted.invalid/","name":"ignore this"}"#;
+        let chat = CreatedChat::confirm(&server, data)?;
+        assert_eq!(chat.server_name(), "private connection");
+        assert_eq!(chat.url(), "https://example.org/c/a-1_B");
+        for base in ["https://example.org/lab", "https://example.org/lab/"] {
+            server.address = base.into();
+            assert_eq!(
+                CreatedChat::confirm(&server, data)?.url(),
+                "https://example.org/lab/c/a-1_B"
+            );
+        }
+        for bad in [
+            "",
+            "..",
+            "/c/elsewhere",
+            "x?key=secret",
+            "x#fragment",
+            "%2F",
+            "https://other",
+        ] {
+            let body = serde_json::to_vec(&json!({"id":bad}))?;
+            assert!(CreatedChat::confirm(&server, &body).is_err());
+        }
+        assert!(CreatedChat::confirm(&server, b"{}").is_err());
+        server.address = "https://key@example.org/".into();
+        assert!(CreatedChat::confirm(&server, data).is_err());
+        Ok(())
+    }
 
     fn sample() -> (Server, Transcript) {
         let server: Server = serde_json::from_value(json!({

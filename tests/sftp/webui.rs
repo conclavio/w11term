@@ -223,7 +223,7 @@ fn serve_history(listener: TcpListener, root: &Path) {
             }
         }
         let reply = match index {
-            4 => json!({"id":"fresh-chat","title":"Reviewed copy"}),
+            4 => json!({"id":"fresh-chat","title":"Reviewed copy","url":"https://untrusted.invalid/"}),
             0 | 5 => json!([{"id":"untouched","title":"Unrelated history","updated_at":1760000000}]),
             6 => json!({"id":"untouched","chat":{"history":{"currentId":"active","messages":{
                 "u":{"id":"u","parentId":null,"role":"user","content":"private-other"},

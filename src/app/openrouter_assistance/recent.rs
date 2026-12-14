@@ -165,6 +165,7 @@ impl Analysis {
 
 impl PageState {
     pub(super) fn switch_away(&mut self) {
+        self.created_chat = None;
         let alternate = self.take_edited_alternate();
         // Untouched captures can contain secrets. Only retain an initial
         // request when the user has worked on it.

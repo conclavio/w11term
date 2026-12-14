@@ -11,7 +11,7 @@ pub use completions::valid_model;
 pub use connection::{Profile, Server, configured, forget, profile, save, set_preference};
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
-pub use upload::Upload;
+pub use upload::{CreatedChat, Upload};
 
 #[derive(Deserialize)]
 pub struct Title {

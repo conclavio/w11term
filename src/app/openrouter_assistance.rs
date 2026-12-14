@@ -395,6 +395,7 @@ pub(super) struct PageState {
     web: Option<Box<webui::Panel>>,
     expanded: std::collections::BTreeSet<Section>,
     library: library::Panel,
+    created_chat: Option<Arc<openrouter::webui::CreatedChat>>,
     saved_origin: Option<openrouter::saved::Origin>,
     report: std::sync::Weak<TriageReport>,
     log_source: Option<u64>,
@@ -1586,6 +1587,7 @@ impl PageState {
 
     fn begin(&mut self, status: &str, cancellable: bool) -> (Arc<()>, Option<Arc<AtomicBool>>) {
         let ticket = Arc::new(());
+        self.created_chat = None;
         let cancel = cancellable.then(|| Arc::new(AtomicBool::new(false)));
         self.pending = Some(Pending {
             ticket: ticket.clone(),
@@ -2794,6 +2796,9 @@ impl PageState {
             ),
         ];
         let task = self.task.unwrap_or(Task::Draft);
+        if let Some(chat) = &self.created_chat {
+            fields.push(library::handoff(chat, id, ctx));
+        }
         self.settings_fields(id, ctx, idle, &mut fields);
         fields.push(line("purpose", task.purpose()));
         self.answer_fields(

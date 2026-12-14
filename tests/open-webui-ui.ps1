@@ -203,13 +203,22 @@ try {
     }
     Assert-Idle 4
     Click 'Create new Open WebUI chat'
-    $null = Wait-Until 'a new remote chat leaves the local draft untouched' {
+    $destination = "http://127.0.0.1:$env:W11TERM_OPENROUTER_FIXTURE_PORT/local/c/fresh-chat"
+    $null = Wait-Until 'a new chat offers the configured site and leaves the local draft untouched' {
         (Find-Element 'Created a new Open WebUI chat on Lab') -and
+            (Find-Element $destination) -and (Find-Element 'Open chat in browser' $button) -and
             (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -ceq 'unsent-local-draft'
     }
     if (Test-Path -LiteralPath (Join-Path $env:W11TERM_DATA_DIR 'openrouter-analyses.dpapi')) {
         throw 'Remote copy also created a local archive'
     }
+    Assert-Idle 5
+    Click 'Dismiss chat link'
+    $null = Wait-Until 'dismissal removes the browser action without changing the draft' {
+        !(Find-Element $destination) -and !(Find-Element 'Open chat in browser' $button) -and
+            (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -ceq 'unsent-local-draft'
+    }
+    Assert-Idle 5
     Click 'Review follow-up'
     $null = Wait-Until 'existing question reviewed' { Find-Element 'Send reviewed request' $button }
     Click 'Saved analyses'

@@ -46,7 +46,7 @@ fn path() -> Result<PathBuf> {
     Ok(crate::keys::data_dir()?.join("open-webui.dpapi"))
 }
 
-fn base(address: &str) -> Result<Url> {
+pub(super) fn base(address: &str) -> Result<Url> {
     const HELP: &str = "Use the HTTPS server URL without credentials, query or fragment. HTTP is allowed only on 127.0.0.1.";
     ensure!(
         address.len() <= 2048

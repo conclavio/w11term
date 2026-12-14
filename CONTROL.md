@@ -4763,6 +4763,10 @@ The review shows the server URL, name, completed questions, evidence, attachment
 
 **Back** discards the review. **Create new Open WebUI chat** submits that copy once to the displayed connection. It does not update a previous chat, ask a model to respond or save another copy on this PC. The server controls access and retention. If delivery is uncertain, check that server’s history before trying again.
 
+After the server confirms creation, the analysis shows the chat address. **Open in browser** opens that copy in your default browser. The link uses the reviewed server address (including its installation path) and the confirmed chat ID. It contains no API key. Sign in to the same account in your browser if prompted. **Dismiss chat link** hides the confirmation. Either choice keeps your local follow-up intact.
+
+The chat is a snapshot. Later replies in the browser and in w11term stay independent. To bring a reply back, use [Open WebUI history](#read-open-webui-chats). If you enable [Open Terminal](https://docs.openwebui.com/features/open-terminal/) in the browser, it runs in the environment configured there. Opening the link gives it no access to this SSH session.
+
 ### Capture a Linux CPU profile
 
 In the Windows app, select a connected Linux SSH pane and open **More → Diagnostics → CPU flame graph → Capture from SSH**. Enter a PID, duration, frequency, and unwind mode. You can also choose a process under **Busy processes during triage** in the CPU findings. The list ranks processes by their peak reported `pidstat` interval CPU usage. When no positive interval rows are available, it ranks the observed `top` snapshot rows and labels their source. Choosing a process fills in its PID for review on the same SSH connection. [pidstat manual](https://github.com/sysstat/sysstat/blob/master/man/pidstat.in) · [Procps top manual](https://man7.org/linux/man-pages/man1/top.1.html)

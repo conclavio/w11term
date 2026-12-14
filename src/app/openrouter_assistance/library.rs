@@ -1,6 +1,6 @@
 use super::*;
 use w11term::openrouter::saved::{self, Entry, Exchange, Transcript};
-use w11term::openrouter::webui::Upload;
+use w11term::openrouter::webui::{CreatedChat, Upload};
 mod preview;
 mod questions;
 mod search;
@@ -49,6 +49,8 @@ pub enum Action {
     SaveAs,
     ReviewExport,
     Create(Arc<()>),
+    OpenCreated(Arc<CreatedChat>),
+    DismissCreated(Arc<CreatedChat>),
     Filter(String),
     Inside(bool),
     Open(u64),
@@ -73,7 +75,7 @@ pub enum Change {
         Vec<String>,
     ),
     Pins(Vec<openrouter::questions::Pin>, &'static str),
-    Created(String),
+    Created(Arc<CreatedChat>),
     Saved(saved::Origin),
     Offer(Box<saved::Continuation>),
     Updated(saved::Origin),
@@ -85,6 +87,51 @@ pub enum Change {
         updated: saved::Origin,
         index: usize,
     },
+}
+
+pub(super) fn handoff(
+    chat: &Arc<CreatedChat>,
+    id: TabId,
+    ctx: &ViewContext<TerminalApp>,
+) -> KeyedView {
+    let open = chat.clone();
+    let dismiss = chat.clone();
+    let name = approval_text_preview(chat.server_name(), 64);
+    KeyedView::new(
+        "created-chat",
+        Grid::new()
+            .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
+            .column_spacing(8.0)
+            .children((
+                StackPanel::new().spacing(3.0).children((
+                    TextBlock::new()
+                        .text(format!("Created a new Open WebUI chat on {name}"))
+                        .text_wrapping(TextWrapping::Wrap),
+                    TextBlock::new()
+                        .text(chat.url())
+                        .text_wrapping(TextWrapping::Wrap)
+                        .opacity(0.75),
+                )),
+                Button::new()
+                    .grid_column(1)
+                    .automation_name("Open chat in browser")
+                    .on_click(ctx.callback(move |_| event(id, Action::OpenCreated(open.clone()))))
+                    .content("Open in browser"),
+                Border::new().grid_column(2).content(
+                    title_tools::button("Dismiss chat link")
+                        .on_click(
+                            ctx.callback(move |_| {
+                                event(id, Action::DismissCreated(dismiss.clone()))
+                            }),
+                        )
+                        .content(
+                            FontIcon::new()
+                                .glyph("\u{e711}")
+                                .tooltip_with(title_tools::below("Dismiss chat link")),
+                        ),
+                ),
+            )),
+    )
 }
 
 fn event(id: TabId, action: Action) -> Message {
@@ -227,9 +274,9 @@ impl PageState {
                     ticket: Arc::new(()),
                 };
             }
-            Change::Created(name) => {
+            Change::Created(chat) => {
                 self.library = Panel::Closed;
-                self.status = Some(format!("Created a new Open WebUI chat on {name}"));
+                self.created_chat = Some(chat);
             }
             Change::Offer(plan) => {
                 self.library = Panel::Update {
@@ -312,6 +359,18 @@ impl PageState {
         match (&mut self.library, action) {
             (_, Action::Attach(position, part)) => self.attach_saved(position, part),
             (_, Action::QuoteMatch(position, ticket)) => self.quote_saved_match(position, &ticket),
+            (Panel::Closed, Action::OpenCreated(chat)) => {
+                if self
+                    .created_chat
+                    .as_ref()
+                    .is_some_and(|shown| Arc::ptr_eq(shown, &chat))
+                {
+                    TerminalApp::open_link(chat.url());
+                }
+            }
+            (Panel::Closed, Action::DismissCreated(chat)) => {
+                self.created_chat.take_if(|shown| Arc::ptr_eq(shown, &chat));
+            }
             (Panel::Closed, Action::OpenQuestions(sequence, count)) => {
                 self.open_questions(id, sequence, count, ctx)
             }
@@ -374,9 +433,8 @@ impl PageState {
                 self.library = Panel::Name(upload.title().into());
                 let (ticket, _) = self.begin("Creating a new Open WebUI chat…", false);
                 run(ctx, id, ticket, move |stopped| {
-                    let name = approval_text_preview(&upload.server().name, 64);
-                    upload.submit(stopped)?;
-                    Ok(Outcome::Library(Change::Created(name)))
+                    let chat = upload.submit(stopped)?;
+                    Ok(Outcome::Library(Change::Created(Arc::new(chat))))
                 });
             }
             (Panel::Export { upload, .. }, Action::Cancel) => {
