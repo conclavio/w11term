@@ -23,6 +23,7 @@ pub struct Pair {
     comparison: Comparison,
     expanded: BTreeSet<&'static str>,
     changes_only: bool,
+    revision: Arc<()>,
 }
 
 impl Pair {
@@ -42,6 +43,7 @@ impl Pair {
             comparison,
             expanded,
             changes_only: false,
+            revision: Arc::new(()),
         })
     }
 
@@ -56,6 +58,10 @@ impl Pair {
         self.comparison.archive()
     }
 
+    pub(super) fn analysis(&self, revision: &Arc<()>) -> Option<String> {
+        Arc::ptr_eq(&self.revision, revision).then(|| self.comparison.analysis(self.changes_only))
+    }
+
     pub(super) fn update(&mut self, action: Action) -> bool {
         match action {
             Action::Expand(section, true) => {
@@ -64,12 +70,18 @@ impl Pair {
             Action::Expand(section, false) => {
                 self.expanded.remove(section);
             }
-            Action::ChangesOnly(value) => self.changes_only = value,
+            Action::ChangesOnly(value) => {
+                if value != self.changes_only {
+                    self.revision = Arc::new(());
+                    self.changes_only = value;
+                }
+            }
             Action::Swap => {
                 if let Source::Files(paths) = &mut self.source {
                     paths.swap(0, 1);
                 }
                 self.comparison.swap();
+                self.revision = Arc::new(());
                 return true;
             }
         }
@@ -109,7 +121,12 @@ impl Pair {
             ))
     }
 
-    pub(super) fn view(&self, visit: &Arc<()>, ctx: &ViewContext<TerminalApp>) -> View {
+    pub(super) fn view(
+        &self,
+        visit: &Arc<()>,
+        export_idle: bool,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> View {
         let change_visit = visit.clone();
         let sources = match &self.source {
             Source::Files(paths) => paths.each_ref().map(|path| path.to_string_lossy()),
@@ -143,18 +160,36 @@ impl Pair {
                 caption("Different recorded SSH endpoints or process identities"),
             ));
         }
+        let target = visit.clone();
+        let revision = self.revision.clone();
+        let review = saved::comparison_button(
+            "Review memory comparison with OpenRouter…",
+            "\u{e8f2}",
+            export_idle,
+            ctx.callback(move |_| {
+                dispatch(super::Action::ReviewComparison(
+                    target.clone(),
+                    revision.clone(),
+                ))
+            }),
+        );
         rows.push(KeyedView::new(
             "changes-only",
-            CheckBox::new()
-                .automation_name(CHANGES_ONLY)
-                .is_checked(self.changes_only)
-                .on_is_checked_changed(ctx.callback(move |checked| {
-                    dispatch(super::Action::Compare(
-                        change_visit.clone(),
-                        Action::ChangesOnly(checked),
-                    ))
-                }))
-                .content(CHANGES_ONLY),
+            Grid::new()
+                .columns([GridLength::STAR, GridLength::Auto])
+                .children((
+                    CheckBox::new()
+                        .automation_name(CHANGES_ONLY)
+                        .is_checked(self.changes_only)
+                        .on_is_checked_changed(ctx.callback(move |checked| {
+                            dispatch(super::Action::Compare(
+                                change_visit.clone(),
+                                Action::ChangesOnly(checked),
+                            ))
+                        }))
+                        .content(CHANGES_ONLY),
+                    Border::new().grid_column(1).content(review),
+                )),
         ));
         let first_section = rows.len();
         for section in &self.comparison.sections {

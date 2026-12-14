@@ -37,7 +37,19 @@ async fn native_process_memory_analysis_omits_paths_and_process_identity() {
             "endpoint":{"host":"private-host","user":"private-user","port":2222},
             "process":{"pid":91827,"start_time_ticks":51923},
             "sampled_at":"2025-04-05T12:00:00Z","stale":true,
-            "reading":"w11term-health-process-memory-v1\nVmRSS\t512\nPss\t0\nend\n",
+            "reading":"w11term-health-process-memory-v1\nVmRSS\t512\nPss\t0\nVmSwap\t0\nend\n",
+        })
+        .to_string(),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("private-second.json"),
+        json!({
+            "kind":"w11term-ssh-process-memory","schema_version":1,
+            "endpoint":{"host":"other-host","user":"other-user","port":22},
+            "process":{"pid":17773,"start_time_ticks":53553},
+            "sampled_at":"2025-04-05T12:00:15Z","stale":false,
+            "reading":"w11term-health-process-memory-v1\nVmRSS\t1024\nVmSwap\t0\nend\n",
         })
         .to_string(),
     )

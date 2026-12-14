@@ -20,6 +20,7 @@ pub enum Action {
     Loaded(Arc<()>, Result<Option<Box<Loaded>>, String>),
     Expand(Arc<()>, MemorySection, bool),
     ReviewMemory(Arc<()>),
+    ReviewComparison(Arc<()>, Arc<()>),
     ExpandGroups(Arc<()>, bool),
     SelectSample(Arc<()>, usize),
     Compare(Arc<()>, compare::Action),
@@ -215,7 +216,7 @@ impl State {
                 }
                 Loaded::Pair(pair) => {
                     actions = Some(pair.actions(visit, export_idle, ctx));
-                    pair.view(visit, ctx)
+                    pair.view(visit, export_idle, ctx)
                 }
                 Loaded::History(history) => history.view(visit, ctx),
                 Loaded::HistoryPair(pair) => {
@@ -434,6 +435,15 @@ impl TerminalApp {
                 if Arc::ptr_eq(active, &visit) =>
             {
                 history.select(index);
+            }
+            (Action::ReviewComparison(visit, revision), Loaded::Pair(pair))
+                if self.health.open
+                    && self.export.pending.is_none()
+                    && Arc::ptr_eq(active, &visit) =>
+            {
+                if let Some(text) = pair.analysis(&revision) {
+                    self.review_memory_comparison(text, ctx);
+                }
             }
             (Action::Compare(visit, action), Loaded::Pair(pair)) if Arc::ptr_eq(active, &visit) => {
                 if pair.update(action)

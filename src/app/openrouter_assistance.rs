@@ -920,6 +920,12 @@ impl TerminalApp {
         }
     }
 
+    pub(super) fn review_memory_comparison(&mut self, text: String, ctx: &ComponentContext<Self>) {
+        if self.can_start_detached_analysis() {
+            self.show_openrouter(Task::ProcessMemoryComparison, Evidence::Text(text), ctx);
+        }
+    }
+
     pub(super) fn review_process_memory(&mut self, sample: String, ctx: &ComponentContext<Self>) {
         if self.can_start_detached_analysis() {
             self.show_openrouter(Task::ProcessMemory, Evidence::Text(sample), ctx);
@@ -2481,6 +2487,7 @@ impl PageState {
             Task::WebChat => return self.quoted_chat_label(),
             Task::ManualExample => "Explain a manual example",
             Task::ProcessMemory => "Review process memory",
+            Task::ProcessMemoryComparison => "Compare process memory",
             Task::CommandOutput => "Explain completed command output",
             Task::CommandComparison => "Review command output differences",
             Task::Draft => "Describe the Bash task",

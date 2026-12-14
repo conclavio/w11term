@@ -52,6 +52,30 @@ try {
             $text -notmatch 'private-|91827|51923|2025-04-05|4194304' -and
             !(Find-Element 'Send reviewed request' $button)
     }
+    $other = Join-Path $State 'private-second.json'
+    $null = Control @('open-diagnostic','--window',"$windowId",'--kind','health-process-memory','--file',$file,'--compare-with',$other)
+    $null = Wait-Until 'memory comparison' { Find-Element 'SSH process memory comparison' }
+    (Wait-CheckBox 'Changes only' Off).Toggle()
+    $null = Wait-CheckBox 'Changes only' On
+    Click 'Swap Before and After memory reports'
+    $null = Wait-Until 'swapped comparison' {
+        (Get-NativeTextLabels) -like 'Before 1.0 MiB*After 512.0 KiB*'
+    }
+    Click ('Review memory comparison with OpenRouter' + [char]0x2026)
+    $null = Wait-Until 'comparison respects swapped sides and the filter without paths or identifiers' {
+        $text = Read-AnalysisField $preview
+        $text.Contains('Different endpoint') -and $text.Contains('After is stale') -and
+            $text.Contains('After minus Before = -15000 ms') -and $text.Contains('Changes only') -and
+            $text.Contains('VmRSS = 1048576 B') -and $text.Contains('524288 B (-524288 B)') -and
+            $text.Contains('Pss = unknown') -and $text -notmatch 'private-|other-host|17773|91827|VmSwap|2025-' -and
+            !(Find-Element 'Send reviewed request' $button)
+    }
+    Click 'Review OpenRouter request'
+    Set-NativeExpansion 'Instructions to the model' $true
+    $null = Wait-Until 'comparison has its own review instructions' {
+        (Find-Element 'Send reviewed request' $button) -and
+            ((Get-NativeTextLabels) -like '*Compare the Before and After Linux process memory samples*')
+    }
     if (Test-Path -LiteralPath $env:W11TERM_TEST_COPY_FILE) { throw 'Review wrote to clipboard' }
 } finally {
     Close-FixtureApp $app

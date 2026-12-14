@@ -8,7 +8,7 @@ pub struct Row {
     pub(super) metric: String,
     pub label: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    cgroup_path: Option<CgroupPath>,
+    pub(super) cgroup_path: Option<CgroupPath>,
     pub(super) before: Option<Observation>,
     pub(super) after: Option<Observation>,
     pub(super) delta: Option<Delta>,
