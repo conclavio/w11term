@@ -7,6 +7,8 @@ use w11term::events::CommandLink;
 #[derive(Clone)]
 pub(super) struct Source {
     id: u64,
+    // Zero is the initial command. Positive numbers label follow-up results.
+    ordinal: u32,
     offsets: Arc<BTreeMap<usize, usize>>,
 }
 
@@ -14,18 +16,35 @@ impl Source {
     pub(super) fn new(id: u64, offsets: BTreeMap<usize, usize>) -> Self {
         Self {
             id,
+            ordinal: 0,
             offsets: Arc::new(offsets),
         }
     }
 
-    fn cited(&self, evidence: &str, answer: &str) -> Vec<(usize, usize)> {
-        // Neither extra numbers in model prose nor rows inserted by hand can
-        // link to output outside the original capture window.
-        let mut reviewed = BTreeSet::new();
+    pub(super) fn result(id: u64, ordinal: u32, excerpt: &mut command_history::Excerpt) -> Self {
+        // The u32 label fits in the existing byte budget, even at ten digits.
+        excerpt.text = excerpt
+            .text
+            .replacen("Completed command", &format!("Result {ordinal}"), 1);
+        Self {
+            ordinal,
+            ..Self::new(id, std::mem::take(&mut excerpt.offsets))
+        }
+    }
+
+    // Intersect the original offsets with the approved body once, when the
+    // response arrives. Edits to a draft must never activate new links.
+    fn retain_reviewed(&mut self, evidence: &str) {
+        let label = format!("Result {} · ", self.ordinal);
+        let mut labeled = self.ordinal == 0;
         let mut body = false;
+        let mut reviewed = BTreeSet::new();
         for line in evidence.split(['\r', '\n']) {
-            if line == "Captured output"
-                || line.starts_with("Filtered output excerpts with original line numbers.")
+            if line.starts_with(&label) {
+                labeled = true;
+            } else if labeled
+                && (line == "Captured output"
+                    || line.starts_with("Filtered output excerpts with original line numbers."))
             {
                 body = true;
                 reviewed.clear();
@@ -36,16 +55,22 @@ impl Source {
                 reviewed.insert(number);
             }
         }
-        answer
-            .split("[output:")
-            .skip(1)
-            .filter_map(|part| {
-                let n = citations::number(clip(part, 21).split_once(']')?.0)?;
-                reviewed.remove(&n).then_some((n, *self.offsets.get(&n)?))
-            })
-            .take(8)
-            .collect()
+        Arc::make_mut(&mut self.offsets).retain(|n, _| reviewed.contains(n));
     }
+}
+
+fn references(answer: &str) -> impl Iterator<Item = (u32, usize)> + '_ {
+    answer.split('[').skip(1).filter_map(|part| {
+        let token = clip(part, 40).split_once(']')?.0;
+        if let Some(row) = token.strip_prefix("output:") {
+            return Some((0, citations::number(row)?));
+        }
+        let (result, row) = token.strip_prefix("result:")?.split_once(':')?;
+        Some((
+            citations::number(result)?.try_into().ok()?,
+            citations::number(row)?,
+        ))
+    })
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -55,42 +80,78 @@ pub struct Target {
     turns: usize,
     pane: u64,
     link: CommandLink,
-    pub(super) number: usize,
+    ordinal: u32,
+    number: usize,
     offset: usize,
 }
 
 impl PageState {
+    pub(super) fn commit_output(&mut self) -> Option<Source> {
+        if self.turns.is_empty()
+            && let Some(source) = &mut self.output_source
+        {
+            source.retain_reviewed(&self.evidence);
+        }
+        let mut source = self.staged_output.take()?;
+        let Attachment::Command(text) = self.attachment.as_ref()? else {
+            return None;
+        };
+        // Never recycle a sent result number, even when choosing a subset
+        // of replies. Later answers can still mention discarded results.
+        self.last_result = source.ordinal;
+        source.retain_reviewed(text);
+        Some(source)
+    }
+
+    fn cited_rows(&self, answer: &str) -> impl Iterator<Item = (&Source, usize, usize)> {
+        let initial = self
+            .output_source
+            .iter()
+            .filter(|_| self.task == Some(Task::CommandOutput));
+        let results = self.turns.iter().filter_map(|turn| turn.output.as_ref());
+        let sources = initial
+            .chain(results)
+            .map(|s| (s.ordinal, s))
+            .collect::<BTreeMap<_, _>>();
+        let mut seen = BTreeSet::new();
+        references(answer).filter_map(move |(ordinal, number)| {
+            let source = *sources.get(&ordinal)?;
+            let offset = *source.offsets.get(&number)?;
+            seen.insert((ordinal, number))
+                .then_some((source, number, offset))
+        })
+    }
+
     pub(super) fn output_citations(&self, tab: TabId, app: &TerminalApp) -> Vec<Target> {
-        let (Some(source), Some((pane, generation)), Some(last)) =
-            (&self.output_source, self.pane, self.turns.last())
-        else {
+        let (Some((pane, generation)), Some(last)) = (self.pane, self.turns.last()) else {
             return Vec::new();
         };
-        let link = CommandLink {
-            generation,
-            id: source.id,
-        };
-        if self.task != Some(Task::CommandOutput)
-            || !self.conversation_visible()
-            || !last.reply.text.contains("[output:")
-            || !app
-                .analysis_source(pane, generation)
-                .is_some_and(|(_, frame)| frame.has_command(link))
+        if !self.conversation_visible()
+            || !(last.reply.text.contains("[output:") || last.reply.text.contains("[result:"))
         {
             return Vec::new();
         }
-        source
-            .cited(&self.evidence, &last.reply.text)
-            .into_iter()
-            .map(|(number, offset)| Target {
-                tab,
-                sequence: self.sequence,
-                turns: self.turns.len(),
-                pane,
-                link,
-                number,
-                offset,
+        let Some((_, frame)) = app.analysis_source(pane, generation) else {
+            return Vec::new();
+        };
+        self.cited_rows(&last.reply.text)
+            .filter_map(|(source, number, offset)| {
+                let link = CommandLink {
+                    generation,
+                    id: source.id,
+                };
+                frame.has_command(link).then_some(Target {
+                    tab,
+                    sequence: self.sequence,
+                    turns: self.turns.len(),
+                    pane,
+                    link,
+                    ordinal: source.ordinal,
+                    number,
+                    offset,
+                })
             })
+            .take(8)
             .collect()
     }
 }
@@ -152,6 +213,14 @@ fn nearby(text: &str, number: usize, offset: usize) -> Vec<(usize, String)> {
 }
 
 impl Target {
+    pub(super) fn label(self) -> String {
+        if self.ordinal == 0 {
+            format!("output line {}", self.number)
+        } else {
+            format!("result {} · line {}", self.ordinal, self.number)
+        }
+    }
+
     pub(super) fn view(self, app: &TerminalApp, ctx: &ViewContext<TerminalApp>) -> View {
         let Some((_, frame)) = app.analysis_source(self.pane, self.link.generation) else {
             return View::empty();
@@ -180,7 +249,11 @@ impl Target {
                         .columns([GridLength::STAR, GridLength::Auto])
                         .children((
                             TextBlock::new()
-                                .text(format!("Original output · line {}", self.number))
+                                .text(if self.ordinal == 0 {
+                                    format!("Original output · line {}", self.number)
+                                } else {
+                                    format!("Original {}", self.label())
+                                })
                                 .vertical_alignment(VerticalAlignment::Center),
                             title_tools::button("Hide original output")
                                 .grid_column(1)
@@ -201,12 +274,103 @@ mod tests {
 
     #[test]
     fn links_only_exist_for_supplied_rows_left_in_the_reviewed_body() {
-        let source = Source::new(40, BTreeMap::from([(2, 30), (4, 51), (5, 88)]));
-        let text =
-            "Command line (quoted)\r2: shell\rCaptured output\r3: extra\r4: [redacted]\r5: ok";
-        assert_eq!(source.cited(text, "[output:2] [output:3] [output:05] [output:5] [output:4] [output:5] [log:2] [output:4"),
-            [(5,88), (4,51)]);
-        assert!(source.cited("5: changed", "[output:5]").is_empty());
+        let mut page = PageState::default();
+        page.task = Some(Task::CommandOutput);
+        page.output_source = Some(Source::new(40, BTreeMap::from([(2, 30), (4, 51), (5, 88)])));
+        page.evidence =
+            "Command line (quoted)\r2: shell\rCaptured output\r3: extra\r4: [redacted]\r5: ok"
+                .into();
+        finish(&mut page);
+        assert_eq!(
+            linked(
+                &page,
+                "[output:2] [output:3] [output:05] [output:5] [output:4] [output:5] [log:2] [output:4"
+            ),
+            [(40, 5, 88), (40, 4, 51)]
+        );
+    }
+
+    fn finish(page: &mut PageState) {
+        let (ticket, _) = page.begin("waiting", false);
+        page.finish(
+            ticket,
+            Ok(Outcome::Reply(Reply {
+                text: "answer".into(),
+                model: None,
+                truncated: false,
+                usage: None,
+            })),
+        );
+    }
+
+    fn stage(page: &mut PageState, id: u64) {
+        let mut excerpt = command_history::Excerpt {
+            text: "Completed command · exit 0\nCaptured output\n1: ok\n2: [redacted]".into(),
+            offsets: BTreeMap::from([(1, 0), (2, 3)]),
+        };
+        page.staged_output = Some(Source::result(id, page.last_result + 1, &mut excerpt));
+        page.attachment = Some(Attachment::Command(excerpt.text));
+    }
+
+    fn linked(page: &PageState, text: &str) -> Vec<(u64, usize, usize)> {
+        page.cited_rows(text)
+            .map(|(s, n, offset)| (s.id, n, offset))
+            .collect()
+    }
+
+    #[test]
+    fn results_follow_retained_exchanges_and_never_reuse_a_dropped_number() {
+        let mut page = PageState::default();
+        page.task = Some(Task::Viewport);
+        finish(&mut page);
+        let citations = "[result:2:1] [result:1:2] [result:2:1] [output:1] [result:3:2]";
+        stage(&mut page, 71);
+        assert!(linked(&page, citations).is_empty());
+        page.detach();
+        stage(&mut page, 72);
+        finish(&mut page);
+        stage(&mut page, 73);
+        finish(&mut page);
+        assert_eq!(linked(&page, citations), [(73, 1, 0), (72, 2, 3)]);
+        page.keep_turns(|i| i < 2);
+        assert_eq!(linked(&page, citations), [(72, 2, 3)]);
+        stage(&mut page, 74);
+        assert!(page.draft_text().starts_with("Result 3 · "));
+        page.switch_away();
+        assert_eq!(page.last_result, 0);
+        page.resume(page.sequence);
+        assert_eq!(page.last_result, 2);
+        assert!(page.draft_text().starts_with("Result 3 · "));
+        page.keep_turns(|_| true);
+        finish(&mut page);
+        assert_eq!(linked(&page, citations), [(72, 2, 3), (74, 2, 3)]);
+    }
+
+    #[test]
+    fn changed_labels_unknown_rows_and_cancelled_drafts_are_inert() {
+        let mut page = PageState::default();
+        finish(&mut page);
+        stage(&mut page, 75);
+        let (ticket, _) = page.begin("waiting", true);
+        page.finish(ticket, Err("cancelled".into()));
+        assert_eq!(page.last_result, 0);
+        assert!(linked(&page, "[result:1:1]").is_empty());
+        page.attachment = Some(Attachment::Command(
+            "Result 9 · exit 0\nCaptured output\n1: ok".into(),
+        ));
+        finish(&mut page);
+        stage(&mut page, 76);
+        page.attachment = Some(Attachment::Command(
+            "Result 2 · exit 0\nCaptured output\n2: [redacted]\n3: extra".into(),
+        ));
+        finish(&mut page);
+        assert_eq!(
+            linked(
+                &page,
+                "[result:1:1] [result:2:1] [result:2:3] [result:9:1] [result:0:2] [result:02:2] [result:2:2] [result:2:02] [result:4294967298:2]"
+            ),
+            [(76, 2, 3)]
+        );
     }
 
     #[test]

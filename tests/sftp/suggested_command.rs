@@ -57,11 +57,12 @@ async fn native_suggested_command_requires_approval_and_does_not_press_enter() {
     let suggestion = "~~~text\nlog data\n~~~\n\n~~~bash\nuptime\n~~~\n\n~~~sh\none\ntwo\n~~~";
     let service = std::thread::spawn(move || {
         let earlier = "Earlier output received\n\n~~~bash\nprintf 'unfin";
+        let continuation = "Continuation received\n\n[output:1] [result:1:1] [result:2:2] [result:2:1] [result:4:1] [result:2:2]";
         for (turn, response) in [
             suggestion,
             "Attached result received",
             earlier,
-            "Continuation received",
+            continuation,
             "Snapshot received",
             "Selected exchanges received",
             "Saved quote received",
@@ -100,6 +101,7 @@ async fn native_suggested_command_requires_approval_and_does_not_press_enter() {
                 );
                 let extra = messages[3]["content"].as_str().unwrap();
                 assert!(extra.starts_with("Additional quoted terminal evidence"));
+                assert!(extra.contains("[result:K:N]") && extra.contains("Result 1 · exit 0"));
                 assert!(
                     extra.contains("fixture-operator")
                         && extra.contains("exit 0")
@@ -118,6 +120,7 @@ async fn native_suggested_command_requires_approval_and_does_not_press_enter() {
                     assert!(history_approval.is_file());
                     assert_eq!(messages[5]["content"], "Attached result received");
                     let old = messages[6]["content"].as_str().unwrap();
+                    assert!(old.contains("Result 2 · exit 7"));
                     assert!(old.contains("2: original measurement") && old.contains("exit 7"));
                     assert!(old.contains("Matching lines 1–1 of 1"));
                     assert!(!old.contains("unrelated reference") && !old.contains("out:"));
@@ -138,7 +141,7 @@ async fn native_suggested_command_requires_approval_and_does_not_press_enter() {
             if turn == 4 {
                 assert!(viewport_approval.is_file());
                 let messages = &request["messages"];
-                assert_eq!(messages[10]["content"], "Continuation received");
+                assert_eq!(messages[10]["content"], continuation);
                 let snapshot = messages[11]["content"].as_str().unwrap();
                 assert!(
                     snapshot
@@ -156,6 +159,12 @@ async fn native_suggested_command_requires_approval_and_does_not_press_enter() {
                 assert!(selection_approval.is_file());
                 let messages = request["messages"].as_array().unwrap();
                 assert_eq!(messages.len(), 8);
+                assert!(
+                    messages[3]["content"]
+                        .as_str()
+                        .unwrap()
+                        .contains("Result 2 · exit 7")
+                );
                 assert_eq!(
                     messages[2],
                     json!({"role":"assistant","content":suggestion})

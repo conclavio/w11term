@@ -127,6 +127,7 @@ mod tests {
         page.prefs.model = "first/name".into();
         page.evidence = "evidence".into();
         page.turns.push(Turn {
+            output: None,
             question: String::new(),
             attachment: None,
             reply: Reply {

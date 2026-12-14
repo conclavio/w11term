@@ -324,6 +324,7 @@ mod tests {
         page.attachment = Some(Attachment::Command("unsent capture".into()));
         page.command = Some(Zeroizing::new("unsent command".into()));
         page.turns.push(Turn {
+            output: None,
             question: "asked".into(),
             reply: reply("first answer"),
             attachment: None,

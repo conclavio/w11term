@@ -2362,7 +2362,7 @@ To compare answers, choose **Get a second opinion** beside the latest response. 
 
 Choose **Explain output with OpenRouter…** to review the selected command’s exit status and captured output, even after the command scrolls offscreen. The draft omits the command line, directory report and connection details. Output itself can contain sensitive text. Edit or redact the draft before reviewing and sending. Long captures keep the beginning or the area around your search match plus the final lines, with gaps marked. **Back to command history** returns to the filtered history.
 
-Open **Cited evidence** under a reply to check a numbered command line against the original output. Selecting a reference displays the line and nearby rows locally, including values you redacted before sending. Your draft and command-history filter stay in place. The links work while the original pane retains that command.
+Open **Cited evidence** under a reply to check a numbered output line against the original output. Each completed command attached to a follow-up gets a distinct number. **Result 2 · line 7** means line 7 of the second attached command, even after you remove earlier replies. Selecting a reference displays the line and nearby rows locally, including values you redacted before sending. Your draft and command-history filter stay in place. The links work while the original pane retains that command.
 
 Choose **Save output as text…** to write the selected command’s captured output to a UTF-8 file. It uses the same plain text as **Copy output**, including blank lines, and remains available for a read-only source pane.
 

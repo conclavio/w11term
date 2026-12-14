@@ -477,6 +477,7 @@ mod tests {
         page.pane = Some((3, 7));
         page.question.push_str("compare results");
         page.turns.push(Turn {
+            output: None,
             question: "earlier question".into(),
             attachment: None,
             reply: Reply {

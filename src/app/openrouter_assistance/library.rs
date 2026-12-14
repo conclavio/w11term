@@ -113,6 +113,7 @@ impl PageState {
             .turns
             .into_iter()
             .map(|exchange| Turn {
+                output: None,
                 attachment: exchange.attachment,
                 question: exchange.question,
                 reply: exchange.reply,
@@ -620,6 +621,7 @@ mod tests {
         page.task = Some(Task::Viewport);
         page.evidence = "live".into();
         page.turns.push(Turn {
+            output: None,
             question: String::new(),
             attachment: None,
             reply: Reply {
@@ -686,6 +688,7 @@ mod tests {
         page.evidence = "approved\rtext".into();
         assert!(page.completed().is_none());
         page.turns.push(Turn {
+            output: None,
             question: "What changed?".into(),
             attachment: Some(Attachment::Command("reviewed-output".into())),
             reply: Reply {

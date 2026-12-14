@@ -268,6 +268,7 @@ impl Evidence {
 }
 
 struct Turn {
+    output: Option<output::Source>,
     attachment: Option<Attachment>,
     question: String,
     reply: Reply,
@@ -373,6 +374,8 @@ pub(super) struct PageState {
     report: std::sync::Weak<TriageReport>,
     log_source: Option<u64>,
     output_source: Option<output::Source>,
+    last_result: u32,
+    staged_output: Option<output::Source>,
     output_focus: Option<output::Target>,
     log_trim_menu: RefCell<Option<logs::TrimMenu>>,
     pane: Option<(u64, u64)>,
@@ -1362,9 +1365,13 @@ impl PageState {
         entry: &wezterm_term::CompletedCommand,
         text: Option<command_history::Excerpt>,
     ) -> bool {
-        let Some(command_history::Excerpt { text, .. }) = text else {
+        let Some(mut excerpt) = text else {
             return false;
         };
+        let Some(ordinal) = self.last_result.checked_add(1) else {
+            return false;
+        };
+        self.staged_output = Some(output::Source::result(entry.id, ordinal, &mut excerpt));
         self.review = None;
         self.command = entry
             .command
@@ -1372,7 +1379,7 @@ impl PageState {
             .filter(|s| !s.trim().is_empty())
             .map(|s| Zeroizing::new(display_safe(s)));
         self.attachment = Some(Attachment::Command(
-            text.replace("\r\n", "\r").replace('\n', "\r"),
+            excerpt.text.replace("\r\n", "\r").replace('\n', "\r"),
         ));
         self.status = None;
         true
@@ -1380,6 +1387,7 @@ impl PageState {
 
     fn detach(&mut self) {
         self.staged_review = false;
+        self.staged_output = None;
         self.attachment = None;
         self.review = None;
         self.redaction = None;
@@ -1535,7 +1543,9 @@ impl PageState {
                 }
                 self.input_edited = false;
                 self.show_settings = false;
+                let output = self.commit_output();
                 self.turns.push(Turn {
+                    output,
                     attachment: self.attachment.take().map(Attachment::normalized),
                     formatted: Default::default(),
                     question: std::mem::take(&mut self.question)
@@ -2730,6 +2740,7 @@ mod conversation_tests {
     fn continuation_only_fills_a_blank_follow_up_on_the_same_cut_off_turn() {
         let mut page = PageState::default();
         page.turns.push(Turn {
+            output: None,
             question: String::new(),
             attachment: None,
             reply: Reply {
@@ -2844,6 +2855,7 @@ mod conversation_tests {
         let offer = |p: &PageState| p.follow_up_target(1, (origin, 44));
         assert!(offer(&page).is_none());
         let turn = || Turn {
+            output: None,
             question: String::new(),
             attachment: None,
             reply: Reply {
@@ -2884,6 +2896,7 @@ mod conversation_tests {
         page.pane = Some((10, 20));
         for i in 1..=3 {
             page.turns.push(Turn {
+                output: None,
                 question: format!("question {i}"),
                 attachment: Some(Attachment::Command(format!("result {i}"))),
                 reply: Reply {

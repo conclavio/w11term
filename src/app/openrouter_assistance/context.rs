@@ -176,6 +176,7 @@ impl PageState {
             .enumerate()
             .filter(|(i, _)| keep(*i))
             .map(|(_, turn)| Turn {
+                output: turn.output.clone(),
                 question: turn.question.clone(),
                 reply: turn.reply.clone(),
                 attachment: turn.attachment.clone(),
@@ -183,12 +184,14 @@ impl PageState {
             })
             .collect();
         let attachment = self.attachment.take();
+        let staged_output = self.staged_output.take();
         let staged_review = std::mem::take(&mut self.staged_review);
         let command = self.command.take();
         let redaction = self.redaction.take();
         self.archive();
         self.turns = turns;
         self.attachment = attachment;
+        self.staged_output = staged_output;
         self.staged_review = staged_review;
         self.command = command;
         self.redaction = redaction;
@@ -343,6 +346,7 @@ mod tests {
 
     fn turn(text: &str) -> Turn {
         Turn {
+            output: None,
             question: String::new(),
             attachment: None,
             reply: Reply {

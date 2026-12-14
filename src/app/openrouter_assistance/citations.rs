@@ -161,7 +161,7 @@ impl PageState {
         let mut original = View::empty();
         for target in self.output_citations(id, app) {
             add(
-                format!("output line {}", target.number),
+                target.label(),
                 ctx.callback(move |_| message(Action::InspectOutput(target))),
             );
             if self.output_focus == Some(target) && self.expanded.contains(&Section::Citations) {
@@ -256,6 +256,7 @@ mod tests {
             triage_sample: text.clone(),
         });
         page.turns.push(Turn {
+            output: None,
             question: String::new(),
             attachment: Some(Attachment::RecentReply {
                 recent_reply: text.clone(),

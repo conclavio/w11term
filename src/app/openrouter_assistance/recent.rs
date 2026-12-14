@@ -32,6 +32,7 @@ pub(super) struct Analysis {
     report: std::sync::Weak<TriageReport>,
     log_source: Option<u64>,
     output_source: Option<output::Source>,
+    last_result: u32,
     switched_at: chrono::DateTime<chrono::Local>,
     pub(super) pane: Option<(u64, u64)>,
     reviewed_prompt: Option<w11term::events::PromptToken>,
@@ -44,6 +45,7 @@ pub(super) struct Analysis {
 }
 
 struct Draft {
+    staged_output: Option<output::Source>,
     input_edited: bool,
     staged_review: bool,
     question: String,
@@ -111,6 +113,7 @@ impl PageState {
                 editor.clear_undo();
             }
             Draft {
+                staged_output: self.staged_output.take(),
                 input_edited: std::mem::take(&mut self.input_edited),
                 staged_review: std::mem::take(&mut self.staged_review),
                 question: std::mem::take(&mut self.question),
@@ -123,6 +126,7 @@ impl PageState {
         self.report = Default::default();
         self.log_source = None;
         self.output_source = None;
+        self.last_result = 0;
         self.reviewed_prompt = None;
         self.recent_panel = None;
     }
@@ -153,6 +157,7 @@ impl PageState {
                 report: self.report.clone(),
                 log_source: self.log_source,
                 output_source: self.output_source.clone(),
+                last_result: self.last_result,
                 switched_at: chrono::Local::now(),
                 pane: self.pane,
                 reviewed_prompt: self.reviewed_prompt,
@@ -178,11 +183,13 @@ impl PageState {
         self.report = saved.report;
         self.log_source = saved.log_source;
         self.output_source = saved.output_source;
+        self.last_result = saved.last_result;
         self.reviewed_prompt = saved.reviewed_prompt;
         self.source_tab = saved.source;
         self.evidence = saved.evidence;
         self.turns = saved.turns;
         if let Some(draft) = saved.draft {
+            self.staged_output = draft.staged_output;
             self.input_edited = draft.input_edited;
             self.staged_review = draft.staged_review;
             self.question = draft.question;
@@ -262,6 +269,7 @@ mod tests {
         let mut page = PageState::default();
         let ticket = |page: &PageState| page.recent_panel.as_ref().unwrap().ticket.clone();
         let turn = |text: &str| Turn {
+            output: None,
             question: "private question".into(),
             attachment: Some(Attachment::Command("private attachment".into())),
             reply: Reply {

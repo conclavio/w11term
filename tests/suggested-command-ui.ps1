@@ -215,9 +215,32 @@ try {
     [IO.File]::WriteAllText((Join-Path $State 'continuation-approved'), 'approved')
     Click 'Send reviewed request'
     $null = Wait-Until 'the full reply restores normal follow-ups' {
-        (Find-Element 'Continuation received') -and !(Find-Element 'Review continuation' $button)
+        (Find-Element 'Cited evidence') -and (Find-Element 'Ask a follow-up' $edit) -and
+            !(Find-Element 'Review continuation' $button)
     }
     Set-Field 'Ask a follow-up' 'What changed in the pane?'
+    Set-NativeExpansion 'Cited evidence' $true
+    $sep = ' ' + [char]0xb7 + ' '
+    $firstResult = 'Inspect result 1' + $sep + 'line 1'
+    $secondResult = 'Inspect result 2' + $sep + 'line 2'
+    $null = Wait-Until 'only the supplied original, reviewed command and filtered match are linked' {
+        (Find-Element ('Cited evidence' + $sep + '3')) -and (Find-Element 'Inspect output line 1' $button) -and
+            (Find-Element $firstResult $button) -and (Find-Element $secondResult $button) -and
+            !(Find-Element ('Inspect result 2' + $sep + 'line 1') $button) -and
+            !(Find-Element ('Inspect result 4' + $sep + 'line 1') $button)
+    }
+    Click $firstResult
+    $null = Wait-Until 'the reviewed invocation opens instead of its later repetition' {
+        (Read-NativeDocumentText (Find-Element 'Original command output')) -like '*1  fixture-operator*'
+    }
+    Click $secondResult
+    $null = Wait-Until 'the original match has local context and leaves the next draft intact' {
+        (Read-NativeDocumentText (Find-Element 'Original command output')) -like '*1  unrelated reference*2  original measurement*' -and
+            (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -ceq 'What changed in the pane?' -and
+            !(Find-Element 'Send reviewed request' $button)
+    }
+    Click 'Hide original output'
+    Set-NativeExpansion 'Cited evidence' $false
     Click 'Review follow-up'
     $null = Wait-Until 'review prior to fresh capture' { Find-Element 'Send reviewed request' $button }
     $snapshot = 'Attach visible text from the original pane'
