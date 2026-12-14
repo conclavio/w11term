@@ -199,8 +199,7 @@ impl PageState {
                 let Some(composed) = picker.composed(&self.question) else {
                     return;
                 };
-                self.question = composed;
-                self.review = None;
+                self.edit_question(composed);
                 self.library = Panel::Closed;
                 self.status = Some("Question added to your draft. Review before sending.".into());
                 return;

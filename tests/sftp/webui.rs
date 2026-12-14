@@ -69,7 +69,7 @@ fn native_webui_initial_quote_keeps_only_reviewed_sources() {
         );
         assert_eq!(
             messages[3],
-            json!({"role":"user","content":"Does it still apply?"})
+            json!({"role":"user","content":"Does it still apply? [redacted]"})
         );
         for hidden in [
             "private-host",

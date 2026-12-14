@@ -1742,10 +1742,7 @@ impl PageState {
     }
 
     fn remove_attachment(&mut self, sequence: u64) {
-        if self.sequence != sequence
-            || self.attachment.is_none()
-            || (self.edit_primary && self.redaction_pending())
-        {
+        if self.sequence != sequence || self.attachment.is_none() || self.redaction_pending() {
             return;
         }
         if self.has_initial_quote() {
@@ -1762,7 +1759,7 @@ impl PageState {
     }
 
     fn can_attach(&self) -> bool {
-        !self.turns.is_empty() && self.attachment.is_none()
+        !self.turns.is_empty() && self.attachment.is_none() && !self.redaction_pending()
     }
 
     fn follow_up_target(&self, analysis: TabId, command: CommandTarget) -> Option<FollowUpTarget> {
@@ -2108,8 +2105,7 @@ impl PageState {
             Action::Question(_, sequence, question)
                 if sequence == self.sequence && self.question != question =>
             {
-                self.question = question;
-                self.review = None;
+                self.edit_question(question);
             }
             Action::DismissReviewed(_, sequence, prompt)
                 if self.sequence == sequence
@@ -2146,7 +2142,9 @@ impl PageState {
                 }
                 *text = evidence;
             }
-            Action::Redact(_, sequence, edit) if sequence == self.sequence && self.editable() => {
+            Action::Redact(_, sequence, edit)
+                if sequence == self.sequence && (self.editable() || self.has_question()) =>
+            {
                 self.redact(edit)
             }
             Action::Review(_) | Action::ReviewSuggested(..) if !self.redaction_pending() => {
@@ -2431,7 +2429,7 @@ impl PageState {
             };
             let sequence = self.sequence;
             let remove = Button::new()
-                .is_enabled(idle && !(self.edit_primary && self.redaction_pending()))
+                .is_enabled(idle && !self.redaction_pending())
                 .on_click(ctx.callback(move |_| message(Action::Detach(id, sequence))))
                 .content(label);
             let controls = if self.has_initial_quote() {
@@ -2455,8 +2453,7 @@ impl PageState {
                 remove
             };
             fields.push(KeyedView::new("attach", controls));
-        } else if let Some((pane, generation)) = self.terminal().filter(|_| !self.turns.is_empty())
-        {
+        } else if let Some((pane, generation)) = self.terminal().filter(|_| self.can_attach()) {
             let choose = "Choose output from command history";
             let snapshot = if self.linked.is_some() {
                 "Attach visible text from the linked pane"
@@ -2597,16 +2594,6 @@ impl PageState {
                         ctx.callback(move |text| message(Action::Edit(id, sequence, text))),
                     ),
             ));
-            if let Some(editor) = &self.redaction {
-                fields.push(editor.view(
-                    id,
-                    sequence,
-                    ctx,
-                    self.draft_text(),
-                    idle,
-                    self.relative_log_time(id, app),
-                ));
-            }
         }
     }
 
@@ -2781,9 +2768,8 @@ impl PageState {
         fields: &mut Vec<KeyedView>,
     ) {
         let button = panel_button(id, ctx);
-        let task = self.task.unwrap_or(Task::Draft);
         let suggested = self.suggested_question(self.turns.last());
-        if task != Task::Draft || !self.turns.is_empty() {
+        if self.has_question() {
             let sequence = self.sequence;
             let label = if self.turns.is_empty() {
                 "Question or context (optional)"
@@ -2898,7 +2884,7 @@ impl PageState {
                             Action::Review,
                         )
                     },
-                    if self.editable() {
+                    if self.editable() || self.redaction.is_some() || !self.question.is_empty() {
                         Button::new()
                             .is_enabled(idle)
                             .on_click(ctx.callback(move |_| {
@@ -3266,6 +3252,9 @@ impl PageState {
             fields.push(target.button(ctx));
         }
         self.question_fields(id, ctx, idle, &mut fields);
+        if let Some(editor) = &self.redaction {
+            fields.push(editor.view(id, self, ctx, idle, self.relative_log_time(id, app)));
+        }
         if self.source_tab.is_some() {
             let label = match self.task {
                 Some(Task::SyscallComparison) => "Back to syscall viewer",
@@ -3280,12 +3269,12 @@ impl PageState {
                 ),
             );
         }
-        if self.editable()
-            && (self.redaction.is_some()
-                || self.draft_text().contains("[redacted]")
-                || self.draft_text().contains("ip-"))
+        if self.redaction.is_some()
+            || [self.draft_text(), &self.question]
+                .iter()
+                .any(|text| text.contains("[redacted]") || text.contains("ip-"))
         {
-            fields.push(line("redaction-note","[redacted] hides text. ip-1, ip-2 and similar aliases replace addresses consistently. The model receives this explanation. Check your question for secrets too."));
+            fields.push(line("redaction-note","[redacted] hides text. IP aliases apply within one edit. The model receives this explanation. Check all fields for secrets."));
         }
         self.review_fields(id, ctx, idle, &mut fields);
         if self

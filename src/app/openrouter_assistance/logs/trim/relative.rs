@@ -77,7 +77,10 @@ impl PageState {
         };
         if !self.linked_interval_log(app)
             || !self.conversation_visible()
-            || self.redaction.is_none()
+            || !self
+                .redaction
+                .as_ref()
+                .is_some_and(redaction::Editor::targets_preview)
             || self.redaction_pending()
             || app.reviewed_log_range()?.0 != source.view
         {

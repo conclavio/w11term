@@ -46,6 +46,16 @@ try {
         (Read-Preview).Contains('Check the queue') -and !(Read-Preview).Contains('private-question') -and
             (Find-Element $question $edit).GetCurrentPattern($value).Current.Value -ceq 'Does it still apply?'
     }
+    Set-Field $question 'Does it still apply? private-host'
+    Click ('Redact text' + [char]0x2026)
+    Select-NativeComboItem 'Redact in' 'Question only' -Close
+    Set-Field 'Text to redact' 'private-host'
+    Click 'Replace all'
+    $null = Wait-Until 'the question alone is redacted' {
+        (Find-Element $question $edit).GetCurrentPattern($value).Current.Value -ceq 'Does it still apply? [redacted]' -and
+            (Read-Preview).Contains('Check the queue')
+    }
+    Click 'Done redacting'
     Mask-Value 'queue'
     Click 'Edit terminal text'
     $null = Wait-Until 'untouched pane text' { (Read-Preview) -ceq 'current private-host' }
@@ -65,6 +75,13 @@ try {
             !(Find-Element 'Edit terminal text' $button)
     }
 
+    Set-Field 'Ask a follow-up' 'Why 192.0.2.4?'
+    Click ('Redact text' + [char]0x2026)
+    Click 'Mask IP addresses'
+    $null = Wait-Until 'follow-up masks without another capture' {
+        (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -ceq 'Why ip-1?'
+    }
+    Click 'Done redacting'
     Click ('Save analysis' + [char]0x2026)
     Set-Field 'Analysis name' 'Prior comparison'
     Click 'Save protected copy'
