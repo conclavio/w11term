@@ -36,6 +36,7 @@ pub(super) struct Analysis {
     last_result: u32,
     switched_at: chrono::DateTime<chrono::Local>,
     pub(super) pane: Option<(u64, u64)>,
+    linked: Option<(u64, u64)>,
     reviewed_prompt: Option<w11term::events::PromptToken>,
     id: u64,
     task: Task,
@@ -133,6 +134,8 @@ impl PageState {
         self.comparison = None;
         self.last_result = 0;
         self.reviewed_prompt = None;
+        self.linked = None;
+        self.link_picker = None;
         self.recent_panel = None;
     }
 
@@ -166,6 +169,7 @@ impl PageState {
                 last_result: self.last_result,
                 switched_at: chrono::Local::now(),
                 pane: self.pane,
+                linked: self.linked,
                 reviewed_prompt: self.reviewed_prompt,
                 id: self.sequence,
                 task: self.task.unwrap_or(Task::Draft),
@@ -186,6 +190,7 @@ impl PageState {
         self.switch_away();
         self.task = Some(saved.task);
         self.pane = saved.pane;
+        self.linked = saved.linked;
         self.report = saved.report;
         self.log_source = saved.log_source;
         self.output_source = saved.output_source;

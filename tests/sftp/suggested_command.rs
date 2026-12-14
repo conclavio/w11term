@@ -54,6 +54,7 @@ async fn native_suggested_command_requires_approval_and_does_not_press_enter() {
     let viewport_approval = dir.join("viewport-approved");
     let selection_approval = dir.join("selection-approved");
     let quote_approval = dir.join("quote-approved");
+    let link_approval = dir.join("link-approved");
     let suggestion = "~~~text\nlog data\n~~~\n\n~~~bash\nuptime\n~~~\n\n~~~sh\none\ntwo\n~~~";
     let service = std::thread::spawn(move || {
         let earlier = "Earlier output received\n\n~~~bash\nprintf 'unfin";
@@ -66,6 +67,7 @@ async fn native_suggested_command_requires_approval_and_does_not_press_enter() {
             "Snapshot received",
             "Selected exchanges received",
             "Saved quote received",
+            "Compared results [result:1:1] [result:2:1] [output:1]",
         ]
         .into_iter()
         .enumerate()
@@ -217,6 +219,33 @@ async fn native_suggested_command_requires_approval_and_does_not_press_enter() {
                     "lifetime of the task?",
                 ] {
                     assert!(!request.to_string().contains(omitted), "{omitted}");
+                }
+            }
+            if turn == 7 {
+                assert!(link_approval.is_file());
+                let messages = request["messages"].as_array().unwrap();
+                assert_eq!(messages.len(), 8);
+                assert!(
+                    messages[3]["content"]
+                        .as_str()
+                        .unwrap()
+                        .contains("Result 1 · exit 0")
+                );
+                assert_eq!(messages[5]["content"], "Attached result received");
+                let capture = messages[6]["content"].as_str().unwrap();
+                assert!(
+                    capture.contains("Result 2 · exit 0") && capture.contains("later-operator")
+                );
+                assert!(!capture.contains("whoami") && !capture.contains("fixture-operator"));
+                assert_eq!(messages[7]["content"], "Compare the new reading");
+                for local in [
+                    "127.0.0.1",
+                    "palette-ssh",
+                    "PowerShell",
+                    "pltt ssh",
+                    "Unrelated investigation",
+                ] {
+                    assert!(!request.to_string().contains(local));
                 }
             }
             let reason = if turn == 2 { "length" } else { "stop" };

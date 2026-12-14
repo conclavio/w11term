@@ -95,6 +95,34 @@ pub struct Target {
 }
 
 impl PageState {
+    pub(super) fn next_result(&self) -> Option<u32> {
+        let mut next = self.last_result.checked_add(1)?;
+        if self.linked.is_none() {
+            return Some(next);
+        }
+        // A saved conversation has no live offsets. Never give one of its
+        // old labels or citations a new meaning on a different machine.
+        let mut taken = BTreeSet::new();
+        for turn in &self.turns {
+            if let Some(Attachment::Command(body)) = &turn.attachment {
+                for line in body.lines() {
+                    if let Some((number, _)) = line
+                        .strip_prefix("Result ")
+                        .and_then(|s| s.split_once(" · "))
+                        && let Ok(n) = number.parse::<u32>()
+                    {
+                        taken.insert(n);
+                    }
+                }
+            }
+            taken.extend(references(&turn.reply.text).map(|(n, _)| n));
+        }
+        while taken.contains(&next) {
+            next = next.checked_add(1)?;
+        }
+        Some(next)
+    }
+
     pub(super) fn commit_output(&mut self) -> Option<Source> {
         if self.turns.is_empty() {
             if let Some(source) = &mut self.output_source {
@@ -143,7 +171,7 @@ impl PageState {
         {
             return comparison.targets(self, tab, app, &last.reply.text);
         }
-        let Some((pane, generation)) = self.pane else {
+        let Some((pane, generation)) = self.terminal() else {
             return Vec::new();
         };
         if !last.reply.text.contains("[output:") && !last.reply.text.contains("[result:") {

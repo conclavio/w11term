@@ -4639,6 +4639,16 @@ Turn on **Search transcript text** to look for a literal phrase in the saved inp
 
 Choose the **Preview** icon beside a saved analysis to read one exchange at a time. Transcript searches open at the match. Otherwise the preview starts at the latest reply. Use the arrows to move through the conversation. The first exchange includes the original input. **Back to results** keeps your filter and **Back to analysis** returns to your unsent draft. **Open conversation** loads the entire saved conversation, regardless of which reply you previewed.
 
+### Compare a previous analysis with a live SSH pane
+
+Open a protected copy, or start an analysis from Open WebUI messages and get a reply. In a conversation without a terminal source, choose **Link SSH pane…**. Filter connected SSH shells in this window by profile, user@host or pane number. Check the account, host and port, then choose **Link for follow-ups**. Cancelling keeps your question. Opening the picker clears a pending request approval.
+
+Linking alone sends nothing to the model or the shell. Use the linked pane name to return to the terminal. Attach the latest command, choose one from history, or capture visible or selected text. Check the preview, redact it and approve the follow-up. Command arguments stay out until you include them. A link for follow-ups does not enable command insertion.
+
+Finish or remove a pending attachment before choosing **Unlink SSH pane**. Unlinking releases the live controls and local citation links. Text already included in the conversation remains there. Links stay in the tab’s **Recent analyses** and apply to the chosen SSH connection only. After a reconnect, unlink and choose again. Saving a copy or creating a chat never saves the link.
+
+### Quote earlier analysis in a follow-up
+
 To compare with earlier work, open **Saved analyses** from a conversation with a completed reply and no pending attachment. Preview the saved analysis. Use the paperclip beside the reply counter, original input on the first exchange, or attached evidence to quote only that item. Your current question, completed exchanges and live pane link stay in place. The preview uses the first 16 KiB if the item is longer. Check the editable text for secrets and quoted details, or use **Remove saved excerpt**. Review the follow-up before sending. The model sees the kind of saved material you chose. The saved title, unselected fields and file metadata stay local.
 
 For a long saved input, attachment or answer, enable **Search transcript text** and open the result with **Preview**. Choose **Quote matching lines** beside the matching passage. This attaches the match and up to two surrounding lines on each side, even if the phrase is beyond the first 16 KiB. Each side is limited to 1,536 bytes. The editable excerpt identifies its original lines and marks earlier or later omissions. The option appears only when it would shorten the item. A match in a question is for navigation only. Review and redact the excerpt before sending.

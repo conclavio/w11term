@@ -388,6 +388,70 @@ try {
             (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -ceq 'unsent follow-up' -and
             !(Find-Element 'Send reviewed request' $button)
     }
+    Click 'Saved analyses'
+    Click 'Open saved analysis Unrelated investigation'
+    $null = Wait-Until 'the protected copy is detached even while the original pane exists' {
+        (Find-Element 'Link SSH pane' $button) -and !(Find-Element 'Attach latest command output' $button)
+    }
+    Set-Field 'Ask a follow-up' 'Compare the new reading'
+    Click 'Review follow-up'
+    $null = Wait-Until 'review before linking' { Find-Element 'Send reviewed request' $button }
+    Click 'Link SSH pane'
+    Set-Field 'Find SSH pane' 'PowerShell'
+    $null = Wait-Until 'local shells are absent from the SSH picker' {
+        (Find-Element 'No matching connected SSH shells in this window.') -and
+            !(Find-Element "Choose SSH pane $neighbor" $button)
+    }
+    Set-Field 'Find SSH pane' '127.0.0.1'
+    Click "Choose SSH pane $ssh"
+    $null = Wait-Until 'check account and port before linking' {
+        ((Get-NativeTextLabels) -like '*@127.0.0.1:*') -and (Find-Element 'Link for follow-ups' $button)
+    }
+    Click 'Choose another pane'
+    $null = Wait-Until 'the filter survives returning to the picker' {
+        $field = Find-Element 'Find SSH pane' $edit
+        $field -and $field.GetCurrentPattern($value).Current.Value -ceq '127.0.0.1'
+    }
+    Click "Choose SSH pane $ssh"
+    Click 'Cancel'
+    $null = Wait-Until 'cancel keeps the unsent question and clears approval' {
+        (Find-Element 'Link SSH pane' $button) -and !(Find-Element 'Send reviewed request' $button) -and
+            (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -ceq 'Compare the new reading'
+    }
+    Click 'Link SSH pane'
+    Set-Field 'Find SSH pane' 'pltt ssh'
+    Click "Choose SSH pane $ssh"
+    Click 'Link for follow-ups'
+    $null = Wait-Until 'link alone attaches no output and does not expose command insertion' {
+        (Find-Element "Go to linked SSH pane $ssh" $button) -and (Find-Element 'Attach latest command output' $button) -and
+            !(Find-Element $preview $edit) -and !(Find-Element 'Review command' $button)
+    }
+    Click 'Attach latest command output'
+    $null = Wait-Until 'new command results do not reuse a saved result number' {
+        $field = Find-Element $preview $edit
+        if ($field) {
+            $text = $field.GetCurrentPattern($value).Current.Value
+            $text.StartsWith('Result 2 ') -and $text.Contains('later-operator') -and
+                $text -notmatch 'whoami|fixture-operator|sample data' -and
+                !(Find-Element 'Unlink SSH pane' $button).Current.IsEnabled
+        }
+    }
+    Click 'Review follow-up'
+    $null = Wait-Until 'linked output still needs approval' { Find-Element 'Send reviewed request' $button }
+    [IO.File]::WriteAllText((Join-Path $State 'link-approved'), '')
+    Click 'Send reviewed request'
+    $null = Wait-Until 'only the new result has a live citation' { Find-Element 'Cited evidence' }
+    Set-NativeExpansion 'Cited evidence' $true
+    $dot = ' ' + [char]0xb7 + ' '
+    $null = Wait-Until 'no saved result or historical input is resolved against this pane' {
+        (Find-Element ("Inspect result 2" + $dot + 'line 1') $button) -and
+            !(Find-Element ("Inspect result 1" + $dot + 'line 1') $button) -and !(Find-Element 'Inspect output line 1' $button)
+    }
+    Click 'Unlink SSH pane'
+    $null = Wait-Until 'unlink keeps completed messages and releases live actions' {
+        (Find-Element 'Link SSH pane' $button) -and !(Find-Element 'Cited evidence') -and
+            !(Find-Element 'Attach latest command output' $button) -and (Find-Element 'Attached command output')
+    }
 } finally {
     if ($traceReader) { $traceReader.Dispose() }
     Close-FixtureApp $app

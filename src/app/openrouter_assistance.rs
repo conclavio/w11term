@@ -18,6 +18,7 @@ mod citations;
 mod command;
 mod context;
 mod library;
+mod link;
 mod logs;
 mod models;
 mod opinion;
@@ -75,6 +76,7 @@ pub enum Action {
     Suggestion(TabId, suggestion::Action),
     OpenSaved,
     Library(TabId, library::Action),
+    Link(TabId, link::Action),
     WebUi(TabId, webui::Action),
     Show(Task),
     ExplainViewport(clipboard_paste::Origin),
@@ -394,6 +396,9 @@ pub(super) struct PageState {
     refresh_menu: RefCell<Option<(TabId, u64, Menu)>>,
     pane: Option<(u64, u64)>,
     reviewed_prompt: Option<w11term::events::PromptToken>,
+    // A chosen follow-up pane is never the source of historical evidence.
+    linked: Option<(u64, u64)>,
+    link_picker: Option<link::Picker>,
     staged_review: bool,
     attachment: Option<Attachment>,
     loaded: bool,
@@ -812,6 +817,7 @@ impl TerminalApp {
             return;
         };
         page.suggestion = None;
+        page.link_picker = None;
         page.picker = None;
         page.opinion = None;
         page.web = None;
@@ -953,11 +959,23 @@ impl TerminalApp {
     }
 
     pub(super) fn openrouter_action(&mut self, action: Action, ctx: &ComponentContext<Self>) {
+        if self.tabs.active().is_some_and(
+            |tab| matches!(&tab.page, Page::OpenRouter(page) if page.link_picker.is_some()),
+        ) && !matches!(
+            action,
+            Action::Link(..) | Action::Ready(..) | Action::Preview(..)
+        ) {
+            return;
+        }
         if let Action::Suggestion(id, action) = action {
             self.suggestion_action(id, action, ctx);
             return;
         }
         let id = match &action {
+            Action::Link(id, change) => {
+                self.link_action(*id, change);
+                return;
+            }
             Action::ShowReport(id, sequence, turns) => {
                 if !self.triage.open && self.report_conversation(*id, *sequence, *turns).is_some() {
                     self.reveal_report();
@@ -1339,6 +1357,7 @@ impl PageState {
 
     fn conversation_visible(&self) -> bool {
         self.pending.is_none()
+            && self.link_picker.is_none()
             && matches!(self.library, library::Panel::Closed)
             && self.web.is_none()
             && self.suggestion.is_none()
@@ -1348,7 +1367,7 @@ impl PageState {
     }
 
     fn bound_to(&self, pane: u64, generation: u64) -> bool {
-        self.conversation_visible() && self.pane == Some((pane, generation))
+        self.conversation_visible() && self.terminal() == Some((pane, generation))
     }
 
     fn can_attach(&self) -> bool {
@@ -1394,7 +1413,7 @@ impl PageState {
         let Some(mut excerpt) = text else {
             return false;
         };
-        let Some(ordinal) = self.last_result.checked_add(1) else {
+        let Some(ordinal) = self.next_result() else {
             return false;
         };
         self.staged_output = Some(output::Source::result(entry.id, ordinal, &mut excerpt));
@@ -1913,9 +1932,14 @@ impl PageState {
                 "attach",
                 button(label, idle, Action::Detach),
             ));
-        } else if let Some((pane, generation)) = self.pane.filter(|_| !self.turns.is_empty()) {
+        } else if let Some((pane, generation)) = self.terminal().filter(|_| !self.turns.is_empty())
+        {
             let choose = "Choose output from command history";
-            let snapshot = "Attach visible text from the original pane";
+            let snapshot = if self.linked.is_some() {
+                "Attach visible text from the linked pane"
+            } else {
+                "Attach visible text from the original pane"
+            };
             let latest = "Attach latest command output";
             let attach = ctx.callback(move |_| message(Action::Attach(id, pane, generation)));
             let (primary, alternate) =
@@ -2376,6 +2400,9 @@ impl PageState {
                 .column_spacing(10.0)
                 .children((heading, source))
         };
+        if let Some(control) = self.link_heading(id, app, ctx) {
+            return with_source(heading, control);
+        }
         if self.task == Some(Task::Triage) && self.conversation_visible() {
             let linked = app
                 .triage
@@ -2457,6 +2484,9 @@ impl PageState {
         ctx: &ViewContext<TerminalApp>,
         app: &TerminalApp,
     ) -> View {
+        if let Some(picker) = &self.link_picker {
+            return picker.view(id, app, ctx);
+        }
         if let Some(panel) = &self.recent_panel {
             return panel.view(self, id, ctx);
         }
