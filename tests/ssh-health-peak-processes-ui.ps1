@@ -50,6 +50,23 @@ try {
             (Find-Element '3.0 MiB') -and !(Find-Element 'after-load') -and
             !(Find-Element "Inspect CPU process private-peak${dot}PID 42" $button)
     }
+    Click-Peak 'Use interval as baseline'
+    $null = Wait-Until 'matching values on both sides of the pin' {
+        (Find-Element 'CPU by process') -and (Find-Element '0.0 pp')
+    }
+    (Wait-CheckBox 'Changes only' Off).Toggle()
+    $null = Wait-Until 'the unchanged ranking disappears' { Find-Element 'No ranked process changes' }
+    $at = [DateTimeOffset]::Parse($history.sampled_at, [Globalization.CultureInfo]::InvariantCulture)
+    $stamp = $at.ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz', [Globalization.CultureInfo]::InvariantCulture)
+    Select-NativeComboItem 'SSH Health history interval' ("Latest${dot}$stamp") -Close
+    $null = Wait-Until 'the pinned comparison tracks the process across its name change' {
+        (Find-Element ('private-peak ' + [char]0x2192 + " after-load${dot}PID 42")) -and
+            (Find-Element ([char]0x2212 + '150.0 pp')) -and (Find-Element ([char]0x2212 + '1.0 MiB'))
+    }
+    Click-Peak 'Clear interval baseline'
+    $null = Wait-Until 'clearing the pin restores the latest ranking' {
+        (Find-Element 'after-load') -and !(Find-Element 'CPU by process')
+    }
 } catch {
     throw "$_ at $($_.ScriptStackTrace)"
 } finally { Close-FixtureApp $app }
