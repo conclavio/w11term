@@ -78,6 +78,9 @@ fn serve_history(listener: TcpListener, root: &Path) {
             .set_read_timeout(Some(Duration::from_secs(5)))
             .unwrap();
         let (method, headers, body) = receive(&mut client);
+        for local in ["only-local-branch-filter", "QuEuE[1]", "DISCARDED-BRANCH"] {
+            assert!(!String::from_utf8_lossy(&body).contains(local));
+        }
         fs::write(root.join(format!("received-{index}")), []).unwrap();
         assert_eq!(&method, expected);
         if index == 4 {

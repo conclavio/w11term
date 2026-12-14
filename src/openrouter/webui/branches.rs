@@ -138,6 +138,28 @@ impl Branches {
         self.tips.len()
     }
 
+    /// One result per matching path, in chooser order. Parents precede
+    /// children, so inspect a shared prompt only once even for many replies.
+    pub fn latest_matches<T: Clone>(
+        &self,
+        mut inspect: impl FnMut(&Message) -> Option<T>,
+    ) -> Vec<(usize, T)> {
+        let mut latest: Vec<Option<T>> = Vec::with_capacity(self.nodes.len());
+        for node in &self.nodes {
+            let found = node
+                .message
+                .as_ref()
+                .and_then(&mut inspect)
+                .or_else(|| node.parent.and_then(|parent| latest[parent].clone()));
+            latest.push(found);
+        }
+        self.tips
+            .iter()
+            .enumerate()
+            .filter_map(|(index, tip)| Some((index, latest[tip.node].clone()?)))
+            .collect()
+    }
+
     pub fn summary(&self, index: usize) -> Option<Summary<'_>> {
         let tip = self.tips.get(index)?;
         let mut node = &self.nodes[tip.node];
@@ -211,6 +233,37 @@ mod tests {
         assert_eq!(branches.summary(2).unwrap().messages, 4);
         assert!(branches.summary(1).unwrap().last.user);
         assert!(branches.branch(3).is_none());
+    }
+
+    #[test]
+    fn branch_search_visits_shared_text_once_and_prefers_the_latest_match_on_each_path() {
+        let history = parse(
+            "active",
+            json!({
+                "a":{"id":"a","parentId":null,"role":"user","content":"match one"},
+                "b":{"id":"b","parentId":"a","role":"tool","content":"match hidden"},
+                "active":{"id":"active","parentId":"b","role":"assistant","content":"answer"},
+                "c":{"id":"c","parentId":"a","role":"assistant","content":"match two"},
+                "d":{"id":"d","parentId":"c","role":"user","content":"retry"},
+                "e":{"id":"e","parentId":null,"role":"user","content":"other"},
+                "f":{"id":"f","parentId":"a","role":"assistant","content":"alternative"}
+            }),
+        )
+        .unwrap();
+        let mut seen = 0;
+        let results = history.latest_matches(|m| {
+            seen += 1;
+            m.text.strip_prefix("match ").map(str::to_owned)
+        });
+        assert_eq!(seen, 6);
+        assert_eq!(
+            results,
+            [
+                (0, "one".to_string()),
+                (1, "two".to_string()),
+                (3, "one".to_string())
+            ]
+        );
     }
 
     #[test]

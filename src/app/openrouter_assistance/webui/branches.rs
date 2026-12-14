@@ -8,14 +8,81 @@ pub(super) struct Browser {
     history: api::Branches,
     selected: usize,
     page: Option<usize>,
+    filter: Filter,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Default)]
+struct Filter {
+    text: String,
+    results: Option<Vec<(usize, Arc<str>)>>,
+    error: Option<&'static str>,
+    revision: Arc<()>,
+}
+
+fn role(message: &api::Message) -> &'static str {
+    if message.user { "You" } else { "Assistant" }
+}
+
+fn preview(message: &api::Message, pattern: &regex::Regex) -> Option<Arc<str>> {
+    let text = reader_text(&message.text);
+    let start = pattern.find_iter(&text).last()?.start();
+    Some(format!("{} · {}", role(message), match_preview(&text, start)).into())
+}
+
+impl Browser {
+    fn filter(&mut self, text: String) {
+        if self.filter.text == text {
+            return;
+        }
+        self.filter = Filter {
+            text,
+            ..Default::default()
+        };
+        let phrase = self.filter.text.trim();
+        if phrase.is_empty() {
+            self.page = Some(self.selected / PER_PAGE);
+            return;
+        }
+        self.page = Some(0);
+        self.filter.results = Some(match literal_search(phrase) {
+            Ok(pattern) => self
+                .history
+                .latest_matches(|message| preview(message, &pattern)),
+            Err(error) => {
+                self.filter.error = Some(error);
+                Vec::new()
+            }
+        });
+    }
+
+    fn rows(&self) -> usize {
+        self.filter
+            .results
+            .as_ref()
+            .map_or(self.history.count(), Vec::len)
+    }
+}
+
+impl Filter {
+    fn row(&self, revision: &Arc<()>, position: usize) -> Option<(usize, Option<&str>)> {
+        if !Arc::ptr_eq(revision, &self.revision) {
+            return None;
+        }
+        if let Some(results) = &self.results {
+            let (index, sample) = results.get(position)?;
+            return Some((*index, Some(sample)));
+        }
+        Some((position, None))
+    }
+}
+
+#[derive(Clone)]
 pub enum Edit {
     Browse,
     Cancel,
-    Page(usize),
-    Choose(usize),
+    Filter(String),
+    Page(Arc<()>, usize),
+    Choose(Arc<()>, usize),
 }
 
 impl Reader {
@@ -26,6 +93,7 @@ impl Reader {
                 history,
                 selected: 0,
                 page: None,
+                filter: Filter::default(),
             });
         }
         Some(reader)
@@ -44,23 +112,42 @@ impl Reader {
         };
         match (browser.page, edit) {
             (None, Edit::Browse) => browser.page = Some(browser.selected / PER_PAGE),
-            (Some(_), Edit::Cancel) => browser.page = None,
-            (Some(_), Edit::Page(next)) if next < browser.history.count().div_ceil(PER_PAGE) => {
+            (Some(_), Edit::Cancel) => {
+                browser.page = None;
+                browser.filter = Filter::default();
+            }
+            (Some(_), Edit::Filter(text)) => {
+                // Keep the input ticket stable while typing. Actions on old
+                // result rows carry their own revision and are rejected.
+                browser.filter(text);
+                return;
+            }
+            (Some(_), Edit::Page(revision, next))
+                if Arc::ptr_eq(&revision, &browser.filter.revision)
+                    && next < browser.rows().div_ceil(PER_PAGE) =>
+            {
                 browser.page = Some(next);
             }
-            (Some(page), Edit::Choose(index)) if index / PER_PAGE == page => {
+            (Some(page), Edit::Choose(revision, row))
+                if row < browser.rows() && row / PER_PAGE == page =>
+            {
+                let Some((index, _)) = browser.filter.row(&revision, row) else {
+                    return;
+                };
+                let filter = std::mem::take(&mut browser.filter);
+                browser.page = None;
                 if browser.selected != index {
                     let Some(chat) = browser.history.branch(index) else {
                         return;
                     };
                     browser.selected = index;
-                    browser.page = None;
                     let mut reader = Self::new(std::mem::take(&mut self.title), chat);
                     reader.browser = self.browser.take();
                     *self = reader;
-                    return;
                 }
-                browser.page = None;
+                if filter.results.is_some() {
+                    self.find_message(find::Edit::FromBranches(filter.text));
+                }
             }
             _ => return,
         }
@@ -79,9 +166,9 @@ impl Reader {
             fields.push(line("title", title));
             return false;
         };
-        let callback = |edit| {
+        let callback = |edit: Edit| {
             let ticket = self.ticket.clone();
-            ctx.callback(move |_| event(id, Action::Branch(ticket.clone(), edit)))
+            ctx.callback(move |_| event(id, Action::Branch(ticket.clone(), edit.clone())))
         };
         let count = browser.history.count();
         let (action, name, caption) = if browser.page.is_some() {
@@ -124,9 +211,36 @@ impl Reader {
         let Some(page) = browser.page else {
             return false;
         };
-        fields.push(line("branch-info", "Choose a conversation path on this PC. Switching resets search and checks up to two recent messages. The active branch on Open WebUI stays unchanged."));
-        if count > PER_PAGE {
-            let pages = count.div_ceil(PER_PAGE);
+        let ticket = self.ticket.clone();
+        let filter = &browser.filter;
+        let revision = &filter.revision;
+        let rows = browser.rows();
+        fields.push(KeyedView::new(
+            "branch-filter",
+            TextBox::new()
+                .text(&filter.text)
+                .is_enabled(idle)
+                .automation_name("Find across branches")
+                .placeholder_text("Find across branches · Local search")
+                .on_text_changed(ctx.callback(move |text| {
+                    event(id, Action::Branch(ticket.clone(), Edit::Filter(text)))
+                })),
+        ));
+        if rows == 0 {
+            fields.push(line(
+                "branch-none",
+                filter.error.unwrap_or("No matches in any branch"),
+            ));
+            return true;
+        }
+        let info = if filter.results.is_some() {
+            format!("{rows} of {count} branches · Open a result at its latest match.")
+        } else {
+            "Switching branches checks up to two recent messages. The active branch on Open WebUI stays unchanged.".into()
+        };
+        fields.push(KeyedView::new("branch-info", view::label(&info)));
+        if rows > PER_PAGE {
+            let pages = rows.div_ceil(PER_PAGE);
             fields.push(KeyedView::new(
                 "branch-pages",
                 StackPanel::new()
@@ -135,19 +249,25 @@ impl Reader {
                     .children((
                         Button::new()
                             .is_enabled(idle && page > 0)
-                            .on_click(callback(Edit::Page(page.saturating_sub(1))))
+                            .on_click(callback(Edit::Page(
+                                revision.clone(),
+                                page.saturating_sub(1),
+                            )))
                             .content("Previous branches"),
                         TextBlock::new()
                             .text(format!("{} of {pages}", page + 1))
                             .vertical_alignment(VerticalAlignment::Center),
                         Button::new()
                             .is_enabled(idle && page + 1 < pages)
-                            .on_click(callback(Edit::Page(page + 1)))
+                            .on_click(callback(Edit::Page(revision.clone(), page + 1)))
                             .content("Next branches"),
                     )),
             ));
         }
-        for index in page * PER_PAGE..count.min((page + 1) * PER_PAGE) {
+        for row in page * PER_PAGE..rows.min((page + 1) * PER_PAGE) {
+            let Some((index, matched)) = filter.row(revision, row) else {
+                continue;
+            };
             let Some(summary) = browser.history.summary(index) else {
                 continue;
             };
@@ -158,12 +278,13 @@ impl Reader {
             if index == browser.selected {
                 name.push_str(" · Reading");
             }
-            let role = if summary.last.user {
-                "You"
-            } else {
-                "Assistant"
-            };
-            let sample = approval_text_preview(&summary.last.text, 132);
+            let sample = matched.map(str::to_owned).unwrap_or_else(|| {
+                format!(
+                    "{} · {}",
+                    role(summary.last),
+                    approval_text_preview(&summary.last.text, 132)
+                )
+            });
             let mut caption = format!("{name} · {} messages", summary.messages);
             if let Some(date) = summary
                 .timestamp
@@ -184,18 +305,50 @@ impl Reader {
                     .is_enabled(idle)
                     .horizontal_alignment(HorizontalAlignment::Stretch)
                     .horizontal_content_alignment(HorizontalAlignment::Left)
-                    .on_click(callback(Edit::Choose(index)))
+                    .on_click(callback(Edit::Choose(revision.clone(), row)))
                     .content(
                         StackPanel::new().spacing(3.0).children((
                             TextBlock::new()
                                 .text(caption)
                                 .font_weight(FontWeight::SEMI_BOLD)
                                 .text_wrapping(TextWrapping::Wrap),
-                            view::label(&format!("{role} · {sample}")),
+                            view::label(&sample),
                         )),
                     ),
             ));
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn queued_choices_cannot_resolve_to_a_different_branch_after_typing() {
+        let before = Filter::default();
+        let after = Filter {
+            results: Some(vec![(7, "excerpt".into())]),
+            ..Default::default()
+        };
+        assert_eq!(before.row(&before.revision, 0), Some((0, None)));
+        assert_eq!(after.row(&after.revision, 0), Some((7, Some("excerpt"))));
+        assert!(after.row(&before.revision, 0).is_none());
+        assert!(before.row(&after.revision, 0).is_none());
+        assert!(after.row(&after.revision, 1).is_none());
+    }
+
+    #[test]
+    fn previews_use_the_last_literal_match_and_keep_controls_visible() {
+        let message = api::Message {
+            user: true,
+            text: format!("old IO[1]\r\n{}\u{202e} new io[1] 雪", "a".repeat(50)),
+        };
+        let result = preview(&message, &literal_search("Io[1]").unwrap()).unwrap();
+        assert!(result.starts_with("You · …"));
+        assert!(result.contains(r"\\u{202e} new io[1] 雪"));
+        assert!(!result.contains("old"));
+        assert!(preview(&message, &literal_search("io1").unwrap()).is_none());
     }
 }

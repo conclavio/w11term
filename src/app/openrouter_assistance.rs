@@ -2661,6 +2661,23 @@ fn literal_search(needle: &str) -> Result<regex::Regex, &'static str> {
         .map_err(|_| "Use a shorter search phrase")
 }
 
+fn match_preview(text: &str, start: usize) -> String {
+    let line = text[..start]
+        .rsplit(['\r', '\n'])
+        .next()
+        .unwrap_or_default();
+    let offset = line.char_indices().rev().nth(23).map_or(0, |(i, _)| i);
+    let prefix = &line[offset..];
+    let rest = text[start..].split(['\r', '\n']).next().unwrap_or_default();
+    let ellipsis = if offset == 0 { "" } else { "…" };
+    // Reserve space for the match even if every prefix character needs escaping.
+    format!(
+        "{ellipsis}{}{}",
+        approval_text_preview(prefix, 36),
+        approval_text_preview(rest, 100)
+    )
+}
+
 pub(super) fn clip(text: &str, bytes: usize) -> &str {
     &text[..text.floor_char_boundary(bytes.min(text.len()))]
 }

@@ -56,6 +56,10 @@ enum Quote {
     Excerpt(String),
 }
 
+fn reader_text(text: &str) -> String {
+    display_safe(text).replace("\r\n", "\n").replace('\r', "\n")
+}
+
 impl Reader {
     const PER_PAGE: usize = 12;
 
@@ -76,9 +80,7 @@ impl Reader {
             .into_iter()
             .map(|item| Quoted {
                 user: item.user,
-                text: display_safe(&item.text)
-                    .replace("\r\n", "\n")
-                    .replace('\r', "\n"),
+                text: reader_text(&item.text),
                 quote: Quote::Omit,
                 rendered: Default::default(),
             })

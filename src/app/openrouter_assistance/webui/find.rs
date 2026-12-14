@@ -32,6 +32,7 @@ impl Hit {
 
 pub enum Edit {
     Text(String),
+    FromBranches(String),
     Step(Arc<()>, bool),
     Reveal(Arc<()>),
     Quote(Arc<()>, Hit),
@@ -78,6 +79,7 @@ impl Reader {
         let previous = self.visible();
         match edit {
             Edit::Text(text) if self.find.phrase != text => self.find.refresh(text, &self.messages),
+            Edit::FromBranches(text) => self.find.refresh(text, &self.messages),
             Edit::Step(revision, later)
                 if Arc::ptr_eq(&revision, &self.find.revision) && self.find.hits.len() > 1 =>
             {

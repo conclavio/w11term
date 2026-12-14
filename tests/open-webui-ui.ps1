@@ -60,6 +60,7 @@ try {
     $null = Wait-Until 'selected branch only' { (Find-Element 'private-question') -and !(Find-Element 'discarded-branch') }
     $dot = ' ' + [char]0xb7 + ' '
     $find = 'Find in this chat'
+    $across = 'Find across branches'
     Set-Field $find 'discarded-branch'
     $null = Wait-Until 'other generations stay out of search' { Find-Element 'No matches in this chat' }
     Click 'Browse chat branches'
@@ -70,6 +71,17 @@ try {
     $null = Wait-Until 'the second page contains the final local branch' {
         (Find-Element 'Open chat branch 10' $button) -and !(Find-Element 'Open chat branch 1' $button)
     }
+    Set-Field $across 'only-local-branch-filter'
+    $null = Wait-Until 'empty branch results hide the previous page and all choices' {
+        (Find-Element 'No matches in any branch') -and !(Find-Element 'Open chat branch 10' $button) -and
+            !(Find-Element 'Previous branches' $button)
+    }
+    Set-Field $across 'QuEuE[1]'
+    $null = Wait-Until 'all paths share a matching prompt even though their replies differ' {
+        (Find-Element 'Open chat branch 1' $button) -and (Find-Element 'Next branches' $button) -and
+            (Find-Element ('You' + $dot + 'queue[1] changed, retry QUEUE[1]'))
+    }
+    Click 'Next branches'
     Click 'Previous branches'
     Click 'Back to this branch'
     $null = Wait-Until 'cancelling preserves the original search' {
@@ -77,13 +89,33 @@ try {
             (Find-Element $find $edit).GetCurrentPattern($value).Current.Value -ceq 'discarded-branch'
     }
     Click 'Browse chat branches'
+    Set-Field $across 'DISCARDED-BRANCH'
+    $null = Wait-Until 'only the alternate path survives filtering' {
+        (Find-Element 'Open chat branch 2' $button) -and !(Find-Element 'Open chat branch 1' $button) -and
+            !(Find-Element 'Next branches' $button)
+    }
     Click 'Open chat branch 2'
+    $null = Wait-Until 'filtered branch opens directly at its matching reply' {
+        (Find-Element ('Match 1 of 1' + $dot + 'Message 15 of 15')) -and
+            (Find-Element $find $edit).GetCurrentPattern($value).Current.Value -ceq 'DISCARDED-BRANCH'
+    }
+    Click 'Show in chat'
     $null = Wait-Until 'an alternate reply has the original question and an independent search' {
         (Find-Element 'discarded-branch') -and (Find-Element 'private-question') -and
             (Find-Element $find $edit).GetCurrentPattern($value).Current.Value -ceq ''
     }
     (Wait-CheckBox 'Include chat message 15' On).Toggle()
     $null = Wait-CheckBox 'Include chat message 15' Off
+    Click 'Browse chat branches'
+    Set-Field $across 'QuEuE[1]'
+    $null = Wait-Until 'current branch has a hit on a prior prompt' {
+        (Find-Element ('You' + $dot + 'queue[1] changed, retry QUEUE[1]'))
+    }
+    Click 'Open chat branch 2'
+    $null = Wait-Until 'current path jumps to newest hit and keeps the selection' {
+        (Find-Element ('Match 3 of 3' + $dot + 'Message 10 of 15')) -and
+            ((Get-NativeTextLabels) -like '*1 selected outside this view*')
+    }
     Click 'Browse chat branches'
     Click 'Open chat branch 1'
     $null = Wait-CheckBox 'Include chat message 15' On

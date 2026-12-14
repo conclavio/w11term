@@ -1,6 +1,6 @@
 //! Search transcript bodies only on request. Keep snippets local to the
 //! open library and never add them to a resumed conversation.
-use super::{Entry, Query, Transcript, approval_text_preview};
+use super::{Entry, Query, Transcript};
 
 #[derive(Default)]
 pub(in crate::app::openrouter_assistance) struct Search {
@@ -86,17 +86,9 @@ fn excerpt(transcript: &Transcript, pattern: &regex::Regex) -> Option<(usize, St
 }
 
 fn snippet(text: &str, pattern: &regex::Regex) -> Option<String> {
-    let start = pattern.find(text)?.start();
-    let line = text[..start].rsplit(['\r', '\n']).next()?;
-    let offset = line.char_indices().rev().nth(23).map_or(0, |(i, _)| i);
-    let prefix = &line[offset..];
-    let rest = text[start..].split(['\r', '\n']).next()?;
-    let ellipsis = if offset == 0 { "" } else { "…" };
-    // Reserve space for the match even if every prefix character needs escaping.
-    Some(format!(
-        "{ellipsis}{}{}",
-        approval_text_preview(prefix, 36),
-        approval_text_preview(rest, 100)
+    Some(super::super::match_preview(
+        text,
+        pattern.find(text)?.start(),
     ))
 }
 
