@@ -16,6 +16,7 @@ use zeroize::Zeroizing;
 
 mod context;
 mod library;
+mod opinion;
 mod redaction;
 mod suggestion;
 mod webui;
@@ -51,6 +52,7 @@ pub enum Section {
 }
 
 pub enum Action {
+    Opinion(TabId, opinion::Action),
     Context(TabId, context::Action),
     Suggestion(TabId, suggestion::Action),
     OpenSaved,
@@ -250,6 +252,10 @@ struct Formatted {
 }
 
 impl Turn {
+    fn parts(&self) -> (&str, Option<&Attachment>, &str) {
+        (&self.question, self.attachment.as_ref(), &self.reply.text)
+    }
+
     fn attachment_view(&self, expander: Expander) -> View {
         let Some(output) = &self.attachment else {
             return View::empty();
@@ -338,6 +344,7 @@ struct Analysis {
 
 #[derive(Default)]
 pub(super) struct PageState {
+    opinion: Option<Box<opinion::Panel>>,
     picker: Option<context::Picker>,
     suggestion: Option<suggestion::Draft>,
     web: Option<Box<webui::Panel>>,
@@ -687,6 +694,7 @@ impl TerminalApp {
         };
         page.suggestion = None;
         page.picker = None;
+        page.opinion = None;
         page.web = None;
         if matches!(evidence, Evidence::Saved) {
             if page.loaded {
@@ -952,6 +960,7 @@ impl TerminalApp {
             Action::Ready(id, ..)
             | Action::Preview(id, ..)
             | Action::Context(id, _)
+            | Action::Opinion(id, _)
             | Action::Library(id, _)
             | Action::WebUi(id, _)
             | Action::Question(id, _)
@@ -986,6 +995,7 @@ impl TerminalApp {
             action,
             Action::Send(_)
                 | Action::Context(..)
+                | Action::Opinion(..)
                 | Action::ContinueReply(..)
                 | Action::Library(..)
                 | Action::WebUi(..)
@@ -1032,6 +1042,21 @@ impl TerminalApp {
                 }
             }
             _ if page.suggestion.is_some() => (),
+            Action::Opinion(_, action)
+                if page.pending.is_none()
+                    && page.picker.is_none()
+                    && page.web.is_none()
+                    && matches!(page.library, library::Panel::Closed) =>
+            {
+                if page.opinion_action(action) {
+                    page.apply(id, Action::Send(id), ctx);
+                }
+            }
+            _ if page.opinion.is_some()
+                && !matches!(
+                    action,
+                    Action::Cancel(_) | Action::Expand(_, _, Section::Instructions, _)
+                ) => {}
             Action::Context(_, change)
                 if page.pending.is_none()
                     && page.web.is_none()
@@ -1100,6 +1125,7 @@ impl PageState {
             && self.web.is_none()
             && self.suggestion.is_none()
             && self.picker.is_none()
+            && self.opinion.is_none()
             && self.pane == Some((pane, generation))
     }
 
@@ -1178,6 +1204,7 @@ impl PageState {
     }
 
     fn archive(&mut self) {
+        self.opinion = None;
         self.suggestion = None;
         self.picker = None;
         self.expanded.clear();
@@ -1322,9 +1349,13 @@ impl PageState {
             }
             Ok(Outcome::Captured(Err(error))) => self.status = Some(error.into()),
             Ok(Outcome::Reply(mut reply)) => {
+                reply.text = display_safe(&reply.text);
+                if let Some(panel) = &mut self.opinion {
+                    panel.receive(reply);
+                    return;
+                }
                 self.command = None;
                 self.show_settings = false;
-                reply.text = display_safe(&reply.text);
                 self.turns.push(Turn {
                     attachment: self.attachment.take().map(Attachment::normalized),
                     formatted: Default::default(),
@@ -1501,13 +1532,7 @@ impl PageState {
                 )
                 .and_then(|review| {
                     review.conversation(
-                        self.turns.iter().map(|turn| {
-                            (
-                                turn.question.as_str(),
-                                turn.attachment.as_ref(),
-                                turn.reply.text.as_str(),
-                            )
-                        }),
+                        self.turns.iter().map(Turn::parts),
                         &self.question.replace("\r\n", "\n").replace('\r', "\n"),
                         self.attachment.clone().map(Attachment::normalized).as_ref(),
                     )
@@ -2005,12 +2030,9 @@ impl PageState {
                 ));
             }
 
-            fields.push(line(
+            fields.push(KeyedView::new(
                 "reply-model",
-                reply.model.as_deref().map_or_else(
-                    || "OpenRouter response".into(),
-                    |model| format!("Response from {}", display_safe(model)),
-                ),
+                self.reply_heading(id, ctx, reply, idle),
             ));
             let response = turn.answer(id, ctx, ssh);
             fields.push(KeyedView::new(
@@ -2225,11 +2247,15 @@ impl PageState {
             }
             fields.push(KeyedView::new(
                 "send",
-                button(
-                    "Send reviewed request",
-                    idle && self.saved_key,
-                    Action::Send,
-                ),
+                if let Some(panel) = &self.opinion {
+                    panel.send_button(id, ctx, idle && self.saved_key)
+                } else {
+                    button(
+                        "Send reviewed request",
+                        idle && self.saved_key,
+                        Action::Send,
+                    )
+                },
             ));
         }
     }
@@ -2339,6 +2365,9 @@ impl PageState {
                             ),
                     )),
             );
+        }
+        if let Some(panel) = &self.opinion {
+            return panel.view(self, id, ctx);
         }
         let mut fields = vec![
             KeyedView::new("heading", self.heading(id, app, ctx)),

@@ -133,7 +133,41 @@ try {
     $null = Wait-Until 'the two analyses remain in one conversation' {
         (Find-Element 'Compared conversations') -and (Find-Element 'Attached Open WebUI excerpt')
     }
+    Set-Field 'Ask a follow-up' 'private-unsent'
+    Click 'Review follow-up'
+    $null = Wait-Until 'draft approval prior to a second opinion' { Find-Element 'Send reviewed request' $button }
+    Click 'Get a second opinion'
+    $null = Wait-Until 'a second opinion starts without approval' {
+        (Find-Element 'Second opinion model ID' $edit) -and !(Find-Element 'Send reviewed request' $button)
+    }
+    Click 'Review second opinion'
+    $null = Wait-Until 'the first model is reviewed' { Find-Element 'Send reviewed request' $button }
+    Set-Field 'Second opinion model ID' 'fixture/second'
+    $null = Wait-Until 'model change revokes approval' { !(Find-Element 'Send reviewed request' $button) }
+    Click 'Review second opinion'
+    $null = Wait-Until 'the same question without the previous answer or draft' {
+        $names = Get-NativeTextLabels
+        (Find-Element 'Send reviewed request' $button) -and (Find-Element 'Model fixture/second') -and
+            ($names -like '*Earlier check *redacted*') -and
+            !($names -like '*private-unsent*') -and !($names -like '*Compared conversations*')
+    }
+    Assert-Idle 8
+    [IO.File]::WriteAllText((Join-Path $State 'opinion-approved'), '')
+    Click 'Send reviewed request'
+    $null = Wait-Until 'both rendered answers available' {
+        (Find-Element 'Compare answers') -and (Find-Element 'Compared conversations') -and
+            (Find-Element 'Independent reply') -and !(Find-Element 'Ask a follow-up' $edit)
+    }
+    Click 'Use second answer'
+    $null = Wait-Until 'the second answer keeps the unsent follow-up without approval' {
+        (Find-Element 'Independent reply') -and !(Find-Element 'Compared conversations') -and
+            (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -ceq 'private-unsent' -and
+            !(Find-Element 'Send reviewed request' $button)
+    }
     Click 'Model settings'
+    $null = Wait-Until 'one-time model selection preserved the default' {
+        (Find-Element 'OpenRouter model ID' $edit).GetCurrentPattern($value).Current.Value -ceq 'fixture/model'
+    }
     Click $history
     Click ('Forget connection' + [char]0x2026)
     Click 'Remove connection'

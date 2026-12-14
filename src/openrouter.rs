@@ -489,8 +489,34 @@ impl Review {
     }
 
     pub fn conversation<'a>(
-        mut self,
+        self,
         history: impl IntoIterator<Item = (&'a str, Option<&'a Attachment>, &'a str)>,
+        question: &str,
+        attachment: Option<&Attachment>,
+    ) -> Result<Self> {
+        let mut history = history.into_iter().peekable();
+        ensure!(
+            attachment.is_none() || history.peek().is_some(),
+            "An additional capture requires an existing conversation"
+        );
+        self.assemble(history, question, attachment)
+    }
+
+    /// Rebuild the last completed request from the current path. A path
+    /// shortened by the user can start with a previously approved attachment.
+    pub fn second_opinion<'a>(
+        self,
+        mut history: impl DoubleEndedIterator<Item = (&'a str, Option<&'a Attachment>, &'a str)>,
+    ) -> Result<Self> {
+        let (question, attachment, _) = history
+            .next_back()
+            .context("A second opinion requires a completed reply")?;
+        self.assemble(history, question, attachment)
+    }
+
+    fn assemble<'a>(
+        mut self,
+        history: impl Iterator<Item = (&'a str, Option<&'a Attachment>, &'a str)>,
         question: &str,
         attachment: Option<&Attachment>,
     ) -> Result<Self> {
@@ -507,7 +533,7 @@ impl Review {
                 turns.push(("user", content));
                 Ok(bytes)
             };
-        for (i, (prompt, extra, answer)) in history.into_iter().enumerate() {
+        for (i, (prompt, extra, answer)) in history.enumerate() {
             ensure!(
                 i < MAX_HISTORY,
                 "Conversation limit reached. Start a new analysis with this evidence."
@@ -526,10 +552,6 @@ impl Review {
             "Enter a follow-up question"
         );
         if let Some(extra) = attachment {
-            ensure!(
-                !self.turns.is_empty(),
-                "An additional capture requires an existing conversation"
-            );
             bytes += add_evidence(&mut self.turns, extra)?;
         }
         ensure!(question.len() <= MAX_INPUT, "Limit the question to 16 KiB");
@@ -822,6 +844,35 @@ mod tests {
                     .all(|model| model.id != ineligible_id && model.id != invalid_id)
             );
         }
+    }
+
+    #[test]
+    fn second_opinion_repeats_only_the_last_request_even_for_a_shortened_path() {
+        let prepare = || {
+            Review::prepare(
+                Task::Viewport,
+                Preferences {
+                    model: "fixture/second".into(),
+                    require_zdr: true,
+                },
+                "original".into(),
+            )
+            .unwrap()
+        };
+        let capture = Attachment::Command("exit 17".into());
+        let prior = ("", None, "earlier answer");
+        let last = ("What changed?", Some(&capture), "first diagnosis");
+        let ordinary = prepare().conversation([prior], last.0, last.1).unwrap();
+        let compare = prepare().second_opinion([prior, last].into_iter()).unwrap();
+        assert_eq!(compare.body().unwrap(), ordinary.body().unwrap());
+        let initial = prepare().second_opinion([prior].into_iter()).unwrap();
+        assert_eq!(initial.body().unwrap(), prepare().body().unwrap());
+        let shortened = prepare().second_opinion([last].into_iter()).unwrap();
+        let preview = shortened.conversation_preview();
+        assert!(preview.contains("exit 17") && preview.contains("What changed?"));
+        assert!(!preview.contains("diagnosis") && !preview.contains("earlier answer"));
+        assert!(prepare().second_opinion(std::iter::empty()).is_err());
+        assert!(prepare().conversation([], last.0, last.1).is_err());
     }
 
     #[test]

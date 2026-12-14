@@ -135,6 +135,7 @@ impl TerminalApp {
         let Some(page) = self.openrouter_page(id).filter(|p| {
             p.pending.is_none()
                 && p.picker.is_none()
+                && p.opinion.is_none()
                 && p.web.is_none()
                 && matches!(p.library, library::Panel::Closed)
         }) else {

@@ -19,6 +19,7 @@ fn native_webui_history_requires_explicit_selection_and_a_separate_review() {
 
 fn serve_history(listener: TcpListener, root: &Path) {
     listener.set_nonblocking(true).unwrap();
+    let mut first_request = None;
     let deadline = std::time::Instant::now() + Duration::from_secs(90);
     for (index, expected) in [
         "GET /local/api/v1/chats/?page=1 HTTP/1.1",
@@ -28,6 +29,7 @@ fn serve_history(listener: TcpListener, root: &Path) {
         "POST /local/api/v1/chats/new HTTP/1.1",
         "GET /local/api/v1/chats/?page=1 HTTP/1.1",
         "GET /local/api/v1/chats/untouched HTTP/1.1",
+        "POST /api/v1/chat/completions HTTP/1.1",
         "POST /api/v1/chat/completions HTTP/1.1",
     ]
     .iter()
@@ -89,8 +91,20 @@ fn serve_history(listener: TcpListener, root: &Path) {
             assert!(!headers.contains("webui-test-7"));
             let request: Value = serde_json::from_slice(&body).unwrap();
             let messages = request["messages"].as_array().unwrap();
-            assert_eq!(messages.len(), if index == 7 { 6 } else { 3 });
+            assert_eq!(messages.len(), if index >= 7 { 6 } else { 3 });
             if index == 7 {
+                assert_eq!(request["model"], "fixture/model");
+                first_request = Some(request.clone());
+            }
+            if index == 8 {
+                assert!(root.join("opinion-approved").is_file());
+                let mut expected = first_request.take().unwrap();
+                expected["model"] = json!("fixture/second");
+                assert_eq!(request, expected);
+                assert!(!request.to_string().contains("private-unsent"));
+                assert!(!request.to_string().contains("Compared conversations"));
+            }
+            if index >= 7 {
                 assert!(root.join("excerpt-approved").is_file());
                 assert_eq!(
                     messages[3],
@@ -152,6 +166,7 @@ fn serve_history(listener: TcpListener, root: &Path) {
                 "reply":{"id":"reply","parentId":"u","role":"assistant","content":"Earlier check private-host"}
             }}}}),
             7 => json!({"choices":[{"message":{"content":"Compared conversations"}}]}),
+            8 => json!({"model":"fixture/second","choices":[{"message":{"content":"Independent reply"}}]}),
             1 => json!([{"id":"history-1","title":"Secret title"}]),
             2 => json!({"id":"history-1","chat":{"history":{"currentId":"b","messages":{
                 "u":{"id":"u","parentId":null,"role":"user","content":"private-question"},

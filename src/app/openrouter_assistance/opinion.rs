@@ -1,0 +1,391 @@
+//! Review the last completed question again without including the first answer
+//! or consuming any work in the follow-up editor.
+use super::*;
+
+pub enum Action {
+    Open(u64, usize),
+    Model(Arc<()>, String),
+    Review(Arc<()>),
+    Send(Arc<()>),
+    Close(Arc<()>),
+    Choose(Arc<()>, bool),
+}
+
+pub(super) struct Panel {
+    ticket: Arc<()>,
+    approval: Option<Arc<()>>,
+    model: String,
+    second: Option<Reply>,
+}
+
+fn event(id: TabId, action: Action) -> Message {
+    message(super::Action::Opinion(id, action))
+}
+
+fn response_label(reply: &Reply) -> String {
+    reply.model.as_deref().map_or_else(
+        || "OpenRouter response".into(),
+        |model| format!("Response from {}", display_safe(model)),
+    )
+}
+
+impl PageState {
+    pub(super) fn reply_heading(
+        &self,
+        id: TabId,
+        ctx: &ViewContext<TerminalApp>,
+        reply: &Reply,
+        idle: bool,
+    ) -> View {
+        let sequence = self.sequence;
+        let count = self.turns.len();
+        let label = "Get a second opinion";
+        Grid::new()
+            .columns([GridLength::STAR, GridLength::Auto])
+            .column_spacing(8.0)
+            .children((
+                TextBlock::new()
+                    .text(response_label(reply))
+                    .vertical_alignment(VerticalAlignment::Center)
+                    .text_wrapping(TextWrapping::Wrap),
+                title_tools::button(label)
+                    .grid_column(1)
+                    .is_enabled(idle && self.saved_key)
+                    .on_click(ctx.callback(move |_| event(id, Action::Open(sequence, count))))
+                    .content(
+                        FontIcon::new()
+                            .glyph("\u{e8ab}")
+                            .tooltip_with(title_tools::below(label)),
+                    ),
+            ))
+    }
+
+    // Only the button for this exact review can dispatch a request. Other
+    // actions return false, including queued clicks from a previous panel.
+    pub(super) fn opinion_action(&mut self, action: Action) -> bool {
+        if let Action::Open(sequence, count) = action {
+            if self.opinion.is_none()
+                && self.saved_key
+                && self.sequence == sequence
+                && count > 0
+                && count == self.turns.len()
+            {
+                self.review = None;
+                self.status = None;
+                self.opinion = Some(Box::new(Panel {
+                    ticket: Arc::new(()),
+                    approval: None,
+                    model: self.prefs.model.clone(),
+                    second: None,
+                }));
+            }
+            return false;
+        }
+        let Some(panel) = &mut self.opinion else {
+            return false;
+        };
+        match action {
+            Action::Choose(ticket, use_second) if Arc::ptr_eq(&ticket, &panel.ticket) => {
+                if let Some(second) = panel.second.take() {
+                    self.keep_turns(|_| true);
+                    let target = if use_second {
+                        &mut self.turns
+                    } else {
+                        &mut self.recent[0].turns
+                    };
+                    target.last_mut().unwrap().reply = second;
+                    self.status = Some("The other answer is in Recent analyses. Your follow-up model is unchanged.".into());
+                }
+            }
+            _ if panel.second.is_some() => (),
+            Action::Close(ticket) if Arc::ptr_eq(&ticket, &panel.ticket) => {
+                self.opinion = None;
+                self.status = None;
+                self.review = None;
+            }
+            Action::Model(ticket, model)
+                if Arc::ptr_eq(&ticket, &panel.ticket) && model != panel.model =>
+            {
+                panel.model = model;
+                panel.approval = None;
+                self.review = None;
+                self.status = None;
+            }
+            Action::Review(ticket) if Arc::ptr_eq(&ticket, &panel.ticket) => {
+                let mut preferences = self.prefs.clone();
+                preferences.model.clone_from(&panel.model);
+                let review = Review::prepare(
+                    self.task.unwrap_or(Task::Draft),
+                    preferences,
+                    self.evidence.replace("\r\n", "\n").replace('\r', "\n"),
+                )
+                .and_then(|r| r.second_opinion(self.turns.iter().map(Turn::parts)));
+                self.review = None;
+                panel.approval = None;
+                match review {
+                    Ok(checked) => {
+                        self.status = None;
+                        self.review = Some(checked);
+                        panel.approval = Some(Arc::new(()));
+                    }
+                    Err(error) => self.status = Some(format!("{error:#}")),
+                }
+            }
+            Action::Send(ticket)
+                if self.saved_key
+                    && self.review.is_some()
+                    && panel
+                        .approval
+                        .as_ref()
+                        .is_some_and(|key| Arc::ptr_eq(key, &ticket)) =>
+            {
+                panel.approval = None;
+                return true;
+            }
+            _ => (),
+        }
+        false
+    }
+}
+
+impl Panel {
+    pub(super) fn receive(&mut self, reply: Reply) {
+        self.second = Some(reply);
+    }
+
+    pub(super) fn send_button(
+        &self,
+        id: TabId,
+        ctx: &ViewContext<TerminalApp>,
+        enabled: bool,
+    ) -> View {
+        let Some(key) = self.approval.clone() else {
+            return View::empty();
+        };
+        Button::new()
+            .is_enabled(enabled)
+            .on_click(ctx.callback(move |_| event(id, Action::Send(key.clone()))))
+            .content("Send reviewed request")
+    }
+
+    pub(super) fn view(&self, page: &PageState, id: TabId, ctx: &ViewContext<TerminalApp>) -> View {
+        let Some(last) = page.turns.last() else {
+            return View::empty();
+        };
+        if let Some(second) = &self.second {
+            return self.compare(id, ctx, &last.reply, second);
+        }
+        let close = self.ticket.clone();
+        let edit = self.ticket.clone();
+        let review = self.ticket.clone();
+        let mut fields = vec![
+            KeyedView::new(
+                "heading",
+                TextBlock::new().text("Second opinion").font_size(22.0),
+            ),
+            line("first", response_label(&last.reply)),
+            line(
+                "scope",
+                "Ask the same question with the original input and earlier exchanges. The current answer and unsent draft stay out. This is a separate request and may incur a charge.",
+            ),
+            line("model-label", "Model for this request only"),
+            KeyedView::new(
+                "model",
+                TextBox::new()
+                    .automation_name("Second opinion model ID")
+                    .text(&self.model)
+                    .placeholder_text("provider/model")
+                    .on_text_changed(
+                        ctx.callback(move |text| event(id, Action::Model(edit.clone(), text))),
+                    ),
+            ),
+            KeyedView::new(
+                "actions",
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(8.0)
+                    .children((
+                        Button::new()
+                            .is_enabled(!self.model.trim().is_empty())
+                            .on_click(
+                                ctx.callback(move |_| event(id, Action::Review(review.clone()))),
+                            )
+                            .content("Review second opinion"),
+                        Button::new()
+                            .on_click(
+                                ctx.callback(move |_| event(id, Action::Close(close.clone()))),
+                            )
+                            .content("Back to analysis"),
+                    )),
+            ),
+        ];
+        if let Some(status) = &page.status {
+            fields.push(line("status", status));
+        }
+        page.review_fields(id, ctx, true, &mut fields);
+        ScrollViewer::new().content(
+            StackPanel::new()
+                .spacing(10.0)
+                .margin(16.0)
+                .max_width(880.0)
+                .keyed_children(fields),
+        )
+    }
+
+    fn compare(
+        &self,
+        id: TabId,
+        ctx: &ViewContext<TerminalApp>,
+        original: &Reply,
+        second: &Reply,
+    ) -> View {
+        let column = |answer: &Reply, right: bool| {
+            let ticket = self.ticket.clone();
+            let body = file_drawer::markdown::Document::response(&answer.text, &mut |_, _| None)
+                .unwrap_or_else(|| {
+                    TextBlock::new()
+                        .text(&answer.text)
+                        .text_wrapping(TextWrapping::Wrap)
+                        .is_text_selection_enabled(true)
+                        .into()
+                });
+            let label = if right {
+                "Use second answer"
+            } else {
+                "Keep original answer"
+            };
+            let mut heading = response_label(answer);
+            if answer.truncated {
+                heading.push_str(" · Incomplete");
+            }
+            Grid::new()
+                .grid_column(if right { 1 } else { 0 })
+                .rows([GridLength::Auto, GridLength::STAR])
+                .row_spacing(10.0)
+                .children((
+                    StackPanel::new().spacing(8.0).children((
+                        Button::new()
+                            .on_click(ctx.callback(move |_| {
+                                event(id, Action::Choose(ticket.clone(), right))
+                            }))
+                            .content(label),
+                        TextBlock::new()
+                            .text(heading)
+                            .text_wrapping(TextWrapping::Wrap)
+                            .font_weight(FontWeight::SEMI_BOLD),
+                    )),
+                    ScrollViewer::new().grid_row(1).content(
+                        Border::new()
+                            .background(Color::rgb(35, 37, 41))
+                            .padding(14.0)
+                            .content(body),
+                    ),
+                ))
+        };
+        Grid::new().max_width(1560.0).margin(16.0).row_spacing(10.0)
+            .rows([GridLength::Auto, GridLength::STAR])
+            .children((
+                StackPanel::new().spacing(6.0).children((
+                    TextBlock::new().text("Compare answers").font_size(22.0),
+                    TextBlock::new().text("Continue with either answer. The other stays in Recent analyses. Your draft and model settings are preserved.").text_wrapping(TextWrapping::Wrap),
+                )),
+                Grid::new().grid_row(1).column_spacing(16.0)
+                    .columns([GridLength::STAR,GridLength::STAR])
+                    .children((column(original, false), column(second, true))),
+            ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn reply(text: &str) -> Reply {
+        Reply {
+            text: text.into(),
+            truncated: false,
+            model: None,
+            usage: None,
+        }
+    }
+
+    fn page() -> PageState {
+        let mut page = PageState::default();
+        page.saved_key = true;
+        page.task = Some(Task::CommandOutput);
+        page.prefs.model = "test/original".into();
+        page.pane = Some((5, 6));
+        page.evidence = "initial\rtext".into();
+        page.question = "unsent question".into();
+        page.attachment = Some(Attachment::Command("unsent capture".into()));
+        page.command = Some(Zeroizing::new("unsent command".into()));
+        page.turns.push(Turn {
+            question: "asked".into(),
+            reply: reply("first answer"),
+            attachment: None,
+            formatted: Default::default(),
+        });
+        page
+    }
+
+    #[test]
+    fn only_the_active_review_can_send_and_cancellation_preserves_the_draft() {
+        let mut page = page();
+        page.opinion_action(Action::Open(1, 1));
+        page.opinion_action(Action::Open(0, 2));
+        assert!(page.opinion.is_none());
+        page.opinion_action(Action::Open(0, 1));
+        let ticket = page.opinion.as_ref().unwrap().ticket.clone();
+        assert!(!page.bound_to(5, 6));
+        page.opinion_action(Action::Review(ticket.clone()));
+        let old = page.opinion.as_ref().unwrap().approval.clone().unwrap();
+        assert_eq!(
+            page.review.as_ref().unwrap().conversation_preview(),
+            "You\nasked"
+        );
+        page.opinion_action(Action::Model(ticket.clone(), "test/second".into()));
+        assert!(page.review.is_none());
+        page.opinion_action(Action::Review(ticket.clone()));
+        assert_eq!(page.review.as_ref().unwrap().model(), "test/second");
+        assert!(!page.opinion_action(Action::Send(old)));
+        let approved = page.opinion.as_ref().unwrap().approval.clone().unwrap();
+        assert!(page.opinion_action(Action::Send(approved.clone())));
+        assert!(!page.opinion_action(Action::Send(approved)));
+        page.opinion_action(Action::Close(ticket.clone()));
+        assert!(page.opinion.is_none() && page.review.is_none());
+        assert_eq!(page.question, "unsent question");
+        assert!(page.bound_to(5, 6));
+        page.opinion_action(Action::Open(0, 1));
+        page.opinion_action(Action::Review(ticket));
+        assert!(page.review.is_none());
+    }
+
+    #[test]
+    fn choosing_either_answer_archives_the_other_and_preserves_pending_work() {
+        for use_second in [false, true] {
+            let mut page = page();
+            page.opinion_action(Action::Open(0, 1));
+            let ticket = page.opinion.as_ref().unwrap().ticket.clone();
+            let (job, _) = page.begin("busy", true);
+            page.finish(job, Ok(Outcome::Reply(reply("second answer"))));
+            assert_eq!(page.turns.len(), 1);
+            page.opinion_action(Action::Choose(Arc::new(()), true));
+            assert!(page.recent.is_empty());
+            page.opinion_action(Action::Choose(ticket, use_second));
+            assert!(page.opinion.is_none() && page.bound_to(5, 6));
+            let answers = if use_second {
+                ["second answer", "first answer"]
+            } else {
+                ["first answer", "second answer"]
+            };
+            assert_eq!(page.turns[0].reply.text, answers[0]);
+            assert_eq!(page.recent[0].turns[0].reply.text, answers[1]);
+            assert_eq!(page.recent[0].turns[0].question, "asked");
+            assert_eq!(page.question, "unsent question");
+            assert_eq!(page.draft_text(), "unsent capture");
+            assert_eq!(page.command.as_ref().unwrap().as_str(), "unsent command");
+            assert_eq!(page.prefs.model, "test/original");
+            assert!(page.review.is_none());
+        }
+    }
+}
