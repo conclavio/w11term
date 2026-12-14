@@ -42,6 +42,7 @@ pub(super) struct Analysis {
 
 struct Draft {
     input_edited: bool,
+    staged_review: bool,
     question: String,
     attachment: Option<Attachment>,
     command: Option<Zeroizing<String>>,
@@ -108,6 +109,7 @@ impl PageState {
             }
             Draft {
                 input_edited: std::mem::take(&mut self.input_edited),
+                staged_review: std::mem::take(&mut self.staged_review),
                 question: std::mem::take(&mut self.question),
                 attachment: self.attachment.take(),
                 command: self.command.take(),
@@ -169,6 +171,7 @@ impl PageState {
         self.turns = saved.turns;
         if let Some(draft) = saved.draft {
             self.input_edited = draft.input_edited;
+            self.staged_review = draft.staged_review;
             self.question = draft.question;
             self.attachment = draft.attachment;
             self.command = draft.command;

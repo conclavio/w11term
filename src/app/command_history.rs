@@ -687,7 +687,7 @@ pub(super) fn analysis_excerpt(
     Some(assistance::excerpt(output, &command_status(entry), hit))
 }
 
-fn command_status(entry: &CompletedCommand) -> String {
+pub(super) fn command_status(entry: &CompletedCommand) -> String {
     entry
         .exit_code
         .map_or_else(|| "status unknown".into(), |code| format!("exit {code}"))
@@ -714,7 +714,7 @@ pub(super) fn timestamp_label(ms: u64) -> Option<String> {
     )
 }
 
-fn timing_label(entry: &CompletedCommand) -> String {
+pub(super) fn timing_label(entry: &CompletedCommand) -> String {
     let timing = entry.timing;
     let mut fields = Vec::new();
     if let Some(start) = timing.started_unix_ms.and_then(timestamp_label) {

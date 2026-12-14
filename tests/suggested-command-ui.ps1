@@ -93,6 +93,19 @@ try {
         }
     }
     Click 'Remove attached output'
+    $null = Wait-Until 'the panel offers the reviewed result and the regular latest action' {
+        (Find-Element 'Attach reviewed result' $button) -and (Find-Element 'Attach latest command output' $button)
+    }
+    Click 'Attach reviewed result'
+    $null = Wait-Until 'the in-panel action targets only the reviewed result' {
+        $field = Find-Element $preview $edit
+        if ($field) {
+            $text = $field.GetCurrentPattern($value).Current.Value
+            $text.Contains('fixture-operator') -and $text -notmatch 'whoami|later-operator' -and
+                !(Find-Element 'Send reviewed request' $button)
+        }
+    }
+    Click 'Remove attached output'
     Click "Go to source pane $ssh"
     Wait-Focus $ssh
     Press-Key 0x76
@@ -117,7 +130,8 @@ try {
     [IO.File]::WriteAllText((Join-Path $State 'result-approved'), 'approved')
     Click 'Send reviewed request'
     $null = Wait-Until 'the model received the existing conversation and the reviewed result' {
-        Find-Element 'Attached result received'
+        (Find-Element 'Attached result received') -and !(Find-Element 'Attach reviewed result' $button) -and
+            (Find-Element 'Attach latest command output' $button)
     }
     Click ('Save analysis' + [char]0x2026)
     Set-Field 'Analysis name' 'Unrelated investigation'

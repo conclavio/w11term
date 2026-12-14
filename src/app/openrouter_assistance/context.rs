@@ -183,11 +183,13 @@ impl PageState {
             })
             .collect();
         let attachment = self.attachment.take();
+        let staged_review = std::mem::take(&mut self.staged_review);
         let command = self.command.take();
         let redaction = self.redaction.take();
         self.archive();
         self.turns = turns;
         self.attachment = attachment;
+        self.staged_review = staged_review;
         self.command = command;
         self.redaction = redaction;
     }

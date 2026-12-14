@@ -66,6 +66,7 @@ pub enum Action {
     ExplainLast(CommandTarget),
     AttachLast(FollowUpTarget),
     AttachReviewed(FollowUpTarget),
+    AttachReviewedHere(FollowUpTarget),
     AttachSelected(ConversationTarget),
     GoToPane(ConversationTarget),
     ChooseOutput(TabId, u64, u64),
@@ -348,6 +349,7 @@ pub(super) struct PageState {
     library: library::Panel,
     pane: Option<(u64, u64)>,
     reviewed_prompt: Option<w11term::events::PromptToken>,
+    staged_review: bool,
     attachment: Option<Attachment>,
     loaded: bool,
     task: Option<Task>,
@@ -433,25 +435,36 @@ impl TerminalApp {
     }
 
     fn reviewed_capture(&self) -> Option<(FollowUpTarget, Arc<wezterm_term::CompletedCommand>)> {
+        let pane = self.tabs.active()?.pane_id()?;
         self.tabs.entries().iter().find_map(|tab| {
             let Page::OpenRouter(page) = &tab.value.page else {
                 return None;
             };
-            let prompt = page.reviewed_prompt?;
-            let (origin, frame) = self.openrouter_viewport()?;
-            let conversation = page.conversation_target(tab.id, origin)?;
-            let (_, live) = self.suggestion_source(page.pane)?;
-            let link = live.session.events.reviewed_result(prompt)?;
-            let entry = frame.command_for_link(link)?;
-            command_history::can_analyze(entry).then(|| {
-                (
-                    FollowUpTarget {
-                        conversation,
-                        command: link.id,
-                    },
-                    entry.clone(),
-                )
-            })
+            page.pane.filter(|(source, _)| *source == pane)?;
+            self.reviewed_for_analysis(tab.id, page)
+        })
+    }
+
+    fn reviewed_for_analysis(
+        &self,
+        id: TabId,
+        page: &PageState,
+    ) -> Option<(FollowUpTarget, Arc<wezterm_term::CompletedCommand>)> {
+        let prompt = page.reviewed_prompt?;
+        let (pane, generation) = page.pane?;
+        let (origin, frame) = self.analysis_source(pane, generation)?;
+        let conversation = page.conversation_target(id, origin)?;
+        let (_, live) = self.suggestion_source(page.pane)?;
+        let link = live.session.events.reviewed_result(prompt)?;
+        let entry = frame.command_for_link(link)?;
+        command_history::can_analyze(entry).then(|| {
+            (
+                FollowUpTarget {
+                    conversation,
+                    command: link.id,
+                },
+                entry.clone(),
+            )
         })
     }
 
@@ -862,12 +875,28 @@ impl TerminalApp {
                 self.attach_from_terminal(*target, ctx);
                 return;
             }
-            Action::AttachReviewed(target) => {
-                let attached = self
-                    .reviewed_capture()
+            Action::AttachReviewed(target) | Action::AttachReviewedHere(target) => {
+                let id = target.conversation.analysis;
+                let capture = if matches!(action, Action::AttachReviewedHere(_)) {
+                    let Some(Page::OpenRouter(page)) = self.tabs.active().map(|tab| &tab.page)
+                    else {
+                        return;
+                    };
+                    if self.tabs.active_id() != Some(id) {
+                        return;
+                    }
+                    self.reviewed_for_analysis(id, page)
+                } else {
+                    self.reviewed_capture()
+                };
+                let attached = capture
                     .filter(|(current, _)| current == target)
                     .is_some_and(|(_, entry)| self.attach_to_follow_up(*target, &entry, None, ctx));
-                if !attached {
+                if attached {
+                    if let Some(page) = self.openrouter_page(id) {
+                        page.staged_review = true;
+                    }
+                } else {
                     self.window_error = Some("The reviewed result or conversation changed. Choose a capture from command history.".into());
                 }
                 return;
@@ -1236,6 +1265,7 @@ impl PageState {
     }
 
     fn detach(&mut self) {
+        self.staged_review = false;
         self.attachment = None;
         self.review = None;
         self.redaction = None;
@@ -1312,7 +1342,7 @@ impl PageState {
         match result {
             Ok(Outcome::Inserted(target)) => {
                 self.reviewed_prompt = Some(target.prompt);
-                self.status = Some("Inserted without Enter. After you run it, choose Attach reviewed command result from the command palette.".into());
+                self.status = Some("Inserted without Enter. After you run the line, return here to attach its result.".into());
             }
             Ok(Outcome::Library(change)) => self.finish_library(change),
             Ok(Outcome::WebUi(change)) => self.finish_web(change),
@@ -1386,6 +1416,9 @@ impl PageState {
                     return;
                 }
                 self.command = None;
+                if std::mem::take(&mut self.staged_review) {
+                    self.reviewed_prompt = None;
+                }
                 self.input_edited = false;
                 self.show_settings = false;
                 self.turns.push(Turn {
@@ -1726,6 +1759,7 @@ impl PageState {
     fn evidence_fields(
         &self,
         id: TabId,
+        app: &TerminalApp,
         ctx: &ViewContext<TerminalApp>,
         idle: bool,
         fields: &mut Vec<KeyedView>,
@@ -1745,43 +1779,74 @@ impl PageState {
         } else if let Some((pane, generation)) = self.pane.filter(|_| !self.turns.is_empty()) {
             let choose = "Choose output from command history";
             let snapshot = "Attach visible text from the original pane";
+            let latest = "Attach latest command output";
+            let attach = ctx.callback(move |_| message(Action::Attach(id, pane, generation)));
+            let (primary, alternate) =
+                if let Some((target, entry)) = app.reviewed_for_analysis(id, self) {
+                    let label = "Attach reviewed result";
+                    let status = command_history::command_status(&entry);
+                    let detail = command_history::timing_label(&entry);
+                    (
+                        Button::new()
+                            .automation_name(label)
+                            .on_click(
+                                ctx.callback(move |_| message(Action::AttachReviewedHere(target))),
+                            )
+                            .content(
+                                TextBlock::new()
+                                    .text(format!("{label} · {status}"))
+                                    .tooltip_with(title_tools::below(format!(
+                                        "Command {} · {detail}",
+                                        entry.id
+                                    ))),
+                            ),
+                        title_tools::button(latest).on_click(attach).content(
+                            FontIcon::new()
+                                .glyph("\u{e896}")
+                                .tooltip_with(title_tools::below(latest)),
+                        ),
+                    )
+                } else {
+                    (
+                        Button::new()
+                            .is_enabled(idle)
+                            .on_click(attach)
+                            .content(latest),
+                        View::empty(),
+                    )
+                };
             let sequence = self.sequence;
             let turns = self.turns.len();
-            let control = StackPanel::new()
-                .orientation(Orientation::Horizontal)
-                .spacing(4.0)
-                .children((
-                    Button::new()
-                        .is_enabled(idle)
-                        .on_click(
-                            ctx.callback(move |_| message(Action::Attach(id, pane, generation))),
-                        )
-                        .content("Attach latest command output"),
-                    title_tools::button(choose)
-                        .is_enabled(idle)
-                        .on_click(
-                            ctx.callback(move |_| {
+            let control =
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(4.0)
+                    .children((
+                        primary,
+                        alternate,
+                        title_tools::button(choose)
+                            .is_enabled(idle)
+                            .on_click(ctx.callback(move |_| {
                                 message(Action::ChooseOutput(id, pane, generation))
-                            }),
-                        )
-                        .content(
-                            FontIcon::new()
-                                .glyph("\u{e81c}")
-                                .tooltip_with(title_tools::below(choose)),
-                        ),
-                    title_tools::button(snapshot)
-                        .is_enabled(idle)
-                        .on_click(ctx.callback(move |_| {
-                            message(Action::AttachViewport(
-                                id, pane, generation, sequence, turns,
-                            ))
-                        }))
-                        .content(
-                            FontIcon::new()
-                                .glyph("\u{e722}")
-                                .tooltip_with(title_tools::below(snapshot)),
-                        ),
-                ));
+                            }))
+                            .content(
+                                FontIcon::new()
+                                    .glyph("\u{e81c}")
+                                    .tooltip_with(title_tools::below(choose)),
+                            ),
+                        title_tools::button(snapshot)
+                            .is_enabled(idle)
+                            .on_click(ctx.callback(move |_| {
+                                message(Action::AttachViewport(
+                                    id, pane, generation, sequence, turns,
+                                ))
+                            }))
+                            .content(
+                                FontIcon::new()
+                                    .glyph("\u{e722}")
+                                    .tooltip_with(title_tools::below(snapshot)),
+                            ),
+                    ));
             fields.push(KeyedView::new("attach", control));
         }
         if self.editable() {
@@ -2315,7 +2380,7 @@ impl PageState {
             idle,
             &mut fields,
         );
-        self.evidence_fields(id, ctx, idle, &mut fields);
+        self.evidence_fields(id, app, ctx, idle, &mut fields);
         self.question_fields(id, ctx, idle, &mut fields);
         if self.source_tab.is_some() {
             let label = match self.task {
