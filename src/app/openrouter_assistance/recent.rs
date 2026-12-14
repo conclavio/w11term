@@ -89,6 +89,7 @@ pub(super) struct Analysis {
     pub(super) saved_origin: Option<openrouter::saved::Origin>,
     report: std::sync::Weak<TriageReport>,
     health_history: std::sync::Weak<()>,
+    interval_source: Option<health_interval::Source>,
     log_source: Option<u64>,
     output_source: Option<output::Source>,
     comparison: Option<Arc<output::Comparison>>,
@@ -107,7 +108,7 @@ pub(super) struct Analysis {
 
 struct Draft {
     alternate: Option<Box<source::Draft>>,
-    staged_output: Option<output::Source>,
+    staged_output: Option<CapturedOutput>,
     input_edited: bool,
     staged_review: bool,
     question: String,
@@ -195,6 +196,7 @@ impl PageState {
         self.saved_origin = None;
         self.report = Default::default();
         self.health_history = Default::default();
+        self.interval_source = None;
         self.log_source = None;
         self.output_source = None;
         self.comparison = None;
@@ -234,6 +236,7 @@ impl PageState {
                 saved_origin: self.saved_origin,
                 report: self.report.clone(),
                 health_history: self.health_history.clone(),
+                interval_source: self.interval_source.clone(),
                 log_source: self.log_source,
                 output_source: self.output_source.clone(),
                 comparison: self.comparison.clone(),
@@ -266,6 +269,7 @@ impl PageState {
         self.linked = saved.linked;
         self.report = saved.report;
         self.health_history = saved.health_history;
+        self.interval_source = saved.interval_source;
         self.log_source = saved.log_source;
         self.output_source = saved.output_source;
         self.comparison = saved.comparison;

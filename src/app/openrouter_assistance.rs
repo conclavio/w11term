@@ -238,7 +238,7 @@ impl ModelPicker {
 enum Evidence {
     Saved,
     Report(std::sync::Weak<TriageReport>, String),
-    Interval(std::sync::Weak<()>, String),
+    Interval(std::sync::Weak<()>, health::IntervalReview, String),
     LogEntry {
         view: u64,
         pane: Option<(u64, u64)>,
@@ -273,7 +273,7 @@ impl Evidence {
             Self::Text(text)
             | Self::LogEntry { text, .. }
             | Self::Report(_, text)
-            | Self::Interval(_, text)
+            | Self::Interval(_, _, text)
             | Self::Command { text, .. }
             | Self::Comparison { text, .. }
             | Self::FromTab { text, .. } => Ok(text),
@@ -295,8 +295,16 @@ impl Evidence {
     }
 }
 
+// Local navigation for a reviewed attachment follows the turn when branching
+// or resuming. Neither variant is part of the serialized transcript.
+#[derive(Clone)]
+enum CapturedOutput {
+    Command(output::Source),
+    Interval(health_interval::Source),
+}
+
 struct Turn {
-    output: Option<output::Source>,
+    output: Option<CapturedOutput>,
     attachment: Option<Attachment>,
     question: String,
     reply: Reply,
@@ -404,12 +412,13 @@ pub(super) struct PageState {
     saved_origin: Option<openrouter::saved::Origin>,
     report: std::sync::Weak<TriageReport>,
     health_history: std::sync::Weak<()>,
+    interval_source: Option<health_interval::Source>,
     log_source: Option<u64>,
     output_source: Option<output::Source>,
     alternate: Option<Box<source::Draft>>,
     comparison: Option<Arc<output::Comparison>>,
     last_result: u32,
-    staged_output: Option<output::Source>,
+    staged_output: Option<CapturedOutput>,
     output_focus: Option<output::Target>,
     log_trim_menu: RefCell<Option<logs::TrimMenu>>,
     refresh_menu: RefCell<Option<(TabId, u64, Menu)>>,
@@ -812,12 +821,13 @@ impl TerminalApp {
     pub(super) fn review_health_interval_with_openrouter(
         &mut self,
         visit: &Arc<()>,
+        selection: health::IntervalReview,
         evidence: String,
         ctx: &ComponentContext<Self>,
     ) {
         self.show_openrouter(
             Task::HealthInterval,
-            Evidence::Interval(Arc::downgrade(visit), evidence),
+            Evidence::Interval(Arc::downgrade(visit), selection, evidence),
             ctx,
         );
     }
@@ -901,8 +911,9 @@ impl TerminalApp {
                 page.log_source = Some(*view);
                 None
             }
-            Evidence::Interval(visit, _) => {
+            Evidence::Interval(visit, selection, text) => {
                 page.health_history = std::mem::take(visit);
+                page.interval_source = Some(health_interval::Source::new(*selection, text));
                 None
             }
             Evidence::Report(report, _) => {
@@ -1525,7 +1536,11 @@ impl PageState {
             return false;
         };
         self.prepare_result = false;
-        self.staged_output = Some(output::Source::result(entry.id, ordinal, &mut excerpt));
+        self.staged_output = Some(CapturedOutput::Command(output::Source::result(
+            entry.id,
+            ordinal,
+            &mut excerpt,
+        )));
         self.review = None;
         self.command = command::Line::from_capture(entry);
         self.attachment = Some(Attachment::Command(

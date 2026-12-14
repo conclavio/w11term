@@ -39,8 +39,17 @@ fn native_health_interval_review_freezes_only_the_chosen_measurements() {
                     "network": {"interfaces":[{
                         "name":"private0", "ifindex":2,
                         "receive_bytes_per_second":1024, "transmit_bytes_per_second":0
+                    }, {
+                        "name":"private1", "ifindex":3,
+                        "receive_bytes_per_second":512, "transmit_bytes_per_second":0
                     }]},
-                    "block_io": {"devices":[]}
+                    "block_io": {"devices":[{
+                        "name":"privateA", "device_number":"259:0", "device_sequence":21,
+                        "busy_percent":40, "read_bytes_per_second":2048, "write_bytes_per_second":0
+                    }, {
+                        "name":"privateB", "device_number":"259:1", "device_sequence":22,
+                        "busy_percent":10, "read_bytes_per_second":1024, "write_bytes_per_second":0
+                    }]}
                 }))
             })
         })
@@ -134,6 +143,8 @@ fn native_health_interval_review_freezes_only_the_chosen_measurements() {
             "private",
             "2026-01",
             "2345",
+            "259:1",
+            "Sequence 22",
             "Before · Pinned",
             "Total CPU · 85%",
             "[interval:15]",

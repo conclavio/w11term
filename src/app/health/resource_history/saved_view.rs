@@ -350,6 +350,24 @@ pub fn review_offset(age: u64) -> String {
 }
 
 impl IntervalReview {
+    #[cfg(test)]
+    pub(in crate::app) fn for_core(core: u32) -> Self {
+        Self {
+            inspection: Inspection {
+                selected: SLOTS - 1,
+                baseline: None,
+                changes_only: false,
+                full_range: false,
+            },
+            sources: timeline::Sources {
+                core: Some(core),
+                link: None,
+                disk: None,
+                stalls: None,
+            },
+        }
+    }
+
     pub(in crate::app) fn attachment_label(self) -> String {
         let offset = |index: usize| match (SLOTS - 1 - index) as u64 * POLL.as_secs() {
             0 => "Latest".to_owned(),
@@ -810,10 +828,25 @@ impl TerminalApp {
         Some((index, interval::interval_label(age, slot?.last_sampled_at)))
     }
 
-    pub(in crate::app) fn reveal_health_citation(&mut self, expected: &Arc<()>, age: u64) {
-        if let Some((index, _)) = self.health_citation(expected, age) {
-            self.expand_saved_health_history(expected, 0, true);
-            self.select_saved_health_interval(expected, index, None);
+    pub(in crate::app) fn reveal_health_citation(
+        &mut self,
+        expected: &Arc<()>,
+        age: u64,
+        reviewed: IntervalReview,
+    ) {
+        // The selectors are indices in the immutable catalog of this exact
+        // visit. Keep the current pin and filters for the next comparison.
+        if let Some((index, _)) = self.health_citation(expected, age)
+            && let Some(saved::ViewState::History(State::Ready {
+                loaded,
+                expanded,
+                inspection,
+                ..
+            })) = &mut self.health.saved
+        {
+            expanded[0] = true;
+            inspection.selected = index;
+            loaded.sources = reviewed.sources;
         }
     }
 
@@ -883,7 +916,7 @@ impl TerminalApp {
         ctx: &ComponentContext<Self>,
     ) {
         if let Some(text) = self.health_interval_evidence(expected, offered) {
-            self.review_health_interval_with_openrouter(expected, text, ctx);
+            self.review_health_interval_with_openrouter(expected, offered, text, ctx);
         }
     }
 

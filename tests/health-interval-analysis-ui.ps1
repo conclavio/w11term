@@ -94,6 +94,15 @@ try {
     $null = Wait-Until 'plain follow-up is ready' { Find-Element 'Send reviewed request' $button }
     $earlierTime = Local-Stamp '2026-01-01T00:07:20Z'
     Select-NativeComboItem $selector ("20 s before latest" + $dot + $earlierTime) -Close
+    $net = "private1${dot}Interface index 3"
+    $drive = "privateB${dot}Device 259:1${dot}Sequence 22"
+    $netChart = "Network interval history${dot}$net${dot}RX 512 B/s${dot}TX 0 B/s"
+    $driveChart = "Disk interval history${dot}$drive${dot}Read 1.0 KiB/s${dot}Write 0 B/s"
+    Select-NativeComboItem 'Timeline network interface' $net -Close
+    Select-NativeComboItem 'Timeline disk device' $drive -Close
+    $null = Wait-Until 'the follow-up captures the quieter sources' {
+        (Find-Element $netChart) -and (Find-Element $driveChart)
+    }
     Click $earlier
     $null = Wait-Until 'the earlier sample keeps the question and revokes prior approval' {
         $text = Get-Draft
@@ -103,9 +112,14 @@ try {
             $question.GetCurrentPattern($value).Current.Value -ceq 'How does the earlier sample compare?' -and
             !(Find-Element $earlier $button) -and !(Find-Element 'Send reviewed request' $button)
     }
+    Select-NativeComboItem 'Timeline CPU' 'CPU 0' -Close
+    Select-NativeComboItem 'Timeline network interface' "private0${dot}Interface index 2" -Close
+    Select-NativeComboItem 'Timeline disk device' "privateA${dot}Device 259:0${dot}Sequence 21" -Close
     Select-NativeComboItem $selector ('Latest' + $dot + (Local-Stamp '2026-01-01T00:07:40Z')) -Close
     $null = Wait-Until 'selection changes leave the attachment frozen' {
-        (Find-Element "Total CPU${dot}85%") -and (Get-Draft).Contains("Total CPU${dot}15%")
+        (Find-Element "CPU core history${dot}CPU 0${dot}2%${dot}Host 85%") -and
+            !(Find-Element $netChart) -and !(Find-Element $driveChart) -and
+            (Get-Draft).Contains("Total CPU${dot}15%")
     }
     Click 'Review follow-up'
     $null = Wait-Until 'review of both intervals is ready' { Find-Element 'Send reviewed request' $button }
@@ -128,11 +142,14 @@ try {
     Click $inspect
     $null = Wait-Until 'a citation restores the local time and core while keeping the new baseline' {
         (Find-Element "CPU core history${dot}CPU 1${dot}15%${dot}Host 15%") -and
+            (Find-Element $netChart) -and (Find-Element $driveChart) -and
             (Find-Element "Attach interval comparison${dot}Latest ${arrow} ${minus}20 s" $button)
     }
     Click $inspectBaseline
     $null = Wait-Until 'a link from the first exchange selects its actual sample' {
         (Find-Element "CPU core history${dot}CPU 1${dot}0%${dot}Host 0%") -and
+            (Find-Element "Network interval history${dot}private0${dot}Interface index 2${dot}RX 1.0 KiB/s${dot}TX 0 B/s") -and
+            (Find-Element "Disk interval history${dot}privateA${dot}Device 259:0${dot}Sequence 21${dot}Read 2.0 KiB/s${dot}Write 0 B/s") -and
             (Find-Element "Attach interval comparison${dot}Latest ${arrow} ${minus}10 s" $button)
     }
     Click 'Clear interval baseline'
@@ -179,12 +196,10 @@ try {
     Set-NativeExpansion 'Cited evidence' $true
     $middleTime = Local-Stamp '2026-01-01T00:07:25Z'
     Click "Inspect interval${dot}15 s before latest${dot}$middleTime"
-    $null = Wait-Until 'the link opens the cited intermediate reading' {
-        Find-Element "CPU core history${dot}CPU 1${dot}70%${dot}Host 70%"
-    }
-    Click 'Show pressure stalls'
-    $null = Wait-Until 'the same interval contains the cited I/O spike' {
-        Find-Element "Pressure interval history${dot}I/O${dot}Some 9.75%${dot}Full 0.00%"
+    $null = Wait-Until 'the link restores the exact charts including the closed pressure plot' {
+        (Find-Element "CPU core history${dot}CPU 1${dot}70%${dot}Host 70%") -and
+            (Find-Element "Pressure interval history${dot}I/O${dot}Some 9.75%${dot}Full 0.00%") -and
+            (Find-Element $netChart) -and (Find-Element $driveChart)
     }
     $null = Control @('open-diagnostic','--window',"$windowId",'--kind','health-history','--file',(Join-Path $State 'private-health.json'))
     Set-NativeExpansion 'Inspect interval' $true

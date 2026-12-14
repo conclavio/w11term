@@ -109,7 +109,9 @@ impl PageState {
         self.output_focus = None;
         for turn in &mut self.turns {
             // A command ID is only unique within its original terminal.
-            turn.output = None;
+            if matches!(turn.output, Some(CapturedOutput::Command(_))) {
+                turn.output = None;
+            }
             turn.formatted.take();
         }
         self.linked = next;
@@ -574,7 +576,10 @@ mod tests {
         page.link_edit(&unlink, false);
         assert!(page.bound_to(5, 27));
         page.detach();
-        page.turns[0].output = Some(output::Source::new(33, Default::default()));
+        page.turns[0].output = Some(CapturedOutput::Command(output::Source::new(
+            33,
+            Default::default(),
+        )));
         page.link_edit(&unlink, false);
         assert!(page.terminal().is_none() && page.turns[0].output.is_none());
         assert_eq!(page.evidence, "original output");

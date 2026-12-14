@@ -1,7 +1,7 @@
 //! Interval references are offsets in a particular frozen window. Never use
 //! the model's text as a filename, a source ID or an absolute timestamp.
 use super::*;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Citation {
@@ -9,6 +9,35 @@ pub struct Citation {
     sequence: u64,
     turns: usize,
     age: u64,
+    selection: health::IntervalReview,
+}
+
+#[derive(Clone)]
+pub(in crate::app::openrouter_assistance) struct Source {
+    selection: health::IntervalReview,
+    offsets: BTreeSet<u64>,
+}
+
+impl Source {
+    pub(in crate::app::openrouter_assistance) fn new(
+        selection: health::IntervalReview,
+        text: &str,
+    ) -> Self {
+        Self {
+            selection,
+            offsets: text
+                .split(['\r', '\n'])
+                .filter_map(reviewed_offset)
+                .collect(),
+        }
+    }
+
+    // A user can edit or redact an excerpt. Only offsets in both the original
+    // capture and the approved body can point back into this history.
+    pub(in crate::app::openrouter_assistance) fn retain_reviewed(&mut self, text: &str) {
+        let approved = Self::new(self.selection, text);
+        self.offsets.retain(|age| approved.offsets.contains(age));
+    }
 }
 
 fn seconds(token: &str) -> Option<u64> {
@@ -43,30 +72,34 @@ fn reviewed_offset(line: &str) -> Option<u64> {
 }
 
 impl PageState {
-    fn cited_offsets(&self) -> Vec<u64> {
+    fn cited_intervals(&self) -> Vec<(u64, health::IntervalReview)> {
         let Some(last) = self.turns.last() else {
             return Vec::new();
         };
         if !last.reply.text.contains("[interval:") {
             return Vec::new();
         }
-        // Ignore the pending draft, questions, model replies and attachments
-        // from other sources, even when they repeat a valid-looking header.
-        let attachments = self.turns.iter().filter_map(|turn| match &turn.attachment {
-            Some(Attachment::HealthInterval { health_interval }) => Some(health_interval.as_str()),
-            _ => None,
-        });
-        let mut reviewed: BTreeSet<_> = std::iter::once(self.evidence.as_str())
+        // A time may be shared again with different sources. Only completed
+        // exchanges count and the newest review of each offset wins.
+        let attachments = self
+            .turns
+            .iter()
+            .filter_map(|turn| match turn.output.as_ref()? {
+                CapturedOutput::Interval(source) => Some(source),
+                CapturedOutput::Command(_) => None,
+            });
+        let mut reviewed: BTreeMap<_, _> = self
+            .interval_source
+            .iter()
             .chain(attachments)
-            .flat_map(|text| text.split(['\r', '\n']))
-            .filter_map(reviewed_offset)
+            .flat_map(|source| source.offsets.iter().map(|&age| (age, source.selection)))
             .collect();
         last.reply
             .text
             .split("[interval:")
             .skip(1)
             .filter_map(|part| seconds(clip(part, 21).split_once(']')?.0))
-            .filter(|age| reviewed.remove(age))
+            .filter_map(|age| Some((age, reviewed.remove(&age)?)))
             .collect()
     }
 
@@ -81,9 +114,9 @@ impl PageState {
         let Some(visit) = self.health_history.upgrade() else {
             return Vec::new();
         };
-        self.cited_offsets()
+        self.cited_intervals()
             .into_iter()
-            .filter_map(|age| {
+            .filter_map(|(age, selection)| {
                 let (_, label) = app.health_citation(&visit, age)?;
                 Some((
                     Citation {
@@ -91,6 +124,7 @@ impl PageState {
                         sequence: self.sequence,
                         turns: self.turns.len(),
                         age,
+                        selection,
                     },
                     label,
                 ))
@@ -113,7 +147,7 @@ impl TerminalApp {
                 .any(|(item, _)| *item == citation)
             && let Some(visit) = page.health_history.upgrade()
         {
-            self.reveal_health_citation(&visit, citation.age);
+            self.reveal_health_citation(&visit, citation.age, citation.selection);
         }
     }
 }
@@ -164,6 +198,9 @@ mod tests {
             header(0),
             header(40)
         );
+        let first = health::IntervalReview::for_core(0);
+        let second = health::IntervalReview::for_core(2);
+        page.interval_source = Some(Source::new(first, &page.evidence));
         page.attachment = Some(Attachment::HealthInterval {
             health_interval: header(15),
         });
@@ -182,9 +219,63 @@ mod tests {
                 "[interval:35] [interval:0] [interval:10] [interval:0] [interval:5] [interval:15] [interval:20] [interval:25] [interval:30] [interval:040] [interval:+40] [interval:40:0] [interval:18446744073709551616] [interval:40",
             ),
         ];
-        assert_eq!(page.cited_offsets(), [35, 0, 10]);
-        page.turns.last_mut().unwrap().attachment = None;
-        page.evidence = "Selected · [redacted] [interval:0]".into();
-        assert!(page.cited_offsets().is_empty());
+        page.turns.last_mut().unwrap().output =
+            Some(CapturedOutput::Interval(Source::new(second, &header(35))));
+        assert!(page.cited_intervals() == [(35, second), (0, first), (10, first)]);
+        page.turns.last_mut().unwrap().output = None;
+        page.interval_source
+            .as_mut()
+            .unwrap()
+            .retain_reviewed("Selected · [redacted] [interval:0]");
+        assert!(page.cited_intervals().is_empty());
+    }
+
+    fn answer(page: &mut PageState) {
+        let (ticket, _) = page.begin("waiting", false);
+        page.finish(
+            ticket,
+            Ok(Outcome::Reply(Reply {
+                text: "[interval:15] [interval:0] [interval:10] [interval:25]".into(),
+                model: None,
+                truncated: false,
+                usage: None,
+            })),
+        );
+    }
+
+    #[test]
+    fn shared_views_follow_only_approved_exchanges_across_edits_resume_and_branching() {
+        let mut page = PageState::default();
+        let first = health::IntervalReview::for_core(1);
+        let second = health::IntervalReview::for_core(2);
+        let visit = Arc::new(());
+        page.task = Some(Task::HealthInterval);
+        page.health_history = Arc::downgrade(&visit);
+        let line = |age| format!("Selected · {}", health::review_offset(age));
+        page.interval_source = Some(Source::new(first, &format!("{}\n{}", line(0), line(10))));
+        // Replace the original ten-second heading with a different valid-looking offset.
+        page.evidence = format!("{}\r{}", line(0), line(25));
+        answer(&mut page);
+        assert!(page.cited_intervals() == [(0, first)]);
+        let body = format!("{}\n{}\n{}", line(0), line(15), line(10));
+        page.stage_excerpt(Attachment::HealthInterval {
+            health_interval: format!("{}\r{}\r{}", line(0), line(15), line(25)),
+        });
+        page.staged_output = Some(CapturedOutput::Interval(Source::new(second, &body)));
+        let (ticket, _) = page.begin("cancel", true);
+        page.finish(ticket, Err("cancelled".into()));
+        assert!(page.cited_intervals() == [(0, first)]);
+        page.switch_away();
+        assert!(page.interval_source.is_none() && page.staged_output.is_none());
+        page.resume(page.sequence);
+        assert!(page.cited_intervals() == [(0, first)]);
+        answer(&mut page);
+        assert!(page.cited_intervals() == [(15, second), (0, second)]);
+        page.keep_turns(|i| i == 0);
+        assert!(page.cited_intervals() == [(0, first)]);
+        page.resume(page.sequence);
+        assert!(page.cited_intervals() == [(15, second), (0, second)]);
+        page.keep_turns(|i| i == 1);
+        assert!(page.cited_intervals() == [(15, second), (0, second)]);
     }
 }

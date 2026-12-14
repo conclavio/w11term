@@ -4,6 +4,7 @@ use super::*;
 
 mod citations;
 pub use citations::Citation;
+pub(super) use citations::Source;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Target {
@@ -61,7 +62,9 @@ impl TerminalApp {
             && let Some(health_interval) = self.health_interval_evidence(&visit, target.selection)
             && let Some(page) = self.openrouter_page(target.tab)
         {
+            let source = Source::new(target.selection, &health_interval);
             page.stage_excerpt(Attachment::HealthInterval { health_interval });
+            page.staged_output = Some(CapturedOutput::Interval(source));
         }
     }
 }

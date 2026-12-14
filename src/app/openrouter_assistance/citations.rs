@@ -180,7 +180,7 @@ impl PageState {
         }
         let title = format!("Cited evidence · {}", buttons.len());
         let hint = if self.task == Some(Task::HealthInterval) {
-            "Select a cited interval in the original Health history. The local view includes readings omitted from the request."
+            "Open the interval with its most recently shared charts. Your current baseline stays pinned. The local view includes readings omitted from the request."
         } else {
             "Inspect original lines locally, including any text removed before sending."
         };

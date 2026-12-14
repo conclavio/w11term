@@ -123,8 +123,11 @@ impl PageState {
         Some(next)
     }
 
-    pub(super) fn commit_output(&mut self) -> Option<Source> {
+    pub(super) fn commit_output(&mut self) -> Option<CapturedOutput> {
         if self.turns.is_empty() {
+            if let Some(source) = &mut self.interval_source {
+                source.retain_reviewed(&self.evidence);
+            }
             if let Some(source) = &mut self.output_source {
                 source.retain_reviewed(&self.evidence);
             }
@@ -133,13 +136,17 @@ impl PageState {
             }
         }
         let mut source = self.staged_output.take()?;
-        let Attachment::Command(text) = self.attachment.as_ref()? else {
-            return None;
-        };
-        // Never recycle a sent result number, even when choosing a subset
-        // of replies. Later answers can still mention discarded results.
-        self.last_result = source.ordinal;
-        source.retain_reviewed(text);
+        match (&mut source, self.attachment.as_ref()?) {
+            (CapturedOutput::Command(source), Attachment::Command(text)) => {
+                // Later answers can still mention discarded results.
+                self.last_result = source.ordinal;
+                source.retain_reviewed(text);
+            }
+            (CapturedOutput::Interval(source), Attachment::HealthInterval { health_interval }) => {
+                source.retain_reviewed(health_interval)
+            }
+            _ => return None,
+        }
         Some(source)
     }
 
@@ -148,7 +155,13 @@ impl PageState {
             .output_source
             .iter()
             .filter(|_| self.task == Some(Task::CommandOutput));
-        let results = self.turns.iter().filter_map(|turn| turn.output.as_ref());
+        let results = self
+            .turns
+            .iter()
+            .filter_map(|turn| match turn.output.as_ref()? {
+                CapturedOutput::Command(source) => Some(source),
+                CapturedOutput::Interval(_) => None,
+            });
         let sources = initial
             .chain(results)
             .map(|s| (s.ordinal, s))
@@ -364,7 +377,11 @@ mod tests {
             text: "Completed command · exit 0\nCaptured output\n1: ok\n2: [redacted]".into(),
             offsets: BTreeMap::from([(1, 0), (2, 3)]),
         };
-        page.staged_output = Some(Source::result(id, page.last_result + 1, &mut excerpt));
+        page.staged_output = Some(CapturedOutput::Command(Source::result(
+            id,
+            page.last_result + 1,
+            &mut excerpt,
+        )));
         page.attachment = Some(Attachment::Command(excerpt.text));
     }
 
