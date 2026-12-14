@@ -55,4 +55,29 @@ try {
         (Find-Element "$label $($bytes + 8) bytes of 64 KiB") -and
             (Find-Element 'Review follow-up' $button).Current.IsEnabled
     }
+    foreach ($index in 2..13) {
+        Set-Field 'Ask a follow-up' "check $index"
+        Click 'Review follow-up'
+        Click 'Send reviewed request'
+        $null = Wait-Until "reply $index received" { Find-Element "answer $index" }
+    }
+    Set-Field 'Ask a follow-up' 'next check'
+    $null = Wait-Until 'full context explains why review is unavailable' {
+        (Find-Element 'Too many replies. Choose fewer replies to continue.') -and
+            !(Find-Element 'Review follow-up' $button).Current.IsEnabled
+    }
+    Click ('Choose replies' + [char]0x2026)
+    $null = Wait-CheckBox 'Keep reply 1' Off
+    $null = Wait-CheckBox 'Keep reply 2' On
+    $null = Wait-CheckBox 'Keep reply 13' On
+    Click 'Keep selected replies'
+    $null = Wait-Until 'the draft survived fitting the recent replies' {
+        (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -ceq 'next check' -and
+            !(Find-Element 'Send reviewed request' $button)
+    }
+    Click 'Review follow-up'
+    $null = Wait-Until 'the shorter history awaits approval' { Find-Element 'Send reviewed request' $button }
+    [IO.File]::WriteAllText((Join-Path $State 'latest-approved'), '')
+    Click 'Send reviewed request'
+    $null = Wait-Until 'the recent history was explicitly sent' { Find-Element 'answer 14' }
 } finally { Close-FixtureApp $app }

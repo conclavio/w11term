@@ -101,6 +101,7 @@ pub enum Action {
 pub(super) struct Picker {
     ticket: Arc<()>,
     keep: Vec<bool>,
+    suggested_start: Option<usize>,
 }
 
 fn event(id: TabId, action: Action) -> Message {
@@ -135,10 +136,7 @@ impl PageState {
                 && !self.redaction_pending()
             {
                 self.review = None;
-                self.picker = Some(Picker {
-                    ticket: Arc::new(()),
-                    keep: vec![true; count],
-                });
+                self.picker = Some(Picker::new(self));
             }
             return;
         }
@@ -147,8 +145,11 @@ impl PageState {
         };
         match change {
             Action::Toggle(ticket, i, keep) if Arc::ptr_eq(&ticket, &picker.ticket) => {
-                if let Some(row) = picker.keep.get_mut(i) {
+                if let Some(row) = picker.keep.get_mut(i)
+                    && *row != keep
+                {
                     *row = keep;
+                    picker.suggested_start = None;
                 }
             }
             Action::Cancel(ticket) if Arc::ptr_eq(&ticket, &picker.ticket) => return,
@@ -194,6 +195,36 @@ impl PageState {
 }
 
 impl Picker {
+    fn new(page: &PageState) -> Self {
+        let mut keep = vec![true; page.turns.len()];
+        let mut usage = page.context_usage();
+        let mut suggested_start = None;
+        // A contiguous suffix always ends on the same answer, so the cost
+        // of the draft (including a possible continuation) stays constant.
+        if usage.oversized.is_none() {
+            for (i, turn) in page.turns.iter().enumerate() {
+                if usage.bytes <= MAX_CONTEXT && usage.replies <= MAX_HISTORY {
+                    break;
+                }
+                if usage.replies == 1 {
+                    // Never silently skip the latest answer to fit older ones.
+                    keep.fill(true);
+                    suggested_start = None;
+                    break;
+                }
+                usage.bytes -= turn.context_bytes();
+                usage.replies -= 1;
+                keep[i] = false;
+                suggested_start = Some(i + 1);
+            }
+        }
+        Self {
+            ticket: Arc::new(()),
+            keep,
+            suggested_start,
+        }
+    }
+
     fn usage(&self, page: &PageState) -> Usage {
         page.projected_usage(&|i| self.keep[i])
     }
@@ -248,10 +279,15 @@ impl Picker {
                     ),
             )
         });
-        let hint = if usage.replies == 0 {
+        let hint = if let Some(start) = self.suggested_start {
+            format!(
+                "The full conversation exceeds the limit. Selected the newest replies that fit, starting with reply {}. Check the selection before keeping it.",
+                start + 1
+            )
+        } else if usage.replies == 0 {
             "Keep at least one reply, or go back and start over with the original input.".into()
         } else {
-            usage.warning().unwrap_or_else(|| "Keep each checked reply with its question and attachment. The original stays in Recent analyses.".into())
+            usage.warning().unwrap_or_else(|| "Keep each checked reply with its question and attachment. Replies may quote earlier messages.".into())
         };
         Grid::new()
             .margin(16.0)
@@ -268,6 +304,11 @@ impl Picker {
                         .text_wrapping(TextWrapping::Wrap),
                     TextBlock::new()
                         .text(hint)
+                        .text_wrapping(TextWrapping::Wrap),
+                    TextBlock::new()
+                        .text("The original stays in Recent analyses. Nothing is sent until you review and approve.")
+                        .font_size(12.0)
+                        .foreground(Color::rgb(188, 192, 198))
                         .text_wrapping(TextWrapping::Wrap),
                     StackPanel::new()
                         .orientation(Orientation::Horizontal)
@@ -377,6 +418,8 @@ mod tests {
         page.turns[1].reply.text = "x".repeat(MAX_CONTEXT);
         page.context_action(Action::Open(0, page.turns.len()));
         let ticket = page.picker.as_ref().unwrap().ticket.clone();
+        page.context_action(Action::Toggle(ticket.clone(), 0, true));
+        page.context_action(Action::Toggle(ticket.clone(), 1, true));
         page.context_action(Action::Apply(ticket.clone()));
         page.context_action(Action::Toggle(ticket.clone(), 0, false));
         page.context_action(Action::Apply(ticket.clone()));
@@ -389,6 +432,48 @@ mod tests {
         page.context_action(Action::Apply(ticket));
         assert_eq!(page.turns.len(), 1);
         assert_eq!(page.recent[0].turns.len(), MAX_HISTORY + 1);
+    }
+
+    #[test]
+    fn suggestion_keeps_the_longest_recent_run_including_staged_output_and_continuation_costs() {
+        let mut page = PageState::default();
+        page.turns = vec![turn("first"), turn("middle"), turn("last")];
+        page.turns[2].reply.truncated = true;
+        page.evidence = "initial".into();
+        let remaining = MAX_CONTEXT - page.context_usage().bytes;
+        page.turns[1].reply.text.push_str(&"x".repeat(remaining));
+        assert_eq!(Picker::new(&page).suggested_start, None);
+        page.turns[0].reply.text.push('x');
+        let picker = Picker::new(&page);
+        assert_eq!(picker.keep, [false, true, true]);
+        assert!(picker.can_apply(&picker.usage(&page)));
+        page.attachment = Some(Attachment::Command("x".repeat(MAX_INPUT)));
+        let picker = Picker::new(&page);
+        assert_eq!(picker.keep, [false, false, true]);
+        assert_eq!(picker.suggested_start, Some(2));
+        page.turns[2].reply.text = "y".repeat(MAX_CONTEXT);
+        let picker = Picker::new(&page);
+        assert!(picker.keep.iter().all(|&keep| keep));
+        assert!(picker.suggested_start.is_none());
+        assert!(!picker.can_apply(&picker.usage(&page)));
+    }
+
+    #[test]
+    fn suggestion_only_changes_the_checklist_until_applied() {
+        let mut page = PageState::default();
+        page.turns = (0..=MAX_HISTORY).map(|_| turn("reply")).collect();
+        page.context_action(Action::Open(0, page.turns.len()));
+        let picker = page.picker.as_ref().unwrap();
+        assert_eq!(picker.suggested_start, Some(1));
+        assert!(picker.can_apply(&picker.usage(&page)));
+        let ticket = picker.ticket.clone();
+        page.context_action(Action::Toggle(ticket.clone(), 0, true));
+        assert!(page.picker.as_ref().unwrap().suggested_start.is_none());
+        page.context_action(Action::Cancel(ticket));
+        assert!(page.recent.is_empty());
+        assert_eq!(page.turns.len(), MAX_HISTORY + 1);
+        page.question = "x".repeat(MAX_INPUT + 1);
+        assert!(Picker::new(&page).suggested_start.is_none());
     }
 
     #[test]

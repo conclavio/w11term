@@ -44,6 +44,33 @@ fn native_stream_preview_is_ephemeral_until_the_reply_finishes() {
                 delivered.unwrap();
             }
         }
+        for index in 2..=14 {
+            let (mut client, _) = listener.accept().unwrap();
+            client
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let (_, _, body) = receive(&mut client);
+            let request: Value = serde_json::from_slice(&body).unwrap();
+            let messages = request["messages"].as_array().unwrap();
+            assert_eq!(messages[1]["content"], "show the uptime");
+            if index == 14 {
+                assert!(path.join("latest-approved").is_file());
+                assert_eq!(messages.len(), 27);
+                assert_eq!(messages[2]["content"], "check 2");
+                assert_eq!(messages[25]["content"], "answer 13");
+                assert_eq!(messages[26]["content"], "next check");
+                assert!(!request.to_string().contains("Complete text"));
+            } else {
+                assert_eq!(messages.len(), 2 * index);
+                assert_eq!(messages[2]["content"], "## New answer\n\nComplete text");
+                assert_eq!(
+                    messages.last().unwrap()["content"],
+                    format!("check {index}")
+                );
+            }
+            let reply = json!({"choices":[{"message":{"content":format!("answer {index}")},"finish_reason":"stop"}]}).to_string();
+            write!(client, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len()).unwrap();
+        }
     });
     super::super::drive_gui("streamed-analysis-ui.ps1", dir);
     server.join().unwrap();
