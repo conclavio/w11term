@@ -1534,6 +1534,7 @@ struct CaretMenuBinding {
     paste: Option<clipboard_paste::Origin>,
     last_command: Option<openrouter_assistance::CommandTarget>,
     follow_up: Option<openrouter_assistance::FollowUpTarget>,
+    follow_up_selection: Option<openrouter_assistance::ConversationTarget>,
     group: Option<TabId>,
     arrangement: PaneArrangement,
     closed_group: Option<TabId>,
@@ -4854,6 +4855,7 @@ impl TerminalApp {
         let paste = self.paste_origin();
         let last_command = self.last_command_target();
         let follow_up = self.follow_up_target(last_command);
+        let follow_up_selection = self.selection_follow_up();
         let group = self.tabs.active_group_id();
         let mut cached = self.caret_menu_binding.borrow_mut();
         let output_offer = self.output_offer();
@@ -4873,6 +4875,7 @@ impl TerminalApp {
             && binding.paste == paste
             && binding.last_command == last_command
             && binding.follow_up == follow_up
+            && binding.follow_up_selection == follow_up_selection
             && binding.recordings == recordings
             && binding.group == group
             && binding.closed_group == closed_group
@@ -4907,6 +4910,10 @@ impl TerminalApp {
             openrouter_assistance::ATTACH_LAST => follow_up
                 .map_or(Message::ControlIdle, |target| {
                     Message::OpenRouter(openrouter_assistance::Action::AttachLast(target))
+                }),
+            openrouter_assistance::ATTACH_SELECTED => follow_up_selection
+                .map_or(Message::ControlIdle, |target| {
+                    Message::OpenRouter(openrouter_assistance::Action::AttachSelected(target))
                 }),
             openrouter_assistance::EXPLAIN_VIEWPORT => {
                 paste.map_or(Message::ControlIdle, |origin| {
@@ -5042,6 +5049,7 @@ impl TerminalApp {
             paste,
             last_command,
             follow_up,
+            follow_up_selection,
             group,
             arrangement,
             exited,
@@ -5688,6 +5696,11 @@ impl TerminalApp {
                         "openrouter-explain",
                         openrouter_assistance::EXPLAIN,
                         self.active_selection(),
+                    ),
+                    command_menu_item(
+                        "openrouter-attach-selection",
+                        openrouter_assistance::ATTACH_SELECTED,
+                        self.selection_follow_up().is_some(),
                     ),
                     MenuItem::item("openrouter-draft", openrouter_assistance::DRAFT),
                     MenuItem::item("openrouter-saved", openrouter_assistance::SAVED),

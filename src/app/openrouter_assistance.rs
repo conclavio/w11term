@@ -23,10 +23,16 @@ pub(super) const EXPLAIN: &str = "Explain selected text with OpenRouter";
 pub(super) const EXPLAIN_VIEWPORT: &str = "Explain visible pane with OpenRouter";
 pub(super) const EXPLAIN_LAST: &str = "Explain last command output with OpenRouter";
 pub(super) const ATTACH_LAST: &str = "Attach last command output to OpenRouter follow-up";
+pub(super) const ATTACH_SELECTED: &str = "Attach selected text to OpenRouter follow-up";
 pub type CommandTarget = (clipboard_paste::Origin, u64);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FollowUpTarget {
-    command: CommandTarget,
+    conversation: ConversationTarget,
+    command: u64,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ConversationTarget {
+    origin: clipboard_paste::Origin,
     analysis: TabId,
     sequence: u64,
     turns: usize,
@@ -50,6 +56,7 @@ pub enum Action {
     ExplainViewport(clipboard_paste::Origin),
     ExplainLast(CommandTarget),
     AttachLast(FollowUpTarget),
+    AttachSelected(ConversationTarget),
     ChooseOutput(TabId, u64, u64),
     InsertCommand(TabId),
     Attach(TabId, u64, u64),
@@ -98,7 +105,7 @@ pub enum Outcome {
     SettingsSaved,
     Models(ModelCatalog),
     Reply(Reply),
-    PaneText(Result<String, &'static str>),
+    Captured(Result<Attachment, &'static str>),
 }
 
 struct Pending {
@@ -414,17 +421,58 @@ impl TerminalApp {
         })
     }
 
+    pub(super) fn selection_follow_up(&self) -> Option<ConversationTarget> {
+        if !self.active_selection() {
+            return None;
+        }
+        let (origin, _) = self.openrouter_viewport()?;
+        self.tabs.entries().iter().find_map(|tab| {
+            let Page::OpenRouter(page) = &tab.value.page else {
+                return None;
+            };
+            page.conversation_target(tab.id, origin)
+        })
+    }
+
+    fn attach_selected(&mut self, target: ConversationTarget, ctx: &ComponentContext<Self>) {
+        // Read the selection while its original terminal is still focused.
+        // CompareSelection checks committed rows again on the terminal worker.
+        if self.selection_follow_up() != Some(target) {
+            self.window_error =
+                Some("The selection, pane or conversation changed. Select the text again.".into());
+            return;
+        }
+        let Some(selection) = self.openrouter_selection(target.origin) else {
+            self.window_error =
+                Some("The selection is no longer available. Select the text again.".into());
+            return;
+        };
+        let Some(page) = self.openrouter_page(target.analysis) else {
+            return;
+        };
+        page.review = None;
+        let (ticket, _) = page.begin("Preparing selected terminal text…", false);
+        run(ctx, target.analysis, ticket, move |_| {
+            Ok(Outcome::Captured(
+                selection
+                    .read()
+                    .map(|selection| Attachment::Selection { selection }),
+            ))
+        });
+        self.show_follow_up(target.analysis, ctx);
+    }
+
     fn attach_from_terminal(&mut self, target: FollowUpTarget, ctx: &ComponentContext<Self>) {
         // Recheck both ends against the menu invocation. Never substitute a
         // newer command or replace a draft in another conversation.
         let staged = self
             .openrouter_viewport()
-            .filter(|(origin, _)| *origin == target.command.0)
+            .filter(|(origin, _)| *origin == target.conversation.origin)
             .is_some_and(|(_, frame)| {
                 let Some(last) = frame
                     .command_history
                     .back()
-                    .filter(|entry| entry.id == target.command.1)
+                    .filter(|entry| entry.id == target.command)
                 else {
                     return false;
                 };
@@ -442,22 +490,28 @@ impl TerminalApp {
         hit: Option<std::ops::Range<usize>>,
         ctx: &ComponentContext<Self>,
     ) -> bool {
-        if entry.id != target.command.1
+        let conversation = target.conversation;
+        if entry.id != target.command
             || !self
-                .openrouter_page(target.analysis)
+                .openrouter_page(conversation.analysis)
                 .filter(|page| {
-                    page.follow_up_target(target.analysis, target.command) == Some(target)
+                    page.conversation_target(conversation.analysis, conversation.origin)
+                        == Some(conversation)
                 })
                 .is_some_and(|page| page.attach_output(entry, hit))
         {
             return false;
         }
+        self.show_follow_up(conversation.analysis, ctx);
+        true
+    }
+
+    fn show_follow_up(&mut self, analysis: TabId, ctx: &ComponentContext<Self>) {
         self.set_diagnostics_drawer(None);
         self.command_reference.close();
-        self.tabs.select(target.analysis);
+        self.tabs.select(analysis);
         self.sync_selection(ctx);
         self.activate(ctx);
-        true
     }
 
     pub(super) fn review_command_output(
@@ -741,6 +795,10 @@ impl TerminalApp {
                 self.attach_from_terminal(*target, ctx);
                 return;
             }
+            Action::AttachSelected(target) => {
+                self.attach_selected(*target, ctx);
+                return;
+            }
             Action::Attach(id, pane, generation)
             | Action::ChooseOutput(id, pane, generation)
             | Action::AttachViewport(id, pane, generation, ..) => {
@@ -770,7 +828,11 @@ impl TerminalApp {
                 if matches!(action, Action::AttachViewport(..)) {
                     let (ticket, _) = page.begin("Preparing visible terminal text…", false);
                     run(ctx, *id, ticket, move |_| {
-                        Ok(Outcome::PaneText(Evidence::Viewport(frame).read()))
+                        Ok(Outcome::Captured(
+                            Evidence::Viewport(frame)
+                                .read()
+                                .map(|viewport| Attachment::Viewport { viewport }),
+                        ))
                     });
                     return;
                 }
@@ -990,10 +1052,21 @@ impl PageState {
     }
 
     fn follow_up_target(&self, analysis: TabId, command: CommandTarget) -> Option<FollowUpTarget> {
-        let (origin, _) = command;
+        let (origin, command) = command;
+        Some(FollowUpTarget {
+            conversation: self.conversation_target(analysis, origin)?,
+            command,
+        })
+    }
+
+    fn conversation_target(
+        &self,
+        analysis: TabId,
+        origin: clipboard_paste::Origin,
+    ) -> Option<ConversationTarget> {
         self.can_attach(origin.pane, origin.connection)
-            .then_some(FollowUpTarget {
-                command,
+            .then_some(ConversationTarget {
+                origin,
                 analysis,
                 sequence: self.sequence,
                 turns: self.turns.len(),
@@ -1172,11 +1245,17 @@ impl PageState {
                 });
                 self.model_picker = Some(ModelPicker::new(catalog.models));
             }
-            Ok(Outcome::PaneText(Ok(text))) => {
+            Ok(Outcome::Captured(Ok(mut attachment))) => {
                 self.detach();
-                self.attachment = Some(Attachment::Viewport {viewport:self.prepare_text(&text)});
+                let text = self.prepare_text(&attachment);
+                if text.trim().is_empty() {
+                    self.status = Some("No visible text to attach.".into());
+                } else {
+                    *attachment.text_mut() = text;
+                    self.attachment = Some(attachment);
+                }
             }
-            Ok(Outcome::PaneText(Err(error))) => self.status = Some(error.into()),
+            Ok(Outcome::Captured(Err(error))) => self.status = Some(error.into()),
             Ok(Outcome::Reply(mut reply)) => {
                 self.command = None;
                 self.show_settings = false;
@@ -1674,6 +1753,7 @@ impl PageState {
         if self.editable() {
             let task = match &self.attachment {
                 Some(Attachment::Viewport { .. }) => Task::Viewport,
+                Some(Attachment::Selection { .. }) => Task::Explain,
                 Some(Attachment::Command(_)) => Task::CommandOutput,
                 None => self.task.unwrap_or(Task::Draft),
             };
@@ -1694,6 +1774,7 @@ impl PageState {
                     match task {
                         Task::Viewport if self.attachment.is_some() => "Pane snapshot · Check visible commands, arguments and prompts for secrets before sending.",
                         Task::Viewport => "Explain visible terminal output",
+                        Task::Explain if self.attachment.is_some() => "Terminal selection · Review the selected text for secrets before sending.",
                         Task::Explain => "Explain terminal output",
                         Task::WebChat => {
                             "Review quoted conversation text before sharing with OpenRouter"
@@ -2355,14 +2436,18 @@ mod conversation_tests {
         page.evidence = "the initial evidence".into();
         page.question = "what changed?".into();
         let (ticket, _) = page.begin("capturing", false);
-        page.finish(Arc::new(()), Ok(Outcome::PaneText(Ok("stale".into()))));
+        page.finish(
+            Arc::new(()),
+            Ok(Outcome::Captured(Ok(Attachment::Selection {
+                selection: "stale".into(),
+            }))),
+        );
         assert!(page.attachment.is_none() && page.pending.is_some());
         page.finish(
             ticket,
-            Ok(Outcome::PaneText(Ok(format!(
-                "new\r\n\u{202e}{}",
-                "雪".repeat(6000)
-            )))),
+            Ok(Outcome::Captured(Ok(Attachment::Viewport {
+                viewport: format!("new\r\n\u{202e}{}", "雪".repeat(6000)),
+            }))),
         );
         assert!(page.draft_text().starts_with("new\r\\u{202e}雪"));
         assert!(page.draft_text().len() <= openrouter::MAX_INPUT);

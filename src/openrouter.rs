@@ -29,6 +29,7 @@ const MAX_CATALOG_MODELS: usize = 512;
 pub enum Attachment {
     Command(String),
     Viewport { viewport: String },
+    Selection { selection: String },
 }
 
 impl Attachment {
@@ -36,12 +37,16 @@ impl Attachment {
         match self {
             Self::Command(_) => "Attached command output",
             Self::Viewport { .. } => "Attached pane snapshot",
+            Self::Selection { .. } => "Attached terminal selection",
         }
     }
 
     fn source(&self) -> &'static str {
         match self {
             Self::Command(_) => "a completed command",
+            Self::Selection { .. } => {
+                "a selection in the original pane. Lines or columns outside this excerpt may be missing"
+            }
             Self::Viewport { .. } => {
                 "the visible rows of the original pane at capture time. This may include prompts, multiple commands or a partial live display"
             }
@@ -50,7 +55,9 @@ impl Attachment {
 
     pub fn text_mut(&mut self) -> &mut String {
         match self {
-            Self::Command(text) | Self::Viewport { viewport: text } => text,
+            Self::Command(text)
+            | Self::Viewport { viewport: text }
+            | Self::Selection { selection: text } => text,
         }
     }
 
@@ -65,7 +72,9 @@ impl std::ops::Deref for Attachment {
 
     fn deref(&self) -> &str {
         match self {
-            Self::Command(text) | Self::Viewport { viewport: text } => text,
+            Self::Command(text)
+            | Self::Viewport { viewport: text }
+            | Self::Selection { selection: text } => text,
         }
     }
 }
@@ -907,6 +916,47 @@ mod tests {
                 .conversation([], &"x".repeat(MAX_INPUT + 1), None)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn selected_text_is_labeled_as_an_excerpt_in_this_and_subsequent_turns() {
+        let selected = Attachment::Selection {
+            selection: "safe-a        safe-b".into(),
+        };
+        let make = || {
+            Review::prepare(
+                Task::Viewport,
+                Preferences {
+                    model: "fixture/model".into(),
+                    ..Default::default()
+                },
+                "original rows".into(),
+            )
+            .unwrap()
+        };
+        let next = make()
+            .conversation([("", None, "answer")], "What changed?", Some(&selected))
+            .unwrap();
+        let later = make()
+            .conversation(
+                [
+                    ("", None, "answer"),
+                    ("What changed?", Some(&selected), "another answer"),
+                ],
+                "Explain further",
+                None,
+            )
+            .unwrap();
+        let request: Value = serde_json::from_slice(&next.body().unwrap()).unwrap();
+        let follow: Value = serde_json::from_slice(&later.body().unwrap()).unwrap();
+        let quote = request["messages"][3]["content"].as_str().unwrap();
+        assert!(
+            quote.contains("a selection in the original pane")
+                && quote.ends_with("safe-a        safe-b")
+        );
+        assert_eq!(request["messages"][3], follow["messages"][3]);
+        assert_eq!(follow["messages"][4]["content"], "What changed?");
+        assert!(next.conversation_preview().contains(quote));
     }
 
     #[test]

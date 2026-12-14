@@ -4561,6 +4561,8 @@ For an earlier result, use **Choose output from command history** beside **Attac
 
 For live displays and shells without command history, use the camera icon, **Attach visible text from the original pane**. It freezes the rows shown in the original pane when you click, including a scrolled view. It excludes concealed cells. Visible commands, arguments and prompts can still contain secrets. Edit or redact the snapshot, add a question and review the full request. The snapshot stays separate from the original evidence and is labeled as visible rows in future turns and saved copies. A closed or reconnected pane cannot supply a new capture to the old conversation.
 
+For a smaller excerpt, select text in that same terminal, then choose **More → OpenRouter → Attach selected text to OpenRouter follow-up** or find it in the command palette. This returns to the conversation with your question intact and only the selected text staged. Concealed cells become spaces. If the selected rows have changed, select the text again. Adding or removing an attachment clears any previous approval.
+
 Each attachment opens as a separate editable draft with its exit status. Verify the result, especially if you ran several commands. The command line stays local unless you choose **Include command line**. Edit or redact the new capture separately. IP aliases are local to each capture. **Remove attached output** drops that draft and cancels its approval. The model has no shell access. A normal follow-up reads no new terminal text.
 
 **Recent analyses** keeps the eight most recent completed conversations in this tab’s memory. **Clear recent analyses** clears that list. Closing the tab discards the current conversation and the list.

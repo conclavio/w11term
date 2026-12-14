@@ -26,20 +26,7 @@ function Get-ReviewedInput {
     $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
 }
 
-function Review-VisibleSshPane {
-    $local = (Sessions | Where-Object label -eq 'Palette PowerShell').id
-    $null = Control @('focus-pane','--pane',"$local")
-    Wait-Focus $local
-    Type-Line "'neighbor-private-' + '42'"
-    Wait-Text $local 'neighbor-private-42'
-    Run-Palette 'Split right with palette-ssh'
-    $ssh = Wait-Until 'SSH split becomes active' {
-        (Sessions | Where-Object { $_.label -eq 'palette-ssh' -and $_.active }).id
-    }
-    Wait-Text $ssh 'ssh-live-tail'
-    if ((Control @('get-text','--pane',"$ssh")).text.Contains('ssh-visible-issue')) {
-        throw 'The SSH fixture issue is still on the live screen'
-    }
+function Select-VisibleSshText {
     $document = Wait-Until 'accessible SSH pane' {
         Find-Element ('Terminal ' + [char]0xb7 + ' palette-ssh') ([System.Windows.Automation.ControlType]::Document)
     }
@@ -60,6 +47,23 @@ function Review-VisibleSshPane {
         $selected = $range.GetSelection()[0].GetText(-1)
         $selected.StartsWith('safe-a') -and $selected.EndsWith('safe-b')
     }
+}
+
+function Review-VisibleSshPane {
+    $local = (Sessions | Where-Object label -eq 'Palette PowerShell').id
+    $null = Control @('focus-pane','--pane',"$local")
+    Wait-Focus $local
+    Type-Line "'neighbor-private-' + '42'"
+    Wait-Text $local 'neighbor-private-42'
+    Run-Palette 'Split right with palette-ssh'
+    $ssh = Wait-Until 'SSH split becomes active' {
+        (Sessions | Where-Object { $_.label -eq 'palette-ssh' -and $_.active }).id
+    }
+    Wait-Text $ssh 'ssh-live-tail'
+    if ((Control @('get-text','--pane',"$ssh")).text.Contains('ssh-visible-issue')) {
+        throw 'The SSH fixture issue is still on the live screen'
+    }
+    Select-VisibleSshText
     Run-Palette 'Explain selected text with OpenRouter' -Enter
     $null = Wait-Until 'selection preview preserves spacing and omits concealed cells' {
         $field = Find-Element $preview $edit
@@ -139,6 +143,28 @@ function Review-VisibleSshPane {
     $null = Wait-Until 'removal discards the attachment and its approval' {
         !(Find-Element $preview $edit) -and !(Find-Element 'Send reviewed request' $button)
     }
+    Click 'Review follow-up'
+    $null = Wait-Until 'review ready before switching to SSH' { Find-Element 'Send reviewed request' $button }
+    $null = Control @('focus-pane','--pane',"$ssh")
+    Wait-Focus $ssh
+    Select-VisibleSshText
+    Run-Palette 'Attach selected text to OpenRouter follow-up' -Enter
+    $null = Wait-Until 'just the selection returns to the existing question, without approval' {
+        $field = Find-Element $preview $edit
+        $question = Find-Element 'Ask a follow-up' $edit
+        $field -and $question -and $field.Current.IsEnabled -and
+            $field.GetCurrentPattern($value).Current.Value -ceq 'safe-a        safe-b' -and
+            $question.GetCurrentPattern($value).Current.Value -ceq 'What changed?' -and
+            !(Find-Element 'Send reviewed request' $button) -and !(Find-Element 'Include command line' $button)
+    }
+    Click 'Review follow-up'
+    $null = Wait-Until 'selection and frozen original evidence are reviewed together' {
+        $inputField = Get-ReviewedInput
+        $inputField -and $inputField.Current.Name.Contains('ip-1') -and
+            (Find-Element 'Send reviewed request' $button)
+    }
+    Click 'Remove attached output'
+    $null = Wait-Until 'removing the selection revokes approval' { !(Find-Element 'Send reviewed request' $button) }
     Confirm-NoRequest 5
 }
 
