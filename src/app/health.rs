@@ -1141,6 +1141,22 @@ impl TerminalApp {
     }
 
     pub(super) fn reconcile_health(&mut self, ctx: &ComponentContext<Self>) {
+        // The local SFTP index belongs to one analysis. Hide the sidebar on
+        // other tabs, and release the file when that conversation is replaced.
+        if let Some(source) = &self.health.sftp_review {
+            let Some(owner) = self.log_review_tab(source.view_id()) else {
+                self.close_health();
+                return;
+            };
+            if self.tabs.active_id() != Some(owner) {
+                if self.health.open {
+                    self.health.resize.close();
+                    self.health.open = false;
+                }
+                return;
+            }
+            self.health.open = true;
+        }
         if !self.health.open {
             return;
         }
@@ -1159,9 +1175,6 @@ impl TerminalApp {
         // Analysis can browse a paused document, but must never poll the
         // source connection or switch the document to another active pane.
         if self.health.sftp_review.is_some() {
-            if !self.reviewing_local_log() {
-                self.close_health();
-            }
             return;
         }
         if self.reviewing_local_log() {

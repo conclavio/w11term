@@ -2993,6 +2993,19 @@ impl TerminalApp {
 
     pub(super) fn health_inventory_action(&mut self, action: Action, ctx: &ComponentContext<Self>) {
         if !self.health.open {
+            // An indexed read may finish after the user leaves analysis.
+            // Accept its completion for this exact capture, never hidden UI input.
+            if let Some(source) = &mut self.health.sftp_review
+                && let Action::Document(visit, result) = action
+                && matches!(
+                    result,
+                    log::Action::Found(..)
+                        | log::Action::MatchResultsReady(..)
+                        | log::Action::PageReady(..)
+                )
+            {
+                source.update(&visit, result, ctx);
+            }
             return;
         }
         if self.reviewing_local_log() && !matches!(action, Action::Finished(..)) {

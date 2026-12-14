@@ -96,6 +96,13 @@ impl PageState {
 }
 
 impl TerminalApp {
+    pub(in crate::app) fn log_review_tab(&self, view: u64) -> Option<TabId> {
+        self.tabs.entries().iter().find_map(|entry| {
+            matches!(&entry.value.page, Page::OpenRouter(page) if page.linked_log(view))
+                .then_some(entry.id)
+        })
+    }
+
     pub(super) fn inspect_log_citation(
         &mut self,
         citation: Citation,

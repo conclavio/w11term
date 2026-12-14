@@ -9,6 +9,10 @@ pub(in crate::app::health) struct SftpReview {
 }
 
 impl SftpReview {
+    pub(in crate::app::health) fn view_id(&self) -> u64 {
+        self.document.search_id
+    }
+
     fn new(endpoint: String, capture: ReviewCapture) -> Self {
         let snapshot = disk::Snapshot::from_sftp(&capture);
         let mut document = Document::new(Snapshot {
