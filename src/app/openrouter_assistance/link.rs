@@ -105,6 +105,7 @@ impl PageState {
         self.review = None;
         self.link_picker = None;
         self.reviewed_prompt = None;
+        self.prepare_result = false;
         self.output_focus = None;
         for turn in &mut self.turns {
             // A command ID is only unique within its original terminal.

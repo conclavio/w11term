@@ -124,7 +124,7 @@ pub enum Action {
 }
 
 pub enum Outcome {
-    Inserted(suggestion::Target),
+    Inserted(suggestion::Target, bool),
     WebUi(webui::Change),
     Library(library::Change),
     Prepared {
@@ -406,6 +406,8 @@ pub(super) struct PageState {
     // Only the current conversation may offer insertion on a manual link.
     link_commands: bool,
     link_picker: Option<link::Picker>,
+    // One insertion only. Never archived in Recent or reused after a new review.
+    prepare_result: bool,
     staged_review: bool,
     attachment: Option<Attachment>,
     loaded: bool,
@@ -829,6 +831,11 @@ impl TerminalApp {
             .find(|tab| matches!(tab.value.page, Page::OpenRouter(_)))
             .map(|tab| tab.id);
         let id = if let Some(id) = current {
+            // Opening a different analysis passes through activate() before
+            // archiving the old page. Do not capture into the outgoing draft.
+            if let Some(page) = self.openrouter_page(id) {
+                page.prepare_result = false;
+            }
             self.tabs.select(id);
             id
         } else {
@@ -1281,7 +1288,7 @@ impl TerminalApp {
             }
             Action::Ready(_, ticket, result) => {
                 let inserted = match &result {
-                    Ok(Outcome::Inserted(target))
+                    Ok(Outcome::Inserted(target, _))
                         if page
                             .pending
                             .as_ref()
@@ -1463,6 +1470,7 @@ impl PageState {
         let Some(ordinal) = self.next_result() else {
             return false;
         };
+        self.prepare_result = false;
         self.staged_output = Some(output::Source::result(entry.id, ordinal, &mut excerpt));
         self.review = None;
         self.command = command::Line::from_capture(entry);
@@ -1474,6 +1482,7 @@ impl PageState {
     }
 
     fn detach(&mut self) {
+        self.prepare_result = false;
         self.staged_review = false;
         self.staged_output = None;
         self.attachment = None;
@@ -1566,8 +1575,9 @@ impl PageState {
         }
         self.status = None;
         match result {
-            Ok(Outcome::Inserted(target)) => {
+            Ok(Outcome::Inserted(target, prepare)) => {
                 self.reviewed_prompt = Some(target.prompt);
+                self.prepare_result = prepare && self.can_attach();
             }
             Ok(Outcome::Library(change)) => self.finish_library(change),
             Ok(Outcome::WebUi(change)) => self.finish_web(change),
@@ -1719,6 +1729,7 @@ impl PageState {
                     && self.can_attach() =>
             {
                 self.reviewed_prompt = None;
+                self.prepare_result = false;
             }
             Action::Detach(_) if self.attachment.is_some() => self.detach(),
             Action::TrimLog(_, trim) => self.trim_log(trim),
@@ -1748,6 +1759,7 @@ impl PageState {
                 {
                     return;
                 }
+                self.prepare_result = false;
                 self.redaction = None;
                 self.status = None;
                 self.review = None;
@@ -2015,6 +2027,11 @@ impl PageState {
                             )
                     }
                     Err(reason) => {
+                        let reason = if self.prepare_result {
+                            format!("Preparing follow-up · {reason}")
+                        } else {
+                            reason.to_owned()
+                        };
                         let dismiss = "Stop tracking this reviewed command";
                         let sequence = self.sequence;
                         Grid::new()

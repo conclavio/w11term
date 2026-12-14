@@ -13,7 +13,8 @@ type Delivery =
 pub enum Action {
     Review(Arc<str>),
     Edit(Arc<()>, String),
-    Insert(Arc<()>, Arc<str>),
+    Prepare(Arc<()>, bool),
+    Insert(Arc<()>, Arc<str>, bool),
     Cancel(Arc<()>),
 }
 
@@ -31,6 +32,8 @@ pub(super) struct Draft {
     destination: String,
     ticket: Arc<()>,
     text: Arc<str>,
+    // No choice is offered while there is already an attachment.
+    prepare: Option<bool>,
 }
 
 fn event(id: TabId, action: Action) -> Message {
@@ -162,11 +165,13 @@ impl TerminalApp {
                 };
                 match target {
                     Ok((target, destination)) => {
+                        page.prepare_result = false;
                         page.suggestion = Some(Draft {
                             target,
                             destination,
                             ticket: Arc::new(()),
                             text: code,
+                            prepare: page.can_attach().then_some(false),
                         });
                         page.status = None;
                     }
@@ -181,16 +186,25 @@ impl TerminalApp {
                     draft.text = text.into();
                 }
             }
+            Action::Prepare(ticket, enabled) => {
+                if let Some(draft) = &mut page.suggestion
+                    && Arc::ptr_eq(&ticket, &draft.ticket)
+                    && draft.prepare.is_some()
+                {
+                    draft.prepare = Some(enabled);
+                }
+            }
             Action::Cancel(ticket) => {
                 page.suggestion
                     .take_if(|draft| Arc::ptr_eq(&ticket, &draft.ticket));
             }
-            Action::Insert(ticket, text) => {
+            Action::Insert(ticket, text, prepare) => {
                 let pane = page.suggestion_pane();
                 let Some(draft) = page.suggestion.take_if(|draft| {
                     pane == Some((draft.target.pane, draft.target.generation))
                         && Arc::ptr_eq(&ticket, &draft.ticket)
                         && Arc::ptr_eq(&text, &draft.text)
+                        && draft.prepare.unwrap_or(false) == prepare
                         && ClipboardPaste::reviewable_line(&text)
                 }) else {
                     return;
@@ -208,7 +222,7 @@ impl TerminalApp {
                             let delivered = ack.blocking_recv().map_err(|_| anyhow::anyhow!("SSH input was not acknowledged. Check the original pane before trying again."))?
                                 .map_err(anyhow::Error::msg)?;
                             anyhow::ensure!(delivered.is_none(), "SSH insertion was not confirmed");
-                            Ok(Outcome::Inserted(target))
+                            Ok(Outcome::Inserted(target, prepare))
                         });
                     }
                 }
@@ -241,6 +255,31 @@ impl TerminalApp {
         Ok(ack)
     }
 
+    /// The user opted in for this insertion only. Never switch tabs from a
+    /// background notification, read another command or approve a request.
+    pub(in crate::app) fn prepare_reviewed_result(&mut self) {
+        let Some(id) = self.tabs.active_id() else {
+            return;
+        };
+        let Some(Page::OpenRouter(page)) = self.tabs.active().map(|tab| &tab.page) else {
+            return;
+        };
+        if !page.awaiting_result_draft() {
+            return;
+        }
+        let Ok((_, entry)) = self.reviewed_for_analysis(id, page) else {
+            return;
+        };
+        if let Some(page) = self.openrouter_page(id)
+            && page.attach_output(&entry, command_history::analysis_excerpt(&entry, None))
+        {
+            page.staged_review = true;
+            page.status = Some(
+                "Reviewed result added to your draft. Check the output before sending.".into(),
+            );
+        }
+    }
+
     pub(super) fn show_inserted_command(
         &mut self,
         id: TabId,
@@ -262,6 +301,16 @@ impl TerminalApp {
             self.sync_selection(ctx);
             self.activate(ctx);
         }
+    }
+}
+
+impl PageState {
+    fn awaiting_result_draft(&self) -> bool {
+        self.prepare_result
+            && self.review.is_none()
+            && self.redaction.is_none()
+            && self.conversation_visible()
+            && self.can_attach()
     }
 }
 
@@ -290,6 +339,19 @@ impl Draft {
         let edit = self.ticket.clone();
         let cancel = self.ticket.clone();
         let insert = self.ticket.clone();
+        let ticket = self.ticket.clone();
+        let prepare = self.prepare.unwrap_or(false);
+        let option =
+            if self.prepare.is_some() {
+                CheckBox::new()
+                    .is_checked(prepare)
+                    .on_is_checked_changed(ctx.callback(move |enabled| {
+                        event(id, Action::Prepare(ticket.clone(), enabled))
+                    }))
+                    .content("Prepare a follow-up with this result")
+            } else {
+                View::empty()
+            };
         let text = self.text.clone();
         ScrollViewer::new().content(StackPanel::new().max_width(760.0).margin(16.0).spacing(12.0).children((
             TextBlock::new().text("Review suggested command").font_size(22.0),
@@ -298,10 +360,15 @@ impl Draft {
             TextBox::new().automation_name("Suggested SSH command").text(self.text.as_ref())
                 .text_wrapping(TextWrapping::Wrap)
                 .on_text_changed(ctx.callback(move |s|event(id,Action::Edit(edit.clone(),s)))),
-            TextBlock::new().text(issue.unwrap_or("No output will be shared unless you attach it and review a follow-up.")).text_wrapping(TextWrapping::Wrap),
+            option,
+            TextBlock::new().text(issue.unwrap_or(if prepare {
+                "When you return, the matched result goes into an editable draft without the command line. You review and send it separately."
+            } else {
+                "No output will be shared unless you attach it and review a follow-up."
+            })).text_wrapping(TextWrapping::Wrap),
             StackPanel::new().orientation(Orientation::Horizontal).spacing(8.0).children((
                 Button::new().is_enabled(issue.is_none())
-                    .on_click(ctx.callback(move |_|event(id,Action::Insert(insert.clone(),text.clone()))))
+                    .on_click(ctx.callback(move |_|event(id,Action::Insert(insert.clone(),text.clone(),prepare))))
                     .content("Insert without Enter"),
                 Button::new().on_click(ctx.callback(move |_|event(id,Action::Cancel(cancel.clone())))).content("Cancel"),
             )),
@@ -312,6 +379,59 @@ impl Draft {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn result_preparation_is_one_shot_and_never_replaces_a_draft() {
+        let mut page = PageState::default();
+        page.turns.push(Turn {
+            attachment: None,
+            question: String::new(),
+            output: None,
+            reply: Reply {
+                text: "answer".into(),
+                model: None,
+                truncated: false,
+                usage: None,
+            },
+            formatted: Default::default(),
+        });
+        page.question = "existing question".into();
+        assert!(!page.awaiting_result_draft());
+        page.prepare_result = true;
+        page.attachment = Some(Attachment::Command("manual".into()));
+        assert!(!page.awaiting_result_draft());
+        page.detach();
+        assert!(!page.awaiting_result_draft());
+        page.prepare_result = true;
+        page.recent_panel = Some(Box::default());
+        assert!(!page.awaiting_result_draft());
+        page.recent_panel = None;
+        assert!(page.awaiting_result_draft());
+        let mut entry = wezterm_term::CompletedCommand {
+            id: 37,
+            start_token: Some(4),
+            finished_at: std::time::Instant::now(),
+            timing: Default::default(),
+            command: Some("check private-argument".into()),
+            reported_directory: None,
+            output: Err("Command output left scrollback"),
+            exit_code: Some(1),
+        };
+        assert!(!page.attach_output(&entry, command_history::analysis_excerpt(&entry, None)));
+        assert!(page.attachment.is_none());
+        entry.output = Ok(String::new());
+        assert!(page.attach_output(&entry, command_history::analysis_excerpt(&entry, None)));
+        assert!(page.draft_text().contains("exit 1"));
+        assert!(!page.draft_text().contains("private-argument"));
+        assert_eq!(page.question, "existing question");
+        assert!(page.review.is_none() && !page.prepare_result);
+        page.detach();
+        page.prepare_result = true;
+        page.switch_away();
+        page.resume(page.sequence);
+        assert!(!page.awaiting_result_draft());
+        assert_eq!(page.question, "existing question");
+    }
 
     #[test]
     fn review_is_limited_to_single_line_shell_fences() {

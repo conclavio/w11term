@@ -3943,6 +3943,7 @@ impl TerminalApp {
         self.keyboard.set_search(
             matches!(self.tabs.active(),Some(AppTab{page:Page::Terminal(tab),..}) if tab.find.open && tab.prompt_id.is_none()),
         );
+        self.prepare_reviewed_result();
         self.sync_analysis_search();
         if let Some(id) = self.tabs.active_id()
             && let Some(AppTab {
@@ -7010,7 +7011,8 @@ impl Component for TerminalApp {
             Message::TabTitle(action) => self.edit_tab_title(action, context),
             Message::Attention(action) => self.handle_attention(action, context),
             Message::SftpTransfers(action) => self.handle_sftp_transfers(action, context),
-            Message::AttentionChanged | Message::FolderAuthority => {}
+            Message::AttentionChanged => self.prepare_reviewed_result(),
+            Message::FolderAuthority => {}
             Message::VisualBellTick => self.expire_visual_bells(),
             Message::InspectorTick => {}
             Message::ToggleInspector => {
@@ -8923,6 +8925,7 @@ impl Component for TerminalApp {
             Message::SyscallView(action) => self.syscall_view_action(action, context),
             Message::OpenRouter(action) => {
                 self.openrouter_action(action, context);
+                self.prepare_reviewed_result();
                 self.sync_analysis_search();
             }
             Message::WindowsRelease(action) => {

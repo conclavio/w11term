@@ -53,6 +53,9 @@ try {
         ($labels -like "Pane $ssh *127.0.0.1:*") -and
             (Find-Element 'Suggested SSH command' $edit).GetCurrentPattern($value).Current.Value -ceq 'uptime'
     }
+    $prepareResult = 'Prepare a follow-up with this result'
+    (Wait-CheckBox $prepareResult Off).Toggle()
+    $null = Wait-CheckBox $prepareResult On
     Set-Field 'Suggested SSH command' 'discarded'
     Click 'Cancel'
     $null = Wait-Until 'cancellation keeps the original question without approval' {
@@ -71,6 +74,7 @@ try {
     if (Find-Element 'Cancel' $button) { Click 'Cancel' }
     Check-EmptyInput
     Click 'Review command'
+    $null = Wait-CheckBox $prepareResult Off
     Set-Field 'Suggested SSH command' 'whoami'
     Click 'Insert without Enter'
     $null = Wait-Until 'only the edited command arrived at the source SSH pane' {
@@ -557,11 +561,14 @@ try {
     (Wait-CheckBox $allow Off).Toggle()
     $null = Wait-CheckBox $allow On
     Click 'Link for follow-ups'
+    Set-Field 'Ask a follow-up' 'Is this the expected host?'
     Click 'Review command'
     $null = Wait-Until 'the linked account and latest suggestion are shown for review' {
         ((Get-NativeTextLabels) -like "Pane $ssh *127.0.0.1:*") -and
             (Find-Element 'Suggested SSH command' $edit).GetCurrentPattern($value).Current.Value -ceq 'hostname'
     }
+    (Wait-CheckBox $prepareResult Off).Toggle()
+    $null = Wait-CheckBox $prepareResult On
     $before = "$([char]27)[200~whoami$([char]27)[201~$([char]13)"
     if ([Text.Encoding]::UTF8.GetString((Read-PeerTrace $traceReader)) -cne $before) {
         throw 'Linking or reviewing wrote to SSH before insertion'
@@ -576,6 +583,28 @@ try {
     }
     $null = Control @('send-text','--pane',"$ssh",'--no-paste','--base64','DQ==')
     Wait-Text $ssh 'check-four$'
+    Wait-Focus $ssh
+    $analysisTab = Wait-Until 'return to analysis after the requested result is ready' {
+        Find-Element 'OpenRouter assistance' ([System.Windows.Automation.ControlType]::TabItem)
+    }
+    $analysisTab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    $null = Wait-Until 'opt-in prepares only the exact result without approving or sending' {
+        $field = Find-Element $preview $edit
+        if ($field) {
+            $text = $field.GetCurrentPattern($value).Current.Value
+            $text.StartsWith('Result 3 ') -and $text.Contains('linked-fixture') -and
+                $text -notmatch 'hostname|later-operator|fixture-operator' -and
+                (Find-Element 'Include command line' $button) -and
+                (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -ceq 'Is this the expected host?' -and
+                !(Find-Element 'Send reviewed request' $button)
+        }
+    }
+    Click 'Remove attached output'
+    $null = Wait-Until 'removing the one-time result leaves the manual action available' {
+        (Find-Element 'Attach reviewed result' $button) -and !(Find-Element $preview $edit)
+    }
+    Click "Go to linked SSH pane $ssh"
+    Wait-Focus $ssh
     Press-Key 0x76
     Set-Field 'Search commands' $reviewed
     Invoke-PaletteResult $reviewed

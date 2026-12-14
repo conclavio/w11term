@@ -4599,6 +4599,10 @@ Choose **Get a second opinion** beside the latest response to ask another model 
 
 Compare both Markdown answers side by side. **Keep original answer** and **Use second answer** choose which one to continue with. The other answer goes into **Recent analyses** with its conversation. The draft, pane link and usual follow-up model stay in place. Neither side can insert a command while you compare.
 
+To prepare a draft automatically, check **Prepare a follow-up with this result** when reviewing a command. This is off for every new insertion and appears only when there is room for an attachment. You still press Enter in SSH. Once the shell reports a matching result, return to the analysis to inspect the output and exit status. If you are already there, the draft updates in place. w11term leaves focus where it is. The recorded command line stays separate until you choose **Include command line**.
+
+Preparation is for one insertion in the current conversation. It keeps your question and requires a separate review and send. A missing match never substitutes the latest output. Starting another analysis, reviewing another command or follow-up, changing the SSH link, or attaching other evidence cancels preparation. **Remove attached output** leaves the result out until you choose it again.
+
 After **Insert without Enter**, the analysis waits for the shell to report a command start, then for its completion. You can go back to the analysis while it runs. The result becomes available there when the shell reports the same line and w11term has captured it. **Attach reviewed result** shows the exit status when available. Hover for the command number and timing. You can remove the staged result and choose again. After the provider answers a follow-up with the reviewed result, the regular attachment control returns.
 
 If the line changed, was cancelled or has no usable capture, check command history. The download icon always means **Attach latest command output** and can pick a different command. The × beside a waiting or unavailable result stops tracking it in this conversation. This leaves the remote command, command history and your draft alone.
