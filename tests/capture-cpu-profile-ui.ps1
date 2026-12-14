@@ -84,14 +84,16 @@ try {
         [FixtureDialog]::SetFilename($dialog, $savedSettings, '')
     }
     $null = Wait-Until 'load the saved process settings' { [FixtureDialog]::ClickButton($dialog, 1) }
-    $pidField = Wait-Until 'process settings restore sampling and require a current PID' {
+    # Loading settings replaces the scroll viewer. Do not hold references
+    # to its old controls across the transition.
+    $null = Wait-Until 'process settings were loaded' { Find-Element 'Loaded CPU capture settings' }
+    $null = Wait-Until 'process settings restore sampling and require a current PID' {
         $pidField = Find-Element 'Linux process ID' $editType
         $rate = Find-Element 'Sampling frequency in Hz' $editType
         $review = Find-Element 'Review CPU profile' $button
-        if ((Find-Element 'Loaded CPU capture settings') -and $pidField -and
-            !$pidField.GetCurrentPattern($valuePattern).Current.Value -and
+        $pidField -and !$pidField.GetCurrentPattern($valuePattern).Current.Value -and
             $rate -and $rate.GetCurrentPattern($valuePattern).Current.Value -eq '99' -and
-            $review -and !$review.Current.IsEnabled) { $pidField }
+            $review -and !$review.Current.IsEnabled
     }
     Click-CaptureButton 'Find Linux process'
     $filter = Wait-Until 'the Linux process list has loaded' {
@@ -126,7 +128,7 @@ try {
     $null = Wait-Until 'recording started on the reviewed process' { [IO.File]::Exists($marker) }
     $null = Wait-Until 'progress and Stop remain visible during recording' {
         (Find-Element 'Stop and save profile' $button -Visible) -and
-            (Find-Element 'CPU capture progress' -Visible)
+            (Find-VisibleProgressBar 'CPU capture progress')
     }
     Click-CaptureButton 'Return to diagnostics overview'
     $null = Control @('focus-pane','--pane',"$localPane")
@@ -207,6 +209,8 @@ try {
             $seconds -and $seconds.GetCurrentPattern($valuePattern).Current.Value -eq '2' -and
             $review -and !$review.Current.IsEnabled
     }
+} catch {
+    throw ($_.Exception.Message + [Environment]::NewLine + $_.ScriptStackTrace)
 } finally {
     Close-FixtureApp $app
 }

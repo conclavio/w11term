@@ -1375,9 +1375,8 @@ try {
     $null = Wait-Until 'save the capture path' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'tcpdump is running on the reviewed SSH pane' { [IO.File]::Exists($startMarker) }
     $null = Wait-Until 'progress and Stop stay on screen during capture' {
-        $stop = Find-Element 'Stop and save' $button
-        $progress = Find-Element 'Packet capture progress'
-        $stop -and !$stop.Current.IsOffscreen -and $progress -and !$progress.Current.IsOffscreen
+        (Find-Element 'Stop and save' $button -Visible) -and
+            (Find-VisibleProgressBar 'Packet capture progress')
     }
     Click 'Return to diagnostics overview'
     $null = Control @('focus-pane','--pane',"$local")

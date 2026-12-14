@@ -269,7 +269,7 @@ try {
     $null = Wait-Until 'remote trace worker started' { [IO.File]::Exists($started) }
     $null = Wait-Until 'the running trace has a visible progress indicator and Stop' {
         (Find-Element 'Stop syscall capture' $button -Visible) -and
-            (Find-Element 'Syscall capture progress' -Visible)
+            (Find-VisibleProgressBar 'Syscall capture progress')
     }
     $null = Control @('focus-pane','--pane',"$local")
     Wait-Focus $local

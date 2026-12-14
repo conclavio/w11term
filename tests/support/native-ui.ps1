@@ -359,6 +359,20 @@ function Copy-ModeOpen {
     }
     return $false
 }
+function Find-VisibleProgressBar([string]$Name) {
+    # WinUI's ProgressBarAutomationPeer prefixes the name with localized
+    # status text while the bar is indeterminate.
+    $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+    $bars = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+        [System.Windows.Automation.ControlType]::ProgressBar)
+    foreach ($bar in $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $bars)) {
+        $info = $bar.Current
+        if (!$info.IsOffscreen -and $info.BoundingRectangle.Width -gt 0 -and $info.BoundingRectangle.Height -gt 0 -and
+            $info.Name.EndsWith($Name, [StringComparison]::Ordinal)) { return $bar }
+    }
+}
+
 function Find-Element([string]$Name, [System.Windows.Automation.ControlType]$Type, [switch]$Visible) {
     $condition = [System.Windows.Automation.PropertyCondition]::new(
         [System.Windows.Automation.AutomationElement]::NameProperty, $Name)

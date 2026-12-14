@@ -106,6 +106,7 @@ function Wait-CompactTitle([string]$Description) {
     $null = Wait-Until $Description {
         (Find-Element 'New tab' $button -Visible) -and
             (Find-Element 'Tab menu' $button -Visible) -and
+            (Find-Element 'Go back in active view' $button -Visible) -and
             (Find-Element 'Terminal tools' $button -Visible) -and
             (Find-Element 'Attention inbox, 0 unread' $button -Visible) -and
             !(Find-Element 'Pane layout' $button -Visible)
@@ -405,6 +406,12 @@ try {
     $null = Wait-Until 'Escape closes the picker' { !(Find-Element $titleLabel $edit) }
     Wait-Focus $remote
     Wait-TabWidth 'Wide' 190 206
+    # Adaptive needs room for a 400 DIP strip plus the full 500 DIP chrome
+    # budget, including Back. The initial SSH grid width depends on the font.
+    $resize.Resize([Math]::Round(930 * $scale), $bounds.Height)
+    $null = Wait-Until 'the full toolbar includes Back' {
+        (Find-Element 'Go back in active view' $button -Visible) -and (Find-Element 'Pane layout' $button -Visible)
+    }
     Run-Palette $titleCommand -Enter
     $picker = Wait-PickerEditor $titleLabel 'choose adaptive tabs'
     $picker.GetCurrentPattern($value).SetValue('width adaptive')
@@ -433,7 +440,8 @@ try {
     Set-TabWidth 'Compact' 104 119
     Set-TabWidth 'Wide' 182 201
     Set-TabWidth 'Adaptive' 182 201
-    $resize.Resize([Math]::Round(960 * $scale), $bounds.Height)
+    # Leave about 480 DIPs for the three tabs after chrome and window borders.
+    $resize.Resize([Math]::Round(1000 * $scale), $bounds.Height)
     Wait-TabWidth 'Adaptive' 151 177
     $null = Wait-Until 'adaptive tabs keep the full toolbar at an intermediate width' {
         (Find-Element 'Pane layout' $button -Visible) -and !(Find-Element 'Terminal tools' $button -Visible)
@@ -469,6 +477,7 @@ try {
             $settings.shortcuts.command_palette -ceq 'F7' -and
             (Find-Element 'New tab' $button -Visible) -and (Find-Element 'Tab menu' $button -Visible) -and
             !(Find-Element 'Terminal tools' $button -Visible) -and !(Find-Element 'Pane layout' $button -Visible) -and
+            !(Find-Element 'Go back in active view' $button -Visible) -and
             !(Find-Element 'Attention inbox, 0 unread' $button -Visible)
     }
     Wait-CaptionGap 'Tab menu'
