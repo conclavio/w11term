@@ -8,6 +8,7 @@ use w11term::ssh::health::{ProcessScope, Processes, Target};
 pub enum Action {
     Toggle,
     Filter(Arc<()>, String),
+    Page(Arc<()>, usize),
     Pick(Arc<()>, NonZeroU32),
 }
 
@@ -24,6 +25,7 @@ pub struct Picker {
     rows: Vec<Row>,
     partial: bool,
     query: String,
+    page: usize,
 }
 
 impl Picker {
@@ -52,6 +54,7 @@ impl Picker {
             rows,
             partial: sample.partial,
             query: String::new(),
+            page: 0,
         })
     }
 
@@ -85,13 +88,23 @@ impl Picker {
             return None;
         }
         match action {
-            Action::Filter(ticket, query) if Arc::ptr_eq(&ticket, &self.ticket) => {
+            Action::Filter(ticket, query)
+                if Arc::ptr_eq(&ticket, &self.ticket) && self.query != query =>
+            {
                 self.query = query;
+                self.page = 0;
+                None
+            }
+            Action::Page(ticket, page) if Arc::ptr_eq(&ticket, &self.ticket) => {
+                if self.page.abs_diff(page) == 1 && page < self.matches().len().div_ceil(LIMIT) {
+                    self.page = page;
+                }
                 None
             }
             Action::Pick(ticket, pid) if Arc::ptr_eq(&ticket, &self.ticket) => self
                 .matches()
                 .into_iter()
+                .skip(self.page * LIMIT)
                 .take(LIMIT)
                 .find(|row| row.pid == pid)
                 .map(|row| (pid, row.started)),
@@ -154,55 +167,80 @@ pub(super) fn editor(
                 ),
         ));
         let count = matches.len();
+        let start = picker.page * LIMIT;
+        let end = (start + LIMIT).min(count);
         let hint = if count == 0 {
-            "No matching processes".into()
-        } else if count > LIMIT {
-            format!("Showing {LIMIT} of {count} · Type to narrow")
+            "No matching processes".to_owned()
         } else {
-            "PID · Process · Memory".into()
+            format!("{}–{end} of {count}", start + 1)
         };
         let suffix = if picker.partial {
             " · Partial sample"
         } else {
             ""
         };
-        fields.push(KeyedView::new(
-            "count",
-            TextBlock::new()
-                .text(format!("{hint}{suffix}"))
-                .text_wrapping(TextWrapping::Wrap),
-        ));
-        for row in matches.into_iter().take(LIMIT) {
+        let summary = TextBlock::new()
+            .text(format!("{hint}{suffix}"))
+            .vertical_alignment(VerticalAlignment::Center)
+            .text_wrapping(TextWrapping::Wrap);
+        if count > LIMIT {
+            let step = |name: &'static str, glyph: &'static str, column, page, available| {
+                let ticket = picker.ticket.clone();
+                let navigate = send.clone();
+                title_tools::button(name)
+                    .grid_column(column)
+                    .width(32.0)
+                    .height(32.0)
+                    .is_enabled(enabled && available)
+                    .on_click(ctx.callback(move |_| navigate(Action::Page(ticket.clone(), page))))
+                    .content(FontIcon::new().glyph(glyph))
+                    .tooltip_with(title_tools::below(name))
+            };
+            fields.push(KeyedView::new(
+                "pages",
+                Grid::new()
+                    .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
+                    .column_spacing(4.0)
+                    .children((
+                        summary,
+                        step(
+                            "Previous Linux processes",
+                            "\u{e76b}",
+                            1,
+                            picker.page.saturating_sub(1),
+                            start > 0,
+                        ),
+                        step(
+                            "Next Linux processes",
+                            "\u{e76c}",
+                            2,
+                            picker.page + 1,
+                            end < count,
+                        ),
+                    )),
+            ));
+        } else if count == 0 || picker.partial {
+            fields.push(KeyedView::new("count", summary));
+        }
+        if count > 0 {
+            fields.push(KeyedView::new(
+                "columns",
+                health::ranking_row("PID", "Name", "RSS", true),
+            ));
+        }
+        for row in &matches[start..end] {
             let ticket = picker.ticket.clone();
             let pick = send.clone();
             let pid = row.pid;
             let label = format!("Select PID {pid} · {}", row.name);
             fields.push(KeyedView::new(
                 pid.to_string(),
-                Button::new()
-                    .automation_name(&label)
-                    .is_enabled(enabled)
-                    .horizontal_alignment(HorizontalAlignment::Stretch)
-                    .horizontal_content_alignment(HorizontalAlignment::Stretch)
-                    .padding(Thickness::xy(6., 3.))
-                    .on_click(ctx.callback(move |_| pick(Action::Pick(ticket.clone(), pid))))
-                    .content(
-                        Grid::new()
-                            .columns([GridLength::Auto, GridLength::STAR, GridLength::Auto])
-                            .column_spacing(8.0)
-                            .children((
-                                TextBlock::new().text(pid.to_string()),
-                                TextBlock::new()
-                                    .grid_column(1)
-                                    .text(&row.name)
-                                    .text_trimming(TextTrimming::CharacterEllipsis),
-                                TextBlock::new()
-                                    .grid_column(2)
-                                    .text(bytes(row.rss))
-                                    .font_size(12.0),
-                            )),
-                    )
-                    .tooltip_with(title_tools::below(&label)),
+                health::process_button(
+                    health::ranking_row(&pid.to_string(), &row.name, &bytes(row.rss), false),
+                    label,
+                    enabled,
+                    ctx.callback(move |_| pick(Action::Pick(ticket.clone(), pid))),
+                ),
             ));
         }
     }
@@ -231,12 +269,27 @@ mod tests {
                 })
                 .collect(),
             query: String::new(),
+            page: 0,
             partial: true,
         };
         let pid = NonZeroU32::new(59).unwrap();
         let choose = || Action::Pick(ticket.clone(), pid);
         assert_eq!(picker.apply(Some(source), choose()), None);
+        for page in 1..=3 {
+            picker.apply(Some(source), Action::Page(ticket.clone(), page));
+        }
+        assert_eq!(picker.apply(Some(source), choose()), Some((pid, 69)));
+        let first = NonZeroU32::new(40).unwrap();
+        assert_eq!(
+            picker.apply(Some(source), Action::Pick(ticket.clone(), first)),
+            None
+        );
+        picker.apply(Some(source), Action::Page(ticket.clone(), 4));
+        picker.apply(Some(source), Action::Page(Arc::new(()), 2));
+        picker.apply(None, Action::Page(ticket.clone(), 2));
+        assert_eq!(picker.page, 3);
         picker.apply(Some(source), Action::Filter(ticket.clone(), "WEB".into()));
+        assert_eq!(picker.page, 0);
         assert_eq!(picker.apply(Some(source), choose()), Some((pid, 69)));
         assert_eq!(
             picker.apply(

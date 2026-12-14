@@ -108,6 +108,14 @@ try {
             Find-Element 'Filter Linux processes' $editType
         }
     }
+    Click-CaptureButton 'Next Linux processes'
+    $null = Wait-Until 'smaller processes appear on the second page' {
+        (Find-Element "Select PID 42${dot}worker" $button) -and !(Find-Element "Select PID 817${dot}daemon" $button)
+    }
+    Click-CaptureButton 'Previous Linux processes'
+    $filter = Wait-Until 'first page restored' {
+        if (Find-Element "Select PID 817${dot}daemon" $button) { Find-Element 'Filter Linux processes' $editType }
+    }
     $filter.GetCurrentPattern($valuePattern).SetValue('WORk')
     $null = Wait-Until 'case-insensitive process search' {
         (Find-Element "Select PID 42${dot}worker" $button) -and !(Find-Element "Select PID 817${dot}daemon" $button)

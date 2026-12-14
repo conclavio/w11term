@@ -432,7 +432,17 @@ fn capture_process_fixture(root: &std::path::Path) {
         ),
         (
             "health-process-sample",
-            "process-units\t100.50\t100\t4096\nprocess-linked\t42\t1\t800\t20\t10\t256\tworker\nprocess-linked\t817\t1\t33\t10\t5\t512\tdaemon\nprocess-end\tcomplete\n",
+            concat!(
+                "process-units\t100.50\t100\t4096\n",
+                "process-linked\t42\t1\t800\t20\t10\t256\tworker\n",
+                "process-linked\t817\t1\t33\t10\t5\t512\tdaemon\n",
+                "process-linked\t91\t1\t33\t10\t5\t300\thelper\n",
+                "process-linked\t92\t1\t34\t10\t5\t300\thelper\n",
+                "process-linked\t93\t1\t35\t10\t5\t300\thelper\n",
+                "process-linked\t94\t1\t36\t10\t5\t300\thelper\n",
+                "process-linked\t95\t1\t37\t10\t5\t300\thelper\n",
+                "process-end\tcomplete\n",
+            ),
         ),
     ] {
         fs::write(root.join(name), value).unwrap();

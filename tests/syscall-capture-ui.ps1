@@ -145,8 +145,13 @@ try {
         !(Find-Element 'Filter Linux processes') -and (Read-Field 'Linux process ID') -eq '817'
     }
     Click 'Find Linux process'
+    Click 'Next Linux processes'
+    $null = Wait-Until 'last page of trace targets' {
+        (Find-Element "Select PID 42${dot}worker" $button) -and !(Find-Element "Select PID 817${dot}daemon" $button)
+    }
     Set-Field 'Filter Linux processes' '42'
     $null = Wait-Until 'PID search excludes a different process' {
+        !(Find-Element 'Next Linux processes' $button) -and
         !(Find-Element "Select PID 817${dot}daemon" $button) -and
             (Find-Element "Select PID 42${dot}worker" $button)
     }
