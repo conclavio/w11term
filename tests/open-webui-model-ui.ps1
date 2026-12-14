@@ -27,12 +27,28 @@ try {
     Invoke-PaletteResult $command
     Set-Field 'OpenRouter model ID' 'unused/router'
     Set-Field $preview 'Show disk usage'
-    Click $history
+    Click 'Use Open WebUI'
+    $null = Wait-Until 'first use opens the model connection setup' {
+        (Find-Element 'Set up Open WebUI') -and (Find-Element 'Save and use Open WebUI' $button)
+    }
+    Click 'Back to analysis'
+    $null = Wait-Until 'cancelling leaves the original route and draft intact' {
+        (Find-Element $preview $edit).GetCurrentPattern($value).Current.Value -ceq 'Show disk usage' -and
+            (Find-Element 'OpenRouter model ID' $edit).GetCurrentPattern($value).Current.Value -ceq 'unused/router'
+    }
+    Click 'Use Open WebUI'
     Set-Field 'Open WebUI connection name' 'Local models'
     Set-Field 'Open WebUI server URL' $base
     Set-MaskedKey 'Open WebUI API key' 'model-only-key'
-    Click 'Save Open WebUI connection'
+    Click 'Save and use Open WebUI'
+    $null = Wait-Until 'setup selects the saved connection in this tab' {
+        (Find-Element 'Open WebUI model ID' $edit) -and !(Find-Element 'Open WebUI history')
+    }
+    Click 'Use OpenRouter'
+    Click $history
     Click 'Use for analysis'
+    Click 'Use OpenRouter'
+    Click 'Use Open WebUI'
     $preview = 'Open WebUI request preview'
     $null = Wait-Until 'model settings and draft survive without an OpenRouter credential' {
         (Find-Element $preview $edit).GetCurrentPattern($value).Current.Value -ceq 'Show disk usage' -and

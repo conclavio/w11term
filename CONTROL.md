@@ -4693,7 +4693,9 @@ w11term encrypts the names and transcripts together using Windows user protectio
 
 ### Ask an Open WebUI model
 
-Choose **Model settings → Open WebUI history…**. Save the base URL and a separate Open WebUI key, then choose **Use for analysis** beside the connection. This selects the server for this analysis tab. No chat or model request runs during selection. Enter an **Open WebUI model ID** such as `llama3.2:latest`. The server must allow that key to call [POST /api/chat/completions](https://docs.openwebui.com/reference/api/completions/). A deployment under `/lab` uses `/lab/api/chat/completions`.
+Choose **Model settings → Use Open WebUI** to select your saved server for this tab. On first use, give the connection a name and enter its base URL and a separate Open WebUI key. **Save and use Open WebUI** protects the connection for this Windows user and returns to the draft. **Back to analysis** cancels setup. If you already have **Open WebUI history…** open, choose **Use for analysis** beside the connection instead. None of these actions sends a request to the server.
+
+Enter an **Open WebUI model ID** such as `llama3.2:latest`. The server must allow that key to call [POST /api/chat/completions](https://docs.openwebui.com/reference/api/completions/). A deployment under `/lab` uses `/lab/api/chat/completions`.
 
 **Refresh Open WebUI models** asks the selected server for [GET /api/models](https://docs.openwebui.com/reference/api/models/). It sends the saved Open WebUI credential and no conversation content. The picker shows up to 512 distinct IDs and skips hidden entries. If the key lacks model listing permission, enter the ID manually.
 

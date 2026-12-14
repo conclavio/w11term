@@ -82,6 +82,29 @@ impl PageState {
         }
     }
 
+    pub(super) fn provider_controls(
+        &self,
+        id: TabId,
+        ctx: &ViewContext<TerminalApp>,
+        idle: bool,
+    ) -> KeyedView {
+        let button = panel_button(id, ctx);
+        let switch = if self.web_model.is_some() {
+            button("Use OpenRouter", idle, Action::UseRouter)
+        } else {
+            button("Use Open WebUI", idle, |id| {
+                Action::WebUi(id, webui::Action::ChooseProvider)
+            })
+        };
+        KeyedView::new(
+            "providers",
+            StackPanel::new()
+                .orientation(Orientation::Horizontal)
+                .spacing(8.0)
+                .children((switch, webui::entry(id, idle, ctx))),
+        )
+    }
+
     pub(super) fn web_model_fields(
         &self,
         id: TabId,
@@ -115,16 +138,7 @@ impl PageState {
             ));
             return;
         }
-        fields.push(KeyedView::new(
-            "providers",
-            StackPanel::new()
-                .orientation(Orientation::Horizontal)
-                .spacing(8.0)
-                .children((
-                    webui::entry(id, idle, ctx),
-                    panel_button(id, ctx)("Use OpenRouter", idle, Action::UseRouter),
-                )),
-        ));
+        fields.push(self.provider_controls(id, ctx, idle));
         fields.push(line("route-info", "This tab uses the selected server until you switch back or close it. The server controls model routing, filters and retention. OpenRouter privacy settings do not apply."));
         fields.push(KeyedView::new(
             "web-model",

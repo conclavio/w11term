@@ -9,6 +9,7 @@ pub(super) use view::entry;
 
 #[derive(Default)]
 pub(super) struct Panel {
+    choose_provider: bool,
     server: Option<Server>,
     edit: Option<Draft>,
     confirm: bool,
@@ -160,6 +161,7 @@ impl Quoted {
 
 pub enum Action {
     Start,
+    ChooseProvider,
     UseServer(Server),
     Close,
     Stop,
@@ -236,8 +238,10 @@ impl PageState {
             return;
         };
         match change {
+            Change::Connection(Some(server)) if web.choose_provider => self.use_server(server),
             Change::Connection(server) => {
                 *web = Panel {
+                    choose_provider: web.choose_provider,
                     edit: server.is_none().then(Draft::default),
                     server,
                     ..Default::default()
@@ -268,9 +272,17 @@ impl PageState {
             }
             return;
         }
-        if matches!(action, Action::Start) && self.web.is_none() && self.loaded {
+        let choose_provider = matches!(action, Action::ChooseProvider)
+            && self.web_model.is_none()
+            && self.show_settings
+            && matches!(self.library, library::Panel::Closed);
+        if (choose_provider || matches!(action, Action::Start)) && self.web.is_none() && self.loaded
+        {
             self.review = None;
-            self.web = Some(Box::default());
+            self.web = Some(Box::new(Panel {
+                choose_provider,
+                ..Default::default()
+            }));
             self.web_job(id, ctx, "Reading Open WebUI settings…", false, |_| {
                 Ok(Change::Connection(api::configured()?))
             });
@@ -491,6 +503,31 @@ impl PageState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn choosing_the_provider_survives_setup_but_browsing_and_stale_results_cannot_switch() {
+        let server: Server = serde_json::from_value(serde_json::json!({
+            "name": "Lab", "address": "https://example.org/", "revision": 1
+        }))
+        .unwrap();
+        let mut page = PageState::default();
+        page.web = Some(Box::default());
+        page.finish_web(Change::Connection(Some(server.clone())));
+        assert!(page.server().is_none());
+        page.web = Some(Box::new(Panel {
+            choose_provider: true,
+            ..Default::default()
+        }));
+        page.finish_web(Change::Connection(None));
+        assert!(page.server().is_none());
+        assert!(page.web.as_ref().unwrap().edit.is_some());
+        page.finish_web(Change::Connection(Some(server.clone())));
+        assert_eq!(page.server(), Some(&server));
+        assert!(page.web.is_none());
+        page.web_model = None;
+        page.finish_web(Change::Connection(Some(server)));
+        assert!(page.server().is_none());
+    }
 
     #[test]
     fn attaching_to_a_live_analysis_requires_the_current_reader_and_an_empty_slot() {

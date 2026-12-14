@@ -40,7 +40,13 @@ impl Panel {
             Grid::new()
                 .columns([GridLength::STAR, GridLength::Auto])
                 .children((
-                    TextBlock::new().text("Open WebUI history").font_size(22.0),
+                    TextBlock::new()
+                        .text(if self.choose_provider {
+                            "Set up Open WebUI"
+                        } else {
+                            "Open WebUI history"
+                        })
+                        .font_size(22.0),
                     Button::new()
                         .grid_column(1)
                         .is_enabled(idle)
@@ -91,7 +97,7 @@ impl Panel {
                 KeyedView::new("save",Button::new()
                     .is_enabled(idle && missing.is_none())
                     .on_click(ctx.callback(move |_| event(id,Action::Save)))
-                    .content("Save Open WebUI connection")),
+                    .content(if self.choose_provider { "Save and use Open WebUI" } else { "Save Open WebUI connection" })),
             ]);
             if let Some(reason) = missing {
                 fields.push(KeyedView::new("required", label(reason)));

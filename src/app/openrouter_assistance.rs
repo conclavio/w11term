@@ -1910,13 +1910,13 @@ impl PageState {
         }
         if self.show_settings || !self.loaded {
             fields.extend([
-                KeyedView::new("webui", webui::entry(id, idle, ctx)),
+                self.provider_controls(id, ctx, idle),
                 line(
                     "key-state",
                     if self.saved_key {
                         "OpenRouter API key is stored with Windows protection"
                     } else {
-                        "Save an OpenRouter key or choose Use for analysis in Open WebUI history."
+                        "Save an OpenRouter key or choose Use Open WebUI for this tab."
                     },
                 ),
                 KeyedView::new(
