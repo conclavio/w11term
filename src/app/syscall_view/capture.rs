@@ -31,6 +31,7 @@ pub enum SettingsFile {
 pub enum Action {
     Open(TabId),
     Back(TabId),
+    EditDraft(TabId),
     Select(TabId, Connection),
     Attach(TabId, bool),
     Processes(TabId, capture_process::Action),
@@ -244,6 +245,15 @@ impl TerminalApp {
                 let targets = self.syscall_capture_targets();
                 if let Some(page) = self.syscall_page(tab).filter(|page| page.pending.is_none()) {
                     page.capture.open(&targets);
+                    page.status = None;
+                }
+            }
+            Action::EditDraft(tab) => {
+                if let Some(page) = self.syscall_capture_input(tab) {
+                    let form = &mut page.capture;
+                    form.picker = None;
+                    form.review = None;
+                    form.scroll_revision = form.scroll_revision.wrapping_add(1);
                     page.status = None;
                 }
             }
@@ -737,6 +747,14 @@ impl ViewState {
         self.picker = None;
         self.picked_process = None;
         self.inputs.pid.clear();
+    }
+
+    pub(super) fn back_action(&self, tab: TabId) -> Action {
+        if self.review.is_some() || self.picker.is_some() {
+            Action::EditDraft(tab)
+        } else {
+            Action::Back(tab)
+        }
     }
 
     fn back(&mut self) {

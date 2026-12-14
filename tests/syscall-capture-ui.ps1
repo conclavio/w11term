@@ -139,6 +139,12 @@ try {
     Select-NativeComboItem 'Syscall capture target' 'Attach to PID'
     Set-Field 'Linux process ID' '817'
     Click 'Find Linux process'
+    $null = Wait-Until 'the running process search opens' { Find-Element 'Filter Linux processes' $edit }
+    Click 'Go back in active view'
+    $null = Wait-Until 'Back dismisses the search and keeps the typed PID' {
+        !(Find-Element 'Filter Linux processes') -and (Read-Field 'Linux process ID') -eq '817'
+    }
+    Click 'Find Linux process'
     Set-Field 'Filter Linux processes' '42'
     $null = Wait-Until 'PID search excludes a different process' {
         !(Find-Element "Select PID 817${dot}daemon" $button) -and
@@ -161,6 +167,13 @@ try {
             (Find-Element "PID 42${dot}/bin/sh" -Visible) -and (Find-TraceText '7 seconds') -and
             (Find-Element $saveLabel $button -Visible)
     }
+    Click 'Go back in active view'
+    $null = Wait-Until 'Back returns to the draft without losing the selected process or duration' {
+        !(Find-Element $saveLabel $button) -and (Read-Field 'Linux process ID') -eq '42' -and
+            (Read-Field 'Time limit (seconds)') -eq '7'
+    }
+    Click 'Review syscall capture'
+    $null = Wait-Until 'the same process can be reviewed again' { Find-Element $saveLabel $button -Visible }
     if ([IO.File]::Exists($started)) { throw 'Review attached to the process' }
     Select-NativeComboItem 'Syscall capture target' 'Launch program'
     $null = Wait-Until 'switching modes invalidates the PID review' {

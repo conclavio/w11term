@@ -185,8 +185,8 @@ fn message(action: Action) -> Message {
 impl Panel {
     pub(super) fn back_message(&self) -> Message {
         if self.pending.is_none() {
-            if self.capture.is_some() {
-                return message(Action::Capture(capture::Action::Back));
+            if let Some(form) = &self.capture {
+                return message(Action::Capture(form.back_action()));
             }
             if let Some(source) = self.visible_graph().filter(|source| source.hotspots.open) {
                 return message(Action::Hotspots(

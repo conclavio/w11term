@@ -323,7 +323,7 @@ impl PageState {
             return None;
         }
         let action = if self.capture.open {
-            Action::Capture(capture::Action::Back(tab))
+            Action::Capture(self.capture.back_action(tab))
         } else if self.timing.open {
             Action::Summary(summary::Action::Switch(tab))
         } else if self.comparison.open {

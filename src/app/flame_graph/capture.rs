@@ -27,6 +27,7 @@ pub enum Action {
     RepeatReport,
     Settings(settings::Choice),
     Back,
+    EditDraft,
     Processes(capture_process::Action),
     Edit(Field, String),
     Mode(usize),
@@ -172,6 +173,14 @@ impl Form {
         self.picker = None;
         self.review = None;
         self.scroll_revision = self.scroll_revision.wrapping_add(1);
+    }
+
+    pub(super) fn back_action(&self) -> Action {
+        if self.review.is_some() || self.picker.is_some() {
+            Action::EditDraft
+        } else {
+            Action::Back
+        }
     }
 
     pub(super) fn reviewed(&mut self, review: Review) {
@@ -664,6 +673,14 @@ impl TerminalApp {
             }
             Action::Settings(choice) => self.choose_cpu_settings(choice, ctx),
             Action::Processes(action) => self.cpu_process_picker(action, ctx),
+            Action::EditDraft => {
+                if let Some(form) = &mut self.flame_graph.capture {
+                    form.picker = None;
+                    form.review = None;
+                    form.scroll_revision = form.scroll_revision.wrapping_add(1);
+                    self.flame_graph.status = None;
+                }
+            }
             Action::Back => {
                 self.flame_graph.status = None;
                 self.flame_graph.capture = None;
@@ -987,6 +1004,41 @@ impl TerminalApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn toolbar_back_leaves_a_review_before_leaving_a_cpu_draft() {
+        let connection = Connection {
+            pane: 8,
+            generation: 2,
+        };
+        let mut form = Form::from_process(
+            connection,
+            NonZeroU32::new(42).unwrap(),
+            ProcessOrigin::Triage,
+        );
+        assert!(matches!(form.back_action(), Action::Back));
+        let Options::Process(options) = form.options().unwrap() else {
+            unreachable!()
+        };
+        form.reviewed(Review {
+            connection,
+            plan: ReviewedTarget::Process(CpuProfilePlan {
+                connection_generation: 2,
+                user: "test".into(),
+                host: "example".into(),
+                port: 22,
+                host_key_fingerprint: String::new(),
+                process_name: "worker".into(),
+                process_start_ticks: 77,
+                options,
+                event: "cpu-clock",
+                deadline_seconds: 10,
+                max_recording_bytes: 1024,
+                max_stack_output_bytes: 512,
+            }),
+        });
+        assert!(matches!(form.back_action(), Action::EditDraft));
+    }
 
     #[test]
     fn approval_escapes_layout_controls_in_paths_and_argv_without_rewriting_the_launch() {
