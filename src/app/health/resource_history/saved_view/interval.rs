@@ -218,7 +218,7 @@ fn baseline_button(
         )
 }
 
-fn interval_label(age: u64, timestamp: Option<DateTime<FixedOffset>>) -> String {
+pub(super) fn interval_label(age: u64, timestamp: Option<DateTime<FixedOffset>>) -> String {
     let offset = if age == 0 {
         "Latest".into()
     } else {

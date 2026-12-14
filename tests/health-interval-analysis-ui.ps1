@@ -77,7 +77,7 @@ try {
     $minus = [char]0x2212
     $arrow = [char]0x2192
     $compare = "Attach interval comparison${dot}${minus}10 s ${arrow} Latest"
-    $earlier = "Attach selected interval${dot}${minus}10 s"
+    $earlier = "Attach selected interval${dot}${minus}20 s"
     Click $compare
     $null = Wait-Until 'a comparison can be staged and removed without sending' {
         (Get-Draft) -like '*Change +85 pp*' -and (Find-Element 'Compare intervals' $button)
@@ -92,19 +92,20 @@ try {
     Set-Field 'Ask a follow-up' 'How does the earlier sample compare?'
     Click 'Review follow-up'
     $null = Wait-Until 'plain follow-up is ready' { Find-Element 'Send reviewed request' $button }
-    Select-NativeComboItem $selector ("10 s before latest" + $dot + (Local-Stamp '2026-01-01T00:07:30Z')) -Close
+    $earlierTime = Local-Stamp '2026-01-01T00:07:20Z'
+    Select-NativeComboItem $selector ("20 s before latest" + $dot + $earlierTime) -Close
     Click $earlier
     $null = Wait-Until 'the earlier sample keeps the question and revokes prior approval' {
         $text = Get-Draft
         $question = Find-Element 'Ask a follow-up' $edit
-        $text -and $text.Contains("Total CPU${dot}0%") -and $text.Contains("CPU 1${dot}0%${dot}On chart") -and
+        $text -and $text.Contains("Total CPU${dot}15%") -and $text.Contains("CPU 1${dot}15%${dot}On chart") -and
             $text -notmatch 'Pinned baseline|private|2026-01' -and $question -and
             $question.GetCurrentPattern($value).Current.Value -ceq 'How does the earlier sample compare?' -and
             !(Find-Element $earlier $button) -and !(Find-Element 'Send reviewed request' $button)
     }
     Select-NativeComboItem $selector ('Latest' + $dot + (Local-Stamp '2026-01-01T00:07:40Z')) -Close
     $null = Wait-Until 'selection changes leave the attachment frozen' {
-        (Find-Element "Total CPU${dot}85%") -and (Get-Draft).Contains("Total CPU${dot}0%")
+        (Find-Element "Total CPU${dot}85%") -and (Get-Draft).Contains("Total CPU${dot}15%")
     }
     Click 'Review follow-up'
     $null = Wait-Until 'review of both intervals is ready' { Find-Element 'Send reviewed request' $button }
@@ -112,12 +113,35 @@ try {
     Click 'Send reviewed request'
     $latest = "Attach selected interval${dot}Latest"
     $null = Wait-Until 'the conversation continues with the original report' {
-        (Find-Element 'Earlier interval received') -and (Find-Element $latest $button)
+        (Find-Element 'Cited evidence') -and (Find-Element $latest $button)
     }
+    Set-NativeExpansion 'Cited evidence' $true
+    $inspect = "Inspect interval${dot}20 s before latest${dot}$earlierTime"
+    $inspectLatest = "Inspect interval${dot}Latest${dot}" + (Local-Stamp '2026-01-01T00:07:40Z')
+    $inspectBaseline = "Inspect interval${dot}10 s before latest${dot}" + (Local-Stamp '2026-01-01T00:07:30Z')
+    $null = Wait-Until 'only the three distinct reviewed columns are linked' {
+        (Find-Element "Cited evidence${dot}3") -and (Find-Element $inspect $button) -and
+            (Find-Element $inspectLatest $button) -and (Find-Element $inspectBaseline $button)
+    }
+    Click 'Use interval as baseline'
+    Set-NativeExpansion 'Inspect interval' $false
+    Click $inspect
+    $null = Wait-Until 'a citation restores the local time and core while keeping the new baseline' {
+        (Find-Element "CPU core history${dot}CPU 1${dot}15%${dot}Host 15%") -and
+            (Find-Element "Attach interval comparison${dot}Latest ${arrow} ${minus}20 s" $button)
+    }
+    Click $inspectBaseline
+    $null = Wait-Until 'a link from the first exchange selects its actual sample' {
+        (Find-Element "CPU core history${dot}CPU 1${dot}0%${dot}Host 0%") -and
+            (Find-Element "Attach interval comparison${dot}Latest ${arrow} ${minus}10 s" $button)
+    }
+    Click 'Clear interval baseline'
+    Click $inspectLatest
+    $null = Wait-Until 'latest is a valid zero offset' { Find-Element $latest $button }
     $null = Control @('open-diagnostic','--window',"$windowId",'--kind','health-history','--file',(Join-Path $State 'private-health.json'))
     Set-NativeExpansion 'Inspect interval' $true
     $null = Wait-Until 'reopening the same file cannot redirect a conversation' {
-        (Find-Element 'Earlier interval received') -and (Find-Element "Total CPU${dot}85%") -and
-            !(Find-Element $latest $button)
+        (Find-Element 'Ask a follow-up' $edit) -and (Find-Element "Total CPU${dot}85%") -and
+            !(Find-Element $latest $button) -and !(Find-Element 'Cited evidence')
     }
 } finally { Close-FixtureApp $app }

@@ -34,7 +34,7 @@ mod saved_docker_usage;
 mod saved_logs;
 mod width;
 pub(super) use inventory::LogDestination;
-pub(super) use resource_history::saved_view::IntervalReview;
+pub(super) use resource_history::saved_view::{IntervalReview, review_offset};
 pub(super) use saved::artifact_kind as saved_artifact_kind;
 
 pub(super) const LABEL: &str = "SSH Health";

@@ -2,6 +2,9 @@
 //! a saved transcript. Each attachment contains only the reviewed readings.
 use super::*;
 
+mod citations;
+pub use citations::Citation;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Target {
     tab: TabId,

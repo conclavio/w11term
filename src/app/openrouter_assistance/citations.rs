@@ -140,6 +140,13 @@ impl PageState {
                     ctx.callback(move |_| message(Action::InspectLog(citation))),
                 );
             }
+        } else if self.task == Some(Task::HealthInterval) {
+            for (citation, label) in self.interval_citations(id, app) {
+                add(
+                    format!("interval · {label}"),
+                    ctx.callback(move |_| message(Action::InspectInterval(citation))),
+                );
+            }
         } else if let Some(report) = app.triage.report_source() {
             for reference in self.citations(report) {
                 let target = Target {
@@ -172,17 +179,30 @@ impl PageState {
             return;
         }
         let title = format!("Cited evidence · {}", buttons.len());
-        fields.push(KeyedView::new("citations", self.expander(id, Section::Citations, ctx)
-            .automation_name("Cited evidence")
-            .horizontal_alignment(HorizontalAlignment::Stretch)
-            .slots([
-                SlotView::new(ExpanderSlot::Header, TextBlock::new().text(title)),
-                SlotView::new(ExpanderSlot::Content, StackPanel::new().spacing(4.0).children((
-                    TextBlock::new().text("Inspect original lines locally, including any text removed before sending.").text_wrapping(TextWrapping::Wrap),
-                    StackPanel::new().keyed_children(buttons),
-                    original,
-                ))),
-            ])));
+        let hint = if self.task == Some(Task::HealthInterval) {
+            "Select a cited interval in the original Health history. The local view includes readings omitted from the request."
+        } else {
+            "Inspect original lines locally, including any text removed before sending."
+        };
+        fields.push(KeyedView::new(
+            "citations",
+            self.expander(id, Section::Citations, ctx)
+                .automation_name("Cited evidence")
+                .horizontal_alignment(HorizontalAlignment::Stretch)
+                .slots([
+                    SlotView::new(ExpanderSlot::Header, TextBlock::new().text(title)),
+                    SlotView::new(
+                        ExpanderSlot::Content,
+                        StackPanel::new().spacing(4.0).children((
+                            TextBlock::new()
+                                .text(hint)
+                                .text_wrapping(TextWrapping::Wrap),
+                            StackPanel::new().keyed_children(buttons),
+                            original,
+                        )),
+                    ),
+                ]),
+        ));
     }
 }
 

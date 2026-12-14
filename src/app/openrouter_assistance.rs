@@ -72,6 +72,7 @@ pub enum Action {
     InspectCitation(citations::Target),
     AttachSample(performance::SampleTarget),
     AttachInterval(health_interval::Target),
+    InspectInterval(health_interval::Citation),
     AttachLog(logs::Target),
     TrimLog(TabId, logs::Trim),
     InspectLog(logs::Citation),
@@ -1070,6 +1071,10 @@ impl TerminalApp {
             }
             Action::AttachLog(target) => {
                 self.attach_log_entry(*target);
+                return;
+            }
+            Action::InspectInterval(citation) => {
+                self.inspect_interval_citation(*citation);
                 return;
             }
             Action::AttachInterval(target) => {

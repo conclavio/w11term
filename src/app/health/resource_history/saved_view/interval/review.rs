@@ -29,12 +29,8 @@ pub(in super::super) fn review_evidence(
     if stale {
         lines.push("Coverage warning · History was stale or the final sample was missed.".into());
     }
-    let offset = |age| match age {
-        0 => "Latest interval".to_owned(),
-        _ => format!("{age} s before latest"),
-    };
     if let Some((age, _)) = baseline {
-        lines.push(format!("Before · Pinned baseline · {}", offset(age)));
+        lines.push(format!("Before · Pinned baseline · {}", review_offset(age)));
         lines.push(
             if changes {
                 "Changes only"
@@ -49,7 +45,7 @@ pub(in super::super) fn review_evidence(
     } else {
         "Selected"
     };
-    lines.push(format!("{target} · {}", offset(age)));
+    lines.push(format!("{target} · {}", review_offset(age)));
     let start = lines.len();
     let before = baseline.map(|(_, slot)| slot);
     let data = Readings::new([before, Some(selected)], changes);

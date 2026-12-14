@@ -341,6 +341,13 @@ pub struct IntervalReview {
     sources: timeline::Sources,
 }
 
+pub fn review_offset(age: u64) -> String {
+    match age {
+        0 => "Latest interval [interval:0]".to_owned(),
+        _ => format!("{age} s before latest [interval:{age}]"),
+    }
+}
+
 impl IntervalReview {
     pub(in crate::app) fn attachment_label(self) -> String {
         let offset = |index: usize| match (SLOTS - 1 - index) as u64 * POLL.as_secs() {
@@ -767,6 +774,39 @@ impl TerminalApp {
                 loaded.choose_source(ChartSource::Core(Some(id)));
             }
             inspection.selected = index;
+        }
+    }
+
+    pub(in crate::app) fn health_citation(
+        &self,
+        expected: &Arc<()>,
+        age: u64,
+    ) -> Option<(usize, String)> {
+        let Some(saved::ViewState::History(State::Ready {
+            visit,
+            loaded,
+            baseline_picker: None,
+            ..
+        })) = &self.health.saved
+        else {
+            return None;
+        };
+        if !self.health.open || !Arc::ptr_eq(visit, expected) {
+            return None;
+        }
+        let (index, (_, slot)) = loaded
+            .doc
+            .window
+            .intervals()
+            .enumerate()
+            .find(|(_, (offset, _))| *offset == age)?;
+        Some((index, interval::interval_label(age, slot?.last_sampled_at)))
+    }
+
+    pub(in crate::app) fn reveal_health_citation(&mut self, expected: &Arc<()>, age: u64) {
+        if let Some((index, _)) = self.health_citation(expected, age) {
+            self.expand_saved_health_history(expected, 0, true);
+            self.select_saved_health_interval(expected, index, None);
         }
     }
 

@@ -10,6 +10,8 @@ fn native_health_interval_review_freezes_only_the_chosen_measurements() {
     let buckets: Vec<_> = (0..24)
         .map(|i| {
             let sample = match i {
+                19 => Some(("2026-01-01T00:07:20Z", 15)),
+                20 => Some(("2026-01-01T00:07:25Z", 70)),
                 21 => Some((times[0], 0)),
                 23 => Some((times[1], 85)),
                 _ => None,
@@ -17,6 +19,8 @@ fn native_health_interval_review_freezes_only_the_chosen_measurements() {
             let logical: Vec<_> = (0..10)
                 .map(|id| {
                     let percent = match (i, id) {
+                        (19, _) => 15,
+                        (20, _) => 70,
                         (23, 0) => 2,
                         (23, 1) => 49,
                         (23, _) => 100,
@@ -72,7 +76,7 @@ fn native_health_interval_review_freezes_only_the_chosen_measurements() {
         assert_eq!(messages.len(), 3);
         let task = messages[0]["content"].as_str().unwrap();
         assert!(task.contains("Individual peaks") && task.contains("pinned baseline"));
-        assert!(task.contains("On chart"));
+        assert!(task.contains("On chart") && task.contains("[interval:N]"));
         let evidence = messages[1]["content"].as_str().unwrap();
         assert!(
             evidence.contains("CPU 1 · Before 0% · After 49% · Change +49 pp · On chart"),
@@ -80,6 +84,9 @@ fn native_health_interval_review_freezes_only_the_chosen_measurements() {
         );
         assert!(evidence.contains("8 of 10 shown") && !evidence.contains("CPU 0 ·"));
         assert_eq!(evidence.matches(" · On chart").count(), 1);
+        assert!(evidence.contains("Latest interval [interval:0]"));
+        assert!(evidence.contains("10 s before latest [interval:10]"));
+        assert!(!evidence.contains("[interval:15]") && !evidence.contains("[interval:20]"));
         assert!(evidence.contains("Change +85 pp") && evidence.contains("Changes only"));
         assert!(evidence.contains("Coverage warning") && evidence.contains("10 s before latest"));
         for hidden in ["private", "RAM used", "Interface", "2026-01", "2345"] {
@@ -114,9 +121,9 @@ fn native_health_interval_review_freezes_only_the_chosen_measurements() {
         for expected in [
             "same SSH Health history",
             "Never match devices by alias",
-            "Selected · 10 s before latest",
-            "Total CPU · 0%",
-            "CPU 1 · 0% · On chart",
+            "Selected · 20 s before latest [interval:20]",
+            "Total CPU · 15%",
+            "CPU 1 · 15% · On chart",
             "Interface 1",
         ] {
             assert!(extra.contains(expected), "{extra}");
@@ -127,6 +134,7 @@ fn native_health_interval_review_freezes_only_the_chosen_measurements() {
             "2345",
             "Before · Pinned",
             "Total CPU · 85%",
+            "[interval:15]",
         ] {
             assert!(!extra.contains(hidden), "{extra}");
         }
@@ -135,7 +143,7 @@ fn native_health_interval_review_freezes_only_the_chosen_measurements() {
             json!({"role":"user","content":"How does the earlier sample compare?"})
         );
         let reply =
-            json!({"choices":[{"message":{"content":"Earlier interval received"}}]}).to_string();
+            json!({"choices":[{"message":{"content":"Earlier interval received [interval:20] [interval:0] [interval:20] [interval:5] [interval:15] [interval:10]"}}]}).to_string();
         write!(client,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len()).unwrap();
     });
     super::super::drive_gui("health-interval-analysis-ui.ps1", dir);
