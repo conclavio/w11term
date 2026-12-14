@@ -1,18 +1,21 @@
 //! Named, opt-in copies of completed analysis. No draft, credential, approval,
 //! connection identifier or provider routing setting is part of this format.
-use super::{Attachment, MAX_INPUT, Reply, Task, read_small};
+use super::{Attachment, MAX_INPUT, Reply, Task, protected::Store};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashSet,
-    io::Write,
     path::{Path, PathBuf},
 };
-use zeroize::Zeroizing;
 
 const MAGIC: &[u8] = b"W11TERM-ANALYSES-1\n";
 const LIMIT: usize = 32;
-const MAX_BYTES: usize = 8 * 1024 * 1024;
+const STORE: Store<Entry> = Store {
+    label: "saved analyses",
+    magic: MAGIC,
+    max_bytes: 8 * 1024 * 1024,
+    validate,
+};
 
 #[derive(Deserialize, Serialize, PartialEq, Eq)]
 pub struct Exchange {
@@ -235,48 +238,11 @@ fn validate(items: &[Entry]) -> Result<()> {
 }
 
 fn load(path: &Path) -> Result<Vec<Entry>> {
-    let Some(encrypted) = read_small(path, (MAX_BYTES + 64 * 1024) as u64)
-        .context("Could not read the saved analyses file")?
-    else {
-        return Ok(vec![]);
-    };
-    let payload = encrypted
-        .strip_prefix(MAGIC)
-        .context("Unrecognized saved analyses file")?;
-    let plain = crate::keys::crypt(payload, false)
-        .context("Windows could not unlock saved analyses for this user")?;
-    ensure!(
-        plain.len() <= MAX_BYTES,
-        "Saved analyses exceed the storage limit"
-    );
-    // Avoid propagating a serde diagnostic that quotes transcript contents.
-    let items: Vec<Entry> = serde_json::from_slice(&plain)
-        .map_err(|_| anyhow::anyhow!("Could not read saved analyses"))?;
-    validate(&items)?;
-    Ok(items)
+    STORE.load(path)
 }
 
 fn update(path: &Path, edit: impl FnOnce(&mut Vec<Entry>) -> Result<()>) -> Result<Vec<Entry>> {
-    crate::stored_json::locked(path, "saved analyses", |directory| {
-        // Re-read under the lock so a second window never replaces newer edits.
-        let mut items = load(path)?;
-        edit(&mut items)?;
-        validate(&items)?;
-        let plain = Zeroizing::new(serde_json::to_vec(&items)?);
-        ensure!(
-            plain.len() <= MAX_BYTES,
-            "Saved analyses exceed 8 MiB. Delete an older copy to make space."
-        );
-        let encrypted = crate::keys::crypt(&plain, true)?;
-        let mut file = tempfile::NamedTempFile::new_in(directory)?;
-        crate::keys::current_user_acl(file.path())?;
-        file.write_all(MAGIC)?;
-        file.write_all(&encrypted)?;
-        file.as_file().sync_all()?;
-        file.persist(path)
-            .context("Saving Windows-protected analyses")?;
-        Ok(items)
-    })
+    STORE.update(path, edit)
 }
 
 fn insert(path: &Path, title: String, transcript: Transcript) -> Result<Origin> {

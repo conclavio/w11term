@@ -11,6 +11,8 @@ use std::{
 };
 use zeroize::Zeroizing;
 
+mod protected;
+pub mod questions;
 pub mod saved;
 mod stream;
 pub mod webui;

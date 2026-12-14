@@ -41,6 +41,7 @@ pub enum Action {
     Browse,
     OpenQuestions(u64, usize),
     Questions(questions::Edit),
+    Pin(Arc<()>, questions::pins::Command),
     Name,
     Title(String),
     Save,
@@ -66,7 +67,12 @@ pub enum Action {
 
 pub enum Change {
     Reviewed(Box<Upload>),
-    Questions(Vec<questions::Row>),
+    Questions(
+        Vec<questions::Row>,
+        Vec<openrouter::questions::Pin>,
+        Vec<String>,
+    ),
+    Pins(Vec<openrouter::questions::Pin>, &'static str),
     Created(String),
     Saved(saved::Origin),
     Offer(Box<saved::Continuation>),
@@ -200,9 +206,19 @@ impl PageState {
 
     pub(super) fn finish_library(&mut self, change: Change) {
         match change {
-            Change::Questions(rows) => {
+            Change::Questions(rows, pins, errors) => {
                 if let Panel::Questions(picker) = &mut self.library {
                     picker.loaded(rows);
+                    picker.sync_pins(pins);
+                    if !errors.is_empty() {
+                        self.status = Some(errors.join("\n"));
+                    }
+                }
+            }
+            Change::Pins(pins, status) => {
+                if let Panel::Questions(picker) = &mut self.library {
+                    picker.sync_pins(pins);
+                    self.status = Some(status.into());
                 }
             }
             Change::Reviewed(upload) => {
@@ -300,6 +316,9 @@ impl PageState {
                 self.open_questions(id, sequence, count, ctx)
             }
             (Panel::Questions(_), Action::Questions(edit)) => self.edit_questions(edit),
+            (Panel::Questions(_), Action::Pin(key, action)) => {
+                self.pin_action(id, key, action, ctx)
+            }
             (Panel::Closed, Action::Browse) => self.open_library(id, ctx),
             (Panel::Closed, Action::Name) if !self.turns.is_empty() => {
                 self.review = None;

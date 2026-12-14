@@ -24,6 +24,14 @@ use std::{
     time::Duration,
 };
 
+#[test]
+#[ignore = "pins, edits and removes a local question across a native GUI restart"]
+fn native_pinned_questions_survive_restart_without_a_transcript() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("profiles.json"), br#"{"profiles":{}}"#).unwrap();
+    super::drive_gui("pinned-questions-ui.ps1", dir.path());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "reviews drafts and a scrolled SSH pane against a local provider in the native UI"]
 async fn native_openrouter_requires_an_explicit_review_and_never_submits_the_reply() {

@@ -1,7 +1,8 @@
-//! Reuse only the submitted question. Never promote the evidence, answer,
+//! Reuse submitted or explicitly pinned questions. Never promote the evidence, answer,
 //! attachments, or unsent text of a different draft into the next instruction.
 use super::*;
 use std::collections::HashSet;
+pub(super) mod pins;
 
 const PAGE: usize = 8;
 
@@ -29,6 +30,8 @@ pub enum Edit {
 
 pub(in crate::app::openrouter_assistance) struct Picker {
     rows: Vec<Row>,
+    pins: Vec<openrouter::questions::Pin>,
+    editor: Option<pins::Editor>,
     matches: Vec<usize>,
     query: String,
     page: usize,
@@ -54,6 +57,8 @@ impl Picker {
         }
         let mut picker = Self {
             rows,
+            pins: Vec::new(),
+            editor: None,
             matches: vec![],
             query: String::new(),
             page: 0,
@@ -135,7 +140,14 @@ impl PageState {
         let (ticket, _) = self.begin("Reading saved questions…", false);
         run(ctx, id, ticket, move |_| {
             let mut rows = Vec::new();
-            for item in saved::list()? {
+            let mut errors = vec![];
+            let mut read_error = |err: anyhow::Error| {
+                errors.push(format!("{err:#}"));
+            };
+            let pins = openrouter::questions::list()
+                .map_err(&mut read_error)
+                .unwrap_or_default();
+            for item in saved::list().map_err(read_error).unwrap_or_default() {
                 let source = format!("Saved · {}", approval_text_preview(&item.title, 96));
                 rows.extend(
                     item.transcript
@@ -145,7 +157,7 @@ impl PageState {
                         .filter_map(|turn| Row::new(source.clone(), &turn.question)),
                 );
             }
-            Ok(Outcome::Library(Change::Questions(rows)))
+            Ok(Outcome::Library(Change::Questions(rows, pins, errors)))
         });
     }
 
@@ -153,6 +165,9 @@ impl PageState {
         let Panel::Questions(picker) = &mut self.library else {
             return;
         };
+        if picker.editor.is_some() {
+            return;
+        }
         match edit {
             Edit::Filter(input, text)
                 if picker.preview.is_none()
@@ -209,6 +224,9 @@ impl Picker {
         id: TabId,
         ctx: &ViewContext<TerminalApp>,
     ) {
+        if let Some(editor) = &self.editor {
+            return self.editor_fields(editor, page, fields, id, ctx);
+        }
         let idle = page.pending.is_none();
         let button = |label: &str, enabled: bool, action: fn(Arc<()>) -> Edit| {
             let key = self.ticket.clone();
@@ -220,7 +238,20 @@ impl Picker {
         if let Some(index) = self.preview {
             let row = &self.rows[index];
             let ready = self.composed(&page.question).is_some();
-            fields.push(line("origin", &row.source));
+            fields.push(KeyedView::new(
+                "origin",
+                Grid::new()
+                    .columns([GridLength::STAR, GridLength::Auto])
+                    .children((
+                        TextBlock::new()
+                            .text(&row.source)
+                            .text_wrapping(TextWrapping::Wrap)
+                            .vertical_alignment(VerticalAlignment::Center),
+                        Border::new()
+                            .grid_column(1)
+                            .content(self.pin_button(page, id, ctx)),
+                    )),
+            ));
             fields.push(line(
                 "body",
                 w11term::diagnostic_text::approval_multiline_text(&row.text),
@@ -254,12 +285,12 @@ impl Picker {
             return;
         }
         let input = self.input.clone();
-        fields.push(line("scope", "Search submitted questions from this tab and saved analyses on this PC. Preview a question before adding it to your draft."));
+        fields.push(line("scope", "Search pinned and submitted questions on this PC. Use the star to save a reusable question. Preview a result before adding it to your draft."));
         fields.push(KeyedView::new(
             "filter",
             Grid::new()
                 .column_spacing(8.0)
-                .columns([GridLength::STAR, GridLength::Auto])
+                .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
                 .children((
                     TextBox::new()
                         .automation_name("Search questions")
@@ -269,7 +300,10 @@ impl Picker {
                         .on_text_changed(ctx.callback(move |text| {
                             event(id, Action::Questions(Edit::Filter(input.clone(), text)))
                         })),
-                    Border::new().grid_column(1).content(button(
+                    Border::new()
+                        .grid_column(1)
+                        .content(self.pin_button(page, id, ctx)),
+                    Border::new().grid_column(2).content(button(
                         "Back to analysis",
                         true,
                         Edit::Close,
@@ -280,7 +314,7 @@ impl Picker {
             fields.push(line(
                 "empty",
                 if self.rows.is_empty() {
-                    "No submitted questions yet"
+                    "No pinned or submitted questions yet"
                 } else {
                     "No matching questions"
                 },
@@ -368,6 +402,30 @@ mod tests {
             panic!("picker missing")
         };
         picker
+    }
+
+    #[test]
+    fn unpinning_restores_the_matching_question_from_history() {
+        let mut page = PageState::default();
+        page.turns = vec![exchange("shared"), exchange("other")];
+        let mut panel = Picker::new(&page);
+        panel.sync_pins(vec![openrouter::questions::Pin {
+            id: 9,
+            name: "Triage".into(),
+            text: "shared".into(),
+        }]);
+        assert_eq!(panel.matches.len(), 2);
+        assert_eq!(panel.rows[panel.matches[0]].source, "Pinned · Triage");
+        panel.filter("triage".into());
+        assert_eq!(panel.matches.len(), 1);
+        panel.preview = Some(panel.matches[0]);
+        let stale = panel.ticket.clone();
+        panel.sync_pins(vec![]);
+        assert!(!Arc::ptr_eq(&stale, &panel.ticket));
+        assert!(panel.preview.is_none());
+        assert_eq!(panel.matches.len(), 2);
+        panel.filter("shared".into());
+        assert_eq!(panel.rows[panel.matches[0]].source, "This conversation");
     }
 
     #[test]

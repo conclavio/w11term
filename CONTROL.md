@@ -4667,11 +4667,17 @@ Select the pencil beside the title to **Rename saved analysis**. Enter a unique 
 
 ### Reuse a question
 
-Choose the history icon beside **Question or context** or **Ask a follow-up**. **Reuse a question** searches submitted questions in the current conversation, **Recent analyses** in this tab and **Saved analyses** on this PC. It excludes unsent drafts, original inputs, attachments and replies. It never fetches Open WebUI history.
+Choose the history icon beside **Question or context** or **Ask a follow-up**. **Reuse a question** lists pinned questions first and searches submitted questions in the current conversation, **Recent analyses** in this tab and **Saved analyses** on this PC. It skips unpinned drafts, original inputs, attachments and replies. It never fetches Open WebUI history.
 
-Filter by question or saved title using command palette syntax. For example, `^why !disk` finds questions starting with why and excludes disk. The list shows each question once. Choose a result to review its full text and source. **Back to questions** keeps the filter and page.
+Filter by question, pin name or saved title using command palette syntax. For example, `^why !disk` finds questions starting with why and excludes disk. The list shows each question once. Choose a result to review its full text and source. **Back to questions** keeps the filter and page.
 
 **Use question** fills an empty question field. **Append to question** adds a blank line and the chosen question after existing text. If the result exceeds 16 KiB, shorten your draft first. Neither action switches providers, attaches old evidence or sends anything. Check paths and names for the current system before you review and send.
+
+### Pin a reusable question
+
+Open **Reuse a question** and choose the star beside the search field. Start from a blank question or your current draft. To reuse wording from a conversation, preview a result first and choose its star. Give the question a short name, edit out host details and credentials, then choose **Save pinned question**. Your current draft stays unchanged. Nothing is sent.
+
+Keep up to 32 pins with distinct single-line names (up to 96 characters) and distinct questions (up to 16 KiB each). Only the name, question and a local ID go into `%LOCALAPPDATA%\w11term\analysis-questions.dpapi`, protected with Windows DPAPI for the current user. Pins survive restarts independently of saved analyses. Preview a pin and choose its filled star to edit it or confirm **Remove pin…**. Removing a pin leaves matching questions in past conversations searchable.
 
 ### Find a passage in the open analysis
 
