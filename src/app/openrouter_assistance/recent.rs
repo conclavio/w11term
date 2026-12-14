@@ -85,6 +85,7 @@ pub enum Change {
 }
 
 pub(super) struct Analysis {
+    pub(super) destination: provider::Destination,
     report: std::sync::Weak<TriageReport>,
     log_source: Option<u64>,
     output_source: Option<output::Source>,
@@ -141,6 +142,10 @@ impl Analysis {
                 label.push_str("  ·  Incomplete");
             }
         }
+        label.push_str(&format!(
+            "  ·  Reopens with {}",
+            self.destination.provider()
+        ));
         if self.draft.is_some() {
             label.push_str("  ·  Draft");
         }
@@ -220,6 +225,7 @@ impl PageState {
         self.recent.insert(
             0,
             Analysis {
+                destination: provider::Destination::capture(self),
                 report: self.report.clone(),
                 log_source: self.log_source,
                 output_source: self.output_source.clone(),
@@ -246,6 +252,7 @@ impl PageState {
         };
         let saved = self.recent.remove(index);
         self.switch_away();
+        saved.destination.restore(self);
         self.task = Some(saved.task);
         self.pane = saved.pane;
         self.linked = saved.linked;
@@ -460,9 +467,18 @@ mod tests {
     #[test]
     fn a_quote_only_includes_the_visible_answer_and_never_replaces_a_staged_attachment() {
         let mut page = PageState::default();
+        page.prefs.model = "original/router".into();
         page.turns = vec![turn("other reply"), turn("quoted\r\nreply")];
         page.question = "private draft".into();
         page.switch_away();
+        let server: openrouter::webui::Server = serde_json::from_value(serde_json::json!({
+            "name":"Lab", "address":"https://chat.example/", "revision": 1
+        }))
+        .unwrap();
+        page.use_server(openrouter::webui::Profile {
+            server: server.clone(),
+            preferred: Some("local:latest".into()),
+        });
         page.turns.push(turn("active reply"));
         page.question = "current question".into();
         page.pane = Some((4, 6));
@@ -498,6 +514,8 @@ mod tests {
         assert_eq!(page.turns[0].reply.text, "active reply");
         assert_eq!(page.question, "current question");
         assert_eq!(page.draft_text(), "quoted\rreply");
+        assert_eq!(page.server(), Some(&server));
+        assert_eq!(page.selected_model(), "local:latest");
         assert_eq!(
             page.recent[0].draft.as_ref().unwrap().question,
             "private draft"

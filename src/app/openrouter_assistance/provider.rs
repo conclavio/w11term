@@ -11,6 +11,64 @@ pub(super) struct WebModel {
     pub picker: Option<ModelPicker>,
 }
 
+/// Recent analyses are only kept in this tab. Preserve the request target,
+/// never a credential, approval, or cached picker.
+pub(super) enum Destination {
+    Router(Preferences),
+    Web(Box<WebModel>),
+}
+
+impl Destination {
+    pub(super) fn capture(page: &PageState) -> Self {
+        match &page.web_model {
+            Some(active) => Self::Web(Box::new(WebModel {
+                server: active.server.clone(),
+                model: active.model.clone(),
+                preferred: active.preferred.clone(),
+                current: active.current,
+                picker: None,
+            })),
+            None => Self::Router(page.prefs.clone()),
+        }
+    }
+
+    pub(super) fn provider(&self) -> &'static str {
+        match self {
+            Self::Router(_) => "OpenRouter",
+            Self::Web(_) => "Open WebUI",
+        }
+    }
+
+    pub(super) fn web_mut(&mut self) -> Option<&mut WebModel> {
+        match self {
+            Self::Web(active) => Some(active),
+            Self::Router(_) => None,
+        }
+    }
+
+    pub(super) fn restore(self, page: &mut PageState) {
+        page.review = None;
+        match self {
+            Self::Router(prefs) => {
+                page.web_model = None;
+                page.prefs.model = prefs.model;
+                // Restoring an older draft must never silently relax routing privacy.
+                page.prefs.require_zdr |= prefs.require_zdr;
+            }
+            Self::Web(mut saved) => {
+                page.key = Zeroizing::default();
+                if let Some(active) = &mut page.web_model
+                    && active.server == saved.server
+                {
+                    saved.picker = active.picker.take();
+                }
+                page.web_model = Some(saved);
+            }
+        }
+        page.show_settings = !page.can_submit() || page.selected_model().is_empty();
+    }
+}
+
 impl PageState {
     pub(super) fn use_server(&mut self, profile: openrouter::webui::Profile) {
         let openrouter::webui::Profile { server, preferred } = profile;
@@ -35,12 +93,36 @@ impl PageState {
         self.status = None;
     }
 
+    fn web_selections(&mut self) -> impl Iterator<Item = &mut WebModel> {
+        self.web_model.as_deref_mut().into_iter().chain(
+            self.recent
+                .iter_mut()
+                .filter_map(|entry| entry.destination.web_mut()),
+        )
+    }
+
+    pub(super) fn sync_preference(&mut self, profile: &openrouter::webui::Profile) {
+        for active in self
+            .web_selections()
+            .filter(|active| active.server == profile.server)
+        {
+            active.preferred.clone_from(&profile.preferred);
+        }
+    }
+
     pub(super) fn check_server(&mut self, server: Option<&Server>) {
-        if let Some(active) = &mut self.web_model {
+        for active in self.web_selections() {
             active.current = Some(&active.server) == server;
             if !active.current {
-                self.review = None;
+                active.preferred = None;
             }
+        }
+        if self
+            .web_model
+            .as_ref()
+            .is_some_and(|active| !active.current)
+        {
+            self.review = None;
         }
     }
 
@@ -225,6 +307,62 @@ mod tests {
 
     fn lab(revision: u64) -> Server {
         serde_json::from_value(serde_json::json!({"name":"Lab", "address":"https://example.org/", "revision":revision})).unwrap()
+    }
+
+    #[test]
+    fn recent_drafts_restore_their_own_route_and_preserve_the_stricter_retention_setting() {
+        let mut page = PageState::default();
+        page.saved_key = true;
+        page.prefs.model = "first/router".into();
+        page.prefs.require_zdr = false;
+        page.question = "router draft".into();
+        page.switch_away();
+        let router = page.sequence;
+        page.use_server(lab(1).into());
+        page.set_model("lab:latest".into());
+        page.prefs.model = "unrelated/router".into();
+        page.prefs.require_zdr = true;
+        page.question = "lab draft".into();
+        page.review = Some(
+            Review::prepare_via(Task::Draft, page.prefs.clone(), "test".into(), Some(lab(1)))
+                .unwrap(),
+        );
+        page.resume(router);
+        let web = page.sequence;
+        assert!(page.review.is_none());
+        assert!(page.server().is_none());
+        assert_eq!(page.question, "router draft");
+        assert_eq!(page.selected_model(), "first/router");
+        assert!(page.prefs.require_zdr);
+        page.sync_preference(&openrouter::webui::Profile {
+            server: lab(1),
+            preferred: Some("new-choice".into()),
+        });
+        page.resume(web);
+        assert_eq!(page.server(), Some(&lab(1)));
+        assert_eq!(page.selected_model(), "lab:latest");
+        assert_eq!(
+            page.web_model.as_ref().unwrap().preferred.as_deref(),
+            Some("new-choice")
+        );
+        assert_eq!(page.question, "lab draft");
+        page.resume(page.sequence);
+        page.check_server(Some(&lab(2)));
+        page.resume(page.sequence);
+        assert_eq!(page.server(), Some(&lab(1)));
+        assert!(!page.can_submit() && page.show_settings);
+        assert!(page.web_model.as_ref().unwrap().preferred.is_none());
+    }
+
+    #[test]
+    fn restoring_a_router_draft_keeps_its_original_retention_requirement() {
+        let mut page = PageState::default();
+        page.prefs.require_zdr = true;
+        page.question = "only zero retention".into();
+        page.switch_away();
+        page.prefs.require_zdr = false;
+        page.resume(page.sequence);
+        assert!(page.prefs.require_zdr);
     }
 
     #[test]

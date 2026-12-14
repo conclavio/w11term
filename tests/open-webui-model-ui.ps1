@@ -9,6 +9,19 @@ $base = "http://127.0.0.1:$env:W11TERM_OPENROUTER_FIXTURE_PORT/lab"
 $history = 'Open WebUI history' + [char]0x2026
 $preview = 'OpenRouter request preview'
 $send = 'Send to Open WebUI'
+function Resume-Analysis([string]$Provider) {
+    Click 'Recent analyses'
+    $rowName = Wait-Until "recent conversation reopening with $Provider" {
+        $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+        $buttons = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ControlTypeProperty, $button)
+        foreach ($row in $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $buttons)) {
+            if ($row.Current.Name -like "#*Reopens with $Provider*2 replies") {
+                return $row.Current.Name
+            }
+        }
+    }
+    Click $rowName
+}
 function Send-ToFixture([int]$Number) {
     $null = Wait-Until "destination, privacy and a separate send action $Number" {
         (Find-Element "Destination $base/api/chat/completions") -and
@@ -121,6 +134,25 @@ try {
         (Find-Element 'Review from another model') -and
             (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -ceq 'private draft'
     }
+    Click 'Model settings'
+    Click 'Use OpenRouter'
+    Resume-Analysis 'Open WebUI'
+    $null = Wait-Until 'the original conversation resumes on the original server and primary model' {
+        (Find-Element 'Original answer') -and (Find-Element 'Model local:latest') -and
+            !(Find-Element $send $button) -and !(Find-Element 'Send reviewed request' $button)
+    }
+    Resume-Analysis 'OpenRouter'
+    $null = Wait-Until 'the alternate conversation restores the router draft and missing credential' {
+        (Find-Element 'Review from another model') -and
+            (Find-Element 'OpenRouter model ID' $edit).GetCurrentPattern($value).Current.Value -ceq 'unused/router' -and
+            (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -ceq 'private draft' -and
+            !(Find-Element 'Send reviewed request' $button)
+    }
+    Click 'Use Open WebUI'
+    $null = Wait-Until 'the saved server preference also applies after a resume' {
+        (Find-Element $modelField $edit).GetCurrentPattern($value).Current.Value -ceq 'local:latest'
+    }
+    Click 'Hide model settings'
     Set-Field 'Ask a follow-up' 'One more question'
     Click 'Review follow-up'
     Send-ToFixture 3

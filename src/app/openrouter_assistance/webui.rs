@@ -234,23 +234,19 @@ impl PageState {
     pub(super) fn finish_web(&mut self, change: Change) {
         match change {
             Change::Preference(profile) => {
-                if let Some(active) = &mut self.web_model
-                    && active.server == profile.server
-                {
+                self.sync_preference(&profile);
+                if self.server() == Some(&profile.server) {
                     self.status = Some(if let Some(model) = &profile.preferred {
                         format!("Preferred Open WebUI model · {model}")
                     } else {
                         "Cleared the preferred Open WebUI model".into()
                     });
-                    active.preferred = profile.preferred;
                 }
             }
             Change::Connection(profile) if self.web.is_some() => {
                 self.check_server(profile.as_ref().map(|p| &p.server));
-                if let Some(active) = &mut self.web_model
-                    && active.current
-                {
-                    active.preferred = profile.as_ref().and_then(|p| p.preferred.clone());
+                if let Some(profile) = &profile {
+                    self.sync_preference(profile);
                 }
                 let Some(web) = self.web.as_deref_mut() else {
                     return;
