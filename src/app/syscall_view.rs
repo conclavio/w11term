@@ -288,7 +288,54 @@ fn send(action: Action) -> Message {
     Message::SyscallView(action)
 }
 
+#[cfg(test)]
+mod navigation_tests {
+    use super::*;
+
+    #[test]
+    fn capture_takes_precedence_and_busy_trace_does_not_navigate() {
+        let mut page = PageState::default();
+        assert!(page.back_message(7).is_none());
+        page.descriptors.open = true;
+        page.capture.open = true;
+        assert!(matches!(
+            page.back_message(7),
+            Some(Message::SyscallView(Action::Capture(
+                capture::Action::Back(7)
+            )))
+        ));
+        page.pending = Some(Arc::new(()));
+        assert!(page.back_message(7).is_none());
+        page.pending = None;
+        page.capture.open = false;
+        assert!(matches!(
+            page.back_message(7),
+            Some(Message::SyscallView(Action::Handles(
+                handles::Action::Switch(7)
+            )))
+        ));
+    }
+}
+
 impl PageState {
+    pub(super) fn back_message(&self, tab: TabId) -> Option<Message> {
+        if self.pending.is_some() {
+            return None;
+        }
+        let action = if self.capture.open {
+            Action::Capture(capture::Action::Back(tab))
+        } else if self.timing.open {
+            Action::Summary(summary::Action::Switch(tab))
+        } else if self.comparison.open {
+            Action::Compare(self.comparison.back_action(tab))
+        } else if self.descriptors.open {
+            Action::Handles(handles::Action::Switch(tab))
+        } else {
+            return None;
+        };
+        Some(send(action))
+    }
+
     pub(super) fn diagnostics_activity(&self) -> Option<&diagnostics::Activity> {
         self.capture.activity.as_ref()
     }
@@ -361,7 +408,30 @@ impl PageState {
     ) -> View {
         let idle = self.pending.is_none();
         let mut header = vec![
-            KeyedView::new("title", TextBlock::new().text(LABEL).font_size(20.0)),
+            KeyedView::new(
+                "title",
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(6.0)
+                    .children((
+                        if self.capture.open {
+                            let label = "Back to saved traces";
+                            title_tools::button(label)
+                                .is_enabled(idle)
+                                .on_click(ctx.callback(move |_| {
+                                    send(Action::Capture(capture::Action::Back(id)))
+                                }))
+                                .content(FontIcon::new().glyph("\u{e72b}"))
+                                .tooltip_with(title_tools::below(label))
+                        } else {
+                            View::empty()
+                        },
+                        TextBlock::new()
+                            .text(LABEL)
+                            .font_size(20.0)
+                            .vertical_alignment(VerticalAlignment::Center),
+                    )),
+            ),
             KeyedView::new(
                 "open",
                 Button::new()
@@ -378,10 +448,16 @@ impl PageState {
                     .text_wrapping(TextWrapping::Wrap),
             ));
         }
-        header.push(self.capture.switch(id, idle, ctx));
         if self.capture.open {
             return self.capture.view(id, targets, header, idle, ctx);
         }
+        header.push(KeyedView::new(
+            "syscall-capture",
+            Button::new()
+                .is_enabled(idle)
+                .on_click(ctx.callback(move |_| send(Action::Capture(capture::Action::Open(id)))))
+                .content("Capture over SSH…"),
+        ));
         let Some(trace) = self.comparison.working().or(self.loaded.as_ref()) else {
             header.push(KeyedView::new(
                 "empty",

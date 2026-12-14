@@ -624,34 +624,6 @@ impl ViewState {
         self.repeat_source = None;
     }
 
-    pub(super) fn switch(
-        &self,
-        tab: TabId,
-        idle: bool,
-        ctx: &ViewContext<TerminalApp>,
-    ) -> KeyedView {
-        KeyedView::new(
-            "syscall-capture",
-            Button::new()
-                .is_enabled(idle)
-                .on_click(ctx.callback({
-                    let open = self.open;
-                    move |_| {
-                        message(if open {
-                            Action::Back(tab)
-                        } else {
-                            Action::Open(tab)
-                        })
-                    }
-                }))
-                .content(if self.open {
-                    "Back to saved traces"
-                } else {
-                    "Capture over SSH…"
-                }),
-        )
-    }
-
     pub(super) fn view(
         &self,
         tab: TabId,

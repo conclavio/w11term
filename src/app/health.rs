@@ -986,6 +986,40 @@ impl TerminalApp {
         )
     }
 
+    pub(super) fn health_back_message(&self) -> Option<Message> {
+        let panel = &self.health;
+        if let Some(saved) = &panel.saved {
+            return Some(saved.back_message());
+        }
+        if panel.sftp_review.is_some() || self.reviewing_local_log() {
+            return None;
+        }
+        let action = if panel.log_inspection.is_none()
+            && let Some(handles) = &panel.handles
+        {
+            Action::ProcessHandles(process_handles::Action::Back(handles.visit.clone()))
+        } else if panel.log_inspection.is_none()
+            && let Some(tool) = &panel.process_inspection
+        {
+            tool.back_action()
+        } else if panel.inventory.is_some() {
+            Action::Inventory(inventory::Action::Back)
+        } else if let Some(processes) = &panel.processes {
+            Action::Processes(if let Some(details) = processes.inspection() {
+                details.back_action()
+            } else {
+                process_list::Action::Back(processes.visit.clone())
+            })
+        } else if let Some(mounts) = &panel.device_mounts {
+            Action::Disk(mounts.back_action())
+        } else if let Some(disk) = &panel.disk {
+            Action::Disk(disk.back_action())
+        } else {
+            Action::Close
+        };
+        Some(Message::Health(action))
+    }
+
     pub(super) fn close_health(&mut self) {
         self.health.close(&mut self.diagnostic_control);
     }

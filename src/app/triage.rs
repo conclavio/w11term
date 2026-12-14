@@ -150,6 +150,28 @@ fn endpoint(plan: &TriagePlan) -> String {
 }
 
 impl Panel {
+    pub(super) fn back_message(&self) -> Message {
+        if self.pending.is_none() {
+            if self.report_selection().is_some_and(
+                |(_, _, focus)| matches!(focus, Some(f) if !matches!(f, Focus::Finding(_))),
+            ) {
+                return message(Action::BackToSample);
+            }
+            if self.comparison.is_some() {
+                return message(Action::BackFromComparison);
+            }
+            if self.repeat.is_some() {
+                return message(Action::CancelRepeat);
+            }
+            if self.batch_return.is_some()
+                || matches!(self.content, Some(Content::BatchComparison { .. }))
+            {
+                return message(Action::BackToBatch);
+            }
+        }
+        Message::Diagnostics(diagnostics::Action::Open)
+    }
+
     pub(super) fn report_selection(&self) -> Option<(&Arc<TriageReport>, usize, Option<Focus>)> {
         if !self.open {
             return None;

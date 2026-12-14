@@ -201,6 +201,24 @@ fn fuzzy_results(library: &catalog::Catalog, text: &str, preferred: Platform) ->
 }
 
 impl Panel {
+    pub(super) fn back_message(&self) -> Option<Message> {
+        if self.private_page.is_some()
+            || self.tool_install.is_some()
+            || self.dotfiles.is_some()
+            || self.tool_removal.is_some()
+            || self.draft.is_some()
+        {
+            return None;
+        }
+        Some(Message::CommandReference(
+            if self.related_history.is_empty() {
+                Action::Close
+            } else {
+                Action::Related(related::Action::Back)
+            },
+        ))
+    }
+
     pub(super) fn close(&mut self) {
         self.cancel_control_lookup();
         let was_open = std::mem::take(&mut self.open);

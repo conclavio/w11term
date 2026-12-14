@@ -67,6 +67,10 @@ pub(super) struct DeviceMounts {
 }
 
 impl DeviceMounts {
+    pub(super) fn back_action(&self) -> Action {
+        Action::BackToDevices(self.visit.clone())
+    }
+
     pub(super) fn available(&self, snapshot: &Snapshot) -> bool {
         self.device.exists(snapshot)
     }
@@ -259,6 +263,14 @@ fn disk_row(name: &str, label: &str, value: &str, action: Callback<()>) -> View 
 }
 
 impl Navigation {
+    pub(super) fn back_action(&self) -> Action {
+        if self.location.directory == self.location.root {
+            Action::Mounts(self.ticket.clone())
+        } else {
+            Action::Up(self.ticket.clone())
+        }
+    }
+
     pub(super) fn scanning(&self) -> bool {
         matches!(self.phase, Phase::Scanning { .. })
     }

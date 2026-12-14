@@ -49,6 +49,20 @@ pub(super) struct HistoryPage {
 }
 
 impl HistoryPage {
+    pub(super) fn back_message(&self) -> Option<Message> {
+        if self.save.is_some() {
+            return None;
+        }
+        let request = if let Some(panel) = &self.comparison {
+            HistoryAction::Compare(CompareRequest::Back(panel.request.clone()))
+        } else if self.window_search.is_some() {
+            HistoryAction::ReturnToWindowSearch
+        } else {
+            HistoryAction::Return
+        };
+        Some(Message::History(Action::InPane(self.pane, request)))
+    }
+
     pub(super) fn shows_command(&self, pane: u64, link: CommandLink) -> bool {
         self.pane == pane
             && self.selected == Some((link.generation, link.id))

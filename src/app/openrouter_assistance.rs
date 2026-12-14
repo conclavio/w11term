@@ -1817,6 +1817,10 @@ impl TerminalApp {
 }
 
 impl PageState {
+    pub(super) fn back_source(&self) -> Option<TabId> {
+        self.source_tab
+    }
+
     fn editable(&self) -> bool {
         self.turns.is_empty() || self.attachment.is_some()
     }

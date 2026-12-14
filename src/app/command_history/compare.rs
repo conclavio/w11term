@@ -94,7 +94,7 @@ pub(super) fn earlier_menu(
 }
 
 pub(super) struct Panel {
-    request: Arc<()>,
+    pub(super) request: Arc<()>,
     back_to_search: bool,
     reference: OutputCapture,
     selected: OutputCapture,

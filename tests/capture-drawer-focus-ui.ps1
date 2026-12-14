@@ -25,6 +25,13 @@ function Enter-Digit([uint32]$Digit, [string]$Expected) {
         (Find-Element 'Linux process ID' $edit).GetCurrentPattern($value).Current.Value -ceq $Expected
     }
 }
+function Wait-ToolbarBack([bool]$Enabled) {
+    Wait-Until "title bar Back enabled=$Enabled" {
+        $arrow = Find-Element 'Back' $button -Visible
+        if ($arrow -and $arrow.Current.AutomationId -eq 'w11term-title-back' -and
+            $arrow.Current.IsEnabled -eq $Enabled) { $arrow }
+    }
+}
 function Focus-TerminalCanvas {
     $request = Join-Path $State 'double-click'
     $pending = Join-Path $State 'double-click.tmp'
@@ -41,6 +48,7 @@ try {
     $root.GetCurrentPattern([System.Windows.Automation.TransformPattern]::Pattern).Resize(1150,900)
     $pane = ((Control @('list')).sessions | Where-Object label -eq 'palette-ssh').id
     $null = Control @('wait-for-text','--pane',"$pane",'--timeout','15','ready')
+    $null = Wait-ToolbarBack $false
     Run-Palette 'CPU flame graph'
     Invoke-Button (Wait-Until 'capture' { Find-Element 'Capture from SSH' $button })
     Enter-Digit 0x34 '4'
@@ -48,6 +56,15 @@ try {
     foreach ($ch in 'canvas'.ToCharArray()) { Post-Key 0x102 ([uint32]$ch) }
     $null = Control @('wait-for-text','--pane',"$pane",'--timeout','10','canvas')
     Enter-Digit 0x32 '42'
+    Invoke-Button (Wait-ToolbarBack $true)
+    $null = Wait-Until 'Back to CPU flame graph' {
+        (Find-Element 'Capture from SSH' $button) -and !(Find-Element 'Linux process ID' $edit)
+    }
+    Invoke-Button (Wait-ToolbarBack $true)
+    $null = Wait-Until 'Back to diagnostics' { Find-Element 'Diagnostics overview panel' }
+    Invoke-Button (Wait-ToolbarBack $true)
+    $null = Wait-ToolbarBack $false
+    if (Find-Element 'Diagnostics overview panel') { throw 'Back did not close the overview' }
 } finally {
     Close-FixtureApp $app
 }

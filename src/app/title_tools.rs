@@ -29,8 +29,8 @@ pub(super) const TOOLBAR_MODES: [(ToolbarMode, &str); 3] = [
 ];
 const DRAG_RESERVE: f64 = 28.0;
 const TAB_ACTIONS_WIDTH: f64 = 2.0 * BUTTON_WIDTH;
-const FULL_TOOLS_WIDTH: f64 = 4.0 * (BUTTON_WIDTH + GAP) + INBOX_WIDTH;
-const COMPACT_TOOLS_WIDTH: f64 = BUTTON_WIDTH + GAP + INBOX_WIDTH;
+const FULL_TOOLS_WIDTH: f64 = 5.0 * (BUTTON_WIDTH + GAP) + INBOX_WIDTH;
+const COMPACT_TOOLS_WIDTH: f64 = 2.0 * (BUTTON_WIDTH + GAP) + INBOX_WIDTH;
 const TAB_CHROME_RESERVE: f64 = 390.0;
 const MIN_TAB_STRIP_WIDTH: f64 = 140.0;
 
@@ -198,6 +198,52 @@ impl TerminalApp {
         items
     }
 
+    /// Resolve again on activation. Cached title bars must never keep an
+    /// action bound to an earlier pane, connection or diagnostic visit.
+    pub(super) fn toolbar_back(&self) -> Option<Message> {
+        if self.picker.is_some()
+            || self.switcher.is_some()
+            || self.title_editor.is_some()
+            || self.disconnect_review.is_some()
+            || self.close_review.is_some()
+            || self.clipboard.is_open()
+        {
+            return None;
+        }
+        // Match the order in which the app chooses its visible sidebar.
+        if self.packet_capture.open {
+            return Some(self.packet_capture.back_message());
+        }
+        if self.flame_graph.open {
+            return Some(self.flame_graph.back_message());
+        }
+        if self.triage.open {
+            return Some(self.triage.back_message());
+        }
+        if self.diagnostics_open {
+            return Some(Message::Diagnostics(diagnostics::Action::Close));
+        }
+        if self.command_reference.open {
+            return self.command_reference.back_message();
+        }
+        if self.health.open {
+            return self.health_back_message();
+        }
+        let tab = self.tabs.active_id()?;
+        match &self.tabs.get(tab)?.page {
+            Page::SyscallTrace(page) => page.back_message(tab),
+            Page::CommandHistory(page) => page.back_message(),
+            Page::OpenRouter(page) => page
+                .back_source()
+                .filter(|&source| self.tabs.get(source).is_some())
+                .map(|_| Message::OpenRouter(openrouter_assistance::Action::BackToSource(tab))),
+            Page::Terminal(live) if live.files.open => {
+                live.files.back_message(live.session.pane_id)
+            }
+            _ => None,
+        }
+    }
+
     pub(super) fn title_tools(
         &self,
         layout: &Layout,
@@ -214,6 +260,12 @@ impl TerminalApp {
         });
         let ssh = live.filter(|live| matches!(live.source, Source::Ssh(_)));
         let files_visible = !self.command_reference.open && ssh.is_some_and(|live| live.files.open);
+        let back = button("Back")
+            .automation_id("w11term-title-back")
+            .is_enabled(self.toolbar_back().is_some())
+            .on_click(context.callback(|_| Message::NavigateBack))
+            .content(FontIcon::new().glyph("\u{e72b}"))
+            .tooltip_with(below("Back"));
         let tools = StackPanel::new()
             .orientation(Orientation::Horizontal)
             .horizontal_alignment(HorizontalAlignment::Right)
@@ -254,6 +306,7 @@ impl TerminalApp {
                     menu_action,
                 ));
             return tools.keyed_children([
+                KeyedView::new("back", back),
                 KeyedView::new("compact", compact),
                 KeyedView::new("inbox", self.inbox_button(context)),
             ]);
@@ -310,6 +363,7 @@ impl TerminalApp {
             .tooltip_with(below(shortcut_hint(palette_binding)));
 
         tools.keyed_children([
+            KeyedView::new("back", back),
             KeyedView::new("files", files),
             KeyedView::new("panes", panes),
             KeyedView::new("find", find),
@@ -380,6 +434,22 @@ mod tests {
                     assert!(layout.content_width + TAB_ACTIONS_WIDTH + CAPTION_RESERVE <= width);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn back_arrow_fits_both_toolbars_at_150_percent() {
+        let width = 1680.0 / 1.5;
+        for (tabs, tools, buttons) in [(4, Tools::Full, 5), (8, Tools::Compact, 2)] {
+            let layout = Layout::new(width, tabs, TabWidth::Standard, ToolbarMode::Automatic);
+            assert_eq!(layout.tools, tools);
+            let occupied = layout.content_width
+                + CAPTION_RESERVE
+                + TAB_ACTIONS_WIDTH
+                + f64::from(buttons) * (BUTTON_WIDTH + GAP)
+                + INBOX_WIDTH;
+            assert_eq!(occupied, width);
+            assert!(layout.tab_width + DRAG_RESERVE <= layout.content_width);
         }
     }
 

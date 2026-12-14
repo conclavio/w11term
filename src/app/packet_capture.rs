@@ -49,6 +49,7 @@ pub enum Action {
     Open,
     Close,
     NewCapture,
+    EditReview,
     Edit(Field, String),
     ListInterfaces,
     Interfaces(
@@ -471,6 +472,18 @@ fn verified_report_view(path: &Path, details: &CaptureReportDetails) -> Vec<Keye
 }
 
 impl Panel {
+    pub(super) fn back_message(&self) -> Message {
+        if self.pending.is_none() {
+            if self.comparison.is_some() {
+                return message(Action::BackToCapture);
+            }
+            if self.review.is_some() {
+                return message(Action::EditReview);
+            }
+        }
+        Message::Diagnostics(diagnostics::Action::Open)
+    }
+
     fn begin(&mut self, status: &str) -> Arc<()> {
         let ticket = Arc::new(());
         self.discovery = None;
@@ -1617,6 +1630,11 @@ impl TerminalApp {
         let active = self.profile_connection();
         let panel = &mut self.packet_capture;
         match action {
+            Action::EditReview => {
+                panel.review = None;
+                panel.status = None;
+                let _ = panel.interface_input.request_bring_into_view();
+            }
             Action::NewCapture if panel.network_namespace().is_some() => {
                 panel.inputs = Inputs::default();
                 panel.health_source = None;

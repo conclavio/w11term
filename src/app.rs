@@ -1606,6 +1606,7 @@ impl PaneArrangement {
 #[derive(Clone)]
 struct CachedHeader {
     bar: View,
+    back_enabled: bool,
     sidebar: Option<View>,
     connections: Rc<BTreeMap<TabId, String>>,
 }
@@ -1900,6 +1901,7 @@ pub enum Message {
     DeviceDone(TabId, bool, Result<String, String>),
     RestoreWindow(Option<TabId>),
     TogglePlayer(String),
+    NavigateBack,
     ControlIdle,
     WatchRejected,
     RetryWatchers,
@@ -5171,6 +5173,7 @@ impl TerminalApp {
                 ]);
             return CachedHeader {
                 bar,
+                back_enabled: self.toolbar_back().is_some(),
                 sidebar: None,
                 connections,
             };
@@ -5393,6 +5396,7 @@ impl TerminalApp {
         CachedHeader {
             bar,
             sidebar,
+            back_enabled: self.toolbar_back().is_some(),
             connections,
         }
     }
@@ -6711,6 +6715,10 @@ impl Component for TerminalApp {
 
     fn update(&mut self, message: Message, context: &ComponentContext<Self>) {
         let _native = self.keyboard.scope().enter();
+        let message = match message {
+            Message::NavigateBack => self.toolbar_back().unwrap_or(Message::ControlIdle),
+            message => message,
+        };
         let health_was_open = self.health.open;
         let previous_filter = self.health.inventory_filter(self);
         self.reconcile_broadcast();
@@ -7370,7 +7378,7 @@ impl Component for TerminalApp {
                 }
             }
             Message::HintRevealed(request, result) => self.hint_revealed(request, result),
-            Message::ControlIdle => {}
+            Message::ControlIdle | Message::NavigateBack => {}
             Message::WatchRejected => {
                 if self.watcher_retry.is_none() {
                     let sender = context.sender();
@@ -9901,8 +9909,15 @@ impl Component for TerminalApp {
                 None
             });
         }
-        let cached_header = self.header.borrow().clone();
+        // Health samples and file navigation usually reuse the title bar.
+        // Refresh when those screens gain or lose their Back destination.
+        let cached_header = self
+            .header
+            .borrow()
+            .clone()
+            .filter(|header| header.back_enabled == self.toolbar_back().is_some());
         let CachedHeader {
+            back_enabled: _,
             bar: header,
             sidebar,
             connections,

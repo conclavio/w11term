@@ -142,6 +142,10 @@ fn button(kind: Kind, owner: Arc<()>, ctx: &ViewContext<TerminalApp>) -> View {
 }
 
 impl Browser {
+    pub(super) fn back_action(&self) -> super::Action {
+        super::Action::ProcessInspection(Action::Back(self.visit.clone()))
+    }
+
     pub(super) fn labels(&self) -> (&'static str, &'static str) {
         self.kind.labels()
     }

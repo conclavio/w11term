@@ -182,6 +182,27 @@ fn message(action: Action) -> Message {
 }
 
 impl Panel {
+    pub(super) fn back_message(&self) -> Message {
+        if self.pending.is_none() {
+            if self.capture.is_some() {
+                return message(Action::Capture(capture::Action::Back));
+            }
+            if let Some(source) = self.visible_graph().filter(|source| source.hotspots.open) {
+                return message(Action::Hotspots(
+                    source.ticket.clone(),
+                    source.hotspots.back_action(),
+                ));
+            }
+            if self.inspection.is_some() {
+                return message(Action::ReturnToComparison);
+            }
+            if let Some(comparison) = &self.comparison {
+                return message(Action::Compare(comparison.back_action()));
+            }
+        }
+        Message::Diagnostics(diagnostics::Action::Open)
+    }
+
     fn begin(&mut self, status: &str) -> Arc<()> {
         let ticket = Arc::new(());
         self.pending = Some(ticket.clone());
@@ -295,10 +316,30 @@ impl Panel {
     ) -> View {
         let send = |action: fn() -> Action| ctx.callback(move |_| message(action()));
         let idle = self.pending.is_none();
-        let mut fields = vec![KeyedView::new(
-            "header",
-            diagnostics::header(LABEL, "Close CPU flame graph", send(|| Action::Close), ctx),
-        )];
+        let back = if idle && self.capture.is_some() {
+            Some((
+                "Back to flame graph",
+                send(|| Action::Capture(capture::Action::Back)),
+            ))
+        } else if idle
+            && self.inspection.is_some()
+            && !self
+                .visible_graph()
+                .is_some_and(|graph| graph.hotspots.open)
+        {
+            Some(("Back to comparison", send(|| Action::ReturnToComparison)))
+        } else {
+            None
+        };
+        let heading = diagnostics::header_with_action(
+            LABEL,
+            "Close CPU flame graph",
+            send(|| Action::Close),
+            None,
+            back,
+            ctx,
+        );
+        let mut fields = Vec::new();
         if let Some(status) = &self.status {
             fields.push(text("status", status));
         }
@@ -318,22 +359,13 @@ impl Panel {
             fields.extend(source.hotspots.fields(source, idle, ctx));
         } else if let Some(inspection) = &self.inspection {
             let source = inspection.source.ticket.clone();
-            fields.extend([
-                KeyedView::new(
-                    "return-to-comparison",
-                    Button::new()
-                        .is_enabled(idle)
-                        .on_click(send(|| Action::ReturnToComparison))
-                        .content("Back to comparison"),
-                ),
-                KeyedView::new(
-                    "inspection-export",
-                    Button::new()
-                        .is_enabled(idle)
-                        .on_click(ctx.callback(move |_| message(Action::Export(source.clone()))))
-                        .content("Export SVG"),
-                ),
-            ]);
+            fields.extend([KeyedView::new(
+                "inspection-export",
+                Button::new()
+                    .is_enabled(idle)
+                    .on_click(ctx.callback(move |_| message(Action::Export(source.clone()))))
+                    .content("Export SVG"),
+            )]);
             if inspection.alternate.is_some() {
                 let switch = |side: ProfileSide| {
                     let source = inspection.source.ticket.clone();
@@ -427,11 +459,18 @@ impl Panel {
                 ));
             }
         }
-        ScrollViewer::new().content(
-            Border::new()
-                .padding(12.0)
-                .content(StackPanel::new().spacing(8.0).keyed_children(fields)),
-        )
+        Grid::new()
+            .rows([GridLength::Auto, GridLength::STAR])
+            .children((
+                Border::new()
+                    .margin(Thickness::new(12., 8., 12., 0.))
+                    .content(heading),
+                ScrollViewer::new().grid_row(1).content(
+                    Border::new()
+                        .padding(12.0)
+                        .content(StackPanel::new().spacing(8.0).keyed_children(fields)),
+                ),
+            ))
     }
 }
 

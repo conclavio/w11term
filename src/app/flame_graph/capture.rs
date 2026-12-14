@@ -297,14 +297,7 @@ impl Form {
                 )),
             )
         };
-        let mut fields = vec![KeyedView::new(
-            "capture-back",
-            Button::new()
-                .is_enabled(idle)
-                .on_click(ctx.callback(|_| send(Action::Back)))
-                .content("Back to flame graph"),
-        )];
-        fields.push(settings::controls(idle, ctx));
+        let mut fields = vec![settings::controls(idle, ctx)];
         if self.source.is_none() {
             fields.push(KeyedView::new(
                 "target-mode",

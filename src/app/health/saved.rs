@@ -78,6 +78,16 @@ impl ViewState {
         }
     }
 
+    pub(super) fn back_message(&self) -> Message {
+        if let Self::Ready { visit, loaded, .. } = self
+            && loaded.live_comparison()
+        {
+            Message::Health(Action::ReturnFromLiveComparison(visit.clone()))
+        } else {
+            Message::Diagnostics(diagnostics::Action::Open)
+        }
+    }
+
     pub(super) fn pending(&self) -> Option<Arc<()>> {
         match self {
             Self::DockerUsage(state) => state.pending(),

@@ -1792,6 +1792,29 @@ impl FileDrawer {
         }
     }
 
+    pub(super) fn back_message(&self, pane: u64) -> Option<Message> {
+        if self.entry_dialog_open() || self.filter_editing() || self.picking.is_some() {
+            return None;
+        }
+        let generation = self.generation;
+        let revision = self.listing_revision;
+        let direction = HistoryDirection::Back;
+        Some(Message::Files(if self.bookmarks.is_some() {
+            FileAction::Bookmarks(pane, generation, bookmarks::Action::Back)
+        } else if let Some(search) = &self.search {
+            FileAction::Search(pane, generation, find::Action::Back(search.serial))
+        } else if self
+            .history_target(generation, revision, direction)
+            .is_some()
+        {
+            FileAction::History(pane, generation, revision, direction)
+        } else if self.busy() {
+            return None;
+        } else {
+            FileAction::Close(pane)
+        }))
+    }
+
     fn history_target(
         &self,
         generation: u64,

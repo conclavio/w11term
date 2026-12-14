@@ -29,6 +29,10 @@ fn dispatch(action: Action) -> Message {
 }
 
 impl Inspection {
+    pub(in crate::app::health) fn back_action(&self) -> super::Action {
+        super::Action::Details(Action::Back(self.visit.clone()))
+    }
+
     pub(in crate::app::health) fn source(&self) -> Connection {
         self.source
     }

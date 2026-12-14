@@ -776,6 +776,16 @@ impl TerminalApp {
 }
 
 impl ViewState {
+    pub(super) fn back_action(&self, tab: TabId) -> Action {
+        if self.aggregate.open {
+            Action::Aggregate(aggregate::Action::Back(tab))
+        } else if self.timing_picker.open {
+            Action::TimingPicker(timing_picker::Action::Back(tab))
+        } else {
+            Action::Back(tab)
+        }
+    }
+
     fn scope(&self) -> ComparisonScope {
         ComparisonScope::new(self.timing, self.change_kind)
             .with_alignment(self.alignment)
