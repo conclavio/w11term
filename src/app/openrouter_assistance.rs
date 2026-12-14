@@ -2030,7 +2030,20 @@ impl PageState {
         }
     }
 
-    fn evidence_label(&self) -> &'static str {
+    fn quoted_chat_label(&self) -> String {
+        match &self.web_model {
+            Some(active) if !active.current => {
+                "Choose a current connection before sharing quoted conversation text.".into()
+            }
+            Some(active) => format!(
+                "Review quoted conversation text before sharing with Open WebUI · {}",
+                approval_text_preview(&active.server.name, 64)
+            ),
+            None => "Review quoted conversation text before sharing with OpenRouter".into(),
+        }
+    }
+
+    fn evidence_label(&self) -> String {
         if let Some(attachment) = &self.attachment {
             return match attachment {
                 Attachment::Viewport { .. } => {
@@ -2039,21 +2052,19 @@ impl PageState {
                 Attachment::Selection { .. } => {
                     "Terminal selection · Review the selected text for secrets before sending."
                 }
-                Attachment::WebChat { .. } => {
-                    "Review quoted conversation text before sharing with OpenRouter"
-                }
+                Attachment::WebChat { .. } => return self.quoted_chat_label(),
                 Attachment::Saved { .. }
                 | Attachment::LogEntry { .. }
                 | Attachment::RecentReply { .. }
                 | Attachment::HealthInterval { .. }
                 | Attachment::TriageSample { .. } => attachment.label(),
                 Attachment::Command(_) => "Explain completed command output",
-            };
+            }.into();
         }
         match self.task.unwrap_or(Task::Draft) {
             Task::Viewport => "Explain visible terminal output",
             Task::Explain => "Explain terminal output",
-            Task::WebChat => "Review quoted conversation text before sharing with OpenRouter",
+            Task::WebChat => return self.quoted_chat_label(),
             Task::CommandOutput => "Explain completed command output",
             Task::CommandComparison => "Review command output differences",
             Task::Draft => "Describe the Bash task",
@@ -2067,6 +2078,7 @@ impl PageState {
             Task::WatchComparison => "Review SSH Health watch changes",
             Task::HealthInterval => "Review SSH Health interval readings",
         }
+        .into()
     }
 
     fn evidence_fields(

@@ -25,7 +25,7 @@ fn event(id: TabId, action: Action) -> Message {
 
 fn response_label(reply: &Reply) -> String {
     reply.model.as_deref().map_or_else(
-        || "OpenRouter response".into(),
+        || "Model response".into(),
         |model| format!("Response from {}", display_safe(model)),
     )
 }

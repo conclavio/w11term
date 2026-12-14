@@ -13,6 +13,28 @@ function Assert-Idle([int]$Next) {
         throw "Request $Next arrived without explicit selection"
     }
 }
+function Assert-QuoteDestination([int]$Next) {
+    $heading = 'Review quoted conversation text before sharing with '
+    $router = $heading + 'OpenRouter'
+    $web = $heading + "Open WebUI${dot}Lab"
+    $original = (Find-Element $preview $edit).GetCurrentPattern($value).Current.Value
+    $null = Wait-Until 'the quote starts on the selected router' { Find-Element $router }
+    Click 'Model settings'
+    Click 'Use Open WebUI'
+    $null = Wait-Until 'the same quote now names the selected server' {
+        (Find-Element $web) -and !(Find-Element $router) -and
+            (Find-Element 'Open WebUI request preview' $edit).GetCurrentPattern($value).Current.Value -ceq $original -and
+            !(Find-Element 'Send reviewed request' $button)
+    }
+    Click 'Use OpenRouter'
+    $null = Wait-Until 'switching back restores the router label and preserves the quote' {
+        (Find-Element $router) -and !(Find-Element $web) -and
+            (Find-Element $preview $edit).GetCurrentPattern($value).Current.Value -ceq $original -and
+            !(Find-Element 'Send reviewed request' $button)
+    }
+    Click 'Hide model settings'
+    Assert-Idle $Next
+}
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles', ('"' + $profiles + '"'), '--demo', '--cols', '120', '--rows', '32') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
     $window = Wait-AnalysisWindow
@@ -219,6 +241,7 @@ try {
                 !(Find-Element 'Send reviewed request' $button) -and !(Find-Element 'Attach latest command output' $button)
         }
     }
+    Assert-QuoteDestination 3
     Set-Field 'Question or context (optional)' 'Which metric first?'
     Click 'Review OpenRouter request'
     $null = Wait-Until 'destination review' { Find-Element 'Send reviewed request' $button }
@@ -335,6 +358,9 @@ try {
         (Find-Element $preview $edit).GetCurrentPattern($value).Current.Value.Contains('Earlier check [redacted]')
     }
     Click 'Done redacting'
+    # Changing providers reads the saved connection and retires the
+    # temporary export link. Exercise the switch after dismissing the link.
+    Assert-QuoteDestination 7
     Click 'Review follow-up'
     $null = Wait-Until 'separate review of the edited quote' { Find-Element 'Send reviewed request' $button }
     Assert-Idle 7

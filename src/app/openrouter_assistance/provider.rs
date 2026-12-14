@@ -310,6 +310,32 @@ mod tests {
     }
 
     #[test]
+    fn quoted_chat_drafts_and_attachments_name_only_the_current_destination() {
+        let mut page = PageState::default();
+        page.task = Some(Task::WebChat);
+        let router = "Review quoted conversation text before sharing with OpenRouter";
+        let lab_label = "Review quoted conversation text before sharing with Open WebUI · Lab";
+        assert_eq!(page.evidence_label(), router);
+        page.use_server(lab(1).into());
+        assert_eq!(page.evidence_label(), lab_label);
+        page.task = Some(Task::CommandOutput);
+        page.attachment = Some(Attachment::WebChat {
+            web_chat: "sample".into(),
+        });
+        assert_eq!(page.evidence_label(), lab_label);
+        page.check_server(Some(&lab(2)));
+        assert!(!page.can_submit());
+        assert_eq!(
+            page.evidence_label(),
+            "Choose a current connection before sharing quoted conversation text."
+        );
+        page.web_model = None;
+        assert_eq!(page.evidence_label(), router);
+        page.detach();
+        assert_eq!(page.evidence_label(), "Explain completed command output");
+    }
+
+    #[test]
     fn recent_drafts_restore_their_own_route_and_preserve_the_stricter_retention_setting() {
         let mut page = PageState::default();
         page.saved_key = true;
