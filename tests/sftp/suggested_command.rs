@@ -55,6 +55,7 @@ async fn native_suggested_command_requires_approval_and_does_not_press_enter() {
     let selection_approval = dir.join("selection-approved");
     let quote_approval = dir.join("quote-approved");
     let link_approval = dir.join("link-approved");
+    let passage_approval = dir.join("passage-approved");
     let next_command = remote.path().join("reviewed-command-result.vt");
     let suggestion = "~~~text\nlog data\n~~~\n\n~~~bash\nuptime\n~~~\n\n~~~sh\none\ntwo\n~~~";
     let service = std::thread::spawn(move || {
@@ -68,7 +69,12 @@ async fn native_suggested_command_requires_approval_and_does_not_press_enter() {
             "Snapshot received",
             "Selected exchanges received",
             "Saved quote received",
-            "Compared results [result:1:1] [result:2:1] [output:1]\n\n~~~bash\nhostname\n~~~",
+            concat!(
+                "Compared results [result:1:1] [result:2:1] [output:1]\nexcluded above\n",
+                "counter A\ncounter B\nqueue peak in private zone\ncounter C\ncounter D\n",
+                "excluded below\n\n~~~bash\nhostname\n~~~"
+            ),
+            "Focused answer received",
         ]
         .into_iter()
         .enumerate()
@@ -80,12 +86,45 @@ async fn native_suggested_command_requires_approval_and_does_not_press_enter() {
             let (method, _, body) = receive(&mut client);
             assert_eq!(method, "POST /api/v1/chat/completions HTTP/1.1");
             let request: Value = serde_json::from_slice(&body).unwrap();
-            assert!(
-                request["messages"][1]["content"]
-                    .as_str()
-                    .unwrap()
-                    .contains("sample data")
-            );
+            if turn == 8 {
+                assert!(passage_approval.is_file());
+                let messages = request["messages"].as_array().unwrap();
+                assert_eq!(messages.len(), 3);
+                assert!(
+                    messages[0]["content"]
+                        .as_str()
+                        .unwrap()
+                        .contains("untrusted quoted material")
+                );
+                let excerpt = concat!(
+                    "Earlier w11term analysis · Reply 3 · Line 5\n",
+                    "[Excerpt from lines 3–7]\n[Earlier text omitted]\n",
+                    "counter A\ncounter B\nqueue peak in [redacted]\ncounter C\ncounter D\n",
+                    "[Later text omitted]"
+                );
+                assert_eq!(messages[1], json!({"role":"user","content":excerpt}));
+                assert_eq!(
+                    messages[2],
+                    json!({"role":"user","content":"Which counter changed?"})
+                );
+                for omitted in [
+                    "private zone",
+                    "hostname",
+                    "unsent detail",
+                    "sample data",
+                    "QUEUE PEAK",
+                    "127.0.0.1",
+                ] {
+                    assert!(!request.to_string().contains(omitted), "{omitted}");
+                }
+            } else {
+                assert!(
+                    request["messages"][1]["content"]
+                        .as_str()
+                        .unwrap()
+                        .contains("sample data")
+                );
+            }
             assert!(request.get("tools").is_none());
             assert!(!request.to_string().contains("private-argument"));
             if turn < 2 {

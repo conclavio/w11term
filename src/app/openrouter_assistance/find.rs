@@ -3,6 +3,7 @@
 use super::*;
 use crate::input::{AnalysisKey, AnalysisTarget};
 use matches::{Find, Hit, snippet};
+use std::borrow::Cow;
 use w11term::diagnostic_text::approval_multiline_text;
 
 #[derive(Default)]
@@ -17,6 +18,7 @@ pub enum Action {
     Open(u64, usize),
     Text(Arc<()>, String),
     Step(Arc<()>, bool),
+    Ask(Arc<()>, Hit),
     Close(Arc<()>),
 }
 
@@ -97,9 +99,9 @@ impl PageState {
         self.find_action(action);
     }
 
-    fn searchable(&self) -> impl Iterator<Item = (Part, &str)> {
-        std::iter::once((Part::Original, self.evidence.as_str())).chain(
-            self.turns.iter().enumerate().flat_map(|(i, turn)| {
+    fn searchable(&self) -> impl Iterator<Item = (Part, Cow<'_, str>)> {
+        std::iter::once((Part::Original, self.evidence.as_str()))
+            .chain(self.turns.iter().enumerate().flat_map(|(i, turn)| {
                 let (question, attachment, reply) = turn.parts();
                 let n = i + 1;
                 [
@@ -107,8 +109,27 @@ impl PageState {
                     (Part::Attachment(n), attachment.map_or("", |item| &**item)),
                     (Part::Reply(n), reply),
                 ]
-            }),
-        )
+            }))
+            .map(|(part, text)| {
+                // WinUI edits contain CR, while completed messages normally use LF.
+                // The match, preview, line count and excerpt must share byte offsets.
+                let text = if text.contains('\r') {
+                    Cow::Owned(text.replace("\r\n", "\n").replace('\r', "\n"))
+                } else {
+                    Cow::Borrowed(text)
+                };
+                (part, text)
+            })
+    }
+
+    fn matched_quote(&self, hit: Hit) -> Option<String> {
+        let (source, text) = self.searchable().nth(hit.index())?;
+        let line = text[..hit.span().start].matches('\n').count() + 1;
+        let body = passage::around(&text, hit.span()).unwrap_or_else(|| text.into_owned());
+        Some(format!(
+            "Earlier w11term analysis · {} · Line {line}\n{body}",
+            source.label()
+        ))
     }
 
     pub(super) fn find_action(&mut self, action: Action) {
@@ -132,6 +153,14 @@ impl PageState {
         let old = panel.search.current().map(Hit::index);
         match action {
             Action::Close(ticket) if Arc::ptr_eq(&ticket, &panel.ticket) => return,
+            Action::Ask(revision, hit)
+                if Arc::ptr_eq(&revision, &panel.search.revision)
+                    && panel.search.current() == Some(hit)
+                    && let Some(quote) = self.matched_quote(hit) =>
+            {
+                self.start_quoted_analysis(quote);
+                return;
+            }
             Action::Text(ticket, text)
                 if Arc::ptr_eq(&ticket, &panel.ticket) && text != panel.search.phrase =>
             {
@@ -197,7 +226,7 @@ impl Panel {
             .is_text_selection_enabled(true)
             .text_wrapping(TextWrapping::Wrap)
             .paragraphs(RichText::single_paragraph(
-                snippet(text, hit)
+                snippet(&text, hit)
                     .into_iter()
                     .filter(|run| !run.text.is_empty())
                     .map(|mut run| {
@@ -207,10 +236,10 @@ impl Panel {
             ));
         let body = self.body.get_or_init(|| {
             let content = if matches!(part, Part::Reply(_)) {
-                read_only_answer(text)
+                read_only_answer(&text)
             } else {
                 TextBlock::new()
-                    .text(approval_multiline_text(text))
+                    .text(approval_multiline_text(&text))
                     .text_wrapping(TextWrapping::Wrap)
                     .is_text_selection_enabled(true)
                     .into()
@@ -262,6 +291,20 @@ impl Panel {
         };
         let ticket = self.ticket.clone();
         let close = self.ticket.clone();
+        let ask = if let Some(hit) = self.search.current() {
+            let revision = self.search.revision.clone();
+            let label = "New analysis from match";
+            Button::new()
+                .grid_column(1)
+                .style(ButtonStyle::Subtle)
+                .automation_name(label)
+                .on_click(ctx.callback(move |_| event(id, Action::Ask(revision.clone(), hit))))
+                .content(TextBlock::new().text(label).tooltip_with(title_tools::below(
+                    "Start a separate draft with this match and up to two lines on either side. The original stays in Recent analyses."
+                )))
+        } else {
+            View::empty()
+        };
         let (status, preview, body) = self.result(page);
         Grid::new()
             .margin(16.0)
@@ -299,9 +342,16 @@ impl Panel {
                                     ),
                                 )),
                         )),
-                    TextBlock::new()
-                        .text(status)
-                        .text_wrapping(TextWrapping::Wrap),
+                    Grid::new()
+                        .columns([GridLength::STAR, GridLength::Auto])
+                        .column_spacing(8.0)
+                        .children((
+                            TextBlock::new()
+                                .text(status)
+                                .vertical_alignment(VerticalAlignment::Center)
+                                .text_wrapping(TextWrapping::Wrap),
+                            ask,
+                        )),
                     ScrollViewer::new().max_height(144.0).content(preview),
                 )),
                 ScrollViewer::new().grid_row(1).content(body),
@@ -394,6 +444,68 @@ mod tests {
         assert_eq!(page.find.as_ref().unwrap().search.at, 0);
         page.search_key(current, AnalysisKey::Close);
         assert!(page.conversation_visible());
+    }
+
+    #[test]
+    fn match_draft_uses_reviewed_rows_across_windows_line_endings_and_preserves_its_source() {
+        let mut page = conversation();
+        page.evidence = "outside\rone\r\ntwo\n雪 keyword\rthree\rfour\nafter".into();
+        page.pane = Some((8, 42));
+        page.source_tab = Some(21);
+        let ticket = open(&mut page);
+        page.find_action(Action::Text(ticket, "KEYWORD".into()));
+        let search = &page.find.as_ref().unwrap().search;
+        let action = Action::Ask(search.revision.clone(), search.current().unwrap());
+        page.find_action(action);
+        assert_eq!(
+            page.evidence.replace('\r', "\n"),
+            concat!(
+                "Earlier w11term analysis · Original input · Line 4\n",
+                "[Excerpt from lines 2–6]\n[Earlier text omitted]\n",
+                "one\ntwo\n雪 keyword\nthree\nfour\n[Later text omitted]"
+            )
+        );
+        assert!(page.task == Some(Task::WebChat) && page.input_edited);
+        assert!(page.terminal().is_none() && page.source_tab.is_none() && page.command.is_none());
+        assert!(page.turns.is_empty() && page.question.is_empty() && page.attachment.is_none());
+        assert!(page.conversation_visible() && page.review.is_none());
+        page.resume(page.sequence);
+        assert_eq!(page.pane, Some((8, 42)));
+        assert_eq!(page.source_tab, Some(21));
+        assert_eq!(page.attachment.as_deref(), Some("private [io]"));
+        assert_eq!(page.question, "unsent [io]");
+        assert_eq!(page.turns.len(), 1);
+        assert!(page.evidence.contains("outside"));
+    }
+
+    #[test]
+    fn only_the_current_match_can_start_a_draft_and_no_permissions_transfer() {
+        let mut page = conversation();
+        page.linked = Some((8, 42));
+        page.link_commands = true;
+        let ticket = open(&mut page);
+        page.find_action(Action::Text(ticket.clone(), "[io]".into()));
+        let search = &page.find.as_ref().unwrap().search;
+        let revision = search.revision.clone();
+        let old = search.current().unwrap();
+        page.find_action(Action::Step(revision.clone(), false));
+        page.find_action(Action::Ask(revision.clone(), old));
+        assert!(page.recent.is_empty());
+        page.find_action(Action::Text(ticket, "[IO]".into()));
+        page.find_action(Action::Ask(revision, old));
+        assert!(page.recent.is_empty());
+        let search = &page.find.as_ref().unwrap().search;
+        page.find_action(Action::Ask(
+            search.revision.clone(),
+            search.current().unwrap(),
+        ));
+        assert_eq!(
+            page.evidence,
+            "Earlier w11term analysis · Reply 1 · Line 2\r調査\r[iO] → [io]"
+        );
+        assert!(!page.link_commands && page.terminal().is_none());
+        page.resume(page.sequence);
+        assert!(page.bound_to(8, 42) && page.suggestion_pane().is_none());
     }
 
     #[test]

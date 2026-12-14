@@ -384,17 +384,7 @@ impl PageState {
                 else {
                     return;
                 };
-                self.web = None;
-                self.library = library::Panel::Closed;
-                self.switch_away();
-                self.show_settings = !self.saved_key;
-                self.pane = None;
-                self.source_tab = None;
-                self.task = Some(Task::WebChat);
-                self.question.clear();
-                self.set_evidence(Ok(text));
-                self.input_edited = true;
-                self.status = Some("Draft only. Check the quoted text and add your question before sending to OpenRouter.".into());
+                self.start_quoted_analysis(text);
             }
             _ if web.reader.is_some() || web.edit.is_some() => (),
             Action::Confirm if web.confirm => {

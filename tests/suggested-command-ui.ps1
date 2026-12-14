@@ -563,6 +563,49 @@ try {
     $null = Wait-Until 'unlink also drops insertion permission' {
         (Find-Element 'Link SSH pane' $button) -and !(Find-Element 'Review command' $button)
     }
+    Set-Field 'Ask a follow-up' 'unsent detail'
+    Click $findAnalysis
+    Set-Field $findAnalysis 'QUEUE PEAK'
+    $null = Wait-Until 'a passage in the latest reply' { Find-Element ("Match 1 of 1" + $dot + "Reply 3" + $dot + "Line 5") }
+    Click 'New analysis from match'
+    $question = 'Question or context (optional)'
+    $null = Wait-Until 'the excerpt starts its own draft with no conversation or live actions' {
+        $field = Find-Element $preview $edit
+        if ($field) {
+            $text = $field.GetCurrentPattern($value).Current.Value
+            $text.Contains('counter A') -and $text.Contains('counter D') -and $text.Contains('queue peak in private zone') -and
+                $text -notmatch 'excluded|hostname|sample data|unsent detail' -and
+                (Find-Element $question $edit).GetCurrentPattern($value).Current.Value -ceq '' -and
+                !(Find-Element 'Send reviewed request' $button) -and !(Find-Element 'Attach latest command output' $button)
+        }
+    }
+    Click ('Redact text' + [char]0x2026)
+    Set-Field 'Text to redact' 'private zone'
+    Click 'Replace all'
+    $null = Wait-Until 'new analysis has its own editable copy' {
+        (Find-Element $preview $edit).GetCurrentPattern($value).Current.Value.Contains('queue peak in [redacted]')
+    }
+    Click 'Done redacting'
+    Set-Field $question 'Which counter changed?'
+    Click 'Review OpenRouter request'
+    $null = Wait-Until 'only the excerpt is ready to send' { Find-Element 'Send reviewed request' $button }
+    [IO.File]::WriteAllText((Join-Path $State 'passage-approved'), '')
+    Click 'Send reviewed request'
+    $null = Wait-Until 'the new analysis received a separate reply' {
+        (Find-Element 'Focused answer received') -and !(Find-Element 'Earlier replies')
+    }
+    Click 'Recent analyses'
+    $prior = Wait-Until 'the original thread is still a draft' {
+        $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+        $buttons = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ControlTypeProperty, $button)
+        $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $buttons) |
+            Where-Object { $_.Current.Name -like '*Draft*3 replies' } | Select-Object -First 1
+    }
+    Invoke-Button $prior
+    $null = Wait-Until 'restoring the original leaves its question and reply unchanged' {
+        (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -ceq 'unsent detail' -and
+            ((Get-NativeTextLabels) -like '*queue peak in private zone*') -and !(Find-Element 'Send reviewed request' $button)
+    }
 } finally {
     if ($traceReader) { $traceReader.Dispose() }
     Close-FixtureApp $app

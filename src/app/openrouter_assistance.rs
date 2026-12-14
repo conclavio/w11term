@@ -1458,6 +1458,22 @@ impl PageState {
         self.status = None;
     }
 
+    fn start_quoted_analysis(&mut self, text: String) {
+        self.web = None;
+        self.library = library::Panel::Closed;
+        self.switch_away();
+        self.show_settings = !self.saved_key;
+        self.pane = None;
+        self.source_tab = None;
+        self.task = Some(Task::WebChat);
+        self.question.clear();
+        self.set_evidence(Ok(text));
+        self.input_edited = true;
+        if self.status.is_none() {
+            self.status = Some("Draft only. Check the quoted text and add your question before sending to OpenRouter.".into());
+        }
+    }
+
     fn stage_excerpt(&mut self, mut excerpt: Attachment) {
         self.web = None;
         self.library = library::Panel::Closed;

@@ -149,6 +149,7 @@ impl std::ops::Deref for Attachment {
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Task {
+    /// Quoted conversation from Open WebUI or a previous local analysis.
     WebChat,
     Explain,
     Viewport,
@@ -169,9 +170,7 @@ pub enum Task {
 impl Task {
     pub fn purpose(self) -> &'static str {
         match self {
-            Self::WebChat => {
-                "Open WebUI history · Review a quoted conversation and answer the new question."
-            }
+            Self::WebChat => "Quoted conversation · Review an excerpt and answer the new question.",
             Self::Viewport => {
                 "Visible terminal snapshot · Explain what matters and suggest the next check. Lines may be wrapped or incomplete."
             }

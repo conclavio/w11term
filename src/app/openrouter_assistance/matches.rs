@@ -39,10 +39,10 @@ impl Find {
         self.hits.get(self.at).copied()
     }
 
-    pub(super) fn refresh<'a>(
+    pub(super) fn refresh(
         &mut self,
         phrase: String,
-        messages: impl IntoIterator<Item = &'a str>,
+        messages: impl IntoIterator<Item = impl AsRef<str>>,
     ) {
         *self = Self {
             phrase,
@@ -59,11 +59,12 @@ impl Find {
             }
         };
         for (i, text) in messages.into_iter().enumerate() {
-            self.hits.extend(pattern.find_iter(text).map(|matched| Hit {
-                message: i as u16,
-                start: matched.start() as u32,
-                bytes: matched.len() as u16,
-            }));
+            self.hits
+                .extend(pattern.find_iter(text.as_ref()).map(|matched| Hit {
+                    message: i as u16,
+                    start: matched.start() as u32,
+                    bytes: matched.len() as u16,
+                }));
         }
         self.at = self.hits.len().saturating_sub(1);
     }

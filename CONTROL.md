@@ -4649,6 +4649,10 @@ Check the source and line number above the highlighted match. Scroll the complet
 
 The search excludes unsent edits and settings. It does not read the live pane, fetch other conversations or send a request.
 
+Choose **New analysis from match** to ask about just that passage. A separate draft quotes the matching line with up to two neighboring lines on each side. It identifies the source and line number and marks omitted text. Long lines are shortened around the match. The original conversation, unsent question and staged attachment stay in **Recent analyses**. The new draft starts without a terminal link or command permission.
+
+Check the excerpt for sensitive details, redact it as needed and add a question. **Review OpenRouter request** lets you check exactly what will go to the model. Only **Send reviewed request** submits it. The model receives the excerpt as quoted material and your question separately.
+
 ### Compare a previous analysis with a live SSH pane
 
 Open a protected copy, or start an analysis from Open WebUI messages and get a reply. In a conversation without a terminal source, choose **Link SSH pane…**. Filter connected SSH shells in this window by profile, user@host or pane number. Check the account, host and port, then choose **Link for follow-ups**. Cancelling keeps your question. Opening the picker clears a pending request approval.
