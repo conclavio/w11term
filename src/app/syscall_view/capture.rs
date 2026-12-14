@@ -194,6 +194,64 @@ fn message(action: Action) -> Message {
     send(super::Action::Capture(action))
 }
 
+// A draft uses the same validation and asynchronous jobs as the viewer.
+// A distinct ID keeps callbacks from a closed draft out of a later one.
+pub(in crate::app) struct HealthDraft {
+    id: TabId,
+    page: Box<PageState>,
+}
+
+impl HealthDraft {
+    pub(in crate::app) fn new(source: Connection, pid: NonZeroU32, started: u64) -> Self {
+        let mut page = Box::<PageState>::default();
+        page.capture.pin_process(source, pid, started);
+        Self {
+            id: w11term::tabs::next_id(),
+            page,
+        }
+    }
+
+    pub(in crate::app) fn back_message(&self) -> Option<Message> {
+        self.page.back_message(self.id, None)
+    }
+
+    pub(in crate::app) fn view(&self, app: &TerminalApp, ctx: &ViewContext<TerminalApp>) -> View {
+        let id = self.id;
+        let idle = self.page.pending.is_none();
+        let close = "Dismiss syscall draft";
+        let mut header = vec![KeyedView::new(
+            "title",
+            Grid::new()
+                .columns([GridLength::STAR, GridLength::Auto])
+                .children((
+                    TextBlock::new()
+                        .text("Syscall trace")
+                        .font_size(18.0)
+                        .vertical_alignment(VerticalAlignment::Center),
+                    title_tools::button(close)
+                        .grid_column(1)
+                        .is_enabled(idle)
+                        .on_click(ctx.callback(move |_| message(Action::Back(id))))
+                        .content(FontIcon::new().glyph("\u{e711}"))
+                        .tooltip_with(title_tools::below(close)),
+                )),
+        )];
+        if let Some(status) = &self.page.status {
+            header.push(KeyedView::new(
+                "status",
+                ScrollViewer::new().max_height(74.0).content(
+                    TextBlock::new()
+                        .text(status)
+                        .text_wrapping(TextWrapping::Wrap),
+                ),
+            ));
+        }
+        self.page
+            .capture
+            .view(id, app.syscall_capture_targets(), header, idle, ctx)
+    }
+}
+
 impl TerminalApp {
     pub(in crate::app) fn syscall_capture_targets(&self) -> Vec<Candidate> {
         self.tabs
@@ -258,6 +316,14 @@ impl TerminalApp {
                 }
             }
             Action::Back(tab) => {
+                if self
+                    .health
+                    .trace_draft
+                    .take_if(|draft| draft.id == tab && draft.page.pending.is_none())
+                    .is_some()
+                {
+                    return;
+                }
                 if let Some(page) = self.syscall_capture_input(tab) {
                     page.capture.back();
                     page.status = None;
@@ -328,7 +394,7 @@ impl TerminalApp {
                 }
             }
             Action::Ready(tab, ticket, result) => {
-                let Some(page) = self.syscall_page(tab) else {
+                let Some(page) = self.syscall_capture_page(tab) else {
                     return;
                 };
                 if !page.finish(&ticket) {
@@ -400,16 +466,20 @@ impl TerminalApp {
         }
     }
 
-    pub(in crate::app) fn trace_health_process(
-        &mut self,
-        source: Connection,
-        pid: NonZeroU32,
-        started: u64,
-        ctx: &ComponentContext<Self>,
-    ) -> TabId {
-        let mut page = Box::<PageState>::default();
-        page.capture.pin_process(source, pid, started);
-        self.new_syscall_viewer(page, ctx)
+    fn syscall_capture_page(&mut self, tab: TabId) -> Option<&mut PageState> {
+        if self
+            .health
+            .trace_draft
+            .as_ref()
+            .is_some_and(|draft| draft.id == tab)
+        {
+            let draft = self.health.trace_draft.as_ref()?;
+            if !self.health.open || draft.page.capture.source != self.profile_connection() {
+                return None;
+            }
+            return Some(&mut self.health.trace_draft.as_mut()?.page);
+        }
+        self.syscall_page(tab)
     }
 
     pub(super) fn repeat_syscall_capture(
@@ -427,7 +497,7 @@ impl TerminalApp {
     }
 
     fn syscall_capture_input(&mut self, tab: TabId) -> Option<&mut PageState> {
-        self.syscall_page(tab)
+        self.syscall_capture_page(tab)
             .filter(|page| page.capture.open && page.pending.is_none())
     }
 
@@ -587,7 +657,13 @@ impl TerminalApp {
     }
 
     fn choose_syscall_destination(&mut self, tab: TabId, ctx: &ComponentContext<Self>) {
-        if self.tabs.active_id() != Some(tab) {
+        if self.tabs.active_id() != Some(tab)
+            && !self
+                .health
+                .trace_draft
+                .as_ref()
+                .is_some_and(|draft| draft.id == tab)
+        {
             return;
         }
         let Some(owner) = self.keyboard.hwnd().map(|window| window.0 as usize) else {
@@ -641,6 +717,18 @@ impl TerminalApp {
                 page.status = Some(format!("{error:#}"));
                 return;
             }
+        };
+        // Only promote the reviewed draft after the save dialog succeeds.
+        // The viewer now owns progress, stop, and the resulting trace.
+        let tab = if let Some(draft) = self.health.trace_draft.take_if(|draft| draft.id == tab) {
+            let viewer = self.new_syscall_viewer(draft.page, ctx);
+            self.preserve_health_for_capture(health::Capture::Trace(viewer));
+            viewer
+        } else {
+            tab
+        };
+        let Some(page) = self.syscall_capture_input(tab) else {
+            return;
         };
         let stop = SyscallCaptureStop::default();
         page.capture.stop = Some(stop.clone());
@@ -984,9 +1072,14 @@ impl ViewState {
                     !self.inputs.program.trim().is_empty()
                 };
             let review = Button::new()
+                .automation_name("Review syscall capture")
                 .is_enabled(idle && can_review)
                 .on_click(ctx.callback(move |_| message(Action::Review(tab))))
-                .content("Review syscall capture");
+                .content(if self.health_process.is_some() && self.review.is_some() {
+                    "Recheck"
+                } else {
+                    "Review syscall capture"
+                });
             let mut actions = vec![KeyedView::new("review", review)];
             if let Some(review) = &self.review {
                 let valid = selected.is_some() && Some(review.source) == self.source;
@@ -1115,6 +1208,25 @@ mod tests {
         assert!(state.inputs.pid.is_empty());
         assert!(state.picked_process.is_none());
         assert_eq!(state.inputs.seconds, "9");
+    }
+
+    #[test]
+    fn successive_health_drafts_never_share_an_identity_or_a_review() {
+        let source = Connection {
+            pane: 22,
+            generation: 8,
+        };
+        let pid = NonZeroU32::new(42).unwrap();
+        let first = HealthDraft::new(source, pid, 15);
+        let mut second = HealthDraft::new(source, pid, 16);
+        assert_ne!(first.id, second.id);
+        assert_eq!(second.page.capture.health_process, Some((pid, 16)));
+        assert!(second.page.capture.review.is_none());
+        assert!(
+            matches!(second.back_message(), Some(Message::SyscallView(super::super::Action::Capture(Action::Back(id)))) if id == second.id)
+        );
+        second.page.pending = Some(Arc::new(()));
+        assert!(second.back_message().is_none());
     }
 
     #[test]

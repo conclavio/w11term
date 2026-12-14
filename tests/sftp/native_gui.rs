@@ -597,6 +597,16 @@ async fn native_ssh_health_samples_without_blocking_the_shell() {
     let state = tempfile::tempdir().unwrap();
     fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
     drive_mixed_gui("ssh-health-ui.ps1", &ssh, state.path());
+    assert_eq!(
+        fs::read(state.path().join("Health worker.strace")).unwrap(),
+        SYSCALL_FIXTURE
+    );
+    assert!(root.join("syscall-verified").is_file());
+    assert!(
+        fs::read_to_string(root.join("syscall-started"))
+            .unwrap()
+            .starts_with("capture-pid ")
+    );
     assert_eq!(accepted.load(Ordering::Relaxed), 1);
     assert_eq!(
         fs::read_to_string(root.join("pty-trace"))

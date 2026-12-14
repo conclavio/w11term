@@ -244,6 +244,7 @@ pub(super) struct Panel {
     command_logs: Option<command_logs::Context>,
     compose_files_return: Option<Connection>,
     capture_return: Option<Capture>,
+    pub(super) trace_draft: Option<syscall_view::HealthDraft>,
     baseline_picker: Option<Arc<()>>,
     baseline_error: Option<String>,
     connection: Option<Connection>,
@@ -352,6 +353,7 @@ impl Panel {
     }
 
     fn select(&mut self, connection: Option<Connection>, endpoint: Option<String>) {
+        self.trace_draft = None;
         self.connection = connection;
         self.handles = None;
         self.process_inspection = None;
@@ -1008,6 +1010,9 @@ impl TerminalApp {
 
     pub(super) fn health_back_message(&self) -> Option<Message> {
         let panel = &self.health;
+        if let Some(draft) = &panel.trace_draft {
+            return draft.back_message();
+        }
         if let Some(saved) = &panel.saved {
             return Some(saved.back_message());
         }
@@ -1158,7 +1163,6 @@ impl TerminalApp {
                         pid,
                         started,
                         tool,
-                        ctx,
                     );
                 }
             }
@@ -1175,9 +1179,7 @@ impl TerminalApp {
             Action::Processes(action) if self.health.open && self.health.inventory.is_none() => {
                 self.health.process_action(action)
             }
-            Action::CaptureInspected(owner, tool) => {
-                self.capture_inspected_process(&owner, tool, ctx)
-            }
+            Action::CaptureInspected(owner, tool) => self.capture_inspected_process(&owner, tool),
             Action::ReturnFromCapture => self.resume_after_capture(ctx),
             Action::InspectedJournal(owner) => self.open_inspected_journal(&owner),
             Action::ProcessHandles(action) if self.health.open => {
@@ -1442,6 +1444,11 @@ impl TerminalApp {
             });
             self.health.select(connection, endpoint);
         }
+        if self.health.trace_draft.is_some() {
+            // Keep the inspected sample intact until the user returns or
+            // chooses a destination. The draft has its own review channel.
+            return;
+        }
         let Some(connection) = connection else { return };
         self.poll_descriptor_watch(ctx);
         self.poll_process_storage_watch(ctx);
@@ -1507,6 +1514,9 @@ impl TerminalApp {
 
     fn health_view(&self, ctx: &ViewContext<Self>) -> View {
         let health = &self.health;
+        if let Some(draft) = &health.trace_draft {
+            return draft.view(self, ctx);
+        }
         if let Some(saved) = &health.saved {
             return saved.view(self, ctx);
         }

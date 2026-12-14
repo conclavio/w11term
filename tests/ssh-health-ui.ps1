@@ -2,6 +2,7 @@
 param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
 
 $fixture = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
 $trace = Join-Path $fixture 'health-trace'
@@ -590,16 +591,31 @@ try {
     $null = Wait-Until 'fresh overview for tracing' { Find-Element 'Memory' }
     Set-NativeExpansion 'Memory' $true
     Click-Health "Inspect memory process checker busy${dot}PID 42"
+    $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+    $bounds = $root.Current.BoundingRectangle
+    $tabItem = [System.Windows.Automation.ControlType]::TabItem
     Click-Health 'Trace this process'
     $saveTrace = 'Trace and save' + [char]0x2026
     $null = Wait-Until 'trace draft is bound to the inspected process' {
         (Find-Element 'Linux process ID: 42') -and !(Find-Element 'Syscall capture SSH pane') -and
             !(Find-Element 'Syscall capture target') -and !(Find-Element $saveTrace $button)
     }
+    Wait-Focus $remote
+    if ((Find-Element 'Syscall trace viewer' $tabItem) -or !$bounds.Equals($root.Current.BoundingRectangle)) {
+        throw 'The Health draft changed tabs or moved the outer window'
+    }
+    Assert-LiveShell $remote 'trace-draft/'
     Click-Health 'Review syscall capture'
     $null = Wait-Until 'reviewed trace can be captured' {
         (Find-Element "PID 42${dot}/bin/sh") -and (Find-Element $saveTrace $button).Current.IsEnabled
     }
+    Click-Health $saveTrace
+    $dialog = Wait-OwnedDialog 'Save syscall trace'
+    $null = Wait-Until 'cancel the trace destination' { [FixtureDialog]::ClickButton($dialog, 2) }
+    $null = Wait-Until 'cancel returns to the reviewed Health draft' {
+        (Find-Element $saveTrace $button).Current.IsEnabled -and !(Find-Element 'Syscall trace viewer' $tabItem)
+    }
+    if (Test-Path -LiteralPath (Join-Path $fixture 'syscall-started')) { throw 'Cancel started tracing' }
     [IO.File]::WriteAllText((Join-Path $fixture 'profile-start-ticks'), '8')
     Click-Health 'Review syscall capture'
     $null = Wait-Until 'a recycled PID blocks tracing an unrelated process' {
@@ -608,10 +624,34 @@ try {
     }
     Click-Health 'Go back in active view'
     Wait-Focus $remote
-    $null = Wait-Until 'Back from tracing restores the original Health inspection and keeps the viewer tab' {
+    $null = Wait-Until 'Back dismisses the draft without opening a viewer' {
         (Find-Element '/usr/bin/worker') -and (Find-Element 'Trace this process' $button) -and
-            (Find-Element 'Syscall trace viewer' ([System.Windows.Automation.ControlType]::TabItem))
+            !(Find-Element 'Syscall trace viewer' $tabItem)
     }
+    [IO.File]::WriteAllText((Join-Path $fixture 'profile-start-ticks'), '7')
+    Click-Health 'Trace this process'
+    Click-Health 'Review syscall capture'
+    Click-Health $saveTrace
+    $dialog = Wait-OwnedDialog 'Save syscall trace'
+    $destination = Join-Path $State 'Health worker.strace'
+    $null = Wait-Until 'enter the trace output path' { [FixtureDialog]::SetFilename($dialog, $destination, 'syscall-trace.strace') }
+    $null = Wait-Until 'confirm the trace output path' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the viewer takes ownership of the approved job' {
+        (Test-Path -LiteralPath (Join-Path $fixture 'syscall-started')) -and
+            (Find-Element 'Stop syscall capture' $button -Visible)
+    }
+    Click-Health 'Stop syscall capture'
+    $null = Wait-Until 'the saved trace is open' {
+        (Test-Path -LiteralPath $destination) -and
+            (Get-NativeTextLabels | Where-Object { $_.StartsWith('Saved syscall trace') -and $_.Contains('Health worker.strace') })
+    }
+    Click-Health 'Go back in active view'
+    Wait-Focus $remote
+    $null = Wait-Until 'Back from results restores the Health inspection and keeps the viewer tab' {
+        (Find-Element '/usr/bin/worker') -and (Find-Element 'Trace this process' $button) -and
+            (Find-Element 'Syscall trace viewer' $tabItem)
+    }
+    if (!$bounds.Equals($root.Current.BoundingRectangle)) { throw 'The capture round trip changed the window' }
     Assert-LiveShell $remote 'trace-return/'
 } catch {
     throw "$_ at $($_.ScriptStackTrace)"

@@ -4020,7 +4020,7 @@ In **More → Diagnostics → Syscall trace viewer → Capture over SSH…**, ch
 
 Both modes show the reviewed endpoint, executable and strace arguments before you choose a new Windows file. The viewer opens the verified trace automatically. **Repeat capture** keeps the preset and limits and asks for a fresh PID. Portable settings files apply to launched commands only.
 
-From a live SSH Health process or service Main PID, choose **Trace this process** to open a separate trace tab. The draft keeps the original connection and PID fixed. Review checks the process start time against the Health reading. Select the process again after reconnecting or if the PID was reused. Adjust duration and filters, review, then choose **Trace and save…** to start.
+From a live SSH Health process or service Main PID, choose **Trace this process** to set up a trace in the Health sidebar. The draft keeps the original connection and PID fixed. Review checks the process start time against the Health reading. Select the process again after reconnecting or if the PID was reused. Adjust duration and filters, review, then choose **Trace and save…** and choose a destination. Cancel keeps the reviewed draft in Health. Confirming the destination opens a viewer tab with the running trace and Stop control. Back from results returns to the original process in Health.
 
 On the CLI, use `--attach-pid 4242 --seconds 10` in place of `--program`, `--arg` and `--directory` for both preview and capture. The global `--pid` still selects the Windows w11term instance. A natural detach reports `detached` without a command exit status.
 

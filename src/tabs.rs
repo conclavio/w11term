@@ -113,8 +113,9 @@ impl PaneSwap {
     }
 }
 
-// A pane can change windows without changing its tab or layout IDs.
-fn next_id() -> TabId {
+/// Allocate a process-wide identity for a tab, a layout or an embedded view
+/// that shares their event routing. A pane may move between windows.
+pub fn next_id() -> TabId {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
