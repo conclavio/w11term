@@ -23,6 +23,10 @@ fn multi_page_chat() -> Value {
         "a":{"id":"a","parentId":"u","role":"assistant","content":"discarded-branch"},
         "b":{"id":"b","parentId":"u","role":"assistant","content":"**Check the queue**"}
     });
+    for i in 0..8 {
+        let key = format!("variation-{i}");
+        messages[&key] = json!({"id":key, "parentId":"u", "role":"assistant", "content":format!("Different response {i}")});
+    }
     for i in 1..=13 {
         let id = format!("prior-{i}");
         let parent = (i > 1).then(|| format!("prior-{}", i - 1));
@@ -94,6 +98,8 @@ fn serve_history(listener: TcpListener, root: &Path) {
             for omitted in [
                 "private-question",
                 "discarded-branch",
+                "Different response",
+                "Unquoted active reply",
                 "unrelated-evidence",
                 "unsent-local-draft",
                 "old title",
@@ -206,6 +212,8 @@ fn serve_history(listener: TcpListener, root: &Path) {
                 "Secret title",
                 "private-question",
                 "discarded-branch",
+                "Different response",
+                "Unquoted active reply",
                 "unrelated-evidence",
             ] {
                 assert!(!request.to_string().contains(omitted));
@@ -214,8 +222,9 @@ fn serve_history(listener: TcpListener, root: &Path) {
         let reply = match index {
             4 => json!({"id":"fresh-chat","title":"Reviewed copy"}),
             0 | 5 => json!([{"id":"untouched","title":"Unrelated history","updated_at":1760000000}]),
-            6 => json!({"id":"untouched","chat":{"history":{"currentId":"reply","messages":{
+            6 => json!({"id":"untouched","chat":{"history":{"currentId":"active","messages":{
                 "u":{"id":"u","parentId":null,"role":"user","content":"private-other"},
+                "active":{"id":"active","parentId":"u","role":"assistant","content":"Unquoted active reply"},
                 "reply":{"id":"reply","parentId":"u","role":"assistant","content":format!(
                     "omitted-start {}\nsample A\nsample B\nEarlier check private-host\nsample D\nsample E\nomitted-end", "z".repeat(17000)
                 )}

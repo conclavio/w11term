@@ -1,6 +1,7 @@
 use super::*;
 use openrouter::webui::{self as api, Chat, Server, Title};
 
+mod branches;
 mod excerpt;
 mod find;
 mod selection;
@@ -32,6 +33,7 @@ pub struct List {
 }
 
 struct Reader {
+    browser: Option<branches::Browser>,
     page: usize,
     find: find::Find,
     review_page: Option<usize>,
@@ -90,6 +92,7 @@ impl Reader {
             message.quote = Quote::Whole;
         }
         Self {
+            browser: None,
             page: 0,
             find: Default::default(),
             review_page: None,
@@ -108,7 +111,7 @@ impl Reader {
     }
 
     fn quoted(&self) -> Option<String> {
-        if !(1..=openrouter::MAX_INPUT).contains(&self.selection().1) {
+        if self.choosing() || !(1..=openrouter::MAX_INPUT).contains(&self.selection().1) {
             return None;
         }
         let mut text = String::new();
@@ -170,6 +173,7 @@ pub enum Action {
     Search,
     Page(Arc<()>, usize),
     Read(Arc<()>, usize),
+    Branch(Arc<()>, branches::Edit),
     Include(Arc<()>, usize, bool),
     Find(Arc<()>, find::Edit),
     Selection(Arc<()>, selection::Edit),
@@ -181,7 +185,7 @@ pub enum Action {
 pub enum Change {
     Connection(Option<Server>),
     Titles(List),
-    Chat(String, Chat),
+    Chat(String, api::Branches),
 }
 
 fn event(id: TabId, action: Action) -> Message {
@@ -236,7 +240,7 @@ impl PageState {
                 web.query = list.query.clone();
                 web.list = Some(list);
             }
-            Change::Chat(title, chat) => web.reader = Some(Reader::new(title, chat)),
+            Change::Chat(title, history) => web.reader = Reader::from_history(title, history),
         }
     }
 
@@ -283,6 +287,13 @@ impl PageState {
                 }
                 self.status = None;
             }
+            Action::Branch(ticket, edit) => {
+                if let Some(reader) = &mut web.reader {
+                    self.review = None;
+                    reader.branch_action(&ticket, edit);
+                }
+            }
+            _ if web.reader.as_ref().is_some_and(Reader::choosing) => (),
             Action::Name(value) => {
                 if let Some(draft) = &mut web.edit {
                     draft.name = value;
@@ -433,7 +444,12 @@ impl PageState {
                     ctx,
                     "Fetching selected conversation…",
                     true,
-                    move |stop| Ok(Change::Chat(title, api::open(&server, &key, stop)?)),
+                    move |stop| {
+                        Ok(Change::Chat(
+                            title,
+                            api::open_branches(&server, &key, stop)?,
+                        ))
+                    },
                 );
             }
             Action::Search | Action::Page(..) => {

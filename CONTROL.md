@@ -4645,7 +4645,11 @@ w11term encrypts the names and transcripts together using Windows user protectio
 
 In **Model settings** or **Saved analyses**, choose **Open WebUI history…**. Give the connection a name, enter the base server URL, then enter an Open WebUI API key that can read chats. Include any installation path before `/api/v1`. Use HTTPS, or an explicit loopback URL such as `http://127.0.0.1:3000` on this PC. A server redirect requires changing the URL and entering a fresh key.
 
-**Save Open WebUI connection** protects one connection in `%LOCALAPPDATA%\w11term\open-webui.dpapi` for the current Windows user. It makes no network request. **Browse chats** fetches titles. **Search chats** sends your search text to that server only when you click it. Choose a title to fetch the chat. The reader follows the active branch and displays user and assistant text. It skips other branches, tools, files and embedded media.
+**Save Open WebUI connection** protects one connection in `%LOCALAPPDATA%\w11term\open-webui.dpapi` for the current Windows user. It makes no network request. **Browse chats** fetches titles. **Search chats** sends your search text to that server only when you click it. Choose a title to fetch the chat. The reader opens the active branch and displays user and assistant text. It skips tools, files and embedded media.
+
+If the chat has alternate replies or edited prompts, open **Branch 1 of …** beside its title. The server’s active path comes first. Other paths include a preview of the final message and a local timestamp when available. Use **Next branches** to browse more than eight paths. **Back to this branch** keeps your search and selections. Choosing another branch resets the search and checks up to two recent messages that fit. Only messages on that path are available for search or quotation. Switching works from the downloaded chat and sends nothing to either service.
+
+A path can contain at most 512 messages and 512 KiB of readable text. Malformed or oversized alternatives are skipped. An invalid active branch stops the chat from opening.
 
 Use **Find in this chat** to search the downloaded conversation on this PC. It matches a literal phrase up to 1 KiB, ignores case and starts at the newest occurrence. The arrows step through individual matches across pages and wrap at either end. **Show in chat** opens the page containing the result. Clearing the search restores the page you were browsing. The search phrase stays on this PC and the counter tells you how many checked messages are outside the current view.
 

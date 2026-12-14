@@ -12,7 +12,7 @@ pub(in crate::app::openrouter_assistance) fn entry(
         .content("Open WebUI history…")
 }
 
-fn label(text: &str) -> View {
+pub(super) fn label(text: &str) -> View {
     TextBlock::new()
         .font_size(12.0)
         .text(text)
@@ -266,8 +266,10 @@ impl Reader {
         can_attach: bool,
         ctx: &ViewContext<TerminalApp>,
     ) {
+        if self.branch_header(fields, id, idle, ctx) {
+            return;
+        }
         let (selected, bytes) = self.selection();
-        fields.push(line("title", approval_text_preview(&self.title, 180)));
         fields.push(line("reader-info", if can_attach {
             "Attach checked messages to your question or start a new draft. Your earlier conversation stays in Recent analyses. Review before sending to OpenRouter."
         } else {

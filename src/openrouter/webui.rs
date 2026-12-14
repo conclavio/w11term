@@ -1,4 +1,6 @@
 //! Open WebUI chat history is independent of OpenRouter model requests.
+mod branches;
+pub use branches::{Branches, Summary};
 mod connection;
 mod upload;
 use anyhow::{Context, Result, bail, ensure};
@@ -14,6 +16,7 @@ pub struct Title {
     pub updated_at: Option<i64>,
 }
 
+#[derive(Clone)]
 pub struct Message {
     pub user: bool,
     pub text: String,
@@ -114,6 +117,11 @@ pub fn open(server: &Server, id: &str, cancelled: impl Fn() -> bool) -> Result<C
     parse_chat(id, &request(server, id, None, None, cancelled)?)
 }
 
+pub fn open_branches(server: &Server, id: &str, cancelled: impl Fn() -> bool) -> Result<Branches> {
+    ensure!(valid_id(id), "Invalid chat identifier");
+    Branches::parse(id, &request(server, id, None, None, cancelled)?)
+}
+
 #[derive(Deserialize)]
 struct Response {
     id: String,
@@ -131,73 +139,9 @@ struct History {
 }
 
 fn parse_chat(id: &str, bytes: &[u8]) -> Result<Chat> {
-    const INVALID: &str = "Open WebUI returned an incomplete or invalid chat branch";
-    let response: Response = serde_json::from_slice(bytes).map_err(|_| anyhow::anyhow!(INVALID))?;
-    ensure!(response.id == id, INVALID);
-    let history = response.chat.history;
-    let mut next = Some(history.current_id.as_str());
-    let mut seen = HashSet::new();
-    let mut messages = Vec::new();
-    let mut omitted = false;
-    let mut size = 0;
-    // Only follow the active branch. Other generations and hidden reasoning
-    // must never be folded into a quoted conversation.
-    while let Some(key) = next {
-        ensure!(!key.is_empty() && seen.insert(key), INVALID);
-        ensure!(
-            seen.len() <= 512,
-            "Open WebUI chat branch exceeds 512 messages"
-        );
-        let node = history.messages.get(key).context(INVALID)?;
-        ensure!(node["id"].as_str() == Some(key), INVALID);
-        next = match node.get("parentId") {
-            Some(serde_json::Value::Null) => None,
-            Some(serde_json::Value::String(parent)) => Some(parent.as_str()),
-            _ => bail!(INVALID),
-        };
-        let user = match node["role"].as_str() {
-            Some("user") => true,
-            Some("assistant") => false,
-            _ => {
-                omitted = true;
-                continue;
-            }
-        };
-        let text = match &node["content"] {
-            serde_json::Value::String(s) => s.clone(),
-            serde_json::Value::Array(parts) => parts
-                .iter()
-                .filter_map(|part| {
-                    if part["type"] == "text"
-                        && let Some(s) = part["text"].as_str()
-                    {
-                        Some(s)
-                    } else {
-                        omitted = true;
-                        None
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join("\n"),
-            _ => String::new(),
-        };
-        if text.trim().is_empty() {
-            omitted = true;
-            continue;
-        }
-        size += text.len();
-        ensure!(
-            size <= 512 * 1024,
-            "Open WebUI chat branch exceeds 512 KiB of text"
-        );
-        messages.push(Message { user, text });
-    }
-    ensure!(
-        !messages.is_empty(),
-        "This chat has no readable user or assistant text"
-    );
-    messages.reverse();
-    Ok(Chat { messages, omitted })
+    Branches::parse(id, bytes)?
+        .branch(0)
+        .context("Missing active chat branch")
 }
 
 #[cfg(test)]

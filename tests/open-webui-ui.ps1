@@ -62,6 +62,35 @@ try {
     $find = 'Find in this chat'
     Set-Field $find 'discarded-branch'
     $null = Wait-Until 'other generations stay out of search' { Find-Element 'No matches in this chat' }
+    Click 'Browse chat branches'
+    $null = Wait-Until 'branch browsing hides quote actions' {
+        (Find-Element 'Open chat branch 2' $button) -and !(Find-Element 'Draft with selected messages' $button)
+    }
+    Click 'Next branches'
+    $null = Wait-Until 'the second page contains the final local branch' {
+        (Find-Element 'Open chat branch 10' $button) -and !(Find-Element 'Open chat branch 1' $button)
+    }
+    Click 'Previous branches'
+    Click 'Back to this branch'
+    $null = Wait-Until 'cancelling preserves the original search' {
+        (Find-Element 'No matches in this chat') -and
+            (Find-Element $find $edit).GetCurrentPattern($value).Current.Value -ceq 'discarded-branch'
+    }
+    Click 'Browse chat branches'
+    Click 'Open chat branch 2'
+    $null = Wait-Until 'an alternate reply has the original question and an independent search' {
+        (Find-Element 'discarded-branch') -and (Find-Element 'private-question') -and
+            (Find-Element $find $edit).GetCurrentPattern($value).Current.Value -ceq ''
+    }
+    (Wait-CheckBox 'Include chat message 15' On).Toggle()
+    $null = Wait-CheckBox 'Include chat message 15' Off
+    Click 'Browse chat branches'
+    Click 'Open chat branch 1'
+    $null = Wait-CheckBox 'Include chat message 15' On
+    $null = Wait-Until 'returning to the active path excludes the other answer' {
+        (Find-Element 'private-question') -and !(Find-Element 'discarded-branch')
+    }
+    Assert-Idle 3
     Set-Field $find 'queue[1]'
     $null = Wait-Until 'newest literal occurrence and both hidden checkboxes accounted for' {
         (Find-Element ("Match 3 of 3" + $dot + 'Message 10 of 15')) -and
@@ -155,6 +184,10 @@ try {
     Click $history
     Click 'Browse chats'
     Click 'Open chat Unrelated history'
+    $null = Wait-Until 'the second chat opens on its server-selected path' { Find-Element 'Unquoted active reply' }
+    Click 'Browse chat branches'
+    Click 'Open chat branch 2'
+    Assert-Idle 7
     $null = Wait-CheckBox 'Include chat message 1' Off
     $null = Wait-CheckBox 'Include chat message 2' Off
     Set-Field $find 'earlier check'
