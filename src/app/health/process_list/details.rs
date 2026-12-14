@@ -51,7 +51,7 @@ impl Inspection {
 
     pub(in crate::app::health) fn view(
         &self,
-        can_browse: bool,
+        app: &TerminalApp,
         ctx: &ViewContext<TerminalApp>,
     ) -> Vec<KeyedView> {
         let visit = self.visit.clone();
@@ -74,9 +74,7 @@ impl Inspection {
             ),
             KeyedView::new(
                 "process",
-                TextBlock::new()
-                    .text(title)
-                    .text_wrapping(TextWrapping::Wrap),
+                process_tools::heading(title, &self.visit, app, ctx),
             ),
         ];
         let State::Ready(details) = &self.state else {
@@ -92,7 +90,7 @@ impl Inspection {
         body.extend(ready_fields(
             details,
             &self.visit,
-            can_browse,
+            app.can_reveal_health_path(self.source()),
             ctx.callback(move |_| dispatch(Action::Browse(visit.clone()))),
             ctx,
         ));

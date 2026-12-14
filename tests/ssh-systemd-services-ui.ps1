@@ -399,6 +399,7 @@ try {
     Click-Service 'Inspect main process'
     $null = Wait-Until 'a changed service invocation exposes no process details' {
         (Get-NativeTextLabels | Where-Object { $_.Contains('The service main process changed') }) -and
+            !(Find-Element 'Profile this process' $button) -and
             !(Find-Element 'Open working directory in Files' $button)
     }
     [IO.File]::WriteAllText((Join-Path $fixture 'service-main-process-mode'), 'ok')
@@ -406,6 +407,7 @@ try {
     $null = Wait-Until 'the verified main PID opens the existing process fields' {
         (Find-Element "Main PID${dot}42") -and
             (Find-Element '/usr/bin/service-worker') -and
+            (Find-Element 'Profile this process' $button) -and
             (Find-Element '["service-worker", "--label", "two words"]') -and
             (Find-Element 'Open working directory in Files' $button)
     }

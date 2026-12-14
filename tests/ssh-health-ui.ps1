@@ -522,6 +522,30 @@ try {
     Assert-LiveShell $remote 'shell-live-after-health/'
     Start-Sleep -Milliseconds 5500
     if (@(Get-Probes).Count -ne $count) { throw 'Health kept sampling after closing the sidebar' }
+    [IO.File]::WriteAllText($mode, 'sample')
+    [IO.File]::WriteAllText((Join-Path $fixture 'profile-start-ticks'), '7')
+    Run-Palette 'SSH Health'
+    $null = Wait-Until 'a fresh Health overview' { Find-Element 'Memory' }
+    Set-NativeExpansion 'Memory' $true
+    Click-Health "Inspect memory process checker busy${dot}PID 42"
+    Click-Health 'Profile this process'
+    $null = Wait-Until 'the selected identity is locked into a draft' {
+        (Find-Element 'Linux process ID: 42') -and !(Find-Element 'Record CPU profile' $button)
+    }
+    $duration = Find-Element 'Duration in seconds' ([System.Windows.Automation.ControlType]::Edit)
+    $duration.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('2')
+    Click-Health 'Review CPU profile'
+    $null = Wait-Until 'the verified process can be recorded' {
+        (Find-Element "PID 42${dot}worker") -and (Find-Element 'Record CPU profile' $button)
+    }
+    [IO.File]::WriteAllText((Join-Path $fixture 'profile-start-ticks'), '8')
+    Click-Health 'Review CPU profile'
+    $null = Wait-Until 'a recycled PID invalidates the draft approval' {
+        (Find-Element 'This PID now belongs to a different process. Select a current process in SSH Health.') -and
+            !(Find-Element 'Record CPU profile' $button)
+    }
+    # Opening the capture drawer can leave just 21 columns for the shell.
+    Assert-LiveShell $remote 'profile-live/'
 } catch {
     throw "$_ at $($_.ScriptStackTrace)"
 } finally {

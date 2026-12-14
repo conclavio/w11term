@@ -17,6 +17,11 @@ function Assert-ProcessToolRow {
     $tools = @('Open files and handles', 'Inspect process memory', 'Inspect process threads',
                'Inspect process I/O', 'Open working directory in Files')
     $null = Wait-Until 'process icons share one row at the window DPI' {
+        $profile = Find-Element 'Profile this process' $button -Visible
+        if (!$profile -or !$profile.Current.IsEnabled) { return }
+        $capture = $profile.Current.BoundingRectangle
+        if ([Math]::Abs($capture.Width - 36 * $scale) -gt 2 -or
+            [Math]::Abs($capture.Height - 36 * $scale) -gt 2) { return }
         $first = $null
         $previous = $null
         foreach ($label in $tools) {
@@ -31,7 +36,7 @@ function Assert-ProcessToolRow {
             if (!$first) { $first = $box }
             $previous = $box
         }
-        ($previous.Right - $first.Left) -le 215 * $scale
+        ($previous.Right - $first.Left) -le 215 * $scale -and $capture.Bottom -le ($first.Top + 2)
     }
     return $dpi
 }

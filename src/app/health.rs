@@ -78,6 +78,7 @@ pub enum Action {
     GroupComparison(group_comparison::Target, group_comparison::Action),
     GroupSaved(group_saved::Action),
     Processes(process_list::Action),
+    ProfileInspected(Arc<()>),
     ProcessHandles(process_handles::Action),
     ProcessInspection(process_inspection::Action),
     SavedProcessMemory(process_inspection::review::Action),
@@ -1094,6 +1095,7 @@ impl TerminalApp {
             Action::Processes(action) if self.health.open && self.health.inventory.is_none() => {
                 self.health.process_action(action)
             }
+            Action::ProfileInspected(owner) => self.profile_inspected_process(&owner),
             Action::ProcessHandles(action) if self.health.open => {
                 self.process_handles_action(action, ctx);
             }
@@ -1480,7 +1482,7 @@ impl TerminalApp {
                 ),
             );
         } else if let Some(inspection) = inspection {
-            body.extend(inspection.view(self.can_reveal_health_path(inspection.source()), ctx));
+            body.extend(inspection.view(self, ctx));
         } else if let Some(processes) = processes {
             body.extend(sampling_label(health, can_export, false, ctx));
             body.extend(processes.view(

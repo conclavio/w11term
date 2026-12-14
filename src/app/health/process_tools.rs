@@ -1,5 +1,64 @@
 use super::*;
+use std::num::NonZeroU32;
 use windows_reactor::Callback;
+
+impl TerminalApp {
+    fn inspected_process(
+        &self,
+        owner: &Arc<()>,
+    ) -> Option<(flame_graph::Connection, NonZeroU32, u64)> {
+        let panel = &self.health;
+        if !panel.open
+            || panel.saved.is_some()
+            || panel.log_inspection.is_some()
+            || panel.handles.is_some()
+            || panel.process_inspection.is_some()
+        {
+            return None;
+        }
+        let Connection { pane, generation } = panel.process_inspection_source()?;
+        let (pid, started) = panel.process_inspection_identity(owner)?;
+        let source = flame_graph::Connection { pane, generation };
+        (self.profile_connection() == Some(source)).then_some((source, pid, started))
+    }
+
+    pub(super) fn profile_inspected_process(&mut self, owner: &Arc<()>) {
+        if let Some((source, pid, started)) = self.inspected_process(owner) {
+            self.show_health_process_profile(source, pid, started);
+        }
+    }
+}
+
+// Keep the process tools row within the narrowest sidebar. Capture starts
+// from the identity heading and always goes through the existing review.
+pub(super) fn heading(
+    title: String,
+    owner: &Arc<()>,
+    app: &TerminalApp,
+    ctx: &ViewContext<TerminalApp>,
+) -> View {
+    let profile = if app.inspected_process(owner).is_some() {
+        let owner = owner.clone();
+        Grid::new().grid_column(1).children((button(
+            "Profile this process",
+            "\u{e9d2}",
+            app.flame_graph.pending.is_none(),
+            ctx.callback(move |_| Message::Health(Action::ProfileInspected(owner.clone()))),
+        ),))
+    } else {
+        View::empty()
+    };
+    Grid::new()
+        .columns([GridLength::STAR, GridLength::Auto])
+        .column_spacing(4.0)
+        .children((
+            TextBlock::new()
+                .text(title)
+                .text_wrapping(TextWrapping::Wrap)
+                .vertical_alignment(VerticalAlignment::Center),
+            profile,
+        ))
+}
 
 pub(super) fn button(label: &str, glyph: &str, enabled: bool, action: Callback<()>) -> View {
     title_tools::button(label)
