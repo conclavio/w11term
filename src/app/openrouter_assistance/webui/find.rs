@@ -1,34 +1,8 @@
 //! Find in the already fetched branch. The server query lives in Panel, never here.
 use super::*;
 
-#[derive(Default)]
-pub(super) struct Find {
-    phrase: String,
-    hits: Vec<Hit>,
-    at: usize,
-    error: Option<&'static str>,
-    revision: Arc<()>,
-}
-
-// The active branch has at most 512 messages and 512 KiB of input. Keep
-// compact offsets even if a single character matches throughout the chat.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub struct Hit {
-    message: u16,
-    start: u32,
-    bytes: u16,
-}
-
-impl Hit {
-    pub(super) fn index(self) -> usize {
-        self.message as usize
-    }
-
-    fn span(self) -> std::ops::Range<usize> {
-        let start = self.start as usize;
-        start..start + self.bytes as usize
-    }
-}
+pub(super) use super::super::matches::Find;
+use super::super::matches::{Hit, snippet};
 
 pub enum Edit {
     Text(String),
@@ -38,53 +12,20 @@ pub enum Edit {
     Quote(Arc<()>, Hit),
 }
 
-impl Find {
-    pub(super) fn active(&self) -> bool {
-        !self.phrase.trim().is_empty()
-    }
-
-    pub(super) fn current(&self) -> Option<Hit> {
-        self.hits.get(self.at).copied()
-    }
-
-    fn refresh(&mut self, phrase: String, messages: &[Quoted]) {
-        *self = Self {
-            phrase,
-            ..Default::default()
-        };
-        if !self.active() {
-            return;
-        }
-        let pattern = match literal_search(self.phrase.trim()) {
-            Ok(pattern) => pattern,
-            Err(error) => {
-                self.error = Some(error);
-                return;
-            }
-        };
-        for (i, item) in messages.iter().enumerate() {
-            self.hits
-                .extend(pattern.find_iter(&item.text).map(|matched| Hit {
-                    message: i as u16,
-                    start: matched.start() as u32,
-                    bytes: matched.len() as u16,
-                }));
-        }
-        self.at = self.hits.len().saturating_sub(1);
-    }
-}
-
 impl Reader {
     pub(super) fn find_message(&mut self, edit: Edit) {
         let previous = self.visible();
         match edit {
-            Edit::Text(text) if self.find.phrase != text => self.find.refresh(text, &self.messages),
-            Edit::FromBranches(text) => self.find.refresh(text, &self.messages),
-            Edit::Step(revision, later)
-                if Arc::ptr_eq(&revision, &self.find.revision) && self.find.hits.len() > 1 =>
-            {
-                let n = self.find.hits.len();
-                self.find.at = (self.find.at + if later { 1 } else { n - 1 }) % n;
+            Edit::Text(text) if self.find.phrase != text => self
+                .find
+                .refresh(text, self.messages.iter().map(|m| m.text.as_str())),
+            Edit::FromBranches(text) => self
+                .find
+                .refresh(text, self.messages.iter().map(|m| m.text.as_str())),
+            Edit::Step(revision, later) => {
+                if !self.find.step(&revision, later) {
+                    return;
+                }
             }
             Edit::Quote(revision, hit)
                 if Arc::ptr_eq(&revision, &self.find.revision)
@@ -224,26 +165,6 @@ impl Reader {
                 )),
         ));
     }
-}
-
-fn snippet(text: &str, hit: Hit) -> [RichTextRun; 3] {
-    let span = hit.span();
-    let before = &text[..span.start];
-    let after = &text[span.end..];
-    let start = before.char_indices().rev().nth(47).map_or(0, |(i, _)| i);
-    let end = after.char_indices().nth(80).map_or(after.len(), |(i, _)| i);
-    let left = if start == 0 { "" } else { "…" };
-    let right = if end == after.len() { "" } else { "…" };
-    [
-        RichTextRun::plain(format!("{left}{}", &before[start..])),
-        RichTextRun {
-            text: text[span].to_owned(),
-            is_bold: true,
-            foreground: Some(Color::rgb(121, 207, 255)),
-            ..Default::default()
-        },
-        RichTextRun::plain(format!("{}{right}", &after[..end])),
-    ]
 }
 
 impl Reader {

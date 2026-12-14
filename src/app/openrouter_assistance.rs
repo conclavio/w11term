@@ -17,9 +17,11 @@ use zeroize::Zeroizing;
 mod citations;
 mod command;
 mod context;
+mod find;
 mod library;
 mod link;
 mod logs;
+mod matches;
 mod models;
 mod opinion;
 mod output;
@@ -73,6 +75,7 @@ pub enum Action {
     InspectOutput(output::Target),
     Opinion(TabId, opinion::Action),
     Context(TabId, context::Action),
+    Find(TabId, find::Action),
     Suggestion(TabId, suggestion::Action),
     OpenSaved,
     Library(TabId, library::Action),
@@ -378,6 +381,7 @@ impl Turn {
 
 #[derive(Default)]
 pub(super) struct PageState {
+    find: Option<Box<find::Panel>>,
     opinion: Option<Box<opinion::Panel>>,
     picker: Option<context::Picker>,
     suggestion: Option<suggestion::Draft>,
@@ -819,6 +823,7 @@ impl TerminalApp {
             return;
         };
         page.suggestion = None;
+        page.find = None;
         page.link_picker = None;
         page.picker = None;
         page.opinion = None;
@@ -961,12 +966,23 @@ impl TerminalApp {
     }
 
     pub(super) fn openrouter_action(&mut self, action: Action, ctx: &ComponentContext<Self>) {
-        if self.tabs.active().is_some_and(
-            |tab| matches!(&tab.page, Page::OpenRouter(page) if page.link_picker.is_some()),
-        ) && !matches!(
-            action,
-            Action::Link(..) | Action::Ready(..) | Action::Preview(..)
-        ) {
+        if let Action::Find(id, edit) = action {
+            if self.tabs.active_id() == Some(id)
+                && self.can_open_window_dialog()
+                && self.picker.is_none()
+                && self.switcher.is_none()
+                && let Some(page) = self.openrouter_page(id)
+            {
+                page.find_action(edit);
+            }
+            return;
+        }
+        if !matches!(action, Action::Ready(..) | Action::Preview(..))
+            && self.tabs.active().is_some_and(|tab| {
+                matches!(&tab.page, Page::OpenRouter(page)
+                    if page.find.is_some() || (page.link_picker.is_some() && !matches!(action, Action::Link(..))))
+            })
+        {
             return;
         }
         if let Action::Suggestion(id, action) = action {
@@ -1004,7 +1020,7 @@ impl TerminalApp {
                 self.attach_triage_sample(*target);
                 return;
             }
-            Action::Suggestion(..) => unreachable!(),
+            Action::Suggestion(..) | Action::Find(..) => unreachable!(),
             Action::OpenSaved => {
                 self.show_openrouter(Task::Draft, Evidence::Saved, ctx);
                 return;
@@ -1359,6 +1375,7 @@ impl PageState {
 
     fn conversation_visible(&self) -> bool {
         self.pending.is_none()
+            && self.find.is_none()
             && self.link_picker.is_none()
             && matches!(self.library, library::Panel::Closed)
             && self.web.is_none()
@@ -2483,9 +2500,12 @@ impl PageState {
     pub(super) fn view(
         &self,
         id: TabId,
-        ctx: &ViewContext<TerminalApp>,
+        ctx: &mut ViewContext<TerminalApp>,
         app: &TerminalApp,
     ) -> View {
+        if let Some(panel) = &self.find {
+            return panel.view(self, id, ctx);
+        }
         if let Some(picker) = &self.link_picker {
             return picker.view(id, app, ctx);
         }

@@ -42,15 +42,16 @@ impl PageState {
         let count = self.turns.len();
         let label = "Get a second opinion";
         Grid::new()
-            .columns([GridLength::STAR, GridLength::Auto])
+            .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
             .column_spacing(8.0)
             .children((
                 TextBlock::new()
                     .text(response_label(reply))
                     .vertical_alignment(VerticalAlignment::Center)
                     .text_wrapping(TextWrapping::Wrap),
+                self.find_button(id, ctx, idle),
                 title_tools::button(label)
-                    .grid_column(1)
+                    .grid_column(2)
                     .is_enabled(idle && self.saved_key)
                     .on_click(ctx.callback(move |_| event(id, Action::Open(sequence, count))))
                     .content(

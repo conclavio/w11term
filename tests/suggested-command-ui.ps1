@@ -182,6 +182,38 @@ try {
                 (Find-Element 'Include command line' $button) -and !(Find-Element 'Send reviewed request' $button)
         }
     }
+    $findAnalysis = 'Find in analysis'
+    $dot = ' ' + [char]0xb7 + ' '
+    Click $findAnalysis
+    $null = Wait-Until 'the conversation search field takes keyboard focus' {
+        (Find-Element $findAnalysis $edit).Current.HasKeyboardFocus
+    }
+    Set-Field $findAnalysis 'No visible output'
+    $null = Wait-Until 'unsubmitted output is outside the search' { Find-Element 'No matches in this analysis' }
+    Set-Field $findAnalysis 'older result'
+    $null = Wait-Until 'unsubmitted question is outside the search' { Find-Element 'No matches in this analysis' }
+    Set-Field $findAnalysis 'FIXTURE-OPERATOR'
+    $null = Wait-Until 'search finds the reviewed attachment' {
+        (Get-NativeTextLabels) -like ("Match 1 of 1" + $dot + "Attachment 2" + $dot + "Line *")
+    }
+    Set-Field $findAnalysis 'lifetime'
+    $null = Wait-Until 'search finds a submitted question' {
+        Find-Element ("Match 1 of 1" + $dot + "Question 2" + $dot + "Line 1")
+    }
+    Set-Field $findAnalysis 'sample data'
+    $null = Wait-Until 'search finds original evidence' {
+        (Get-NativeTextLabels) -like ("Match 1 of 1" + $dot + "Original input" + $dot + "Line *")
+    }
+    Set-Field $findAnalysis 'uptime'
+    $null = Wait-Until 'older Markdown reply is read-only in search' {
+        (Find-Element ("Match 1 of 1" + $dot + "Reply 1" + $dot + "Line 6")) -and
+            (Find-Element 'uptime') -and !(Find-Element 'Review command' $button)
+    }
+    Click 'Close analysis search'
+    $null = Wait-Until 'search leaves the existing attachment and draft intact' {
+        (Find-Element $preview $edit).GetCurrentPattern($value).Current.Value.Contains('No visible output was captured.') -and
+            (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -ceq 'Compare to this older result'
+    }
     Click 'Remove attached output'
     Click $choose
     Set-Field 'Search command history' 'baseline'
@@ -245,6 +277,16 @@ try {
             !(Find-Element 'Review continuation' $button)
     }
     Set-Field 'Ask a follow-up' 'What changed in the pane?'
+    Click $findAnalysis
+    Set-Field $findAnalysis 'received'
+    $null = Wait-Until 'search starts with the newest reply' { Find-Element ("Match 3 of 3" + $dot + "Reply 4" + $dot + "Line 1") }
+    Click 'Next analysis match'
+    $null = Wait-Until 'search wraps to the oldest hit' { Find-Element ("Match 1 of 3" + $dot + "Reply 2" + $dot + "Line 1") }
+    Click 'Previous analysis match'
+    $null = Wait-Until 'search wraps back to the last reply' { Find-Element ("Match 3 of 3" + $dot + "Reply 4" + $dot + "Line 1") }
+    Set-Field $findAnalysis '[result:2:2]'
+    $null = Wait-Until 'multiple literal references in one answer' { Find-Element ("Match 2 of 2" + $dot + "Reply 4" + $dot + "Line 3") }
+    Click 'Close analysis search'
     Set-NativeExpansion 'Cited evidence' $true
     $sep = ' ' + [char]0xb7 + ' '
     $firstResult = 'Inspect result 1' + $sep + 'line 1'

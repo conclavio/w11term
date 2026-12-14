@@ -145,6 +145,7 @@ impl PageState {
     }
 
     fn archive_with(&mut self, draft: Option<Draft>) {
+        self.find = None;
         self.link_commands = false;
         self.output_focus = None;
         self.opinion = None;

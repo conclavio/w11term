@@ -4639,6 +4639,14 @@ Turn on **Search transcript text** to look for a literal phrase in the saved inp
 
 Choose the **Preview** icon beside a saved analysis to read one exchange at a time. Transcript searches open at the match. Otherwise the preview starts at the latest reply. Use the arrows to move through the conversation. The first exchange includes the original input. **Back to results** keeps your filter and **Back to analysis** returns to your unsent draft. **Open conversation** loads the entire saved conversation, regardless of which reply you previewed.
 
+### Find a passage in the open analysis
+
+Use the magnifying glass beside the reply heading. **Find in analysis** searches the original input, submitted questions, attachments and replies on this PC. Type a literal phrase such as `[UFW BLOCK]`. Case does not matter. The reader opens at the newest occurrence. The arrows wrap through every occurrence, including repeated text in one answer.
+
+Check the source and line number above the highlighted match. Scroll the complete matching text below it. Line numbers refer to the text in the conversation, including Markdown formatting. The reader has no command actions. Close it to return to your unsent question and staged attachment. Review again before sending.
+
+The search excludes unsent edits and settings. It does not read the live pane, fetch other conversations or send a request.
+
 ### Compare a previous analysis with a live SSH pane
 
 Open a protected copy, or start an analysis from Open WebUI messages and get a reply. In a conversation without a terminal source, choose **Link SSH pane…**. Filter connected SSH shells in this window by profile, user@host or pane number. Check the account, host and port, then choose **Link for follow-ups**. Cancelling keeps your question. Opening the picker clears a pending request approval.
