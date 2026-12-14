@@ -159,7 +159,7 @@ impl PageState {
         } else if self.task == Some(Task::TriageComparison) {
             for citation in self.triage_citations(id, app) {
                 add(
-                    format!("triage change {}", citation.number),
+                    citation.label(),
                     ctx.callback(move |_| message(Action::InspectTriageChange(citation))),
                 );
             }

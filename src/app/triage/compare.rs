@@ -6,6 +6,7 @@ use w11term::triage_comparison::{
 };
 
 mod interval_chart;
+mod review_intervals;
 
 const NOT_OBSERVED: &str = "Process not observed";
 const OUTSIDE_INTERVALS: &str = "Outside reported intervals";
@@ -35,7 +36,12 @@ impl Panel {
                 .is_some_and(|view| source.matches(&view.visit, view.swapped))
     }
 
-    pub(in crate::app) fn focus_change(&mut self, scope: Scope, index: usize) {
+    pub(in crate::app) fn focus_change(
+        &mut self,
+        scope: Scope,
+        index: usize,
+        interval: Option<usize>,
+    ) {
         let Some(view) = &mut self.comparison else {
             return;
         };
@@ -43,7 +49,8 @@ impl Panel {
             view.model = Arc::new(view.model.with_scope(scope));
         }
         view.selected = Some(index);
-        view.selected_interval = None;
+        view.selected_interval = interval;
+        view.intervals_expanded |= interval.is_some();
         view.refresh_visible();
         if view.selected != Some(index) {
             view.filter = Filter::default();
@@ -268,6 +275,15 @@ impl Comparison {
                         probe.id,
                         clip(text, 512),
                     );
+                } else if self.model.scope() != Scope::Summary {
+                    // A missing resource has no source line. A general excerpt here
+                    // would include other users and resources excluded by the filter.
+                    let _ = writeln!(
+                        preview,
+                        "{label} {}: {} · No matching reading",
+                        probe.id,
+                        check_status(report, change.probe)
+                    );
                 } else {
                     for (stream, text) in [
                         ("stdout", &sample.stdout.text),
@@ -314,9 +330,22 @@ impl Comparison {
                     .as_ref()
                     .map_or_else(String::new, |delta| format!(" · {delta}")),
             );
-            if !source.append(&mut preview, index, &metric) {
+            if !source.append(&mut preview, index, None, &metric) {
                 preview.push_str("[Additional rows omitted from this preview]\n");
                 break;
+            }
+            if self.selected == Some(index)
+                && let [Some(before), Some(after)] =
+                    [0, 1].map(|side| self.model.process_intervals(change, side))
+            {
+                let interval = self.selected_interval.filter(|_| self.intervals_expanded);
+                review_intervals::append(
+                    &mut source,
+                    &mut preview,
+                    index,
+                    [before, after],
+                    interval,
+                );
             }
         }
         (preview, source)

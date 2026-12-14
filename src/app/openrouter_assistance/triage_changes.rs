@@ -8,6 +8,7 @@ use w11term::triage_comparison::Scope;
 #[derive(Clone)]
 struct Row {
     index: usize,
+    interval: Option<usize>,
     digest: [u8; 32],
     approved: bool,
 }
@@ -38,15 +39,17 @@ impl Source {
         &mut self,
         preview: &mut String,
         index: usize,
+        interval: Option<usize>,
         metric: &str,
     ) -> bool {
         let number = self.rows.len() + 1;
         let line = format!("[triage:{number}] {}", display_safe(metric));
-        if preview.len() + line.len() + 1 > openrouter::MAX_INPUT {
+        if preview.len() + line.len() + 1 > openrouter::MAX_INPUT - 112 {
             return false;
         }
         self.rows.push(Row {
             index,
+            interval,
             digest: Sha256::digest(line.as_bytes()).into(),
             approved: false,
         });
@@ -86,7 +89,17 @@ pub struct Citation {
     tab: TabId,
     sequence: u64,
     turns: usize,
-    pub(super) number: usize,
+    number: usize,
+    interval: Option<usize>,
+}
+
+impl Citation {
+    pub(super) fn label(self) -> String {
+        match self.interval {
+            Some(n) => format!("pidstat interval {n}"),
+            None => format!("triage change {}", self.number),
+        }
+    }
 }
 
 impl PageState {
@@ -110,6 +123,7 @@ impl PageState {
                 sequence: self.sequence,
                 turns: self.turns.len(),
                 number,
+                interval: source.rows[number - 1].interval,
             })
             .collect()
     }
@@ -124,8 +138,11 @@ impl TerminalApp {
                 .contains(&citation)
             && let Some(source) = &page.triage_changes
         {
-            self.triage
-                .focus_change(source.scope, source.rows[citation.number - 1].index);
+            self.triage.focus_change(
+                source.scope,
+                source.rows[citation.number - 1].index,
+                citation.interval,
+            );
             if !self.triage.open {
                 self.reveal_report();
             }
@@ -143,7 +160,7 @@ mod tests {
         let mut source = Source::new(&visit, false, Scope::Cpus);
         let mut preview = String::from("Untrusted [triage:9]\n");
         for i in 0..12 {
-            assert!(source.append(&mut preview, 20 + i, &format!("Core {i}")));
+            assert!(source.append(&mut preview, 20 + i, None, &format!("Core {i}")));
         }
         assert!(source.matches(&visit, false));
         assert!(!source.matches(&visit, true));
@@ -157,6 +174,6 @@ mod tests {
         assert_eq!(source.cited("[triage:2] [triage:3] [triage:4] [triage:05] [triage:0] [triage:13] [triage:6] [triage:6] [triage:1]"), [6,1]);
         assert_eq!(source.cited(&preview), [9, 1, 5, 6, 7, 8, 10, 11]);
         assert_eq!(source.rows[5].index, 25);
-        assert!(!source.append(&mut preview, 99, &"雪".repeat(openrouter::MAX_INPUT)));
+        assert!(!source.append(&mut preview, 99, None, &"雪".repeat(openrouter::MAX_INPUT)));
     }
 }

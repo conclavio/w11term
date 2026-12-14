@@ -32,7 +32,7 @@ try {
     Click ('Review comparison with OpenRouter' + [char]0x2026)
     $null = Wait-Until 'only filtered evidence is included' {
         $text = Get-Draft
-        $text -and $text.Contains('[triage:1] pidstat') -and !$text.Contains('[triage:2]')
+        $text -and $text.Contains('[triage:1] pidstat') -and $text.Contains('[triage:3] pidstat interval 2') -and !$text.Contains('root worker')
     }
     Set-MaskedKey
     Click 'Save OpenRouter key'
@@ -43,7 +43,7 @@ try {
     $null = Wait-Until 'initial review ready' { Find-Element 'Send reviewed request' $button }
     [IO.File]::WriteAllText((Join-Path $State 'approved'), 'yes')
     Click 'Send reviewed request'
-    $null = Wait-Until 'one unique reference to an approved row' { Find-Element ('Cited evidence' + $dot + '1') }
+    $null = Wait-Until 'only the process and its cited interval' { Find-Element ('Cited evidence' + $dot + '2') }
     Set-NativeExpansion 'Cited evidence' $true
     Set-Field 'Ask a follow-up' 'Was this sustained?'
     Set-Field $filter 'root'
@@ -53,7 +53,7 @@ try {
         !(Find-Element $inspect $button) -and (Find-Element 'Source report unavailable')
     }
     Click 'Swap reports'
-    $null = Wait-Until 'restoring the reviewed order makes the link available' { Find-Element ('Cited evidence' + $dot + '1') }
+    $null = Wait-Until 'restoring the reviewed order makes the link available' { Find-Element ('Cited evidence' + $dot + '2') }
     Set-NativeExpansion 'Cited evidence' $true
     Select-NativeComboItem 'Triage comparison view' 'Summary changes' -Close
     $null = Wait-Until 'left the process view' { !(Find-Element 'Process CPU measurements') }
@@ -65,6 +65,14 @@ try {
         $question -and $question.GetCurrentPattern($value).Current.Value -ceq 'Was this sustained?' -and
             (Find-Element "Before${dot}40.0%${dot}PID 32") -and (Find-Element "After${dot}105.0%${dot}PID 88") -and
             !(Find-Element $preview $edit)
+    }
+    Click 'Inspect pidstat interval 2'
+    $null = Wait-Until 'citation opens both contributing pidstat rows at the same ordinal' {
+        (Find-Element 'Process CPU interval') -and
+        (Find-Element '09:00:01 1000 36 20.0 render worker') -and
+        (Find-Element '09:00:01 1000 88 105.0 render worker') -and
+        (Find-Element "Interval 2${dot}09:00:01${dot}20.0%${dot}PID 36${dot}pidstat output line 4") -and
+        !(Find-Element "Interval 1${dot}08:59:59${dot}40.0%${dot}PID 32${dot}pidstat output line 3")
     }
     Open-Report
     $null = Wait-Until 'reloading the same pair retires all prior links' {

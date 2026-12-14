@@ -81,7 +81,12 @@ fn native_triage_comparison_links_require_the_reviewed_pair_and_order() {
         ] {
             assert!(!text.contains(hidden), "{hidden}");
         }
-        let reply = "See [triage:1] [triage:2] [triage:01] [triage:1] [triage:999]";
+        assert!(text.contains("Before · Process observed in 2 of 3 reported intervals"));
+        assert!(text.contains("[triage:3] pidstat interval 2 · Before 20.0% (stdout line 4) · After 105.0% (stdout line 4)"));
+        assert!(
+            text.contains("interval 3 · Before Process not observed · After Process not observed")
+        );
+        let reply = "See [triage:1] [triage:3] [triage:01] [triage:1] [triage:999]";
         let body = json!({"choices":[{"message":{"content":reply}}]}).to_string();
         write!(client,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
     });
