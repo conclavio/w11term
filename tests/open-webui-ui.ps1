@@ -317,6 +317,33 @@ try {
         (Find-Element 'Compared conversations') -and !(Find-Element 'Independent reply') -and
             !(Find-Element 'Ask a follow-up' $edit) -and !(Find-Element 'Review command' $button)
     }
+    $null = Wait-Until 'preview starts on the newest answer' {
+        ((Get-NativeTextLabels) -like 'Reply 2 of 2*fixture/model*') -and
+            !(Find-Element 'Next recent reply' $button).Current.IsEnabled
+    }
+    Click 'Previous recent reply'
+    $null = Wait-Until 'read the earlier question and rendered answer' {
+        (Find-Element 'Selected excerpt reviewed') -and ((Get-NativeTextLabels) -like 'Reply 1 of 2*') -and
+            !(Find-Element 'Compared conversations') -and !(Find-Element 'Previous recent reply' $button).Current.IsEnabled
+    }
+    Click 'Next recent reply'
+    $null = Wait-Until 'preview moves forward without reopening' {
+        (Find-Element 'Compared conversations') -and !(Find-Element 'Selected excerpt reviewed')
+    }
+    Click 'Previous recent reply'
+    $null = Wait-Until 'the earlier answer is ready to quote' { Find-Element 'Selected excerpt reviewed' }
+    Click 'Attach recent reply to follow-up'
+    $null = Wait-Until 'only the chosen earlier answer reaches the current draft' {
+        (Find-Element 'Independent reply') -and
+            (Find-Element $preview $edit).GetCurrentPattern($value).Current.Value -ceq 'Selected excerpt reviewed' -and
+            (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -ceq 'private-unsent' -and
+            !(Find-Element 'Send reviewed request' $button)
+    }
+    Assert-Idle 10
+    Click 'Remove recent reply'
+    Click 'Recent analyses'
+    Click "Preview latest answer $entry"
+    $null = Wait-Until 'a new preview opens at the latest reply again' { Find-Element 'Compared conversations' }
     Click 'Attach recent reply to follow-up'
     $null = Wait-Until 'only the earlier answer was quoted and the question survived' {
         (Find-Element 'Independent reply') -and (Find-Element 'Remove recent reply' $button) -and
@@ -330,6 +357,10 @@ try {
     Click "Preview latest answer $entry"
     $null = Wait-Until 'the source is unchanged and a second quote cannot replace the pending one' {
         (Find-Element 'Compared conversations') -and !(Find-Element 'Attach recent reply to follow-up' $button)
+    }
+    Click 'Previous recent reply'
+    $null = Wait-Until 'the pending quote remains protected on every reply' {
+        (Find-Element 'Selected excerpt reviewed') -and !(Find-Element 'Attach recent reply to follow-up' $button)
     }
     Click 'Back to recent analyses'
     Click "Remove recent analysis $entry"

@@ -13,7 +13,7 @@ pub(super) struct Panel {
 enum Detail {
     #[default]
     List,
-    Preview(u64, std::cell::OnceCell<View>),
+    Preview(u64, usize, std::cell::OnceCell<View>),
     Remove(Option<u64>),
 }
 
@@ -23,6 +23,7 @@ pub enum Change {
     List,
     Resume(u64),
     Preview(u64),
+    Step(bool),
     Attach(u64),
     Remove(Option<u64>),
     Confirm(Option<u64>),
@@ -234,13 +235,30 @@ impl PageState {
             }
             (_, Change::List) => Detail::List,
             (Detail::List, Change::Resume(id)) => return self.resume(id),
-            (Detail::Preview(entry, _), Change::Resume(id)) if *entry == id => {
+            (Detail::Preview(entry, ..), Change::Resume(id)) if *entry == id => {
                 return self.resume(id);
             }
-            (Detail::Preview(entry, _), Change::Attach(id))
+            (Detail::Preview(entry, index, _), Change::Step(later)) => {
+                let Some(next) = (if later {
+                    index.checked_add(1)
+                } else {
+                    index.checked_sub(1)
+                }) else {
+                    return;
+                };
+                if self
+                    .item(*entry)
+                    .and_then(|item| item.turns.get(next))
+                    .is_none()
+                {
+                    return;
+                }
+                Detail::Preview(*entry, next, Default::default())
+            }
+            (Detail::Preview(entry, index, _), Change::Attach(id))
                 if *entry == id && self.can_attach() =>
             {
-                if let Some(turn) = self.item(id).and_then(|item| item.turns.last()) {
+                if let Some(turn) = self.item(id).and_then(|item| item.turns.get(*index)) {
                     self.stage_excerpt(Attachment::RecentReply {
                         recent_reply: turn.reply.text.clone(),
                     });
@@ -248,9 +266,9 @@ impl PageState {
                 return;
             }
             (Detail::List, Change::Preview(id))
-                if self.item(id).is_some_and(|a| !a.turns.is_empty()) =>
+                if let Some(last) = self.item(id).and_then(|a| a.turns.len().checked_sub(1)) =>
             {
-                Detail::Preview(id, Default::default())
+                Detail::Preview(id, last, Default::default())
             }
             (Detail::List, Change::Remove(target))
                 if target.is_none_or(|id| self.item(id).is_some()) =>
@@ -308,6 +326,22 @@ mod tests {
         page.recent_action(list, Change::Attach(1));
         page.recent_action(view.clone(), Change::Attach(2));
         assert!(page.attachment.is_none());
+        page.recent_action(view.clone(), Change::Step(true));
+        assert!(Arc::ptr_eq(&view, &ticket(&page)));
+        page.recent_action(view.clone(), Change::Step(false));
+        let first = ticket(&page);
+        page.recent_action(view, Change::Attach(1));
+        assert!(page.attachment.is_none());
+        page.recent_action(first.clone(), Change::Step(false));
+        assert!(Arc::ptr_eq(&first, &ticket(&page)));
+        page.recent_action(first, Change::Attach(1));
+        assert_eq!(page.draft_text(), "other reply");
+        page.detach();
+        page.recent_panel = Some(Box::default());
+        page.recent_action(ticket(&page), Change::Preview(1));
+        page.recent_action(ticket(&page), Change::Step(false));
+        page.recent_action(ticket(&page), Change::Step(true));
+        let view = ticket(&page);
         page.attachment = Some(Attachment::Command("already staged".into()));
         page.recent_action(view.clone(), Change::Attach(1));
         assert_eq!(page.draft_text(), "already staged");

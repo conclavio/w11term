@@ -33,11 +33,15 @@ impl Panel {
                 ));
                 button("Back to analysis", Change::Close)
             }
-            Detail::Preview(key, cache) => {
+            Detail::Preview(key, index, cache) => {
                 if let Some(entry) = page.item(*key)
-                    && let Some(last) = entry.turns.last()
+                    && let Some(turn) = entry.turns.get(*index)
                 {
-                    fields.push(line("summary", entry.label()));
+                    fields.push(line("summary", format!("#{key}  {}", entry.title())));
+                    fields.push(KeyedView::new(
+                        "position",
+                        self.navigation(id, ctx, *index, entry.turns.len(), &turn.reply),
+                    ));
                     let quote = if page.can_attach() {
                         let label = "Attach recent reply to follow-up";
                         title_tools::button(label)
@@ -57,8 +61,8 @@ impl Panel {
                             .spacing(6.0)
                             .children((button("Open conversation", Change::Resume(*key)), quote)),
                     ));
-                    if !last.question.is_empty() {
-                        fields.push(line("last-question", display_safe(&last.question)));
+                    if !turn.question.is_empty() {
+                        fields.push(line("question", display_safe(&turn.question)));
                     }
                     fields.push(KeyedView::new(
                         "answer",
@@ -67,7 +71,7 @@ impl Panel {
                             .background(Color::rgb(35, 37, 41))
                             .content(
                                 cache
-                                    .get_or_init(|| read_only_answer(&last.reply.text))
+                                    .get_or_init(|| read_only_answer(&turn.reply.text))
                                     .clone(),
                             ),
                     ));
@@ -127,6 +131,54 @@ impl Panel {
                 ScrollViewer::new()
                     .grid_row(1)
                     .content(StackPanel::new().spacing(10.0).keyed_children(fields)),
+            ))
+    }
+
+    fn navigation(
+        &self,
+        id: TabId,
+        ctx: &ViewContext<TerminalApp>,
+        index: usize,
+        count: usize,
+        reply: &Reply,
+    ) -> View {
+        let step = |label: &str, glyph: &str, later: bool| {
+            title_tools::button(label)
+                .is_enabled(if later { index + 1 < count } else { index > 0 })
+                .on_click(ctx.callback(self.event(id, Change::Step(later))))
+                .content(
+                    FontIcon::new()
+                        .glyph(glyph)
+                        .tooltip_with(title_tools::below(label)),
+                )
+        };
+        let mut label = format!("Reply {} of {count}", index + 1);
+        if let Some(model) = &reply.model {
+            label.push_str(&format!(" · {}", approval_text_preview(model, 80)));
+        }
+        if reply.truncated {
+            label.push_str(" · Incomplete");
+        }
+        let controls = if count > 1 {
+            StackPanel::new()
+                .grid_column(1)
+                .orientation(Orientation::Horizontal)
+                .children((
+                    step("Previous recent reply", "\u{e76b}", false),
+                    step("Next recent reply", "\u{e76c}", true),
+                ))
+        } else {
+            View::empty()
+        };
+        Grid::new()
+            .columns([GridLength::STAR, GridLength::Auto])
+            .column_spacing(8.0)
+            .children((
+                TextBlock::new()
+                    .text(label)
+                    .vertical_alignment(VerticalAlignment::Center)
+                    .text_wrapping(TextWrapping::Wrap),
+                controls,
             ))
     }
 
