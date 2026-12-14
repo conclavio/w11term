@@ -427,7 +427,7 @@ mod tests {
         assert_eq!(appearance.interaction.tab_width, TabWidth::Standard);
         assert_eq!(appearance.interaction.tab_numbers, TabNumbers::Duplicates);
         assert!(!appearance.interaction.tab_sidebar);
-        assert!(appearance.interaction.restore_window_on_tab_switch);
+        assert!(!appearance.interaction.restore_window_on_tab_switch);
         assert_eq!(appearance.interaction.toolbar_mode, ToolbarMode::Automatic);
         assert!(appearance.interaction.failed_command_marks);
         assert!(appearance.interaction.sticky_command_context);
@@ -439,7 +439,7 @@ mod tests {
         appearance.interaction.tab_width = TabWidth::Wide;
         appearance.interaction.tab_numbers = TabNumbers::Always;
         appearance.interaction.tab_sidebar = true;
-        appearance.interaction.restore_window_on_tab_switch = false;
+        appearance.interaction.restore_window_on_tab_switch = true;
         appearance.interaction.toolbar_mode = ToolbarMode::Minimal;
         appearance.interaction.failed_command_marks = false;
         appearance.interaction.sticky_command_context = false;
@@ -452,7 +452,7 @@ mod tests {
         assert_eq!(saved.interaction.tab_width, TabWidth::Wide);
         assert_eq!(saved.interaction.tab_numbers, TabNumbers::Always);
         assert!(saved.interaction.tab_sidebar);
-        assert!(!saved.interaction.restore_window_on_tab_switch);
+        assert!(saved.interaction.restore_window_on_tab_switch);
         assert_eq!(saved.interaction.toolbar_mode, ToolbarMode::Minimal);
         assert!(!saved.interaction.failed_command_marks);
         assert!(!saved.interaction.sticky_command_context);
@@ -463,6 +463,7 @@ mod tests {
         assert_eq!(raw["interaction"]["future"], 42);
         assert_eq!(raw["interaction"]["tabWidth"], "wide");
         assert_eq!(raw["interaction"]["tabNumbers"], "always");
+        assert_eq!(raw["interaction"]["restoreWindowOnTabSwitch"], true);
         assert_eq!(raw["interaction"]["multiLinePasteWarning"], false);
     }
 
