@@ -2994,6 +2994,26 @@ impl TerminalApp {
         if !self.health.open {
             return;
         }
+        if self.reviewing_live_log() && !matches!(action, Action::Finished(..)) {
+            // The analysis sidebar owns local navigation only. Do not forward
+            // delayed inventory actions or resume a remote follow from here.
+            if let Action::Document(visit, action) = action {
+                match action {
+                    log::Action::CopyEntry => self.copy_health_log_entry(&visit),
+                    log::Action::ReviewEntry(target) => {
+                        self.review_health_log_entry(&visit, target, ctx)
+                    }
+                    _ => {
+                        if let Some(log) =
+                            self.health.inventory.as_mut().and_then(|b| b.log.as_mut())
+                        {
+                            log.update(&visit, action, ctx);
+                        }
+                    }
+                }
+            }
+            return;
+        }
         if self.health.command_logs.is_some() && self.health_log_session().is_none() {
             self.close_health();
             return;

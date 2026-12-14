@@ -17,6 +17,7 @@ use zeroize::Zeroizing;
 mod citations;
 mod context;
 mod library;
+mod logs;
 mod models;
 mod opinion;
 mod performance;
@@ -61,6 +62,7 @@ pub enum Action {
     ShowReport(TabId, u64, usize),
     InspectCitation(citations::Target),
     AttachSample(performance::SampleTarget),
+    AttachLog(logs::Target),
     Opinion(TabId, opinion::Action),
     Context(TabId, context::Action),
     Suggestion(TabId, suggestion::Action),
@@ -212,6 +214,7 @@ impl ModelPicker {
 enum Evidence {
     Saved,
     Report(std::sync::Weak<TriageReport>, String),
+    LogEntry(u64, String),
     Text(String),
     Command {
         pane: (u64, u64),
@@ -233,6 +236,7 @@ impl Evidence {
         match self {
             Self::Saved => Ok(String::new()),
             Self::Text(text)
+            | Self::LogEntry(_, text)
             | Self::Report(_, text)
             | Self::Command { text, .. }
             | Self::FromTab { text, .. } => Ok(text),
@@ -358,6 +362,7 @@ pub(super) struct PageState {
     expanded: std::collections::BTreeSet<Section>,
     library: library::Panel,
     report: std::sync::Weak<TriageReport>,
+    log_source: Option<u64>,
     pane: Option<(u64, u64)>,
     reviewed_prompt: Option<w11term::events::PromptToken>,
     staged_review: bool,
@@ -674,10 +679,11 @@ impl TerminalApp {
 
     pub(super) fn review_log_entry_with_openrouter(
         &mut self,
+        view: u64,
         evidence: String,
         ctx: &ComponentContext<Self>,
     ) {
-        self.show_openrouter(Task::LogEntry, Evidence::Text(evidence), ctx);
+        self.show_openrouter(Task::LogEntry, Evidence::LogEntry(view, evidence), ctx);
     }
 
     pub(super) fn review_log_comparison_with_openrouter(
@@ -768,6 +774,10 @@ impl TerminalApp {
         page.question.clear();
         page.task = Some(task);
         page.source_tab = match &mut evidence {
+            Evidence::LogEntry(view, _) => {
+                page.log_source = Some(*view);
+                None
+            }
             Evidence::Report(report, _) => {
                 page.report = std::mem::take(report);
                 None
@@ -889,6 +899,10 @@ impl TerminalApp {
             }
             Action::InspectCitation(target) => {
                 self.inspect_citation(*target);
+                return;
+            }
+            Action::AttachLog(target) => {
+                self.attach_log_entry(*target);
                 return;
             }
             Action::AttachSample(target) => {
@@ -1778,6 +1792,7 @@ impl PageState {
                     "Review quoted conversation text before sharing with OpenRouter"
                 }
                 Attachment::Saved { .. }
+                | Attachment::LogEntry { .. }
                 | Attachment::RecentReply { .. }
                 | Attachment::TriageSample { .. } => attachment.label(),
                 Attachment::Command(_) => "Explain completed command output",
@@ -2463,6 +2478,9 @@ impl PageState {
         );
         self.citation_fields(id, app, ctx, &mut fields);
         self.evidence_fields(id, app, ctx, idle, &mut fields);
+        if let Some(target) = app.log_attachment_target() {
+            fields.push(target.button(ctx));
+        }
         self.question_fields(id, ctx, idle, &mut fields);
         if self.source_tab.is_some() {
             let label = match self.task {

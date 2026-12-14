@@ -1154,6 +1154,17 @@ impl TerminalApp {
         if self.health.saved.is_some() {
             return;
         }
+        // Analysis can browse a paused document, but must never poll the
+        // source connection or switch the document to another active pane.
+        if self.reviewing_live_log() {
+            if !self.health.connection.is_some_and(|source| {
+                self.history_log_session(source.pane, source.generation)
+                    .is_some()
+            }) {
+                self.close_health();
+            }
+            return;
+        }
         // A saved journal temporarily replaces the browser that owns the live inspector.
         if self.health.log_inspection.is_none() {
             if self
@@ -1281,6 +1292,11 @@ impl TerminalApp {
         let health = &self.health;
         if let Some(saved) = &health.saved {
             return saved.view(self, ctx);
+        }
+        if self.reviewing_live_log()
+            && let Some(view) = self.live_log_review_view(ctx)
+        {
+            return view;
         }
         let inventory = health.inventory.as_ref();
         let processes = health.processes.as_ref();

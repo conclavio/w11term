@@ -1988,7 +1988,7 @@ In SSH Health and saved logs, enter a timestamp and press **Enter** or choose **
 
 Choose **Copy log entry** when a line is highlighted to copy the SSH endpoint, source, original line number, and displayed entry as plain text. For saved snapshots, the copied reference also includes the local path.
 
-**Explain log entry with OpenRouter…** beside **Copy log entry** opens an editable draft for a highlighted SSH Health log entry, including saved snapshots. Pause live follow first. The draft includes up to three lines on each side from the current page. Review the numbered excerpt for secrets and add your question before sending.
+**Explain log entry with OpenRouter…** beside **Copy log entry** opens an editable draft for a highlighted SSH Health log entry, including saved snapshots. Pause live follow first. The draft includes up to three lines on each side from the current page. Review the numbered excerpt for secrets and add your question before sending. To compare another event after the reply, highlight it in the same capture and choose **Attach log line … to follow-up**. The analysis tab keeps a local view of the source next to the conversation.
 
 For an entry inside a saved comparison, the viewer and copied text identify the archive, the saved **Before** or **After** side, and the embedded filename. The clipboard includes the local archive path. **Save bookmarked excerpts…** uses filenames only, so the shared Markdown omits local folders.
 

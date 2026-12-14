@@ -37,9 +37,33 @@ try {
     $null = Wait-Until 'sensitive event removed' { (Get-Draft).Contains('1015: [redacted] 1015') }
     Click 'Review OpenRouter request'
     $null = Wait-Until 'ready for explicit approval' { Find-Element 'Send reviewed request' $button }
-    [IO.File]::WriteAllText((Join-Path $State 'approved'), 'yes')
+    [IO.File]::WriteAllText((Join-Path $State 'approved-0'), 'yes')
     Click 'Send reviewed request'
     $null = Wait-Until 'review returned to the conversation' {
         (Find-Element 'Log review received') -and (Find-Element 'Ask a follow-up' $edit)
+    }
+    $attach = 'Attach log line 1044 to follow-up'
+    Set-Field 'Ask a follow-up' 'Are these related?'
+    Click 'Review follow-up'
+    $null = Wait-Until 'plain follow-up staged' { Find-Element 'Send reviewed request' $button }
+    Click $attach
+    $null = Wait-Until 'adding the selected line retains the question and requires another review' {
+        $text = Get-Draft
+        $question = Find-Element 'Ask a follow-up' $edit
+        $text -and $text.Contains('1044: record 1044') -and $question -and
+            $question.GetCurrentPattern($value).Current.Value -ceq 'Are these related?' -and
+            !(Find-Element $attach $button) -and !(Find-Element 'Send reviewed request' $button)
+    }
+    Click 'Review follow-up'
+    $null = Wait-Until 'follow-up reviewed with the attachment' { Find-Element 'Send reviewed request' $button }
+    [IO.File]::WriteAllText((Join-Path $State 'approved-1'), 'yes')
+    Click 'Send reviewed request'
+    $null = Wait-Until 'the original log still accepts attachments' {
+        (Find-Element 'Second entry received') -and (Find-Element $attach $button)
+    }
+    $null = Control @('open-diagnostic','--window',"$windowId",'--kind','health-log','--file',(Join-Path $State 'private-log.txt'),'--line','1044')
+    $null = Wait-Until 'reloading the same path breaks the link even on the same line' {
+        (Find-Element 'Opened at line 1044') -and (Find-Element 'Second entry received') -and
+            (Find-Element 'Copy log entry' $button) -and !(Find-Element $attach $button)
     }
 } finally { Close-FixtureApp $app }

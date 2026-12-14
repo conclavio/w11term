@@ -443,6 +443,8 @@ impl Document {
     }
 
     pub(super) fn start_follow(&mut self, stream: LogFollow, ctx: &ComponentContext<TerminalApp>) {
+        // The stream replaces the buffer and can reuse its original line numbers.
+        self.search_id = log_text::next_view_id();
         self.invalidate_search();
         self.history = History::default();
         self.paused_hit = None;

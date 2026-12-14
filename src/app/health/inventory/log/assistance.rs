@@ -4,6 +4,7 @@ use log_text::ReviewTarget;
 impl Document {
     pub(super) fn review_target(&self, line: usize) -> ReviewTarget {
         ReviewTarget {
+            view: self.search_id,
             number: self.snapshot.first + line + 1,
             first: self.snapshot.first + self.first + 1,
             timestamps: self.timestamps,
@@ -34,36 +35,34 @@ impl TerminalApp {
         target: ReviewTarget,
         ctx: &ComponentContext<Self>,
     ) {
-        let Some(document) = self.health.searchable_log() else {
-            return;
-        };
+        if self
+            .health
+            .searchable_log()
+            .is_some_and(|doc| doc.matches_visit(visit))
+            && let Some(evidence) = self.health_log_excerpt(target)
+        {
+            self.review_log_entry_with_openrouter(target.view, evidence, ctx);
+        }
+    }
+
+    pub(in crate::app) fn health_log_selection(&self) -> Option<ReviewTarget> {
+        let doc = self.health.searchable_log()?;
+        Some(doc.review_target(doc.copyable_line()?))
+    }
+
+    pub(in crate::app) fn health_log_excerpt(&self, target: ReviewTarget) -> Option<String> {
+        let document = self.health.searchable_log()?;
         // Use fixed source labels. Endpoint, path, query, service names and
         // other user-supplied metadata do not belong in the model request.
         let (source, saved_clock) = match &self.health.saved {
             Some(saved::ViewState::Log(state)) => {
-                let Some((header, _)) = state.export_source() else {
-                    return;
-                };
+                let (header, _) = state.export_source()?;
                 ("Saved SSH Health log", Some(header.clock))
             }
             None => {
-                let Some(connection) = self.health.connection else {
-                    return;
-                };
-                if self
-                    .history_log_session(connection.pane, connection.generation)
-                    .is_none()
-                {
-                    return;
-                }
-                let Some((kind, _)) = self
-                    .health
-                    .inventory
-                    .as_ref()
-                    .and_then(|b| b.selected.as_ref())
-                else {
-                    return;
-                };
+                let connection = self.health.connection?;
+                self.history_log_session(connection.pane, connection.generation)?;
+                let (kind, _) = self.health.inventory.as_ref()?.selected.as_ref()?;
                 let label = match kind {
                     LogSource::Host(scope, _) => scope.label(),
                     LogSource::Target(InventoryTarget::Service(_), _) | LogSource::Timer(..) => {
@@ -75,12 +74,45 @@ impl TerminalApp {
                 };
                 (label, None)
             }
-            _ => return,
+            _ => return None,
         };
         let clock = export::clock_label(document.timestamps, saved_clock);
-        if let Some(evidence) = document.review_excerpt(visit, target, source, clock) {
-            self.review_log_entry_with_openrouter(evidence, ctx);
-        }
+        document.review_excerpt(&document.visit, target, source, clock)
+    }
+
+    pub(in crate::app::health) fn reviewing_live_log(&self) -> bool {
+        self.health.saved.is_none()
+            && self
+                .health
+                .searchable_log()
+                .is_some_and(|doc| self.reviewing_log(doc.search_id))
+    }
+
+    pub(in crate::app::health) fn live_log_review_view(
+        &self,
+        ctx: &ViewContext<Self>,
+    ) -> Option<View> {
+        let doc = self.health.searchable_log()?;
+        let content = doc.view("SSH log", "Empty log", false, false, ctx);
+        Some(
+            Grid::new()
+                .rows([GridLength::Auto, GridLength::STAR])
+                .children((
+                    Border::new().margin(10.0).content(diagnostics::header(
+                        "SSH log snapshot",
+                        "Close source log",
+                        ctx.callback(|_| Message::Health(crate::app::health::Action::Close)),
+                        ctx,
+                    )),
+                    Border::new()
+                        .grid_row(1)
+                        .padding(Thickness::new(10.0, 0.0, 10.0, 10.0))
+                        .content(
+                            ScrollViewer::new()
+                                .content(StackPanel::new().spacing(6.0).keyed_children(content)),
+                        ),
+                )),
+        )
     }
 }
 

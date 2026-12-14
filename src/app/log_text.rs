@@ -23,6 +23,7 @@ pub(super) const REVIEW_ENTRY: &str = "Explain log entry with OpenRouter…";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct ReviewTarget {
+    pub(super) view: u64,
     pub(super) number: usize,
     pub(super) first: usize,
     pub(super) timestamps: TimestampFormat,
