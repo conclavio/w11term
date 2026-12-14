@@ -22,7 +22,7 @@ async fn native_suggested_command_requires_approval_and_does_not_press_enter() {
     fs::write(remote.path().join("hold-shell-output"), []).unwrap();
     fs::write(
         remote.path().join("deferred-output.vt"),
-        "\r\n\x1b]133;A\x07check-two$ \x1b]133;B\x07",
+        "\r\nsafe \x1b[8mhidden-canary\x1b[28m row\r\n\x1b]133;A\x07check-two$ \x1b]133;B\x07",
     )
     .unwrap();
     let wire = remote.path().join("keyboard-input.bin");
@@ -47,6 +47,7 @@ async fn native_suggested_command_requires_approval_and_does_not_press_enter() {
     let approval = dir.join("result-approved");
     let history_approval = dir.join("earlier-approved");
     let continuation_approval = dir.join("continuation-approved");
+    let viewport_approval = dir.join("viewport-approved");
     let suggestion = "~~~text\nlog data\n~~~\n\n~~~bash\nuptime\n~~~\n\n~~~sh\none\ntwo\n~~~";
     let service = std::thread::spawn(move || {
         let earlier = "Earlier output received\n\n~~~bash\nprintf 'unfin";
@@ -55,6 +56,7 @@ async fn native_suggested_command_requires_approval_and_does_not_press_enter() {
             "Attached result received",
             earlier,
             "Continuation received",
+            "Snapshot received",
         ]
         .into_iter()
         .enumerate()
@@ -83,7 +85,7 @@ async fn native_suggested_command_requires_approval_and_does_not_press_enter() {
                     "Sent the result before the operator approved"
                 );
                 let messages = request["messages"].as_array().unwrap();
-                assert_eq!(messages.len(), [2, 5, 8, 10][turn]);
+                assert_eq!(messages.len(), [2, 5, 8, 10, 13][turn]);
                 assert_eq!(
                     messages[2],
                     json!({"role":"assistant","content":suggestion})
@@ -108,7 +110,7 @@ async fn native_suggested_command_requires_approval_and_does_not_press_enter() {
                     assert!(!old.contains("fixture-operator") && !old.contains("sample data"));
                     assert_eq!(messages[7]["content"], "Compare to this older result");
                 }
-                if turn == 3 {
+                if turn >= 3 {
                     assert!(continuation_approval.is_file());
                     assert_eq!(messages[8], json!({"role":"assistant","content":earlier}));
                     assert!(
@@ -118,6 +120,23 @@ async fn native_suggested_command_requires_approval_and_does_not_press_enter() {
                             .starts_with("Continue where your previous answer stopped.")
                     );
                 }
+            }
+            if turn == 4 {
+                assert!(viewport_approval.is_file());
+                let messages = &request["messages"];
+                assert_eq!(messages[10]["content"], "Continuation received");
+                let snapshot = messages[11]["content"].as_str().unwrap();
+                assert!(
+                    snapshot
+                        .starts_with("Additional quoted terminal evidence from the visible rows")
+                );
+                assert!(snapshot.contains("check-three$") && snapshot.contains("safe "));
+                assert!(snapshot.contains("baseline [redacted]"));
+                assert!(!snapshot.contains("hidden-canary") && !snapshot.contains("PS "));
+                assert_eq!(
+                    messages[12],
+                    json!({"role":"user","content":"What changed in the pane?"})
+                );
             }
             let reason = if turn == 2 { "length" } else { "stop" };
             let reply =

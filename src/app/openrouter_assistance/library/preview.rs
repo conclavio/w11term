@@ -115,7 +115,7 @@ pub(super) fn fields(
         fields.push(KeyedView::new("input", quoted(&transcript.evidence)));
     }
     if let Some(output) = &turn.attachment {
-        fields.push(line("attachment-title", "Attached command output"));
+        fields.push(line("attachment-title", output.label()));
         fields.push(KeyedView::new("attachment", quoted(output)));
     }
     if !turn.question.is_empty() {

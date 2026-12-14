@@ -125,7 +125,9 @@ mod tests {
         let mut turns = vec![turn()];
         let mut turn = turn();
         turn.question = "What next?".into();
-        turn.attachment = Some("[redacted] output only".into());
+        turn.attachment = Some(w11term::openrouter::Attachment::Command(
+            "[redacted] output only".into(),
+        ));
         turn.reply.text = "disk [busy] now".into();
         turns.push(turn);
         Entry {

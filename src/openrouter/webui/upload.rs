@@ -49,7 +49,8 @@ impl Upload {
                 if !input.is_empty() {
                     input.push_str("\n\n");
                 }
-                input.push_str("Attached command output\n");
+                input.push_str(attachment.label());
+                input.push('\n');
                 input.push_str(&attachment);
             }
             if !exchange.question.is_empty() {
@@ -165,7 +166,9 @@ mod tests {
                 turns: (0..2)
                     .map(|i| Exchange {
                         question: format!("question {i}"),
-                        attachment: (i == 1).then(|| "new sample".into()),
+                        attachment: (i == 1).then(|| crate::openrouter::Attachment::Viewport {
+                            viewport: "new sample".into(),
+                        }),
                         reply: Reply {
                             text: format!("answer {i}"),
                             model: Some("example/model".into()),
@@ -196,6 +199,7 @@ mod tests {
         assert_eq!(chat.messages.len(), 4);
         assert!(chat.messages[0].text.contains("first sample [redacted]"));
         assert!(chat.messages[2].text.contains("new sample"));
+        assert!(chat.messages[2].text.contains("Attached pane snapshot"));
         assert_eq!(chat.messages[3].text, "answer 1");
         for message in &chat.messages {
             assert!(export.preview().contains(&message.text));

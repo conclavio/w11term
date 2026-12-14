@@ -5,7 +5,7 @@ use std::{
 };
 use w11term::{
     diagnostic_text::approval_text_preview,
-    openrouter::{self, Model, ModelCatalog, Preferences, Reply, Review, Task},
+    openrouter::{self, Attachment, Model, ModelCatalog, Preferences, Reply, Review, Task},
     search::query::Query,
     ssh::TriageReport,
     terminal::{Snapshot, export_viewport},
@@ -53,6 +53,7 @@ pub enum Action {
     ChooseOutput(TabId, u64, u64),
     InsertCommand(TabId),
     Attach(TabId, u64, u64),
+    AttachViewport(TabId, u64, u64, u64, usize),
     Detach(TabId),
     Question(TabId, String),
     Restart(TabId),
@@ -97,6 +98,7 @@ pub enum Outcome {
     SettingsSaved,
     Models(ModelCatalog),
     Reply(Reply),
+    PaneText(Result<String, &'static str>),
 }
 
 struct Pending {
@@ -223,7 +225,7 @@ impl Evidence {
 }
 
 struct Turn {
-    attachment: Option<String>,
+    attachment: Option<Attachment>,
     question: String,
     reply: Reply,
     formatted: std::cell::OnceCell<Formatted>,
@@ -243,10 +245,7 @@ impl Turn {
         expander
             .horizontal_alignment(HorizontalAlignment::Stretch)
             .slots([
-                SlotView::new(
-                    ExpanderSlot::Header,
-                    TextBlock::new().text("Attached command output"),
-                ),
+                SlotView::new(ExpanderSlot::Header, TextBlock::new().text(output.label())),
                 SlotView::new(
                     ExpanderSlot::Content,
                     ScrollViewer::new().max_height(200.0).content(
@@ -332,7 +331,7 @@ pub(super) struct PageState {
     expanded: std::collections::BTreeSet<Section>,
     library: library::Panel,
     pane: Option<(u64, u64)>,
-    attachment: Option<String>,
+    attachment: Option<Attachment>,
     loaded: bool,
     task: Option<Task>,
     source_tab: Option<TabId>,
@@ -742,7 +741,9 @@ impl TerminalApp {
                 self.attach_from_terminal(*target, ctx);
                 return;
             }
-            Action::Attach(id, pane, generation) | Action::ChooseOutput(id, pane, generation) => {
+            Action::Attach(id, pane, generation)
+            | Action::ChooseOutput(id, pane, generation)
+            | Action::AttachViewport(id, pane, generation, ..) => {
                 if self.tabs.active_id() != Some(*id) {
                     return;
                 }
@@ -753,6 +754,11 @@ impl TerminalApp {
                 else {
                     return;
                 };
+                if let Action::AttachViewport(_, _, _, sequence, turns) = &action
+                    && (*sequence != page.sequence || *turns != page.turns.len())
+                {
+                    return;
+                }
                 page.review = None;
                 let Some((_, frame)) = frame else {
                     page.status = Some(
@@ -761,6 +767,13 @@ impl TerminalApp {
                     );
                     return;
                 };
+                if matches!(action, Action::AttachViewport(..)) {
+                    let (ticket, _) = page.begin("Preparing visible terminal text…", false);
+                    run(ctx, *id, ticket, move |_| {
+                        Ok(Outcome::PaneText(Evidence::Viewport(frame).read()))
+                    });
+                    return;
+                }
                 if matches!(action, Action::ChooseOutput(..)) {
                     if frame.command_history.is_empty() {
                         page.status = Some(
@@ -1001,7 +1014,9 @@ impl PageState {
             .as_deref()
             .filter(|s| !s.trim().is_empty())
             .map(|s| Zeroizing::new(display_safe(s)));
-        self.attachment = Some(text.replace("\r\n", "\r").replace('\n', "\r"));
+        self.attachment = Some(Attachment::Command(
+            text.replace("\r\n", "\r").replace('\n', "\r"),
+        ));
         self.status = None;
         true
     }
@@ -1066,21 +1081,22 @@ impl PageState {
         ));
     }
 
+    fn prepare_text(&mut self, text: &str) -> String {
+        // CRLF pairs can halve the byte count. Leave enough input to
+        // fill the limit, including one UTF-8 character at the boundary.
+        let prefix = clip(text, 2 * openrouter::MAX_INPUT + 4);
+        let clipped = prefix.len() < text.len();
+        let text = display_safe(prefix)
+            .replace("\r\n", "\r")
+            .replace('\n', "\r");
+        self.status = (clipped || text.len() > openrouter::MAX_INPUT)
+            .then(|| "The preview includes the first 16 KiB of the selected evidence.".into());
+        clip(&text, openrouter::MAX_INPUT).to_owned()
+    }
+
     fn set_evidence(&mut self, evidence: Result<String, &'static str>) {
         match evidence {
-            Ok(text) => {
-                // CRLF pairs can halve the byte count. Leave enough input to
-                // fill the limit, including one UTF-8 character at the boundary.
-                let prefix = clip(&text, 2 * openrouter::MAX_INPUT + 4);
-                let clipped = prefix.len() < text.len();
-                let text = display_safe(prefix)
-                    .replace("\r\n", "\r")
-                    .replace('\n', "\r");
-                self.status = (clipped || text.len() > openrouter::MAX_INPUT).then(|| {
-                    "The preview includes the first 16 KiB of the selected evidence.".into()
-                });
-                self.evidence = clip(&text, openrouter::MAX_INPUT).to_owned();
-            }
+            Ok(text) => self.evidence = self.prepare_text(&text),
             Err(error) => self.status = Some(error.into()),
         }
     }
@@ -1156,15 +1172,17 @@ impl PageState {
                 });
                 self.model_picker = Some(ModelPicker::new(catalog.models));
             }
+            Ok(Outcome::PaneText(Ok(text))) => {
+                self.detach();
+                self.attachment = Some(Attachment::Viewport {viewport:self.prepare_text(&text)});
+            }
+            Ok(Outcome::PaneText(Err(error))) => self.status = Some(error.into()),
             Ok(Outcome::Reply(mut reply)) => {
                 self.command = None;
                 self.show_settings = false;
                 reply.text = display_safe(&reply.text);
                 self.turns.push(Turn {
-                    attachment: self
-                        .attachment
-                        .take()
-                        .map(|text| text.replace("\r\n", "\n").replace('\r', "\n")),
+                    attachment: self.attachment.take().map(Attachment::normalized),
                     formatted: Default::default(),
                     question: std::mem::take(&mut self.question)
                         .replace("\r\n", "\n")
@@ -1292,7 +1310,11 @@ impl PageState {
                 if let Some(command) = self.command.take() {
                     self.review = None;
                     self.redaction = None;
-                    let text = self.attachment.as_mut().unwrap_or(&mut self.evidence);
+                    let text = self
+                        .attachment
+                        .as_mut()
+                        .map(Attachment::text_mut)
+                        .unwrap_or(&mut self.evidence);
                     *text = format!(
                         "Command line (quoted)\r{}\r{}",
                         command.as_str().replace("\r\n", "\r").replace('\n', "\r"),
@@ -1308,7 +1330,11 @@ impl PageState {
                 if let Some(editor) = &mut self.redaction {
                     editor.clear_undo();
                 }
-                *self.attachment.as_mut().unwrap_or(&mut self.evidence) = evidence;
+                *self
+                    .attachment
+                    .as_mut()
+                    .map(Attachment::text_mut)
+                    .unwrap_or(&mut self.evidence) = evidence;
             }
             Action::Redact(_, edit) if self.editable() => self.redact(edit),
             Action::Review(_) | Action::ContinueReply(..) if !self.redaction_pending() => {
@@ -1330,15 +1356,12 @@ impl PageState {
                         self.turns.iter().map(|turn| {
                             (
                                 turn.question.as_str(),
-                                turn.attachment.as_deref(),
+                                turn.attachment.as_ref(),
                                 turn.reply.text.as_str(),
                             )
                         }),
                         &self.question.replace("\r\n", "\n").replace('\r', "\n"),
-                        self.attachment
-                            .as_ref()
-                            .map(|text| text.replace("\r\n", "\n").replace('\r', "\n"))
-                            .as_deref(),
+                        self.attachment.clone().map(Attachment::normalized).as_ref(),
                     )
                 });
                 match result {
@@ -1609,6 +1632,9 @@ impl PageState {
                     button("Remove attached output", idle, Action::Detach)
                 } else {
                     let choose = "Choose output from command history";
+                    let snapshot = "Attach visible text from the original pane";
+                    let sequence = self.sequence;
+                    let turns = self.turns.len();
                     StackPanel::new()
                         .orientation(Orientation::Horizontal)
                         .spacing(4.0)
@@ -1629,15 +1655,27 @@ impl PageState {
                                         .glyph("\u{e81c}")
                                         .tooltip_with(title_tools::below(choose)),
                                 ),
+                            title_tools::button(snapshot)
+                                .is_enabled(idle)
+                                .on_click(ctx.callback(move |_| {
+                                    message(Action::AttachViewport(
+                                        id, pane, generation, sequence, turns,
+                                    ))
+                                }))
+                                .content(
+                                    FontIcon::new()
+                                        .glyph("\u{e722}")
+                                        .tooltip_with(title_tools::below(snapshot)),
+                                ),
                         ))
                 };
             fields.push(KeyedView::new("attach", control));
         }
         if self.editable() {
-            let task = if self.attachment.is_some() {
-                Task::CommandOutput
-            } else {
-                self.task.unwrap_or(Task::Draft)
+            let task = match &self.attachment {
+                Some(Attachment::Viewport { .. }) => Task::Viewport,
+                Some(Attachment::Command(_)) => Task::CommandOutput,
+                None => self.task.unwrap_or(Task::Draft),
             };
             if self.command.is_some() {
                 fields.push(KeyedView::new(
@@ -1654,6 +1692,7 @@ impl PageState {
                 line(
                     "task",
                     match task {
+                        Task::Viewport if self.attachment.is_some() => "Pane snapshot · Check visible commands, arguments and prompts for secrets before sending.",
                         Task::Viewport => "Explain visible terminal output",
                         Task::Explain => "Explain terminal output",
                         Task::WebChat => {
@@ -2301,13 +2340,37 @@ mod conversation_tests {
         assert!(!page.draft_continuation(0, 1));
         assert_eq!(page.question, "my question");
         page.question.clear();
-        page.attachment = Some("my result".into());
+        page.attachment = Some(Attachment::Command("my result".into()));
         assert!(!page.draft_continuation(0, 1));
         assert_eq!(page.attachment.as_deref(), Some("my result"));
         page.detach();
         assert!(page.draft_continuation(0, 1));
         assert!(page.question.contains("repeat it in full"));
         assert!(!page.draft_continuation(0, 1));
+    }
+
+    #[test]
+    fn a_frozen_snapshot_keeps_the_draft_and_ignores_stale_capture_results() {
+        let mut page = PageState::default();
+        page.evidence = "the initial evidence".into();
+        page.question = "what changed?".into();
+        let (ticket, _) = page.begin("capturing", false);
+        page.finish(Arc::new(()), Ok(Outcome::PaneText(Ok("stale".into()))));
+        assert!(page.attachment.is_none() && page.pending.is_some());
+        page.finish(
+            ticket,
+            Ok(Outcome::PaneText(Ok(format!(
+                "new\r\n\u{202e}{}",
+                "雪".repeat(6000)
+            )))),
+        );
+        assert!(page.draft_text().starts_with("new\r\\u{202e}雪"));
+        assert!(page.draft_text().len() <= openrouter::MAX_INPUT);
+        assert!(page.status.as_ref().unwrap().contains("16 KiB"));
+        assert!(page.command.is_none());
+        page.detach();
+        assert_eq!(page.draft_text(), "the initial evidence");
+        assert_eq!(page.question, "what changed?");
     }
 
     #[test]
@@ -2344,7 +2407,7 @@ mod conversation_tests {
         ] {
             assert!(page.follow_up_target(1, (changed, 44)).is_none());
         }
-        page.attachment = Some("unsent output".into());
+        page.attachment = Some(Attachment::Command("unsent output".into()));
         assert!(offer(&page).is_none());
         page.detach();
         page.turns.push(turn());
@@ -2363,7 +2426,7 @@ mod conversation_tests {
         for i in 1..=3 {
             page.turns.push(Turn {
                 question: format!("question {i}"),
-                attachment: Some(format!("result {i}")),
+                attachment: Some(Attachment::Command(format!("result {i}"))),
                 reply: Reply {
                     text: format!("answer {i}"),
                     model: None,
@@ -2373,7 +2436,7 @@ mod conversation_tests {
                 formatted: Default::default(),
             });
         }
-        page.attachment = Some("in progress".into());
+        page.attachment = Some(Attachment::Command("in progress".into()));
         page.branch(0, 2);
         assert_eq!(page.attachment.as_deref(), Some("in progress"));
         page.detach();

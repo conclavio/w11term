@@ -4559,6 +4559,8 @@ After running a check, choose **More → OpenRouter → Attach last command outp
 
 For an earlier result, use **Choose output from command history** beside **Attach latest command output**. Search or select a capture and choose the paperclip, **Attach output to OpenRouter follow-up…**. Reopening history keeps your search and selection. For long output the excerpt includes the search match when available and the end of the capture. **Explain output with OpenRouter…** starts a new analysis.
 
+For live displays and shells without command history, use the camera icon, **Attach visible text from the original pane**. It freezes the rows shown in the original pane when you click, including a scrolled view. It excludes concealed cells. Visible commands, arguments and prompts can still contain secrets. Edit or redact the snapshot, add a question and review the full request. The snapshot stays separate from the original evidence and is labeled as visible rows in future turns and saved copies. A closed or reconnected pane cannot supply a new capture to the old conversation.
+
 Each attachment opens as a separate editable draft with its exit status. Verify the result, especially if you ran several commands. The command line stays local unless you choose **Include command line**. Edit or redact the new capture separately. IP aliases are local to each capture. **Remove attached output** drops that draft and cancels its approval. The model has no shell access. A normal follow-up reads no new terminal text.
 
 **Recent analyses** keeps the eight most recent completed conversations in this tab’s memory. **Clear recent analyses** clears that list. Closing the tab discards the current conversation and the list.

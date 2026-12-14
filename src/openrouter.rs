@@ -22,6 +22,54 @@ pub const MAX_INPUT: usize = 16 * 1024;
 const MAX_KEY: usize = 512;
 const MAX_CATALOG_MODELS: usize = 512;
 
+/// The source is independent of the editable text. Keep the existing JSON
+/// string representation of command captures in protected local histories.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum Attachment {
+    Command(String),
+    Viewport { viewport: String },
+}
+
+impl Attachment {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Command(_) => "Attached command output",
+            Self::Viewport { .. } => "Attached pane snapshot",
+        }
+    }
+
+    fn source(&self) -> &'static str {
+        match self {
+            Self::Command(_) => "a completed command",
+            Self::Viewport { .. } => {
+                "the visible rows of the original pane at capture time. This may include prompts, multiple commands or a partial live display"
+            }
+        }
+    }
+
+    pub fn text_mut(&mut self) -> &mut String {
+        match self {
+            Self::Command(text) | Self::Viewport { viewport: text } => text,
+        }
+    }
+
+    pub fn normalized(mut self) -> Self {
+        *self.text_mut() = self.replace("\r\n", "\n").replace('\r', "\n");
+        self
+    }
+}
+
+impl std::ops::Deref for Attachment {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        match self {
+            Self::Command(text) | Self::Viewport { viewport: text } => text,
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Task {
     WebChat,
@@ -392,22 +440,26 @@ impl Review {
 
     pub fn conversation<'a>(
         mut self,
-        history: impl IntoIterator<Item = (&'a str, Option<&'a str>, &'a str)>,
+        history: impl IntoIterator<Item = (&'a str, Option<&'a Attachment>, &'a str)>,
         question: &str,
-        attachment: Option<&str>,
+        attachment: Option<&Attachment>,
     ) -> Result<Self> {
         let mut bytes = self.bytes();
-        let add_evidence = |turns: &mut Vec<(&'static str, String)>, text: &str| -> Result<usize> {
-            ensure!(
-                !text.trim().is_empty() && text.len() <= MAX_INPUT,
-                "Include between 1 byte and 16 KiB of additional output or remove it"
-            );
-            let content =
-                format!("Additional quoted terminal evidence from a completed command\n{text}");
-            let bytes = content.len();
-            turns.push(("user", content));
-            Ok(bytes)
-        };
+        let add_evidence =
+            |turns: &mut Vec<(&'static str, String)>, text: &Attachment| -> Result<usize> {
+                ensure!(
+                    !text.trim().is_empty() && text.len() <= MAX_INPUT,
+                    "Include between 1 byte and 16 KiB of additional output or remove it"
+                );
+                let content = format!(
+                    "Additional quoted terminal evidence from {}\n{}",
+                    text.source(),
+                    &**text
+                );
+                let bytes = content.len();
+                turns.push(("user", content));
+                Ok(bytes)
+            };
         for (i, (prompt, extra, answer)) in history.into_iter().enumerate() {
             ensure!(
                 i < 12,
@@ -768,10 +820,16 @@ mod tests {
             .conversation(
                 [
                     ("", None, "First reply"),
-                    ("Did it help?", Some("old result"), "Check again"),
+                    (
+                        "Did it help?",
+                        Some(&Attachment::Command("old result".into())),
+                        "Check again",
+                    ),
                 ],
                 "And now?",
-                Some("new result [redacted]"),
+                Some(&Attachment::Viewport {
+                    viewport: "new result [redacted]".into(),
+                }),
             )
             .unwrap();
         let payload: Value = serde_json::from_slice(&follow.body().unwrap()).unwrap();
@@ -786,6 +844,18 @@ mod tests {
         assert_eq!(messages[4]["content"], "Did it help?");
         assert_eq!(messages[5]["content"], "Check again");
         assert!(
+            messages[3]["content"]
+                .as_str()
+                .unwrap()
+                .contains("completed command")
+        );
+        assert!(
+            messages[6]["content"]
+                .as_str()
+                .unwrap()
+                .contains("visible rows of the original pane")
+        );
+        assert!(
             messages[6]["content"]
                 .as_str()
                 .unwrap()
@@ -799,7 +869,11 @@ mod tests {
         );
         assert!(
             make()
-                .conversation([("", None, "answer")], "why?", Some("  "))
+                .conversation(
+                    [("", None, "answer")],
+                    "why?",
+                    Some(&Attachment::Command("  ".into()))
+                )
                 .is_err()
         );
         assert!(
@@ -807,7 +881,9 @@ mod tests {
                 .conversation(
                     [("", None, "answer")],
                     "why?",
-                    Some(&"x".repeat(MAX_INPUT + 1))
+                    Some(&Attachment::Viewport {
+                        viewport: "x".repeat(MAX_INPUT + 1)
+                    })
                 )
                 .is_err()
         );

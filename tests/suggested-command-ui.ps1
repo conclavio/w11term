@@ -155,6 +155,34 @@ try {
     $null = Wait-Until 'the full reply restores normal follow-ups' {
         (Find-Element 'Continuation received') -and !(Find-Element 'Review continuation' $button)
     }
+    Set-Field 'Ask a follow-up' 'What changed in the pane?'
+    Click 'Review follow-up'
+    $null = Wait-Until 'review prior to fresh capture' { Find-Element 'Send reviewed request' $button }
+    $snapshot = 'Attach visible text from the original pane'
+    Click $snapshot
+    $null = Wait-Until 'fresh visible rows from SSH clear approval and leave concealed cells out' {
+        $field = Find-Element $preview $edit
+        if ($field) {
+            $text = $field.GetCurrentPattern($value).Current.Value
+            $text.Contains('check-three$') -and $text.Contains('baseline private-argument') -and
+                $text -notmatch 'hidden-canary|PS ' -and !(Find-Element 'Send reviewed request' $button) -and
+                !(Find-Element 'Include command line' $button) -and !(Find-Element $snapshot $button)
+        }
+    }
+    Click ('Redact text' + [char]0x2026)
+    Set-Field 'Text to redact' 'private-argument'
+    Click 'Replace all'
+    $null = Wait-Until 'only edited visible text is staged' {
+        (Find-Element $preview $edit).GetCurrentPattern($value).Current.Value.Contains('baseline [redacted]')
+    }
+    Click 'Done redacting'
+    Click 'Review follow-up'
+    $null = Wait-Until 'snapshot approval' { Find-Element 'Send reviewed request' $button }
+    [IO.File]::WriteAllText((Join-Path $State 'viewport-approved'), 'approved')
+    Click 'Send reviewed request'
+    $null = Wait-Until 'the reply retains its snapshot label' {
+        (Find-Element 'Snapshot received') -and (Find-Element 'Attached pane snapshot')
+    }
 } finally {
     Close-FixtureApp $app
 }

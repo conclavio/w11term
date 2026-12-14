@@ -589,13 +589,13 @@ mod tests {
         page.task = Some(Task::Viewport);
         page.pane = Some((70123, 87456));
         page.command = Some(Zeroizing::new("private-command".into()));
-        page.attachment = Some("pending-output".into());
+        page.attachment = Some(Attachment::Command("pending-output".into()));
         page.question = "unsent-question".into();
         page.evidence = "approved\rtext".into();
         assert!(page.completed().is_none());
         page.turns.push(Turn {
             question: "What changed?".into(),
-            attachment: Some("reviewed-output".into()),
+            attachment: Some(Attachment::Command("reviewed-output".into())),
             reply: Reply {
                 text: "answer".into(),
                 model: None,

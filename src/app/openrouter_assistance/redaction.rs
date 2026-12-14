@@ -28,7 +28,13 @@ impl PageState {
         if matches!(edit, Edit::Toggle) {
             self.redaction = self.redaction.is_none().then(Editor::default);
         } else if let Some(editor) = &mut self.redaction {
-            editor.update(self.attachment.as_mut().unwrap_or(&mut self.evidence), edit);
+            editor.update(
+                self.attachment
+                    .as_mut()
+                    .map(Attachment::text_mut)
+                    .unwrap_or(&mut self.evidence),
+                edit,
+            );
         }
     }
 }

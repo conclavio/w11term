@@ -1,6 +1,6 @@
 //! Named, opt-in copies of completed analysis. No draft, credential, approval,
 //! connection identifier or provider routing setting is part of this format.
-use super::{MAX_INPUT, Reply, Task, read_small};
+use super::{Attachment, MAX_INPUT, Reply, Task, read_small};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -17,7 +17,7 @@ const MAX_BYTES: usize = 8 * 1024 * 1024;
 #[derive(Deserialize, Serialize)]
 pub struct Exchange {
     pub question: String,
-    pub attachment: Option<String>,
+    pub attachment: Option<Attachment>,
     pub reply: Reply,
 }
 
@@ -185,7 +185,7 @@ mod tests {
                 },
                 Exchange {
                     question: "Now?".into(),
-                    attachment: Some("evidence [redacted]".into()),
+                    attachment: Some(Attachment::Command("evidence [redacted]".into())),
                     reply: Reply {
                         truncated: true,
                         text: "Second reply".into(),
@@ -195,6 +195,23 @@ mod tests {
                 },
             ],
         }
+    }
+
+    #[test]
+    fn old_command_strings_and_new_pane_snapshots_keep_their_sources() -> Result<()> {
+        let mut data = serde_json::to_value(sample())?;
+        assert_eq!(data["turns"][1]["attachment"], "evidence [redacted]");
+        let legacy: Transcript = serde_json::from_value(data.clone())?;
+        assert!(matches!(
+            legacy.turns[1].attachment,
+            Some(Attachment::Command(_))
+        ));
+        data["turns"][1]["attachment"] = serde_json::json!({"viewport":"rows\nstill changing"});
+        let restored: Transcript = serde_json::from_value(data.clone())?;
+        let snapshot = restored.turns[1].attachment.as_ref().unwrap();
+        assert_eq!(snapshot.label(), "Attached pane snapshot");
+        assert_eq!(serde_json::to_value(restored)?, data);
+        Ok(())
     }
 
     #[test]
