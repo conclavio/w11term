@@ -158,6 +158,16 @@ impl PageState {
                 );
             }
         }
+        let mut original = View::empty();
+        for target in self.output_citations(id, app) {
+            add(
+                format!("output line {}", target.number),
+                ctx.callback(move |_| message(Action::InspectOutput(target))),
+            );
+            if self.output_focus == Some(target) && self.expanded.contains(&Section::Citations) {
+                original = target.view(app, ctx);
+            }
+        }
         if buttons.is_empty() {
             return;
         }
@@ -170,6 +180,7 @@ impl PageState {
                 SlotView::new(ExpanderSlot::Content, StackPanel::new().spacing(4.0).children((
                     TextBlock::new().text("Inspect original lines locally, including any text removed before sending.").text_wrapping(TextWrapping::Wrap),
                     StackPanel::new().keyed_children(buttons),
+                    original,
                 ))),
             ])));
     }

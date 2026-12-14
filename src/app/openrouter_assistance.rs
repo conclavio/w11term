@@ -20,6 +20,7 @@ mod library;
 mod logs;
 mod models;
 mod opinion;
+mod output;
 mod performance;
 mod recent;
 mod redaction;
@@ -65,6 +66,7 @@ pub enum Action {
     AttachLog(logs::Target),
     TrimLog(TabId, logs::Trim),
     InspectLog(logs::Citation),
+    InspectOutput(output::Target),
     Opinion(TabId, opinion::Action),
     Context(TabId, context::Action),
     Suggestion(TabId, suggestion::Action),
@@ -225,6 +227,7 @@ enum Evidence {
     Command {
         pane: (u64, u64),
         source: Option<TabId>,
+        capture: output::Source,
         text: String,
         command: Option<Zeroizing<String>>,
     },
@@ -369,6 +372,8 @@ pub(super) struct PageState {
     library: library::Panel,
     report: std::sync::Weak<TriageReport>,
     log_source: Option<u64>,
+    output_source: Option<output::Source>,
+    output_focus: Option<output::Target>,
     log_trim_menu: RefCell<Option<logs::TrimMenu>>,
     pane: Option<(u64, u64)>,
     reviewed_prompt: Option<w11term::events::PromptToken>,
@@ -597,7 +602,7 @@ impl TerminalApp {
         &mut self,
         target: FollowUpTarget,
         entry: &wezterm_term::CompletedCommand,
-        text: Option<String>,
+        text: Option<command_history::Excerpt>,
         ctx: &ComponentContext<Self>,
     ) -> bool {
         let conversation = target.conversation;
@@ -628,11 +633,13 @@ impl TerminalApp {
         &mut self,
         source: Option<TabId>,
         pane: (u64, u64),
-        text: String,
-        command: Option<&str>,
+        excerpt: command_history::Excerpt,
+        entry: &wezterm_term::CompletedCommand,
         ctx: &ComponentContext<Self>,
     ) {
-        let command = command
+        let command = entry
+            .command
+            .as_deref()
             .filter(|s| !s.trim().is_empty())
             .map(|s| Zeroizing::new(display_safe(s)));
         self.show_openrouter(
@@ -640,7 +647,8 @@ impl TerminalApp {
             Evidence::Command {
                 pane,
                 source,
-                text,
+                capture: output::Source::new(entry.id, excerpt.offsets),
+                text: excerpt.text,
                 command,
             },
             ctx,
@@ -813,9 +821,13 @@ impl TerminalApp {
                 None
             }
             Evidence::Command {
-                source, command, ..
+                source,
+                command,
+                capture,
+                ..
             } => {
                 page.command = command.take();
+                page.output_source = Some(capture.clone());
                 *source
             }
             Evidence::FromTab { source, .. } => Some(*source),
@@ -933,6 +945,10 @@ impl TerminalApp {
             }
             Action::InspectLog(target) => {
                 self.inspect_log_citation(*target, ctx);
+                return;
+            }
+            Action::InspectOutput(target) => {
+                self.inspect_command_citation(*target);
                 return;
             }
             Action::AttachLog(target) => {
@@ -1074,7 +1090,7 @@ impl TerminalApp {
                         None,
                         (target.pane, target.connection),
                         text,
-                        last.command.as_deref(),
+                        last,
                         ctx,
                     );
                 } else {
@@ -1344,9 +1360,9 @@ impl PageState {
     fn attach_output(
         &mut self,
         entry: &wezterm_term::CompletedCommand,
-        text: Option<String>,
+        text: Option<command_history::Excerpt>,
     ) -> bool {
-        let Some(text) = text else {
+        let Some(command_history::Excerpt { text, .. }) = text else {
             return false;
         };
         self.review = None;

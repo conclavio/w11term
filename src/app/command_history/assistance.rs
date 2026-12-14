@@ -9,40 +9,123 @@ use w11term::openrouter::MAX_INPUT;
 
 const GAP: &str = "\n[… output omitted …]\n";
 
-/// Only the exit status and output enter the draft. In particular, command
-/// arguments, directory reports and connection labels may contain credentials.
-pub(super) fn excerpt(output: &str, status: &str, hit: Option<Range<usize>>) -> String {
-    let mut text = format!("Completed command · {status}\nCaptured output\n");
-    let budget = MAX_INPUT - text.len();
-    if output.len() <= budget {
-        let safe = display_safe(output);
-        if safe.len() <= budget {
-            text.push_str(&safe);
-            return text;
+/// The numbered rows are editable. Their byte offsets into the immutable
+/// capture stay local and never form part of the request.
+#[derive(Default)]
+pub(in crate::app) struct Excerpt {
+    pub(in crate::app) text: String,
+    pub(in crate::app) offsets: std::collections::BTreeMap<usize, usize>,
+}
+
+// Number hard breaks like the matching-line browser. Skip omitted content
+// without allocating a line index proportional to the size of the capture.
+fn rows_from(output: &str, start: usize) -> impl Iterator<Item = (usize, usize, &str)> {
+    super::matching_lines::records(output)
+        .enumerate()
+        .filter_map(move |(i, (offset, line))| {
+            let skip = start.saturating_sub(offset);
+            if skip > 0 && skip == line.len() {
+                return None;
+            }
+            Some((i + 1, offset + skip, line.get(skip..)?))
+        })
+}
+
+fn forward(output: &str, start: usize, capacity: usize) -> (Excerpt, bool) {
+    let mut result = Excerpt::default();
+    for (number, offset, line) in rows_from(output, start) {
+        let label = format!("{number}: ");
+        let left = capacity.saturating_sub(result.text.len() + label.len());
+        if left == 0 {
+            return (result, false);
+        }
+        let safe = display_safe(clip(line, left));
+        let visible = clip(&safe, left);
+        if !visible.is_empty() || line.is_empty() {
+            result.offsets.insert(number, offset);
+            result.text.push_str(&label);
+            result.text.push_str(visible);
+        }
+        if line.len() > left || visible.len() < safe.len() {
+            return (result, false);
+        }
+        // Preserve the final line break only if present in the capture.
+        if offset + line.len() < output.len() {
+            if result.text.len() == capacity {
+                return (result, false);
+            }
+            result.text.push('\n');
         }
     }
+    (result, true)
+}
 
-    // Process a bounded neighborhood even for a 1 MiB capture. If the user
-    // searched output, prioritize that location before the command's tail.
-    let focus = hit.map_or(0, |r| r.start.min(output.len()));
-    let start = output.ceil_char_boundary(focus.saturating_sub(384));
-    if start > 0 {
-        text.push_str(GAP);
+fn append_tail(result: &mut Excerpt, output: &str, capacity: usize) {
+    let start = output.ceil_char_boundary(output.len().saturating_sub(capacity));
+    let rows = rows_from(output, start).collect::<Vec<_>>();
+    let mut tail = Vec::new();
+    let mut left = capacity;
+    for (number, offset, line) in rows.into_iter().rev() {
+        let label = format!("{number}: ");
+        let newline = if offset + line.len() < output.len() {
+            "\n"
+        } else {
+            ""
+        };
+        let room = left.saturating_sub(label.len() + newline.len());
+        if room == 0 {
+            break;
+        }
+        let safe = display_safe(line);
+        let cut = safe.ceil_char_boundary(safe.len().saturating_sub(room));
+        if cut < safe.len() || line.is_empty() {
+            let row = format!("{label}{}{newline}", &safe[cut..]);
+            left -= row.len();
+            result.offsets.entry(number).or_insert(offset);
+            tail.push(row);
+        }
+        if cut > 0 {
+            break;
+        }
     }
-    let rest = &output[start..];
-    let budget = MAX_INPUT - text.len();
-    let first = display_safe(clip(rest, budget));
-    if rest.len() <= budget && first.len() <= budget {
-        text.push_str(&first);
-        return text;
+    result.text.extend(tail.into_iter().rev());
+}
+
+/// Include only status and numbered output. Prioritize the search neighborhood
+/// and the final rows if numbering or escaping takes us over the input limit.
+pub(super) fn excerpt(output: &str, status: &str, hit: Option<Range<usize>>) -> Excerpt {
+    let mut header = format!("Completed command · {status}\nCaptured output\n");
+    let mut capacity = MAX_INPUT - header.len();
+    let focus = hit.map_or(0, |r| output.floor_char_boundary(r.start.min(output.len())));
+    let (mut result, mut complete) = forward(output, 0, capacity);
+    if !complete {
+        let start = output.ceil_char_boundary(focus.saturating_sub(384));
+        if start > 0 {
+            header.push_str(GAP);
+            capacity -= GAP.len();
+            (result, complete) = forward(output, start, capacity);
+        }
+        if !complete {
+            let half = (capacity - GAP.len()) / 2;
+            result = forward(output, start, half).0;
+            result.text.push_str(GAP);
+            append_tail(&mut result, output, half);
+        }
     }
-    let half = (budget - GAP.len()) / 2;
-    let end = rest.ceil_char_boundary(rest.len().saturating_sub(half));
-    let last = display_safe(&rest[end..]);
-    text.push_str(clip(&first, half));
-    text.push_str(GAP);
-    text.push_str(&last[last.ceil_char_boundary(last.len().saturating_sub(half))..]);
-    text
+    // A long matching row can still fit in the request but exceed the
+    // inline source viewer. Keep the original hit in the local window.
+    if focus > 0
+        && let Some(offset) = result
+            .offsets
+            .values_mut()
+            .rev()
+            .find(|offset| **offset <= focus)
+        && !output[*offset..focus].contains(['\r', '\n'])
+    {
+        *offset = focus;
+    }
+    result.text.insert_str(0, &header);
+    result
 }
 
 // The unaligned fallback shows source sections that can still contain common
@@ -194,9 +277,35 @@ mod tests {
     fn short_output_is_complete_even_with_a_late_search_match() {
         let output = format!("{}\r\nproblem", "ok ".repeat(500));
         assert_eq!(
-            excerpt(&output, "status unknown", Some(1502..1509)),
-            format!("Completed command · status unknown\nCaptured output\n{output}")
+            excerpt(&output, "status unknown", Some(1502..1509)).text,
+            format!(
+                "Completed command · status unknown\nCaptured output\n1: {}\n2: problem",
+                "ok ".repeat(500)
+            )
         );
+    }
+
+    #[test]
+    fn numbering_links_only_real_rows_across_mixed_breaks_and_omissions() {
+        let mut output = String::from("first\r\n\r\nthird\rfourth\n");
+        let first = excerpt(&output, "exit 0", None);
+        assert!(first.text.ends_with("1: first\n2: \n3: third\n4: fourth\n"));
+        assert_eq!(
+            first.offsets.into_values().collect::<Vec<_>>(),
+            [0, 7, 9, 15]
+        );
+        output.push_str(&"other\n".repeat(9000));
+        output.push_str(&"x".repeat(4096));
+        let hit = output.len();
+        output.push_str("needle\n");
+        output.push_str(&"later\r\n".repeat(5000));
+        output.push_str("final error");
+        let draft = excerpt(&output, "exit 3", Some(hit..hit + 6));
+        assert!(draft.text.len() <= MAX_INPUT);
+        assert_eq!(draft.offsets[&9005], hit);
+        assert!(!draft.offsets.contains_key(&12000));
+        assert_eq!(&output[draft.offsets[&14006]..], "final error");
+        assert!(draft.text.ends_with("14006: final error"));
     }
 
     #[test]
@@ -207,7 +316,7 @@ mod tests {
         output.push_str(&"🦀".repeat(20_000));
         output.push_str("last line");
         for search in [None, Some(hit..hit + 8)] {
-            let text = excerpt(&output, "exit 2", search.clone());
+            let text = excerpt(&output, "exit 2", search.clone()).text;
             assert!(text.len() <= MAX_INPUT);
             assert_eq!(text.contains("first line"), search.is_none());
             assert_eq!(text.contains("relevant message"), search.is_some());
@@ -223,7 +332,7 @@ mod tests {
     fn late_hits_and_invisible_formatting_cannot_push_the_tail_over_budget() {
         let output = format!("{}\nlast error", "\u{202e}".repeat(4000));
         for hit in [None, Some(output.len() - 5..output.len())] {
-            let text = excerpt(&output, "exit 3", hit);
+            let text = excerpt(&output, "exit 3", hit).text;
             assert!(text.contains(GAP));
             assert!(text.contains("\\u{202e}"));
             assert!(text.ends_with("last error"));

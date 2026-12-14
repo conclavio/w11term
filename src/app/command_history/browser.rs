@@ -118,7 +118,7 @@ impl Browser {
 
     // Use the exact bounded row previews that are on screen. Neither the
     // original output nor the potentially sensitive query is needed here.
-    fn excerpt(&self, status: &str) -> Option<String> {
+    fn excerpt(&self, status: &str) -> Option<Excerpt> {
         let mut text = format!(
             "Completed command · {status}\n{}\nFiltered output excerpts with original line numbers. Other lines are omitted. Whitespace is condensed, backslashes are escaped and ellipses may mark shortened text.",
             self.page_label()
@@ -126,7 +126,14 @@ impl Browser {
         for row in &self.rows {
             let _ = write!(text, "\n{}: {}", row.line, row.excerpt);
         }
-        (text.len() <= w11term::openrouter::MAX_INPUT).then_some(text)
+        (text.len() <= w11term::openrouter::MAX_INPUT).then(|| Excerpt {
+            text,
+            offsets: self
+                .rows
+                .iter()
+                .map(|row| (row.line, row.range.start))
+                .collect(),
+        })
     }
 
     pub(super) fn review_button(
@@ -303,13 +310,7 @@ impl TerminalApp {
                     self.attach_to_follow_up(target, entry, Some(text), ctx);
                 }
             } else {
-                self.review_command_output(
-                    Some(id),
-                    (pane, link.generation),
-                    text,
-                    entry.command.as_deref(),
-                    ctx,
-                );
+                self.review_command_output(Some(id), (pane, link.generation), text, entry, ctx);
             }
             return;
         }
@@ -359,7 +360,7 @@ mod tests {
             range: start..start + 5,
         };
         let page = scan(&text, LINK, offer, Some(1), false, || false).unwrap();
-        let draft = page.excerpt("exit 17").unwrap();
+        let draft = page.excerpt("exit 17").unwrap().text;
         assert!(draft.starts_with("Completed command · exit 17\nMatching lines 33–35 of 35\n"));
         assert!(
             draft.ends_with(
@@ -384,7 +385,7 @@ mod tests {
             range: start..start + 3,
         };
         let page = scan(&text, LINK, offer, None, false, || false).unwrap();
-        let draft = page.excerpt("status unknown").unwrap();
+        let draft = page.excerpt("status unknown").unwrap().text;
         assert!(draft.len() < w11term::openrouter::MAX_INPUT);
         assert_eq!(draft.matches('雪').count(), PAGE_SIZE);
         assert!(

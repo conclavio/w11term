@@ -362,10 +362,12 @@ fn serve(listener: TcpListener, directory: &Path) {
             } else if index == 11 {
                 assert_eq!(
                     text,
-                    "Completed command · exit 17\nCaptured output\nprobe failed         end\nshared context\n"
+                    "Completed command · exit 17\nCaptured output\n1: probe failed         end\n2: [redacted]\n"
                 );
                 let prompt = request["messages"][0]["content"].as_str().unwrap();
                 assert!(prompt.contains("completed shell command"));
+                assert!(prompt.contains("[output:N]"));
+                assert!(!request.to_string().contains("shared context"));
                 assert!(prompt.contains("quoted terminal evidence"));
             } else if index == 12 {
                 assert_eq!(
@@ -520,7 +522,7 @@ fn serve(listener: TcpListener, directory: &Path) {
             ),
             11 => (
                 "200 OK",
-                json!({"choices": [{"message": {"content": "reviewed the completed command"}}]}),
+                json!({"choices": [{"message": {"content": "reviewed the completed command\n\n[output:2] [output:3] [output:1] [output:2]"}}]}),
             ),
             13 => (
                 "200 OK",

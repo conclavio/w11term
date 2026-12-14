@@ -8,6 +8,7 @@ use w11term::terminal::Snapshot;
 use wezterm_term::CompletedCommand;
 
 mod assistance;
+pub(super) use assistance::Excerpt;
 mod browser;
 mod compare;
 mod matching_lines;
@@ -677,11 +678,12 @@ pub(super) fn can_analyze(entry: &CompletedCommand) -> bool {
 pub(super) fn analysis_excerpt(
     entry: &CompletedCommand,
     hit: Option<Range<usize>>,
-) -> Option<String> {
+) -> Option<Excerpt> {
     let output = entry.output.as_ref().ok()?;
     if output.trim().is_empty() {
-        return entry.exit_code.map(|code| {
-            format!("Completed command · exit {code}\nNo visible output was captured.")
+        return entry.exit_code.map(|code| Excerpt {
+            text: format!("Completed command · exit {code}\nNo visible output was captured."),
+            ..Default::default()
         });
     }
     Some(assistance::excerpt(output, &command_status(entry), hit))
@@ -1434,7 +1436,7 @@ impl TerminalApp {
                         Some(id),
                         (pane, frame.connection_generation),
                         text,
-                        entry.command.as_deref(),
+                        entry,
                         ctx,
                     );
                 } else {
@@ -2308,7 +2310,7 @@ mod tests {
             entry.output = Ok(output.into());
             assert!(can_analyze(&entry));
             assert_eq!(
-                analysis_excerpt(&entry, None).unwrap(),
+                analysis_excerpt(&entry, None).unwrap().text,
                 format!("Completed command · exit {code}\nNo visible output was captured.")
             );
         }
@@ -2322,6 +2324,7 @@ mod tests {
         assert!(
             analysis_excerpt(&entry, None)
                 .unwrap()
+                .text
                 .contains("status unknown")
         );
     }

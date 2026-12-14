@@ -189,11 +189,36 @@ function Review-CommandOutput {
         }
     }
     Confirm-NoRequest 11
+    Click ('Redact text' + [char]0x2026)
+    Set-Field 'Text to redact' 'shared context'
+    Click 'Replace all'
+    $null = Wait-Until 'numbering survives local redaction' {
+        (Find-Element $preview $edit).GetCurrentPattern($value).Current.Value.Contains('2: [redacted]')
+    }
     Click 'Review OpenRouter request'
     $null = Wait-Until 'the command review is ready' { Find-Element 'Send reviewed request' $button }
     Confirm-NoRequest 11
     Click 'Send reviewed request'
-    $null = Wait-Until 'command explanation appears' { Find-Element 'reviewed the completed command' }
+    $null = Wait-Until 'command explanation has verified references and a follow-up editor' {
+        (Find-Element 'Cited evidence') -and (Find-Element 'Ask a follow-up' $edit)
+    }
+    Set-Field 'Ask a follow-up' 'Keep this question'
+    Set-NativeExpansion 'Cited evidence' $true
+    $null = Wait-Until 'only supplied command lines become links' {
+        (Find-Element 'Inspect output line 2' $button) -and (Find-Element 'Inspect output line 1' $button) -and
+            !(Find-Element 'Inspect output line 3' $button) -and (Find-Element ('Cited evidence ' + [char]0xb7 + ' 2'))
+    }
+    Click 'Inspect output line 2'
+    $null = Wait-Until 'original row and context open locally without disturbing the next draft' {
+        (Find-Element ('Original output ' + [char]0xb7 + ' line 2')) -and
+            (Read-NativeDocumentText (Find-Element 'Original command output')) -like '*1  probe failed*end*2  shared context*' -and
+            (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -ceq 'Keep this question' -and
+            !(Find-Element 'Send reviewed request' $button)
+    }
+    Click 'Hide original output'
+    $null = Wait-Until 'the unredacted original closes' { !(Find-Element 'Original command output') }
+    Set-Field 'Ask a follow-up' ''
+    Confirm-NoRequest 12
     Click 'Back to command history'
     $null = Wait-Until 'return restores the selected command and filter' {
         (Find-Element $entry $button) -and
