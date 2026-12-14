@@ -3,8 +3,8 @@
 use super::*;
 
 mod citations;
-pub use citations::Citation;
 pub(super) use citations::Source;
+pub use citations::{Citation, ProcessCitation};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Target {

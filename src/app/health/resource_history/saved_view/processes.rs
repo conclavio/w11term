@@ -2,6 +2,7 @@
 use super::*;
 use process_peaks::{Peaks, Ranking};
 
+mod citation;
 mod compare;
 mod review;
 use review::Aliases;

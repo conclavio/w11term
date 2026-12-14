@@ -26,6 +26,12 @@ impl Aliases {
         format!("P{}", self.0[&(pid, started)])
     }
 
+    pub(super) fn resolve(&self, number: usize) -> Option<(u32, u64)> {
+        self.0
+            .iter()
+            .find_map(|(&identity, &id)| (id == number).then_some(identity))
+    }
+
     pub(super) fn local(&self, pid: u32, started: u64, label: &str) -> String {
         if self.0.is_empty() {
             label.to_owned()

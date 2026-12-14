@@ -3,6 +3,9 @@
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 
+mod processes;
+pub use processes::ProcessCitation;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Citation {
     tab: TabId,
@@ -16,6 +19,7 @@ pub struct Citation {
 pub(in crate::app::openrouter_assistance) struct Source {
     selection: health::IntervalReview,
     offsets: BTreeSet<u64>,
+    processes: processes::Rows,
 }
 
 impl Source {
@@ -25,6 +29,7 @@ impl Source {
     ) -> Self {
         Self {
             selection,
+            processes: processes::Rows::from_text(selection, text),
             offsets: text
                 .split(['\r', '\n'])
                 .filter_map(reviewed_offset)
@@ -37,6 +42,7 @@ impl Source {
     pub(in crate::app::openrouter_assistance) fn retain_reviewed(&mut self, text: &str) {
         let approved = Self::new(self.selection, text);
         self.offsets.retain(|age| approved.offsets.contains(age));
+        self.processes.retain_reviewed(&approved.processes);
     }
 }
 

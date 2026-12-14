@@ -584,6 +584,42 @@ fn serve(listener: TcpListener, directory: &Path) {
     }
 }
 
+pub(super) fn peak_process_reply(state: &Path) -> std::thread::JoinHandle<()> {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    fs::write(
+        state.join("port"),
+        listener.local_addr().unwrap().port().to_string(),
+    )
+    .unwrap();
+    let approval = state.join("approved");
+    std::thread::spawn(move || {
+        let (mut client, _) = listener.accept().unwrap();
+        assert!(approval.is_file(), "Unapproved process review");
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let (method, _, body) = receive(&mut client);
+        assert_eq!(method, "POST /api/v1/chat/completions HTTP/1.1");
+        let request: Value = serde_json::from_slice(&body).unwrap();
+        let prompt = request["messages"][0]["content"].as_str().unwrap();
+        assert!(prompt.contains("[process:P1]"));
+        let evidence = request["messages"][1]["content"].as_str().unwrap();
+        assert!(evidence.contains("P1 · Before 160.0% · After 10.0%"));
+        assert!(evidence.contains("P1 · Before 3.0 MiB · After 2.0 MiB"));
+        for secret in [
+            "starter",
+            "private-peak",
+            "after-load",
+            "PID 42",
+            "palette-ssh",
+        ] {
+            assert!(!request.to_string().contains(secret));
+        }
+        let reply=json!({"choices":[{"message":{"content":"Review [process:P1] [process:P1] [process:P01] [process:P2]"}}]}).to_string();
+        write!(client,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len()).unwrap();
+    })
+}
+
 fn receive(client: &mut TcpStream) -> (String, String, Vec<u8>) {
     let mut request = BufReader::new(client);
     let mut method = String::new();

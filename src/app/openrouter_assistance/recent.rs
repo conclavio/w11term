@@ -218,6 +218,7 @@ impl PageState {
         self.find = None;
         self.link_commands = false;
         self.output_focus = None;
+        self.process_focus = None;
         self.opinion = None;
         self.suggestion = None;
         self.picker = None;

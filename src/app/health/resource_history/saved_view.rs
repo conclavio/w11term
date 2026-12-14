@@ -390,6 +390,18 @@ pub fn review_offset(age: u64) -> String {
 }
 
 impl IntervalReview {
+    pub(in crate::app) fn includes_processes(self) -> bool {
+        self.processes
+    }
+
+    #[cfg(test)]
+    pub(in crate::app) fn with_processes(self) -> Self {
+        Self {
+            processes: true,
+            ..self
+        }
+    }
+
     #[cfg(test)]
     pub(in crate::app) fn for_core(core: u32) -> Self {
         Self {

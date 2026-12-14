@@ -134,6 +134,7 @@ impl PageState {
             ));
         };
         let interval_log = self.linked_interval_log(app);
+        let mut original = View::empty();
         if self.task == Some(Task::LogEntry) || interval_log {
             for citation in self.log_citations(id, app) {
                 add(
@@ -149,6 +150,17 @@ impl PageState {
                 );
             }
         } else if self.task == Some(Task::HealthInterval) {
+            for citation in self.process_citations(id, app) {
+                add(
+                    format!("process P{}", citation.number),
+                    ctx.callback(move |_| message(Action::InspectProcess(citation))),
+                );
+                if self.process_focus == Some(citation)
+                    && self.expanded.contains(&Section::Citations)
+                {
+                    original = citation.view(self, app);
+                }
+            }
             for (citation, label) in self.interval_citations(id, app) {
                 add(
                     format!("interval · {label}"),
@@ -173,7 +185,6 @@ impl PageState {
                 );
             }
         }
-        let mut original = View::empty();
         for target in self.output_citations(id, app) {
             add(
                 target.label(),
@@ -192,7 +203,7 @@ impl PageState {
         } else if self.task == Some(Task::CpuProfile) {
             "Zoom to the original call path. The local graph includes names you may have redacted."
         } else if self.task == Some(Task::HealthInterval) {
-            "Open the interval with its most recently shared charts. Your current baseline stays pinned. The local view includes readings omitted from the request."
+            "Inspect original readings locally, including details omitted from the request. Process links show names and PIDs here. Interval links keep your current baseline pinned."
         } else {
             "Inspect original lines locally, including any text removed before sending."
         };

@@ -75,6 +75,7 @@ pub enum Action {
     AttachInterval(health_interval::Target),
     RestoreInterval(health_interval::Target),
     InspectInterval(health_interval::Citation),
+    InspectProcess(health_interval::ProcessCitation),
     AttachLog(logs::Target),
     AttachFromIntervalLog(logs::Target),
     RelativeLogTime(logs::RelativeTime),
@@ -433,6 +434,7 @@ pub(super) struct PageState {
     last_result: u32,
     staged_output: Option<CapturedOutput>,
     output_focus: Option<output::Target>,
+    process_focus: Option<health_interval::ProcessCitation>,
     log_trim_menu: RefCell<Option<logs::TrimMenu>>,
     refresh_menu: RefCell<Option<(TabId, u64, Menu)>>,
     pane: Option<(u64, u64)>,
@@ -1137,6 +1139,10 @@ impl TerminalApp {
             }
             Action::InspectInterval(citation) => {
                 self.inspect_interval_citation(*citation);
+                return;
+            }
+            Action::InspectProcess(citation) => {
+                self.inspect_process_citation(*citation);
                 return;
             }
             Action::AttachInterval(target) => {

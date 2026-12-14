@@ -1,6 +1,11 @@
 param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+. (Join-Path $PSScriptRoot 'support/analysis.ps1')
+$edit = [System.Windows.Automation.ControlType]::Edit
+$value = [System.Windows.Automation.ValuePattern]::Pattern
+$providerKey = 'sk-or-v1-w11term-fixture'
+$env:W11TERM_OPENROUTER_FIXTURE_PORT = [IO.File]::ReadAllText((Join-Path $State 'port'))
 $fixture = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
 $dot = ' ' + [char]0xb7 + ' '
 function Write-Reading($time, $user, $idle, $free, $ticks, $name, $rss) {
@@ -92,6 +97,26 @@ try {
     $null = Wait-Until 'clearing the pin restores the latest ranking' {
         (Find-Element 'after-load') -and !(Find-Element 'CPU by process')
     }
+    Set-MaskedKey
+    Click 'Save OpenRouter key'
+    $null = Wait-Until 'protected fixture key saved' { Find-Element 'OpenRouter API key saved' }
+    Set-Field 'OpenRouter model ID' 'fixture/model'
+    Click 'Review OpenRouter request'
+    $null = Wait-Until 'review ready' { Find-Element 'Send reviewed request' $button }
+    [IO.File]::WriteAllText((Join-Path $State 'approved'), 'yes')
+    Click 'Send reviewed request'
+    $null = Wait-Until 'only one valid process reference' { Find-Element "Cited evidence${dot}1" }
+    Set-NativeExpansion 'Cited evidence' $true
+    Click 'Inspect process P1'
+    $null = Wait-Until 'process link shows original readings without moving the current pin' {
+        (Find-Element "Local process P1${dot}PID 42") -and
+            (Find-Element "CPU${dot}160.0%${dot}private-peak") -and
+            (Find-Element "RSS${dot}2.0 MiB${dot}after-load") -and
+            (Find-Element 'Use interval as baseline' $button) -and
+            !(Find-Element 'Inspect process P2' $button)
+    }
+    Click 'Inspect process P1'
+    $null = Wait-Until 'close the local process readings' { !(Find-Element "Local process P1${dot}PID 42") }
 } catch {
     throw "$_ at $($_.ScriptStackTrace)"
 } finally { Close-FixtureApp $app }

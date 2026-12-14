@@ -535,7 +535,9 @@ async fn native_ssh_health_peak_processes_follow_the_selected_interval() {
     }
     let state = tempfile::tempdir().unwrap();
     fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
+    let provider = openrouter_ui::peak_process_reply(state.path());
     drive_mixed_gui("ssh-health-peak-processes-ui.ps1", &ssh, state.path());
+    provider.join().unwrap();
     assert_eq!(accepted.load(Ordering::Relaxed), 1);
     let trace = fs::read_to_string(root.join("health-trace")).unwrap();
     assert!(trace.contains("process-probe ") && !trace.contains("process-details "));
