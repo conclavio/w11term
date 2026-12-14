@@ -1087,7 +1087,32 @@ try {
     Confirm-NoRequest 16
     Click 'Send reviewed request'
     $null = Wait-Until 'continued the same analysis after restarting' { Find-Element 'saved results summarized' }
+    Set-Field 'Ask a follow-up' 'unsent-on-update'
+    $beforeUpdate = [Convert]::ToBase64String([IO.File]::ReadAllBytes($library))
+    $save = 'Save analysis' + [char]0x2026
+    Click $save
+    $null = Wait-Until 'the review identifies the existing local copy and one additional reply' {
+        ((Get-NativeTextLabels) -like 'Add 1 reply to *Retry investigation*') -and (Find-Element 'Update saved copy' $button)
+    }
+    Click ('Save as' + [char]0x2026)
+    $null = Wait-Until 'a new local name or remote export remains available' {
+        (Find-Element 'Analysis name' $edit) -and (Find-Element 'Save protected copy' $button)
+    }
+    Click 'Cancel'
+    if ($beforeUpdate -cne [Convert]::ToBase64String([IO.File]::ReadAllBytes($library))) { throw 'Cancellation changed the stored copy' }
+    Click $save
+    Click 'Update saved copy'
+    $null = Wait-Until 'a local update preserves the unsent question' {
+        (Find-Element 'Saved analysis updated on this PC') -and
+            (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -ceq 'unsent-on-update'
+    }
+    Confirm-NoRequest 17
     Click 'Saved analyses'
+    Click 'Preview saved analysis Retry investigation'
+    $null = Wait-Until 'the reopened copy has four replies under the original name' {
+        (Find-Element 'Reply 4 of 4') -and (Find-Element 'saved results summarized')
+    }
+    Click 'Back to results'
     Click 'Delete saved analysis Retry investigation'
     Click 'Cancel'
     Click 'Delete saved analysis Retry investigation'

@@ -14,7 +14,7 @@ const MAGIC: &[u8] = b"W11TERM-ANALYSES-1\n";
 const LIMIT: usize = 32;
 const MAX_BYTES: usize = 8 * 1024 * 1024;
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, Serialize, PartialEq, Eq)]
 pub struct Exchange {
     pub question: String,
     pub attachment: Option<Attachment>,
@@ -36,6 +36,96 @@ pub struct Entry {
     pub transcript: Transcript,
 }
 
+/// A handle to a particular revision of a local copy. Never serialized.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Origin {
+    id: u64,
+    replies: usize,
+}
+
+impl Entry {
+    pub fn origin(&self) -> Origin {
+        Origin {
+            id: self.id,
+            replies: self.transcript.turns.len(),
+        }
+    }
+}
+
+impl Origin {
+    pub fn has_more(self, replies: usize) -> bool {
+        self.replies < replies
+    }
+
+    pub fn review(self, transcript: Transcript) -> Result<Continuation> {
+        self.prepare(&path()?, transcript)
+    }
+
+    fn prepare(self, path: &Path, transcript: Transcript) -> Result<Continuation> {
+        let items = load(path)?;
+        let index = self.check(&items, &transcript)?;
+        Ok(Continuation {
+            original: self,
+            title: items[index].title.clone(),
+            transcript,
+        })
+    }
+
+    fn check(self, items: &[Entry], data: &Transcript) -> Result<usize> {
+        let index = items.iter().position(|entry| entry.origin() == self)
+            .context("The saved copy changed or was deleted. Save under a new name or reopen the latest copy.")?;
+        let stored = &items[index].transcript;
+        ensure!(
+            self.has_more(data.turns.len())
+                && data.task == stored.task
+                && data.evidence == stored.evidence
+                && data.turns.starts_with(&stored.turns),
+            "This conversation differs from the saved copy. Choose a new name to keep both."
+        );
+        Ok(index)
+    }
+}
+
+/// The exact completed conversation shown for local update. Check the prefix
+/// again under the file lock when the operator approves it.
+pub struct Continuation {
+    original: Origin,
+    title: String,
+    transcript: Transcript,
+}
+
+impl Continuation {
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+    pub fn additional_replies(&self) -> usize {
+        self.transcript.turns.len() - self.original.replies
+    }
+
+    pub fn commit(self) -> Result<Origin> {
+        self.apply(&path()?)
+    }
+
+    fn apply(self, path: &Path) -> Result<Origin> {
+        let items = update(path, |items| {
+            let index = self.original.check(items, &self.transcript)?;
+            ensure!(
+                items[index].title == self.title,
+                "The saved name changed. Reopen the latest copy."
+            );
+            let mut entry = items.remove(index);
+            // Rotate the revision so a stale delete or second update cannot
+            // operate on a version the other window has never seen.
+            entry.id = rand::random();
+            entry.transcript = self.transcript;
+            entry.saved_at = chrono::Utc::now().timestamp();
+            items.insert(0, entry);
+            Ok(())
+        })?;
+        Ok(items[0].origin())
+    }
+}
+
 fn path() -> Result<PathBuf> {
     Ok(crate::keys::data_dir()?.join("openrouter-analyses.dpapi"))
 }
@@ -45,6 +135,10 @@ pub fn list() -> Result<Vec<Entry>> {
 }
 
 pub fn save(title: String, transcript: Transcript) -> Result<()> {
+    save_with_origin(title, transcript).map(drop)
+}
+
+pub fn save_with_origin(title: String, transcript: Transcript) -> Result<Origin> {
     insert(&path()?, title, transcript)
 }
 
@@ -134,8 +228,8 @@ fn update(path: &Path, edit: impl FnOnce(&mut Vec<Entry>) -> Result<()>) -> Resu
     })
 }
 
-fn insert(path: &Path, title: String, transcript: Transcript) -> Result<()> {
-    update(path, |items| {
+fn insert(path: &Path, title: String, transcript: Transcript) -> Result<Origin> {
+    let items = update(path, |items| {
         let title = title.trim().to_owned();
         ensure!(
             !items.iter().any(|e| e.title.eq_ignore_ascii_case(&title)),
@@ -152,7 +246,7 @@ fn insert(path: &Path, title: String, transcript: Transcript) -> Result<()> {
         );
         Ok(())
     })?;
-    Ok(())
+    Ok(items[0].origin())
 }
 
 fn delete(path: &Path, id: u64) -> Result<Vec<Entry>> {
@@ -168,6 +262,92 @@ fn delete(path: &Path, id: u64) -> Result<Vec<Entry>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn continued() -> Transcript {
+        let mut data = sample();
+        data.turns.push(Exchange {
+            question: "one more".into(),
+            attachment: None,
+            reply: Reply {
+                text: "new private answer".into(),
+                model: Some("m".into()),
+                truncated: false,
+                usage: None,
+            },
+        });
+        data
+    }
+
+    #[test]
+    fn update_appends_only_to_an_unchanged_prefix_and_invalidates_stale_deletes() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("append.dpapi");
+        let first = insert(&path, "Original".into(), sample())?;
+        assert!(first.prepare(&path, sample()).is_err());
+        for alter in [
+            (|data: &mut Transcript| data.evidence.push('!')) as fn(&mut Transcript),
+            |data| data.turns[0].question.push('!'),
+            |data| data.turns[0].reply.text.push('!'),
+            |data| data.turns[1].attachment = None,
+            |data| data.turns.swap(0, 1),
+        ] {
+            let mut branch = continued();
+            alter(&mut branch);
+            assert!(first.prepare(&path, branch).is_err());
+        }
+        let reviewed = first.prepare(&path, continued())?;
+        let stale = first.prepare(&path, continued())?;
+        assert_eq!(reviewed.title(), "Original");
+        assert_eq!(reviewed.additional_replies(), 1);
+        insert(&path, "Concurrent".into(), sample())?;
+        let new = reviewed.apply(&path)?;
+        assert_ne!(new.id, first.id);
+        assert_eq!(new.replies, 3);
+        let bytes = std::fs::read(&path)?;
+        assert!(!bytes.windows(18).any(|s| s == b"new private answer"));
+        assert!(stale.apply(&path).is_err());
+        assert!(delete(&path, first.id).is_err());
+        assert_eq!(std::fs::read(&path)?, bytes);
+        let items = load(&path)?;
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].title, "Original");
+        assert_eq!(items[0].origin(), new);
+        assert_eq!(
+            items[0].transcript.turns[2].reply.text,
+            "new private answer"
+        );
+        assert_eq!(items[1].title, "Concurrent");
+        Ok(())
+    }
+
+    #[test]
+    fn an_update_works_at_capacity_and_never_recreates_a_removed_entry() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("full.dpapi");
+        let first = insert(&path, "Original".into(), sample())?;
+        let plan = first.prepare(&path, continued())?;
+        update(&path, |items| {
+            for id in 1..LIMIT {
+                items.push(Entry {
+                    id: first.id.wrapping_add(id as u64),
+                    title: format!("Item {id}"),
+                    saved_at: 0,
+                    transcript: sample(),
+                });
+            }
+            Ok(())
+        })?;
+        let next = plan.apply(&path)?;
+        assert_eq!(load(&path)?.len(), LIMIT);
+        let mut data = continued();
+        data.turns.push(sample().turns.remove(0));
+        let stale = next.prepare(&path, data)?;
+        delete(&path, next.id)?;
+        insert(&path, "Original".into(), sample())?;
+        assert!(stale.apply(&path).is_err());
+        assert_eq!(load(&path)?[0].transcript.turns.len(), 2);
+        Ok(())
+    }
+
     fn sample() -> Transcript {
         Transcript {
             task: Task::Viewport,

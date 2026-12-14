@@ -24,7 +24,7 @@ pub const MAX_HISTORY: usize = 12;
 const MAX_KEY: usize = 512;
 const MAX_CATALOG_MODELS: usize = 512;
 
-#[derive(Clone, Copy, Serialize, Deserialize)]
+#[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum SavedPart {
     Input,
@@ -34,7 +34,7 @@ pub enum SavedPart {
 
 /// The source is independent of the editable text. Keep the existing JSON
 /// string representation of command captures in protected local histories.
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
 pub enum Attachment {
     Command(String),
@@ -749,14 +749,14 @@ impl Review {
     }
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Usage {
     pub prompt_tokens: Option<u64>,
     pub completion_tokens: Option<u64>,
     pub total_tokens: Option<u64>,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Reply {
     pub truncated: bool,
     pub text: String,

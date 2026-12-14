@@ -395,6 +395,7 @@ pub(super) struct PageState {
     web: Option<Box<webui::Panel>>,
     expanded: std::collections::BTreeSet<Section>,
     library: library::Panel,
+    saved_origin: Option<openrouter::saved::Origin>,
     report: std::sync::Weak<TriageReport>,
     log_source: Option<u64>,
     output_source: Option<output::Source>,

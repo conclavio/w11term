@@ -20,6 +20,10 @@ pub(super) enum Panel {
         detail: Option<Detail>,
     },
     Name(String),
+    Update {
+        plan: Box<saved::Continuation>,
+        ticket: Arc<()>,
+    },
     Export {
         upload: Box<Upload>,
         ticket: Arc<()>,
@@ -31,6 +35,8 @@ pub enum Action {
     Name,
     Title(String),
     Save,
+    Append(Arc<()>),
+    SaveAs,
     ReviewExport,
     Create(Arc<()>),
     Filter(String),
@@ -49,7 +55,9 @@ pub enum Action {
 pub enum Change {
     Reviewed(Box<Upload>),
     Created(String),
-    Saved,
+    Saved(saved::Origin),
+    Offer(Box<saved::Continuation>),
+    Updated(saved::Origin),
     Loaded(Vec<Entry>),
     Deleted(Vec<Entry>),
 }
@@ -137,6 +145,7 @@ impl PageState {
         self.source_tab = None;
         self.pane = None;
         self.question.clear();
+        self.saved_origin = Some(entry.origin());
         let transcript = entry.transcript;
         self.task = Some(transcript.task);
         self.evidence = transcript.evidence.replace('\n', "\r");
@@ -182,7 +191,19 @@ impl PageState {
                 self.library = Panel::Closed;
                 self.status = Some(format!("Created a new Open WebUI chat on {name}"));
             }
-            Change::Saved => {
+            Change::Offer(plan) => {
+                self.library = Panel::Update {
+                    plan,
+                    ticket: Arc::new(()),
+                };
+            }
+            Change::Updated(origin) => {
+                self.saved_origin = Some(origin);
+                self.library = Panel::Closed;
+                self.status = Some("Saved analysis updated on this PC".into());
+            }
+            Change::Saved(origin) => {
+                self.saved_origin = Some(origin);
                 self.library = Panel::Closed;
                 self.status = Some("Analysis saved for this Windows user".into());
             }
@@ -223,6 +244,32 @@ impl PageState {
                 self.review = None;
                 self.status = None;
                 self.library = Panel::Name(String::new());
+                if let Some(origin) = self
+                    .saved_origin
+                    .filter(|origin| origin.has_more(self.turns.len()))
+                    && let Some(data) = self.completed()
+                {
+                    let (ticket, _) = self.begin("Checking the saved copy…", false);
+                    run(ctx, id, ticket, move |_| {
+                        Ok(Outcome::Library(Change::Offer(Box::new(
+                            origin.review(data)?,
+                        ))))
+                    });
+                }
+            }
+            (Panel::Update { ticket, .. }, Action::Append(key)) if Arc::ptr_eq(ticket, &key) => {
+                let Panel::Update { plan, .. } = std::mem::take(&mut self.library) else {
+                    return;
+                };
+                self.library = Panel::Name(String::new());
+                let (ticket, _) = self.begin("Updating the saved copy…", false);
+                run(ctx, id, ticket, move |_| {
+                    Ok(Outcome::Library(Change::Updated(plan.commit()?)))
+                });
+            }
+            (Panel::Update { .. }, Action::SaveAs) => {
+                self.library = Panel::Name(String::new());
+                self.status = None;
             }
             (Panel::Name(name), Action::Title(value)) if *name != value => {
                 *name = value;
@@ -261,8 +308,9 @@ impl PageState {
                 let Some(data) = self.completed() else { return };
                 let (ticket, _) = self.begin("Saving analysis…", false);
                 run(ctx, id, ticket, move |_| {
-                    saved::save(title, data)?;
-                    Ok(Outcome::Library(Change::Saved))
+                    Ok(Outcome::Library(Change::Saved(saved::save_with_origin(
+                        title, data,
+                    )?)))
                 });
             }
             (
@@ -388,6 +436,7 @@ impl PageState {
         };
         let heading = match self.library {
             Panel::Name(_) => "Save analysis",
+            Panel::Update { .. } => "Update saved analysis",
             Panel::Export { .. } => "Review Open WebUI copy",
             _ => SAVED,
         };
@@ -419,6 +468,41 @@ impl PageState {
                         button("Back",true,||Action::Cancel),
                     ))),
                 ]);
+            }
+            Panel::Update { plan, ticket } => {
+                let count = plan.additional_replies();
+                let replies = if count == 1 {
+                    "1 reply".to_owned()
+                } else {
+                    format!("{count} replies")
+                };
+                let ticket = ticket.clone();
+                fields.push(line(
+                    "title",
+                    format!(
+                        "Add {replies} to “{}”",
+                        approval_text_preview(plan.title(), 96)
+                    ),
+                ));
+                fields.push(line("details", "This adds completed questions, attachments and replies to your Windows-protected copy on this PC. Unsent edits stay in this tab. Choose Save as… to keep both copies or create a new Open WebUI chat."));
+                fields.push(KeyedView::new(
+                    "actions",
+                    StackPanel::new()
+                        .orientation(Orientation::Horizontal)
+                        .spacing(8.0)
+                        .children((
+                            Button::new()
+                                .is_enabled(idle)
+                                .on_click(
+                                    ctx.callback(move |_| {
+                                        event(id, Action::Append(ticket.clone()))
+                                    }),
+                                )
+                                .content("Update saved copy"),
+                            button("Save as…", true, || Action::SaveAs),
+                            button("Cancel", true, || Action::Cancel),
+                        )),
+                ));
             }
             Panel::Name(title) => {
                 fields.push(line("details","Save a Windows-protected copy of the reviewed input, questions, attachments and replies on this PC. Unsent edits stay out of the copy."));
@@ -824,12 +908,15 @@ mod tests {
             saved_at: 0,
             transcript,
         });
+        let origin = page.saved_origin.unwrap();
+        assert!(!origin.has_more(page.turns.len()) && origin.has_more(2));
         assert_eq!(page.evidence, "approved\rtext");
         assert_eq!(page.turns[0].attachment.as_deref(), Some("reviewed-output"));
         assert!(page.question.is_empty() && page.attachment.is_none());
         assert!(page.command.is_none() && page.review.is_none());
         assert!(page.pane.is_none() && page.source_tab.is_none());
         page.resume(page.sequence);
+        assert!(page.saved_origin.is_none());
         assert_eq!(page.pane, Some((70123, 87456)));
         assert_eq!(page.question, "unsent-question");
         assert_eq!(page.draft_text(), "pending-output");
@@ -838,5 +925,7 @@ mod tests {
             serde_json::to_string(&page.completed().unwrap()).unwrap(),
             encoded
         );
+        page.resume(page.sequence);
+        assert_eq!(page.saved_origin, Some(origin));
     }
 }

@@ -4653,7 +4653,11 @@ To explore a different explanation, expand **Earlier replies** and choose **Bran
 
 **Save analysis…** creates a named copy that survives closing the tab and restarting w11term. The copy contains the reviewed input, questions, approved attachments and replies, including any command lines you chose to send. It excludes unsent drafts, redaction undo data, connection identifiers, API credentials and send approvals. Treat visible text as sensitive even after masking. Saving is optional and never automatic.
 
-Open **More → OpenRouter → Saved OpenRouter analyses**, or choose **Saved analyses** in the tab. Filter by title, question or model using command palette syntax. Opening a copy leaves your edited draft in **Recent analyses**. You can read it offline. Continuing uses your current model and privacy settings and requires a fresh review. Saved copies have no live terminal attached. Save under a new name to keep later replies.
+Open **More → OpenRouter → Saved OpenRouter analyses**, or choose **Saved analyses** in the tab. Filter by title, question or model using command palette syntax. Opening a copy leaves your edited draft in **Recent analyses**. You can read it offline. Continuing uses your current model and privacy settings and requires a fresh review. Saved copies have no live terminal attached.
+
+To keep new replies in the same copy, choose **Save analysis…** again. Check the title and number of new replies, then choose **Update saved copy**. The updated conversation moves to the top of the local list. Unsent edits stay in the tab. This works even at the 32-copy limit, subject to the 8 MiB library limit. Nothing is posted to Open WebUI.
+
+**Save as…** keeps the original and lets you name another copy or review a new Open WebUI chat. If the original messages changed, another window updated the copy or someone deleted it, w11term leaves the stored data alone. Save under a new name or reopen the latest version.
 
 Turn on **Search transcript text** to look for a literal phrase in the saved input, questions, attachments and replies. Matching ignores case. Each result shows a short excerpt from the latest matching exchange, or from the original input. Searches run locally while the library is open. Turn it off to return to the usual title, question and model search.
 
@@ -4737,7 +4741,7 @@ To compare a past chat with your current analysis, open **Saved analyses → Ope
 
 ### Save a new chat on Open WebUI
 
-Under a completed reply choose **Save analysis…** and give the copy a name. **Save protected copy** still writes only to this PC. To create a chat on the configured server instead, choose **Review Open WebUI copy…**. Your Open WebUI key must have permission to create chats.
+Under a completed reply choose **Save analysis…** and give the copy a name. If the update screen appears, choose **Save as…** first. **Save protected copy** still writes only to this PC. To create a chat on the configured server instead, choose **Review Open WebUI copy…**. Your Open WebUI key must have permission to create chats.
 
 The review shows the server URL, name, completed questions, evidence, attachments, answers and reported model IDs. Submitted command lines and arguments can appear in this text. Check it carefully. Unsent drafts, alternate paths, undo buffers, provider keys and pane identifiers stay out of the transcript. The copy includes new message IDs and timestamps for the time of export. Message text is limited to 512 KiB.
 

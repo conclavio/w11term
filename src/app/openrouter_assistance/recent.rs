@@ -86,6 +86,7 @@ pub enum Change {
 
 pub(super) struct Analysis {
     pub(super) destination: provider::Destination,
+    saved_origin: Option<openrouter::saved::Origin>,
     report: std::sync::Weak<TriageReport>,
     log_source: Option<u64>,
     output_source: Option<output::Source>,
@@ -189,6 +190,7 @@ impl PageState {
             }
         });
         self.archive_with(draft);
+        self.saved_origin = None;
         self.report = Default::default();
         self.log_source = None;
         self.output_source = None;
@@ -226,6 +228,7 @@ impl PageState {
             0,
             Analysis {
                 destination: provider::Destination::capture(self),
+                saved_origin: self.saved_origin,
                 report: self.report.clone(),
                 log_source: self.log_source,
                 output_source: self.output_source.clone(),
@@ -253,6 +256,7 @@ impl PageState {
         let saved = self.recent.remove(index);
         self.switch_away();
         saved.destination.restore(self);
+        self.saved_origin = saved.saved_origin;
         self.task = Some(saved.task);
         self.pane = saved.pane;
         self.linked = saved.linked;
