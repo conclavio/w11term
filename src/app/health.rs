@@ -175,6 +175,7 @@ struct Rankings {
 pub(super) struct Panel {
     pub(super) open: bool,
     saved: Option<saved::ViewState>,
+    sftp_review: Option<Box<inventory::SftpReview>>,
     log_inspection: Option<saved::ViewState>,
     pinned_saved_log: Option<Connection>,
     log_comparison_origin: Option<log_comparison::Origin>,
@@ -272,6 +273,7 @@ impl Panel {
         }
         self.open = false;
         self.saved = None;
+        self.sftp_review = None;
         self.log_inspection = None;
         self.pinned_saved_log = None;
         self.log_comparison_origin = None;
@@ -1156,7 +1158,13 @@ impl TerminalApp {
         }
         // Analysis can browse a paused document, but must never poll the
         // source connection or switch the document to another active pane.
-        if self.reviewing_live_log() {
+        if self.health.sftp_review.is_some() {
+            if !self.reviewing_local_log() {
+                self.close_health();
+            }
+            return;
+        }
+        if self.reviewing_local_log() {
             if !self.health.connection.is_some_and(|source| {
                 self.history_log_session(source.pane, source.generation)
                     .is_some()
@@ -1293,8 +1301,8 @@ impl TerminalApp {
         if let Some(saved) = &health.saved {
             return saved.view(self, ctx);
         }
-        if self.reviewing_live_log()
-            && let Some(view) = self.live_log_review_view(ctx)
+        if self.reviewing_local_log()
+            && let Some(view) = self.local_log_review_view(ctx)
         {
             return view;
         }

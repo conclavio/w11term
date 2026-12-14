@@ -39,6 +39,7 @@ pub enum Action {
     OpenMatchResult(usize),
     Save(LogSaveKind),
     CopyEntry,
+    ReviewEntry(Arc<Page>, NonZeroUsize, TimestampFormat),
     ExportWriting(LogSaveKind, Arc<()>),
     ExportFinished(Option<String>),
     LineInput(String),
@@ -73,6 +74,17 @@ struct Snapshot {
     index: Arc<Mutex<Index>>,
     stats: Stats,
     version: LogVersion,
+}
+
+/// Only the local, already indexed capture crosses into the analysis tab.
+/// Its preview is retired before another follow poll can append to the index.
+pub(in crate::app) struct ReviewCapture {
+    pub(in crate::app) path: String,
+    pub(in crate::app) index: Arc<Mutex<Index>>,
+    pub(in crate::app) stats: Stats,
+    pub(in crate::app) page: Arc<Page>,
+    pub(in crate::app) number: NonZeroUsize,
+    pub(in crate::app) timestamps: TimestampFormat,
 }
 
 pub struct ListedMatches {
@@ -779,6 +791,37 @@ impl Document {
         Some((NonZeroUsize::new(line + 1)?, text))
     }
 
+    pub(super) fn review_capture(
+        &mut self,
+        page: Arc<Page>,
+        number: NonZeroUsize,
+        timestamps: TimestampFormat,
+        busy: bool,
+    ) -> Option<ReviewCapture> {
+        if !Arc::ptr_eq(&page, self.page.as_ref()?)
+            || self.copyable_entry()?.0 != number
+            || self.timestamps != timestamps
+            || self.saving.is_some()
+        {
+            return None;
+        }
+        if busy {
+            self.status =
+                Some("Wait for the current OpenRouter request to finish, then try again.".into());
+            self.view.take();
+            return None;
+        }
+        let snapshot = self.snapshot.as_ref()?;
+        Some(ReviewCapture {
+            path: self.path.clone(),
+            index: snapshot.index.clone(),
+            stats: snapshot.stats,
+            page,
+            number,
+            timestamps,
+        })
+    }
+
     pub(super) fn copy_entry(&mut self, endpoint: &str) {
         if let Some((number, text)) = self.copyable_entry() {
             let text = self.timestamps.for_line(text);
@@ -836,6 +879,9 @@ impl Document {
                     let button = match action {
                         Action::Back => Button::new().automation_name("Back in log"),
                         Action::Forward => Button::new().automation_name("Forward in log"),
+                        Action::ReviewEntry(..) => {
+                            Button::new().automation_name(log_text::REVIEW_ENTRY)
+                        }
                         _ => Button::new(),
                     };
                     button
@@ -1109,6 +1155,19 @@ impl Document {
                                                 },
                                                 true,
                                                 Action::CopyEntry,
+                                            ),
+                                        ),
+                                        KeyedView::new(
+                                            "explain",
+                                            // Modal content cannot host Reactor tooltips.
+                                            button(
+                                                "Explain…",
+                                                self.saving.is_none(),
+                                                Action::ReviewEntry(
+                                                    page.clone(),
+                                                    line,
+                                                    self.timestamps,
+                                                ),
                                             ),
                                         ),
                                         KeyedView::new(
@@ -1593,6 +1652,44 @@ mod tests {
                 "tail": digest,
             }))?,
         })
+    }
+
+    #[test]
+    fn only_the_still_highlighted_paused_sftp_page_can_be_reviewed() -> Result<()> {
+        let cancel = TransferCancel::default();
+        let snapshot = log_snapshot(&cancel)?;
+        let page = Arc::new(snapshot.index.lock().unwrap().page(0, Some(0), &cancel)?);
+        let other = Arc::new(snapshot.index.lock().unwrap().page(0, Some(0), &cancel)?);
+        let (mut doc, _) = Document::open("test.log".into(), LogStart::Page(None));
+        doc.page = Some(page.clone());
+        doc.snapshot = Some(snapshot);
+        doc.selected_line = Some(0);
+        doc.working = false;
+        let number = NonZeroUsize::MIN;
+        let clock = doc.timestamps;
+        let capture = |doc: &mut Document| doc.review_capture(page.clone(), number, clock, false);
+        assert!(doc.review_capture(other, number, clock, false).is_none());
+        assert!(
+            doc.review_capture(page.clone(), number, clock, true)
+                .is_none()
+        );
+        assert!(doc.status.as_deref().unwrap().contains("OpenRouter"));
+        doc.following = true;
+        assert!(capture(&mut doc).is_none());
+        doc.following = false;
+        doc.show_match_list = true;
+        assert!(capture(&mut doc).is_none());
+        doc.show_match_list = false;
+        doc.selected_line = None;
+        assert!(capture(&mut doc).is_none());
+        doc.selected_line = Some(0);
+        let frozen = capture(&mut doc).unwrap();
+        drop(doc);
+        assert_eq!(
+            frozen.index.lock().unwrap().page(0, None, &cancel)?.lines,
+            ["ready"]
+        );
+        Ok(())
     }
 
     #[test]

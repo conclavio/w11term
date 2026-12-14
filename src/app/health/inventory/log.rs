@@ -9,6 +9,7 @@ use w11term::sftp::TransferCancel;
 use w11term::ssh::health::{LogFollowState, RecentLogSnapshot};
 
 mod assistance;
+pub(in crate::app::health) use assistance::SftpReview;
 mod bookmark_report;
 mod bookmarks;
 mod disk;
@@ -1679,10 +1680,11 @@ impl Document {
 
 impl crate::app::health::Panel {
     fn searchable_log(&self) -> Option<&Document> {
-        let document = match &self.saved {
-            Some(saved::ViewState::Log(state)) => state.document()?,
-            Some(_) => return None,
-            None => self.inventory.as_ref()?.log.as_ref()?,
+        let document = match (&self.saved, &self.sftp_review) {
+            (Some(saved::ViewState::Log(state)), _) => state.document()?,
+            (Some(_), _) => return None,
+            (None, Some(source)) => &source.document,
+            (None, None) => self.inventory.as_ref()?.log.as_ref()?,
         };
         (self.open && document.can_search()).then_some(document)
     }

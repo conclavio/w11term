@@ -1,5 +1,49 @@
 use super::*;
+use crate::app::file_drawer::log_document::ReviewCapture;
 use log_text::ReviewTarget;
+
+pub(in crate::app::health) struct SftpReview {
+    pub(super) document: Document,
+    endpoint: String,
+    path: String,
+}
+
+impl SftpReview {
+    fn new(endpoint: String, capture: ReviewCapture) -> Self {
+        let snapshot = disk::Snapshot::from_sftp(&capture);
+        let mut document = Document::new(Snapshot {
+            lines: Lines::Indexed(Arc::new(snapshot)),
+            first: 0,
+            shortened: capture.page.selection_clipped,
+            from_follow: false,
+        });
+        let line = capture.number.get() - 1;
+        document.timestamps = capture.timestamps;
+        document.selected_line = Some(line);
+        if capture.page.matched == Some(line) {
+            document.paused_hit = capture.page.focus_byte.map(|byte| Hit { line, byte });
+        }
+        Self {
+            document,
+            endpoint,
+            path: capture.path,
+        }
+    }
+
+    pub(super) fn copy_entry(&mut self, visit: &Arc<()>) {
+        self.document
+            .copy_entry(visit, &self.endpoint, &format!("SFTP {}", self.path), None);
+    }
+
+    pub(in crate::app::health::inventory) fn update(
+        &mut self,
+        visit: &Arc<()>,
+        action: Action,
+        ctx: &ComponentContext<TerminalApp>,
+    ) {
+        self.document.update(visit, action, ctx);
+    }
+}
 
 impl Document {
     pub(super) fn review_target(&self, line: usize) -> ReviewTarget {
@@ -29,6 +73,22 @@ impl Document {
 }
 
 impl TerminalApp {
+    pub(in crate::app) fn review_sftp_log(
+        &mut self,
+        endpoint: String,
+        capture: ReviewCapture,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let line = capture.number.get() - 1;
+        let source = SftpReview::new(endpoint, capture);
+        let target = source.document.review_target(line);
+        let visit = source.document.visit();
+        self.close_health();
+        self.health.open = true;
+        self.health.sftp_review = Some(Box::new(source));
+        self.review_health_log_entry(&visit, target, ctx);
+    }
+
     pub(in crate::app::health::inventory) fn review_health_log_entry(
         &mut self,
         visit: &Arc<()>,
@@ -94,6 +154,7 @@ impl TerminalApp {
                 let (header, _) = state.export_source()?;
                 ("Saved SSH Health log", Some(header.clock))
             }
+            None if self.health.sftp_review.is_some() => ("SFTP log snapshot", None),
             None => {
                 let connection = self.health.connection?;
                 self.history_log_session(connection.pane, connection.generation)?;
@@ -115,7 +176,7 @@ impl TerminalApp {
         document.review_excerpt(&document.visit, target, source, clock)
     }
 
-    pub(in crate::app::health) fn reviewing_live_log(&self) -> bool {
+    pub(in crate::app::health) fn reviewing_local_log(&self) -> bool {
         self.health.saved.is_none()
             && self
                 .health
@@ -123,18 +184,23 @@ impl TerminalApp {
                 .is_some_and(|doc| self.reviewing_log(doc.search_id))
     }
 
-    pub(in crate::app::health) fn live_log_review_view(
+    pub(in crate::app::health) fn local_log_review_view(
         &self,
         ctx: &ViewContext<Self>,
     ) -> Option<View> {
         let doc = self.health.searchable_log()?;
+        let title = if self.health.sftp_review.is_some() {
+            "SFTP log snapshot"
+        } else {
+            "SSH log snapshot"
+        };
         let content = doc.view("SSH log", "Empty log", false, false, ctx);
         Some(
             Grid::new()
                 .rows([GridLength::Auto, GridLength::STAR])
                 .children((
                     Border::new().margin(10.0).content(diagnostics::header(
-                        "SSH log snapshot",
+                        title,
                         "Close source log",
                         ctx.callback(|_| Message::Health(crate::app::health::Action::Close)),
                         ctx,
@@ -154,6 +220,58 @@ impl TerminalApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_sftp_position_keeps_its_visible_neighbors_in_the_smaller_sidebar() -> anyhow::Result<()>
+    {
+        use crate::app::log_index::{Index, PAGE_LINES as FILE_ROWS};
+        use std::{io::Write, sync::Mutex};
+        let mut file = tempfile::tempfile()?;
+        for n in 1..=100 {
+            writeln!(file, "event {n}")?;
+        }
+        let cancel = TransferCancel::default();
+        let index = Index::build(Arc::new(file), &cancel)?;
+        let stats = index.stats();
+        let index = Arc::new(Mutex::new(index));
+        for first in [0, FILE_ROWS, 96] {
+            let page = Arc::new(index.lock().unwrap().page(first, None, &cancel)?);
+            for offset in 0..page.lines.len() {
+                let n = first + offset + 1;
+                let source = SftpReview::new(
+                    "local".into(),
+                    ReviewCapture {
+                        index: index.clone(),
+                        stats,
+                        page: page.clone(),
+                        timestamps: TimestampFormat::Server,
+                        path: "private.log".into(),
+                        number: NonZeroUsize::new(n).unwrap(),
+                    },
+                );
+                let doc = source.document;
+                let excerpt = doc
+                    .review_excerpt(
+                        &doc.visit,
+                        doc.review_target(n - 1),
+                        "SFTP log snapshot",
+                        "Original",
+                    )
+                    .unwrap();
+                let expected =
+                    (first + 1).max(n.saturating_sub(3))..=(first + page.lines.len()).min(n + 3);
+                let actual: Vec<_> = excerpt
+                    .lines()
+                    .filter_map(|l| {
+                        l.split_once(": event ")
+                            .map(|(id, _)| id.parse::<usize>().unwrap())
+                    })
+                    .collect();
+                assert_eq!(actual, expected.collect::<Vec<_>>());
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn excerpt_respects_retention_page_edges_and_stale_clicks() {

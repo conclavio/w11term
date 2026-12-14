@@ -4219,6 +4219,8 @@ impl TerminalApp {
             return;
         };
         let visible = self.tabs.active_id() == Some(id);
+        let review_busy = matches!(&action, Log(_, _, _, log_document::Action::ReviewEntry(..)))
+            && self.openrouter_busy();
         let selected_document = match &action {
             OpenFilePath(_, generation, DocumentView::File | DocumentView::Log) if visible => {
                 self.selected_document_location(id, *generation)
@@ -4418,6 +4420,7 @@ impl TerminalApp {
         let mut outcome = TransferOutcome::Failed;
         let mut dotfile_excerpt = None;
         let mut log_export = None;
+        let mut log_review = None;
         let mut live_check = None;
         let result = (|| -> Result<()> {
             match action {
@@ -4697,6 +4700,26 @@ impl TerminalApp {
                 PreviewSnapshotSaved(_, generation, serial, result) => {
                     if generation == files.generation {
                         files.finish_preview_snapshot(serial, result);
+                    }
+                }
+                Log(
+                    _,
+                    generation,
+                    serial,
+                    log_document::Action::ReviewEntry(page, number, timestamps),
+                ) => {
+                    if generation == files.generation
+                        && may_open_dialog
+                        && !self.health.open
+                        && let Some(connection) = session.ssh_connection_at(generation)
+                        && let Some(capture) =
+                            files.take_log_review(serial, page, number, timestamps, review_busy)
+                    {
+                        let (host, user, port, _) = connection.verified_endpoint();
+                        log_review = Some((
+                            w11term::diagnostic_text::ssh_endpoint(user, host, port),
+                            capture,
+                        ));
                     }
                 }
                 Log(_, generation, serial, log_document::Action::CopyEntry)
@@ -6040,6 +6063,9 @@ impl TerminalApp {
                 text,
                 context,
             );
+        }
+        if let Some((endpoint, capture)) = log_review {
+            self.review_sftp_log(endpoint, capture, context);
         }
         if let Some((generation, serial, kind, capture)) = log_export {
             let wake = self.ui_wake.clone();

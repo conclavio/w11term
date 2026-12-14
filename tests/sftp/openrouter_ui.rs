@@ -3,6 +3,8 @@ use super::{Source, drive_mixed_gui, fixture_connections};
 mod interval_analysis;
 #[path = "log_analysis.rs"]
 mod log_analysis;
+#[path = "sftp_log_analysis.rs"]
+mod sftp_log_analysis;
 #[path = "streamed_analysis.rs"]
 mod streamed_analysis;
 #[path = "suggested_command.rs"]

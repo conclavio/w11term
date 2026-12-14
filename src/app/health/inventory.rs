@@ -49,6 +49,7 @@ mod service_details;
 mod service_runs;
 mod timers;
 pub(super) use history::{range_caption, range_label};
+pub(super) use log::SftpReview;
 pub(super) use log::offline as saved_log;
 use w11term::ssh::health::log_snapshot::{
     KERNEL_JOURNAL_SOURCE as KERNEL_JOURNAL, SYSTEM_JOURNAL_SOURCE as SYSTEM_JOURNAL,
@@ -2994,7 +2995,7 @@ impl TerminalApp {
         if !self.health.open {
             return;
         }
-        if self.reviewing_live_log() && !matches!(action, Action::Finished(..)) {
+        if self.reviewing_local_log() && !matches!(action, Action::Finished(..)) {
             // The analysis sidebar owns local navigation only. Do not forward
             // delayed inventory actions or resume a remote follow from here.
             if let Action::Document(visit, action) = action {
@@ -3004,7 +3005,9 @@ impl TerminalApp {
                         self.review_health_log_entry(&visit, target, ctx)
                     }
                     _ => {
-                        if let Some(log) =
+                        if let Some(source) = &mut self.health.sftp_review {
+                            source.update(&visit, action, ctx);
+                        } else if let Some(log) =
                             self.health.inventory.as_mut().and_then(|b| b.log.as_mut())
                         {
                             log.update(&visit, action, ctx);

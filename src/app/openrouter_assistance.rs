@@ -678,6 +678,13 @@ impl TerminalApp {
         self.show_openrouter(Task::PacketComparison, Evidence::Text(evidence), ctx);
     }
 
+    pub(super) fn openrouter_busy(&self) -> bool {
+        self.tabs
+            .entries()
+            .iter()
+            .any(|tab| matches!(&tab.value.page, Page::OpenRouter(page) if page.pending.is_some()))
+    }
+
     pub(super) fn review_log_entry_with_openrouter(
         &mut self,
         view: u64,

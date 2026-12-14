@@ -84,7 +84,7 @@ pub struct Page {
     pub(super) lines: Vec<String>,
     pub(super) matched: Option<usize>,
     pub(super) selection_clipped: bool,
-    focus_byte: Option<usize>,
+    pub(super) focus_byte: Option<usize>,
 }
 
 impl Page {
