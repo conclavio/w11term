@@ -868,6 +868,17 @@ impl TerminalApp {
         Some(LogTimes { selected, baseline })
     }
 
+    pub(in crate::app) fn interval_log_anchor(&self) -> Option<(DateTime<chrono::Utc>, u64)> {
+        let saved::ViewState::History(State::Ready {
+            loaded, inspection, ..
+        }) = self.health.log_inspection.as_ref()?
+        else {
+            return None;
+        };
+        let (age, slot) = loaded.doc.window.intervals().nth(inspection.selected)?;
+        Some((slot?.last_sampled_at?.to_utc(), age))
+    }
+
     pub(in crate::app) fn owns_interval_log(&self, expected: &Arc<()>) -> bool {
         self.health.open
             && self.health.saved.is_none()

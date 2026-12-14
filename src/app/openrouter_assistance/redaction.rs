@@ -87,7 +87,7 @@ impl Editor {
         self.undo = None;
     }
 
-    fn replace(&mut self, text: &mut String, edited: String) {
+    pub(super) fn replace(&mut self, text: &mut String, edited: String) {
         *self = Self {
             undo: Some(Zeroizing::new(std::mem::replace(text, edited))),
             ..Self::default()
@@ -122,6 +122,7 @@ impl Editor {
         ctx: &ViewContext<TerminalApp>,
         text: &str,
         idle: bool,
+        offsets: Option<logs::RelativeTime>,
     ) -> KeyedView {
         let matches = self.matches(text);
         let mut hint = match matches {
@@ -144,6 +145,9 @@ impl Editor {
                 Err(reason) => hint = reason.into(),
                 Ok(None) => (),
             }
+        }
+        if offsets.is_some() {
+            hint.push_str(" Choose Use time offsets to replace leading timestamps with seconds from the selected sample. Dates within messages stay visible.");
         }
         let input = |label: &str, value: &str, change: fn(String) -> Edit| {
             TextBox::new()
@@ -186,6 +190,14 @@ impl Editor {
                             } else {
                                 "Replace all"
                             }),
+                        offsets.map_or_else(View::empty, |target| {
+                            Button::new()
+                                .is_enabled(idle)
+                                .on_click(
+                                    ctx.callback(move |_| message(Action::RelativeLogTime(target))),
+                                )
+                                .content("Use time offsets")
+                        }),
                         Button::new()
                             .is_enabled(idle && self.undo.is_some())
                             .on_click(

@@ -14,7 +14,7 @@ async fn native_health_history_journal_analysis_round_trip() {
         ("log-history-journal-windows", scope),
         (
             "log-history-journal-window-0",
-            "2026-01-01T00:07:30.050Z first event\nprivate-marker nearby event\nworker stalled\nworker recovered\n",
+            "2026-01-01T00:07:30.050Z first event\nprivate-marker nearby event\nworker stalled\n2026-01-01T00:07:31.650Z worker recovered\n",
         ),
         ("log-history-trace", ""),
         ("pty-trace", ""),
@@ -92,6 +92,9 @@ async fn native_health_history_journal_analysis_round_trip() {
                     "{log}"
                 );
                 assert!(log.contains("2: [redacted] nearby event"));
+                assert!(log.contains("last observation in Latest interval [interval:0]"));
+                assert!(log.contains("4: [+1.25s] worker recovered"));
+                assert!(!log.contains("2026-01-01") && !log.contains("2025-12-31"));
                 assert!(!log.contains("first event") && !log.contains("127.0.0.1"));
                 assert_eq!(messages[5]["content"], "What caused this spike?");
             }

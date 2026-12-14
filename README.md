@@ -1736,6 +1736,8 @@ In the captured log, choose the clock beside **Go to time** and pick **Selected 
 
 To ask about a log entry in the same conversation, pause the log, select a line and choose the paperclip **Attach log line … to Health analysis**. This opens the matching analysis tab with the excerpt ready to edit. If several conversations share this history, switch to the one you want and choose **Attach log line … to follow-up**. You can trim the surrounding lines, redact sensitive text and review the excerpt with your question. **Back to interval** restores the charts. Opening the log or attaching a line sends nothing to the model.
 
+To share timing without the original date, keep the capture open and choose **Redact text… → Use time offsets**. For example, `[-0.35s]` means 350 ms before the selected sample’s last observation. The precise peak time is unknown. The preview keeps line numbers and previous edits. Check the messages for embedded dates and timestamps without a time zone, which stay visible. **Undo redaction** restores the prior preview.
+
 Expand **Cited evidence** under the reply to inspect the original lines on your machine. For example, `[log:1:4]` opens line 4 in the first shared log while that capture is still open. **Back to interval** switches the links back to chart samples. Reopening a journal starts a new capture, even for the same time window.
 
 The interval's **Service journal** picker looks for services in the newest 2,048 journal entries in that range. It can find units that have since been removed. Choose **Current services** to browse the host's installed and loaded units for the same journal range.

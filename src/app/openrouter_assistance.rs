@@ -76,6 +76,7 @@ pub enum Action {
     InspectInterval(health_interval::Citation),
     AttachLog(logs::Target),
     AttachFromIntervalLog(logs::Target),
+    RelativeLogTime(logs::RelativeTime),
     TrimLog(TabId, logs::Trim),
     InspectLog(logs::Citation),
     InspectOutput(output::Target),
@@ -1089,6 +1090,10 @@ impl TerminalApp {
             }
             Action::AttachFromIntervalLog(target) => {
                 self.attach_from_interval_log(*target, ctx);
+                return;
+            }
+            Action::RelativeLogTime(target) => {
+                self.use_relative_log_time(*target);
                 return;
             }
             Action::RestoreInterval(target) => {
@@ -2274,7 +2279,13 @@ impl PageState {
                     ),
             ));
             if let Some(editor) = &self.redaction {
-                fields.push(editor.view(id, ctx, self.draft_text(), idle));
+                fields.push(editor.view(
+                    id,
+                    ctx,
+                    self.draft_text(),
+                    idle,
+                    self.relative_log_time(id, app),
+                ));
             }
         }
     }

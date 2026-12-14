@@ -92,6 +92,24 @@ try {
         $text = Get-Draft
         $text -and $text.Contains('2: [redacted] nearby event') -and !$text.Contains('private-marker')
     }
+    $original = Get-Draft
+    Click 'Use time offsets'
+    $null = Wait-Until 'offsets use the precise sample time and preserve the redaction' {
+        $text = Get-Draft
+        $text -and $text.Contains('1: [-0.35s] first event') -and $text.Contains('4: [+1.25s] worker recovered') -and
+            $text.Contains('2: [redacted] nearby event') -and $text -notmatch 'private-marker|2026-01-01|2025-12-31' -and
+            !(Find-Element 'Use time offsets' $button)
+    }
+    Click 'Undo redaction'
+    $null = Wait-Until 'undo restores the already redacted preview' { (Get-Draft) -ceq $original }
+    Click 'Review follow-up'
+    $null = Wait-Until 'review prepared with original timestamps' { Find-Element 'Send reviewed request' $button }
+    Click ('Redact text' + [char]0x2026)
+    Click 'Use time offsets'
+    $null = Wait-Until 'changing the clock invalidates review' {
+        $text = Get-Draft
+        $text -and $text.Contains('4: [+1.25s] worker recovered') -and !(Find-Element 'Send reviewed request' $button)
+    }
     Click 'Review follow-up'
     $null = Wait-Until 'review ready' { Find-Element 'Send reviewed request' $button }
     Invoke-Button (Get-ScrollableMenuAction 'Trim log context' ('Keep lines 2' + [char]0x2013 + '4'))
@@ -120,7 +138,7 @@ try {
     Click 'Attach log line 4 to follow-up'
     $null = Wait-Until 'a nearby line cannot reintroduce sensitive text' {
         $text = Get-Draft
-        $text -and $text.Contains('2: [withheld here]') -and !$text.Contains('private-marker')
+        $text -and $text.Contains('2: [withheld here]') -and $text.Contains('4: [withheld here]') -and !$text.Contains('private-marker')
     }
     Click 'Remove Health log excerpt'
     Click 'Back to interval'

@@ -4,8 +4,8 @@ use crate::app::log_text::ReviewTarget;
 use std::{collections::BTreeSet, ops::RangeInclusive};
 
 mod trim;
-pub use trim::Trim;
 pub(super) use trim::TrimMenu;
+pub use trim::{RelativeTime, Trim};
 
 fn row_number(row: &str) -> Option<usize> {
     citations::number(row.split_once(": ")?.0)
