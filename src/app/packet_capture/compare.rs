@@ -43,6 +43,7 @@ pub enum Change {
     ProtocolsExpanded(bool),
     TimelineExpanded(bool),
     TimelineInterval(usize),
+    PickTimeline(RangeInclusive<usize>),
     TimelineEnd { first: usize, last: usize },
     OpenTimelineInterval(usize, RangeInclusive<usize>),
     SaveTimelineExcerpt(usize, RangeInclusive<usize>),
@@ -548,6 +549,10 @@ impl Comparison {
                 if !limit || self.selected_timeline_range().is_some() =>
             {
                 self.limit_elapsed_interval = limit;
+            }
+            Change::PickTimeline(range) if self.timeline_expanded => {
+                self.model.timeline.as_ref()?.offset_range(range.clone())?;
+                self.timeline_range = Some(range);
             }
             Change::TimelineInterval(index) if self.timeline_expanded => {
                 let range = self.selected_timeline_range()?;

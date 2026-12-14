@@ -264,6 +264,17 @@ fn drive_approved_reviews<const N: usize>(
 }
 
 #[test]
+#[ignore = "clicks and drags on synchronized packet comparison charts in a native window"]
+fn native_packet_chart_gestures_update_both_elapsed_selectors() {
+    let state = tempfile::tempdir().unwrap();
+    let dir = state.path();
+    fs::write(dir.join("profiles.json"), br#"{"profiles":{}}"#).unwrap();
+    write_packet_capture(&dir.join("before.pcap"), &[10, 11, 12]);
+    write_packet_capture(&dir.join("after.pcap"), &[900, 901]);
+    super::drive_gui("packet-chart-ui.ps1", dir);
+}
+
+#[test]
 #[ignore = "checks selected elapsed intervals against a loopback analysis provider"]
 fn native_packet_ranges_keep_coverage_and_follow_the_reviewed_selection() {
     let state = tempfile::tempdir().unwrap();

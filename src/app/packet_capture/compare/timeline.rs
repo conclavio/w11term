@@ -1,6 +1,6 @@
 use super::*;
 
-const CHART_HEIGHT: f64 = 48.0;
+mod plot;
 const SIDE_LABELS: [&str; 2] = ["Before", "After"];
 
 impl Comparison {
@@ -35,14 +35,6 @@ impl Comparison {
                 .filter_map(|index| timeline.offset_interval(index))
                 .map(interval_label)
                 .collect();
-            let peak = timeline
-                .buckets
-                .iter()
-                .flat_map(|bucket| [bucket.before, bucket.after])
-                .flatten()
-                .map(|bucket| bucket.packets)
-                .max()
-                .unwrap_or(1);
             fields.extend([
                 text(
                     "alignment",
@@ -59,48 +51,7 @@ impl Comparison {
                         seconds_text(timeline.bucket_width_ns as u128)
                     ),
                 ),
-                text(
-                    "before",
-                    format!(
-                        "Before · {} of {} packets timestamped",
-                        self.model.before.timestamped_packets, self.model.before.packets
-                    ),
-                ),
-                KeyedView::new(
-                    "before-chart",
-                    chart(
-                        "Before packet timeline chart",
-                        timeline
-                            .buckets
-                            .iter()
-                            .map(|bucket| bucket.before.map(|counts| counts.packets)),
-                        timeline.buckets.len(),
-                        peak,
-                        &selected,
-                        Color::rgb(96, 165, 230),
-                    ),
-                ),
-                text(
-                    "after",
-                    format!(
-                        "After · {} of {} packets timestamped",
-                        self.model.after.timestamped_packets, self.model.after.packets
-                    ),
-                ),
-                KeyedView::new(
-                    "after-chart",
-                    chart(
-                        "After packet timeline chart",
-                        timeline
-                            .buckets
-                            .iter()
-                            .map(|bucket| bucket.after.map(|counts| counts.packets)),
-                        timeline.buckets.len(),
-                        peak,
-                        &selected,
-                        Color::rgb(120, 193, 152),
-                    ),
-                ),
+                KeyedView::new("charts", plot::view(self, selected.clone(), idle, ctx)),
             ]);
             let revision = Arc::clone(&self.revision);
             fields.push(text("range-start-label", "Start interval"));
@@ -299,45 +250,4 @@ pub(super) fn interval_label(interval: Range<i128>) -> String {
 fn signed_seconds(ns: i128) -> String {
     let sign = if ns < 0 { "-" } else { "+" };
     format!("{sign}{}", seconds_text(ns.unsigned_abs()))
-}
-
-fn chart(
-    name: &str,
-    counts: impl Iterator<Item = Option<u32>>,
-    intervals: usize,
-    peak: u32,
-    selected: &RangeInclusive<usize>,
-    bar_color: Color,
-) -> View {
-    let cells = counts.enumerate().map(|(column, count)| {
-        let background = match (count.is_some(), selected.contains(&column)) {
-            (true, true) => Color::rgb(74, 76, 90),
-            (true, false) => Color::rgb(44, 44, 48),
-            (false, true) => Color::rgb(51, 51, 57),
-            (false, false) => Color::rgb(29, 29, 31),
-        };
-        let cell = Border::new()
-            .grid_column(column as i32)
-            .background(background);
-        let cell = if let Some(count) = count.filter(|&count| count != 0) {
-            cell.content(
-                Border::new()
-                    .vertical_alignment(VerticalAlignment::Bottom)
-                    .height((f64::from(count) / f64::from(peak) * CHART_HEIGHT).max(1.0))
-                    .background(bar_color),
-            )
-        } else {
-            cell.into()
-        };
-        KeyedView::new(column.to_string(), cell)
-    });
-    Border::new()
-        .height(CHART_HEIGHT)
-        .automation_name(name)
-        .content(
-            Grid::new()
-                .columns((0..intervals).map(|_| GridLength::Star(1.0)))
-                .column_spacing(1.0)
-                .keyed_children(cells),
-        )
 }
