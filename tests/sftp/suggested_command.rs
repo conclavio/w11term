@@ -49,6 +49,7 @@ async fn native_suggested_command_requires_approval_and_does_not_press_enter() {
     let continuation_approval = dir.join("continuation-approved");
     let viewport_approval = dir.join("viewport-approved");
     let selection_approval = dir.join("selection-approved");
+    let quote_approval = dir.join("quote-approved");
     let suggestion = "~~~text\nlog data\n~~~\n\n~~~bash\nuptime\n~~~\n\n~~~sh\none\ntwo\n~~~";
     let service = std::thread::spawn(move || {
         let earlier = "Earlier output received\n\n~~~bash\nprintf 'unfin";
@@ -59,6 +60,7 @@ async fn native_suggested_command_requires_approval_and_does_not_press_enter() {
             "Continuation received",
             "Snapshot received",
             "Selected exchanges received",
+            "Saved quote received",
         ]
         .into_iter()
         .enumerate()
@@ -174,6 +176,28 @@ async fn native_suggested_command_requires_approval_and_does_not_press_enter() {
                     "What changed in the pane?",
                 ] {
                     assert!(!request.to_string().contains(excluded), "{excluded}");
+                }
+            }
+            if turn == 6 {
+                assert!(quote_approval.is_file());
+                let messages = request["messages"].as_array().unwrap();
+                assert_eq!(messages.len(), 11);
+                assert_eq!(messages[8]["content"], "Selected exchanges received");
+                assert_eq!(messages[9]["role"], "user");
+                let quoted = messages[9]["content"].as_str().unwrap();
+                assert!(quoted.starts_with("Quoted model reply from a saved analysis."));
+                assert_eq!(
+                    quoted.split_once('\n').unwrap().1,
+                    "Attached result received"
+                );
+                assert_eq!(messages[10]["content"], "Compare with this earlier answer");
+                for omitted in [
+                    "Unrelated investigation",
+                    "whoami",
+                    "fixture-operator",
+                    "lifetime of the task?",
+                ] {
+                    assert!(!request.to_string().contains(omitted), "{omitted}");
                 }
             }
             let reason = if turn == 2 { "length" } else { "stop" };

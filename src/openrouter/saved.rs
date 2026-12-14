@@ -216,6 +216,12 @@ mod tests {
         let chat = restored.turns[1].attachment.as_ref().unwrap();
         assert_eq!(chat.label(), "Attached Open WebUI excerpt");
         assert_eq!(serde_json::to_value(restored)?, data);
+        for part in ["input", "attachment", "reply"] {
+            data["turns"][1]["attachment"] =
+                serde_json::json!({"saved": part, "excerpt": "earlier"});
+            let restored: Transcript = serde_json::from_value(data.clone())?;
+            assert_eq!(serde_json::to_value(restored)?, data);
+        }
         Ok(())
     }
 

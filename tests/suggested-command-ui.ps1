@@ -104,6 +104,10 @@ try {
     $null = Wait-Until 'the model received the existing conversation and the reviewed result' {
         Find-Element 'Attached result received'
     }
+    Click ('Save analysis' + [char]0x2026)
+    Set-Field 'Analysis name' 'Unrelated investigation'
+    Click 'Save protected copy'
+    $null = Wait-Until 'two replies saved' { Find-Element 'Analysis saved for this Windows user' }
     Set-Field 'Ask a follow-up' 'Compare to this older result'
     Click 'Review follow-up'
     $null = Wait-Until 'question only review' { Find-Element 'Send reviewed request' $button }
@@ -215,6 +219,35 @@ try {
     [IO.File]::WriteAllText((Join-Path $State 'selection-approved'), 'approved')
     Click 'Send reviewed request'
     $null = Wait-Until 'the shorter request reached the provider' { Find-Element 'Selected exchanges received' }
+    Set-Field 'Ask a follow-up' 'Compare with this earlier answer'
+    Click 'Review follow-up'
+    $null = Wait-Until 'initial review before attaching the quote' { Find-Element 'Send reviewed request' $button }
+    foreach ($part in 'input', 'evidence', 'reply') {
+        Click 'Saved analyses'
+        Click 'Preview saved analysis Unrelated investigation'
+        $null = Wait-Until 'the saved second answer opens' { Find-Element 'Reply 2 of 2' }
+        if ($part -eq 'input') { Click 'Previous saved reply' }
+        Click "Attach saved $part to follow-up"
+        $null = Wait-Until "only the chosen saved $part is staged" {
+            $field = Find-Element $preview $edit
+            if (!$field) { return $false }
+            $text = $field.GetCurrentPattern($value).Current.Value
+            if ($part -eq 'input' -and !($text.Contains('sample data') -and $text -notmatch 'whoami|fixture-operator')) { return $false }
+            if ($part -eq 'evidence' -and !($text.Contains('fixture-operator') -and $text -notmatch 'sample data|Attached result received')) { return $false }
+            if ($part -eq 'reply' -and $text -cne 'Attached result received') { return $false }
+            (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -ceq 'Compare with this earlier answer' -and
+                (Find-Element 'Selected exchanges received') -and !(Find-Element 'Send reviewed request' $button)
+        }
+        if ($part -ne 'reply') { Click 'Remove saved excerpt' }
+    }
+    Click 'Review follow-up'
+    $null = Wait-Until 'review before sending the saved quote' { Find-Element 'Send reviewed request' $button }
+    [IO.File]::WriteAllText((Join-Path $State 'quote-approved'), '')
+    Click 'Send reviewed request'
+    $null = Wait-Until 'the saved quote did not replace the live session' {
+        (Find-Element 'Saved quote received') -and (Find-Element 'Attached saved reply') -and
+            (Find-Element 'Attach latest command output' $button)
+    }
     Click 'Recent analyses'
     $original = Wait-Until 'the original five exchanges can be restored' {
         $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)

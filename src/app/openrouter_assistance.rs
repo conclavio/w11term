@@ -5,7 +5,9 @@ use std::{
 };
 use w11term::{
     diagnostic_text::approval_text_preview,
-    openrouter::{self, Attachment, Model, ModelCatalog, Preferences, Reply, Review, Task},
+    openrouter::{
+        self, Attachment, Model, ModelCatalog, Preferences, Reply, Review, SavedPart, Task,
+    },
     search::query::Query,
     ssh::TriageReport,
     terminal::{Snapshot, export_viewport},
@@ -1165,6 +1167,16 @@ impl PageState {
         self.status = None;
     }
 
+    fn stage_excerpt(&mut self, mut excerpt: Attachment) {
+        self.web = None;
+        self.library = library::Panel::Closed;
+        self.show_history = false;
+        self.show_settings = false;
+        self.detach();
+        *excerpt.text_mut() = self.prepare_text(&excerpt);
+        self.attachment = Some(excerpt);
+    }
+
     fn archive(&mut self) {
         self.suggestion = None;
         self.picker = None;
@@ -1754,6 +1766,40 @@ impl PageState {
         }
     }
 
+    fn evidence_label(&self) -> &'static str {
+        if let Some(attachment) = &self.attachment {
+            return match attachment {
+                Attachment::Viewport { .. } => {
+                    "Pane snapshot · Check visible commands, arguments and prompts for secrets before sending."
+                }
+                Attachment::Selection { .. } => {
+                    "Terminal selection · Review the selected text for secrets before sending."
+                }
+                Attachment::WebChat { .. } => {
+                    "Review quoted conversation text before sharing with OpenRouter"
+                }
+                Attachment::Saved { .. } => attachment.label(),
+                Attachment::Command(_) => "Explain completed command output",
+            };
+        }
+        match self.task.unwrap_or(Task::Draft) {
+            Task::Viewport => "Explain visible terminal output",
+            Task::Explain => "Explain terminal output",
+            Task::WebChat => "Review quoted conversation text before sharing with OpenRouter",
+            Task::CommandOutput => "Explain completed command output",
+            Task::CommandComparison => "Review command output differences",
+            Task::Draft => "Describe the Bash task",
+            Task::Triage => "Review Linux performance evidence",
+            Task::TriageComparison => "Review Linux performance changes",
+            Task::SyscallComparison => "Review syscall comparison evidence",
+            Task::CpuComparison => "Review CPU profile changes",
+            Task::PacketComparison => "Review packet capture changes",
+            Task::LogComparison => "Review SSH log changes",
+            Task::WatchComparison => "Review SSH Health watch changes",
+            Task::HealthInterval => "Review SSH Health interval readings",
+        }
+    }
+
     fn evidence_fields(
         &self,
         id: TabId,
@@ -1762,64 +1808,59 @@ impl PageState {
         fields: &mut Vec<KeyedView>,
     ) {
         let button = panel_button(id, ctx);
-        if let Some(Attachment::WebChat { .. }) = &self.attachment {
+        if let Some(attachment) = &self.attachment {
+            let label = match attachment {
+                Attachment::WebChat { .. } => "Remove chat excerpt",
+                Attachment::Saved { .. } => "Remove saved excerpt",
+                _ => "Remove attached output",
+            };
             fields.push(KeyedView::new(
                 "attach",
-                button("Remove chat excerpt", idle, Action::Detach),
+                button(label, idle, Action::Detach),
             ));
         } else if let Some((pane, generation)) = self.pane.filter(|_| !self.turns.is_empty()) {
-            let control =
-                if self.attachment.is_some() {
-                    button("Remove attached output", idle, Action::Detach)
-                } else {
-                    let choose = "Choose output from command history";
-                    let snapshot = "Attach visible text from the original pane";
-                    let sequence = self.sequence;
-                    let turns = self.turns.len();
-                    StackPanel::new()
-                        .orientation(Orientation::Horizontal)
-                        .spacing(4.0)
-                        .children((
-                            Button::new()
-                                .is_enabled(idle)
-                                .on_click(ctx.callback(move |_| {
-                                    message(Action::Attach(id, pane, generation))
-                                }))
-                                .content("Attach latest command output"),
-                            title_tools::button(choose)
-                                .is_enabled(idle)
-                                .on_click(ctx.callback(move |_| {
-                                    message(Action::ChooseOutput(id, pane, generation))
-                                }))
-                                .content(
-                                    FontIcon::new()
-                                        .glyph("\u{e81c}")
-                                        .tooltip_with(title_tools::below(choose)),
-                                ),
-                            title_tools::button(snapshot)
-                                .is_enabled(idle)
-                                .on_click(ctx.callback(move |_| {
-                                    message(Action::AttachViewport(
-                                        id, pane, generation, sequence, turns,
-                                    ))
-                                }))
-                                .content(
-                                    FontIcon::new()
-                                        .glyph("\u{e722}")
-                                        .tooltip_with(title_tools::below(snapshot)),
-                                ),
-                        ))
-                };
+            let choose = "Choose output from command history";
+            let snapshot = "Attach visible text from the original pane";
+            let sequence = self.sequence;
+            let turns = self.turns.len();
+            let control = StackPanel::new()
+                .orientation(Orientation::Horizontal)
+                .spacing(4.0)
+                .children((
+                    Button::new()
+                        .is_enabled(idle)
+                        .on_click(
+                            ctx.callback(move |_| message(Action::Attach(id, pane, generation))),
+                        )
+                        .content("Attach latest command output"),
+                    title_tools::button(choose)
+                        .is_enabled(idle)
+                        .on_click(
+                            ctx.callback(move |_| {
+                                message(Action::ChooseOutput(id, pane, generation))
+                            }),
+                        )
+                        .content(
+                            FontIcon::new()
+                                .glyph("\u{e81c}")
+                                .tooltip_with(title_tools::below(choose)),
+                        ),
+                    title_tools::button(snapshot)
+                        .is_enabled(idle)
+                        .on_click(ctx.callback(move |_| {
+                            message(Action::AttachViewport(
+                                id, pane, generation, sequence, turns,
+                            ))
+                        }))
+                        .content(
+                            FontIcon::new()
+                                .glyph("\u{e722}")
+                                .tooltip_with(title_tools::below(snapshot)),
+                        ),
+                ));
             fields.push(KeyedView::new("attach", control));
         }
         if self.editable() {
-            let task = match &self.attachment {
-                Some(Attachment::Viewport { .. }) => Task::Viewport,
-                Some(Attachment::Selection { .. }) => Task::Explain,
-                Some(Attachment::Command(_)) => Task::CommandOutput,
-                Some(Attachment::WebChat { .. }) => Task::WebChat,
-                None => self.task.unwrap_or(Task::Draft),
-            };
             if self.command.is_some() {
                 fields.push(KeyedView::new(
                     "include",
@@ -1832,29 +1873,7 @@ impl PageState {
                 fields.push(line("command-tip","Arguments may contain secrets. The command is excluded unless you add it to the editable preview."));
             }
             fields.extend([
-                line(
-                    "task",
-                    match task {
-                        Task::Viewport if self.attachment.is_some() => "Pane snapshot · Check visible commands, arguments and prompts for secrets before sending.",
-                        Task::Viewport => "Explain visible terminal output",
-                        Task::Explain if self.attachment.is_some() => "Terminal selection · Review the selected text for secrets before sending.",
-                        Task::Explain => "Explain terminal output",
-                        Task::WebChat => {
-                            "Review quoted conversation text before sharing with OpenRouter"
-                        }
-                        Task::CommandOutput => "Explain completed command output",
-                        Task::CommandComparison => "Review command output differences",
-                        Task::Draft => "Describe the Bash task",
-                        Task::Triage => "Review Linux performance evidence",
-                        Task::TriageComparison => "Review Linux performance changes",
-                        Task::SyscallComparison => "Review syscall comparison evidence",
-                        Task::CpuComparison => "Review CPU profile changes",
-                        Task::PacketComparison => "Review packet capture changes",
-                        Task::LogComparison => "Review SSH log changes",
-                        Task::WatchComparison => "Review SSH Health watch changes",
-                        Task::HealthInterval => "Review SSH Health interval readings",
-                    },
-                ),
+                line("task", self.evidence_label()),
                 KeyedView::new(
                     "evidence",
                     TextBox::new()

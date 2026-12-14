@@ -156,17 +156,7 @@ impl PageState {
         else {
             return;
         };
-        self.web = None;
-        self.library = library::Panel::Closed;
-        self.show_history = false;
-        self.show_settings = false;
-        self.detach();
-        self.attachment = Some(Attachment::WebChat {
-            web_chat: quote.replace('\n', "\r"),
-        });
-        self.status = Some(
-            "Chat excerpt staged. Check the text for sensitive details before sending.".into(),
-        );
+        self.stage_excerpt(Attachment::WebChat { web_chat: quote });
     }
 
     fn web_job(

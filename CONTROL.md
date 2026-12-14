@@ -4583,6 +4583,8 @@ Turn on **Search transcript text** to look for a literal phrase in the saved inp
 
 Choose the **Preview** icon beside a saved analysis to read one exchange at a time. Transcript searches open at the match. Otherwise the preview starts at the latest reply. Use the arrows to move through the conversation. The first exchange includes the original input. **Back to results** keeps your filter and **Back to analysis** returns to your unsent draft. **Open conversation** replaces the draft with the entire saved conversation, regardless of which reply you previewed.
 
+To compare with earlier work, open **Saved analyses** from a conversation with a completed reply and no pending attachment. Preview the saved analysis. Use the paperclip beside the reply counter, original input on the first exchange, or attached evidence to quote only that item. Your current question, completed exchanges and live pane link stay in place. The preview uses the first 16 KiB if the item is longer. Check the editable text for secrets and quoted details, or use **Remove saved excerpt**. Review the follow-up before sending. The model sees the kind of saved material you chose. The saved title, unselected fields and file metadata stay local.
+
 w11term encrypts the names and transcripts together using Windows user protection (DPAPI). The file defaults to `%LOCALAPPDATA%\w11term\openrouter-analyses.dpapi`. Keep up to 32 copies within 8 MiB of serialized data. The trash button asks before deleting a saved copy. Deletion leaves open conversations and recent analyses in memory.
 
 ### Read Open WebUI chats

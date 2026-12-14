@@ -1,4 +1,4 @@
-//! Read one saved exchange without restoring a conversation or attaching a pane.
+//! Read or quote one part of a saved exchange without restoring its conversation.
 use super::*;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -8,6 +8,19 @@ pub struct Position {
 }
 
 impl Position {
+    pub(super) fn excerpt(self, entries: &[Entry], part: SavedPart) -> Option<&str> {
+        let transcript = &entries
+            .iter()
+            .find(|entry| entry.id == self.key)?
+            .transcript;
+        let turn = transcript.turns.get(self.index)?;
+        match part {
+            SavedPart::Reply => Some(&turn.reply.text),
+            SavedPart::Input => (self.index == 0).then_some(transcript.evidence.as_str()),
+            SavedPart::Attachment => turn.attachment.as_deref(),
+        }
+    }
+
     pub(super) fn start(item: &Entry, search: &search::Search) -> Option<Self> {
         let last = item.transcript.turns.len().checked_sub(1)?;
         Some(Self {
@@ -45,6 +58,7 @@ pub(super) fn fields(
     entries: &[Entry],
     position: Position,
     answer: &std::cell::OnceCell<View>,
+    can_attach: bool,
     id: TabId,
     ctx: &ViewContext<TerminalApp>,
     fields: &mut Vec<KeyedView>,
@@ -67,6 +81,30 @@ pub(super) fn fields(
                     .tooltip_with(title_tools::below(label)),
             )
     };
+    let attach = |part, label: &'static str| -> View {
+        if !can_attach {
+            return View::empty();
+        }
+        title_tools::button(label)
+            .on_click(ctx.callback(move |_| event(id, Action::Attach(position, part))))
+            .content(
+                FontIcon::new()
+                    .glyph("\u{e723}")
+                    .tooltip_with(title_tools::below(label)),
+            )
+    };
+    let heading = |label: &str, action: View| {
+        Grid::new()
+            .columns([GridLength::STAR, GridLength::Auto])
+            .column_spacing(8.0)
+            .children((
+                TextBlock::new()
+                    .text(label)
+                    .vertical_alignment(VerticalAlignment::Center)
+                    .text_wrapping(TextWrapping::Wrap),
+                Border::new().grid_column(1).content(action),
+            ))
+    };
     fields.push(KeyedView::new(
         "back",
         StackPanel::new()
@@ -83,7 +121,11 @@ pub(super) fn fields(
     ));
     fields.push(line(
         "explain",
-        "Preview only. Opening the conversation replaces the current draft.",
+        if can_attach {
+            "Use a paperclip to quote just that item in your follow-up. Opening the conversation replaces the current draft."
+        } else {
+            "Preview only. Opening the conversation replaces the current draft."
+        },
     ));
     fields.push(KeyedView::new(
         "title",
@@ -108,14 +150,27 @@ pub(super) fn fields(
                         transcript.turns.len()
                     )),
                 step("Next saved reply", "\u{e76c}", true),
+                attach(SavedPart::Reply, "Attach saved reply to follow-up"),
             )),
     ));
     if position.index == 0 {
-        fields.push(line("source", transcript.task.purpose()));
+        fields.push(KeyedView::new(
+            "source",
+            heading(
+                transcript.task.purpose(),
+                attach(SavedPart::Input, "Attach saved input to follow-up"),
+            ),
+        ));
         fields.push(KeyedView::new("input", quoted(&transcript.evidence)));
     }
     if let Some(output) = &turn.attachment {
-        fields.push(line("attachment-title", output.label()));
+        fields.push(KeyedView::new(
+            "attachment-title",
+            heading(
+                output.label(),
+                attach(SavedPart::Attachment, "Attach saved evidence to follow-up"),
+            ),
+        ));
         fields.push(KeyedView::new("attachment", quoted(output)));
     }
     if !turn.question.is_empty() {

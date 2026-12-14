@@ -38,6 +38,7 @@ pub enum Action {
     Open(u64),
     Preview(u64),
     Step(preview::Position, bool),
+    Attach(preview::Position, SavedPart),
     Resume(preview::Position),
     Delete(u64),
     Confirm(u64),
@@ -57,6 +58,26 @@ fn event(id: TabId, action: Action) -> Message {
 }
 
 impl PageState {
+    fn attach_saved(&mut self, position: preview::Position, saved: SavedPart) {
+        let Panel::List {
+            entries,
+            detail: Some(Detail::Read(current, _)),
+            ..
+        } = &self.library
+        else {
+            return;
+        };
+        if *current != position || !self.can_attach() {
+            return;
+        }
+        if let Some(text) = position.excerpt(entries, saved) {
+            self.stage_excerpt(Attachment::Saved {
+                saved,
+                excerpt: text.into(),
+            });
+        }
+    }
+
     fn completed(&self) -> Option<Transcript> {
         // Deliberately project only completed exchanges. The current question,
         // pending evidence, command, review and redaction undo buffer stay local.
@@ -164,6 +185,7 @@ impl PageState {
         ctx: &ComponentContext<TerminalApp>,
     ) {
         match (&mut self.library, action) {
+            (_, Action::Attach(position, part)) => self.attach_saved(position, part),
             (Panel::Closed, Action::Browse) => self.open_library(id, ctx),
             (Panel::Closed, Action::Name) if !self.turns.is_empty() => {
                 self.review = None;
@@ -425,7 +447,15 @@ impl PageState {
                 detail: Some(Detail::Read(position, answer)),
                 ..
             } => {
-                preview::fields(entries, *position, answer, id, ctx, &mut fields);
+                preview::fields(
+                    entries,
+                    *position,
+                    answer,
+                    self.can_attach(),
+                    id,
+                    ctx,
+                    &mut fields,
+                );
             }
             Panel::List {
                 entries, search, ..
@@ -581,6 +611,69 @@ fn row(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_displayed_part_can_be_staged_and_it_never_replaces_a_draft() {
+        use preview::Position;
+        let mut page = PageState::default();
+        page.pane = Some((42, 7));
+        page.question.push_str("What changed?");
+        page.task = Some(Task::Viewport);
+        page.evidence = "live".into();
+        page.turns.push(Turn {
+            question: String::new(),
+            attachment: None,
+            reply: Reply {
+                text: "current".into(),
+                model: None,
+                truncated: false,
+                usage: None,
+            },
+            formatted: Default::default(),
+        });
+        let mut transcript = page.completed().unwrap();
+        transcript.evidence = "saved input".into();
+        transcript.turns[0].question = "private question".into();
+        transcript.turns[0].attachment = Some(Attachment::Command("private output".into()));
+        transcript.turns[0].reply.text = format!("first\r\n{}", "雪".repeat(openrouter::MAX_INPUT));
+        let position = Position { key: 3, index: 0 };
+        page.library = Panel::List {
+            entries: vec![Entry {
+                id: 3,
+                title: "private title".into(),
+                saved_at: 0,
+                transcript,
+            }],
+            detail: Some(Detail::Read(position, Default::default())),
+            search: Default::default(),
+        };
+        page.attach_saved(Position { key: 4, ..position }, SavedPart::Input);
+        page.attach_saved(
+            Position {
+                index: 1,
+                ..position
+            },
+            SavedPart::Reply,
+        );
+        assert!(page.attachment.is_none());
+        page.attachment = Some(Attachment::Command("staged".into()));
+        page.attach_saved(position, SavedPart::Attachment);
+        assert_eq!(page.draft_text(), "staged");
+        page.detach();
+        page.attach_saved(position, SavedPart::Reply);
+        assert!(matches!(page.library, Panel::Closed));
+        assert!(page.bound_to(42, 7));
+        assert_eq!(page.question, "What changed?");
+        assert_eq!(page.evidence, "live");
+        assert_eq!(page.turns[0].reply.text, "current");
+        assert!(page.draft_text().starts_with("first\r雪"));
+        assert!(!page.draft_text().contains("private"));
+        assert!(page.draft_text().len() <= openrouter::MAX_INPUT);
+        assert!(page.status.as_deref().unwrap().contains("16 KiB"));
+        page.detach();
+        page.attach_saved(position, SavedPart::Reply);
+        assert!(page.attachment.is_none());
+    }
 
     #[test]
     fn saved_copy_only_carries_completed_exchanges_and_opens_detached() {
