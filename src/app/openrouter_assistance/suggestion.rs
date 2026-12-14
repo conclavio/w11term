@@ -2,6 +2,7 @@
 //! clipboard write, group broadcast or automatic Enter.
 use super::*;
 use w11term::{
+    command_reference::{LINUX, Platform, WINDOWS},
     diagnostic_text::{approval_multiline_text, ssh_endpoint},
     events::{PromptToken, ShellPrompt},
     session::ClipboardPaste,
@@ -12,6 +13,11 @@ type Delivery =
 
 pub enum Action {
     Review(Arc<str>),
+    Manual {
+        code: Arc<str>,
+        platform: Platform,
+        edit: Option<Arc<()>>,
+    },
     Edit(Arc<()>, String),
     Prepare(Arc<()>, bool),
     Insert(Arc<()>, Arc<str>, bool),
@@ -46,6 +52,47 @@ pub(super) fn eligible(language: Option<&str>, code: &str) -> bool {
             .iter()
             .any(|s| lang.eq_ignore_ascii_case(s))
     }) && ClipboardPaste::reviewable_line(code)
+}
+
+fn manual_platform(language: Option<&str>, code: &str) -> Option<Platform> {
+    if eligible(language, code) {
+        return Some(LINUX);
+    }
+    let lang = language?;
+    (["powershell", "pwsh", "ps1", "cmd", "bat", "batch"]
+        .iter()
+        .any(|s| lang.eq_ignore_ascii_case(s))
+        && ClipboardPaste::reviewable_line(code))
+    .then_some(WINDOWS)
+}
+
+pub(super) fn manual_button(
+    id: TabId,
+    ctx: &ViewContext<TerminalApp>,
+    language: Option<&str>,
+    code: Arc<str>,
+    edit: Option<Arc<()>>,
+) -> View {
+    let Some(platform) = manual_platform(language, &code) else {
+        return View::empty();
+    };
+    let Some(lookup) = command_reference::Lookup::new(&code, platform, platform) else {
+        return View::empty();
+    };
+    let label = format!("Look up {} manual", lookup.executable());
+    title_tools::button(&label)
+        .on_click(ctx.callback(move |_| {
+            event(
+                id,
+                Action::Manual {
+                    code: code.clone(),
+                    platform,
+                    edit: edit.clone(),
+                },
+            )
+        }))
+        .content(FontIcon::new().glyph("\u{e82d}"))
+        .tooltip_with(title_tools::below(label))
 }
 
 pub(super) fn button(id: TabId, ctx: &ViewContext<TerminalApp>, code: Arc<str>) -> View {
@@ -146,6 +193,25 @@ impl TerminalApp {
             return;
         };
         match action {
+            Action::Manual {
+                code,
+                platform,
+                edit,
+            } => {
+                // Revalidate the exact revision shown when the user clicked.
+                // A manual has no dependency on an SSH connection or prompt.
+                let current = match edit {
+                    Some(ticket) => page.suggestion.as_ref().is_some_and(|draft| {
+                        Arc::ptr_eq(&ticket, &draft.ticket) && Arc::ptr_eq(&code, &draft.text)
+                    }),
+                    None => page.conversation_visible() && page.has_snippet(&code),
+                };
+                if current
+                    && let Some(lookup) = command_reference::Lookup::new(&code, platform, platform)
+                {
+                    self.open_recorded_reference(lookup, ctx);
+                }
+            }
             Action::Review(code) if page.suggestion.is_none() => {
                 let Some((pane, generation)) = page.suggestion_pane() else {
                     return;
@@ -367,6 +433,7 @@ impl Draft {
                 "No output will be shared unless you attach it and review a follow-up."
             })).text_wrapping(TextWrapping::Wrap),
             StackPanel::new().orientation(Orientation::Horizontal).spacing(8.0).children((
+                manual_button(id, ctx, Some("sh"), text.clone(), Some(self.ticket.clone())),
                 Button::new().is_enabled(issue.is_none())
                     .on_click(ctx.callback(move |_|event(id,Action::Insert(insert.clone(),text.clone(),prepare))))
                     .content("Insert without Enter"),
@@ -431,6 +498,18 @@ mod tests {
         page.resume(page.sequence);
         assert!(!page.awaiting_result_draft());
         assert_eq!(page.question, "existing question");
+    }
+
+    #[test]
+    fn manual_lookup_supports_windows_without_enabling_shell_insertion() {
+        for name in ["PowerShell", "pwsh", "CMD", "ps1", "bat", "batch"] {
+            assert_eq!(manual_platform(Some(name), "git.exe log"), Some(WINDOWS));
+            assert!(!eligible(Some(name), "git.exe log"));
+        }
+        assert_eq!(manual_platform(Some("bash"), "sudo uptime"), Some(LINUX));
+        assert_eq!(manual_platform(Some("text"), "uptime"), None);
+        assert_eq!(manual_platform(Some("sh"), "uptime\nwhoami"), None);
+        assert_eq!(manual_platform(Some("pwsh"), "a\u{200e}b"), None);
     }
 
     #[test]

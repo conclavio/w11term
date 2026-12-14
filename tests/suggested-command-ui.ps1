@@ -12,6 +12,21 @@ $providerKey = 'sk-or-v1-w11term-fixture'
 $keymap.shortcuts.find = 'F1'
 $keymap.shortcuts.find_previous = 'F13'
 [IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, ($keymap | ConvertTo-Json))
+$manuals = Join-Path $env:W11TERM_DATA_DIR 'command-reference/pages/linux'
+$null = [IO.Directory]::CreateDirectory($manuals)
+foreach ($name in 'uptime','git-log','hostname') {
+    [IO.File]::WriteAllText((Join-Path $manuals "$name.md"), "# Local $name reference`n`n> Check a suggested command.`n")
+}
+function Check-Manual([string]$Executable, [string]$Page) {
+    Click "Look up $Executable manual"
+    $null = Wait-Until 'the offline Linux page opens with only the resolved name' {
+        (Find-Element "Local $Page reference") -and
+            (Find-Element 'Search command reference' $edit).GetCurrentPattern($value).Current.Value -ceq $Page
+    }
+    Click 'Close command reference'
+    $null = Wait-Until 'reference closed' { !(Find-Element 'Search command reference' $edit) }
+}
+
 function Check-EmptyInput {
     if ((Read-PeerTrace $traceReader).Length -or (Test-Path -LiteralPath $env:W11TERM_TEST_COPY_FILE)) {
         throw 'A suggestion wrote to the clipboard or SSH before approval'
@@ -47,6 +62,13 @@ try {
     Set-Field 'Ask a follow-up' 'lifetime of the task?'
     Click 'Review follow-up'
     $null = Wait-Until 'follow-up awaits review' { Find-Element 'Send reviewed request' $button }
+    Check-Manual uptime uptime
+    $null = Wait-Until 'manual lookup keeps the question and its review' {
+        (Find-Element 'Send reviewed request' $button) -and
+            (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -ceq 'lifetime of the task?' -and
+            !(Find-Element 'Look up one manual' $button) -and !(Find-Element 'Look up log manual' $button)
+    }
+    Check-EmptyInput
     Click 'Review command'
     $null = Wait-Until 'target identifies the SSH pane and port' {
         $labels = Get-NativeTextLabels
@@ -56,6 +78,14 @@ try {
     $prepareResult = 'Prepare a follow-up with this result'
     (Wait-CheckBox $prepareResult Off).Toggle()
     $null = Wait-CheckBox $prepareResult On
+    $edited = 'sudo -n git log -5 -- private/path'
+    Set-Field 'Suggested SSH command' $edited
+    Check-Manual git git-log
+    $null = Wait-Until 'manual lookup leaves the edited line intact' {
+        (Find-Element 'Suggested SSH command' $edit).GetCurrentPattern($value).Current.Value -ceq $edited
+    }
+    $null = Wait-CheckBox $prepareResult On
+    Check-EmptyInput
     Set-Field 'Suggested SSH command' 'discarded'
     Click 'Cancel'
     $null = Wait-Until 'cancellation keeps the original question without approval' {
@@ -279,6 +309,7 @@ try {
     Click 'Send reviewed request'
     $null = Wait-Until 'a cut-off reply offers continuation without an insertable command' {
         (Find-Element "printf 'unfin") -and (Find-Element 'Review continuation' $button) -and
+            !(Find-Element 'Look up printf manual' $button) -and
             !(Find-Element 'Review command' $button) -and !(Find-Element 'Send reviewed request' $button)
     }
     Click 'Review continuation'
@@ -541,6 +572,8 @@ try {
     Click 'Send reviewed request'
     $null = Wait-Until 'only the new result has a live citation' { Find-Element 'Cited evidence' }
     if (Find-Element 'Review command' $button) { throw 'Output-only link offered a command' }
+    Check-Manual hostname hostname
+    if (Find-Element 'Review command' $button) { throw 'A manual enabled insertion on an output-only link' }
     Set-NativeExpansion 'Cited evidence' $true
     $dot = ' ' + [char]0xb7 + ' '
     $null = Wait-Until 'no saved result or historical input is resolved against this pane' {

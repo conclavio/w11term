@@ -8,6 +8,7 @@ use w11term::events::{
 use w11term::sftp::{InstalledTools, Job, Operation, TransferCancel};
 
 mod command_line;
+pub(super) use command_line::Lookup;
 pub(super) mod dotfiles;
 mod download;
 mod example;

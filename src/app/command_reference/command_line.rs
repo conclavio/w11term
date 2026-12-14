@@ -6,7 +6,11 @@ pub(in crate::app) struct Lookup {
 }
 
 impl Lookup {
-    pub(super) fn new(line: &str, shell_platform: Platform, platform: Platform) -> Option<Self> {
+    pub(in crate::app) fn new(
+        line: &str,
+        shell_platform: Platform,
+        platform: Platform,
+    ) -> Option<Self> {
         let (executable, mut tail) = command_head(line, shell_platform)?;
         let mut names = vec![executable];
         let mut prefix = names[0].clone();
@@ -22,7 +26,7 @@ impl Lookup {
         Some(Self { platform, names })
     }
 
-    pub(super) fn executable(&self) -> &str {
+    pub(in crate::app) fn executable(&self) -> &str {
         &self.names[0]
     }
 

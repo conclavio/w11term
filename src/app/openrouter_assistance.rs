@@ -420,6 +420,17 @@ impl Turn {
                                 .spacing(4.0)
                                 .children((
                                     review,
+                                    if !self.reply.truncated {
+                                        suggestion::manual_button(
+                                            id,
+                                            ctx,
+                                            lang,
+                                            snippet.clone(),
+                                            None,
+                                        )
+                                    } else {
+                                        View::empty()
+                                    },
                                     title_tools::button(&label)
                                         .on_click(ctx.callback(move |_| {
                                             message(Action::CopyCode(id, snippet.clone()))
@@ -1648,12 +1659,7 @@ impl TerminalApp {
             Action::CopyCode(_, code) => {
                 // A queued click from an archived/replaced reply cannot write
                 // to the clipboard, even if its text happens to match.
-                if page
-                    .turns
-                    .iter()
-                    .filter_map(|turn| turn.formatted.get())
-                    .any(|reply| reply.snippets.iter().any(|s| Arc::ptr_eq(s, &code)))
-                {
+                if page.has_snippet(&code) {
                     page.status = Some(match w11term::clipboard::write(&display_safe(&code)) {
                         Ok(()) => "Copied code block".into(),
                         Err(error) => format!("{error:#}"),
@@ -1695,6 +1701,13 @@ impl PageState {
         } else {
             self.attachment.as_deref().unwrap_or(&self.evidence)
         }
+    }
+
+    fn has_snippet(&self, code: &Arc<str>) -> bool {
+        self.turns
+            .iter()
+            .filter_map(|turn| turn.formatted.get())
+            .any(|reply| reply.snippets.iter().any(|s| Arc::ptr_eq(s, code)))
     }
 
     fn conversation_visible(&self) -> bool {
