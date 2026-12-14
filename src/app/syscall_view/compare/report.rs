@@ -16,7 +16,7 @@ const REVIEW_OTHER_ROWS: usize = 12;
 impl ViewState {
     pub(super) fn openrouter_preview(&self) -> Option<(String, syscalls::Source)> {
         let selected = self.selected?;
-        let (comparison, row) = self.current()?;
+        let (comparison, _) = self.current()?;
         let mut source = syscalls::Source::new(self.compare.as_ref()?);
         let first = comparison.first_divergence();
         let mut preview = String::from("Syscall trace comparison\n");
@@ -75,8 +75,61 @@ impl ViewState {
             let _ = writeln!(preview, "{notice}");
         }
         preview.push_str("\nSelected change\n");
+        self.selected_pair_preview(&mut preview, &mut source, true)?;
+        if self.visible.len() > 1 {
+            preview.push_str("\nOther matching changes\n");
+            for &index in self
+                .visible
+                .iter()
+                .filter(|&&index| index != selected)
+                .take(REVIEW_OTHER_ROWS)
+            {
+                let sample = self
+                    .match_sample(index)
+                    .unwrap_or(comparison.rows()[index].sample);
+                preview.push_str(&source.tag(index, sample, false));
+                review_row(
+                    &mut preview,
+                    &comparison.rows()[index],
+                    first == Some(index),
+                    true,
+                );
+            }
+            let omitted = self.visible.len().saturating_sub(REVIEW_OTHER_ROWS + 1);
+            if omitted != 0 {
+                let _ = writeln!(preview, "{omitted} additional matching changes omitted.");
+            }
+        }
+        Some((preview, source))
+    }
+}
+
+impl ViewState {
+    pub(super) fn pair_attachment(&self) -> Option<(String, syscalls::Source)> {
+        let comparison = self.compare.as_ref()?;
+        let mut source = syscalls::Source::new(comparison);
+        let mut preview = String::from("Syscall comparison · Selected pair\n");
+        if let Some(notice) = super::coverage::preset_notice(comparison) {
+            let _ = writeln!(preview, "{notice}");
+        }
+        if let Some(notice) = limit_notice(comparison, self.timing) {
+            let _ = writeln!(preview, "{notice}");
+        }
+        self.selected_pair_preview(&mut preview, &mut source, false)?;
+        Some((preview, source))
+    }
+
+    fn selected_pair_preview(
+        &self,
+        preview: &mut String,
+        source: &mut syscalls::Source,
+        include_identity: bool,
+    ) -> Option<()> {
+        let selected = self.selected?;
+        let (comparison, row) = self.current()?;
+        let first = comparison.first_divergence();
         preview.push_str(&source.tag(selected, self.sample, true));
-        review_row(&mut preview, row, first == Some(selected));
+        review_row(preview, row, first == Some(selected), include_identity);
         let _ = writeln!(
             preview,
             "Evidence pair {} of {}",
@@ -125,43 +178,27 @@ impl ViewState {
             }
             preview.push('\n');
         }
-        if self.visible.len() > 1 {
-            preview.push_str("\nOther matching changes\n");
-            for &index in self
-                .visible
-                .iter()
-                .filter(|&&index| index != selected)
-                .take(REVIEW_OTHER_ROWS)
-            {
-                let sample = self
-                    .match_sample(index)
-                    .unwrap_or(comparison.rows()[index].sample);
-                preview.push_str(&source.tag(index, sample, false));
-                review_row(
-                    &mut preview,
-                    &comparison.rows()[index],
-                    first == Some(index),
-                );
-            }
-            let omitted = self.visible.len().saturating_sub(REVIEW_OTHER_ROWS + 1);
-            if omitted != 0 {
-                let _ = writeln!(preview, "{omitted} additional matching changes omitted.");
-            }
-        }
-        Some((preview, source))
+        Some(())
     }
 }
 
-fn review_row(output: &mut String, row: &ComparisonRow, first_divergence: bool) {
+fn review_row(
+    output: &mut String,
+    row: &ComparisonRow,
+    first_divergence: bool,
+    include_identity: bool,
+) {
     let _ = write!(output, "{} · {}", row.kind.label(), review_field(&row.call),);
-    if !row.resource.is_empty() {
-        let _ = write!(output, " · Resource {}", review_field(&row.resource));
-    }
-    if !row.process.is_empty() {
-        let _ = write!(output, " · Executable {}", review_field(&row.process));
-    }
-    if let Some(pids) = process_scope::label(row.pids) {
-        let _ = write!(output, " · {pids}");
+    if include_identity {
+        if !row.resource.is_empty() {
+            let _ = write!(output, " · Resource {}", review_field(&row.resource));
+        }
+        if !row.process.is_empty() {
+            let _ = write!(output, " · Executable {}", review_field(&row.process));
+        }
+        if let Some(pids) = process_scope::label(row.pids) {
+            let _ = write!(output, " · {pids}");
+        }
     }
     let [working, failing] = row.counts();
     let _ = write!(output, " · Working {working}, failing {failing}");
@@ -516,5 +553,21 @@ mod tests {
         assert!(!preview.contains("failing.strace"));
         assert!(!preview.contains("/tmp/setting-44"));
         assert!(!preview.contains("stat("));
+
+        let (pair, _) = state.pair_attachment().unwrap();
+        assert!(pair.contains("[change:1:1] Added call · stat"));
+        assert!(pair.contains("Working · No corresponding call"));
+        assert!(pair.contains("Failing · OK · Source 1 line 2"));
+        for hidden in [
+            "[change:2]",
+            "Executable",
+            "PID",
+            "setting-",
+            "diag",
+            "Resource",
+            "stat(",
+        ] {
+            assert!(!pair.contains(hidden), "{pair}");
+        }
     }
 }

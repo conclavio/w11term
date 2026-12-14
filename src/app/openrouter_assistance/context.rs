@@ -38,6 +38,10 @@ impl PageState {
                 "Review selected text",
                 "How does this selection relate to the issue? Point out which details matter and why.",
             ),
+            Attachment::SyscallPair { .. } => (
+                "Compare syscall pairs",
+                "How does this evidence pair change the diagnosis? Compare the working and failing runs, and distinguish the earliest difference from later symptoms or successful fallbacks.",
+            ),
             Attachment::CpuProfile { .. } => (
                 "Compare call paths",
                 "How does this branch change the diagnosis? Compare self and inclusive samples across the two views without counting overlapping work twice.",

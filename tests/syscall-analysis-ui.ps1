@@ -65,6 +65,40 @@ try {
     $null = Wait-Until 'a filtered-out change cannot be opened' {
         (Find-Element 'Ask a follow-up' $edit) -and !(Find-Element 'Cited evidence') -and !(Find-Element $inspect $button)
     }
+    $attach = "Attach syscall change 1${dot}Pair 1 to follow-up"
+    $question = 'Does this failure explain the missing read?'
+    Set-Field 'Ask a follow-up' $question
+    Click 'Back to syscall viewer'
+    Click $attach
+    $null = Wait-Until 'private values excluded from a removable pair attachment' {
+        $text = Read-Draft
+        $text -and $text.Contains('[change:1:1]') -and $text.Contains('ENOENT') -and
+            $text -notmatch 'private-|/tmp/|/bin/|PID 21|PID 77' -and
+            (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -eq $question
+    }
+    Click 'Remove syscall evidence pair'
+    Click 'Back to syscall viewer'
+    Click $attach
+    Click 'Back to syscall viewer'
+    $null = Wait-Until 'an existing attachment cannot be replaced from the viewer' {
+        (Find-Element $review $button) -and !(Find-Element $attach $button)
+    }
+    Filter-Calls ''
+    $null = Wait-Until 'both rows available again' { Find-Element "2 change rows${dot}Page 1 of 1" }
+    Return-Analysis
+    $null = Wait-Until 'the staged pair stays fixed while filters change' {
+        (Read-Draft).Contains('[change:1:1]') -and (Find-Element "Cited evidence${dot}1")
+    }
+    Click 'Review follow-up'
+    $null = Wait-Until 'follow-up ready' { Find-Element 'Send reviewed request' $button }
+    [IO.File]::WriteAllText((Join-Path $State 'approved-follow-up'), 'yes')
+    Click 'Send reviewed request'
+    $null = Wait-Until 'completed attachment adds a second validated citation' {
+        Find-Element "Cited evidence${dot}2"
+    }
+    Set-NativeExpansion 'Cited evidence' $true
+    Click $inspect
+    $null = Wait-Until 'original pair is still linked after the follow-up' { Find-Element 'Evidence 1 of 2' }
 } catch {
     throw "$_ at $($_.ScriptStackTrace)"
 } finally { Close-FixtureApp $app }

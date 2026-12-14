@@ -9960,7 +9960,12 @@ impl Component for TerminalApp {
                     } else {
                         Vec::new()
                     };
-                    page.view(id, targets, context)
+                    page.view(
+                        id,
+                        targets,
+                        self.syscall_attachment_button(id, context),
+                        context,
+                    )
                 }
                 Page::NewProfile(draft) => self.profile_form(id, draft, context),
                 Page::OpenRouter(page) => page.view(id, context, self),

@@ -99,15 +99,25 @@ impl Citation {
 }
 
 impl PageState {
+    fn reviewed_syscalls(&self) -> Option<Source> {
+        let mut capture = self.syscall_source.clone()?;
+        for turn in &self.turns {
+            if let Some(CapturedOutput::Syscall(source)) = &turn.output
+                && Weak::ptr_eq(&source.comparison, &capture.comparison)
+            {
+                capture.links.extend(&source.links);
+            }
+        }
+        Some(capture)
+    }
+
     pub(super) fn syscall_citations(&self, tab: TabId, app: &TerminalApp) -> Vec<Citation> {
         if self.task != Some(Task::SyscallComparison) || !self.conversation_visible() {
             return Vec::new();
         }
-        let (Some(source), Some(capture), Some(last)) = (
-            self.source_tab,
-            self.syscall_source.as_ref(),
-            self.turns.last(),
-        ) else {
+        let (Some(source), Some(capture), Some(last)) =
+            (self.source_tab, self.reviewed_syscalls(), self.turns.last())
+        else {
             return Vec::new();
         };
         capture
@@ -159,9 +169,116 @@ impl TerminalApp {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Target {
+    analysis: TabId,
+    source: TabId,
+    sequence: u64,
+    turns: usize,
+    index: usize,
+    sample: usize,
+}
+
+impl TerminalApp {
+    fn syscall_follow_up(&self, source: TabId) -> Option<Target> {
+        if self.tabs.active_id() != Some(source) {
+            return None;
+        }
+        self.tabs.entries().iter().find_map(|tab| {
+            let Page::OpenRouter(page) = &tab.value.page else {
+                return None;
+            };
+            if page.task != Some(Task::SyscallComparison)
+                || page.source_tab != Some(source)
+                || !page.conversation_visible()
+                || !page.can_attach()
+            {
+                return None;
+            }
+            let (index, sample) =
+                self.selected_syscall_pair(source, &page.syscall_source.as_ref()?.comparison)?;
+            Some(Target {
+                analysis: tab.id,
+                source,
+                sequence: page.sequence,
+                turns: page.turns.len(),
+                index,
+                sample,
+            })
+        })
+    }
+
+    pub(in crate::app) fn syscall_attachment_button(
+        &self,
+        source: TabId,
+        ctx: &ViewContext<Self>,
+    ) -> Option<View> {
+        let target = self.syscall_follow_up(source)?;
+        let label = format!(
+            "Attach syscall change {} · Pair {} to follow-up",
+            target.index + 1,
+            target.sample + 1
+        );
+        Some(
+            title_tools::button(&label)
+                .on_click(ctx.callback(move |_| message(Action::AttachSyscall(target))))
+                .content(
+                    FontIcon::new()
+                        .glyph("\u{e723}")
+                        .tooltip_with(title_tools::below(label)),
+                ),
+        )
+    }
+
+    pub(super) fn attach_syscall_pair(&mut self, target: Target, ctx: &ComponentContext<Self>) {
+        if self.syscall_follow_up(target.source) == Some(target)
+            && let Some((syscall_pair, source)) = self.syscall_pair_attachment(target.source)
+            && let Some(page) = self.openrouter_page(target.analysis)
+        {
+            page.stage_excerpt(Attachment::SyscallPair { syscall_pair });
+            page.staged_output = Some(CapturedOutput::Syscall(source));
+            self.tabs.select(target.analysis);
+            self.sync_selection(ctx);
+            self.activate(ctx);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn attachment_links_follow_completed_turns_and_branch_selection() {
+        let mut page = PageState::default();
+        page.task = Some(Task::SyscallComparison);
+        let mut first = Source::default();
+        page.evidence = format!("{}Count · read", first.tag(2, 0, true));
+        page.syscall_source = Some(first);
+        let finish = |page: &mut PageState| {
+            let (ticket, _) = page.begin("test", false);
+            page.finish(
+                ticket,
+                Ok(Outcome::Reply(Reply {
+                    text: "[change:3:1] [change:3:2]".into(),
+                    model: None,
+                    truncated: false,
+                    usage: None,
+                })),
+            );
+        };
+        finish(&mut page);
+        let mut next = Source::default();
+        let syscall_pair = format!("{}Count · read", next.tag(2, 1, true));
+        page.stage_excerpt(Attachment::SyscallPair { syscall_pair });
+        page.staged_output = Some(CapturedOutput::Syscall(next));
+        let count = |page: &PageState| page.reviewed_syscalls().unwrap().links.len();
+        assert_eq!(count(&page), 1);
+        finish(&mut page);
+        assert_eq!(count(&page), 2);
+        page.keep_turns(|index| index == 0);
+        assert_eq!(count(&page), 1);
+    }
 
     #[test]
     fn row_tags_survive_resource_redaction_but_ignore_added_removed_or_ambiguous_rows() {

@@ -86,6 +86,7 @@ pub enum Action {
     AttachCpu(cpu::Target),
     InspectOutput(output::Target),
     InspectSyscall(syscalls::Citation),
+    AttachSyscall(syscalls::Target),
     Opinion(TabId, opinion::Action),
     Context(TabId, context::Action),
     Find(TabId, find::Action),
@@ -317,6 +318,7 @@ enum CapturedOutput {
     Interval(health_interval::Source),
     HealthLog(logs::HealthLog),
     Cpu(cpu::Rows),
+    Syscall(syscalls::Source),
 }
 
 struct Turn {
@@ -1157,6 +1159,10 @@ impl TerminalApp {
             }
             Action::InspectSyscall(citation) => {
                 self.inspect_syscall_citation(*citation, ctx);
+                return;
+            }
+            Action::AttachSyscall(target) => {
+                self.attach_syscall_pair(*target, ctx);
                 return;
             }
             Action::InspectProcess(citation) => {
@@ -2154,6 +2160,7 @@ impl PageState {
                 }
                 Attachment::WebChat { .. } => return self.quoted_chat_label(),
                 Attachment::Saved { .. }
+                | Attachment::SyscallPair { .. }
                 | Attachment::CpuProfile { .. }
                 | Attachment::HealthLog { .. }
                 | Attachment::LogEntry { .. }
@@ -2202,6 +2209,7 @@ impl PageState {
                 Attachment::HealthInterval { .. } => "Remove Health interval",
                 Attachment::HealthLog { .. } => "Remove Health log excerpt",
                 Attachment::CpuProfile { .. } => "Remove CPU call path",
+                Attachment::SyscallPair { .. } => "Remove syscall evidence pair",
                 _ => "Remove attached output",
             };
             fields.push(KeyedView::new(

@@ -428,6 +428,27 @@ impl TerminalApp {
         self.comparison_page(tab).map(|page| &mut page.comparison)
     }
 
+    pub(in crate::app) fn selected_syscall_pair(
+        &self,
+        tab: TabId,
+        expected: &std::sync::Weak<Comparison>,
+    ) -> Option<(usize, usize)> {
+        let Page::SyscallTrace(page) = &self.tabs.get(tab)?.page else {
+            return None;
+        };
+        let state = &page.comparison;
+        let index = state.selected?;
+        self.reviewed_syscall_page(tab, expected, index, state.sample)?;
+        Some((index, state.sample))
+    }
+
+    pub(in crate::app) fn syscall_pair_attachment(
+        &mut self,
+        tab: TabId,
+    ) -> Option<(String, openrouter_assistance::syscalls::Source)> {
+        self.comparison_input(tab)?.pair_attachment()
+    }
+
     pub(in crate::app) fn reviewed_syscall_page(
         &self,
         tab: TabId,
@@ -910,6 +931,7 @@ impl ViewState {
         tab: TabId,
         mut header: Vec<KeyedView>,
         idle: bool,
+        attach_pair: Option<View>,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         let Some(comparison) = &self.compare else {
@@ -1057,9 +1079,13 @@ impl ViewState {
                     .column_spacing(16.0)
                     .children((
                         self.differences(tab, comparison, idle, ctx),
-                        Border::new()
-                            .grid_column(1)
-                            .content(self.evidence(tab, comparison, idle, ctx)),
+                        Border::new().grid_column(1).content(self.evidence(
+                            tab,
+                            comparison,
+                            idle,
+                            attach_pair,
+                            ctx,
+                        )),
                     )),
             ))
     }
@@ -1229,6 +1255,7 @@ impl ViewState {
         tab: TabId,
         compare: &Comparison,
         idle: bool,
+        attach_pair: Option<View>,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         let current = self.current().map(|(_, row)| row);
@@ -1320,10 +1347,16 @@ impl ViewState {
             ));
             heading.push(KeyedView::new(
                 "review-with-openrouter",
-                Button::new()
-                    .is_enabled(idle)
-                    .on_click(ctx.callback(move |_| message(Action::OpenRouter(tab))))
-                    .content("Review comparison with OpenRouter…"),
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(4.)
+                    .children((
+                        Button::new()
+                            .is_enabled(idle)
+                            .on_click(ctx.callback(move |_| message(Action::OpenRouter(tab))))
+                            .content("Review comparison with OpenRouter…"),
+                        attach_pair.unwrap_or_else(View::empty),
+                    )),
             ));
         } else {
             let text = if compare.rows().is_empty() {

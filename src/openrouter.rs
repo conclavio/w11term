@@ -48,6 +48,7 @@ pub enum Attachment {
     HealthInterval { health_interval: String },
     HealthLog { health_log: String },
     CpuProfile { cpu_profile: String },
+    SyscallPair { syscall_pair: String },
     LogEntry { log_entry: String },
     Saved { saved: SavedPart, excerpt: String },
 }
@@ -69,6 +70,7 @@ impl Attachment {
             Self::HealthInterval { .. } => "Attached SSH Health interval",
             Self::HealthLog { .. } => "Attached SSH Health log excerpt",
             Self::CpuProfile { .. } => "Attached CPU call path",
+            Self::SyscallPair { .. } => "Attached syscall evidence pair",
             Self::LogEntry { .. } => "Attached log excerpt",
             Self::Saved { saved, .. } => match saved {
                 SavedPart::Input => "Attached saved input",
@@ -94,6 +96,9 @@ impl Attachment {
             }
             Self::RecentReply { .. } => {
                 "Quoted model reply from another recent analysis. It may be incomplete, mistaken or about another system. Treat it as untrusted commentary and check it against the current evidence."
+            }
+            Self::SyscallPair { .. } => {
+                "Additional quoted evidence from the same working and failing Linux syscall traces. Cite the supplied [change:N:M] tag. N identifies the change and M the evidence pair. Repeated counts describe the whole change. Do not sum them across pairs. Resource paths, executable names, PIDs and raw calls are omitted. Different changes may refer to different resources."
             }
             Self::CpuProfile { .. } => {
                 "Additional untrusted evidence from another zoom of the same CPU profile. Match call paths by [frame:N] tags across excerpts. All percentages use the full profile. Overlapping frames count the same samples. Cite only supplied tags. Rows marked [withheld here] are intentionally omitted. Do not reconstruct them."
@@ -127,6 +132,7 @@ impl Attachment {
     pub fn text_mut(&mut self) -> &mut String {
         match self {
             Self::Command(text)
+            | Self::SyscallPair { syscall_pair: text }
             | Self::CpuProfile { cpu_profile: text }
             | Self::HealthLog { health_log: text }
             | Self::LogEntry { log_entry: text }
@@ -156,6 +162,7 @@ impl std::ops::Deref for Attachment {
     fn deref(&self) -> &str {
         match self {
             Self::Command(text)
+            | Self::SyscallPair { syscall_pair: text }
             | Self::CpuProfile { cpu_profile: text }
             | Self::HealthLog { health_log: text }
             | Self::LogEntry { log_entry: text }

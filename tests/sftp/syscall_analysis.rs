@@ -30,6 +30,7 @@ fn native_syscall_analysis_links_only_reviewed_pairs_in_the_original_comparison(
     )
     .unwrap();
     let approval = dir.join("approved");
+    let follow_up = dir.join("approved-follow-up");
     let server = std::thread::spawn(move || {
         let (mut client, _) = listener.accept().unwrap();
         assert!(approval.is_file());
@@ -60,6 +61,42 @@ fn native_syscall_analysis_links_only_reviewed_pairs_in_the_original_comparison(
             assert!(!text.contains(hidden), "{text}");
         }
         let reply=json!({"choices":[{"message":{"content":"See [change:2:1] [change:2:1] [change:2:2] [change:1] [change:2] [change:02:1]"}}]}).to_string();
+        write!(client,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len()).unwrap();
+        drop(client);
+        let (mut client, _) = listener.accept().unwrap();
+        assert!(
+            follow_up.is_file(),
+            "Follow-up reached the provider before approval"
+        );
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let (_, _, body) = receive(&mut client);
+        let next: Value = serde_json::from_slice(&body).unwrap();
+        let turns = next["messages"].as_array().unwrap();
+        assert_eq!(&turns[..messages.len()], messages);
+        let extra = turns[turns.len() - 2]["content"].as_str().unwrap();
+        assert!(extra.contains("same working and failing") && extra.contains("[change:1:1]"));
+        assert!(
+            extra.contains("openat")
+                && extra.contains("ENOENT")
+                && extra.contains("Source 1 line 2")
+        );
+        for secret in [
+            "/tmp/",
+            "/bin/diag",
+            "private-",
+            "PID 21",
+            "PID 77",
+            "[change:2:1]",
+        ] {
+            assert!(!extra.contains(secret), "{extra}");
+        }
+        assert_eq!(
+            turns.last().unwrap()["content"],
+            "Does this failure explain the missing read?"
+        );
+        let reply=json!({"choices":[{"message":{"content":"Check the failure [change:1:1] and the read [change:2:1]"}}]}).to_string();
         write!(client,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len()).unwrap();
     });
     super::super::drive_gui("syscall-analysis-ui.ps1", dir);
