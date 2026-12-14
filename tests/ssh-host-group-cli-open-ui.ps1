@@ -18,9 +18,21 @@ function Choose-DeploymentFile([string]$ButtonName, [string]$DialogTitle, [strin
         $root = Find-Element 'Deployment remote folder' ([System.Windows.Automation.ControlType]::Edit) -Visible
         $root -and $root.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq '/deployment'
     }
-    Enter-OpenDialogPath $dialog $Path
-    $null = Wait-Until "accept '$Path'" { [FixtureDialog]::ClickButton($dialog, 1) }
-    $null = Wait-Until "the roster shows the selected file '$Path'" { Find-Element $Path }
+    # Let Shell finish applying filename suggestions before posting one click.
+    # The picker can expand a short TEMP path such as RUNNER~1 on hosted Windows.
+    try {
+        $null = Wait-Until "accept '$Path'" {
+            (Find-OwnedDialog $DialogTitle) -eq $dialog -and
+                [FixtureDialog]::ConfirmDialogFilename($dialog, $Path) -and
+                [FixtureDialog]::ClickButton($dialog, 1)
+        }
+        $null = Wait-Until "the roster shows the selected file '$Path'" {
+            !(Find-OwnedDialog $DialogTitle) -and (Test-DeploymentFileLabel '' $Path)
+        }
+    } catch {
+        $windows = [FixtureDialog]::DescribeWindows($app.Id)
+        throw "$_ Windows $windows. Review labels $((Get-NativeTextLabels) -join ' | ')"
+    }
 }
 function Open-DeploymentComparison([string]$Before, [string]$After) {
     Run-PaletteAfterDialog "Compare deployment evidence$ellipsis"
