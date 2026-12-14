@@ -546,28 +546,64 @@ function Select-NativeComboItem([string]$Selector, [string]$Name, [switch]$Close
     $item = [System.Windows.Automation.ControlType]::ListItem
     $expand = [System.Windows.Automation.ExpandCollapsePattern]::Pattern
     $select = [System.Windows.Automation.SelectionItemPattern]::Pattern
-    $search = @{ scroll = $null }
-    $null = Wait-Until "select '$Name' in '$Selector'" {
+    $search = @{ scroll = $null; opened = [Diagnostics.Stopwatch]::new()
+        retried = 0; revealed = $false; last = 'waiting for control' }
+    $probe = {
         try {
             $control = Find-Element $Selector $combo
-            if (!$control -or !$control.Current.IsEnabled) { return }
-            if ($control.Current.IsOffscreen) {
-                Move-NativeControlIntoView $control $search
-                return
-            }
+            if (!$control) { $search.last = 'control missing'; return }
+            if (!$control.Current.IsEnabled) { $search.last = 'control disabled'; return }
             $popup = $control.GetCurrentPattern($expand)
             if ($popup.Current.ExpandCollapseState -eq 'Collapsed') {
+                if ($control.Current.IsOffscreen) {
+                    $search.last = 'revealing control'
+                    Move-NativeControlIntoView $control $search
+                    return
+                }
+                $search.last = 'expanding'
                 $popup.Expand()
+                $search.opened.Restart()
+                $search.revealed = $false
                 return
             }
+            # The popup can cover its own trigger. Moving the outer drawer
+            # at this point can dismiss the very list we are waiting for.
+            if (!$search.opened.IsRunning) { $search.opened.Start() }
             $choice = Find-Element $Name $item -Visible
             if ($choice) {
+                if (!$choice.Current.IsEnabled) { $search.last = 'item disabled'; return }
                 $choice.GetCurrentPattern($select).Select()
                 return $true
             }
-        } catch [System.Windows.Automation.ElementNotAvailableException] {
-            # WinUI can replace the controls while it lays out the dropdown.
+            $search.last = 'expanded without visible item'
+            if (!$search.revealed -and $search.opened.ElapsedMilliseconds -ge 300) {
+                $hidden = Find-Element $Name $item
+                $scrollItem = $null
+                if ($hidden -and $hidden.Current.IsOffscreen -and
+                    $hidden.TryGetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern, [ref]$scrollItem)) {
+                    $search.revealed = $true
+                    $scrollItem.ScrollIntoView()
+                    return
+                }
+            }
+            # Rapid successive selections can leave WinUI reporting Expanded
+            # with no popup. Reopen only before a selection is dispatched.
+            if ($search.retried -lt 2 -and $search.opened.ElapsedMilliseconds -ge 1500) {
+                $search.retried++
+                $search.scroll = $null
+                $search.opened.Restart()
+                $popup.Collapse()
+            }
+        } catch {
+            if (!(Test-RetiredNativeProvider $_)) { throw }
+            $search.last = 'control replaced during layout'
+            $search.scroll = $null
         }
+    }
+    try {
+        $null = Wait-Until "select '$Name' in '$Selector'" $probe
+    } catch {
+        throw "$_ Last state=$($search.last). Reopens=$($search.retried)."
     }
     if ($Close) {
         $null = Wait-Until "'$Selector' dropdown to close" {
