@@ -3,6 +3,7 @@ use w11term::ssh::health::ProcessDetails;
 
 pub enum Action {
     Open(Arc<()>, u32, u64),
+    Ranked(RankedTarget),
     Back(Arc<()>),
     Loaded(Arc<()>, Result<Box<ProcessDetails>, String>),
     Browse(Arc<()>),
@@ -13,6 +14,7 @@ pub(in crate::app::health) struct Inspection {
     source: Connection,
     pid: NonZeroU32,
     name: String,
+    pub(super) from_overview: bool,
     state: State,
 }
 
@@ -64,7 +66,11 @@ impl Inspection {
                 Button::new()
                     .style(ButtonStyle::Subtle)
                     .on_click(ctx.callback(move |_| dispatch(Action::Back(visit.clone()))))
-                    .content("Back to processes"),
+                    .content(if self.from_overview {
+                        "Back to Health"
+                    } else {
+                        "Back to processes"
+                    }),
             ),
             KeyedView::new(
                 "process",
@@ -180,16 +186,30 @@ impl TerminalApp {
     ) {
         match action {
             Action::Open(visit, pid, started) => {
-                self.inspect_health_process(&visit, pid, started, ctx)
+                if let Some((pid, source, row)) = self.selected_health_process(&visit, pid, started)
+                {
+                    let name = row.name.clone();
+                    self.inspect_health_process(source, pid, started, name, ctx);
+                }
+            }
+            Action::Ranked(target) => {
+                if let Some(row) = target.current(&self.health)
+                    && let Some(pid) = NonZeroU32::new(row.pid)
+                    && let Some(source) = self.health.connection
+                {
+                    self.inspect_health_process(source, pid, row.started, row.name.clone(), ctx);
+                }
             }
             Action::Back(visit) => {
                 if let Some(browser) = &mut self.health.processes
-                    && browser
-                        .inspection
-                        .as_ref()
-                        .is_some_and(|current| Arc::ptr_eq(&current.visit, &visit))
+                    && let Some(current) = browser.inspection.as_ref()
+                    && Arc::ptr_eq(&current.visit, &visit)
                 {
-                    browser.inspection = None;
+                    if current.from_overview {
+                        self.health.processes = None;
+                    } else {
+                        browser.inspection = None;
+                    }
                     self.health.refresh_live_sample();
                 }
             }
@@ -237,18 +257,20 @@ impl TerminalApp {
 
     fn inspect_health_process(
         &mut self,
-        visit: &Arc<()>,
-        pid: u32,
+        source: Connection,
+        pid: NonZeroU32,
         started: u64,
+        name: String,
         ctx: &ComponentContext<Self>,
     ) {
-        let Some((pid, source, row)) = self.selected_health_process(visit, pid, started) else {
-            return;
-        };
-        let name = row.name.clone();
         let Some(session) = self.triage_session() else {
             return;
         };
+        if session.pane_id != source.pane
+            || session.health_connection_generation() != Some(source.generation)
+        {
+            return;
+        }
         let target = session.health_target(source.generation);
         self.health.pending = None;
         let visit = Arc::new(());
@@ -276,16 +298,64 @@ impl TerminalApp {
             }
             Err(error) => State::Error(format!("{error:#}")),
         };
+        let from_overview = self.health.processes.is_none();
         self.health
             .processes
-            .as_mut()
-            .expect("process browser is open")
+            .get_or_insert_with(Browser::default)
             .inspection = Some(Inspection {
             visit,
             source,
             pid,
             name,
+            from_overview,
             state,
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rank_targets_follow_the_process_not_the_row_or_recycled_pid() {
+        let process = |pid, started| RankedProcess {
+            pid,
+            started,
+            name: "worker".into(),
+            value: "12%".into(),
+        };
+        let mut rankings = Rankings {
+            cpu: Some(vec![process(1, 2), process(42, 7)]),
+            memory: vec![process(42, 8)],
+            cpu_partial: false,
+            memory_partial: false,
+            process_rows: Arc::default(),
+            storage: None,
+        };
+        let target = RankedTarget {
+            source: flame_graph::Connection {
+                pane: 1,
+                generation: 3,
+            },
+            cpu: true,
+            pid: 42,
+            started: 7,
+        };
+        assert!(target.in_ranking(&rankings).is_some());
+        rankings.cpu.as_mut().unwrap().reverse();
+        assert!(target.in_ranking(&rankings).is_some());
+        assert!(
+            RankedTarget {
+                cpu: false,
+                ..target
+            }
+            .in_ranking(&rankings)
+            .is_none()
+        );
+        rankings.cpu = Some(vec![process(42, 8)]);
+        assert!(target.in_ranking(&rankings).is_none());
+        rankings.cpu = None;
+        assert!(target.in_ranking(&rankings).is_none());
     }
 }

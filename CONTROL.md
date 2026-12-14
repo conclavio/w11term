@@ -2672,6 +2672,8 @@ $resume = (& $ctl --pid 12345 sftp --pane $pane preview-tool-bundle-resume my-to
 
 Open **More → SSH Health** or find **SSH Health** in the command palette while using a connected Linux SSH pane. The sidebar shows the verified endpoint, load averages, and uptime. Expand **CPU** for per-logical-CPU utilization, **Memory** for usage and swap, and **Disk** for the SSH session's mountpoints. CPU utilization appears after two readings. Local filesystem capacity appears when the host can report it.
 
+Select any row under **Top CPU processes** or **Top memory processes** to see that live process’s executable, owner, working directory and arguments. The row stays bound to the SSH pane, connection, PID and process start time. A refresh can change the order without changing the target. **Back to Health** restores the expanded charts. Opening the same inspector from **Processes** still returns to the filtered list.
+
 Health refreshes every five seconds on a separate channel of the pane's existing SSH connection. **Refresh SSH Health** requests another sample. If a probe fails, the last good values remain marked stale. Closing Health or changing panes retires the previous probe and its readings.
 
 Expanding **CPU** or **Memory** also collects process details. Each ranking shows up to ten processes visible to the SSH account. CPU ranks activity between consecutive samples, where 100% is one logical CPU. Memory ranks reported resident memory, which can include pages shared by several processes. Closing both sections stops process collection. A limited scan labels its ranking as partial.

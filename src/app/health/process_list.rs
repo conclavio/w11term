@@ -305,6 +305,14 @@ impl Browser {
     }
 
     pub(super) fn replace(&mut self, reading: Option<&Reading>) {
+        // A direct jump to details never displays a sorted process list.
+        if self
+            .inspection
+            .as_ref()
+            .is_some_and(|inspection| inspection.from_overview)
+        {
+            return;
+        }
         self.status = match reading.map(|reading| &reading.snapshot.processes) {
             Some(Processes::Unavailable) => Some("Process readings are unavailable"),
             Some(Processes::Sample(_)) => None,

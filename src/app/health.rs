@@ -165,8 +165,41 @@ struct Reading {
 
 struct RankedProcess {
     pid: u32,
+    started: u64,
     name: String,
     value: String,
+}
+
+#[derive(Clone, Copy)]
+pub struct RankedTarget {
+    source: flame_graph::Connection,
+    cpu: bool,
+    pid: u32,
+    started: u64,
+}
+
+impl RankedTarget {
+    fn current(self, panel: &Panel) -> Option<&RankedProcess> {
+        let resource = if self.cpu {
+            Resource::Cpu
+        } else {
+            Resource::Memory
+        };
+        if !panel.resource_is_open(resource, self.source) {
+            return None;
+        }
+        self.in_ranking(panel.reading.as_ref()?.rankings.as_ref()?)
+    }
+
+    fn in_ranking(self, rankings: &Rankings) -> Option<&RankedProcess> {
+        let rows = if self.cpu {
+            rankings.cpu.as_ref()?
+        } else {
+            &rankings.memory
+        };
+        rows.iter()
+            .find(|row| (row.pid, row.started) == (self.pid, self.started))
+    }
 }
 
 struct Rankings {
@@ -732,6 +765,7 @@ fn ranked_process(process: &Process, value: String) -> RankedProcess {
     let name = diagnostics::safe_text(&process.name);
     RankedProcess {
         pid: process.pid,
+        started: process.start_ticks(),
         name: if name.is_empty() { "—".into() } else { name },
         value,
     }
@@ -776,7 +810,12 @@ fn ranking_row(pid: &str, name: &str, value: &str, header: bool) -> View {
         )
 }
 
-fn process_ranking(reading: &Reading, cpu: bool) -> View {
+fn process_ranking(
+    health: &Panel,
+    reading: &Reading,
+    cpu: bool,
+    ctx: &ViewContext<TerminalApp>,
+) -> View {
     let (title, measurement) = if cpu {
         ("Top CPU processes", "100% is one logical CPU")
     } else {
@@ -824,9 +863,37 @@ fn process_ranking(reading: &Reading, cpu: bool) -> View {
                 )
             }))
             .chain(rows.iter().map(|row| {
+                let key = format!("ranked-{}-{}", row.pid, row.started);
+                let content = ranking_row(&row.pid.to_string(), &row.name, &row.value, false);
+                let Some(Connection { pane, generation }) = health.connection else {
+                    return KeyedView::new(key, content);
+                };
+                let target = RankedTarget {
+                    source: flame_graph::Connection { pane, generation },
+                    cpu,
+                    pid: row.pid,
+                    started: row.started,
+                };
+                let metric = if cpu { "CPU" } else { "memory" };
+                let label = format!("Inspect {metric} process {} · PID {}", row.name, row.pid);
                 KeyedView::new(
-                    row.pid.to_string(),
-                    ranking_row(&row.pid.to_string(), &row.name, &row.value, false),
+                    key,
+                    Grid::new().children((
+                        content,
+                        Button::new()
+                            .automation_name(&label)
+                            .style(ButtonStyle::Subtle)
+                            .horizontal_alignment(HorizontalAlignment::Stretch)
+                            .vertical_alignment(VerticalAlignment::Stretch)
+                            .padding(Thickness::xy(0.0, 0.0))
+                            .on_click(ctx.callback(move |_| {
+                                Message::Health(Action::Processes(process_list::Action::Details(
+                                    process_list::details::Action::Ranked(target),
+                                )))
+                            }))
+                            .content("")
+                            .tooltip_with(title_tools::below(label)),
+                    )),
                 )
             })),
         )
@@ -1687,7 +1754,7 @@ fn health_resources(
             StackPanel::new().children((
                 reading.history.cpu_overview(),
                 resource_history::core_rows(reading, health.core_page, ctx),
-                process_ranking(reading, true),
+                process_ranking(health, reading, true, ctx),
             ))
         }),
         expand(
@@ -1734,7 +1801,7 @@ fn health_resources(
                     memory_activity_view(reading),
                     show_faults,
                     oom::view(reading, health.connection, ctx),
-                    process_ranking(reading, false),
+                    process_ranking(health, reading, false, ctx),
                 ))
             },
         ),

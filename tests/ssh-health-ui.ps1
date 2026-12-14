@@ -176,7 +176,7 @@ function Write-ProcessSnapshot([switch]$Second) {
     $coverage = if ($Second) { 'partial' } else { 'complete' }
     $lines = @(
         "process-units${tick}${uptime}${tick}100${tick}4096",
-        "process${tick}22${tick}7${tick}${user}${tick}${system}${tick}64000${tick}checker busy",
+        "process${tick}42${tick}7${tick}${user}${tick}${system}${tick}64000${tick}checker busy",
         "process${tick}33${tick}8${tick}12${tick}1${tick}128000${tick}database",
         "process-end${tick}$coverage"
     )
@@ -185,6 +185,7 @@ function Write-ProcessSnapshot([switch]$Second) {
 
 Write-Snapshot
 Write-ProcessSnapshot
+[IO.File]::WriteAllText((Join-Path $fixture 'process-details-mode'), 'same-directory')
 [IO.File]::WriteAllText($mode, 'hold')
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','"Palette PowerShell"') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
@@ -322,10 +323,18 @@ try {
             (Find-Element "CPU 0 history${dot}Peak 100%")
     }
     $null = Wait-Until 'ranked CPU can exceed one busy logical CPU and reports partial data' {
-        (Test-RankedRow '22' 'checker busy' 'CPU %' '160.0%') -and
+        (Test-RankedRow '42' 'checker busy' 'CPU %' '160.0%') -and
             (Test-ChartEdges @("Total CPU history$($dot)Peak 25%","CPU 0 history$($dot)Peak 100%","CPU 7 history$($dot)Peak 0%")) -and
             (Find-Element 'Partial process sample')
     }
+    Click-Health "Inspect CPU process checker busy${dot}PID 42"
+    $null = Wait-Until 'CPU ranking opens the selected live process' {
+        (Find-Element "checker busy${dot}PID 42") -and (Find-Element '/usr/bin/worker') -and
+            !(Find-Element 'Filter processes') -and !(Find-Element 'Back to processes')
+    }
+    Assert-LiveShell $remote 'shell-live-in-ranked-process/'
+    Click-Health 'Back to Health'
+    $null = Wait-Until 'CPU history is still expanded' { Find-Element "Total CPU history${dot}Peak 25%" }
     Set-NativeExpansion 'CPU' $false
     Set-NativeExpansion 'Memory' $true
     $null = Wait-Until 'memory and swap charts retain earlier peaks alongside current readings' {
@@ -351,6 +360,16 @@ try {
             (Find-Element 'Resident memory includes shared pages')
     }
     if ($memoryScroll.scroll) { $memoryScroll.scroll.SetScrollPercent(-1, 0) }
+    Click-Health "Inspect memory process checker busy${dot}PID 42"
+    $null = Wait-Until 'the second memory row opens its own process' {
+        (Find-Element '/usr/bin/worker') -and (Find-Element "checker busy${dot}PID 42")
+    }
+    $details = @(Get-HealthChannels 'process-details')
+    if ($details.Count -ne 2 -or $details -contains $shell) { throw 'Unexpected process detail channels' }
+    Click-Health 'Back to Health'
+    $null = Wait-Until 'Memory is still expanded and CPU is still collapsed' {
+        (Find-Element "RAM used history${dot}Peak 75%") -and !(Find-Element 'Top CPU processes')
+    }
     Set-NativeExpansion 'Memory' $false
     Set-NativeExpansion 'Pressure stalls' $true
     $null = Wait-Until 'pressure history retains the burst as the current reading falls' {
