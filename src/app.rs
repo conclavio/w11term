@@ -1902,7 +1902,6 @@ pub enum Message {
     DeviceDone(TabId, bool, Result<String, String>),
     RestoreWindow(Option<TabId>),
     TogglePlayer(String),
-    NavigateBack,
     ControlIdle,
     WatchRejected,
     RetryWatchers,
@@ -6717,7 +6716,9 @@ impl Component for TerminalApp {
     fn update(&mut self, message: Message, context: &ComponentContext<Self>) {
         let _native = self.keyboard.scope().enter();
         let message = match message {
-            Message::NavigateBack => self.toolbar_back().unwrap_or(Message::ControlIdle),
+            Message::Shortcut(Shortcut::NavigateBack) => {
+                self.toolbar_back().unwrap_or(Message::ControlIdle)
+            }
             message => message,
         };
         let health_was_open = self.health.open;
@@ -7379,7 +7380,7 @@ impl Component for TerminalApp {
                 }
             }
             Message::HintRevealed(request, result) => self.hint_revealed(request, result),
-            Message::ControlIdle | Message::NavigateBack => {}
+            Message::ControlIdle => {}
             Message::WatchRejected => {
                 if self.watcher_retry.is_none() {
                     let sender = context.sender();
@@ -8760,7 +8761,7 @@ impl Component for TerminalApp {
                     self.refresh_notification_visibility();
                     self.caret_interval = crate::cursor_blink::system_interval();
                 }
-                Shortcut::DrawerFocusChanged => {}
+                Shortcut::DrawerFocusChanged | Shortcut::NavigateBack => {}
                 Shortcut::RememberWindow => {
                     if let Err(error) = self.windows.borrow().refresh_drop_down() {
                         log::warn!("Drop-down placement: {error:#}");
@@ -9924,6 +9925,7 @@ impl Component for TerminalApp {
             connections,
         } = cached_header.unwrap_or_else(|| {
             let header = self.header_view(context, application_titles, title.as_ref());
+            self.keyboard.set_back_enabled(header.back_enabled);
             *self.header.borrow_mut() = Some(header.clone());
             header
         });

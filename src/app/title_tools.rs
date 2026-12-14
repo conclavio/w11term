@@ -264,7 +264,7 @@ impl TerminalApp {
         let back = button("Go back in active view")
             .automation_id("w11term-title-back")
             .is_enabled(self.toolbar_back().is_some())
-            .on_click(context.callback(|_| Message::NavigateBack))
+            .on_click(context.callback(|_| Message::Shortcut(Shortcut::NavigateBack)))
             .content(FontIcon::new().glyph("\u{e72b}"))
             .tooltip_with(below("Back"));
         let tools = StackPanel::new()

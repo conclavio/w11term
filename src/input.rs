@@ -127,6 +127,7 @@ struct State {
     wheel_remainder: i32,
     zoom_remainder: i32,
     modal: bool,
+    back_enabled: bool,
     drawer_pane: Option<(u64, &'static str)>,
     drawer_focused: bool,
     search_field: Option<SearchField>,
@@ -310,6 +311,7 @@ pub enum Shortcut {
     TaskbarCreated,
     CaretPresentationChanged,
     DrawerFocusChanged,
+    NavigateBack,
     SubmitSessionSearch(u64, u64, u64),
     AnalysisSearch(AnalysisTarget, AnalysisKey),
     SubmitHealthLog(u64, LogNavigation),
@@ -1150,6 +1152,15 @@ impl KeyboardBridge {
             ime::cancel();
         }
     }
+    pub fn set_back_enabled(&self, enabled: bool) {
+        let _native = self.scope.enter();
+        with_input_mut(|state| {
+            if let Some(state) = state {
+                state.back_enabled = enabled;
+            }
+        });
+    }
+
     pub fn set_game_mode(&self, game: bool) {
         let _native = self.scope.enter();
         with_input(|i| {
@@ -1374,6 +1385,7 @@ unsafe extern "system" fn window_proc(
         message,
         WM_ACTIVATE
             | WM_ACTIVATEAPP
+            | WM_APPCOMMAND
             | WM_HOTKEY
             | WM_DISPLAYCHANGE
             | WM_SETTINGCHANGE
@@ -1392,6 +1404,19 @@ unsafe extern "system" fn window_proc(
         return unsafe { DefSubclassProc(hwnd, message, wparam, lparam) };
     };
     let _guard = scope.enter();
+    // DefWindowProc routes unhandled mouse Back and browser-key gestures
+    // here. Leave native controls and terminal key encoding alone.
+    if message == WM_APPCOMMAND
+        && with_input(|state| {
+            state.try_borrow().ok().is_some_and(|state| {
+                state
+                    .as_ref()
+                    .is_some_and(|state| state.app_command(lparam))
+            })
+        })
+    {
+        return LRESULT(1);
+    }
     if message == WM_HOTKEY && scope.handle_summon(hwnd, wparam, lparam) {
         return LRESULT(0);
     }
@@ -1752,6 +1777,7 @@ impl State {
             wheel_remainder: 0,
             zoom_remainder: 0,
             modal: false,
+            back_enabled: false,
             drawer_pane: None,
             drawer_focused: false,
             search_field: None,
@@ -1926,6 +1952,16 @@ impl State {
             if message.lParam.0 & (1 << 30) == 0 {
                 (self.shortcut)(shortcut);
             }
+            return true;
+        }
+        false
+    }
+
+    fn app_command(&self, detail: LPARAM) -> bool {
+        use windows::Win32::System::SystemServices::APPCOMMAND_BROWSER_BACKWARD;
+        let command = (detail.0 as u32 >> 16) & !FAPPCOMMAND_MASK;
+        if self.back_enabled && command == APPCOMMAND_BROWSER_BACKWARD.0 {
+            (self.shortcut)(Shortcut::NavigateBack);
             return true;
         }
         false
@@ -3341,6 +3377,23 @@ mod tests {
             lParam: LPARAM(((scan << 16) | (u32::from(repeat) << 30)) as isize),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn back_app_commands_require_a_destination_and_leave_forward_alone() {
+        use windows::Win32::System::SystemServices::{
+            APPCOMMAND_BROWSER_BACKWARD, APPCOMMAND_BROWSER_FORWARD,
+        };
+        let actions = std::rc::Rc::new(RefCell::new(Vec::new()));
+        let seen = actions.clone();
+        let mut state = State::new(move |action| seen.borrow_mut().push(action));
+        let mouse = |command: u32| LPARAM((((FAPPCOMMAND_MOUSE | command) << 16) as i32) as isize);
+        assert!(!state.app_command(mouse(APPCOMMAND_BROWSER_BACKWARD.0)));
+        state.back_enabled = true;
+        assert!(!state.app_command(mouse(APPCOMMAND_BROWSER_FORWARD.0)));
+        assert!(state.app_command(mouse(APPCOMMAND_BROWSER_BACKWARD.0)));
+        assert!(state.app_command(LPARAM((APPCOMMAND_BROWSER_BACKWARD.0 << 16) as isize)));
+        assert_eq!(*actions.borrow(), [Shortcut::NavigateBack; 2]);
     }
 
     #[test]
