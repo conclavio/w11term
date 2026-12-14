@@ -97,24 +97,51 @@ function Open-LocalCopies {
 
 function Review-Version([ValidateSet('Named','Archived')][string]$Mode = 'Named') {
     Select-NativeComboItem 'Saved copy view' "$Mode versions" -Close
-    $filter = Wait-Until "the $Mode version search input" {
-        Find-Element "Filter $($Mode.ToLowerInvariant()) versions" ([System.Windows.Automation.ControlType]::Edit)
-    }
-    $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue(
-        ('^/shell bef ' + [char]0x96ea)
-    )
+    $label = "Filter $($Mode.ToLowerInvariant()) versions"
+    $query = '^/shell bef ' + [char]0x96ea
+    $wanted = "$versionName $dot /shell directory/$name"
     $byType = [System.Windows.Automation.PropertyCondition]::new(
         [System.Windows.Automation.AutomationElement]::ControlTypeProperty, $listItem)
-    $item = Wait-Until "the $Mode version and its remote path are among the results" {
-        $list = Find-Element "$Mode version results" ([System.Windows.Automation.ControlType]::List)
-        if ($list) {
-            $first = $list.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $byType)
-            if ($first -and $first.Current.Name.StartsWith("$versionName $dot /shell directory/$name")) {
-                $first
+    $stateInfo = @{ last = 'waiting for the filter' }
+    try {
+        $null = Wait-Until "the $Mode version and its remote path are among the results" {
+            try {
+                $filter = Find-Element $label ([System.Windows.Automation.ControlType]::Edit)
+                if (!$filter -or !$filter.Current.IsEnabled) { return }
+                $inputValue = $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+                if ($inputValue.Current.Value -cne $query) {
+                    $stateInfo.last = 'waiting for the search text to be applied'
+                    $inputValue.SetValue($query)
+                    return
+                }
+                # Filtering replaces the list. Select the named copy in the
+                # current results even if a sibling was enumerated first.
+                $list = Find-Element "$Mode version results" ([System.Windows.Automation.ControlType]::List)
+                if (!$list) {
+                    $stateInfo.last = if (Find-Element "No matching $($Mode.ToLowerInvariant()) versions.") {
+                        'no matching versions'
+                    } else { 'results list unavailable' }
+                    return
+                }
+                $items = $list.FindAll([System.Windows.Automation.TreeScope]::Descendants, $byType)
+                $stateInfo.last = "result count $($items.Count)"
+                foreach ($row in $items) {
+                    $title = $row.Current.Name
+                    if ($title -cne $wanted -and !$title.StartsWith("$wanted $dot ", [StringComparison]::Ordinal)) { continue }
+                    $choice = $row.GetCurrentPattern($selectionItem)
+                    if ($choice.Current.IsSelected) { return $true }
+                    $stateInfo.last = 'waiting for the matching version to become selected'
+                    $choice.Select()
+                    return
+                }
+            } catch {
+                if (!(Test-RetiredNativeProvider $_)) { throw }
+                $stateInfo.last = 'results replaced while filtering'
             }
         }
+    } catch {
+        throw "$_ Picker state was $($stateInfo.last)."
     }
-    $item.GetCurrentPattern($selectionItem).Select()
     Click-Work ('Review version' + [char]0x2026)
 }
 
@@ -929,7 +956,7 @@ try {
     Click-Work 'Use in editor'
     Click-Work ('Discard draft' + [char]0x2026)
     Click-Work 'Discard draft'
-    Run-Palette ('Find saved SFTP copies' + [char]0x2026)
+    Run-PaletteAfterDialog ('Find saved SFTP copies' + [char]0x2026)
     Review-Version
     $null = Wait-Until 'the working copy created offline is ready for SSH review' {
         Text-In 'Local working-copy differences' 'offline correction'
@@ -1019,7 +1046,7 @@ try {
     $deployedFolder = $deployment[0].DirectoryName
     $deployedWork = Join-Path (Join-Path $deployedFolder 'work') $name
     [IO.File]::WriteAllText($deployedWork, 'the mutable copy changed after the deployment', $utf8)
-    Run-Palette ('Find saved SFTP copies' + [char]0x2026)
+    Run-PaletteAfterDialog ('Find saved SFTP copies' + [char]0x2026)
     Select-NativeComboItem 'Saved copy view' 'Deployed versions' -Close
     $null = Wait-Until 'the acknowledged upload appears in the deployed versions view' {
         Find-Element "/shell directory/$name" $listItem
@@ -1159,7 +1186,7 @@ try {
     Wait-ReviewedUpload ([Convert]::ToBase64String($utf8.GetBytes($expectedRollback))) `
         'the approved rollback reverses the deployment and keeps the newer remote edit'
 
-    Run-Palette ('Find saved SFTP copies' + [char]0x2026)
+    Run-PaletteAfterDialog ('Find saved SFTP copies' + [char]0x2026)
     Review-Version
     Click-VersionAction 'Archive version'
     $null = Wait-Until 'the version is archived for deletion' {
