@@ -22,6 +22,13 @@ function Assert-ProcessToolRow {
         $capture = $profile.Current.BoundingRectangle
         if ([Math]::Abs($capture.Width - 36 * $scale) -gt 2 -or
             [Math]::Abs($capture.Height - 36 * $scale) -gt 2) { return }
+        if (Find-Element 'Back to processes' $button) {
+            $journal = Find-Element 'Open process service journal' $button -Visible
+            if (!$journal) { return }
+            $log = $journal.Current.BoundingRectangle
+            if ($log.Left -lt $capture.Right -or [Math]::Abs($log.Top - $capture.Top) -gt 2 -or
+                [Math]::Abs($log.Width - 36 * $scale) -gt 2 -or [Math]::Abs($log.Height - 36 * $scale) -gt 2) { return }
+        }
         $first = $null
         $previous = $null
         foreach ($label in $tools) {

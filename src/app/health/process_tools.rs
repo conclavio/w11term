@@ -27,6 +27,18 @@ impl TerminalApp {
             self.show_health_process_profile(source, pid, started);
         }
     }
+
+    pub(super) fn open_inspected_journal(&mut self, owner: &Arc<()>) {
+        if self.health.inventory.is_none()
+            && let Some((_, pid, started)) = self.inspected_process(owner)
+        {
+            self.open_health_inventory(inventory::Browser::for_process(
+                pid,
+                started,
+                "Back to process details",
+            ));
+        }
+    }
 }
 
 // Keep the process tools row within the narrowest sidebar. Capture starts
@@ -37,14 +49,34 @@ pub(super) fn heading(
     app: &TerminalApp,
     ctx: &ViewContext<TerminalApp>,
 ) -> View {
-    let profile = if app.inspected_process(owner).is_some() {
+    let actions = if app.inspected_process(owner).is_some() {
+        // A service's Main PID is already inside its own inventory. Do not
+        // replace that browser with another service lookup.
+        let journal = if app.health.inventory.is_none() {
+            let owner = owner.clone();
+            button(
+                "Open process service journal",
+                "\u{e8a5}",
+                true,
+                ctx.callback(move |_| Message::Health(Action::InspectedJournal(owner.clone()))),
+            )
+        } else {
+            View::empty()
+        };
         let owner = owner.clone();
-        Grid::new().grid_column(1).children((button(
-            "Profile this process",
-            "\u{e9d2}",
-            app.flame_graph.pending.is_none(),
-            ctx.callback(move |_| Message::Health(Action::ProfileInspected(owner.clone()))),
-        ),))
+        StackPanel::new()
+            .orientation(Orientation::Horizontal)
+            .grid_column(1)
+            .spacing(3.0)
+            .children((
+                button(
+                    "Profile this process",
+                    "\u{e9d2}",
+                    app.flame_graph.pending.is_none(),
+                    ctx.callback(move |_| Message::Health(Action::ProfileInspected(owner.clone()))),
+                ),
+                journal,
+            ))
     } else {
         View::empty()
     };
@@ -56,7 +88,7 @@ pub(super) fn heading(
                 .text(title)
                 .text_wrapping(TextWrapping::Wrap)
                 .vertical_alignment(VerticalAlignment::Center),
-            profile,
+            actions,
         ))
 }
 

@@ -1156,9 +1156,9 @@ impl Browser {
         }
     }
 
-    pub(super) fn for_process(pid: NonZeroU32, started: u64) -> Self {
+    pub(super) fn for_process(pid: NonZeroU32, started: u64, return_label: &'static str) -> Self {
         Self {
-            return_label: "Back to processes",
+            return_label,
             direct: true,
             process: Some((pid, started)),
             ..Self::new(Kind::Systemd)

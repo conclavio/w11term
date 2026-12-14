@@ -79,6 +79,7 @@ pub enum Action {
     GroupSaved(group_saved::Action),
     Processes(process_list::Action),
     ProfileInspected(Arc<()>),
+    InspectedJournal(Arc<()>),
     ProcessHandles(process_handles::Action),
     ProcessInspection(process_inspection::Action),
     SavedProcessMemory(process_inspection::review::Action),
@@ -1096,6 +1097,7 @@ impl TerminalApp {
                 self.health.process_action(action)
             }
             Action::ProfileInspected(owner) => self.profile_inspected_process(&owner),
+            Action::InspectedJournal(owner) => self.open_inspected_journal(&owner),
             Action::ProcessHandles(action) if self.health.open => {
                 self.process_handles_action(action, ctx);
             }

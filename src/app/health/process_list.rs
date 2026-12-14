@@ -630,7 +630,11 @@ impl TerminalApp {
 
     pub(super) fn open_process_service_journal(&mut self, visit: &Arc<()>, pid: u32, started: u64) {
         if let Some((pid, _, _)) = self.selected_health_process(visit, pid, started) {
-            self.open_health_inventory(inventory::Browser::for_process(pid, started));
+            self.open_health_inventory(inventory::Browser::for_process(
+                pid,
+                started,
+                "Back to processes",
+            ));
         }
     }
 }

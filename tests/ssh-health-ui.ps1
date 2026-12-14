@@ -361,6 +361,37 @@ try {
     }
     if ($memoryScroll.scroll) { $memoryScroll.scroll.SetScrollPercent(-1, 0) }
     Click-Health "Inspect memory process checker busy${dot}PID 42"
+    [IO.File]::WriteAllText((Join-Path $fixture 'process-service-current-start'), '7')
+    [IO.File]::WriteAllText((Join-Path $fixture 'services-mode'), 'sample')
+    $serviceTrace = Join-Path $fixture 'services-trace'
+    [IO.File]::WriteAllText($serviceTrace, '')
+    [IO.File]::WriteAllText((Join-Path $fixture 'journal-output'), "Journal for the ranked process`n")
+    Click-Health 'Open process service journal'
+    $null = Wait-Until 'exact service log from the inspected PID' {
+        $log = Find-Element 'Service journal'
+        if ($log) {
+            $text = $log.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1)
+            $text.Contains('Journal for the ranked process') -and (Find-Element 'worker@demo.service') -and
+                (Find-Element 'From PID 42')
+        }
+    }
+    Assert-LiveShell $remote 'journal-live/'
+    Click-Health 'Back to process details'
+    $null = Wait-Until 'the same inspector returns without looking up another PID' {
+        (Find-Element '/usr/bin/worker') -and (Find-Element 'Profile this process' $button)
+    }
+    [IO.File]::WriteAllText((Join-Path $fixture 'process-service-current-start'), '8')
+    Click-Health 'Open process service journal'
+    $null = Wait-Until 'a changed process cannot read another service journal' {
+        (Get-NativeTextLabels | Where-Object { $_.Contains('This PID now belongs to a different process.') }) -and
+            !(Find-Element 'Service journal')
+    }
+    $events = Get-Content -LiteralPath $serviceTrace
+    if (@($events -match '^process-service [0-9]+ 42 7$').Count -ne 2 -or
+        @($events -match '^journal ').Count -ne 1 -or ($events -contains "journal $shell")) {
+        throw "Expected two identity checks and one separate service journal channel. Got $events"
+    }
+    Click-Health 'Back to process details'
     $null = Wait-Until 'the second memory row opens its own process' {
         (Find-Element '/usr/bin/worker') -and (Find-Element "checker busy${dot}PID 42")
     }

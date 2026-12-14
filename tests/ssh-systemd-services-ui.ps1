@@ -408,6 +408,7 @@ try {
         (Find-Element "Main PID${dot}42") -and
             (Find-Element '/usr/bin/service-worker') -and
             (Find-Element 'Profile this process' $button) -and
+            !(Find-Element 'Open process service journal' $button) -and
             (Find-Element '["service-worker", "--label", "two words"]') -and
             (Find-Element 'Open working directory in Files' $button)
     }
