@@ -331,6 +331,14 @@ try {
         $field = Find-Element 'Dotfiles bundle' $edit
         if ($field) { [FixtureDialog]::SameFile($bundle, $field.GetCurrentPattern($value).Current.Value) }
     }
+    Set-Field 'Remote SFTP home' '/home/test'
+    $null = Wait-Until 'a manual home offers verification of only the missing SSH key' {
+        $lookup = Find-Element 'Verify SSH host key' $button
+        $approve = Find-Element 'Approve dotfiles sync' $button
+        $lookup -and $lookup.Current.IsEnabled -and $approve -and !$approve.Current.IsEnabled -and
+            !(Find-Element 'Verify SSH account and home' $button)
+    }
+    Set-Field 'Remote SFTP home' ''
     $fingerprint = 'SHA256:' + ('A' * 43)
     Set-Field 'Dotfiles host-key fingerprint' $fingerprint
     Assert-DotfileIssue 'Remote SFTP home' 'Enter an absolute Linux home directory'

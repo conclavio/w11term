@@ -1,5 +1,5 @@
 //! A single, cancellable SSH authentication attempt owned by its connection form.
-use super::profile_dotfiles::account::{CheckedHome, Section};
+use super::profile_dotfiles::account::{CheckedAccount, Home, Section};
 use super::*;
 use std::sync::{Mutex, mpsc::SyncSender};
 use tokio::sync::{mpsc, oneshot};
@@ -295,10 +295,11 @@ impl TerminalApp {
         self.run_profile_test(id, None, context);
     }
 
-    pub(super) fn check_profile_home(
+    pub(super) fn check_sync_account(
         &mut self,
         id: TabId,
         section: Section,
+        home: Home,
         context: &ComponentContext<Self>,
     ) {
         let Some(Page::NewProfile(draft)) = self.tabs.get(id).map(|tab| &tab.page) else {
@@ -310,13 +311,13 @@ impl TerminalApp {
         {
             return;
         }
-        self.run_profile_test(id, Some(section), context);
+        self.run_profile_test(id, Some((section, home)), context);
     }
 
     fn run_profile_test(
         &mut self,
         id: TabId,
-        section: Option<Section>,
+        section: Option<(Section, Home)>,
         context: &ComponentContext<Self>,
     ) {
         if self.tabs.active_id() != Some(id)
@@ -332,14 +333,14 @@ impl TerminalApp {
         else {
             return;
         };
-        let requested = if let Some(section) = section {
+        let requested = if let Some((section, home)) = section {
             let Page::NewProfile(draft) = &mut tab.page else {
                 return;
             };
-            let Some(fingerprint) = section.begin_check(draft) else {
+            let Some(fingerprint) = section.begin_check(draft, &home) else {
                 return;
             };
-            Some((section, fingerprint))
+            Some((section, fingerprint, home))
         } else {
             None
         };
@@ -390,10 +391,18 @@ impl TerminalApp {
                 .and_then(|runtime| runtime.block_on(async {
                     let (events, mut updates) = mpsc::channel(1);
                     let login = async {
-                        if let Some((section, fingerprint)) = requested {
-                            let (route, home) = w11term::ssh::test_connection_home(options, prompts.clone(), Some(&events)).await?;
-                            let home = home.map_err(|e| format!("{e:#}"));
-                            Ok((route, Some(CheckedHome { section, fingerprint, home })))
+                        if let Some((section, fingerprint, home)) = requested {
+                            let (route, home) = match home {
+                                Home::Lookup(()) => {
+                                    let (route, home) = w11term::ssh::test_connection_home(options, prompts.clone(), Some(&events)).await?;
+                                    (route, Home::Lookup(home.map_err(|e| format!("{e:#}"))))
+                                }
+                                Home::Manual(path) => {
+                                    let route = w11term::ssh::test_connection_route(options, prompts.clone(), Some(&events)).await?;
+                                    (route, Home::Manual(path))
+                                }
+                            };
+                            Ok((route, Some(CheckedAccount { section, fingerprint, home })))
                         } else {
                             w11term::ssh::test_connection_route(options, prompts.clone(), Some(&events)).await.map(|route| (route, None))
                         }

@@ -121,13 +121,8 @@ impl Editor {
         self.reviewed = None;
     }
 
-    pub(super) fn can_check_home(&self) -> bool {
-        self.expanded
-            && self.home.trim().is_empty()
-            && self.work.is_none()
-            && self.lookup.is_none()
-            && self.starter.is_none()
-            && self.local.is_none()
+    pub(super) fn can_check_home<T>(&self, home: &account::Home<T>) -> bool {
+        self.expanded && self.can_open_setup() && home.matches(&self.home)
     }
 
     pub(super) fn reveal_issue(&self, token: &Arc<()>) -> Option<&ElementRef<TextBox>> {

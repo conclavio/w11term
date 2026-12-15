@@ -1775,7 +1775,11 @@ pub enum Message {
     BrowseSavedProfiles(TabId, String),
     ProfileTestChanged(TabId),
     TestConnection(TabId),
-    CheckSftpHome(TabId, profile_dotfiles::account::Section),
+    CheckSyncAccount(
+        TabId,
+        profile_dotfiles::account::Section,
+        profile_dotfiles::account::Home,
+    ),
     TestDetailsExpanded(TabId, bool),
     RevealProfileField(TabId, Arc<()>, profile_form::Reveal),
     CancelTest(TabId),
@@ -1783,7 +1787,7 @@ pub enum Message {
         TabId,
         Arc<()>,
         profile_test::Outcome,
-        Option<profile_dotfiles::account::CheckedHome>,
+        Option<profile_dotfiles::account::CheckedAccount>,
     ),
     FolderAuthority,
     FolderShare(folder_shares::Action),
@@ -9569,7 +9573,9 @@ impl Component for TerminalApp {
                 }
             }
             Message::TestConnection(id) => self.start_profile_test(id, context),
-            Message::CheckSftpHome(id, section) => self.check_profile_home(id, section, context),
+            Message::CheckSyncAccount(id, section, home) => {
+                self.check_sync_account(id, section, home, context)
+            }
             Message::TestDetailsExpanded(id, expanded) => {
                 if let Some(test) = self
                     .tabs

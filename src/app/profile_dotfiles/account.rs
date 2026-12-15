@@ -90,7 +90,7 @@ impl Offer<'_> {
                 .is_some_and(|login| login.can_fill_home() && login.accepts(self.fingerprint))
                 || missing_key;
         }
-        missing_key && account.is_some()
+        missing_key
     }
 
     pub(in crate::app) fn show(
@@ -103,10 +103,14 @@ impl Offer<'_> {
     ) -> Option<KeyedView> {
         let next = !self.bundle.trim().is_empty() && self.needs_login(&draft.fingerprint, account);
         let login = account.and_then(|login| login.offer(&self, id, ctx));
-        let verify = if account.is_some_and(Account::can_fill_home) {
-            None
+        let verify = if self.home.trim().is_empty() && !account.is_some_and(Account::can_fill_home)
+        {
+            self.section.check_button(draft, id, Home::Lookup(()), ctx)
+        } else if next && account.is_none() && !self.home.trim().is_empty() {
+            self.section
+                .check_button(draft, id, Home::Manual(self.home.into()), ctx)
         } else {
-            self.section.check_button(draft, id, ctx)
+            None
         };
         if next {
             // A test verifies the key only. Prefer the home check if both
@@ -205,22 +209,39 @@ impl Account {
     }
 }
 
-pub struct CheckedHome {
+// Only an explicit lookup can supply an SFTP result. Keep a typed home
+// unchanged through sign-in, even when edits arrive during a prompt.
+#[derive(Clone)]
+pub enum Home<T = ()> {
+    Lookup(T),
+    Manual(String),
+}
+
+impl<T> Home<T> {
+    pub(in crate::app) fn matches(&self, home: &str) -> bool {
+        match self {
+            Self::Lookup(_) => home.trim().is_empty(),
+            Self::Manual(expected) => !home.trim().is_empty() && expected == home,
+        }
+    }
+}
+
+pub struct CheckedAccount {
     pub section: Section,
     pub fingerprint: String,
-    pub home: Result<String, String>,
+    pub home: Home<Result<String, String>>,
 }
 
 impl Section {
-    fn can_check(self, draft: &ProfileDraft) -> bool {
+    fn can_check<T>(self, draft: &ProfileDraft, home: &Home<T>) -> bool {
         match self {
             Self::Dotfiles => {
                 draft.dotfiles.expanded
                     && draft.setup_source.is_none()
                     && draft.dotfiles.can_open_setup()
-                    && draft.dotfiles.home.trim().is_empty()
+                    && home.matches(&draft.dotfiles.home)
             }
-            Self::Tools => draft.setup_source.is_none() && draft.tool_bundle.can_check_home(),
+            Self::Tools => draft.setup_source.is_none() && draft.tool_bundle.can_check_home(home),
         }
     }
 
@@ -228,27 +249,48 @@ impl Section {
         self,
         draft: &ProfileDraft,
         id: TabId,
+        home: Home,
         ctx: &ViewContext<TerminalApp>,
     ) -> Option<KeyedView> {
-        if !self.can_check(draft) {
+        if !self.can_check(draft, &home) {
             return None;
         }
-        let label = match self {
-            Self::Dotfiles => "Verify SSH account and home",
-            Self::Tools => "Verify SSH account and home for tools",
+        let label = match (self, &home) {
+            (Self::Dotfiles, Home::Lookup(_)) => "Verify SSH account and home",
+            (Self::Tools, Home::Lookup(_)) => "Verify SSH account and home for tools",
+            (Self::Dotfiles, Home::Manual(_)) => "Verify SSH host key",
+            (Self::Tools, Home::Manual(_)) => "Verify SSH host key for tools",
         };
-        Some(KeyedView::new("verify-account", StackPanel::new().spacing(4.0).children((
-            Button::new()
-                .is_enabled(draft.save_blocker().is_none())
-                .on_click(ctx.callback(move |_| Message::CheckSftpHome(id, self)))
-                .content(label),
-            TextBlock::new().text("Sign in once to fill the server key and read the home directory over SFTP. No shell or file changes.")
-                .text_wrapping(TextWrapping::Wrap),
-        ))))
+        let hint = match &home {
+            Home::Lookup(_) => {
+                "Sign in once to fill the server key and read the home directory over SFTP. No shell or file changes."
+            }
+            Home::Manual(_) => {
+                "Sign in once to get the server key for sync. Keep the home you entered. No shell or SFTP session will open."
+            }
+        };
+        Some(KeyedView::new(
+            "verify-account",
+            StackPanel::new().spacing(4.0).children((
+                Button::new()
+                    .is_enabled(draft.save_blocker().is_none())
+                    .on_click(
+                        ctx.callback(move |_| Message::CheckSyncAccount(id, self, home.clone())),
+                    )
+                    .content(label),
+                TextBlock::new()
+                    .text(hint)
+                    .text_wrapping(TextWrapping::Wrap),
+            )),
+        ))
     }
 
-    pub(in crate::app) fn begin_check(self, draft: &mut ProfileDraft) -> Option<String> {
-        if !self.can_check(draft) {
+    pub(in crate::app) fn begin_check(
+        self,
+        draft: &mut ProfileDraft,
+        home: &Home,
+    ) -> Option<String> {
+        if !self.can_check(draft, home) {
             return None;
         }
         let fields = self.fields(draft);
@@ -257,7 +299,7 @@ impl Section {
     }
 }
 
-impl CheckedHome {
+impl CheckedAccount {
     // Called only after the original test token has been accepted. Bundle
     // fields can change independently of the login while a prompt is open.
     pub(in crate::app) fn fill(self, draft: &mut ProfileDraft) {
@@ -265,7 +307,9 @@ impl CheckedHome {
             return;
         };
         let peer = &verified.route.destination;
-        if !self.section.can_check(draft) || peer.host_key_alias != draft.host_key_alias() {
+        if !self.section.can_check(draft, &self.home)
+            || peer.host_key_alias != draft.host_key_alias()
+        {
             return;
         }
         let Ok(key) = profile_fingerprint(
@@ -285,14 +329,15 @@ impl CheckedHome {
         *fields.issue = None;
         *fields.fingerprint = key;
         match self.home {
-            Ok(home) => {
+            Home::Manual(_) => *fields.feedback = None,
+            Home::Lookup(Ok(home)) => {
                 fields.home.clone_from(&home);
                 *fields.feedback = None;
                 if let Some(Ok(verified)) = &mut draft.test.result {
                     verified.sftp_home = Some(home);
                 }
             }
-            Err(error) => {
+            Home::Lookup(Err(error)) => {
                 *fields.feedback = Some(format!(
                     "SSH login succeeded. Could not read the SFTP home. Enter it manually. {error}"
                 ));
@@ -590,6 +635,7 @@ mod tests {
             assert!(!fields.needs_login("", Some(&login)));
             fields.fingerprint = "";
             fields.home = "/manual";
+            assert!(fields.needs_login("", None));
             assert!(fields.needs_login("", Some(&login)));
             assert!(!fields.needs_login("key", Some(&login)));
             fields.fingerprint = "key";
@@ -639,13 +685,13 @@ mod tests {
             }),
             timings: String::new(),
         }));
-        let checked = || CheckedHome {
+        let checked = || CheckedAccount {
             section: Section::Dotfiles,
             fingerprint: String::new(),
-            home: Ok("/home/operator".into()),
+            home: Home::Lookup(Ok("/home/operator".into())),
         };
         assert_eq!(
-            Section::Dotfiles.begin_check(&mut draft),
+            Section::Dotfiles.begin_check(&mut draft, &Home::Lookup(())),
             Some(String::new())
         );
         draft.user = "edited".into();
@@ -656,20 +702,45 @@ mod tests {
         checked().fill(&mut draft);
         assert_eq!(draft.dotfiles.home, "/manual");
         assert!(draft.dotfiles.fingerprint.is_empty());
+        CheckedAccount {
+            home: Home::Manual("/old".into()),
+            ..checked()
+        }
+        .fill(&mut draft);
+        assert!(draft.dotfiles.fingerprint.is_empty());
+        CheckedAccount {
+            home: Home::Manual("/manual".into()),
+            ..checked()
+        }
+        .fill(&mut draft);
+        assert_eq!(draft.dotfiles.fingerprint, KEY);
+        assert_eq!(draft.dotfiles.home, "/manual");
+        assert!(
+            draft
+                .test
+                .result
+                .as_ref()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .sftp_home
+                .is_none()
+        );
+        assert!(draft.dotfiles.approval().is_none());
         draft.dotfiles.home.clear();
         draft.dotfiles.fingerprint = "keep-this".into();
         checked().fill(&mut draft);
         assert_eq!(draft.dotfiles.fingerprint, "keep-this");
         assert!(draft.dotfiles.home.is_empty());
-        CheckedHome {
+        CheckedAccount {
             fingerprint: "keep-this".into(),
             ..checked()
         }
         .fill(&mut draft);
         assert!(draft.dotfiles.error.as_deref().unwrap().contains("differs"));
         draft.dotfiles.fingerprint.clear();
-        CheckedHome {
-            home: Err("missing subsystem".into()),
+        CheckedAccount {
+            home: Home::Lookup(Err("missing subsystem".into())),
             ..checked()
         }
         .fill(&mut draft);
@@ -683,7 +754,7 @@ mod tests {
                 .unwrap()
                 .contains("missing subsystem")
         );
-        CheckedHome {
+        CheckedAccount {
             fingerprint: KEY.into(),
             ..checked()
         }
