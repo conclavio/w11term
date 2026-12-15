@@ -2,6 +2,7 @@ use super::*;
 
 mod draft;
 mod panes;
+mod profile;
 pub(super) use draft::Draft;
 
 #[cfg(test)]
@@ -31,8 +32,16 @@ impl WorkspacePage {
 #[derive(Clone)]
 pub struct Command(Arc<()>, Edit);
 
+impl Command {
+    pub(in crate::app::workspace_view) fn opens_picker(&self) -> bool {
+        matches!(self.1, Edit::AddTab)
+    }
+}
+
 #[derive(Clone)]
 enum Edit {
+    AddTab,
+    Profile(profile::Event),
     OpenPanes,
     Pane(panes::Change),
     Select(Option<usize>),
@@ -58,6 +67,10 @@ impl Draft {
     pub(super) fn changed(&self, entry: &WorkspaceEntry) -> bool {
         self.dirty(&entry.layout)
             || self
+                .picker
+                .as_ref()
+                .is_some_and(|picker| picker.has_selection())
+            || self
                 .panes
                 .as_ref()
                 .is_some_and(|model| model.dirty(&self.layout.tabs[self.index]))
@@ -68,9 +81,17 @@ impl Draft {
         Command(ticket, edit): Command,
         name: &str,
         original: &WorkspaceEntry,
+        profiles: &std::path::Path,
+        counts: BTreeMap<String, usize>,
     ) -> anyhow::Result<Outcome> {
         if !Arc::ptr_eq(&self.ticket, &ticket) {
             return Ok(Outcome::Ignored);
+        }
+        if self.picker.is_some() {
+            return match edit {
+                Edit::Profile(event) => self.update_picker(event, profiles),
+                _ => Ok(Outcome::Ignored),
+            };
         }
         if self.panes.is_some() {
             return Ok(match edit {
@@ -79,11 +100,17 @@ impl Draft {
             });
         }
         match edit {
+            Edit::AddTab if self.error().is_none() => {
+                self.picker = Some(Box::new(profile::Picker::load(profiles, counts)?));
+                self.ticket = Arc::new(());
+            }
             Edit::OpenPanes if self.error().is_none() => {
                 self.panes = Some(Box::new(panes::Model::new(&self.layout.tabs[self.index])));
                 self.ticket = Arc::new(());
             }
-            Edit::OpenPanes | Edit::Pane(_) => return Ok(Outcome::Ignored),
+            Edit::AddTab | Edit::Profile(_) | Edit::OpenPanes | Edit::Pane(_) => {
+                return Ok(Outcome::Ignored);
+            }
             Edit::Select(Some(index)) if index != self.index => self.select(index),
             Edit::Title(text) if text != self.title => self.set_title(text),
             Edit::Select(_) | Edit::Title(_) => return Ok(Outcome::Ignored),
@@ -114,9 +141,14 @@ impl Draft {
         } else {
             label.push_str(&format!(" · Opens on tab {}", self.layout.active_tab + 1));
         }
-        let removed = original.tabs.len() - count;
-        if removed > 0 {
-            label.push_str(&format!(" · {removed} removed"));
+        let delta = original.tabs.len().abs_diff(count);
+        if delta > 0 {
+            let change = if count > original.tabs.len() {
+                "added"
+            } else {
+                "removed"
+            };
+            label.push_str(&format!(" · {delta} {change}"));
         }
         label
     }
@@ -128,6 +160,9 @@ impl Draft {
         status: &str,
         context: &ViewContext<TerminalApp>,
     ) -> View {
+        if let Some(picker) = &self.picker {
+            return picker.view(id, self.ticket.clone(), status, context);
+        }
         if let Some(panes) = &self.panes {
             return panes.view(id, self, status, context);
         }
@@ -195,7 +230,7 @@ impl Draft {
                 .horizontal_alignment(HorizontalAlignment::Left)
                 .children((
                     Grid::new()
-                        .columns([GridLength::STAR, GridLength::Auto])
+                        .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
                         .column_spacing(8.0)
                         .children((
                             TextBlock::new()
@@ -205,8 +240,14 @@ impl Draft {
                                     review::visible_text(&editor.original)
                                 ))
                                 .text_wrapping(TextWrapping::Wrap),
-                            HyperlinkButton::new()
+                            title_tools::button("Add tab from profile")
                                 .grid_column(1)
+                                .is_enabled(valid)
+                                .on_click(click(Edit::AddTab))
+                                .content(FontIcon::new().glyph("\u{e710}"))
+                                .tooltip_with(title_tools::below("Add tab from profile")),
+                            HyperlinkButton::new()
+                                .grid_column(2)
                                 .is_enabled(valid)
                                 .on_click(click(Edit::OpenPanes))
                                 .content("Edit panes…"),

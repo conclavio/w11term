@@ -76,12 +76,17 @@ impl WorkspacePage {
         false
     }
 
-    pub(super) fn manage(&mut self, action: Action, profiles: &std::path::Path) {
+    pub(super) fn manage(
+        &mut self,
+        action: Action,
+        profiles: &std::path::Path,
+        counts: BTreeMap<String, usize>,
+    ) {
         if let Some(editor) = &mut self.editor
             && let Mode::Organize(draft) = &mut editor.mode
         {
             if let Action::EditTabs(command) = action {
-                match draft.update(command, &editor.original, &editor.entry) {
+                match draft.update(command, &editor.original, &editor.entry, profiles, counts) {
                     Ok(organize::Outcome::Ignored) => {}
                     Ok(organize::Outcome::Changed) => self.status.clear(),
                     Ok(organize::Outcome::Cancel) => {
@@ -264,8 +269,16 @@ impl WorkspacePage {
 
 fn tab_labels(layout: &Workspace) -> impl Iterator<Item = String> + '_ {
     layout.tabs.iter().enumerate().map(|(i, tab)| {
-        let title = tab.title.as_ref().map_or_else(String::new, |title| {
-            format!(" · {}", review::visible_text(title.as_str()))
+        let label = tab
+            .title
+            .as_ref()
+            .map(|title| title.as_str())
+            .or_else(|| match &tab.layout {
+                SavedLayout::Leaf(pane) => pane.source.profile_name(),
+                _ => None,
+            });
+        let title = label.map_or_else(String::new, |title| {
+            format!(" · {}", review::visible_text(title))
         });
         let count = tab.layout.pane_count();
         let noun = if count == 1 { "pane" } else { "panes" };

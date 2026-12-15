@@ -135,7 +135,7 @@ fn append_layout(
     }
 }
 
-fn address(ssh: &SshOptions) -> String {
+pub(super) fn address(ssh: &SshOptions) -> String {
     let user = if ssh.user.contains(':') {
         "SSH user"
     } else {
@@ -144,7 +144,7 @@ fn address(ssh: &SshOptions) -> String {
     host_groups::ssh_address(user, &ssh.host, ssh.port)
 }
 
-fn describe(source: &SavedSource) -> String {
+pub(super) fn describe(source: &SavedSource) -> String {
     match source {
         SavedSource::SavedProfile(name) => format!("SSH profile {name}"),
         SavedSource::Discovery(name) => format!("Browse SSH sessions on {name}"),

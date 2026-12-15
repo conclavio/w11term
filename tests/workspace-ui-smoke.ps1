@@ -5,11 +5,13 @@ param(
     [string]$CliPath,
     # The single-tab scenario also runs on an isolated Windows desktop. The
     # multi-window scenarios below it check the interactive foreground HWND.
-    [switch]$SingleTabOnly
+    [switch]$SingleTabOnly,
+    [switch]$ComposeOnly
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'support/native-ui.ps1')
 . (Join-Path $PSScriptRoot 'support/organize-panes.ps1')
+. (Join-Path $PSScriptRoot 'support/compose-workspace.ps1')
 Add-Type @'
 using System;
 using System.Runtime.InteropServices;
@@ -114,7 +116,7 @@ function Test-OpenOneTab {
             $open = Find-Element 'Open selected tab'
             $open -and !$open.Current.IsEnabled -and (Find-Element 'Unknown workspace profile absent-profile')
         }
-        Select-NativeComboItem 'Saved workspace tab' "Tab 2${dot}1 pane" -Close
+        Select-NativeComboItem 'Saved workspace tab' "Tab 2${dot}Build remote${dot}1 pane" -Close
         $null = Wait-Until 'review the command and current SSH destination before opening' {
             $labels = (Get-NativeTextLabels) -join ' '
             $labels.Contains('Startup command echo preview-only') -and $labels.Contains('Directory /srv/test') -and
@@ -486,11 +488,13 @@ try {
 }
 '@
     [IO.File]::WriteAllText($catalog, $fixture, $encoding)
+    if ($ComposeOnly) { Test-ComposeWorkspace; return }
     Assert-FailedLaunch 'absent-workspace' 'Unknown workspace absent-workspace'
     Assert-FailedLaunch 'missing-profile' 'Unknown workspace profile absent-profile'
     Test-OpenOneTab
     Test-OrganizeWorkspaceTabs
     Test-OrganizeWorkspacePanes
+    Test-ComposeWorkspace
     if ($SingleTabOnly) { return }
     $terminal = Start-WorkspaceGui @('--workspace', 'two-tabs') 'startup.err'
     $manifest = Get-ControlManifestPath $terminal.Id

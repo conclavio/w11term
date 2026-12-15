@@ -601,8 +601,14 @@ impl TerminalApp {
             }
             WorkspaceAction::Manage(id, action) => {
                 let profiles = self.store.path().to_owned();
+                let counts = match &action {
+                    manage::Action::EditTabs(command) if command.opens_picker() => {
+                        self.profile_pane_counts()
+                    }
+                    _ => BTreeMap::new(),
+                };
                 if let Some(page) = self.workspace_page_mut(id) {
-                    page.manage(action, &profiles);
+                    page.manage(action, &profiles, counts);
                 }
             }
             WorkspaceAction::SetPin(id, identity, pinned) => {
