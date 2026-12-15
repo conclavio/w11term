@@ -432,7 +432,7 @@ impl TerminalApp {
                     .view(id, &draft.local_forwards, context),
                 section(Section::Device, form.device_key()),
                 section(Section::Game, form.game()),
-                draft.dotfiles.view(id, draft, directory, context),
+                draft.dotfiles.view(id, draft, directory, self, context),
                 draft.tool_bundle.view(id, draft, directory, context),
             )),
             self.profile_management(id, draft, context),

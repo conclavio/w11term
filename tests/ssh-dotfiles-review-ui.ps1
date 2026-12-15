@@ -440,6 +440,14 @@ try {
             $keyField.GetCurrentPattern($value).Current.Value -ceq $account.host_key -and
             $chosen.Count -eq 1 -and $chosen[0].Current.Name -ceq 'Bash'
     }
+    (Find-Element 'Remote SFTP home' $edit).GetCurrentPattern($value).SetValue('')
+    (Find-Element 'Dotfiles host-key fingerprint' $edit).GetCurrentPattern($value).SetValue('')
+    Click 'Use connected SSH account' 'read the home and key of the verified destination'
+    $null = Wait-Until 'the connection fills the SFTP home and host key before approval' {
+        (Find-Element 'Remote SFTP home' $edit).GetCurrentPattern($value).Current.Value -ceq '/' -and
+            (Find-Element 'Dotfiles host-key fingerprint' $edit).GetCurrentPattern($value).Current.Value -ceq $account.host_key
+    }
+    if ([IO.File]::ReadAllText($profiles) -cne $beforeProfile) { throw 'Account lookup changed the saved profile' }
     $pinLabel = 'Pin approved dotfile version'
     $null = Wait-CheckBox $pinLabel ([System.Windows.Automation.ToggleState]::On)
     $originalSnapshot = [IO.File]::ReadAllText($profileSnapshot)

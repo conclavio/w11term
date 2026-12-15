@@ -9,6 +9,7 @@ use w11term::{
     },
 };
 
+mod account;
 mod bundle;
 mod review;
 mod rollout;
@@ -85,6 +86,8 @@ pub enum Field {
 
 #[derive(Clone)]
 pub enum Action {
+    UseAccount(account::Account),
+    Resolved(Arc<()>, account::Account, Result<String, String>),
     Expand(bool),
     Text(Field, String),
     Shell(Option<usize>),
@@ -113,6 +116,7 @@ pub(super) struct Editor {
     pin_version: bool,
     snapshot_version: Option<String>,
     checking: Option<Arc<()>>,
+    lookup: Option<Arc<()>>,
     preview: review::Preview,
     browsing: Option<Arc<()>>,
     composer: Option<bundle::Editor>,
@@ -196,6 +200,10 @@ impl Editor {
 
     fn candidate(&self, draft: &ProfileDraft, base: &Path) -> anyhow::Result<DotfileSync> {
         let (host, user, port) = parse_ssh_address(&draft.host, &draft.user, &draft.port)?;
+        anyhow::ensure!(
+            !self.fingerprint.trim().is_empty() || !draft.fingerprint.trim().is_empty(),
+            "Fill in Dotfiles host-key fingerprint below Remote SFTP home. Use a connected account or run Test connection to get the server key."
+        );
         let fingerprint = approved_fingerprint(&self.fingerprint, &draft.fingerprint)?;
         anyhow::ensure!(!self.bundle.trim().is_empty(), "Choose a dotfiles bundle");
         let home = self.home.trim();
@@ -226,6 +234,7 @@ impl Editor {
         id: TabId,
         draft: &ProfileDraft,
         base: &Path,
+        app: &TerminalApp,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         let send =
@@ -268,8 +277,10 @@ impl Editor {
         if let Some(rollout) = &self.rollout {
             return self.section(id, header, rollout.view(id, ctx), ctx);
         }
-        let can_compose =
-            self.browsing.is_none() && self.checking.is_none() && !self.preview.loading();
+        let can_compose = self.browsing.is_none()
+            && self.checking.is_none()
+            && self.lookup.is_none()
+            && !self.preview.loading();
         let mut content = vec![
             KeyedView::new(
                 "bundle",
@@ -318,16 +329,23 @@ impl Editor {
                         })),
                 )),
             ),
-            KeyedView::new(
-                "home",
-                field(
-                    Field::Home,
-                    "Remote SFTP home",
-                    &self.home,
-                    "/home/operator",
-                ),
-            ),
         ];
+        if self.expanded
+            && let Some(control) = app
+                .dotfile_account(draft)
+                .and_then(|offer| offer.control(self, id, ctx))
+        {
+            content.push(control);
+        }
+        content.push(KeyedView::new(
+            "home",
+            field(
+                Field::Home,
+                "Remote SFTP home",
+                &self.home,
+                "/home/operator",
+            ),
+        ));
         if self.shell == DotfileShell::Zsh {
             content.push(KeyedView::new(
                 "zdotdir",
@@ -355,8 +373,13 @@ impl Editor {
                 Field::Fingerprint,
                 "Dotfiles host-key fingerprint",
                 &self.fingerprint,
-                "Uses the profile host fingerprint when blank",
+                "SHA256:… or leave blank to use a pinned profile key",
             ),
+        ));
+        content.push(KeyedView::new(
+            "key-help",
+            TextBlock::new().text("Startup files can run commands at login. Sync checks the server key and account before writing. Use a connected SSH pane or Test connection to get the key.")
+                .text_wrapping(TextWrapping::Wrap),
         ));
         if let Ok((host, user, port)) = parse_ssh_address(&draft.host, &draft.user, &draft.port) {
             content.push(KeyedView::new(
@@ -414,7 +437,11 @@ impl Editor {
                     .spacing(8.0)
                     .children((
                         Button::new()
-                            .is_enabled(self.checking.is_none() && self.preview.can_approve())
+                            .is_enabled(
+                                self.lookup.is_none()
+                                    && self.checking.is_none()
+                                    && self.preview.can_approve(),
+                            )
                             .on_click(send(Action::Approve))
                             .content("Approve dotfiles sync"),
                         Button::new()
@@ -530,6 +557,12 @@ impl TerminalApp {
         action: Action,
         ctx: &ComponentContext<Self>,
     ) {
+        if let Action::UseAccount(offered) = action {
+            return self.use_dotfile_account(id, offered, ctx);
+        }
+        if let Action::Resolved(ticket, offered, result) = action {
+            return self.finish_dotfile_account(id, &ticket, &offered, result);
+        }
         if let Action::Rollout(action) = action {
             self.edit_profile_rollout(id, action, ctx);
             return;
@@ -544,8 +577,8 @@ impl TerminalApp {
             return;
         };
         match action {
-            Action::Rollout(_) => {
-                unreachable!("rollout is dispatched before looking up its editor")
+            Action::Rollout(_) | Action::UseAccount(_) | Action::Resolved(..) => {
+                unreachable!("dispatched before borrowing the editor")
             }
             Action::Bundle(action) => draft.dotfiles.edit_bundle(
                 id,
@@ -608,7 +641,10 @@ impl TerminalApp {
                 };
             }
             Action::Approve => {
-                if draft.dotfiles.checking.is_some() || !draft.dotfiles.preview.can_approve() {
+                if draft.dotfiles.lookup.is_some()
+                    || draft.dotfiles.checking.is_some()
+                    || !draft.dotfiles.preview.can_approve()
+                {
                     return;
                 }
                 let settings = match draft.dotfiles.candidate(draft, base) {
@@ -756,6 +792,9 @@ impl TerminalApp {
                 };
                 if *target != text {
                     *target = text;
+                    if matches!(field, Field::Home | Field::Fingerprint) {
+                        editor.lookup = None;
+                    }
                     if matches!(field, Field::Bundle) {
                         editor.browsing = None;
                         editor.snapshot_version = None;

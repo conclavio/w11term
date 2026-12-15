@@ -257,7 +257,7 @@ try {
     Set-NativeExpansion 'SSH dotfiles' $true
     Click 'Approve dotfiles sync'
     $null = Wait-Until 'fingerprint required' {
-        Find-Element 'Enter the verified SHA256 host-key fingerprint for this account'
+        Find-Element 'Fill in Dotfiles host-key fingerprint below Remote SFTP home. Use a connected account or run Test connection to get the server key.'
     }
     Click 'Browse for dotfiles bundle'
     $bundleTitle = 'Choose dotfiles bundle'

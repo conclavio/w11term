@@ -53,11 +53,11 @@ pub enum Action {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct ToolPane {
-    pane: u64,
-    generation: u64,
+    pub(super) pane: u64,
+    pub(super) generation: u64,
 }
 
-fn run_pane_sftp_job(
+pub(super) fn run_pane_sftp_job(
     input: tokio::sync::mpsc::UnboundedSender<Command>,
     target: ToolPane,
     operation: Operation,
