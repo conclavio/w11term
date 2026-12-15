@@ -9817,6 +9817,7 @@ impl Component for TerminalApp {
         }
         self.discard_inactive_paste();
         self.reconcile_broadcast();
+        self.reconcile_triage_trace();
         self.reconcile_health(context);
         let filter = self.health.inventory_filter(self);
         if health_was_open != self.health.open || previous_filter != filter {

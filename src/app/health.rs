@@ -244,7 +244,7 @@ pub(super) struct Panel {
     command_logs: Option<command_logs::Context>,
     compose_files_return: Option<Connection>,
     capture_return: Option<Capture>,
-    pub(super) trace_draft: Option<syscall_view::HealthDraft>,
+    pub(super) trace_draft: Option<syscall_view::ProcessDraft>,
     baseline_picker: Option<Arc<()>>,
     baseline_error: Option<String>,
     connection: Option<Connection>,

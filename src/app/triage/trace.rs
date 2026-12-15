@@ -1,0 +1,140 @@
+//! A saved report cannot identify a live process. Keep the collection instant,
+//! lookup ticket, reviewed target and viewer link local to this live report.
+use super::*;
+use w11term::ssh::health::{ProcessScope, Processes};
+
+#[derive(Default)]
+pub(in crate::app) struct State {
+    pub(super) pending: Option<Arc<()>>,
+    pub(super) notice: Option<String>,
+    pub(in crate::app) draft: Option<syscall_view::ProcessDraft>,
+    pub(in crate::app) viewer: Option<TabId>,
+}
+
+pub(super) fn row(content: View, action: View) -> View {
+    Grid::new()
+        .columns([GridLength::STAR, GridLength::Pixel(36.0)])
+        .column_spacing(4.0)
+        .children((content, action))
+}
+
+impl TerminalApp {
+    fn active_triage_processes(&self) -> Option<Connection> {
+        let panel = &self.triage;
+        let (source, _) = panel.profile_source?;
+        (panel.open
+            && panel.resource == TriageResource::Cpu
+            && panel.report_source().is_some()
+            && matches!(panel.evidence_line, None | Some(Focus::Finding(_)))
+            && self.profile_connection() == Some(source))
+        .then_some(source)
+    }
+
+    pub(super) fn lookup_triage_process(
+        &mut self,
+        source: Connection,
+        started: Instant,
+        pid: NonZeroU32,
+        command: String,
+        ctx: &ComponentContext<Self>,
+    ) {
+        if self.triage.trace.pending.is_some() || self.active_triage_processes() != Some(source) {
+            return;
+        }
+        let Some(session) = self.triage_session() else {
+            return;
+        };
+        let target = session.health_target(source.generation);
+        let ticket = Arc::new(());
+        self.triage.trace.pending = Some(ticket.clone());
+        self.triage.trace.notice = Some(format!("Checking the name and start time of PID {pid}…"));
+        let rejected = message(Action::TraceReady(
+            ticket.clone(),
+            pid,
+            Err("Process lookup unavailable.".into()),
+        ));
+        ctx.spawn_background_with_rejection(move |_| {
+            let result = (|| -> anyhow::Result<u64> {
+                let (_cancel, receiver) = tokio::sync::oneshot::channel();
+                let snapshot = target?.sample_blocking(ProcessScope::Basic, receiver)?;
+                let Processes::Sample(sample) = snapshot.processes else {
+                    anyhow::bail!("Process list unavailable. Check the process in SSH Health.");
+                };
+                // Include network time at both ends. A process that started
+                // during collection must be selected from the live list.
+                let Some(process) = sample.matching_process_before(pid.get(), &command, started.elapsed()) else {
+                    anyhow::bail!("Could not verify PID {pid} from this report. Select a current process in SSH Health.");
+                };
+                Ok(process.start_ticks())
+            })().map_err(|error| display_output(&format!("{error:#}")));
+            message(Action::TraceReady(ticket, pid, result))
+        }, rejected);
+    }
+
+    pub(super) fn finish_triage_trace_lookup(
+        &mut self,
+        ticket: Arc<()>,
+        pid: NonZeroU32,
+        result: Result<u64, String>,
+    ) {
+        if self
+            .triage
+            .trace
+            .pending
+            .take_if(|current| Arc::ptr_eq(current, &ticket))
+            .is_none()
+        {
+            return;
+        }
+        self.triage.trace.notice = None;
+        let Some(source) = self.active_triage_processes() else {
+            return;
+        };
+        match result {
+            Ok(started) => {
+                self.triage.trace.draft =
+                    Some(syscall_view::ProcessDraft::new(source, pid, started))
+            }
+            Err(error) => self.triage.trace.notice = Some(error),
+        }
+    }
+
+    pub(in crate::app) fn reconcile_triage_trace(&mut self) {
+        let state = &self.triage.trace;
+        if (state.pending.is_some() || state.draft.is_some() || state.notice.is_some())
+            && self.active_triage_processes().is_none()
+        {
+            self.triage.trace = State::default();
+        }
+    }
+
+    pub(in crate::app) fn triage_trace_back(&self, viewer: TabId) -> Option<Message> {
+        let (source, _) = self.triage.profile_source?;
+        (self.triage.trace.viewer == Some(viewer)
+            && self.tabs.active_id() == Some(viewer)
+            && matches!(self.tabs.active()?.page, Page::SyscallTrace(_))
+            && self.triage.report_source().is_some()
+            && self
+                .history_log_session(source.pane, source.generation)
+                .is_some())
+        .then(|| message(Action::ReturnFromTrace(viewer)))
+    }
+
+    pub(super) fn resume_triage_from_trace(&mut self, viewer: TabId, ctx: &ComponentContext<Self>) {
+        if self.triage_trace_back(viewer).is_none() {
+            return;
+        }
+        let Some((source, _)) = self.triage.profile_source else {
+            return;
+        };
+        let Some(tab) = self.tab_for_pane(source.pane) else {
+            return;
+        };
+        if self.tabs.select(tab) {
+            self.sync_selection(ctx);
+            self.activate(ctx);
+            self.triage.trace.viewer = None;
+            self.set_diagnostics_drawer(Some(diagnostics::Drawer::Triage));
+        }
+    }
+}

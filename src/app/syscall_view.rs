@@ -4,7 +4,7 @@ use std::{fmt::Write as _, path::PathBuf};
 use w11term::syscall_trace::{self as trace, Filter, Group, Raw, Trace, TraceInput};
 
 mod capture;
-pub(super) use capture::HealthDraft;
+pub(super) use capture::ProcessDraft;
 mod compare;
 mod handles;
 mod report;

@@ -12,6 +12,10 @@ $repeat = 'Repeat CPU profile' + [char]0x2026
 $dot = ' ' + [char]0xb7 + ' '
 $measurement = [IO.File]::ReadAllText((Join-Path $State 'profile-measurement'))
 $profileWorker = 'Profile worker' + $dot + 'PID 42' + $dot + '80.0% ' + $measurement
+$traceWorker = 'Trace syscalls for PID 42'
+$traceMarker = Join-Path ([IO.Path]::GetDirectoryName($ticks)) 'syscall-started'
+$traceSave = 'Trace and save' + [char]0x2026
+$tabItem = [System.Windows.Automation.ControlType]::TabItem
 $valuePattern = [System.Windows.Automation.ValuePattern]::Pattern
 $editType = [System.Windows.Automation.ControlType]::Edit
 
@@ -27,6 +31,12 @@ function Wait-Disabled([string]$Name) {
         $item = Find-Element $Name $button
         $item -and !$item.Current.IsEnabled
     }
+}
+
+function Assert-TraceReviewOnly {
+    if ([IO.File]::Exists($traceMarker)) { throw 'Review started a syscall trace without approval' }
+    if (Find-Element 'Syscall trace viewer' $tabItem) { throw 'Review opened a separate syscall viewer' }
+    Wait-Focus $remotePane
 }
 
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','"Palette PowerShell"') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
@@ -47,8 +57,48 @@ try {
     $null = Control @('focus-pane','--pane',"$localPane")
     Wait-Focus $localPane
     Wait-Disabled $profileWorker
+    Wait-Disabled $traceWorker
     $null = Control @('focus-pane','--pane',"$remotePane")
     Wait-Focus $remotePane
+    Click-CaptureButton $traceWorker
+    $seconds = Wait-Until 'triage opens a pinned syscall draft on its original SSH pane' {
+        if ((Find-Element 'Linux process ID: 42') -and (Find-Element 'Review syscall capture' $button) -and
+            !(Find-Element 'Syscall capture SSH pane') -and !(Find-Element 'Syscall capture target') -and
+            !(Find-Element $traceSave $button)) {
+            Find-Element 'Time limit (seconds)' $editType
+        }
+    }
+    Assert-TraceReviewOnly
+    $seconds.GetCurrentPattern($valuePattern).SetValue('2')
+    $null = Wait-Until 'short syscall duration is staged' {
+        (Find-Element 'Time limit (seconds)' $editType).GetCurrentPattern($valuePattern).Current.Value -ceq '2'
+    }
+    [IO.File]::WriteAllText($ticks, '801')
+    Click-CaptureButton 'Review syscall capture'
+    $null = Wait-Until 'syscall review refuses a recycled triage PID' {
+        (Find-Element 'This PID now belongs to a different process. Select a current process in SSH Health.') -and
+            !(Find-Element $traceSave $button)
+    }
+    Assert-TraceReviewOnly
+    [IO.File]::WriteAllText($ticks, '800')
+    Click-CaptureButton 'Review syscall capture'
+    $null = Wait-Until 'the original process and chosen duration can be reviewed together' {
+        $save = Find-Element $traceSave $button
+        $save -and $save.Current.IsEnabled -and (Find-Element "PID 42${dot}/bin/sh") -and
+            (Get-NativeTextLabels | Where-Object { $_.StartsWith("2 seconds${dot}") })
+    }
+    Assert-TraceReviewOnly
+    Click-CaptureButton 'Go back in active view'
+    $null = Wait-Until 'Back keeps the pinned syscall draft and duration' {
+        (Find-Element 'Linux process ID: 42') -and !(Find-Element $traceSave $button) -and
+            (Find-Element 'Time limit (seconds)' $editType).GetCurrentPattern($valuePattern).Current.Value -ceq '2'
+    }
+    Click-CaptureButton 'Go back in active view'
+    $null = Wait-Until 'Back restores both capture choices in the original triage report' {
+        (Find-Element $traceWorker $button) -and (Find-Element $profileWorker $button) -and
+            !(Find-Element 'Review syscall capture' $button) -and !(Find-Element 'Run triage' $button)
+    }
+    Assert-TraceReviewOnly
     Click-CaptureButton $profileWorker
     $null = Wait-Until 'triage filled in the target process ID' {
         $item = Find-Element 'Linux process ID' $editType

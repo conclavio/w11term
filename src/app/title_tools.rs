@@ -268,6 +268,9 @@ impl TerminalApp {
             return Some(self.flame_graph.back_message(parent));
         }
         if self.triage.open {
+            if let Some(draft) = &self.triage.trace.draft {
+                return draft.back_message();
+            }
             return Some(self.triage.back_message());
         }
         if self.diagnostics_open {
@@ -282,7 +285,11 @@ impl TerminalApp {
         let tab = self.tabs.active_id()?;
         match &self.tabs.get(tab)?.page {
             Page::Attention(page) => page.back_message(),
-            Page::SyscallTrace(page) => page.back_message(tab, self.health_capture_back()),
+            Page::SyscallTrace(page) => page.back_message(
+                tab,
+                self.health_capture_back()
+                    .or_else(|| self.triage_trace_back(tab)),
+            ),
             Page::CommandHistory(page) => page.back_message(),
             Page::OpenRouter(page) => page
                 .back_source()

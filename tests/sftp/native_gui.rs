@@ -517,8 +517,11 @@ async fn record_cpu_profile_from_triage(top_fallback: bool) {
     capture_process_fixture(remote.path());
     drive_mixed_gui("capture-cpu-profile-ui.ps1", &ssh, state.path());
     assert!(captured.exists());
+    assert!(!remote.path().join("syscall-started").exists());
     assert_eq!(transports.load(Ordering::Relaxed), 1);
-    assert_eq!(channels.load(Ordering::Relaxed), 7);
+    // Shell, triage, syscall process lookup and two inspections, then the
+    // original CPU process lookup, three CPU reviews and one recording.
+    assert_eq!(channels.load(Ordering::Relaxed), 10);
     server.abort();
 }
 

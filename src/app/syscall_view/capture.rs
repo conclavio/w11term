@@ -196,12 +196,12 @@ fn message(action: Action) -> Message {
 
 // A draft uses the same validation and asynchronous jobs as the viewer.
 // A distinct ID keeps callbacks from a closed draft out of a later one.
-pub(in crate::app) struct HealthDraft {
+pub(in crate::app) struct ProcessDraft {
     id: TabId,
     page: Box<PageState>,
 }
 
-impl HealthDraft {
+impl ProcessDraft {
     pub(in crate::app) fn new(source: Connection, pid: NonZeroU32, started: u64) -> Self {
         let mut page = Box::<PageState>::default();
         page.capture.pin_process(source, pid, started);
@@ -316,6 +316,15 @@ impl TerminalApp {
                 }
             }
             Action::Back(tab) => {
+                if self
+                    .triage
+                    .trace
+                    .draft
+                    .take_if(|draft| draft.id == tab && draft.page.pending.is_none())
+                    .is_some()
+                {
+                    return;
+                }
                 if self
                     .health
                     .trace_draft
@@ -467,17 +476,28 @@ impl TerminalApp {
     }
 
     fn syscall_capture_page(&mut self, tab: TabId) -> Option<&mut PageState> {
-        if self
+        if let Some(draft) = self
             .health
             .trace_draft
             .as_ref()
-            .is_some_and(|draft| draft.id == tab)
+            .filter(|draft| draft.id == tab)
         {
-            let draft = self.health.trace_draft.as_ref()?;
-            if !self.health.open || draft.page.capture.source != self.profile_connection() {
-                return None;
+            if self.health.open && draft.page.capture.source == self.profile_connection() {
+                return Some(&mut self.health.trace_draft.as_mut()?.page);
             }
-            return Some(&mut self.health.trace_draft.as_mut()?.page);
+            return None;
+        }
+        if let Some(draft) = self
+            .triage
+            .trace
+            .draft
+            .as_ref()
+            .filter(|draft| draft.id == tab)
+        {
+            if self.triage.open && draft.page.capture.source == self.profile_connection() {
+                return Some(&mut self.triage.trace.draft.as_mut()?.page);
+            }
+            return None;
         }
         self.syscall_page(tab)
     }
@@ -659,6 +679,12 @@ impl TerminalApp {
     fn choose_syscall_destination(&mut self, tab: TabId, ctx: &ComponentContext<Self>) {
         if self.tabs.active_id() != Some(tab)
             && !self
+                .triage
+                .trace
+                .draft
+                .as_ref()
+                .is_some_and(|draft| draft.id == tab)
+            && !self
                 .health
                 .trace_draft
                 .as_ref()
@@ -723,6 +749,10 @@ impl TerminalApp {
         let tab = if let Some(draft) = self.health.trace_draft.take_if(|draft| draft.id == tab) {
             let viewer = self.new_syscall_viewer(draft.page, ctx);
             self.preserve_health_for_capture(health::Capture::Trace(viewer));
+            viewer
+        } else if let Some(draft) = self.triage.trace.draft.take_if(|draft| draft.id == tab) {
+            let viewer = self.new_syscall_viewer(draft.page, ctx);
+            self.triage.trace.viewer = Some(viewer);
             viewer
         } else {
             tab
@@ -1217,8 +1247,8 @@ mod tests {
             generation: 8,
         };
         let pid = NonZeroU32::new(42).unwrap();
-        let first = HealthDraft::new(source, pid, 15);
-        let mut second = HealthDraft::new(source, pid, 16);
+        let first = ProcessDraft::new(source, pid, 15);
+        let mut second = ProcessDraft::new(source, pid, 16);
         assert_ne!(first.id, second.id);
         assert_eq!(second.page.capture.health_process, Some((pid, 16)));
         assert!(second.page.capture.review.is_none());

@@ -49,7 +49,7 @@ impl TerminalApp {
             Tool::Trace if self.profile_connection() == Some(source) => {
                 self.health.pending = None;
                 self.health.trace_draft =
-                    Some(syscall_view::HealthDraft::new(source, pid, started));
+                    Some(syscall_view::ProcessDraft::new(source, pid, started));
             }
             Tool::Trace => {}
         }

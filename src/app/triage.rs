@@ -2,6 +2,7 @@ use super::*;
 use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::sync::Weak;
+use std::time::Instant;
 use w11term::diagnostic_history::Kind as ArtifactKind;
 use w11term::ssh::{
     CaptureStop, TriageBatch, TriageBatchComparison, TriagePlan, TriageReport, TriageResource,
@@ -18,6 +19,7 @@ mod batch_budget;
 mod compare;
 mod processes;
 mod source;
+mod trace;
 use flame_graph::Connection;
 pub(super) use source::Focus;
 
@@ -56,6 +58,9 @@ pub enum Action {
     Resource(usize),
     Finding(usize),
     Profile(NonZeroU32, Weak<TriageReport>),
+    Trace(NonZeroU32, Weak<TriageReport>),
+    TraceReady(Arc<()>, NonZeroU32, Result<u64, String>),
+    ReturnFromTrace(TabId),
     OpenRouter,
     OpenRouterComparison,
     Finished(Arc<()>, Result<Option<Outcome>, String>),
@@ -65,7 +70,7 @@ pub enum Outcome {
     Report {
         report: Arc<TriageReport>,
         path: Option<PathBuf>,
-        source: Option<Connection>,
+        source: Option<(Connection, Instant)>,
     },
     OpenedBatch(Arc<TriageBatch>),
     OpenedBatchReport {
@@ -126,7 +131,8 @@ pub(super) struct Panel {
     stop: Option<CaptureStop>,
     progress_timer: Option<crate::ui_timer::RetryTimer>,
     last_path: Option<PathBuf>,
-    profile_source: Option<Connection>,
+    profile_source: Option<(Connection, Instant)>,
+    pub(super) trace: trace::State,
     pub(super) profile_return: Option<Weak<TriageReport>>,
     busy_processes: Vec<processes::Process>,
 }
@@ -175,7 +181,7 @@ impl Panel {
     }
 
     pub(super) fn report_selection(&self) -> Option<(&Arc<TriageReport>, usize, Option<Focus>)> {
-        if !self.open {
+        if !self.open || self.trace.draft.is_some() {
             return None;
         }
         Some((self.report_source()?, self.sample, self.evidence_line))
@@ -197,7 +203,7 @@ impl Panel {
         &mut self,
         report: Arc<TriageReport>,
         path: Option<PathBuf>,
-        source: Option<Connection>,
+        source: Option<(Connection, Instant)>,
     ) {
         if let Some(path) = &path {
             self.activity = None;
@@ -205,6 +211,7 @@ impl Panel {
         }
         self.busy_processes = source.map_or_else(Vec::new, |_| processes::busy_processes(&report));
         self.profile_source = source;
+        self.trace = trace::State::default();
         self.content = Some(Content::Report { report, path });
         self.batch_return = None;
         self.repeat = None;
@@ -604,23 +611,30 @@ impl Panel {
         if self.resource != TriageResource::Cpu {
             return;
         }
-        let ready = active.is_some() && active == self.profile_source;
+        let ready = active.is_some() && active == self.profile_source.map(|(source, _)| source);
         fields.push(detail("busy-processes", "Busy processes during triage"));
         fields.push(detail(
             "profile-hint",
             if ready {
-                "Select a process to review its current identity for CPU profiling."
+                self.trace.notice.as_deref().unwrap_or(
+                    "Select a row for CPU profiling or the trace icon for a timed syscall trace.",
+                )
             } else {
-                "Select the original SSH connection to profile a process."
+                "Select the original SSH connection to profile or trace a process."
             },
         ));
         fields.push(KeyedView::new(
             "busy-columns",
-            health::ranking_row("PID", "Name", first.column(), true),
+            trace::row(
+                health::ranking_row("PID", "Name", first.column(), true),
+                View::empty(),
+            ),
         ));
         for process in &self.busy_processes {
             let pid = process.pid;
             let owner = Arc::downgrade(report);
+            let trace_owner = owner.clone();
+            let trace = format!("Trace syscalls for PID {pid}");
             let label = display_output(&format!(
                 "{} · PID {pid} · {}",
                 process.command,
@@ -628,16 +642,26 @@ impl Panel {
             ));
             fields.push(KeyedView::new(
                 format!("profile-pid-{pid}"),
-                health::process_button(
-                    health::ranking_row(
-                        &pid.to_string(),
-                        &display_output(&process.command),
-                        &process.value(),
-                        false,
+                trace::row(
+                    health::process_button(
+                        health::ranking_row(
+                            &pid.to_string(),
+                            &display_output(&process.command),
+                            &process.value(),
+                            false,
+                        ),
+                        format!("Profile {label}"),
+                        ready,
+                        ctx.callback(move |_| message(Action::Profile(pid, owner.clone()))),
                     ),
-                    format!("Profile {label}"),
-                    ready,
-                    ctx.callback(move |_| message(Action::Profile(pid, owner.clone()))),
+                    title_tools::button(&trace)
+                        .grid_column(1)
+                        .is_enabled(ready && self.trace.pending.is_none())
+                        .on_click(
+                            ctx.callback(move |_| message(Action::Trace(pid, trace_owner.clone()))),
+                        )
+                        .content(FontIcon::new().glyph("\u{e9d9}"))
+                        .tooltip_with(title_tools::below(trace)),
                 ),
             ));
         }
@@ -753,18 +777,22 @@ impl TerminalApp {
         } else {
             (self.workspace_width() * 0.4).clamp(265.0, 520.0)
         };
-        let panel = self.triage.view(
-            active,
-            self.export.pending.is_none(),
-            self.attach_sample_button(ctx),
-            ctx,
-        );
+        let panel = if let Some(draft) = &self.triage.trace.draft {
+            draft.view(self, ctx)
+        } else {
+            self.triage.view(
+                active,
+                self.export.pending.is_none(),
+                self.attach_sample_button(ctx),
+                ctx,
+            )
+        };
         self.diagnostics_layout(content, "triage", panel, width)
     }
 
     pub(super) fn triage_profile_back(&self) -> Option<Message> {
         let report = self.triage.profile_return.as_ref()?.upgrade()?;
-        let source = self.triage.profile_source?;
+        let (source, _) = self.triage.profile_source?;
         (self.flame_graph.open
             && self.profile_connection() == Some(source)
             && Arc::ptr_eq(&report, self.triage.report_source()?))
@@ -772,6 +800,17 @@ impl TerminalApp {
     }
 
     pub(super) fn triage_action(&mut self, action: Action, ctx: &ComponentContext<Self>) {
+        if let Action::ReturnFromTrace(viewer) = action {
+            self.resume_triage_from_trace(viewer, ctx);
+            return;
+        }
+        if self.triage.trace.draft.is_some() && !matches!(action, Action::Close) {
+            return;
+        }
+        if let Action::TraceReady(ticket, pid, result) = action {
+            self.finish_triage_trace_lookup(ticket, pid, result);
+            return;
+        }
         if matches!(action, Action::OpenRouterComparison) {
             if self.triage.pending.is_none()
                 && let Some(comparison) = &self.triage.comparison
@@ -791,22 +830,25 @@ impl TerminalApp {
             }
             return;
         }
-        if let Action::Profile(pid, owner) = action {
+        if let Action::Profile(pid, ref owner) | Action::Trace(pid, ref owner) = action {
             if let Some((current, _, _)) = self.triage.report_selection()
                 && let Some(report) = owner.upgrade()
                 && Arc::ptr_eq(current, &report)
-                && let Some(source) = self.triage.profile_source
+                && let Some((source, started)) = self.triage.profile_source
                 && self.triage.resource == TriageResource::Cpu
                 && self.profile_connection() == Some(source)
-                && self.flame_graph.pending.is_none()
-                && self
+                && let Some(process) = self
                     .triage
                     .busy_processes
                     .iter()
-                    .any(|process| process.pid == pid)
+                    .find(|process| process.pid == pid)
             {
-                self.show_triage_process_profile(source, pid);
-                self.triage.profile_return = Some(owner);
+                if matches!(action, Action::Trace(..)) {
+                    self.lookup_triage_process(source, started, pid, process.command.clone(), ctx);
+                } else if self.flame_graph.pending.is_none() {
+                    self.show_triage_process_profile(source, pid);
+                    self.triage.profile_return = Some(owner.clone());
+                }
             }
             return;
         }
@@ -923,6 +965,7 @@ impl TerminalApp {
             ));
             ctx.spawn_background_with_rejection(
                 move |_| {
+                    let started = Instant::now();
                     let result = target
                         .collect_blocking_with_progress(&stop, progress)
                         .map(|report| {
@@ -938,7 +981,7 @@ impl TerminalApp {
                                 None => Outcome::Report {
                                     report,
                                     path: None,
-                                    source: Some(source),
+                                    source: Some((source, started)),
                                 },
                             })
                         })

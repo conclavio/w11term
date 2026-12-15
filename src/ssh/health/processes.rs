@@ -138,6 +138,33 @@ impl<'a> ProcessReadings<'a, '_> {
 }
 
 impl ProcessSample {
+    /// Match a historical observation only if this PID was already alive before it.
+    /// Measure elapsed from before starting the observation through receipt of
+    /// this sample, so neither SSH latency nor wall-clock differences weaken the check.
+    pub fn matching_process_before(
+        &self,
+        pid: u32,
+        name: &str,
+        elapsed: Duration,
+    ) -> Option<&Process> {
+        let process = self.processes.get(&pid)?;
+        if name.trim().is_empty() || process.name != name || process.started == 0 {
+            return None;
+        }
+        // Allow a whole second for uptime precision and round the start to
+        // the next kernel tick. Compare in scaled integers to avoid truncation.
+        let cutoff = self
+            .units
+            .uptime
+            .checked_sub(elapsed)?
+            .checked_sub(Duration::from_secs(1))?;
+        let scaled_cutoff = cutoff
+            .as_nanos()
+            .checked_mul(u128::from(self.units.clock_hz.get()))?;
+        let scaled_start = u128::from(process.started.checked_add(1)?) * 1_000_000_000;
+        (scaled_start < scaled_cutoff).then_some(process)
+    }
+
     pub fn readable_storage(&self) -> Option<usize> {
         self.units.storage.then(|| {
             self.processes
@@ -370,6 +397,79 @@ mod tests {
             panic!("expected a complete or partial sample");
         };
         sample
+    }
+
+    #[test]
+    fn historical_match_requires_the_exact_process_before_the_observation() {
+        let readings = sample(concat!(
+            "process-units\t100\t100\t4096\n",
+            "process\t42\t800\t1\t0\t10\ttwo words\n",
+            "process\t43\t800\t1\t0\t10\t\n",
+            "process-end\tpartial"
+        ));
+        let elapsed = Duration::from_secs(60);
+        let found = readings
+            .matching_process_before(42, "two words", elapsed)
+            .unwrap();
+        assert_eq!(found.start_ticks(), 800);
+        assert!(
+            readings
+                .matching_process_before(41, "two words", elapsed)
+                .is_none()
+        );
+        for wrong in ["two", "Two words", "two words ", ""] {
+            assert!(
+                readings
+                    .matching_process_before(42, wrong, elapsed)
+                    .is_none()
+            );
+        }
+        assert!(readings.matching_process_before(43, "", elapsed).is_none());
+        // A replacement can reuse both a PID and a name during triage.
+        let reused = sample(concat!(
+            "process-units\t101\t100\t4096\n",
+            "process\t42\t7900\t1\t0\t10\ttwo words\n",
+            "process-end\tcomplete"
+        ));
+        assert!(
+            reused
+                .matching_process_before(42, "two words", elapsed)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn historical_match_rejects_uncertain_tick_boundaries_and_overflow() {
+        let readings = sample(concat!(
+            "process-units\t100\t100\t4096\n",
+            "process\t1\t899\t1\t0\t10\tworker\n",
+            "process\t2\t0\t1\t0\t10\tworker\n",
+            "process\t3\t10001\t1\t0\t10\tworker\n",
+            "process\t4\t18446744073709551615\t1\t0\t10\tworker\n",
+            "process-end\tcomplete"
+        ));
+        let matches = |pid, elapsed| {
+            readings
+                .matching_process_before(pid, "worker", elapsed)
+                .is_some()
+        };
+        // 899 ticks rounds up to 9 s. With the 1 s margin, exactly 90 s is too close.
+        assert!(matches(1, Duration::from_nanos(89_999_999_999)));
+        assert!(!matches(1, Duration::from_secs(90)));
+        assert!(!matches(1, Duration::MAX));
+        for pid in [2, 3, 4] {
+            assert!(!matches(pid, Duration::ZERO));
+        }
+        let extreme = sample(concat!(
+            "process-units\t1000000000000\t18446744073709551615\t4096\n",
+            "process\t1\t1\t1\t0\t10\tworker\n",
+            "process-end\tcomplete"
+        ));
+        assert!(
+            extreme
+                .matching_process_before(1, "worker", Duration::ZERO)
+                .is_none()
+        );
     }
 
     #[test]
