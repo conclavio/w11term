@@ -14,6 +14,7 @@ mod compare;
 mod matching_lines;
 pub(super) mod navigation;
 mod pages;
+mod setup;
 mod visible;
 pub use compare::Request as CompareRequest;
 pub use visible::{ReferenceAction, RunComparison};
@@ -32,6 +33,7 @@ pub enum ReferenceFile {
 
 pub(super) struct HistoryPage {
     pane: u64,
+    setup_menu: std::cell::OnceCell<Menu>,
     selected: Option<(u64, u64)>, // Connection generation and command id.
     search: HistorySearch,
     show_search_help: bool,
@@ -213,6 +215,7 @@ pub enum Action {
 }
 
 pub enum HistoryAction {
+    Setup(u64, String),
     Preview(CommandLink, navigation::Request),
     OutputPage(pages::Change),
     Browse(browser::Action),
@@ -1092,6 +1095,7 @@ impl TerminalApp {
         let existing = self.history_tab_for_pane(pane);
         let page = Page::CommandHistory(HistoryPage {
             pane,
+            setup_menu: Default::default(),
             selected,
             search,
             show_search_help: false,
@@ -1303,6 +1307,15 @@ impl TerminalApp {
         if source != pane {
             return;
         }
+        if let HistoryAction::Setup(generation, name) = action {
+            if let Err(error) = self.history_shell_setup(pane, generation, &name, ctx)
+                && let Some(Page::CommandHistory(view)) =
+                    self.tabs.get_mut(id).map(|tab| &mut tab.page)
+            {
+                view.feedback = error.into();
+            }
+            return;
+        }
         if let HistoryAction::Preview(link, operation) = action {
             self.request_history_preview(id, Some(link), operation, ctx);
             return;
@@ -1359,7 +1372,8 @@ impl TerminalApp {
         }
         let previous_selection = page.selected;
         match action {
-            HistoryAction::Compare(_)
+            HistoryAction::Setup(..)
+            | HistoryAction::Compare(_)
             | HistoryAction::Preview(..)
             | HistoryAction::OutputPage(..)
             | HistoryAction::Browse(_)
@@ -1645,6 +1659,13 @@ impl TerminalApp {
                 TextBlock::new().text("The source pane has closed"),
             ));
         };
+        if let Some(setup) = self.history_setup_view(page, &frame, ctx) {
+            return Grid::new()
+                .margin(16.0)
+                .row_spacing(14.0)
+                .rows([GridLength::Auto, GridLength::STAR])
+                .children((page_heading, setup));
+        }
         let generation = frame.connection_generation;
         let selected = selected_command(&frame, page.selected)
             .filter(|entry| page.search.includes(&frame, entry, page.status));
@@ -1703,11 +1724,6 @@ impl TerminalApp {
             page.selected, page.output_page
         );
         let mut paging = View::empty();
-        let offer_setup = frame.command_history.is_empty()
-            && self.tab_for_pane(pane).and_then(|id| self.tabs.get(id)).is_some_and(|source| {
-                matches!(&source.page, Page::Terminal(live) if live.session.is_direct_ssh_shell()
-                    || matches!(&live.source, Source::Local(shell) if shell.wsl_distribution().is_some()))
-            });
         let (heading, preview) = match selected {
             Some(entry) => {
                 let heading = entry
@@ -1732,10 +1748,6 @@ impl TerminalApp {
                 };
                 (heading, preview)
             }
-            None if offer_setup => (
-                "Waiting for a completed command".into(),
-                "Copy the integration for your shell, return to its prompt, paste and press Enter. Run a command to check that it appears here. OSC 133 markers apply to new commands only.".into(),
-            ),
             None if frame.command_history.is_empty() => (
                 "Waiting for a completed command".into(),
                 "This pane needs a shell that sends OSC 133 command markers.".into(),
@@ -1979,17 +1991,6 @@ impl TerminalApp {
                     log_menu,
                     directory,
                     comparison,
-                    if offer_setup {
-                        Button::new()
-                            .content("Copy shell integration")
-                            .menu(Menu::new(
-                                shell_setup::Setup::INTEGRATIONS
-                                    .map(|setup| MenuItem::item(setup.label(), setup.label())),
-                                ctx.callback(tab_menu_message),
-                            ))
-                    } else {
-                        View::empty()
-                    },
                     TextBlock::new()
                         .text(preview)
                         .is_text_selection_enabled(true)
@@ -2143,6 +2144,7 @@ mod tests {
     fn shell_menu_requires_the_same_history_selection_and_connection() {
         let mut page = HistoryPage {
             pane: 4,
+            setup_menu: Default::default(),
             selected: Some((7, 15)),
             search: HistorySearch::default(),
             show_search_help: false,

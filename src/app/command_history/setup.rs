@@ -1,0 +1,190 @@
+//! Show the two ways to start recording commands before there is anything to search.
+use super::*;
+use crate::app::command_reference::ToolPane;
+
+impl TerminalApp {
+    pub(super) fn history_setup_view(
+        &self,
+        page: &HistoryPage,
+        frame: &Snapshot,
+        ctx: &ViewContext<Self>,
+    ) -> Option<View> {
+        if !frame.command_history.is_empty() || page.save.is_some() {
+            return None;
+        }
+        let pane = page.pane;
+        let generation = frame.connection_generation;
+        let source = self.tabs.get(self.tab_for_pane(pane)?)?;
+        let Page::Terminal(live) = &source.page else {
+            return None;
+        };
+        let ssh = live.session.is_direct_ssh_shell();
+        if !ssh
+            && !matches!(&live.source, Source::Local(shell) if shell.wsl_distribution().is_some())
+        {
+            return None;
+        }
+        let profile = source.ssh_profile_name().filter(|name| {
+            ssh && self.catalog.profiles.contains_key(*name)
+                && live.session.ssh_connection_at(generation).is_some()
+        });
+        let persistent = if let Some(profile) = profile {
+            let profile = profile.to_owned();
+            let login = live.session.events.dotfile_sync(generation);
+            let detail = login.as_deref().map_or_else(
+                || format!("Choose a shell for {profile}. Review its startup files before syncing on reconnect."),
+                |report| format!("{}\nReview the bundle for {profile} and check that its shell sends OSC 133 markers.",
+                    command_reference::dotfiles::login_summary(report))
+            );
+            StackPanel::new().spacing(6.0).children((
+                TextBlock::new().font_size(18.0).text("Future SSH sessions"),
+                TextBlock::new()
+                    .text(detail)
+                    .text_wrapping(TextWrapping::Wrap),
+                Button::new()
+                    .on_click(ctx.callback(move |_| {
+                        Message::History(Action::InPane(
+                            pane,
+                            HistoryAction::Setup(generation, profile.clone()),
+                        ))
+                    }))
+                    .content("Set up for this SSH profile…"),
+            ))
+        } else {
+            View::empty()
+        };
+        let menu = page.setup_menu.get_or_init(|| {
+            Menu::new(
+                shell_setup::Setup::INTEGRATIONS
+                    .map(|setup| MenuItem::item(setup.label(), setup.label())),
+                ctx.callback(tab_menu_message),
+            )
+        });
+        Some(ScrollViewer::new().grid_row(1).grid_column_span(2).content(
+            StackPanel::new().spacing(16.0).max_width(620.0)
+                .horizontal_alignment(HorizontalAlignment::Left).children((
+                    StackPanel::new().spacing(6.0).children((
+                        TextBlock::new().text("This session").font_size(18.0),
+                        TextBlock::new().text("Copy the setup for your shell, return to its prompt, paste and press Enter. Run echo marker-test to check that new commands appear here.")
+                            .text_wrapping(TextWrapping::Wrap),
+                        Button::new().content("Copy shell integration").menu(menu.clone()),
+                    )),
+                    persistent,
+                    TextBlock::new().text(&page.feedback).text_wrapping(TextWrapping::Wrap),
+                    StackPanel::new().orientation(Orientation::Horizontal).spacing(8.0).children((
+                        Button::new().on_click(ctx.callback(move |_|
+                            Message::History(Action::InPane(pane, HistoryAction::Return)))).content("Return to pane"),
+                        Button::new().on_click(ctx.callback(move |_|
+                            Message::History(Action::InPane(pane, HistoryAction::Refresh)))).content("Refresh history"),
+                    )),
+                )),
+        ))
+    }
+
+    pub(super) fn history_shell_setup(
+        &mut self,
+        pane: u64,
+        generation: u64,
+        name: &str,
+        ctx: &ComponentContext<Self>,
+    ) -> Result<(), &'static str> {
+        let changed = "The SSH session changed. Reopen Command history from the connected pane.";
+        let source = self
+            .tab_for_pane(pane)
+            .and_then(|id| self.tabs.get(id))
+            .ok_or(changed)?;
+        let Page::Terminal(live) = &source.page else {
+            return Err(changed);
+        };
+        let frame = live.session.frames.load();
+        if !live.session.is_direct_ssh_shell()
+            || source.ssh_profile_name() != Some(name)
+            || frame.connection_generation != generation
+            || !frame.command_history.is_empty()
+        {
+            return Err(changed);
+        }
+        let connection = live.session.ssh_connection_at(generation).ok_or(changed)?;
+        let (catalog, base) = self
+            .store
+            .inspect_catalog(name)
+            .map_err(|_| "Could not open the saved SSH profile. Check it in Settings.")?;
+        if self.catalog.profiles.get(name) != Some(&base.options)
+            || !same_route(&base.options, connection.options())
+        {
+            return Err("The saved profile changed. Review its SSH destination in Settings.");
+        }
+        let existing = if let Some((id, draft)) = self.profile_editor(name) {
+            if draft.has_changes()
+                || draft.save_blocker().is_some()
+                || !draft.dotfiles.can_open_setup()
+                || draft
+                    .origin
+                    .editing()
+                    .is_none_or(|original| original.options != base.options)
+            {
+                return Err(
+                    "This profile has unsaved changes. Finish editing it before starting shell setup.",
+                );
+            }
+            Some(id)
+        } else {
+            None
+        };
+        self.catalog = catalog;
+        self.header.borrow_mut().take();
+        let id = if let Some(id) = existing {
+            self.tabs.select(id);
+            self.sync_selection(ctx);
+            self.activate(ctx);
+            id
+        } else {
+            self.insert_profile_editor(base, ctx)
+        };
+        let Some(Page::NewProfile(draft)) = self.tabs.get_mut(id).map(|tab| &mut tab.page) else {
+            return Err(changed);
+        };
+        draft
+            .dotfiles
+            .open_setup(id, ToolPane { pane, generation }, ctx);
+        Ok(())
+    }
+}
+
+fn same_route(saved: &SshOptions, connected: &SshOptions) -> bool {
+    !saved.durable
+        && !saved.player.rustmush
+        && saved.host == connected.host
+        && saved.user == connected.user
+        && saved.port == connected.port
+        && saved.host_key_alias == connected.host_key_alias
+        && saved.host_key == connected.host_key
+        && saved.proxy_jump == connected.proxy_jump
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn profile_setup_rejects_a_retargeted_connection() {
+        let connected: SshOptions =
+            serde_json::from_str(r#"{"host":"example.test","user":"alice","auth":"agent"}"#)
+                .unwrap();
+        assert!(same_route(&connected, &connected));
+        for change in [
+            serde_json::json!({"user":"bob"}),
+            serde_json::json!({"host":"other.test"}),
+            serde_json::json!({"port":2222}),
+            serde_json::json!({"host_key_alias":"elsewhere"}),
+            serde_json::json!({"durable":true}),
+        ] {
+            let mut profile = serde_json::to_value(&connected).unwrap();
+            profile
+                .as_object_mut()
+                .unwrap()
+                .extend(change.as_object().unwrap().clone());
+            let saved = serde_json::from_value(profile).unwrap();
+            assert!(!same_route(&saved, &connected), "{change}");
+        }
+    }
+}

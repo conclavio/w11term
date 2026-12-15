@@ -218,7 +218,7 @@ fn detail(key: impl Into<String>, text: String) -> KeyedView {
     )
 }
 
-pub(super) fn login_summary(report: &DotfileSyncReport) -> String {
+pub(in crate::app) fn login_summary(report: &DotfileSyncReport) -> String {
     let shell = report.shell.label();
     let outcome = match report.status {
         DotfileSyncStatus::Updated => "Updated",

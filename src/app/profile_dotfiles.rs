@@ -9,6 +9,7 @@ use w11term::{
     },
 };
 
+use super::command_reference::ToolPane;
 pub use super::profile_field::Field;
 use super::profile_field::{Issue, Problem};
 pub(super) mod account;
@@ -80,6 +81,7 @@ fn profile_fingerprint(
 
 #[derive(Clone)]
 pub enum Action {
+    RevealSetup(ToolPane),
     Prepare(DotfileShell, Option<account::Account>),
     Prepared(
         Arc<()>,
@@ -106,6 +108,8 @@ pub enum Action {
 #[derive(Clone, Default)]
 pub(super) struct Editor {
     expanded: bool,
+    setup_source: Option<ToolPane>,
+    setup_anchor: ElementRef<Grid>,
     bundle: String,
     home: String,
     fingerprint: String,
@@ -126,6 +130,27 @@ pub(super) struct Editor {
 }
 
 impl Editor {
+    pub(super) fn can_open_setup(&self) -> bool {
+        self.can_compose() && self.composer.is_none() && self.rollout.is_none()
+    }
+
+    pub(super) fn open_setup(
+        &mut self,
+        id: TabId,
+        source: ToolPane,
+        ctx: &ComponentContext<TerminalApp>,
+    ) {
+        self.expanded = true;
+        self.setup_source = Some(source);
+        let reveal = move || Message::ProfileDotfiles(id, Action::RevealSetup(source));
+        ctx.sender().send(reveal());
+        // The editor and expansion animation can finish in separate layout passes.
+        ctx.spawn_background(move |_| {
+            std::thread::sleep(Duration::from_millis(350));
+            reveal()
+        });
+    }
+
     pub(super) fn reveal_issue(&self, token: &Arc<()>) -> Option<&ElementRef<TextBox>> {
         if !self.expanded || self.composer.is_some() || self.rollout.is_some() {
             return None;
@@ -308,7 +333,7 @@ impl Editor {
         let mut content = vec![
             KeyedView::new(
                 "shell",
-                StackPanel::new().spacing(4.0).children((
+                Grid::new().element_ref(&self.setup_anchor).children((StackPanel::new().spacing(4.0).children((
                     TextBlock::new().text("Dotfiles shell"),
                     StackPanel::new().orientation(Orientation::Horizontal).spacing(8.0).children((
                         ComboBox::new()
@@ -336,7 +361,7 @@ impl Editor {
                         TextBlock::new().text("Local bundle selected. Review the destination below, approve sync and save the profile. Changes take effect on reconnect.")
                             .text_wrapping(TextWrapping::Wrap).into()
                     } else { View::empty() },
-                )),
+                )),)),
             ),
             KeyedView::new(
                 "bundle",
@@ -617,6 +642,16 @@ impl TerminalApp {
             return;
         };
         match action {
+            Action::RevealSetup(source) => {
+                let editor = &draft.dotfiles;
+                if active
+                    && editor.expanded
+                    && editor.can_open_setup()
+                    && editor.setup_source == Some(source)
+                {
+                    let _ = editor.setup_anchor.request_bring_into_view();
+                }
+            }
             Action::Prepare(shell, account) => {
                 draft.dotfiles.prepare_setup(id, base, shell, account, ctx);
             }

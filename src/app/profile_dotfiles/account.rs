@@ -156,6 +156,7 @@ fn home_path(reply: serde_json::Value) -> Result<String, String> {
 impl TerminalApp {
     pub(in crate::app) fn dotfile_account(&self, draft: &ProfileDraft) -> Option<Account> {
         let alias = draft.host_key_alias();
+        let source = draft.dotfiles.setup_source;
         let mut matched: Option<Account> = None;
         for tab in self.tabs.entries() {
             let Page::Terminal(live) = &tab.value.page else {
@@ -184,15 +185,23 @@ impl TerminalApp {
             {
                 return None;
             }
-            matched.get_or_insert(Account {
-                fingerprint,
-                pane: Some(ToolPane {
-                    pane: live.session.pane_id,
-                    generation,
-                }),
-            });
+            let pane = ToolPane {
+                pane: live.session.pane_id,
+                generation,
+            };
+            if matched.is_none() || source == Some(pane) {
+                matched = Some(Account {
+                    fingerprint,
+                    pane: Some(pane),
+                });
+            }
         }
-        if matched.is_some() {
+        // History belongs to one login. Never silently substitute another tab
+        // or a reconnected shell for its SFTP home lookup.
+        if matched
+            .as_ref()
+            .is_some_and(|account| source.is_none() || account.pane == source)
+        {
             return matched;
         }
         let peer = &draft.test.result.as_ref()?.as_ref().ok()?.route.destination;

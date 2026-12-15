@@ -2765,6 +2765,33 @@ async fn native_ssh_command_history_searches_and_copies_the_full_command() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "opens shell setup from empty SSH command history and preserves the unsaved profile"]
+async fn native_history_opens_shell_setup_for_the_connected_profile() {
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (Source::Ssh(ssh), remote, opens, server) =
+        fixture_counting_accepts(false, 2, accepted.clone()).await
+    else {
+        unreachable!()
+    };
+    let state = tempfile::tempdir().unwrap();
+    let input = remote.path().join("keyboard-input.bin");
+    fs::write(&input, []).unwrap();
+    fs::write(remote.path().join("copy-history.vt"), "history-ready\r\n").unwrap();
+    drive_mixed_gui("command-history-setup-ui.ps1", &ssh, state.path());
+    assert_eq!(accepted.load(Ordering::Relaxed), 1, "unexpected SSH login");
+    assert_eq!(
+        opens.load(Ordering::Relaxed),
+        2,
+        "shell and SFTP home lookup"
+    );
+    assert!(fs::read(input).unwrap().is_empty());
+    for path in [".bashrc", ".profile", ".config/w11term/dotfiles"] {
+        assert!(!remote.path().join(path).exists(), "setup wrote {path}");
+    }
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "launches shells at recorded SSH and local command directories without repeating the command"]
 async fn native_history_opens_shells_in_the_selected_command_directory() {
     let accepted = Arc::new(AtomicUsize::new(0));
