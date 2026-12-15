@@ -147,6 +147,20 @@ struct ComparisonRow {
     menu: RefCell<Option<Menu>>,
 }
 
+// receive_catalog preserves the Arc when an unchanged item moves. Keep the
+// native control and its callback with that item across asynchronous edits.
+impl RecentRow {
+    fn key(&self) -> String {
+        format!("recent-{:p}", Arc::as_ptr(&self.entry))
+    }
+}
+
+impl ComparisonRow {
+    fn key(&self) -> String {
+        format!("saved-comparison-{:p}", Arc::as_ptr(&self.comparison))
+    }
+}
+
 #[derive(Clone, PartialEq, Eq)]
 enum BaselineMenu {
     Unavailable,
@@ -327,7 +341,18 @@ impl Activity {
 }
 
 fn overview_action(label: &str, name: &str, glyph: &str, action: Callback<()>) -> View {
+    overview_button(label, name, glyph, true, action)
+}
+
+fn overview_button(
+    label: &str,
+    name: &str,
+    glyph: &str,
+    enabled: bool,
+    action: Callback<()>,
+) -> View {
     Button::new()
+        .is_enabled(enabled)
         .style(ButtonStyle::Subtle)
         .automation_name(name)
         .horizontal_alignment(HorizontalAlignment::Stretch)
@@ -1602,7 +1627,7 @@ impl TerminalApp {
             "comparison-history-heading",
             TextBlock::new().text("Recent comparisons").font_size(16.0),
         )];
-        for (index, row) in recent.comparisons.iter().enumerate() {
+        for row in &recent.comparisons {
             let comparison = &row.comparison;
             let kind = match comparison.kind {
                 Kind::TriageReport => "Linux triage reports",
@@ -1672,16 +1697,17 @@ impl TerminalApp {
                 })
                 .clone();
             rows.push(KeyedView::new(
-                format!("saved-comparison-{index}"),
+                row.key(),
                 Grid::new()
                     .columns([GridLength::Star(1.0), GridLength::Auto])
                     .column_spacing(4.0)
                     .children((
                         StackPanel::new().children((
-                            overview_action(
+                            overview_button(
                                 kind,
                                 &format!("Reopen comparison {caption}"),
                                 "\u{e8ab}",
+                                !recent.pending,
                                 ctx.callback(move |_| {
                                     Message::Diagnostics(Action::ReopenComparison(open.clone()))
                                 }),
@@ -1707,11 +1733,10 @@ impl TerminalApp {
     fn diagnostics_stored_rows(&self, pinned: bool, ctx: &ViewContext<Self>) -> Vec<KeyedView> {
         let recent = &self.diagnostics_recent;
         let mut rows = Vec::new();
-        for (index, row) in recent
+        for row in recent
             .entries
             .iter()
-            .enumerate()
-            .filter(|(_, row)| row.entry.pinned == pinned)
+            .filter(|row| row.entry.pinned == pinned)
         {
             let entry = &row.entry;
             if rows.is_empty() {
@@ -1752,16 +1777,17 @@ impl TerminalApp {
                 ctx,
             );
             rows.push(KeyedView::new(
-                format!("recent-{index}"),
+                row.key(),
                 Grid::new()
                     .columns([GridLength::Star(1.0), GridLength::Auto])
                     .column_spacing(4.0)
                     .children((
                         StackPanel::new().children((
-                            overview_action(
+                            overview_button(
                                 &filename,
                                 &format!("Reopen {filename}"),
                                 "\u{e8a5}",
+                                !recent.pending,
                                 ctx.callback(move |_| {
                                     Message::Diagnostics(Action::Recent(
                                         open.clone(),
@@ -1853,6 +1879,42 @@ impl TerminalApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recent_buttons_follow_the_file_and_comparison_across_catalog_updates() {
+        let mut recent = Recent::default();
+        let catalog = || {
+            let mut catalog = Catalog::default();
+            for name in ["one", "two"] {
+                let paths = vec![format!("{name}.json").into()];
+                catalog.entries.push(Entry {
+                    artifact: Artifact {
+                        kind: Kind::TriageReport,
+                        paths: paths.clone(),
+                    },
+                    pinned: false,
+                    capture_report: None,
+                });
+                catalog.comparisons.push(SavedComparison {
+                    kind: Kind::TriageReport,
+                    sides: [vec!["baseline.json".into()], paths],
+                    capture_reports: [None, None],
+                });
+            }
+            catalog
+        };
+        recent.receive_catalog(Ok(catalog()));
+        let mut catalog = catalog();
+        let first = recent.entries[0].key();
+        let pair = recent.comparisons[0].key();
+        catalog.entries.reverse();
+        catalog.comparisons.reverse();
+        recent.receive_catalog(Ok(catalog));
+        assert_ne!(recent.entries[0].key(), first);
+        assert_ne!(recent.comparisons[0].key(), pair);
+        assert_eq!(recent.entries[1].key(), first);
+        assert_eq!(recent.comparisons[1].key(), pair);
+    }
 
     #[test]
     fn a_history_refresh_preserves_feedback_from_an_independent_file_operation() {
