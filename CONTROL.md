@@ -308,6 +308,9 @@ The `layout` array starts at index 0. A node of kind `pane` contains a live pane
   "focused_pane": 42,
   "selected": true,
   "zoomed": false,
+  "layout_revision": 18,
+  "can_undo": true,
+  "can_redo": false,
   "layout": [
     {"kind":"split","axis":"columns","ratio":0.375,"first":1,"second":2},
     {"kind":"pane","pane":42},
@@ -318,6 +321,19 @@ The `layout` array starts at index 0. A node of kind `pane` contains a live pane
 
 Direct pipe clients can send `{"verb":"get-tab-layout","pane":42}`.
 
+Use `undo-pane-layout` or `redo-pane-layout` to step through the same 32 edits as **Pane layout → Arrange panes**. Both take the pane ID and the `layout_revision` from the tab you just inspected. For example, this restores the previous layout only if the tab still has the same revision.
+
+```powershell
+$tab = (& $ctl --pid 12345 get-tab-layout --pane 42 | ConvertFrom-Json).result
+if ($tab.can_undo) {
+    & $ctl --pid 12345 undo-pane-layout --pane 42 --layout-revision $tab.layout_revision
+}
+```
+
+Direct pipe clients can send `{"verb":"undo-pane-layout","pane":42,"layout_revision":18}` or use `"redo-pane-layout"` with the current revision. The reply gives `pane`, `window_id`, `tab_id`, `direction` and the new `layout_revision`. Treat revisions as opaque positive integers scoped to one running process. A stale revision fails without consuming another edit, even if the tree looks identical again. After a timeout, read the layout before deciding whether another edit is appropriate.
+
+`can_undo` and `can_redo` describe what fits right now. Both are false for hidden or zoomed tabs and while moving panes or waiting for measurements. The window can be in the background. Restoring a layout keeps focus and running sessions in place. Adding or removing a pane clears that tab’s history. Starting a different edit after undo clears redo.
+
 `arrange-panes --pane ID --layout grid|columns|rows|balance` arranges the selected split tab in the window that owns the pane. Any pane in that tab can be the target. The window can stay in the background and the command preserves the focused pane. The tab must be unzoomed, with every pane measured and enough space for at least one cell in each pane.
 
 Use `grid` to fill rows from left to right in pane order, `columns` for a single row, or `rows` for a vertical stack. With two panes, `grid` gives the same result as `columns`. Use `balance` to even out divider positions while preserving the split tree.
@@ -327,7 +343,7 @@ Use `grid` to fill rows from left to right in pane order, `columns` for a single
 & $ctl --pid 12345 get-tab-layout --pane 42
 ```
 
-Direct pipe clients can send `{"verb":"arrange-panes","pane":42,"layout":"grid"}`. The reply includes `pane`, `window_id`, `tab_id`, `layout` and `changed`. An already-applied layout returns `changed: false`. A successful edit updates the split tree immediately. Use `list` to read the terminal dimensions once the panes have been measured again.
+Direct pipe clients can send `{"verb":"arrange-panes","pane":42,"layout":"grid"}`. The reply includes `pane`, `window_id`, `tab_id`, `layout`, `changed` and `layout_revision`. An already-applied layout returns `changed: false` and keeps the same revision. A successful edit updates the split tree immediately. Use `list` to read the terminal dimensions once the panes have been measured again.
 
 `resize-split --pane ID --target-pane ID --percent N` sets the divider where the two panes' paths first diverge. The branch containing `--pane` gets `N` percent of that split's usable width or height and the opposite branch gets the rest. Decimal percentages between 0 and 100 are accepted when both branches have room for at least one cell per pane. Child divider weights stay in place.
 

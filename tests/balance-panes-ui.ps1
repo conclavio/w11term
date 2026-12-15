@@ -89,6 +89,13 @@ function Assert-CustomColumns {
         throw 'Pane layout history lost the custom divider, pane order or selection'
     }
 }
+function Assert-HistoryReply($Reply, [string]$Direction, $Prior) {
+    if ($Reply.pane -ne $mid -or $Reply.direction -cne $Direction -or
+        $Reply.window_id -ne $Prior.window_id -or $Reply.tab_id -ne $Prior.tab_id -or
+        $Reply.layout_revision -le 0 -or $Reply.layout_revision -eq $Prior.layout_revision) {
+        throw "Unexpected $Direction reply: $($Reply | ConvertTo-Json -Compress)"
+    }
+}
 function Assert-LiveArrangement([string]$Mode, [string]$Probe) {
     Wait-LiveGeometry $Mode
     $tab = Control @('get-tab-layout','--pane',"$right")
@@ -169,6 +176,7 @@ try {
     Assert-LiveArrangement 'columns' 'ui-columns'
 
     # A control client names a nonfocused pane, leaving the right shell active.
+    $check = @('get-tab-layout','--pane',"$mid")
     foreach ($layout in @('grid', 'rows', 'columns', 'balance')) {
         if ($layout -eq 'balance') {
             $null = Control @('resize-split','--pane',"$ssh",'--target-pane',"$mid",'--percent','43.75')
@@ -185,12 +193,12 @@ try {
         }
         $mode = if ($layout -eq 'balance') { 'columns' } else { $layout }
         Assert-LiveArrangement $mode "cli-$layout"
-        $check = @('get-tab-layout','--pane',"$mid")
-        $prior = (Control $check).layout | ConvertTo-Json -Compress
-        if ((Control $argsForLayout).changed -ne $false) {
-            $next = (Control $check).layout | ConvertTo-Json -Compress
+        $prior = Control $check
+        $changed = (Control $argsForLayout).changed
+        $next = Control $check
+        if ($changed -ne $false -or $prior.layout_revision -le 0 -or $next.layout_revision -ne $prior.layout_revision) {
             $measurements = foreach ($id in $ssh,$mid,$right) { Control @('inspect','--pane',"$id") | Select-Object dpi,pixel_width,pixel_height }
-            throw "Repeating $layout changed the layout again. $prior -> $next $($measurements | ConvertTo-Json -Compress)"
+            throw "Repeating $layout changed the layout again. $($prior | ConvertTo-Json -Depth 4 -Compress) -> $($next | ConvertTo-Json -Depth 4 -Compress) $($measurements | ConvertTo-Json -Compress)"
         }
     }
     # The repeated balance request must not add a history entry. Undo the
@@ -210,6 +218,37 @@ try {
     Assert-CustomColumns
     Run-Palette $redo
     Assert-LiveArrangement 'grid' 'redo-grid'
+
+    # Retrying a stale undo must not apply a second, otherwise valid undo.
+    $start = Control $check
+    if ($start.layout_revision -le 0 -or $start.can_undo -ne $true -or $start.can_redo -ne $false) {
+        throw 'The new grid did not expose the expected layout history'
+    }
+    $undoArgs = @('undo-pane-layout','--pane',"$mid",'--layout-revision',"$($start.layout_revision)")
+    $undone = Control $undoArgs
+    Assert-HistoryReply $undone 'undo' $start
+    Assert-CustomColumns
+    $restored = Control $check
+    if ($restored.layout_revision -ne $undone.layout_revision -or $restored.can_undo -ne $true -or $restored.can_redo -ne $true) {
+        throw 'Expected both directions to be available after undo'
+    }
+    $rejected = & $Cli --pid $app.Id @undoArgs | ConvertFrom-Json
+    if ($LASTEXITCODE -eq 0 -or $rejected.ok -or $rejected.error -notlike '*revision*') {
+        throw 'Replaying an undo with a stale layout revision was not rejected as stale'
+    }
+    $unchanged = Control $check
+    if ($unchanged.layout_revision -ne $restored.layout_revision -or ($unchanged.layout | ConvertTo-Json -Compress) -cne $customTree) {
+        throw 'A stale undo request changed the layout or its revision'
+    }
+    $redone = Control @('redo-pane-layout','--pane',"$mid",'--layout-revision',"$($restored.layout_revision)")
+    Assert-HistoryReply $redone 'redo' $restored
+    Wait-LiveGeometry 'grid'
+    $final = Control $check
+    if ($final.layout_revision -ne $redone.layout_revision -or $final.layout_revision -eq $start.layout_revision -or
+        $final.can_undo -ne $true -or $final.can_redo -ne $false -or $final.focused_pane -ne $right -or
+        ($final.layout | ConvertTo-Json -Compress) -cne ($start.layout | ConvertTo-Json -Compress)) {
+        throw 'Redo did not restore the exact grid and selection at a fresh revision'
+    }
     if ((Shell-Proof $mid midArranged) -cne $middlePid -or (Shell-Proof $right rightArranged) -cne $rightPid) {
         throw 'Arranging panes restarted a PowerShell process'
     }

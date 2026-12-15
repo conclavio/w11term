@@ -165,6 +165,8 @@ fn parse_invocation(args: impl IntoIterator<Item = String>) -> Result<Invocation
             | "zoom-pane"
             | "get-tab-layout"
             | "arrange-panes"
+            | "undo-pane-layout"
+            | "redo-pane-layout"
             | "resize-split"
             | "list-commands"
             | "find-command-output"
@@ -213,7 +215,10 @@ fn parse_invocation(args: impl IntoIterator<Item = String>) -> Result<Invocation
                     payload.is_none() && path.is_none() && !no_paste,
                     "invalid options before automation command"
                 );
-                if arg == "arrange-panes" {
+                if matches!(
+                    arg.as_str(),
+                    "arrange-panes" | "undo-pane-layout" | "redo-pane-layout"
+                ) {
                     ensure!(!repeated_pid, "specify --pid only once");
                 }
                 return automation::parse(&arg, args, pid, pane);
@@ -1737,6 +1742,57 @@ mod tests {
         ] {
             assert!(parse_line(invalid).is_err(), "{invalid}");
         }
+    }
+
+    #[test]
+    fn layout_history_targets_one_pane_at_the_reviewed_revision() {
+        let parse_line = |command: &str| parse(command.split_whitespace().map(str::to_owned));
+        for verb in ["undo-pane-layout", "redo-pane-layout"] {
+            let usage = format!("w11term-cli [--pid PID] {verb} --pane ID --layout-revision N");
+            assert!(automation::HELP.lines().any(|line| line == usage));
+            let full = format!("{verb} --pane 42 --layout-revision 17");
+            for valid in [
+                format!("--pid 3 {full}"),
+                format!("--pane 42 {verb} --layout-revision 17 --pid 3"),
+                format!("{verb} --pid 3 --layout-revision 17 --pane 42"),
+            ] {
+                let (pid, request) = parse_line(&valid).unwrap();
+                assert_eq!(pid, Some(3));
+                assert_eq!(
+                    serde_json::to_value(request).unwrap(),
+                    serde_json::json!({"verb":verb,"pane":42,"layout_revision":17})
+                );
+            }
+            assert!(parse_line(&format!("{verb} --pane 1 --layout-revision {}", u64::MAX)).is_ok());
+            for invalid in [
+                verb.to_owned(),
+                format!("{verb} --pane 42"),
+                format!("{verb} --layout-revision 17"),
+                format!("{verb} --pane 42 --layout-revision"),
+                format!("{verb} --pane 0 --layout-revision 17"),
+                format!("{verb} --pane -1 --layout-revision 17"),
+                format!("{verb} --pane 42 --layout-revision 0"),
+                format!("{verb} --pane 42 --layout-revision -1"),
+                format!("{verb} --pane 42 --layout-revision 18446744073709551616"),
+                format!("{verb} --pane 42 --layout-revision latest"),
+                format!("{full} --layout-revision 18"),
+                format!("{full} --pane 43"),
+                format!("--pane 43 {full}"),
+                format!("--pane 42 --pane 43 {verb} --layout-revision 17"),
+                format!("--pid 0 {full}"),
+                format!("--pid 3 --pid 4 {full}"),
+                format!("--pid 3 {full} --pid 4"),
+                format!("{full} --pid 3 --pid 4"),
+                format!("--layout-revision 17 {verb} --pane 42"),
+                format!("--no-paste {full}"),
+                format!("{full} --activate"),
+                format!("{full} --layout grid"),
+                format!("{full} trailing"),
+            ] {
+                assert!(parse_line(&invalid).is_err(), "{invalid}");
+            }
+        }
+        assert!(parse_line("get-tab-layout --pane 42 --layout-revision 17").is_err());
     }
 
     #[test]

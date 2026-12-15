@@ -1888,6 +1888,81 @@ mod tests {
         assert!(source_ui.try_recv().is_err());
     }
 
+    #[test]
+    fn layout_history_requests_require_a_revision_and_cannot_activate() {
+        for verb in ["undo-pane-layout", "redo-pane-layout"] {
+            let value = json!({"verb":verb, "pane":5, "layout_revision":u64::MAX});
+            let request: Request = serde_json::from_value(value.clone()).unwrap();
+            assert_eq!(serde_json::to_value(request).unwrap(), value);
+            for bad in [
+                json!({"verb":verb, "pane":5}),
+                json!({"verb":verb, "layout_revision":12}),
+                json!({"verb":verb, "pane":5, "layout_revision":-1}),
+                json!({"verb":verb, "pane":5, "layout_revision":12, "activate":true}),
+            ] {
+                assert!(serde_json::from_value::<Request>(bad).is_err());
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn layout_history_validates_then_follows_the_pane_without_replaying_expired_edits() {
+        for (verb, expected) in [
+            ("undo-pane-layout", LayoutDirection::Undo),
+            ("redo-pane-layout", LayoutDirection::Redo),
+        ] {
+            let request = |pane: u64, revision: u64| {
+                serde_json::from_value::<Request>(
+                    json!({"verb":verb, "pane":pane, "layout_revision":revision}),
+                )
+                .unwrap()
+            };
+            let source = Registry::default();
+            let target = source.register_window(2, None).unwrap();
+            let (tx, mut queue) = mpsc::unbounded_channel();
+            source.set_ui(move |request| tx.send(request).unwrap());
+            for (pane, revision, message) in [
+                (0, 12, "pane ID must be positive"),
+                (5, 0, "layout revision must be positive"),
+                (5, 12, "unknown pane 5"),
+            ] {
+                let error = source
+                    .execute(request(pane, revision), capture())
+                    .await
+                    .unwrap_err();
+                assert_eq!(error.to_string(), message);
+            }
+            let pane = pane(5);
+            source.replace([pane.clone()]);
+            let error = source.execute(request(5, 11), capture()).await.unwrap_err();
+            assert!(error.to_string().contains(&format!("{verb} timed out")));
+            assert!(source.for_this_window(queue.try_recv().unwrap()).is_none());
+
+            let moving = source.begin_transfer(&[5]).unwrap();
+            let error = source.execute(request(5, 12), capture()).await.unwrap_err();
+            assert!(error.to_string().contains("get-tab-layout"));
+            target.set_ui(move |request| {
+                let UiRequest::RestorePaneLayout {
+                    pane: 5,
+                    layout_revision: 13,
+                    direction,
+                    reply,
+                } = request
+                else {
+                    panic!("expected only the current layout revision");
+                };
+                assert_eq!(direction, expected);
+                reply.send(Ok(json!({"layout_revision":14}))).unwrap();
+            });
+            target.replace([pane]);
+            source.replace([]);
+            drop(moving);
+            let result = source.execute(request(5, 13), capture()).await.unwrap();
+            assert_eq!(result, json!({"layout_revision":14}));
+            assert!(queue.try_recv().is_err());
+        }
+    }
+
     #[tokio::test]
     async fn sftp_cancellation_follows_the_pane_and_ignores_abandoned_replies() {
         let source = Registry::default();

@@ -1246,6 +1246,25 @@ function Test-ControlResizeSplit {
     }
     Expect-Focus $origin $ssh.id 'Balancing an inactive window preserves keyboard focus'
 
+    # Both tabs have an undo available. A request using the other window's
+    # revision must fail without consuming either entry.
+    $primary = Control @('get-tab-layout','--pane',"$($ssh.id)")
+    if (!$primary.can_undo -or !$balanced.can_undo) { throw 'Missing divider history in one of the windows' }
+    $wrong = & $Cli --pid $app.Id undo-pane-layout --pane $sibling.pane --layout-revision $primary.layout_revision | ConvertFrom-Json
+    if ($LASTEXITCODE -eq 0 -or $wrong.ok -or $wrong.error -notlike '*revision*') { throw 'Undo accepted the wrong window revision' }
+    $undo = Control @('undo-pane-layout','--pane',"$($sibling.pane)",'--layout-revision',"$($balanced.layout_revision)")
+    $restored = Wait-Until 'the background split is measured and ready for redo' {
+        $tab = Control @('get-tab-layout','--pane',"$($sibling.pane)")
+        if ($tab.can_redo) { $tab }
+    }
+    if ($undo.window_id -ne $owner.window_id -or $restored.focused_pane -ne $owner.focused_pane -or
+        $restored.layout[0].ratio -ne $owner.layout[0].ratio -or
+        (Control @('get-tab-layout','--pane',"$($ssh.id)")).layout_revision -ne $primary.layout_revision) {
+        throw 'Undo changed the wrong layout or selection'
+    }
+    $null = Control @('redo-pane-layout','--pane',"$($child.pane)",'--layout-revision',"$($restored.layout_revision)")
+    Expect-Focus $origin $ssh.id 'Background undo and redo preserve keyboard focus'
+
     # The full PID and nonce can wrap on the now-narrower PowerShell pane.
     Send-Line $moved.id ('"same-shell=" + (("$PID/" + $global:WindowNonce) -ceq "' + $localIdentity + '")')
     Expect-Text $moved.id 'same-shell=True'

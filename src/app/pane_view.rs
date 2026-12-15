@@ -1016,19 +1016,8 @@ impl TerminalApp {
         let Some(target) = self.tabs.pane_balance() else {
             return;
         };
-        if let Some(scale) = self.split_scale() {
-            let available = |direction| {
-                self.tabs
-                    .pane_restore_for(&target, direction)
-                    .filter(|target| {
-                        target.fits(DIVIDER * f64::from(scale), |id, axis| {
-                            self.measured_extent(id, axis, scale)
-                        })
-                    })
-            };
-            offers.undo = available(LayoutDirection::Undo);
-            offers.redo = available(LayoutDirection::Redo);
-        }
+        offers.undo = self.available_restore(&target, LayoutDirection::Undo);
+        offers.redo = self.available_restore(&target, LayoutDirection::Redo);
         if self.measure_balance(&target, None).is_some() {
             offers.balance = Some(target.clone());
         }
@@ -1056,6 +1045,21 @@ impl TerminalApp {
             Some(preset) => target.measure_arrangement(preset, divider, measure),
             None => target.measure(divider, measure),
         }
+    }
+
+    pub(super) fn available_restore(
+        &self,
+        current: &PaneBalance,
+        direction: LayoutDirection,
+    ) -> Option<PaneRestore> {
+        let scale = self.split_scale()?;
+        self.tabs
+            .pane_restore_for(current, direction)
+            .filter(|target| {
+                target.fits(DIVIDER * f64::from(scale), |id, axis| {
+                    self.measured_extent(id, axis, scale)
+                })
+            })
     }
 
     pub(super) fn measure_restore(&self, target: &PaneRestore) -> Option<BalancedPanes> {
@@ -1095,12 +1099,7 @@ impl TerminalApp {
         true
     }
 
-    pub(super) fn control_arrange_panes(
-        &mut self,
-        pane: u64,
-        layout: w11term::control::PaneArrangement,
-    ) -> anyhow::Result<serde_json::Value> {
-        use w11term::control::PaneArrangement as Requested;
+    fn control_layout_tab(&self, pane: u64) -> anyhow::Result<TabId> {
         let id = self
             .tab_for_pane(pane)
             .with_context(|| format!("unknown pane {pane}"))?;
@@ -1113,6 +1112,50 @@ impl TerminalApp {
             self.incoming.is_none() && self.outgoing.is_none(),
             "This window is busy moving a tab or pane"
         );
+        Ok(tab_id)
+    }
+
+    pub(super) fn control_restore_pane_layout(
+        &mut self,
+        pane: u64,
+        direction: LayoutDirection,
+        revision: u64,
+    ) -> anyhow::Result<serde_json::Value> {
+        let tab_id = self.control_layout_tab(pane)?;
+        // Compare and apply in one UI dispatch. A retry of a successful undo
+        // must fail even when a second, older undo is still available.
+        anyhow::ensure!(
+            self.tabs.layout_revision(tab_id) == Some(revision),
+            "The layout revision has changed. Read get-tab-layout again"
+        );
+        let action = match direction {
+            LayoutDirection::Undo => "undo",
+            LayoutDirection::Redo => "redo",
+        };
+        let target = self
+            .tabs
+            .pane_restore(direction)
+            .with_context(|| format!("There is no pane layout edit to {action}"))?;
+        let plan = self.measure_restore(&target).context(
+            "Wait for the panes to be measured or enlarge the window to fit the saved layout",
+        )?;
+        anyhow::ensure!(
+            self.apply_pane_plan(plan),
+            "The split is no longer available"
+        );
+        Ok(serde_json::json!({
+            "window_id": self.registry.window_id(), "tab_id": tab_id,
+            "pane": pane, "direction": action, "layout_revision": self.tabs.layout_revision(tab_id),
+        }))
+    }
+
+    pub(super) fn control_arrange_panes(
+        &mut self,
+        pane: u64,
+        layout: w11term::control::PaneArrangement,
+    ) -> anyhow::Result<serde_json::Value> {
+        use w11term::control::PaneArrangement as Requested;
+        let tab_id = self.control_layout_tab(pane)?;
         let target = self
             .tabs
             .pane_balance()
@@ -1145,6 +1188,7 @@ impl TerminalApp {
         Ok(serde_json::json!({
             "window_id": self.registry.window_id(), "tab_id": tab_id,
             "pane": pane, "layout": layout, "changed": changed,
+            "layout_revision": self.tabs.layout_revision(tab_id),
         }))
     }
 

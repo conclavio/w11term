@@ -4379,11 +4379,25 @@ impl TerminalApp {
                 }
             });
         }
+        let selected = self.tabs.active_group_id() == Some(tab_id);
+        let current = if selected && self.incoming.is_none() && self.outgoing.is_none() {
+            self.tabs.pane_balance()
+        } else {
+            None
+        };
+        let can_restore = |direction| {
+            current
+                .as_ref()
+                .is_some_and(|tree| self.available_restore(tree, direction).is_some())
+        };
         Ok(json!({
             "window_id": self.registry.window_id(),
             "tab_id": tab_id,
             "focused_pane": pane_id(focused)?,
-            "selected": self.tabs.active_group_id() == Some(tab_id),
+            "selected": selected,
+            "layout_revision": self.tabs.layout_revision(tab_id),
+            "can_undo": can_restore(LayoutDirection::Undo),
+            "can_redo": can_restore(LayoutDirection::Redo),
             "zoomed": self.tabs.group_zoomed(tab_id),
             "layout": nodes,
         }))
@@ -8068,6 +8082,17 @@ impl Component for TerminalApp {
             Message::Control(w11term::control::UiRequest::RenamePane { pane, name, reply }) => {
                 if !reply.is_closed() {
                     let result = self.control_rename_pane(pane, name);
+                    let _ = reply.send(result.map_err(|error| format!("{error:#}")));
+                }
+            }
+            Message::Control(w11term::control::UiRequest::RestorePaneLayout {
+                pane,
+                layout_revision,
+                direction,
+                reply,
+            }) => {
+                if !reply.is_closed() {
+                    let result = self.control_restore_pane_layout(pane, direction, layout_revision);
                     let _ = reply.send(result.map_err(|error| format!("{error:#}")));
                 }
             }

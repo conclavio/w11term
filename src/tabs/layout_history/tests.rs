@@ -146,6 +146,35 @@ fn membership_changes_reset_history_but_moves_of_the_whole_tab_keep_it() {
 }
 
 #[test]
+fn revisions_cover_every_visible_change_without_reusing_an_old_tree_version() {
+    let (mut tabs, a, b) = pair();
+    let revision = |tabs: &Tabs<&str>| tabs.layout_revision(a).unwrap();
+    let mut seen = std::collections::HashSet::new();
+    assert!(seen.insert(revision(&tabs)));
+    assert!(tabs.set_ratio(&[], 0.5));
+    tabs.select(a);
+    tabs.toggle_zoom();
+    tabs.toggle_zoom();
+    assert!(seen.contains(&revision(&tabs)));
+    let mut drag = DividerGesture::default();
+    for ratio in [0.4, 0.3, 0.5] {
+        assert!(tabs.drag_divider(&[], ratio, &mut drag));
+        assert!(seen.insert(revision(&tabs)));
+    }
+    tabs.set_ratio(&[], 0.7);
+    assert!(seen.insert(revision(&tabs)));
+    step(&mut tabs, Undo);
+    assert!(seen.insert(revision(&tabs)));
+    step(&mut tabs, Redo);
+    assert!(seen.insert(revision(&tabs)));
+    let other = tabs.insert("other");
+    assert!(seen.insert(tabs.layout_revision(other).unwrap()));
+    assert!(tabs.move_to_tab_in_background(b, other, Direction::Right));
+    assert!(seen.insert(revision(&tabs)));
+    assert!(seen.insert(tabs.layout_revision(other).unwrap()));
+}
+
+#[test]
 fn multi_axis_resize_commits_once_and_history_is_bounded() {
     let (mut tabs, _, b) = pair();
     tabs.split(b, "third", Axis::Rows).unwrap();

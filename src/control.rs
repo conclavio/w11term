@@ -5,7 +5,7 @@ use crate::{
     options::{DiagnosticLaunch, DiagnosticReports, TabColor},
     pane_layout::{Axis, Direction},
     session::{Command, PaneDescription},
-    tabs::TabTitle,
+    tabs::{LayoutDirection, TabTitle},
     terminal::Snapshot,
 };
 use anyhow::{Context, Result, ensure};
@@ -739,6 +739,14 @@ pub enum Request {
         pane: u64,
         layout: PaneArrangement,
     },
+    UndoPaneLayout {
+        pane: u64,
+        layout_revision: u64,
+    },
+    RedoPaneLayout {
+        pane: u64,
+        layout_revision: u64,
+    },
     RenameWindow {
         window_id: WindowTarget,
         #[serde(deserialize_with = "Option::deserialize")]
@@ -1470,6 +1478,12 @@ pub enum UiRequest {
         layout: PaneArrangement,
         reply: oneshot::Sender<Result<Value, String>>,
     },
+    RestorePaneLayout {
+        pane: u64,
+        layout_revision: u64,
+        direction: LayoutDirection,
+        reply: oneshot::Sender<Result<Value, String>>,
+    },
     RenameWindow {
         name: Option<TabTitle>,
         reply: oneshot::Sender<Result<Value, String>>,
@@ -1508,6 +1522,7 @@ impl UiRequest {
             | Self::MoveTab { reply, .. }
             | Self::SelectPaneView { reply, .. }
             | Self::ArrangePanes { reply, .. }
+            | Self::RestorePaneLayout { reply, .. }
             | Self::GetTabLayout { reply, .. }
             | Self::RenameWindow { reply, .. }
             | Self::RenameTab { reply, .. }
@@ -1594,6 +1609,7 @@ impl UiRequest {
             | Self::MoveTab { pane, .. }
             | Self::SelectPaneView { pane, .. }
             | Self::ArrangePanes { pane, .. }
+            | Self::RestorePaneLayout { pane, .. }
             | Self::GetTabLayout { pane, .. }
             | Self::LocalForward { pane, .. }
             | Self::SshHealthHistory { pane, .. }
@@ -1621,6 +1637,7 @@ impl UiRequest {
             | Self::MoveTab { reply, .. }
             | Self::SelectPaneView { reply, .. }
             | Self::ArrangePanes { reply, .. }
+            | Self::RestorePaneLayout { reply, .. }
             | Self::GetTabLayout { reply, .. }
             | Self::SshHealthHistory { reply, .. }
             | Self::RenamePane { reply, .. }
@@ -1806,6 +1823,38 @@ impl Registry {
         tokio::time::timeout(TIMEOUT, response)
             .await
             .context("pane selection timed out; use list to check visibility")?
+            .context("GUI is closed")?
+            .map_err(anyhow::Error::msg)
+    }
+
+    async fn restore_pane_layout(
+        &self,
+        pane: u64,
+        layout_revision: u64,
+        direction: LayoutDirection,
+    ) -> Result<Value> {
+        ensure!(pane > 0, "pane ID must be positive");
+        ensure!(layout_revision > 0, "layout revision must be positive");
+        let (reply, response) = oneshot::channel();
+        self.post_pane_request(
+            pane,
+            UiRequest::RestorePaneLayout {
+                pane,
+                layout_revision,
+                direction,
+                reply,
+            },
+        );
+        tokio::time::timeout(TIMEOUT, response)
+            .await
+            .context(match direction {
+                LayoutDirection::Undo => {
+                    "undo-pane-layout timed out. Use get-tab-layout to check the result"
+                }
+                LayoutDirection::Redo => {
+                    "redo-pane-layout timed out. Use get-tab-layout to check the result"
+                }
+            })?
             .context("GUI is closed")?
             .map_err(anyhow::Error::msg)
     }
@@ -2050,6 +2099,20 @@ impl Registry {
                     .context("arrange-panes timed out. Use get-tab-layout to check the result")?
                     .context("GUI is closed")?
                     .map_err(anyhow::Error::msg)
+            }
+            Request::UndoPaneLayout {
+                pane,
+                layout_revision,
+            } => {
+                self.restore_pane_layout(pane, layout_revision, LayoutDirection::Undo)
+                    .await
+            }
+            Request::RedoPaneLayout {
+                pane,
+                layout_revision,
+            } => {
+                self.restore_pane_layout(pane, layout_revision, LayoutDirection::Redo)
+                    .await
             }
             Request::RenameWindow { window_id, name } => {
                 let ui = self.window_ui(self.target_id(window_id)?)?;

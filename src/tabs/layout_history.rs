@@ -13,10 +13,28 @@ pub enum LayoutDirection {
     Redo,
 }
 
-#[derive(Clone, Default)]
+// A pane can move between tabs and windows. Keep revisions unique across
+// the process so an old command cannot consume another tab's history.
+fn next_revision() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+#[derive(Clone)]
 pub(super) struct LayoutHistory {
+    revision: u64,
     undo: VecDeque<Arc<Layout>>,
     redo: VecDeque<Arc<Layout>>,
+}
+
+impl Default for LayoutHistory {
+    fn default() -> Self {
+        Self {
+            revision: next_revision(),
+            undo: VecDeque::new(),
+            redo: VecDeque::new(),
+        }
+    }
 }
 
 /// One pointer gesture can generate many ratio changes. Only coalesce while
@@ -68,6 +86,7 @@ impl LayoutHistory {
     }
 
     pub(super) fn record(&mut self, prior: Arc<Layout>) {
+        self.revision = next_revision();
         self.redo.clear();
         if self.undo.len() == LIMIT {
             self.undo.pop_front();
@@ -85,11 +104,19 @@ impl LayoutHistory {
         };
         from.pop_back();
         to.push_back(plan.expected.layout.clone());
+        self.revision = next_revision();
         true
     }
 }
 
 impl<T> Tabs<T> {
+    pub fn layout_revision(&self, group: TabId) -> Option<u64> {
+        self.groups
+            .iter()
+            .find(|g| g.id == group)
+            .map(|g| g.history.revision)
+    }
+
     pub fn pane_restore(&self, direction: LayoutDirection) -> Option<PaneRestore> {
         self.pane_restore_for(&self.pane_balance()?, direction)
     }
@@ -157,6 +184,9 @@ impl<T> Tabs<T> {
             let start = Arc::new(group.layout.clone());
             gesture.0 = Some((start.clone(), group.history.clone()));
             group.history.record(start);
+        } else {
+            // Even a coalesced drag changes the live tree seen by other clients.
+            group.history.revision = next_revision();
         }
         group.layout.set_ratio(path, ratio);
         // Returning the pointer to its starting position cancels the edit,
@@ -167,7 +197,10 @@ impl<T> Tabs<T> {
             .is_some_and(|(start, _)| **start == group.layout)
             && let Some((_, prior)) = gesture.0.take()
         {
-            group.history = prior;
+            group.history = LayoutHistory {
+                revision: next_revision(),
+                ..prior
+            };
         }
         true
     }
