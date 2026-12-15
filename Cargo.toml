@@ -38,6 +38,7 @@ windows-core = "0.62"
 windows-core-next = { package = "windows-core", version = "=0.100.0" }
 windows-numerics = "0.3"
 russh-sftp = "3"
+futures-util = "0.3"
 regex = "1.13.1"
 regex-syntax = "0.8"
 shlex = "2.0.1"

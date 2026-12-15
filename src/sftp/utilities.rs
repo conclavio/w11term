@@ -455,6 +455,13 @@ impl Engine {
         let bin_path = under_home(&home, &bundle.bin_directory);
         let path_position = host.search_path.iter().position(|entry| *entry == bin_path);
         let earlier = &host.search_path[..path_position.unwrap_or(host.search_path.len())];
+        // Only a manual preview presents shadowing information. Login still
+        // checks each managed launcher and never replaces a user command.
+        let earlier = if mode == InstallMode::Sync {
+            &[]
+        } else {
+            earlier
+        };
         let mut reports = Vec::new();
         let mut selected = Vec::new();
         let mut blocked = bin.blocked_at.is_some() || managed.blocked_at.is_some();

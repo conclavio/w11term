@@ -1,4 +1,5 @@
 use super::*;
+use futures_util::{StreamExt, stream::FuturesUnordered};
 use russh::ChannelMsg;
 use std::collections::BTreeMap;
 
@@ -674,7 +675,7 @@ impl Engine {
                 (!repaired.is_empty(), Vec::new(), repaired)
             } else {
                 ensure!(plan.repairs.is_empty(), "The release to repair disappeared. Review the bundle again.");
-                let copied = self.stage_utility_release(plan, id).await?;
+                let copied = self.stage_utility_release(opener, plan, id).await?;
                 (copied.len() < plan.selected.len(), copied, Vec::new())
             };
             let launchers = if plan.configure_launchers {
@@ -862,7 +863,12 @@ impl Engine {
         .await
     }
 
-    async fn stage_utility_release(&self, plan: &InstallPlan, id: &str) -> Result<Vec<String>> {
+    async fn stage_utility_release(
+        &self,
+        opener: &SessionOpener,
+        plan: &InstallPlan,
+        id: &str,
+    ) -> Result<Vec<String>> {
         let versions = format!("{}/versions", plan.store);
         let staging = format!("{versions}/.w11term-stage-{:032x}", rand::random::<u128>());
         let destination = format!("{versions}/{id}");
@@ -913,7 +919,6 @@ impl Engine {
                 .await??;
                 self.write_new_tool_file(&staged_path, &contents, 0o700, &mut staged)
                     .await?;
-                self.verify_tool_file(&staged_path, tool).await?;
             }
             let manifest = serde_json::to_vec(&plan.release)?;
             let manifest_path = format!("{staging}/{MANIFEST}");
@@ -925,6 +930,8 @@ impl Engine {
                     == manifest,
                 "The staged tool manifest did not match the reviewed release"
             );
+            self.verify_release_files(opener, &staging, &plan.release)
+                .await?;
             self.check_entry_parent(&staging).await?;
             self.raw.rename(&staging, &destination).await?;
             Ok(copied)
@@ -972,7 +979,6 @@ impl Engine {
         .await?;
         staged.push(destination.to_owned());
         self.raw.setstat(destination, private_mode(0o700)).await?;
-        self.verify_tool_file(destination, tool).await?;
         Ok(true)
     }
 
@@ -998,10 +1004,29 @@ impl Engine {
             .handle;
         staged.push(path.to_owned());
         let prepared = async {
-            let mut offset = 0;
-            for bytes in contents.chunks(self.write_size) {
-                self.raw.write(&handle, offset, bytes.to_vec()).await?;
-                offset += bytes.len() as u64;
+            // At most 1 MiB of explicitly offset writes. Stop submitting on
+            // error and collect every pending reply before closing the handle.
+            const WINDOW: usize = 32;
+            let mut pending = FuturesUnordered::new();
+            let mut chunks = contents.chunks(self.write_size).enumerate();
+            let mut failure = None;
+            loop {
+                while failure.is_none() && pending.len() < WINDOW {
+                    let Some((index, bytes)) = chunks.next() else {
+                        break;
+                    };
+                    let offset = (index * self.write_size) as u64;
+                    pending.push(self.raw.write(&handle, offset, bytes.to_vec()));
+                }
+                let Some(result) = pending.next().await else {
+                    break;
+                };
+                if let Err(error) = result {
+                    failure.get_or_insert(error);
+                }
+            }
+            if let Some(error) = failure {
+                return Err(error.into());
             }
             self.raw.fsetstat(&handle, private_mode(mode)).await?;
             if self.extension(extensions::FSYNC, "1").is_ok() {
@@ -1028,8 +1053,19 @@ impl Engine {
             .utility_release_manifest(store, name, Some(architecture), id)
             .await?;
         let directory = format!("{store}/versions/{id}");
+        self.verify_release_files(opener, &directory, &release)
+            .await?;
+        Ok(release)
+    }
+
+    async fn verify_release_files(
+        &self,
+        opener: &SessionOpener,
+        directory: &str,
+        release: &Release,
+    ) -> Result<()> {
         if !self
-            .verify_release_over_ssh(opener, &directory, &release)
+            .verify_release_over_ssh(opener, directory, release)
             .await?
         {
             for tool in &release.tools {
@@ -1037,7 +1073,7 @@ impl Engine {
                     .await?;
             }
         }
-        Ok(release)
+        Ok(())
     }
 
     async fn utility_release_manifest(

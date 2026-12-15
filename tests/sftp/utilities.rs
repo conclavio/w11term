@@ -61,7 +61,10 @@ pub(super) fn tool_digest_report(
         fs::File::open(directory.join(&file))?
             .take(limit)
             .read_to_end(&mut bytes)?;
-        if mode == "different-manifest" && file == ".w11term-manifest.json" {
+        if matches!(
+            (mode.as_str(), file.as_str()),
+            ("different-manifest", ".w11term-manifest.json") | ("different-tool", "rg")
+        ) {
             writeln!(report, "{:064x}", 0)?;
         } else {
             writeln!(report, "{}", tool_sha256(&bytes))?;
@@ -74,11 +77,16 @@ pub(super) fn tool_digest_report(
 mod tool_elf;
 pub(super) use tool_elf::executable;
 
-fn sftp_opened_tool(trace: &std::path::Path) -> bool {
+fn sftp_tool_opens(trace: &std::path::Path) -> usize {
     fs::read_to_string(trace)
         .unwrap()
         .lines()
-        .any(|line| line.starts_with("OPEN ") && line.ends_with("/rg"))
+        .filter(|line| line.starts_with("OPEN ") && line.ends_with("/rg"))
+        .count()
+}
+
+fn sftp_opened_tool(trace: &std::path::Path) -> bool {
+    sftp_tool_opens(trace) != 0
 }
 
 pub(super) fn tool_sha256(bytes: &[u8]) -> String {
@@ -1019,6 +1027,88 @@ async fn utility_install_uses_a_verified_download_cache_without_network() {
         .join(release)
         .join("rg");
     assert_eq!(fs::read(installed_path).unwrap(), bytes);
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn staged_tool_verification_uses_server_hashes_with_sftp_fallback() {
+    let (pane, _, root, _, server) = fixture(false).await;
+    let remote = root.path();
+    let local = tempfile::tempdir().unwrap();
+    probe_response(remote, "x86_64", "/", "/usr/bin:/.local/bin");
+    fs::write(remote.join("posix-rename-version"), "1").unwrap();
+    let trace = remote.join("transfer-trace");
+    let arch = UtilityArchitecture::X86_64;
+    for (variant, behavior, opens) in [(1, "valid", 1), (2, "refused", 2), (3, "malformed", 2)] {
+        let mut bytes = executable(arch, None);
+        bytes[255] = variant;
+        if behavior == "valid" {
+            // Distinct blocks span the 32-request window and end in a partial chunk.
+            for block in 1..=33 {
+                bytes.resize(bytes.len() + w11term::sftp::CHUNK, block);
+            }
+        }
+        let tool = build(local.path(), "rg", arch, bytes.clone());
+        let operation = || preview(vec![tool.clone()]);
+        fs::write(remote.join("utility-digest-mode"), behavior).unwrap();
+        let plan = guarded_job(&pane, None, operation()).await.unwrap();
+        fs::write(&trace, []).unwrap();
+        let result = guarded_job(&pane, None, apply(operation(), &plan))
+            .await
+            .unwrap();
+        assert_eq!(result["uploaded"], true);
+        // One OPEN for upload, plus one for readback only on fallback.
+        assert_eq!(sftp_tool_opens(&trace), opens, "{behavior}");
+        let version = result["version_directory"].as_str().unwrap();
+        assert_eq!(
+            fs::read(remote.join(version.trim_start_matches('/')).join("rg")).unwrap(),
+            bytes,
+            "{behavior}"
+        );
+    }
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn staged_tool_digest_mismatch_preserves_active_release_and_unrelated_stage() {
+    let (pane, _, root, _, server) = fixture(false).await;
+    let remote = root.path();
+    let local = tempfile::tempdir().unwrap();
+    probe_response(remote, "x86_64", "/", "/usr/bin:/.local/bin");
+    fs::write(remote.join("posix-rename-version"), "1").unwrap();
+    let operation = || Operation::PreviewToolBundle {
+        bundle: UtilityBundle::load(&local.path().join("fleet.json")).unwrap(),
+    };
+    save_login_manifest(local.path(), 1);
+    let first = guarded_job(&pane, None, operation()).await.unwrap();
+    guarded_job(&pane, None, apply(operation(), &first))
+        .await
+        .unwrap();
+    let store = remote.join(".local/share/w11term/tools/portable");
+    let selector = fs::read(store.join("current")).unwrap();
+    let versions = store.join("versions");
+    let previous = versions
+        .join(first["bundle_sha256"].as_str().unwrap())
+        .join("rg");
+    let original = fs::read(&previous).unwrap();
+    let unrelated = versions.join(".w11term-stage-incomplete");
+    fs::create_dir(&unrelated).unwrap();
+    fs::write(unrelated.join("rg"), b"keep me").unwrap();
+
+    save_login_manifest(local.path(), 2);
+    let next = guarded_job(&pane, None, operation()).await.unwrap();
+    fs::write(remote.join("utility-digest-mode"), "different-tool").unwrap();
+    let error = guarded_job(&pane, None, apply(operation(), &next))
+        .await
+        .unwrap_err();
+    assert!(
+        error.contains("Managed executable contents changed"),
+        "{error}"
+    );
+    assert_eq!(fs::read(store.join("current")).unwrap(), selector);
+    assert_eq!(fs::read(previous).unwrap(), original);
+    assert_eq!(fs::read(unrelated.join("rg")).unwrap(), b"keep me");
+    assert_eq!(fs::read_dir(versions).unwrap().count(), 2);
     server.abort();
 }
 

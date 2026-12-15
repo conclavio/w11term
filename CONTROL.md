@@ -2586,7 +2586,7 @@ $addition = (& $ctl --pid 12345 sftp --pane $pane preview-tool-bundle-add '.\Ext
 
 Direct pipe clients use `"op":"add-to-tool-bundle"` with a `bundle` object and include the returned `review` to apply the addition on the same SFTP connection.
 
-For a retained version, w11term can calculate the hashes on the verified SSH host using `head` and `sha256sum`. It checks the manifest and file metadata through SFTP and falls back to hashing the bytes over SFTP when the remote checksum command is unavailable.
+w11term keeps up to 32 SFTP writes in flight while uploading a tool. Before publishing a staged version or activating a retained one, it checks the manifest and file metadata through SFTP and verifies each executable against its approved SHA-256. It can calculate those hashes on the verified SSH host with `head` and `sha256sum`. When that command is unavailable or returns an unusable report, w11term reads the files over SFTP to calculate the hashes. A mismatched executable blocks activation.
 
 ```powershell
 $restore = (& $ctl --pid 12345 sftp --pane $pane preview-tool-bundle-rollback my-tools $previousSha256 | ConvertFrom-Json).result.sftp
