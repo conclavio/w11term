@@ -1,0 +1,252 @@
+use super::*;
+
+impl Reader {
+    fn summary(&self) -> String {
+        let log = &self.source.snapshot;
+        let mut summary = format!("{} retained lines", log.len());
+        if log.first > 0 {
+            summary.push_str(&format!("  ·  {} earlier lines omitted", log.first));
+        }
+        if log.shortened {
+            summary.push_str("  ·  Some lines shortened or omitted");
+        }
+        if let Some(index) = log.index()
+            && index.long_lines > 0
+        {
+            summary.push_str(&format!(
+                "  ·  Search skips {} lines over 64 KiB",
+                index.long_lines
+            ));
+        }
+        summary
+    }
+
+    fn range(&self) -> String {
+        if self.pending.is_some() {
+            return if self.query.text.is_empty()
+                || self.page.filter.is_some() && self.delay.is_none()
+            {
+                "Reading log…".into()
+            } else {
+                "Filtering snapshot…".into()
+            };
+        }
+        let total = self.total();
+        if self.error.is_some() || total == 0 {
+            return String::new();
+        }
+        let start = self.page.first;
+        let end = start + self.page.rows.len();
+        if self.page.filter.is_some() {
+            format!("Matches {}–{end} of {total}", start + 1)
+        } else {
+            let dropped = self.source.snapshot.first;
+            format!(
+                "Lines {}–{} of {}",
+                dropped + start + 1,
+                dropped + end,
+                dropped + total
+            )
+        }
+    }
+
+    fn log_view(&self) -> View {
+        if self.error.is_some() || self.page.rows.is_empty() {
+            return TextBlock::new()
+                .text(self.error.as_deref().unwrap_or("No matching lines"))
+                .foreground(if self.error.is_some() {
+                    Color::rgb(255, 157, 161)
+                } else {
+                    Color::rgb(183, 197, 211)
+                })
+                .text_wrapping(TextWrapping::Wrap)
+                .horizontal_alignment(HorizontalAlignment::Center)
+                .vertical_alignment(VerticalAlignment::Center)
+                .into();
+        }
+        let dropped = self.source.snapshot.first;
+        let rows = self.page.rows.iter().map(|(i, text)| (dropped + i, text));
+        let text = log_text::numbered_view(
+            &self.source.title,
+            "ssh-inventory-log",
+            rows,
+            self.focus.map(|line| dropped + line),
+        )
+        .font_size(14.0)
+        .text_wrapping(if self.wrap {
+            TextWrapping::Wrap
+        } else {
+            TextWrapping::NoWrap
+        });
+        ScrollViewer::new()
+            .horizontal_scroll_bar_visibility(if self.wrap {
+                ScrollBarVisibility::Disabled
+            } else {
+                ScrollBarVisibility::Auto
+            })
+            .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
+            .content(text)
+    }
+
+    pub(super) fn reader_view(&self, ctx: &mut ViewContext<Self>) -> View {
+        ctx.window_title(format!("w11term · {} · Snapshot", self.source.title));
+        ctx.window_visuals(
+            WindowVisuals::new()
+                .client_size(1000.0, 640.0)
+                .theme(WindowTheme::Dark)
+                .constraints(WindowConstraints {
+                    min_width: Some(620.0),
+                    min_height: Some(340.0),
+                    ..Default::default()
+                }),
+        );
+        let header = Grid::new()
+            .columns([GridLength::STAR, GridLength::Auto])
+            .column_spacing(12.0)
+            .children((
+                StackPanel::new().spacing(2.0).children((
+                    TextBlock::new()
+                        .text(&self.source.title)
+                        .font_size(18.0)
+                        .font_weight(FontWeight::SEMI_BOLD)
+                        .text_trimming(TextTrimming::CharacterEllipsis),
+                    caption(&self.summary()),
+                )),
+                Button::new()
+                    .grid_column(1)
+                    .vertical_alignment(VerticalAlignment::Center)
+                    .is_enabled(self.ready() && !self.page.rows.is_empty())
+                    .automation_name("Copy displayed log page")
+                    .on_click(ctx.callback(|_| Edit::Copy))
+                    .content(
+                        StackPanel::new()
+                            .orientation(Orientation::Horizontal)
+                            .spacing(7.0)
+                            .children((
+                                FontIcon::new().glyph("\u{e8c8}"),
+                                TextBlock::new().text("Copy page").tooltip_with(
+                                    title_tools::below("Copy displayed text without line numbers"),
+                                ),
+                            )),
+                    ),
+            ));
+        let filter = Grid::new()
+            .grid_row(1)
+            .columns([GridLength::STAR, GridLength::Auto])
+            .column_spacing(14.0)
+            .children((
+                TextBox::new()
+                    .automation_name("Filter log snapshot")
+                    .placeholder_text("Filter all lines…")
+                    .text(&self.query.text)
+                    .min_width(0.0)
+                    .on_text_changed(ctx.callback(Edit::Filter)),
+                StackPanel::new()
+                    .grid_column(1)
+                    .orientation(Orientation::Horizontal)
+                    .spacing(14.0)
+                    .children((
+                        CheckBox::new()
+                            .min_width(0.0)
+                            .is_checked(self.query.match_case)
+                            .on_is_checked_changed(ctx.callback(Edit::MatchCase))
+                            .content("Match case"),
+                        CheckBox::new()
+                            .min_width(0.0)
+                            .is_checked(self.query.regex)
+                            .on_is_checked_changed(ctx.callback(Edit::Regex))
+                            .content("Regex"),
+                        CheckBox::new()
+                            .min_width(0.0)
+                            .is_checked(self.wrap)
+                            .on_is_checked_changed(ctx.callback(Edit::Wrap))
+                            .content("Wrap lines"),
+                    )),
+            ));
+        let body = Border::new()
+            .grid_row(2)
+            .background(Color::rgb(14, 16, 20))
+            .border_brush(Color::rgb(55, 60, 68))
+            .border_thickness(1.0)
+            .corner_radius(7.0)
+            .padding(10.0)
+            // A fresh scroll viewport on a page change, even for equal-sized pages.
+            .content(Grid::new().keyed_children([KeyedView::new(
+                format!("page-{}", self.revision),
+                self.log_view(),
+            )]));
+        let first = self.page.first;
+        let total = self.total();
+        let prev = self.ready() && first > 0;
+        let next = self.ready() && first + self.page.rows.len() < total;
+        let step = |label: &'static str, glyph, target, enabled| {
+            title_tools::button(label)
+                .is_enabled(enabled)
+                .on_click(ctx.callback(move |_| Edit::Page(target)))
+                .content(
+                    FontIcon::new()
+                        .glyph(glyph)
+                        .tooltip_with(title_tools::below(label)),
+                )
+        };
+        let footer = Grid::new()
+            .grid_row(3)
+            .columns([GridLength::Auto, GridLength::STAR, GridLength::Auto])
+            .column_spacing(12.0)
+            .children((
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .children((
+                        step("First page", "\u{e892}", 0, prev),
+                        step(
+                            "Previous page",
+                            "\u{e76b}",
+                            first.saturating_sub(PAGE),
+                            prev,
+                        ),
+                        step("Next page", "\u{e76c}", first + PAGE, next),
+                        step("Last page", "\u{e893}", total.saturating_sub(PAGE), next),
+                    )),
+                TextBlock::new()
+                    .grid_column(1)
+                    .vertical_alignment(VerticalAlignment::Center)
+                    .text(self.notice.clone().unwrap_or_else(|| self.range()))
+                    .font_size(13.0)
+                    .foreground(Color::rgb(189, 201, 215))
+                    .text_wrapping(TextWrapping::Wrap),
+                StackPanel::new()
+                    .grid_column(2)
+                    .orientation(Orientation::Horizontal)
+                    .spacing(6.0)
+                    .children((
+                        TextBox::new()
+                            .automation_name("Log line number")
+                            .placeholder_text("Line")
+                            .min_width(0.0)
+                            .width(88.0)
+                            .text(&self.jump)
+                            .on_text_changed(ctx.callback(Edit::Line)),
+                        Button::new()
+                            .is_enabled(!self.jump.trim().is_empty())
+                            .on_click(ctx.callback(|_| Edit::Jump))
+                            .content("Go to line"),
+                    )),
+            ));
+        // WindowTheme colors the WinUI controls. The detached HWND has a
+        // white client surface, so paint the full root including its gutters.
+        Border::new()
+            .background(Color::rgb(29, 31, 35))
+            .padding(14.0)
+            .content(
+                Grid::new()
+                    .rows([
+                        GridLength::Auto,
+                        GridLength::Auto,
+                        GridLength::STAR,
+                        GridLength::Auto,
+                    ])
+                    .row_spacing(10.0)
+                    .children((header, filter, body, footer)),
+            )
+    }
+}
