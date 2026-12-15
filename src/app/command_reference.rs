@@ -1128,12 +1128,16 @@ impl TerminalApp {
         .then_some(origin)
     }
 
+    pub(super) fn reference_width(&self) -> f64 {
+        (self.workspace_width() * 0.38).clamp(245.0, 430.0)
+    }
+
     pub(super) fn with_command_reference(
         &self,
         content: View,
         ctx: &mut ViewContext<Self>,
     ) -> View {
-        let width = (self.workspace_width() * 0.38).clamp(245.0, 430.0);
+        let width = self.reference_width();
         let tools = self.reference_tool_target();
         let tool_sync =
             tools.and_then(|(target, session)| session.events.tool_bundle_sync(target.generation));

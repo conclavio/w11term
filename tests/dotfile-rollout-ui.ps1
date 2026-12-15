@@ -110,6 +110,25 @@ try {
         (Find-Element 'Dotfiles bundle' $edit).GetCurrentPattern($value).Current.Value -ceq $candidate
     }
 
+    $null = Wait-Control 'Roll out to saved profiles'
+    $null = Wait-Until 'five named dotfile bundle controls fit in one non-overlapping row' {
+        try {
+            $previousBox = $null
+            foreach ($name in 'Browse for dotfiles bundle', 'Create dotfiles bundle',
+                     'Revise selected dotfiles bundle', 'Roll out to saved profiles', 'Review rollout receipt') {
+                $control = Find-Element $name $button -Visible
+                if (!$control -or !$control.Current.IsEnabled) { return }
+                $box = $control.Current.BoundingRectangle
+                if ($box.Width -le 0 -or $box.Height -le 0) { return }
+                if ($previousBox -and ($box.Left -lt $previousBox.Right -or
+                    $box.Top -ge $previousBox.Bottom -or $box.Bottom -le $previousBox.Top)) { return }
+                $previousBox = $box
+            }
+            return $true
+        } catch {
+            if (!(Test-RetiredNativeProvider $_)) { throw }
+        }
+    }
     Click 'Roll out to saved profiles'
     $null = Wait-CheckBox 'Rollout profile Other' $off
     (Wait-CheckBox 'Rollout profile East' $off).Toggle()

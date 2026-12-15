@@ -377,31 +377,7 @@ impl Editor {
                     "Path to a dotfiles JSON bundle",
                 ),
             ),
-            KeyedView::new(
-                "bundle-actions",
-                StackPanel::new().spacing(6.0).children((
-                    Button::new()
-                        .is_enabled(self.browsing.is_none() && self.checking.is_none())
-                        .on_click(send(Action::Browse))
-                        .content("Browse for dotfiles bundle"),
-                    Button::new()
-                        .is_enabled(can_compose)
-                        .on_click(send(Action::Bundle(bundle::Action::Create)))
-                        .content("Create dotfiles bundle"),
-                    Button::new()
-                        .is_enabled(can_compose && !self.bundle.trim().is_empty())
-                        .on_click(send(Action::Bundle(bundle::Action::Revise)))
-                        .content("Revise selected dotfiles bundle"),
-                    Button::new()
-                        .is_enabled(can_compose && !self.bundle.trim().is_empty())
-                        .on_click(send(Action::Rollout(rollout::Action::Open)))
-                        .content("Roll out to saved profiles"),
-                    Button::new()
-                        .is_enabled(can_compose)
-                        .on_click(send(Action::Rollout(rollout::Action::OpenReceipt)))
-                        .content("Review rollout receipt"),
-                )),
-            ),
+            KeyedView::new("bundle-actions", self.bundle_toolbar(id, app, ctx)),
         ];
         content.push(KeyedView::new(
             "home",
@@ -495,7 +471,8 @@ impl Editor {
             Button::new()
                 .is_enabled(can_compose && !self.bundle.trim().is_empty())
                 .on_click(send(Action::Preview))
-                .content("Preview dotfile changes"),
+                .automation_name("Preview dotfile changes")
+                .content("Preview locally"),
         )];
         if let Some(target) = account
             .as_ref()
@@ -550,7 +527,8 @@ impl Editor {
                         Button::new()
                             .is_enabled(self.approved.is_some())
                             .on_click(send(Action::Disable))
-                            .content("Disable dotfiles sync"),
+                            .automation_name("Disable dotfiles sync")
+                            .content("Disable sync"),
                     )),
             ),
             KeyedView::new(
@@ -566,6 +544,91 @@ impl Editor {
             StackPanel::new().spacing(8.0).keyed_children(content),
             ctx,
         )
+    }
+
+    fn bundle_toolbar(&self, id: TabId, app: &TerminalApp, ctx: &ViewContext<TerminalApp>) -> View {
+        let width = app.workspace_width();
+        let available = if app.command_reference.open {
+            width - app.reference_width()
+        } else {
+            width
+        };
+        let can_edit = self.can_compose();
+        let selected = can_edit && !self.bundle.trim().is_empty();
+        let button = |name: &'static str,
+                      caption: &'static str,
+                      glyph: &'static str,
+                      enabled: bool,
+                      action: Action| {
+            let click = ctx.callback(move |_| Message::ProfileDotfiles(id, action.clone()));
+            if !caption.is_empty() && available >= 440.0 {
+                Button::new()
+                    .automation_name(name)
+                    .is_enabled(enabled)
+                    .on_click(click)
+                    .content(caption)
+                    .tooltip_with(title_tools::below(name))
+            } else {
+                title_tools::button(name)
+                    .width(34.0)
+                    .height(34.0)
+                    .is_enabled(enabled)
+                    .on_click(click)
+                    .content(FontIcon::new().glyph(glyph))
+                    .tooltip_with(title_tools::below(name))
+            }
+        };
+        Grid::new()
+            .columns([GridLength::STAR, GridLength::Auto])
+            .column_spacing(8.0)
+            .children((
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(6.0)
+                    .children((
+                        button(
+                            "Browse for dotfiles bundle",
+                            "Browse…",
+                            "\u{e8e5}",
+                            can_edit,
+                            Action::Browse,
+                        ),
+                        button(
+                            "Create dotfiles bundle",
+                            "Create…",
+                            "\u{e710}",
+                            can_edit,
+                            Action::Bundle(bundle::Action::Create),
+                        ),
+                        button(
+                            "Revise selected dotfiles bundle",
+                            "Revise…",
+                            "\u{e70f}",
+                            selected,
+                            Action::Bundle(bundle::Action::Revise),
+                        ),
+                    )),
+                StackPanel::new()
+                    .grid_column(1)
+                    .orientation(Orientation::Horizontal)
+                    .spacing(4.0)
+                    .children((
+                        button(
+                            "Roll out to saved profiles",
+                            "",
+                            "\u{e72d}",
+                            selected,
+                            Action::Rollout(rollout::Action::Open),
+                        ),
+                        button(
+                            "Review rollout receipt",
+                            "",
+                            "\u{e81c}",
+                            can_edit,
+                            Action::Rollout(rollout::Action::OpenReceipt),
+                        ),
+                    )),
+            ))
     }
 
     fn section(
