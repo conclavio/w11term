@@ -1106,7 +1106,14 @@ try {
         $trigger = Find-Element 'Capture for PID 42' $button
         if ($trigger) { Move-NativeControlIntoView $trigger $captureScroll }
     }
-    Invoke-Button (Get-NativeMenuAction 'Capture for PID 42' ('Syscall trace' + [char]0x2026) -Reveal $revealCapture)
+    $traceItem = Get-NativeMenuAction 'Capture for PID 42' ('Syscall trace' + [char]0x2026) -VisibleItem -Reveal $revealCapture
+    $sample = Wait-Until 'timestamp underneath the process menu' {
+        Get-NativeTextLabels | Where-Object { $_ -like 'Last sampled *' } | Select-Object -First 1
+    }
+    $null = Wait-Until 'a live sample arrives while the capture menu stays open' {
+        Get-NativeTextLabels | Where-Object { $_ -like 'Last sampled *' -and $_ -ne $sample }
+    }
+    Invoke-Button $traceItem
     $null = Wait-Until 'the row opens a pinned syscall draft without starting it' {
         (Find-Element 'Linux process ID: 42') -and (Find-Element 'Review syscall capture' $button) -and
             !(Find-Element 'Syscall capture target') -and !(Find-Element ('Trace and save' + [char]0x2026) $button)

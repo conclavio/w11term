@@ -801,6 +801,9 @@ impl TerminalApp {
                             offer.phase.set(TransferPhase::Ready);
                         }
                     } else if !self.window_restored {
+                        // Binding can win the race with the first WindowSize.
+                        // A second delayed restore would undo a manual resize.
+                        self.window_restored = true;
                         self.restore_window();
                     }
                     if let Some(launch) = self.window_launch.diagnostic.take() {

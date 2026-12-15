@@ -104,7 +104,6 @@ impl Row {
         } else {
             &self.name
         };
-        let capture_visit = visit.clone();
         let pid = self.pid;
         let started = self.started;
         let metrics_row = i32::from(position.is_some());
@@ -123,34 +122,14 @@ impl Row {
                 )))
             }))
             .content(detail(name, &format!("PID {pid}")));
-        const PROFILE: &str = "CPU profile…";
-        const TRACE: &str = "Syscall trace…";
-        let label = format!("Capture for PID {pid}");
-        let capture = title_tools::button(&label)
-            .width(32.0)
-            .height(32.0)
-            .grid_column(3)
-            .grid_row(metrics_row)
-            .vertical_alignment(VerticalAlignment::Center)
-            .content(
-                FontIcon::new()
-                    .glyph("\u{e9d2}")
-                    .tooltip_with(title_tools::below(label)),
-            )
-            .menu(Menu::new(
-                [
-                    command_menu_item("profile", PROFILE, can_profile),
-                    MenuItem::item("trace", TRACE),
-                ],
-                ctx.callback(move |choice: String| {
-                    let tool = match choice.as_str() {
-                        PROFILE if can_profile => process_tools::Tool::Profile,
-                        TRACE => process_tools::Tool::Trace,
-                        _ => return Message::ControlIdle,
-                    };
-                    message(Action::Capture(capture_visit.clone(), pid, started, tool))
-                }),
-            ));
+        let capture = View::component::<CaptureMenu>(CaptureInput {
+            visit: visit.clone(),
+            pid,
+            started,
+            can_profile,
+            metrics_row,
+            sender: ctx.sender(),
+        });
         let journal_visit = visit.clone();
         let label = format!("Service journal for PID {pid}");
         let journal =
@@ -274,6 +253,72 @@ impl Row {
             journal,
             extra,
         ))
+    }
+}
+
+// Rebuilding a flyout during a Health poll invalidates an in-flight
+// selection. Keep it mounted while its process and actions are unchanged.
+struct CaptureMenu;
+
+#[derive(Clone)]
+struct CaptureInput {
+    visit: Arc<()>,
+    pid: u32,
+    started: u64,
+    can_profile: bool,
+    metrics_row: i32,
+    sender: LocalSender<Message>,
+}
+
+impl PartialEq for CaptureInput {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.visit, &other.visit)
+            && self.pid == other.pid
+            && self.started == other.started
+            && self.can_profile == other.can_profile
+            && self.metrics_row == other.metrics_row
+    }
+}
+
+impl Component for CaptureMenu {
+    type Input = CaptureInput;
+    type Message = ();
+
+    fn create(_: &Self::Input, _: &ComponentContext<Self>) -> Self {
+        Self
+    }
+
+    fn view(&self, input: &Self::Input, _: &mut ViewContext<Self>) -> View {
+        const PROFILE: &str = "CPU profile…";
+        const TRACE: &str = "Syscall trace…";
+        let visit = input.visit.clone();
+        let (pid, started, can_profile) = (input.pid, input.started, input.can_profile);
+        let label = format!("Capture for PID {pid}");
+        title_tools::button(&label)
+            .width(32.0)
+            .height(32.0)
+            .grid_column(3)
+            .grid_row(input.metrics_row)
+            .vertical_alignment(VerticalAlignment::Center)
+            .content(
+                FontIcon::new()
+                    .glyph("\u{e9d2}")
+                    .tooltip_with(title_tools::below(label)),
+            )
+            .menu(Menu::new(
+                [
+                    command_menu_item("profile", PROFILE, can_profile),
+                    MenuItem::item("trace", TRACE),
+                ],
+                input.sender.callback(move |choice: String| {
+                    let tool = match choice.as_str() {
+                        PROFILE if can_profile => process_tools::Tool::Profile,
+                        TRACE => process_tools::Tool::Trace,
+                        _ => return Message::ControlIdle,
+                    };
+                    message(Action::Capture(visit.clone(), pid, started, tool))
+                }),
+            ))
     }
 }
 
