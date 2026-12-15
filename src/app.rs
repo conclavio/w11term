@@ -77,6 +77,7 @@ mod pane_drop;
 mod pane_text_size;
 mod pattern_settings;
 mod profile_dotfiles;
+mod profile_field;
 mod profile_form;
 mod profile_forwards;
 mod profile_jumps;

@@ -534,6 +534,29 @@ try {
             $fingerprintField.GetCurrentPattern($value).Current.Value -ceq $originalProfile.host_key
     }
     if ([IO.File]::ReadAllText($profiles) -cne $beforeSave) { throw 'Opening review saved the draft automatically' }
+    Set-Field 'Tool bundle SFTP home' ''
+    Set-Field 'Tool bundle host-key fingerprint' 'wrong-key'
+    $null = Wait-Until 'the account helper refuses a different host key' {
+        $lookup = Find-Element 'Use connected SSH account for tools' $button
+        $lookup -and !$lookup.Current.IsEnabled
+    }
+    Set-Field 'Tool bundle host-key fingerprint' ''
+    Click 'Review tool bundle'
+    $null = Wait-Until 'tool review highlights the missing SFTP home beside its explanation' {
+        $field = Find-Element 'Tool bundle SFTP home' $edit -Visible
+        $field -and $field.Current.HasKeyboardFocus -and (Find-Element 'Enter an absolute Linux home directory' -Visible)
+    }
+    Click 'Use connected SSH account for tools'
+    $null = Wait-Until 'the tool editor gets the authenticated home and key and requires a new review' {
+        $approve = Find-Element 'Approve tool sync' $button
+        $approve -and !$approve.Current.IsEnabled -and
+            (Find-Element 'Tool bundle SFTP home' $edit).GetCurrentPattern($value).Current.Value -ceq '/' -and
+            (Find-Element 'Tool bundle host-key fingerprint' $edit).GetCurrentPattern($value).Current.Value -ceq $originalProfile.host_key
+    }
+    if ([IO.File]::ReadAllText($profiles) -cne $beforeSave -or [IO.File]::ReadAllText($selectorPath) -cne $unpaused) {
+        throw 'Tool account lookup changed the saved profile or active version'
+    }
+    Click 'Review tool bundle'
     Click 'Approve tool sync'
     $null = Wait-Until 'snapshot approved in the editor' { Find-Element 'Approved tool bundle: portable' }
     if ([IO.File]::ReadAllText($profiles) -cne $beforeSave) { throw 'Approving the draft persisted unsaved changes' }

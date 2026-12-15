@@ -1,10 +1,13 @@
+use super::profile_dotfiles::account::{self, Account, Section};
+pub use super::profile_field::Field;
+use super::profile_field::{Issue, Problem};
 use super::*;
 use std::path::PathBuf;
 use w11term::{
     options::{ToolPath, ToolSync},
     sftp::{
         DotfileShell, ToolBundlePreset, UtilityArchitecture, UtilityBundle, UtilityTool,
-        builtin_tool_names, prepare_builtin_tool_bundle, validate_dotfiles_home,
+        builtin_tool_names, prepare_builtin_tool_bundle,
     },
 };
 
@@ -26,17 +29,10 @@ const PATH_MODES: [&str; 4] = [
     "Manage Fish PATH",
 ];
 
-#[derive(Clone, Copy)]
-pub enum Field {
-    Bundle,
-    Home,
-    Fingerprint,
-    Zdotdir,
-    FishConfigDir,
-}
-
 #[derive(Clone)]
 pub enum Action {
+    UseAccount(Account),
+    Resolved(Arc<()>, Account, Result<String, String>),
     Expanded(bool),
     Text(Field, String),
     PathMode(Option<usize>),
@@ -76,9 +72,37 @@ pub(super) struct Editor {
     starter: Option<(Arc<()>, ComponentTask)>,
     local: Option<local_bundle::Editor>,
     feedback: Option<String>,
+    issue: Option<Issue>,
+    lookup: Option<Arc<()>>,
 }
 
 impl Editor {
+    pub(super) fn account_fields(&mut self) -> account::Fields<'_> {
+        account::Fields {
+            home: &mut self.home,
+            fingerprint: &mut self.fingerprint,
+            lookup: &mut self.lookup,
+            feedback: &mut self.feedback,
+            issue: &mut self.issue,
+            busy: self.work.is_some() || self.starter.is_some() || self.local.is_some(),
+        }
+    }
+
+    pub(super) fn invalidate_review(&mut self) {
+        self.reviewed = None;
+    }
+
+    pub(super) fn reveal_issue(&self, token: &Arc<()>) -> Option<&ElementRef<TextBox>> {
+        if !self.expanded || self.local.is_some() {
+            return None;
+        }
+        self.issue.as_ref()?.target(token)
+    }
+
+    fn idle(&self) -> bool {
+        self.work.is_none() && self.starter.is_none() && self.lookup.is_none()
+    }
+
     pub(super) fn differs_from(&self, base: &Self) -> bool {
         self.local.is_some()
             || self.starter.is_some()
@@ -140,18 +164,25 @@ impl Editor {
         }
     }
 
-    fn candidate(&self, draft: &ProfileDraft, base: &Path) -> anyhow::Result<ToolSync> {
-        let (host, user, port) = parse_ssh_address(&draft.host, &draft.user, &draft.port)?;
-        let fingerprint =
-            profile_dotfiles::approved_fingerprint(&self.fingerprint, &draft.fingerprint)?;
-        anyhow::ensure!(!self.bundle.trim().is_empty(), "Choose an SSH tool bundle");
-        let home = self.home.trim();
-        validate_dotfiles_home(home)?;
+    fn candidate(&self, draft: &ProfileDraft, base: &Path) -> Result<ToolSync, Problem> {
+        let profile_field::Destination {
+            host,
+            user,
+            port,
+            fingerprint,
+            home,
+        } = profile_field::destination(
+            draft,
+            &self.fingerprint,
+            &self.bundle,
+            "Choose an SSH tool bundle",
+            &self.home,
+        )?;
         let add_to_path = self
             .path_shell
-            .map(|shell| -> anyhow::Result<_> {
+            .map(|shell| -> Result<_, Problem> {
                 let (zdotdir, fish_config_dir) =
-                    profile_dotfiles::startup_fields(shell, &self.zdotdir, &self.fish_config_dir)?;
+                    profile_field::startup(shell, &self.zdotdir, &self.fish_config_dir)?;
                 Ok(ToolPath {
                     shell,
                     zdotdir,
@@ -168,7 +199,7 @@ impl Editor {
             user,
             port,
             fingerprint,
-            home: home.into(),
+            home,
             add_to_path,
         })
     }
@@ -186,8 +217,10 @@ impl Editor {
     }
 
     fn edited(&mut self) {
-        self.reviewed = None;
+        self.invalidate_review();
         self.work = None;
+        self.lookup = None;
+        self.issue = None;
         self.feedback = None;
     }
 
@@ -200,7 +233,7 @@ impl Editor {
         let fingerprint = profile_dotfiles::snapshot_fingerprint(draft, home, endpoint)?;
         let editor = &mut draft.tool_bundle;
         anyhow::ensure!(
-            editor.work.is_none() && editor.starter.is_none() && editor.local.is_none(),
+            editor.idle() && editor.local.is_none(),
             "Finish the open SSH tool edit before selecting the saved bundle"
         );
         editor.edited();
@@ -216,6 +249,7 @@ impl Editor {
         id: TabId,
         draft: &ProfileDraft,
         base: &Path,
+        app: &TerminalApp,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         if let Some(local) = &self.local {
@@ -224,16 +258,14 @@ impl Editor {
         let send =
             |action: Action| ctx.callback(move |_| Message::ProfileTools(id, action.clone()));
         let field = |which, label: &str, value: &str, hint: &str| {
-            StackPanel::new().spacing(4.0).children((
-                TextBlock::new().text(label),
-                TextBox::new()
-                    .text(value)
-                    .automation_name(label)
-                    .placeholder_text(hint)
-                    .on_text_changed(ctx.callback(move |text| {
-                        Message::ProfileTools(id, Action::Text(which, text))
-                    })),
-            ))
+            profile_field::row(
+                &self.issue,
+                which,
+                label,
+                value,
+                hint,
+                ctx.callback(move |text| Message::ProfileTools(id, Action::Text(which, text))),
+            )
         };
         let reviewed = self
             .reviewed
@@ -265,7 +297,7 @@ impl Editor {
         } else {
             "Tool sync off".into()
         };
-        let idle = self.work.is_none() && self.starter.is_none();
+        let idle = self.idle();
         let pin_status = match (reviewed.map(|review| &review.approval), approved) {
             (Some(settings), _) => settings
                 .manifest_sha256
@@ -328,7 +360,9 @@ impl Editor {
                             })),
                         Button::new()
                             .is_enabled(
-                                self.work.is_none() && custom.is_none_or(|names| !names.is_empty()),
+                                self.work.is_none()
+                                    && self.lookup.is_none()
+                                    && custom.is_none_or(|names| !names.is_empty()),
                             )
                             .on_click(send(Action::Starter))
                             .content(if self.starter.is_some() {
@@ -387,20 +421,39 @@ impl Editor {
                     "Uses the profile host fingerprint when blank",
                 ),
             ),
-            KeyedView::new(
-                "path",
-                StackPanel::new().spacing(4.0).children((
-                    TextBlock::new().text("Shell PATH"),
-                    ComboBox::new()
-                        .automation_name("Tool bundle shell PATH")
-                        .items_source(PATH_MODES)
-                        .selected_index(self.path_shell.map_or(0, |shell| shell.menu_index() + 1))
-                        .on_selection_changed(ctx.callback(move |index| {
-                            Message::ProfileTools(id, Action::PathMode(index))
-                        })),
-                )),
-            ),
         ]);
+        if self.expanded
+            && let Some(control) = app.dotfile_account(draft).and_then(|offer| {
+                offer.offer(
+                    account::Offer {
+                        section: Section::Tools,
+                        home: &self.home,
+                        fingerprint: &self.fingerprint,
+                        busy: !idle,
+                        looking_up: self.lookup.is_some(),
+                    },
+                    id,
+                    ctx,
+                )
+            })
+        {
+            fields.push(control);
+        }
+        fields.push(KeyedView::new(
+            "path",
+            StackPanel::new().spacing(4.0).children((
+                TextBlock::new().text("Shell PATH"),
+                ComboBox::new()
+                    .automation_name("Tool bundle shell PATH")
+                    .items_source(PATH_MODES)
+                    .selected_index(self.path_shell.map_or(0, |shell| shell.menu_index() + 1))
+                    .on_selection_changed(
+                        ctx.callback(move |index| {
+                            Message::ProfileTools(id, Action::PathMode(index))
+                        }),
+                    ),
+            )),
+        ));
         if self.path_shell == Some(DotfileShell::Zsh) {
             fields.push(KeyedView::new(
                 "zdotdir",
@@ -445,7 +498,7 @@ impl Editor {
                             .on_click(send(Action::Review))
                             .content("Review tool bundle"),
                         Button::new()
-                            .is_enabled(self.starter.is_none() && reviewed.is_some())
+                            .is_enabled(idle && reviewed.is_some())
                             .on_click(send(Action::Approve))
                             .content("Approve tool sync"),
                         Button::new()
@@ -518,6 +571,13 @@ impl TerminalApp {
         action: Action,
         ctx: &ComponentContext<Self>,
     ) {
+        if let Action::UseAccount(offered) = action {
+            return self.use_profile_account(id, Section::Tools, offered, ctx);
+        }
+        if let Action::Resolved(ticket, offered, result) = action {
+            return self.finish_profile_account(id, Section::Tools, &ticket, &offered, result);
+        }
+        let active = self.tabs.active_id() == Some(id);
         let owner = self.keyboard.hwnd().map(|handle| handle.0 as usize);
         let catalog = self.store.path();
         let base = catalog.parent().unwrap_or(Path::new("."));
@@ -529,6 +589,9 @@ impl TerminalApp {
             return;
         };
         if let Action::Local(action) = action {
+            if draft.tool_bundle.lookup.is_some() {
+                return;
+            }
             draft
                 .tool_bundle
                 .edit_local_bundle(id, action, owner, catalog, ctx);
@@ -538,7 +601,9 @@ impl TerminalApp {
             return;
         }
         match action {
-            Action::Local(_) => unreachable!("local bundle actions handled above"),
+            Action::Local(_) | Action::UseAccount(_) | Action::Resolved(..) => {
+                unreachable!("handled above")
+            }
             Action::Expanded(expanded) => draft.tool_bundle.expanded = expanded,
             Action::FollowManifest(follow) => {
                 let editor = &mut draft.tool_bundle;
@@ -555,9 +620,7 @@ impl TerminalApp {
                 }
             }
             Action::PathMode(_) => (),
-            Action::Preset(Some(index))
-                if draft.tool_bundle.work.is_none() && draft.tool_bundle.starter.is_none() =>
-            {
+            Action::Preset(Some(index)) if draft.tool_bundle.idle() => {
                 let editor = &mut draft.tool_bundle;
                 if index == editor.preset.index() {
                     return;
@@ -576,8 +639,7 @@ impl TerminalApp {
             Action::Preset(_) => (),
             Action::Tool(name, checked) => {
                 let editor = &mut draft.tool_bundle;
-                if editor.work.is_none()
-                    && editor.starter.is_none()
+                if editor.idle()
                     && let ToolBundlePreset::Custom(names) = &mut editor.preset
                 {
                     let changed = if checked {
@@ -609,9 +671,7 @@ impl TerminalApp {
                     }
                 }
             }
-            Action::Browse
-                if draft.tool_bundle.work.is_none() && draft.tool_bundle.starter.is_none() =>
-            {
+            Action::Browse if draft.tool_bundle.idle() => {
                 let Some(owner) = owner else { return };
                 let text = draft.tool_bundle.bundle.trim();
                 let current: PathBuf = if text.is_empty() {
@@ -651,7 +711,9 @@ impl TerminalApp {
                     rejected,
                 );
             }
-            Action::Starter if draft.tool_bundle.work.is_none() => {
+            Action::Starter
+                if draft.tool_bundle.work.is_none() && draft.tool_bundle.lookup.is_none() =>
+            {
                 let editor = &mut draft.tool_bundle;
                 if let Some((_, task)) = editor.starter.take() {
                     task.cancel();
@@ -713,17 +775,24 @@ impl TerminalApp {
                     Err(error) => editor.feedback = Some(error),
                 }
             }
-            Action::Review
-                if draft.tool_bundle.work.is_none() && draft.tool_bundle.starter.is_none() =>
-            {
+            Action::Review if draft.tool_bundle.idle() => {
+                draft.tool_bundle.edited();
                 let mut settings = match draft.tool_bundle.candidate(draft, base) {
                     Ok(settings) => Box::new(settings),
-                    Err(error) => {
-                        draft.tool_bundle.feedback = Some(format!("{error:#}"));
+                    Err(Problem::Address(error)) => {
+                        draft.report_problem(id, error, ctx);
+                        return;
+                    }
+                    Err(Problem::Input(field, reason)) => {
+                        let issue = Issue::new(field, reason);
+                        let token = issue.token.clone();
+                        draft.tool_bundle.issue = Some(issue);
+                        if active && draft.tool_bundle.expanded {
+                            profile_form::schedule_reveal(id, token, true, ctx);
+                        }
                         return;
                     }
                 };
-                draft.tool_bundle.edited();
                 let request = Arc::new(());
                 draft.tool_bundle.work = Some(request.clone());
                 let follow_manifest = draft.tool_bundle.follow_manifest;
@@ -784,7 +853,7 @@ impl TerminalApp {
                     Err(error) => draft.tool_bundle.feedback = Some(error),
                 }
             }
-            Action::Approve if draft.tool_bundle.starter.is_none() => {
+            Action::Approve if draft.tool_bundle.idle() => {
                 if let Some(review) = draft.tool_bundle.reviewed.take()
                     && draft.tool_bundle.agrees(&review.approval, draft, base)
                 {
@@ -806,6 +875,39 @@ impl TerminalApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn review_points_to_the_missing_tool_setting_and_edits_cancel_lookup() {
+        let mut draft = ProfileDraft {
+            host: "ssh.example.test".into(),
+            user: "operator".into(),
+            port: "22".into(),
+            ..Default::default()
+        };
+        let invalid =
+            |draft: &ProfileDraft| match draft.tool_bundle.candidate(draft, Path::new(".")) {
+                Err(Problem::Input(field, _)) => field,
+                _ => panic!("expected an invalid tool setting"),
+            };
+        assert_eq!(invalid(&draft), Field::Fingerprint);
+        draft.fingerprint = format!("SHA256:{}", "A".repeat(43));
+        assert_eq!(invalid(&draft), Field::Bundle);
+        draft.tool_bundle.bundle = "tools.json".into();
+        assert_eq!(invalid(&draft), Field::Home);
+        draft.tool_bundle.home = "/home/operator".into();
+        draft.tool_bundle.path_shell = Some(DotfileShell::Fish);
+        draft.tool_bundle.fish_config_dir = "/etc".into();
+        assert_eq!(invalid(&draft), Field::FishConfigDir);
+        draft.tool_bundle.path_shell = Some(DotfileShell::Zsh);
+        draft.tool_bundle.zdotdir = "..".into();
+        assert_eq!(invalid(&draft), Field::Zdotdir);
+        draft.tool_bundle.path_shell = None;
+        assert!(draft.tool_bundle.candidate(&draft, Path::new(".")).is_ok());
+        draft.tool_bundle.lookup = Some(Arc::new(()));
+        assert!(!draft.tool_bundle.idle());
+        draft.tool_bundle.edited();
+        assert!(draft.tool_bundle.idle());
+    }
 
     #[test]
     fn protect_unapproved_tool_fields_but_ignore_review_feedback() {

@@ -2567,7 +2567,7 @@ For scripts, use `preview-tool-bundle-prune NAME SHA256` followed by `prune-tool
 
 ### Sync a tool bundle on SSH connect
 
-Open **Settings → Edit profile → SSH tools**. Browse for the bundle manifest and enter the remote SFTP home and verified SHA256 host-key fingerprint. A pinned profile fingerprint also works. Select **Manage Bash PATH**, **Manage Zsh PATH**, or **Manage Fish PATH** to append the launcher directory after the shell's existing PATH entries. Then select **Review tool bundle**, confirm the account and launcher directory, choose **Approve tool sync**, and save.
+Open **Settings → Edit profile → SSH tools**. Choose the manifest. With this account connected in the same window, **Use connected SSH account for tools** fills the server key and asks SFTP for the home directory. A successful **Test connection** also lets you choose **Use verified host key for tools** and enter the home manually. A pinned profile fingerprint still works. Check the destination before review. Filling these fields does not install tools or approve changes. Select **Manage Bash PATH**, **Manage Zsh PATH**, or **Manage Fish PATH** to append the launcher directory after the shell's existing PATH entries. Then select **Review tool bundle**, confirm the account and launcher directory, choose **Approve tool sync**, and save.
 
 The review lists the commands and their available architectures. Expand a command to see each build's local path or download URL, executable SHA-256, and archive member and SHA-256 when applicable.
 

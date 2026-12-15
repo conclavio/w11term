@@ -233,7 +233,11 @@ impl ProfileDraft {
         }) {
             let _ = target.input.request_bring_into_view();
             &target.input
-        } else if let Some(input) = self.dotfiles.reveal_issue(&token) {
+        } else if let Some(input) = self
+            .dotfiles
+            .reveal_issue(&token)
+            .or_else(|| self.tool_bundle.reveal_issue(&token))
+        {
             input
         } else {
             return;
@@ -446,7 +450,7 @@ impl TerminalApp {
                 section(Section::Device, form.device_key()),
                 section(Section::Game, form.game()),
                 draft.dotfiles.view(id, draft, directory, self, context),
-                draft.tool_bundle.view(id, draft, directory, context),
+                draft.tool_bundle.view(id, draft, directory, self, context),
             )),
             self.profile_management(id, draft, context),
         ));

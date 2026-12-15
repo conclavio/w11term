@@ -9,7 +9,9 @@ use w11term::{
     },
 };
 
-mod account;
+pub use super::profile_field::Field;
+use super::profile_field::{Issue, Problem};
+pub(super) mod account;
 mod bundle;
 mod review;
 mod rollout;
@@ -76,41 +78,6 @@ fn profile_fingerprint(
     approved_fingerprint(fingerprint, &draft.fingerprint)
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Field {
-    Bundle,
-    Home,
-    Fingerprint,
-    Zdotdir,
-    FishConfigDir,
-}
-
-enum Problem {
-    Address(anyhow::Error),
-    Input(Field, String),
-}
-
-#[derive(Clone)]
-struct Issue {
-    field: Field,
-    reason: String,
-    token: Arc<()>,
-    row: ElementRef<Grid>,
-    input: ElementRef<TextBox>,
-}
-
-impl Issue {
-    fn new(field: Field, reason: String) -> Self {
-        Self {
-            field,
-            reason,
-            token: Arc::new(()),
-            row: ElementRef::new(),
-            input: ElementRef::new(),
-        }
-    }
-}
-
 #[derive(Clone)]
 pub enum Action {
     Prepare(DotfileShell, Option<account::Account>),
@@ -160,17 +127,10 @@ pub(super) struct Editor {
 
 impl Editor {
     pub(super) fn reveal_issue(&self, token: &Arc<()>) -> Option<&ElementRef<TextBox>> {
-        let issue = self.issue.as_ref()?;
-        if !self.expanded
-            || self.composer.is_some()
-            || self.rollout.is_some()
-            || !Arc::ptr_eq(&issue.token, token)
-        {
+        if !self.expanded || self.composer.is_some() || self.rollout.is_some() {
             return None;
         }
-        // Scrolling just the input can leave the explanation below the viewport.
-        let _ = issue.row.request_bring_into_view();
-        Some(&issue.input)
+        self.issue.as_ref()?.target(token)
     }
 
     pub(super) fn differs_from(&self, base: &Self) -> bool {
@@ -248,34 +208,22 @@ impl Editor {
     }
 
     fn candidate(&self, draft: &ProfileDraft, base: &Path) -> Result<DotfileSync, Problem> {
-        let (host, user, port) =
-            parse_ssh_address(&draft.host, &draft.user, &draft.port).map_err(Problem::Address)?;
-        if self.fingerprint.trim().is_empty() && draft.fingerprint.trim().is_empty() {
-            return Err(Problem::Input(
-                Field::Fingerprint,
-                "Use a connected SSH account or run Test connection to get the server key.".into(),
-            ));
-        }
-        let fingerprint = approved_fingerprint(&self.fingerprint, &draft.fingerprint)
-            .map_err(|e| Problem::Input(Field::Fingerprint, e.to_string()))?;
-        if self.bundle.trim().is_empty() {
-            return Err(Problem::Input(
-                Field::Bundle,
-                "Choose a dotfiles bundle".into(),
-            ));
-        }
-        let home = self.home.trim();
-        validate_dotfiles_home(home).map_err(|e| Problem::Input(Field::Home, e.to_string()))?;
+        let profile_field::Destination {
+            host,
+            user,
+            port,
+            fingerprint,
+            home,
+        } = profile_field::destination(
+            draft,
+            &self.fingerprint,
+            &self.bundle,
+            "Choose a dotfiles bundle",
+            &self.home,
+        )?;
         let shell = self.shell;
         let (zdotdir, fish_config_dir) =
-            startup_fields(shell, &self.zdotdir, &self.fish_config_dir).map_err(|e| {
-                let field = if shell == DotfileShell::Fish {
-                    Field::FishConfigDir
-                } else {
-                    Field::Zdotdir
-                };
-                Problem::Input(field, e.to_string())
-            })?;
+            profile_field::startup(shell, &self.zdotdir, &self.fish_config_dir)?;
         Ok(DotfileSync {
             bundle: base.join(self.bundle.trim()),
             shell,
@@ -290,7 +238,7 @@ impl Editor {
             user,
             port,
             fingerprint,
-            home: home.to_owned(),
+            home,
         })
     }
 
@@ -312,31 +260,14 @@ impl Editor {
         let send =
             |action: Action| ctx.callback(move |_| Message::ProfileDotfiles(id, action.clone()));
         let field = |which: Field, label: &str, value: &str, placeholder: &str| {
-            let mut row = Grid::new();
-            let mut input = TextBox::new();
-            let hint = if let Some(issue) = self.issue.as_ref().filter(|issue| issue.field == which)
-            {
-                row = row.element_ref(&issue.row);
-                input = input.element_ref(&issue.input);
-                TextBlock::new()
-                    .text(&issue.reason)
-                    .text_wrapping(TextWrapping::Wrap)
-                    .foreground(Color::rgb(255, 160, 150))
-                    .into()
-            } else {
-                View::empty()
-            };
-            row.children((StackPanel::new().spacing(4.0).children((
-                TextBlock::new().text(label),
-                input
-                    .text(value)
-                    .placeholder_text(placeholder)
-                    .automation_name(label)
-                    .on_text_changed(ctx.callback(move |text| {
-                        Message::ProfileDotfiles(id, Action::Text(which, text))
-                    })),
-                hint,
-            )),))
+            profile_field::row(
+                &self.issue,
+                which,
+                label,
+                value,
+                placeholder,
+                ctx.callback(move |text| Message::ProfileDotfiles(id, Action::Text(which, text))),
+            )
         };
         let current = self.approved.as_deref().is_some_and(|approved| {
             self.pin_version == approved.bundle_sha256.is_some()

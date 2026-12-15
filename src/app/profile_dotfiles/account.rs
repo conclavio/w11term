@@ -1,4 +1,4 @@
-//! Resolve startup file settings only against the draft's verified SSH destination.
+//! Resolve dotfile and tool settings only against the draft's verified SSH destination.
 use super::*;
 use crate::app::command_reference::{ToolPane, run_pane_sftp_job};
 use w11term::sftp::Operation;
@@ -9,9 +9,81 @@ pub struct Account {
     pane: Option<ToolPane>,
 }
 
+#[derive(Clone, Copy)]
+pub(in crate::app) enum Section {
+    Dotfiles,
+    Tools,
+}
+
+pub(in crate::app) struct Fields<'a> {
+    pub home: &'a mut String,
+    pub fingerprint: &'a mut String,
+    pub lookup: &'a mut Option<Arc<()>>,
+    pub feedback: &'a mut Option<String>,
+    pub issue: &'a mut Option<Issue>,
+    pub busy: bool,
+}
+
+impl Section {
+    fn fields(self, draft: &mut ProfileDraft) -> Fields<'_> {
+        match self {
+            Self::Dotfiles => {
+                let editor = &mut draft.dotfiles;
+                Fields {
+                    home: &mut editor.home,
+                    fingerprint: &mut editor.fingerprint,
+                    lookup: &mut editor.lookup,
+                    feedback: &mut editor.error,
+                    issue: &mut editor.issue,
+                    busy: editor.checking.is_some()
+                        || editor.composer.is_some()
+                        || editor.rollout.is_some(),
+                }
+            }
+            Self::Tools => draft.tool_bundle.account_fields(),
+        }
+    }
+
+    fn use_account(self, id: TabId, offered: Account) -> Message {
+        match self {
+            Self::Dotfiles => Message::ProfileDotfiles(id, Action::UseAccount(offered)),
+            Self::Tools => Message::ProfileTools(id, profile_tools::Action::UseAccount(offered)),
+        }
+    }
+
+    fn resolved(
+        self,
+        id: TabId,
+        ticket: Arc<()>,
+        offered: Account,
+        result: Result<String, String>,
+    ) -> Message {
+        match self {
+            Self::Dotfiles => {
+                Message::ProfileDotfiles(id, Action::Resolved(ticket, offered, result))
+            }
+            Self::Tools => {
+                Message::ProfileTools(id, profile_tools::Action::Resolved(ticket, offered, result))
+            }
+        }
+    }
+}
+
+pub(in crate::app) struct Offer<'a> {
+    pub section: Section,
+    pub home: &'a str,
+    pub fingerprint: &'a str,
+    pub busy: bool,
+    pub looking_up: bool,
+}
+
 impl Account {
     pub(super) fn matches(&self, editor: &Editor) -> bool {
-        editor.fingerprint.trim().is_empty() || editor.fingerprint.trim() == self.fingerprint
+        self.accepts(&editor.fingerprint)
+    }
+
+    fn accepts(&self, fingerprint: &str) -> bool {
+        fingerprint.trim().is_empty() || fingerprint.trim() == self.fingerprint
     }
 
     pub(super) fn control(
@@ -20,26 +92,48 @@ impl Account {
         id: TabId,
         ctx: &ViewContext<TerminalApp>,
     ) -> Option<KeyedView> {
-        let home = self.pane.is_some() && editor.home.trim().is_empty();
-        if !home && !editor.fingerprint.trim().is_empty() {
+        self.offer(
+            Offer {
+                section: Section::Dotfiles,
+                home: &editor.home,
+                fingerprint: &editor.fingerprint,
+                busy: editor.checking.is_some(),
+                looking_up: editor.lookup.is_some(),
+            },
+            id,
+            ctx,
+        )
+    }
+
+    pub(in crate::app) fn offer(
+        &self,
+        fields: Offer<'_>,
+        id: TabId,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> Option<KeyedView> {
+        let home = self.pane.is_some() && fields.home.trim().is_empty();
+        if !home && !fields.fingerprint.trim().is_empty() {
             return None;
         }
         let offered = self.clone();
-        let label = if home {
-            "Use connected SSH account"
-        } else {
-            "Use verified host key"
+        let section = fields.section;
+        let label = match (section, home) {
+            (Section::Dotfiles, true) => "Use connected SSH account",
+            (Section::Dotfiles, false) => "Use verified host key",
+            (Section::Tools, true) => "Use connected SSH account for tools",
+            (Section::Tools, false) => "Use verified host key for tools",
         };
+        let matches = self.accepts(fields.fingerprint);
         Some(KeyedView::new("use-verified-account", StackPanel::new().spacing(4.0).children((
             Button::new()
                 .automation_name(label)
-                .is_enabled(editor.checking.is_none() && editor.lookup.is_none() && self.matches(editor))
-                .on_click(ctx.callback(move |_| Message::ProfileDotfiles(id, Action::UseAccount(offered.clone()))))
+                .is_enabled(!fields.busy && !fields.looking_up && matches)
+                .on_click(ctx.callback(move |_| section.use_account(id, offered.clone())))
                 .content(label),
             TextBlock::new()
-                .text(if !self.matches(editor) {
+                .text(if !matches {
                     "The entered host key differs from this connection. Check the server identity before continuing."
-                } else if editor.lookup.is_some() { "Reading the SFTP home…" }
+                } else if fields.looking_up { "Reading the SFTP home…" }
                 else if home { "Fill the server key and SFTP home from this window's verified SSH session. No files will be changed." }
                 else { "Fill the server key from the verified SSH login." })
                 .text_wrapping(TextWrapping::Wrap),
@@ -60,7 +154,7 @@ fn home_path(reply: serde_json::Value) -> Result<String, String> {
 }
 
 impl TerminalApp {
-    pub(super) fn dotfile_account(&self, draft: &ProfileDraft) -> Option<Account> {
+    pub(in crate::app) fn dotfile_account(&self, draft: &ProfileDraft) -> Option<Account> {
         let alias = draft.host_key_alias();
         let mut matched: Option<Account> = None;
         for tab in self.tabs.entries() {
@@ -122,6 +216,16 @@ impl TerminalApp {
         offered: Account,
         ctx: &ComponentContext<Self>,
     ) {
+        self.use_profile_account(id, Section::Dotfiles, offered, ctx);
+    }
+
+    pub(in crate::app) fn use_profile_account(
+        &mut self,
+        id: TabId,
+        section: Section,
+        offered: Account,
+        ctx: &ComponentContext<Self>,
+    ) {
         let Some(AppTab {
             page: Page::NewProfile(draft),
             ..
@@ -148,34 +252,30 @@ impl TerminalApp {
         else {
             return;
         };
-        let editor = &mut draft.dotfiles;
-        if editor.checking.is_some()
-            || editor.lookup.is_some()
-            || editor.composer.is_some()
-            || editor.rollout.is_some()
-        {
+        let fields = section.fields(draft);
+        if fields.busy || fields.lookup.is_some() {
             return;
         }
-        if current.as_ref() != Some(&offered) || !offered.matches(editor) {
-            editor.error =
+        if current.as_ref() != Some(&offered) || !offered.accepts(fields.fingerprint) {
+            *fields.feedback =
                 Some("The verified account changed. Check the destination and try again.".into());
             return;
         }
-        editor.error = None;
-        editor.issue = None;
-        editor.fingerprint.clone_from(&offered.fingerprint);
-        let Some((target, input)) = input.filter(|_| editor.home.trim().is_empty()) else {
-            return;
-        };
+        *fields.feedback = None;
+        *fields.issue = None;
+        fields.fingerprint.clone_from(&offered.fingerprint);
+        let input = input.filter(|_| fields.home.trim().is_empty());
         let ticket = Arc::new(());
-        editor.lookup = Some(ticket.clone());
-        let rejected = Message::ProfileDotfiles(
+        *fields.lookup = input.as_ref().map(|_| ticket.clone());
+        if matches!(section, Section::Tools) {
+            draft.tool_bundle.invalidate_review();
+        }
+        let Some((target, input)) = input else { return };
+        let rejected = section.resolved(
             id,
-            Action::Resolved(
-                ticket.clone(),
-                offered.clone(),
-                Err("Home lookup unavailable".into()),
-            ),
+            ticket.clone(),
+            offered.clone(),
+            Err("Home lookup unavailable".into()),
         );
         ctx.spawn_background_with_rejection(
             move |_| {
@@ -187,7 +287,7 @@ impl TerminalApp {
                     None,
                 )
                 .and_then(home_path);
-                Message::ProfileDotfiles(id, Action::Resolved(ticket, offered, result))
+                section.resolved(id, ticket, offered, result)
             },
             rejected,
         );
@@ -196,6 +296,17 @@ impl TerminalApp {
     pub(super) fn finish_dotfile_account(
         &mut self,
         id: TabId,
+        ticket: &Arc<()>,
+        offered: &Account,
+        result: Result<String, String>,
+    ) {
+        self.finish_profile_account(id, Section::Dotfiles, ticket, offered, result);
+    }
+
+    pub(in crate::app) fn finish_profile_account(
+        &mut self,
+        id: TabId,
+        section: Section,
         ticket: &Arc<()>,
         offered: &Account,
         result: Result<String, String>,
@@ -215,26 +326,43 @@ impl TerminalApp {
         else {
             return;
         };
-        let editor = &mut draft.dotfiles;
-        if editor
+        section.finish(draft, ticket, offered, current.as_ref(), result);
+    }
+}
+
+impl Section {
+    fn finish(
+        self,
+        draft: &mut ProfileDraft,
+        ticket: &Arc<()>,
+        offered: &Account,
+        current: Option<&Account>,
+        result: Result<String, String>,
+    ) {
+        let fields = self.fields(draft);
+        if fields
             .lookup
             .take_if(|pending| Arc::ptr_eq(pending, ticket))
             .is_none()
         {
             return;
         }
-        if current.as_ref() != Some(offered) || !offered.matches(editor) {
-            editor.error = Some(
+        if current != Some(offered) || !offered.accepts(fields.fingerprint) {
+            *fields.feedback = Some(
                 "The SSH connection changed. Check the account and retry the home lookup.".into(),
             );
             return;
         }
         match result {
-            Ok(home) if editor.home.trim().is_empty() => editor.home = home,
+            Ok(home) if fields.home.trim().is_empty() => *fields.home = home,
             Ok(_) => (),
             Err(error) => {
-                editor.error = Some(format!(
-                    "Could not read Remote SFTP home. Enter it manually. {error}"
+                let label = match self {
+                    Section::Dotfiles => "Remote SFTP home",
+                    Section::Tools => "Tool bundle SFTP home",
+                };
+                *fields.feedback = Some(format!(
+                    "Could not read {label}. Enter it manually. {error}"
                 ))
             }
         }
@@ -274,5 +402,40 @@ mod tests {
         assert!(account.matches(&editor));
         editor.fingerprint = "key-B".into();
         assert!(!account.matches(&editor));
+    }
+
+    #[test]
+    fn tool_home_lookup_requires_the_same_request_and_ssh_generation() {
+        let mut draft = ProfileDraft::default();
+        let account = |generation| Account {
+            fingerprint: "key-A".into(),
+            pane: Some(ToolPane {
+                pane: 1,
+                generation,
+            }),
+        };
+        let offered = account(3);
+        let ticket = Arc::new(());
+        let tools = Section::Tools;
+        *tools.fields(&mut draft).lookup = Some(ticket.clone());
+        let result = || Ok("/home/selected".into());
+        tools.finish(
+            &mut draft,
+            &Arc::new(()),
+            &offered,
+            Some(&offered),
+            result(),
+        );
+        assert!(tools.fields(&mut draft).lookup.is_some());
+        tools.finish(&mut draft, &ticket, &offered, Some(&account(4)), result());
+        assert!(tools.fields(&mut draft).lookup.is_none());
+        assert!(tools.fields(&mut draft).feedback.is_some());
+        assert!(tools.fields(&mut draft).home.is_empty());
+        *tools.fields(&mut draft).lookup = Some(ticket.clone());
+        *tools.fields(&mut draft).home = "/home/manual".into();
+        tools.finish(&mut draft, &ticket, &offered, Some(&offered), result());
+        assert_eq!(tools.fields(&mut draft).home.as_str(), "/home/manual");
+        assert!(draft.dotfiles.home.is_empty());
+        assert!(draft.tool_bundle.approval().is_none());
     }
 }
