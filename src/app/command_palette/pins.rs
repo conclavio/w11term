@@ -172,6 +172,7 @@ impl Row {
             CommandId::ArrangePanes(Arrangement::Grid, _) => "arrange_panes_grid",
             CommandId::ArrangePanes(Arrangement::Columns, _) => "arrange_panes_columns",
             CommandId::ArrangePanes(Arrangement::Rows, _) => "arrange_panes_rows",
+            CommandId::ApplyWorkspaceLayout(_) => KeyAction::ApplyWorkspaceLayout.binding().id,
             CommandId::RestorePaneLayout(target) => match target.direction() {
                 LayoutDirection::Undo => KeyAction::UndoPaneLayout.binding().id,
                 LayoutDirection::Redo => KeyAction::RedoPaneLayout.binding().id,
@@ -321,6 +322,26 @@ mod tests {
                 label: "Rename pane…".into(),
             }],
             error: None,
+        }
+    }
+
+    #[test]
+    fn saved_layout_picker_pin_stays_bound_to_the_action_across_tabs() {
+        let mut tabs = Tabs::default();
+        let mut row = Row {
+            id: CommandId::Shortcut(Shortcut::ApplyWorkspaceLayout),
+            label: KeyAction::ApplyWorkspaceLayout.binding().label.into(),
+            chord: String::new(),
+            enabled: false,
+        };
+        let pin = Some((Kind::Action, "apply_workspace_layout"));
+        assert_eq!(row.pin_identity(), pin);
+        for axis in [Axis::Columns, Axis::Rows] {
+            let left = tabs.insert(());
+            tabs.split(left, (), axis).unwrap();
+            row.id = CommandId::ApplyWorkspaceLayout(tabs.pane_balance().unwrap());
+            row.enabled = true;
+            assert_eq!(row.pin_identity(), pin);
         }
     }
 

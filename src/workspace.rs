@@ -14,10 +14,10 @@ use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 
 const VERSION: u32 = 2;
-const MAX_DEPTH: usize = 32;
+pub(crate) const MAX_DEPTH: usize = 32;
 const MAX_FILE_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_WORKSPACE_TABS: usize = 64;
-const MAX_WORKSPACE_PANES: usize = 256;
+pub(crate) const MAX_WORKSPACE_PANES: usize = 256;
 mod compose;
 mod portable;
 mod preview;

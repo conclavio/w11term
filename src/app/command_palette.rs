@@ -68,6 +68,7 @@ pub(super) enum Search {
     Tabs,
     Windows,
     Workspaces,
+    PaneLayouts,
     ClosedTabs,
     ReviewedDrafts,
     Alerts,
@@ -109,6 +110,7 @@ impl Search {
                 | Self::Tabs
                 | Self::Windows
                 | Self::Workspaces
+                | Self::PaneLayouts
                 | Self::ClosedTabs
                 | Self::ReviewedDrafts
                 | Self::Alerts
@@ -149,6 +151,7 @@ impl Search {
             Self::Tabs => "Search tabs",
             Self::Windows => "Search windows",
             Self::Workspaces => "Search workspaces",
+            Self::PaneLayouts => "Search saved pane layouts",
             Self::ClosedTabs => "Search closed tabs",
             Self::ReviewedDrafts => "Search unsaved drafts",
             Self::Alerts => "Search alerts",
@@ -226,6 +229,10 @@ impl Search {
             Self::Windows => "No matching windows",
             Self::Workspaces if query.trim().is_empty() => "No saved workspaces",
             Self::Workspaces => "No matching workspaces",
+            Self::PaneLayouts if query.trim().is_empty() => {
+                "No saved tabs with the same number of panes"
+            }
+            Self::PaneLayouts => "No matching saved pane layouts",
             Self::ClosedTabs if query.trim().is_empty() => "No recently closed tab layouts",
             Self::ClosedTabs => "No matching closed tabs",
             Self::ReviewedDrafts if query.trim().is_empty() => "No unsaved drafts in this window",
@@ -384,6 +391,7 @@ pub enum CommandId {
     CompareDiagnosticHistory,
     FindSavedCommands(SavedCommandTarget),
     SwitchWorkspace(String),
+    UsePaneLayout(Arc<pane_picker::PaneLayoutChoice>),
     OpenSavedManual(w11term::saved_reference_pages::Entry),
     OpenHistoryDiagnostic(Arc<w11term::diagnostic_history::Entry>),
     OpenSavedLogBookmark(w11term::ssh::health::log_snapshot::bookmarks::Target),
@@ -445,6 +453,7 @@ pub enum CommandId {
     RotateSplit(PaneRotation),
     BalancePanes(PaneBalance),
     ArrangePanes(Arrangement, PaneBalance),
+    ApplyWorkspaceLayout(PaneBalance),
     RestorePaneLayout(PaneRestore),
     OpenInDirectory(
         directory_split::Destination,
@@ -727,7 +736,7 @@ fn menu_rows(items: Vec<MenuItem>, profiles: bool, rows: &mut Vec<Row>) {
     }
 }
 
-fn filter_commands(rows: Vec<Row>, query: &str) -> Vec<Row> {
+pub(super) fn filter_commands(rows: Vec<Row>, query: &str) -> Vec<Row> {
     let pattern = query::Query::new(query);
     let query = query.trim().to_lowercase();
     let mut matches: Vec<_> = rows
@@ -1950,6 +1959,12 @@ impl TerminalApp {
                         row.enabled = false;
                     }
                 }
+                Shortcut::ApplyWorkspaceLayout => {
+                    row.enabled = arrangement.saved.is_some();
+                    if let Some(target) = &arrangement.saved {
+                        row.id = CommandId::ApplyWorkspaceLayout(target.clone());
+                    }
+                }
                 Shortcut::UndoPaneLayout | Shortcut::RedoPaneLayout => {
                     let target = if shortcut == Shortcut::UndoPaneLayout {
                         &arrangement.undo
@@ -2160,7 +2175,9 @@ impl TerminalApp {
         };
         if !matches!(
             id,
-            CommandId::SwitchWorkspace(_) | CommandId::ChooseDiagnosticBaseline(_)
+            CommandId::SwitchWorkspace(_)
+                | CommandId::UsePaneLayout(_)
+                | CommandId::ChooseDiagnosticBaseline(_)
         ) {
             self.close_picker(ctx);
         }
@@ -2222,6 +2239,7 @@ impl TerminalApp {
             CommandId::SwitchWorkspace(name) => {
                 return self.switch_workspace_from_picker(name, ctx);
             }
+            CommandId::UsePaneLayout(choice) => return self.use_saved_layout(choice, ctx),
             CommandId::OpenSavedManual(entry) => {
                 if let Some(lookup) = manual_lookup {
                     self.open_saved_manual_from_palette(lookup, entry);
@@ -2380,6 +2398,7 @@ impl TerminalApp {
             CommandId::RotateSplit(target) => Message::RotateSplit(target),
             CommandId::BalancePanes(target) => Message::BalancePanes(target, None),
             CommandId::ArrangePanes(preset, target) => Message::BalancePanes(target, Some(preset)),
+            CommandId::ApplyWorkspaceLayout(target) => Message::ChoosePaneLayout(target),
             CommandId::RestorePaneLayout(target) => Message::RestorePaneLayout(target),
             CommandId::SharedFolders(Some(pane)) => {
                 Message::FolderShare(folder_shares::Action::Open(pane))
@@ -2745,6 +2764,16 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
                 "Combine a name with a profile or SSH address. :2222$ matches the SSH port.",
             ],
         ),
+        Search::PaneLayouts => (
+            "Apply a saved pane layout",
+            [
+                "Only saved tabs with the same number of panes appear.",
+                "Search by workspace or tab title. Type left or top to filter by the first split.",
+                "Live panes fill the layout in order, left before right and top before bottom.",
+                "Enter applies the dividers. Your sessions, focus and names stay in place.",
+                "Esc cancels. Undo pane layout restores your previous split.",
+            ],
+        ),
         Search::Workspaces => (
             "Workspace search syntax",
             [
@@ -3099,10 +3128,11 @@ pub(super) fn page_layout<'a>(
             .and_then(|p| p.profile_action_status.as_deref()),
         _ => None,
     };
-    let workspace_status = app
-        .picker
-        .as_ref()
-        .and_then(pane_picker::Picker::workspace_status);
+    let workspace_status = app.picker.as_ref().and_then(|picker| {
+        picker
+            .workspace_status()
+            .or_else(|| picker.pane_layout_status())
+    });
     let header_height = match (pinned_count > 0, recent_count > 0) {
         (true, true) => 66.0,
         (true, false) | (false, true) => 44.0,
@@ -3184,6 +3214,7 @@ pub(super) fn view(
             | Search::Bookmarks(BookmarkScope::Window)
             | Search::Alerts
             | Search::Workspaces
+            | Search::PaneLayouts
             | Search::SavedManuals
             | Search::SavedSftpSearches(_)
             | Search::SavedLogBookmarks
@@ -3193,6 +3224,7 @@ pub(super) fn view(
         Search::Tabs
             | Search::Windows
             | Search::Workspaces
+            | Search::PaneLayouts
             | Search::ClosedTabs
             | Search::ReviewedDrafts
             | Search::Alerts
@@ -3221,6 +3253,7 @@ pub(super) fn view(
             Search::Tabs => "tab",
             Search::Windows => "window",
             Search::Workspaces => "workspace",
+            Search::PaneLayouts => "saved pane layout",
             Search::ClosedTabs => "closed tab",
             Search::Alerts => "alert",
             Search::RecentAddresses => "recent SSH address",
@@ -3420,6 +3453,7 @@ pub(super) fn view(
                         .as_deref()
                         .unwrap_or("Search by profile name or SSH address"),
                     Search::Workspaces => "Name, tab, pane, profile or SSH host",
+                    Search::PaneLayouts => "Search workspace or tab · Apply dividers only",
                     Search::Alerts => "Search messages and sources · F6 marks read or unread",
                     Search::Tabs => tab_hint
                         .as_deref()
@@ -3442,6 +3476,7 @@ pub(super) fn view(
                     Search::TitleBar => "Cancel title bar settings",
                     Search::TabPosition(_) => "Cancel tab move",
                     Search::Workspaces => "Close workspace search",
+                    Search::PaneLayouts => "Cancel applying a pane layout",
                     Search::CommandHistory => "Close command history search",
                     Search::RunningCommands
                         if running
@@ -3640,7 +3675,22 @@ pub(super) fn view(
             .on_click(ctx.callback(move |_| {
                 Message::PaletteChoose(id.clone(), pane_picker::CommandAction::Run)
             }));
-        let button = if mode == Search::RecentAddresses && !row.chord.is_empty() {
+        let button = if let CommandId::UsePaneLayout(choice) = &row.id {
+            button.content(
+                Grid::new()
+                    .columns([
+                        GridLength::Auto,
+                        GridLength::Star(3.0),
+                        GridLength::Star(2.0),
+                    ])
+                    .column_spacing(10.0)
+                    .children((
+                        choice.preview(),
+                        highlight::caption(&row.label, label_highlights, 1, trimming),
+                        highlight::caption(&row.chord, chord_highlights, 2, trimming),
+                    )),
+            )
+        } else if mode == Search::RecentAddresses && !row.chord.is_empty() {
             let target = row.id.clone();
             let profiles = Button::new()
                 .grid_column(1)
@@ -3866,6 +3916,7 @@ pub(super) fn view(
                             Search::ClosedTabs => "Previous closed tabs",
                             Search::ClosedPanes => "Previous closed panes",
                             Search::Workspaces => "Previous workspaces",
+                            Search::PaneLayouts => "Previous saved layouts",
                             Search::Profiles(_) => "Previous profiles",
                             _ => "Previous commands",
                         })
@@ -3883,6 +3934,7 @@ pub(super) fn view(
                             Search::ClosedTabs => "Next closed tabs",
                             Search::ClosedPanes => "Next closed panes",
                             Search::Workspaces => "Next workspaces",
+                            Search::PaneLayouts => "Next saved layouts",
                             Search::Profiles(_) => "Next profiles",
                             _ => "Next commands",
                         })

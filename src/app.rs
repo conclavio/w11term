@@ -1431,6 +1431,7 @@ fn tab_menu_message(label: String) -> Message {
         "Zoom pane" | "Restore panes" => Message::ZoomPane,
         "Rotate split" => Message::Shortcut(Shortcut::RotateSplit),
         "Balance panes" => Message::Shortcut(Shortcut::BalancePanes),
+        "Apply saved pane layout…" => Message::Shortcut(Shortcut::ApplyWorkspaceLayout),
         "Undo pane layout" => Message::Shortcut(Shortcut::UndoPaneLayout),
         "Redo pane layout" => Message::Shortcut(Shortcut::RedoPaneLayout),
         "Arrange panes in a grid" => Message::Shortcut(Shortcut::ArrangePanes(Arrangement::Grid)),
@@ -1587,6 +1588,7 @@ enum PaneMenu {
 #[derive(Clone, Default, PartialEq)]
 struct PaneArrangement {
     balance: Option<PaneBalance>,
+    saved: Option<PaneBalance>,
     undo: Option<PaneRestore>,
     redo: Option<PaneRestore>,
     presets: Vec<(Arrangement, PaneBalance)>,
@@ -1613,6 +1615,7 @@ impl PaneArrangement {
         }
         Self {
             balance: None,
+            saved: None,
             presets: Vec::new(),
             undo: None,
             redo: None,
@@ -1643,6 +1646,12 @@ impl PaneArrangement {
         self.balance.clone().map_or(Message::ControlIdle, |target| {
             Message::BalancePanes(target, None)
         })
+    }
+
+    fn saved_layout(&self) -> Message {
+        self.saved
+            .clone()
+            .map_or(Message::ControlIdle, Message::ChoosePaneLayout)
     }
 
     fn undo(&self) -> Message {
@@ -1915,6 +1924,7 @@ pub enum Message {
     ),
     SavedLogBookmarksRead(Arc<()>, Result<health::log_bookmarks::Lookup, String>),
     WorkspaceSearch(pane_picker::WorkspaceSearchAction),
+    PaneLayoutsLoaded(pane_picker::LoadedLayouts),
     PickerChoose(u64),
     PickerCopyAddress(u64, String),
     PickerCompare(Arc<()>, pane_picker::Pair),
@@ -1949,6 +1959,7 @@ pub enum Message {
     SwapPanes(PaneSwap),
     RotateSplit(PaneRotation),
     BalancePanes(PaneBalance, Option<Arrangement>),
+    ChoosePaneLayout(PaneBalance),
     RestorePaneLayout(PaneRestore),
     ZoomPane,
     ClosePane,
@@ -5165,6 +5176,7 @@ impl TerminalApp {
                 Message::Shortcut(Shortcut::SwapPane(direction)) => offered.message(direction),
                 Message::Shortcut(Shortcut::RotateSplit) => offered.rotate(),
                 Message::Shortcut(Shortcut::BalancePanes) => offered.balance(),
+                Message::Shortcut(Shortcut::ApplyWorkspaceLayout) => offered.saved_layout(),
                 Message::Shortcut(Shortcut::UndoPaneLayout) => offered.undo(),
                 Message::Shortcut(Shortcut::RedoPaneLayout) => offered.redo(),
                 Message::Shortcut(Shortcut::ArrangePanes(preset)) => offered.arrange(preset),
@@ -6047,6 +6059,7 @@ impl TerminalApp {
                     .map(|(preset, action)| item(action, arrangement.preset(preset).is_some()))
                     .into_iter()
                     .chain([
+                        item(KeyAction::ApplyWorkspaceLayout, arrangement.saved.is_some()),
                         MenuItem::separator("pane-layout-history"),
                         item(KeyAction::UndoPaneLayout, arrangement.undo.is_some()),
                         item(KeyAction::RedoPaneLayout, arrangement.redo.is_some()),
@@ -6450,6 +6463,10 @@ impl Component for TerminalApp {
                     .borrow()
                     .as_ref()
                     .map_or(Message::ControlIdle, |menu| menu.arrangement.balance()),
+                Shortcut::ApplyWorkspaceLayout => shortcut_menu
+                    .borrow()
+                    .as_ref()
+                    .map_or(Message::ControlIdle, |menu| menu.arrangement.saved_layout()),
                 Shortcut::UndoPaneLayout => shortcut_menu
                     .borrow()
                     .as_ref()
@@ -6966,6 +6983,7 @@ impl Component for TerminalApp {
                 | Message::SavedManualsRead(..)
                 | Message::SavedLogBookmarksRead(..)
                 | Message::WorkspaceSearch(..)
+                | Message::PaneLayoutsLoaded(..)
                 | Message::PickerFocus(..)
                 | Message::PickerFocusAfterMenu(..)
                 | Message::PaneRatio(..)
@@ -7299,6 +7317,7 @@ impl Component for TerminalApp {
                 self.saved_log_bookmarks_read(&launch, result)
             }
             Message::WorkspaceSearch(action) => self.workspace_search_action(action, context),
+            Message::PaneLayoutsLoaded(result) => self.pane_layouts_loaded(result),
             Message::PickerChoose(pane) => self.choose_picker_pane(pane, context),
             Message::PickerCompare(launch, pair) => {
                 self.compare_picker_panes(Some((launch, pair)), context)
@@ -8508,6 +8527,7 @@ impl Component for TerminalApp {
                     self.apply_pane_plan(plan);
                 }
             }
+            Message::ChoosePaneLayout(target) => self.choose_pane_layout(target, context),
             Message::RestorePaneLayout(target) => {
                 if self.incoming.is_none()
                     && self.outgoing.is_none()
@@ -8858,6 +8878,7 @@ impl Component for TerminalApp {
                 Shortcut::SwapPane(_)
                 | Shortcut::RotateSplit
                 | Shortcut::BalancePanes
+                | Shortcut::ApplyWorkspaceLayout
                 | Shortcut::UndoPaneLayout
                 | Shortcut::RedoPaneLayout
                 | Shortcut::ArrangePanes(_)

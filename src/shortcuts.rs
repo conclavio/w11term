@@ -44,6 +44,7 @@ pub enum Action {
     ArrangePanesGrid,
     ArrangePanesColumns,
     ArrangePanesRows,
+    ApplyWorkspaceLayout,
     UndoPaneLayout,
     RedoPaneLayout,
     ClosePane,
@@ -315,6 +316,13 @@ pub const BINDINGS: &[Binding] = &[
         ArrangePanesRows,
         "arrange_panes_rows",
         "Arrange panes in rows",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
+        ApplyWorkspaceLayout,
+        "apply_workspace_layout",
+        "Apply saved pane layout…",
         0,
         Mods::NONE,
     ),
@@ -823,6 +831,7 @@ impl Action {
                 | ArrangePanesGrid
                 | ArrangePanesColumns
                 | ArrangePanesRows
+                | ApplyWorkspaceLayout
                 | UndoPaneLayout
                 | RedoPaneLayout
                 | ClosePane
@@ -1386,6 +1395,7 @@ mod tests {
             ArrangePanesGrid,
             ArrangePanesColumns,
             ArrangePanesRows,
+            ApplyWorkspaceLayout,
             UndoPaneLayout,
             RedoPaneLayout,
             ShowPaneAlerts,

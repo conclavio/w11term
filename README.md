@@ -781,6 +781,10 @@ Choose **Pane layout → Balance panes** to even out the rows and columns in the
 
 Use **Pane layout → Arrange panes** to turn a live tab into equal **Columns**, **Rows** or a **Grid**. The grid is available for three or more panes and fills each row from left to right in pane order. Each shell stays connected, the focused pane keeps focus, and applications get their new terminal dimensions. Restore zoomed panes first. An arrangement is unavailable if it already matches the tab or the panes cannot fit. You can also find the three actions in the command palette and assign shortcuts under **Settings → Keyboard**.
 
+To reuse a custom split while your shells are running, choose **Pane layout → Arrange panes → Apply saved pane layout…**. Search by workspace name or tab title. Each matching tab has the same pane count as the live tab. The diagram shows the saved split and the percentage refers to its first divider. Press **Enter** to apply or **Esc** to cancel. You can also find this action in the command palette or assign a shortcut under **Settings → Keyboard**.
+
+Only the divider directions and proportions change. Live panes fill the saved layout in their current order, visiting the left or upper branch first at each split. The current shell keeps focus. Saved profiles, commands, directories, fonts and names stay out of the running tab. Even a tab with a missing profile can supply the layout. If the layout needs more room, enlarge the window and try again.
+
 To get back a hand-sized split, choose **Pane layout → Arrange panes → Undo pane layout**. **Redo pane layout** reapplies it. Both commands are in the palette and can be assigned shortcuts in **Settings → Keyboard**. Neither has a default binding.
 
 Each live tab keeps its last 32 layout edits, including divider resizes, swaps, rotations, balancing and presets. Dragging a divider counts as one edit. Undo restores the pane positions and proportions while keeping the current shell focused. If a previous layout would be too small, enlarge the window or reduce the font size and try again. Unzoom a zoomed tab first.

@@ -1016,6 +1016,7 @@ impl TerminalApp {
         let Some(target) = self.tabs.pane_balance() else {
             return;
         };
+        offers.saved = Some(target.clone());
         offers.undo = self.available_restore(&target, LayoutDirection::Undo);
         offers.redo = self.available_restore(&target, LayoutDirection::Redo);
         if self.measure_balance(&target, None).is_some() {
@@ -1060,6 +1061,24 @@ impl TerminalApp {
                     self.measured_extent(id, axis, scale)
                 })
             })
+    }
+
+    pub(super) fn measure_template(
+        &self,
+        template: &w11term::tabs::PaneTemplate,
+    ) -> Option<BalancedPanes> {
+        let scale = self.split_scale()?;
+        template.measure(DIVIDER * f64::from(scale), |id, axis| {
+            self.measured_extent(id, axis, scale)
+        })
+    }
+
+    pub(super) fn template_fits(&self, template: &w11term::tabs::PaneTemplate) -> bool {
+        self.split_scale().is_some_and(|scale| {
+            template.fits(DIVIDER * f64::from(scale), |id, axis| {
+                self.measured_extent(id, axis, scale)
+            })
+        })
     }
 
     pub(super) fn measure_restore(&self, target: &PaneRestore) -> Option<BalancedPanes> {

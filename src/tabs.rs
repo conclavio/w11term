@@ -6,8 +6,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 mod layout_history;
+mod template;
 use layout_history::LayoutHistory;
 pub use layout_history::{DividerGesture, LayoutDirection, PaneRestore};
+pub use template::PaneTemplate;
 
 pub type TabId = u64;
 

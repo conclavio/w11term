@@ -5896,6 +5896,56 @@ async fn check_mixed_tab_layout(script: &str, expected_input: &[u8], ssh_logins:
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "applies saved divider geometry to SSH and PowerShell without launching saved sources"]
+async fn native_apply_saved_pane_layout_keeps_running_shells() {
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (Source::Ssh(ssh), remote, channels, server) =
+        fixture_counting_accepts(false, 2, accepted.clone()).await
+    else {
+        unreachable!()
+    };
+    let state = tempfile::tempdir().unwrap();
+    let data = state.path().join("data");
+    fs::create_dir(&data).unwrap();
+    let input = remote.path().join("keyboard-input.bin");
+    let exec = remote.path().join("workspace-exec.bin");
+    fs::write(&input, []).unwrap();
+    fs::write(&exec, []).unwrap();
+    fs::write(remote.path().join("quiet-resize"), []).unwrap();
+
+    // The saved slot IDs are deliberately out of order. Focus, names, fonts
+    // and launches must all stay with the live panes when applying the split.
+    let startup = w11term::workspace::SshStartup::new(&ssh, "/tmp".into(), "pwd".into()).unwrap();
+    let workspace = |ratio| {
+        json!({"active_tab":0, "tabs":[
+            {"title":"Wrong size","focused":20,"layout":{"type":"leaf","slot":20,"source":{"kind":"demo"}}},
+            {"title":"Cutover","focused":91,"layout":{
+                "type":"split","axis":"rows","ratio":ratio,
+                "first":{"type":"split","axis":"columns","ratio":0.375,
+                    "first":{"type":"leaf","slot":91,"pane_name":"Saved name","font_size":24,
+                        "source":{"kind":"startup","value":{
+                            "connection":{"kind":"saved_profile","value":"palette-ssh"},"launch":startup}}},
+                    "second":{"type":"leaf","slot":17,"source":{"kind":"saved_profile","value":"missing-profile"}}},
+                "second":{"type":"leaf","slot":51,"source":{"kind":"demo"}}
+            }}
+        ]})
+    };
+    let path = data.join("workspaces.json");
+    let saved = serde_json::to_vec(&json!({"version":1,"workspaces":{
+        "Alternate":workspace(0.5),"Benchlight":workspace(0.625)
+    }}))
+    .unwrap();
+    fs::write(&path, &saved).unwrap();
+    drive_mixed_gui("apply-pane-layout-ui.ps1", &ssh, state.path());
+    assert_eq!(fs::read(path).unwrap(), saved, "saved workspace changed");
+    assert_eq!(fs::read(input).unwrap(), b"layout-live\r\nlayout-undone");
+    assert!(fs::read(exec).unwrap().is_empty(), "saved SSH command ran");
+    assert_eq!(accepted.load(Ordering::Relaxed), 1, "SSH logins");
+    assert_eq!(channels.load(Ordering::Relaxed), 1, "SSH shell channels");
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "balances, rearranges and restores live SSH and PowerShell panes and checks their grids"]
 async fn native_balance_panes_equalizes_live_columns_without_restarting_either_shell() {
     let accepted = Arc::new(AtomicUsize::new(0));
