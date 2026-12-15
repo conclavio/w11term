@@ -2,6 +2,7 @@
 param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+. (Join-Path $PSScriptRoot 'support/profile-controls.ps1')
 Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
 $verifyClipboard = $env:GITHUB_ACTIONS -ceq 'true' -and $env:RUNNER_ENVIRONMENT -ceq 'github-hosted'
 if ($verifyClipboard) {
@@ -35,6 +36,7 @@ function Click([string]$Name) {
     })
 }
 function Set-Field([string]$Name, [string]$Text) {
+    $null = Wait-ProfileControl $Name $edit
     $search = @{ scroll = $null }
     $null = Wait-Until "'$Name' accepts '$Text'" {
         try {

@@ -2,6 +2,7 @@
 param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+. (Join-Path $PSScriptRoot 'support/profile-controls.ps1')
 Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
 
 $dot = ' ' + [char]0xb7 + ' '
@@ -19,17 +20,8 @@ function Write-Bundle([string]$Prompt, [string]$Comment = '') {
     [IO.File]::WriteAllText($bundle, ($data | ConvertTo-Json))
 }
 function Click([string]$Name, [string]$Stage) {
-    $search = @{ scroll = $null }
-    $description = "visible and enabled '$Name'"
-    if ($Stage) { $description += " ($Stage)" }
     try {
-        Invoke-Button (Wait-Until $description {
-            $control = Find-Element $Name $button
-            if ($control -and $control.Current.IsEnabled) {
-                if (!$control.Current.IsOffscreen) { return $control }
-                Move-NativeControlIntoView $control $search
-            }
-        })
+        $null = Wait-ProfileControl $Name $button -Invoke
     } catch {
         if (!$Stage) { throw }
         $failure = $_
@@ -42,14 +34,10 @@ function Click([string]$Name, [string]$Stage) {
                     "'$label' Enabled=$($state.IsEnabled) Offscreen=$($state.IsOffscreen) Bounds=$($state.BoundingRectangle)"
                 } else { "'$label' missing" }
             }
-            if ($search.scroll) {
-                $scroll = $search.scroll.Current
-                $details += "Scroll=$($scroll.VerticalScrollPercent)% Viewport=$($scroll.VerticalViewSize)%"
-            }
         } catch {
             $details += "UI details unavailable ($_)"
         }
-        throw "$failure $($details -join ' | ')"
+        throw "$failure ($Stage) $($details -join ' | ')"
     }
 }
 function Clear-ProfileField([string]$Name) {
@@ -96,13 +84,9 @@ function Wait-Review {
     }
 }
 function Expand-ReviewDetail([string]$Name) {
-    $search = @{ scroll = $null }
     try {
-        $null = Wait-Until "visible '$Name' details" {
-            $element = Find-Element $Name $button
-            if ($element -and !$element.Current.IsOffscreen) { return $element }
-            Move-NativeControlIntoView $element $search
-        }
+        # Search in overlapping viewports even when a narrow, high-DPI drawer wraps the review.
+        $null = Wait-ProfileControl $Name $button
         Set-NativeExpansion $Name $true
     } catch {
         $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
@@ -519,14 +503,10 @@ try {
     $fishEnv = 'set -gx EDITOR vi'
     $fishStartup = 'function fish_prompt; printf "fleet> "; end'
     foreach ($fragment in @(@('Fish environment fragment', $fishEnv), @('Fish startup fragment', $fishStartup))) {
-        $search = @{ scroll = $null }
+        $null = Wait-ProfileControl $fragment[0] $edit
         $null = Wait-Until "the bundle editor shows the input for '$($fragment[0])'" {
             $entry = Find-Element $fragment[0] $edit
             if (!$entry -or !$entry.Current.IsEnabled) { return }
-            if ($entry.Current.IsOffscreen) {
-                Move-NativeControlIntoView $entry $search
-                return
-            }
             $field = $entry.GetCurrentPattern($value)
             if ($field.Current.Value -ceq $fragment[1]) { return $true }
             $field.SetValue($fragment[1])
@@ -553,6 +533,7 @@ try {
         (Find-Element 'Compared with the approved bundle file on disk.') -and
             (Find-Element 'No dotfile fragment lines changed.')
     }
+    $null = Wait-ProfileControl 'Dotfiles shell' $combo
     Select-NativeComboItem 'Dotfiles shell' 'Fish'
     $fishDirectory = Wait-Until 'the profile shows the Fish configuration directory field' {
         Find-Element 'Fish configuration directory (optional)' $edit
