@@ -99,6 +99,9 @@ impl Fixture {
         let (requests, incoming) = mpsc::unbounded_channel();
         let (mut handle, options, verified, server) =
             loopback_session(Peer(requests), authentication, None, &prompts).await?;
+        // The trust store runs on the process-wide blocking pool. Pause
+        // only after it returns, before the authentication budget begins.
+        time::pause();
         let client_prompts = prompts.clone();
         let client = tokio::spawn(async move {
             authenticate(
@@ -188,7 +191,7 @@ fn challenge(reply: Reply, label: &'static str) {
     );
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn ordinary_authentication_times_out_after_the_peer_receives_the_request() -> Result<()> {
     let mut fixture = Fixture::start(Authentication::None).await?;
     let reply = fixture.expect_request(Request::None).await?;
@@ -205,7 +208,7 @@ async fn ordinary_authentication_times_out_after_the_peer_receives_the_request()
     Ok(())
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn keyboard_interactive_human_wait_does_not_spend_the_wire_budget() -> Result<()> {
     let mut fixture = Fixture::start(Authentication::KeyboardInteractive).await?;
     challenge(
@@ -234,7 +237,7 @@ async fn keyboard_interactive_human_wait_does_not_spend_the_wire_budget() -> Res
     Ok(())
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn keyboard_interactive_rounds_share_one_wire_budget() -> Result<()> {
     let mut fixture = Fixture::start(Authentication::KeyboardInteractive).await?;
     let start = fixture.expect_request(Request::InteractiveStart).await?;
