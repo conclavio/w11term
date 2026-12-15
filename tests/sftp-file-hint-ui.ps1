@@ -85,7 +85,7 @@ try {
     Invoke-Button (Find-Element 'Copy source location' $button)
     $null = Wait-Until 'copy the selected match with the full path and no file contents' {
         (Find-Element 'Copied location for line 12') -and
-            [IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -ceq '/shell directory/src/trace.rs:12'
+            (Read-ClipboardFixture) -ceq '/shell directory/src/trace.rs:12'
     }
     $find.GetCurrentPattern($value).SetValue(':2')
     $null = Wait-Until 'jump to a specific line' { Find-Element 'Source line 2' }
@@ -100,7 +100,7 @@ try {
     Invoke-Button (Find-Element 'Copy source location' $button)
     $null = Wait-Until 'copy the original diagnostic line' {
         (Find-Element 'Copied location for line 11') -and
-            [IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -ceq '/shell directory/src/trace.rs:11'
+            (Read-ClipboardFixture) -ceq '/shell directory/src/trace.rs:11'
     }
     Invoke-Button (Find-Element 'Show full file' $button)
     $null = Wait-Until 'preview the source and offer editing' {

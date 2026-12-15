@@ -155,15 +155,14 @@ try {
     $captures = (Control @('list-commands','--pane',"$ssh")).commands
     Press-Key 0x7d # F14 copies the command reported by the shell.
     $null = Wait-Until 'copy the visible command line' {
-        [IO.File]::Exists($env:W11TERM_TEST_COPY_FILE) -and
-            [IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -ceq 'report --all'
+        (Read-ClipboardFixture) -ceq 'report --all'
     }
     $field = Open-Palette 'Copy command output in view'
     $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('Copy command output in view')
     Invoke-PaletteResult 'Copy command output in view    F15'
     $expected = 'line 060 succeeded' + [char]10 + [char]10 + 'end of output'
     $null = Wait-Until 'copy the full output with a blank line' {
-        [IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE).Replace([string][char]13,'') -ceq $expected
+        ([string](Read-ClipboardFixture)).Replace([string][char]13,'') -ceq $expected
     }
     $saveLabel = 'Save command output in view' + [char]0x2026
     Press-Key 0x7f # F16 opens the Save dialog for the earlier capture.
@@ -199,12 +198,12 @@ try {
     $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('Open command in view')
     Invoke-PaletteResult 'Open command in view    F13'
     Confirm-CommandInView "Command $($captures[1].id)" 'exit 17' 'line 135 failed'
-    if ([IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE).Replace([string][char]13,'') -cne $expected) {
+    if (([string](Read-ClipboardFixture)).Replace([string][char]13,'') -cne $expected) {
         throw 'A missing command line overwrote the previous copy'
     }
     Press-Key 0x7e # F15 still has output to copy.
     $null = Wait-Until 'copy output from the selected failure' {
-        [IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -ceq 'line 135 failed'
+        (Read-ClipboardFixture) -ceq 'line 135 failed'
     }
     Press-Key 0x71
     $null = Wait-Until 'a missing exit code still counts as output' { (Top-Of-Ssh) -ceq 'line 155 unknown' }

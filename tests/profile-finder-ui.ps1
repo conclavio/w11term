@@ -201,7 +201,7 @@ try {
         $field -and $field.Current.HasKeyboardFocus -and
             $field.GetCurrentPattern($value).Current.Value -ceq 'fleet north' -and
             [IO.File]::Exists($env:W11TERM_TEST_COPY_FILE) -and
-            [IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -ceq "test@127.0.0.1:$port"
+            (Read-ClipboardFixture) -ceq "test@127.0.0.1:$port"
     }
     if (@((Control @('list')).sessions).Count -ne 1) { throw 'Copying an address opened a pane' }
     $catalog.profiles.'Fleet North'.port = $newPort
