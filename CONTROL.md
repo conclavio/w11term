@@ -2520,9 +2520,13 @@ Use a downloaded bundle or keep the Linux executables on Windows and point a ver
 
 The preview uses the pane's verified SSH connection. A read-only SSH exec probe identifies Linux, architecture, home, and the exec environment's `PATH`. The preview checks the same home over SFTP, verifies local file hashes and ELF headers, and selects the first verified self-contained build for each command. For dynamic builds it reports the interpreter, linked libraries, and glibc requirements it could read, including a missing loader or insufficient glibc when detectable. The report shows planned destinations, directory and launcher conflicts, and executable files found earlier in the probed `PATH`. Interactive shell startup files can change that search order.
 
+A build reports `download_needed: true` when it matches this host and its cached executable is missing or differs from its SHA-256 pin. The flag is absent for a local path, a different architecture, an unreadable file or a verified executable that cannot run on this host.
+
 ### Install or roll back a reviewed SSH tool bundle
 
 From a connected SSH pane, open **More → Command reference → Install SSH tools**. Choose a Windows manifest or use the bundle from the pane's profile. Select **Review bundle** to see the resolved home, architecture, launcher paths, PATH status, and any blocking conflicts. **Install reviewed bundle** applies that review on the same connection. The installation runs alongside the SSH shell and uses the manual SFTP deadline.
+
+If a download can resolve every missing command, check the listed URLs, archive members and hashes, then choose **Download missing Linux builds**. This also works from **Review on SSH…** in the profile editor. w11term fetches only the first eligible build per missing command for this server’s architecture. It verifies the Windows cache and reviews the full bundle again on the same SSH connection. Editing the manifest invalidates the review. Downloading leaves remote files and profile settings alone. Confirm installation separately once the new review is ready.
 
 To repair an installed release, select the Windows manifest with the same bundle and executable pins. **Review bundle** identifies missing, changed, and non-executable files. **Repair from reviewed bundle** restores the verified Windows builds. Repairing the active release keeps its update policy. Repairing a retained release also activates it. A missing or invalid release manifest and unexpected file types block repair. Replacing an existing file requires OpenSSH atomic rename. Run a fresh review to continue after an interrupted repair.
 

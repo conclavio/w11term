@@ -358,6 +358,7 @@ async fn utility_preview_rejects_wrong_machine_hash_and_account_home() {
     assert_eq!(plan["path_status"], "missing");
     assert_eq!(plan["tools"][0]["selected_build"], 2);
     let candidates = plan["tools"][0]["builds"].as_array().unwrap();
+    assert!(candidates[0].get("download_needed").is_none());
     assert!(
         candidates[0]["reason"]
             .as_str()
@@ -949,22 +950,64 @@ async fn utility_install_uses_a_verified_download_cache_without_network() {
     let cache = state.join("tools").join("cache").join("v1");
     fs::create_dir_all(&cache).unwrap();
     let cached = cache.join(&candidate.sha256);
-    let operation = preview(vec![candidate]);
+    let operation = preview(vec![candidate.clone()]);
     let request = serde_json::to_value(&operation).unwrap();
     let preview_request = || serde_json::from_value(request.clone()).unwrap();
 
     let missing = guarded_job(&pane, None, preview_request()).await.unwrap();
     assert_eq!(missing["ready"], false);
+    assert_eq!(missing["tools"][0]["builds"][0]["download_needed"], true);
     assert!(
         missing["tools"][0]["builds"][0]["reason"]
             .as_str()
             .unwrap()
             .contains("fetch-tool-bundle")
     );
+    for corrupt in [b"truncated".as_slice(), b""] {
+        fs::write(&cached, corrupt).unwrap();
+        let report = guarded_job(&pane, None, preview_request()).await.unwrap();
+        let build = &report["tools"][0]["builds"][0];
+        assert_eq!(build["status"], "invalid");
+        assert_eq!(build["download_needed"], true);
+    }
+
+    // Redownloading the same pinned bytes cannot fix an invalid ELF,
+    // a wrong machine or an incompatible runtime.
+    let pinned = |bytes: &[u8]| {
+        let mut build = candidate.clone();
+        build.sha256 = tool_sha256(bytes);
+        fs::write(cache.join(&build.sha256), bytes).unwrap();
+        build
+    };
+    let mut other = candidate.clone();
+    other.architecture = UtilityArchitecture::Aarch64;
+    fs::remove_file(&cached).unwrap();
+    let blocked = preview(vec![
+        pinned(b"not an ELF"),
+        pinned(&executable(UtilityArchitecture::Aarch64, None)),
+        pinned(&executable(
+            UtilityArchitecture::X86_64,
+            Some("/missing/ld"),
+        )),
+        other,
+    ]);
+    let blocked = guarded_job(&pane, None, blocked).await.unwrap();
+    let builds = blocked["tools"][0]["builds"].as_array().unwrap();
+    assert_eq!(builds[0]["status"], "invalid");
+    assert_eq!(builds[1]["status"], "invalid");
+    assert_eq!(builds[2]["status"], "runtime-unverified");
+    assert_eq!(builds[3]["status"], "other-architecture");
+    assert!(builds.iter().all(|b| b.get("download_needed").is_none()));
+
     fs::write(&cached, &bytes).unwrap();
     let plan = guarded_job(&pane, None, preview_request()).await.unwrap();
     assert_eq!(plan["ready"], true);
     assert_eq!(plan["tools"][0]["builds"][0]["path"], json!(cached));
+    assert!(
+        plan["tools"][0]["builds"][0]
+            .get("download_needed")
+            .is_none()
+    );
     let installed = guarded_job(&pane, None, apply(operation, &plan))
         .await
         .unwrap();

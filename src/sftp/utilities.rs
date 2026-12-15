@@ -348,6 +348,8 @@ struct BuildReport {
     release: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     download: Option<UtilityDownload>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    download_needed: bool,
     sha256: String,
     verified: Option<Verified>,
     status: &'static str,
@@ -667,9 +669,14 @@ impl Engine {
         let mut reports = Vec::with_capacity(candidates.len());
         for Candidate { build, checked } in candidates {
             let mut path = (!empty_path(&build.path)).then_some(build.path);
+            let mut download_needed = false;
             let (status, reason, verified) = match checked {
                 None => ("other-architecture", None, None),
-                Some(Err(error)) => ("invalid", Some(format!("{error:#}")), None),
+                Some(Err(error)) => {
+                    download_needed =
+                        build.download.is_some() && build::replaceable_cache_error(&error);
+                    ("invalid", Some(format!("{error:#}")), None)
+                }
                 Some(Ok((verified, resolved))) => {
                     path = Some(resolved);
                     let reason = self.utility_runtime_conflict(&verified, host).await?;
@@ -689,6 +696,7 @@ impl Engine {
                 path,
                 release: build.release,
                 download: build.download,
+                download_needed,
                 sha256: normalize_sha256(&build.sha256)?,
                 verified,
                 status,

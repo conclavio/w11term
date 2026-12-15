@@ -5,6 +5,26 @@ use windows::Win32::Storage::FileSystem::{FILE_READ_DATA, FILE_SHARE_READ};
 
 pub(super) const MAX_BINARY: u64 = 64 * 1024 * 1024;
 
+#[derive(Debug)]
+struct PinMismatch;
+
+impl std::fmt::Display for PinMismatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SHA-256 does not match the pinned executable")
+    }
+}
+
+impl std::error::Error for PinMismatch {}
+
+// Only a missing entry or different bytes can be fixed by fetching the
+// same pin. In particular a verified digest can still describe a bad ELF.
+pub(super) fn replaceable_cache_error(error: &anyhow::Error) -> bool {
+    error.is::<PinMismatch>()
+        || error
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+}
+
 #[derive(Serialize)]
 pub(super) struct Verified {
     pub sha256: String,
@@ -46,11 +66,14 @@ impl Verified {
         } else {
             build.path.clone()
         };
-        let bytes = if build.download.is_some() {
-            read_pinned(&path, &sha256, remaining)
-                .context("Cached executable unavailable or invalid. Run w11term-cli fetch-tool-bundle for this manifest")?
-        } else {
-            read_pinned(&path, &sha256, remaining)?
+        ensure!(*remaining > 0, "Tool read exceeded its byte budget");
+        let bytes = match read_pinned(&path, &sha256, remaining) {
+            Err(error) if build.download.is_some() && replaceable_cache_error(&error) => {
+                return Err(error.context(
+                    "Cached executable unavailable or invalid. Run w11term-cli fetch-tool-bundle for this manifest",
+                ));
+            }
+            other => other?,
         };
         Ok((Self::from_elf(build.architecture, &bytes, sha256)?, path))
     }
@@ -149,22 +172,21 @@ impl Verified {
 }
 
 pub(super) fn read_pinned(path: &Path, sha256: &str, remaining: &mut u64) -> Result<Vec<u8>> {
-    let bytes = read_executable(path, remaining)?;
-    ensure!(
-        digest_hex(Sha256::new_with_prefix(&bytes)) == sha256,
-        "SHA-256 does not match the pinned executable"
-    );
-    Ok(bytes)
+    read_binary(path, Some(sha256), remaining)
 }
 
 pub(super) fn read_executable(path: &Path, remaining: &mut u64) -> Result<Vec<u8>> {
+    read_binary(path, None, remaining)
+}
+
+fn read_binary(path: &Path, pin: Option<&str>, remaining: &mut u64) -> Result<Vec<u8>> {
     use super::super::upload_directory::{Source, open_source};
 
     let Source::File(file, size) = open_source(path, FILE_READ_DATA, FILE_SHARE_READ)? else {
         bail!("Choose a raw Linux executable file");
     };
     ensure!(
-        size > 0 && size <= MAX_BINARY,
+        size <= MAX_BINARY,
         "Linux executable must be between 1 byte and 64 MiB"
     );
     ensure!(size <= *remaining, "Tool read exceeded its byte budget");
@@ -175,5 +197,37 @@ pub(super) fn read_executable(path: &Path, remaining: &mut u64) -> Result<Vec<u8
         bytes.len() as u64 == size,
         "The Windows file size changed while reading it"
     );
+    // A truncated, empty cache entry can also differ from the requested pin.
+    if let Some(pin) = pin {
+        ensure!(
+            digest_hex(Sha256::new_with_prefix(&bytes)) == pin,
+            PinMismatch
+        );
+    }
+    ensure!(
+        size > 0,
+        "Linux executable must be between 1 byte and 64 MiB"
+    );
     Ok(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exhausted_budget_and_pinned_empty_bytes_are_not_cache_misses() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("entry");
+        let empty_pin = digest_hex(Sha256::new_with_prefix(b""));
+        let mut remaining = 1;
+        std::fs::write(&path, b"over budget").unwrap();
+        let error = read_pinned(&path, &empty_pin, &mut remaining).unwrap_err();
+        assert!(!replaceable_cache_error(&error));
+        assert_eq!(remaining, 1);
+
+        std::fs::write(&path, b"").unwrap();
+        let error = read_pinned(&path, &empty_pin, &mut remaining).unwrap_err();
+        assert!(!replaceable_cache_error(&error));
+    }
 }

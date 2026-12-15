@@ -20,7 +20,7 @@ $env:W11TERM_TEST_COPY_FILE = Join-Path $State 'tool-review-copy.txt'
 function Invoke-ToolButton([string]$Name) {
     $null = Wait-ProfileControl $Name $button -Invoke
 }
-function Assert-ToolDraft([string]$ExpectedHome, [switch]$ReviewOpen) {
+function Assert-ToolDraft([string]$ExpectedHome, [switch]$ReviewOpen, [string]$ExpectedManifest = $manifest) {
     $null = Wait-Until "unsaved tools draft with review open=$ReviewOpen" {
         try {
             $item = Find-Element 'Edit palette-ssh' $tab
@@ -32,7 +32,7 @@ function Assert-ToolDraft([string]$ExpectedHome, [switch]$ReviewOpen) {
             if (!(Test-RetiredNativeProvider $_)) { throw }
         }
     }
-    if ((Read-AnalysisField 'Tool bundle manifest') -cne $manifest -or
+    if ((Read-AnalysisField 'Tool bundle manifest') -cne $ExpectedManifest -or
         (Read-AnalysisField 'Tool bundle SFTP home') -cne $ExpectedHome -or
         (Read-AnalysisField 'Tool bundle host-key fingerprint') -cne $account.host_key) {
         throw 'The SSH tool draft lost its manifest, home or verified host key'
@@ -73,6 +73,47 @@ try {
         throw 'The palette did not preserve the original profile'
     }
     Assert-NoToolWrites
+    $downloadManifest = Join-Path $State 'download.json'
+    $builds = ([IO.File]::ReadAllText($downloadManifest) | ConvertFrom-Json).tools[0].builds
+    $x64 = $builds | Where-Object architecture -ceq 'x86_64'
+    $arm = $builds | Where-Object architecture -ceq 'aarch64'
+    $cache = Join-Path $env:W11TERM_DATA_DIR 'tools/cache/v1'
+    $cached = Join-Path $cache $x64.sha256
+    $downloadAction = 'Download missing Linux builds'
+    Set-Field 'Tool bundle manifest' $downloadManifest
+    foreach ($changeManifest in $true,$false) {
+        Invoke-ToolButton 'Review tools on connected SSH'
+        $null = Wait-Until 'only the missing build for this SSH host is offered for download' {
+            $download = Find-Element $downloadAction $button
+            $install = Find-Element 'Install reviewed bundle' $button
+            $download -and $download.Current.IsEnabled -and $install -and !$install.Current.IsEnabled -and
+                (Find-Element $x64.download.url) -and !(Find-Element $arm.download.url)
+        }
+        Assert-ToolDraft '/' -ExpectedManifest $downloadManifest -ReviewOpen
+        Assert-NoToolWrites
+        # Populate the isolated cache only after review. The explicit fetch can now verify
+        # the host build without contacting either example.invalid URL.
+        $null = [IO.Directory]::CreateDirectory($cache)
+        [IO.File]::Copy((Join-Path $State 'rg'), $cached)
+        if ($changeManifest) { [IO.File]::AppendAllText($downloadManifest, ' ') }
+        Invoke-ToolButton $downloadAction
+        if ($changeManifest) {
+            $null = Wait-Until 'download rejects a changed manifest even with a matching cached build' {
+                Find-Element 'The tool manifest changed since review. Review the bundle again.'
+            }
+        } else {
+            $null = Wait-Until 'download refreshes the plan and leaves installation to the user' {
+                $install = Find-Element 'Install reviewed bundle' $button
+                $install -and $install.Current.IsEnabled -and !(Find-Element $downloadAction $button) -and
+                    (Find-Element "rg${dot}Create /.local/bin/rg") -and (Find-Element "SHA-256 $($x64.sha256)")
+            }
+        }
+        Assert-NoToolWrites
+        Invoke-ToolButton 'Back to profile'
+        Assert-ToolDraft '/' -ExpectedManifest $downloadManifest
+        [IO.File]::Delete($cached)
+    }
+
     Set-Field 'Tool bundle manifest' $manifest
     $wrong = '/home/keep-my-edit'
     Set-Field 'Tool bundle SFTP home' $wrong

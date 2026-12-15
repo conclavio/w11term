@@ -7,6 +7,7 @@ use w11term::sftp::{
     fetch_tool_bundle_cancellable,
 };
 
+mod download;
 mod history;
 mod path_repair;
 
@@ -15,7 +16,7 @@ pub enum Action {
     Browse,
     Picked(Arc<()>, Result<Option<PathBuf>, String>),
     Preview,
-    Download,
+    Download(Arc<()>),
     Previewed(Arc<()>, Result<Box<Review>, String>),
     Apply(Arc<()>),
     Applied(Arc<()>, Result<Installation, String>),
@@ -97,6 +98,8 @@ struct Build {
     release: Option<String>,
     sha256: String,
     download: Option<UtilityDownload>,
+    #[serde(default)]
+    download_needed: bool,
     reason: Option<String>,
 }
 
@@ -357,7 +360,7 @@ impl Installer {
             Some(match work {
                 Work::Browse => "Choosing a manifest…",
                 Work::Preview => "Reviewing tool bundle…",
-                Work::Download => "Downloading and verifying the pinned Linux build…",
+                Work::Download => "Verifying Linux downloads and reviewing again on SSH…",
                 Work::Apply => "Installing reviewed tool bundle…",
                 Work::PathReview => "Reviewing tool PATH…",
                 Work::PathApply => "Updating shell startup files…",
@@ -395,14 +398,20 @@ impl Installer {
             ));
         }
         if let Some(review) = &self.review {
-            let download = command.and_then(|name| review.downloadable(name));
-            review.describe(&mut fields, command, download);
+            let download = review.downloads(command, &review.ticket);
+            review.describe(&mut fields, command, download.as_ref());
             if download.is_some() {
+                let ticket = review.ticket.clone();
                 fields.push(KeyedView::new(
                     "download-build",
-                    button("Download pinned Linux build", available, || {
-                        Action::Download
-                    }),
+                    Button::new()
+                        .is_enabled(available)
+                        .on_click(ctx.callback(move |_| message(Action::Download(ticket.clone()))))
+                        .content(if command.is_some() {
+                            "Download pinned Linux build"
+                        } else {
+                            "Download missing Linux builds"
+                        }),
                 ));
             }
         }
@@ -451,33 +460,11 @@ impl Review {
         self.review.as_deref()
     }
 
-    fn downloadable(&self, name: &str) -> Option<&Build> {
-        if self.ready
-            || self.current.conflict
-            || !self.bin_matches_active
-            || self.bin_directory_plan.blocked_at.is_some()
-            || self.managed_directory_plan.blocked_at.is_some()
-            || (self.current.version.is_some() && !self.supports_atomic_replace)
-            || self.tools.iter().any(|tool| tool.launcher == "conflict")
-        {
-            return None;
-        }
-        let tool = self.tools.iter().find(|tool| tool.name == name)?;
-        if tool.retained.is_some() || tool.selected_build.is_some() {
-            return None;
-        }
-        tool.builds.iter().find(|build| {
-            build.architecture == self.host.architecture
-                && build.status == "invalid"
-                && build.download.is_some()
-        })
-    }
-
     fn describe(
         &self,
         fields: &mut Vec<KeyedView>,
         command: Option<&str>,
-        download: Option<&Build>,
+        download: Option<&download::Downloads>,
     ) {
         let detail = |key: &str, text: String| {
             KeyedView::new(
@@ -506,12 +493,8 @@ impl Review {
             _ => "Launcher directory is missing from the probed PATH",
         };
         fields.push(detail("path", path_status.to_owned()));
-        if let Some(build) = download {
-            fields.push(detail(
-                "awaiting-build",
-                format!("Download the pinned {architecture} build to continue"),
-            ));
-            fields.push(detail("download-pin", format!("SHA-256 {}", build.sha256)));
+        if let Some(download) = download {
+            download.describe(fields, command, architecture);
         } else if !self.ready {
             fields.push(detail(
                 "blocked",
@@ -605,7 +588,7 @@ impl Review {
                     }
                     text.push_str(&format!("\nSHA-256 {}", build.sha256));
                 }
-            } else if download.is_none() || command != Some(tool.name.as_str()) {
+            } else if download.is_none() {
                 let reason = tool
                     .builds
                     .iter()
@@ -674,6 +657,7 @@ impl TerminalApp {
             && !matches!(
                 action,
                 Action::Preview
+                    | Action::Download(_)
                     | Action::Previewed(..)
                     | Action::Apply(_)
                     | Action::Applied(..)
@@ -842,7 +826,7 @@ impl TerminalApp {
                     Err(error) => installer.status = Some(error),
                 }
             }
-            Action::Preview | Action::Download | Action::Apply(_) => {
+            Action::Preview | Action::Download(_) | Action::Apply(_) => {
                 let Some((_, input)) = current.filter(|(pane, _)| *pane == target) else {
                     return;
                 };
@@ -859,41 +843,44 @@ impl TerminalApp {
                 if matches!(source, BundleSource::Manifest(None)) {
                     return;
                 }
-                let work = match action {
-                    Action::Apply(_) => Work::Apply,
-                    Action::Download => Work::Download,
-                    _ => Work::Preview,
-                };
-                let download = if work == Work::Download {
-                    let Some(build) = installer.review.as_ref().and_then(|review| {
-                        source.command().and_then(|name| review.downloadable(name))
-                    }) else {
-                        return;
-                    };
-                    Some(build.architecture)
-                } else {
-                    None
-                };
-                let apply = work == Work::Apply;
                 let manual_review = matches!(&source, BundleSource::Manifest(_));
                 let draft = installer.draft.clone();
-                let (token, expected) = if let Action::Apply(ticket) = action {
-                    let Some(review) = installer.review.as_ref() else {
-                        return;
-                    };
-                    let Some(token) = review.approved_token(&ticket) else {
-                        return;
-                    };
-                    if manual_review && review.manifest_sha256.is_none() {
-                        return;
+                let (work, token, expected, download) = match action {
+                    Action::Apply(ticket) => {
+                        let Some(review) = installer.review.as_ref() else {
+                            return;
+                        };
+                        let Some(token) = review.approved_token(&ticket) else {
+                            return;
+                        };
+                        if manual_review && review.manifest_sha256.is_none() {
+                            return;
+                        }
+                        (
+                            Work::Apply,
+                            Some(token.to_owned()),
+                            review.manifest_sha256.clone(),
+                            None,
+                        )
                     }
-                    (Some(token.to_owned()), review.manifest_sha256.clone())
-                } else {
-                    (None, None)
+                    Action::Download(ticket) => {
+                        let Some(review) = installer.review.as_ref() else {
+                            return;
+                        };
+                        let Some(download) = review.downloads(source.command(), &ticket) else {
+                            return;
+                        };
+                        (
+                            Work::Download,
+                            None,
+                            review.manifest_sha256.clone(),
+                            Some(download),
+                        )
+                    }
+                    _ => (Work::Preview, None, None, None),
                 };
-                if work != Work::Download {
-                    installer.review = None;
-                }
+                let apply = work == Work::Apply;
+                installer.review = None;
                 installer.path_review = None;
                 installer.path_setup = None;
                 let ticket = installer.begin(work);
@@ -914,7 +901,12 @@ impl TerminalApp {
                         let result = (|| -> Result<serde_json::Value, String> {
                             let operation = match source {
                                 BundleSource::Manifest(Some(path)) => {
-                                    let (bundle, digest) = read_manifest(&path, draft.as_deref(), expected.as_deref())?;
+                                    let load = || read_manifest(&path, draft.as_deref(), expected.as_deref());
+                                    if let Some(download) = download {
+                                        let (source, _) = load()?;
+                                        download.fetch(&source, || scope.is_cancelled())?;
+                                    }
+                                    let (bundle, digest) = load()?;
                                     manifest_sha256 = Some(digest);
                                     match token {
                                         Some(review) => {
@@ -927,17 +919,8 @@ impl TerminalApp {
                                     let bundle = builtin_tool_bundle(&name).map_err(|error| {
                                         format!("Reading the built-in command: {error:#}")
                                     })?;
-                                    if let Some(architecture) = download {
-                                        fetch_tool_bundle_cancellable(
-                                            &bundle,
-                                            Some(architecture),
-                                            || scope.is_cancelled(),
-                                        )
-                                        .map_err(
-                                            |error| {
-                                                format!("Downloading the pinned build: {error:#}")
-                                            },
-                                        )?;
+                                    if let Some(download) = download {
+                                        download.fetch(&bundle, || scope.is_cancelled())?;
                                     }
                                     Operation::AddToToolBundle {
                                         bundle,

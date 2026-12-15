@@ -5389,6 +5389,9 @@ async fn native_command_reference_applies_reviewed_ssh_dotfiles() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "reviews an unsaved SSH tool bundle and a separate Fish PATH change on one login"]
 async fn native_profile_reviews_ssh_tools_on_the_connected_account() {
+    use super::utilities::{executable, tool_sha256};
+    use w11term::sftp::UtilityArchitecture;
+
     let accepted = Arc::new(AtomicUsize::new(0));
     let (Source::Ssh(ssh), remote, _, server) =
         fixture_counting_accepts(false, 2, accepted.clone()).await
@@ -5402,6 +5405,27 @@ async fn native_profile_reviews_ssh_tools_on_the_connected_account() {
     super::utilities::probe_response(root, "x86_64", "/", "/usr/bin");
     super::utilities::save_login_manifest(state.path(), 1);
     let original = fs::read(state.path().join("rg")).unwrap();
+    // Put the incompatible build first so selection must follow the SSH probe.
+    let arm = executable(UtilityArchitecture::Aarch64, None);
+    fs::write(
+        state.path().join("download.json"),
+        serde_json::to_vec(&json!({
+            "version": 1,
+            "name": "download-test",
+            "tools": [{"name": "rg", "builds": [
+                {
+                    "architecture": "aarch64", "sha256": tool_sha256(&arm),
+                    "download": {"format": "raw", "url": "https://example.invalid/rg-arm64"}
+                },
+                {
+                    "architecture": "x86_64", "sha256": tool_sha256(&original),
+                    "download": {"format": "raw", "url": "https://example.invalid/rg-x86_64"}
+                }
+            ]}]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
     fs::write(root.join("posix-rename-version"), "1").unwrap();
     fs::write(root.join("keyboard-input.bin"), []).unwrap();
     fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
