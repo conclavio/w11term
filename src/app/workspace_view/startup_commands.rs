@@ -1,11 +1,11 @@
 //! Review a saved or completed command in the startup editor. Selecting a row
 //! never changes the live pane, sends input or writes the workspace.
 use super::*;
-use std::{collections::HashSet, sync::Weak};
+use std::{collections::HashSet, path::PathBuf, sync::Weak};
 use w11term::{
     diagnostic_text::{approval_text, path_preview},
     events::CommandLink,
-    saved_commands::{Entry, valid_command_text},
+    saved_commands::{Commands, Entry, valid_command_text},
     search::query::Query,
     terminal::Snapshot,
 };
@@ -18,6 +18,7 @@ pub(super) struct Picker {
     use_directory: bool,
 }
 
+#[derive(Clone)]
 pub enum Action {
     Open,
     Cancel,
@@ -154,7 +155,97 @@ fn matching(choices: Vec<Choice>, text: &str) -> Vec<Choice> {
     matches.into_iter().map(|(_, choice)| choice).collect()
 }
 
+fn saved_choices(commands: &Commands) -> impl Iterator<Item = Choice> + '_ {
+    commands
+        .entries()
+        .iter()
+        .filter(|entry| eligible(&entry.text))
+        .cloned()
+        .map(Choice::Saved)
+}
+
+/// Offline layouts have no authenticated pane to supply history or OSC 7 folders.
+pub(super) struct OfflinePicker {
+    picker: Picker,
+    path: PathBuf,
+    commands: Commands,
+}
+
+impl OfflinePicker {
+    pub(super) fn open(before: StartupFields) -> anyhow::Result<Self> {
+        Self::open_at(before, Commands::path()?)
+    }
+
+    fn open_at(before: StartupFields, path: PathBuf) -> anyhow::Result<Self> {
+        Ok(Self {
+            picker: Picker::new(before),
+            commands: Commands::load(&path)?,
+            path,
+        })
+    }
+
+    pub(super) fn view(
+        &self,
+        destination: &str,
+        status: &str,
+        ctx: &ViewContext<TerminalApp>,
+        request: impl Fn(Action) -> Message + Clone + 'static,
+    ) -> View {
+        self.picker
+            .view(destination, status, ctx, request, &self.commands, None)
+    }
+
+    /// Only Cancel and an accepted selection return to the startup form.
+    pub(super) fn update(
+        &mut self,
+        action: Action,
+        fields: &mut StartupFields,
+    ) -> anyhow::Result<bool> {
+        match action {
+            Action::Cancel => Ok(true),
+            Action::Search(query) => {
+                self.picker.query = query;
+                Ok(false)
+            }
+            Action::Select(choice, false) => {
+                let Choice::Saved(entry) = choice.as_ref() else {
+                    anyhow::bail!("Choose a saved command for this workspace.");
+                };
+                // Queued row callbacks can outlive filtering or a library refresh.
+                let visible = matching(saved_choices(&self.commands).collect(), &self.picker.query);
+                anyhow::ensure!(
+                    visible
+                        .iter()
+                        .any(|row| matches!(row, Choice::Saved(item) if item == entry)),
+                    "This command is no longer in the results. Choose again."
+                );
+                self.commands = Commands::load(&self.path)?;
+                anyhow::ensure!(
+                    self.commands.entries().contains(entry),
+                    "The saved command changed. Go back and choose it again."
+                );
+                self.picker
+                    .apply(fields, &choice, false)
+                    .map_err(anyhow::Error::msg)?;
+                Ok(true)
+            }
+            Action::Open | Action::Directory(_) | Action::Select(_, true) => {
+                anyhow::bail!("Choose a saved command for this workspace.")
+            }
+        }
+    }
+}
+
 impl Picker {
+    fn new(before: StartupFields) -> Self {
+        Self {
+            token: Arc::new(()),
+            before,
+            query: String::new(),
+            use_directory: false,
+        }
+    }
+
     fn apply(
         &self,
         fields: &mut StartupFields,
@@ -187,12 +278,7 @@ impl TerminalApp {
             if editor.picker.is_some() || !Arc::ptr_eq(&editor.token, token) {
                 return;
             }
-            editor.picker = Some(Picker {
-                token: Arc::new(()),
-                before: editor.fields.borrow().clone(),
-                query: String::new(),
-                use_directory: false,
-            });
+            editor.picker = Some(Picker::new(editor.fields.borrow().clone()));
             let error = self.reload_saved_commands();
             if let Some(page) = self.workspace_page_mut(id) {
                 page.status = error.unwrap_or_default();
@@ -259,35 +345,48 @@ impl TerminalApp {
         status: &str,
         ctx: &ViewContext<Self>,
     ) -> View {
-        let choices = self
-            .saved_commands
-            .entries()
-            .iter()
-            .filter(|entry| eligible(&entry.text))
-            .cloned()
-            .map(Choice::Saved)
-            .chain(
-                self.startup_login(editor.pane)
-                    .map(|(host, transport, frame)| recent(host, transport, &frame))
-                    .unwrap_or_default(),
-            )
+        let token = picker.token.clone();
+        let history = self
+            .startup_login(editor.pane)
+            .map(|(host, transport, frame)| recent(host, transport, &frame))
+            .unwrap_or_default();
+        picker.view(
+            &editor.destination,
+            status,
+            ctx,
+            move |action| {
+                Message::Workspace(WorkspaceAction::StartupCommand(id, token.clone(), action))
+            },
+            &self.saved_commands,
+            Some(history),
+        )
+    }
+}
+
+impl Picker {
+    fn view(
+        &self,
+        destination: &str,
+        status: &str,
+        ctx: &ViewContext<TerminalApp>,
+        request: impl Fn(Action) -> Message + Clone + 'static,
+        commands: &Commands,
+        history: Option<Vec<Choice>>,
+    ) -> View {
+        let offline = history.is_none();
+        let choices = saved_choices(commands)
+            .chain(history.unwrap_or_default())
             .collect::<Vec<_>>();
         let has_folders = choices.iter().any(|choice| choice.folder().is_some());
         let empty = choices.is_empty();
-        let results = matching(choices, &picker.query);
+        let results = matching(choices, &self.query);
         let count = results.len();
-        let request = {
-            let token = picker.token.clone();
-            move |action| {
-                Message::Workspace(WorkspaceAction::StartupCommand(id, token.clone(), action))
-            }
-        };
         let cancel = request.clone();
         let search = request.clone();
-        let directory = if has_folders || picker.use_directory {
+        let directory = if has_folders || self.use_directory {
             let set = request.clone();
             CheckBox::new()
-                .is_checked(picker.use_directory)
+                .is_checked(self.use_directory)
                 .on_is_checked_changed(ctx.callback(move |value| set(Action::Directory(value))))
                 .content("Use recorded directory when available")
         } else {
@@ -304,7 +403,7 @@ impl TerminalApp {
             };
             let title = choice.label();
             let select = request.clone();
-            let with_directory = picker.use_directory;
+            let with_directory = self.use_directory;
             let choice = Arc::new(choice);
             let row = Button::new()
                 .style(ButtonStyle::Subtle)
@@ -327,10 +426,14 @@ impl TerminalApp {
                 );
             rows.push(KeyedView::new(index.to_string(), row));
         }
-        let hint = if empty {
+        let hint = if offline && empty {
+            "No reusable saved commands. Save a single-line command first."
+        } else if empty {
             "No reusable commands yet. Save a command or run a single line in this pane with shell integration enabled."
         } else if count == 0 {
             "No matching commands."
+        } else if offline {
+            "Choose a saved command to edit. The starting directory stays the same."
         } else {
             "Choose a line to edit. Recent commands come from this SSH login and may contain sensitive text."
         };
@@ -342,7 +445,7 @@ impl TerminalApp {
             .children((
                 StackPanel::new().spacing(8.0).children((
                     TextBlock::new()
-                        .text(format!("Choose command · {}", editor.destination))
+                        .text(format!("Choose command · {destination}"))
                         .font_size(22.0)
                         .text_wrapping(TextWrapping::Wrap),
                     Grid::new()
@@ -357,9 +460,17 @@ impl TerminalApp {
                                 .tooltip_with(title_tools::below("Back to startup")),
                             TextBox::new()
                                 .grid_column(1)
-                                .automation_name("Search workspace commands")
-                                .placeholder_text("Search saved commands, history or directory")
-                                .text(&picker.query)
+                                .automation_name(if offline {
+                                    "Find saved startup command"
+                                } else {
+                                    "Search workspace commands"
+                                })
+                                .placeholder_text(if offline {
+                                    "Search saved commands by name or text"
+                                } else {
+                                    "Search saved commands, history or directory"
+                                })
+                                .text(&self.query)
                                 .on_text_changed(
                                     ctx.callback(move |value| search(Action::Search(value))),
                                 ),
@@ -381,6 +492,76 @@ impl TerminalApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn offline_choices_search_names_and_text_and_only_copy_an_eligible_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("commands.json");
+        let stored = r#"[{"name":"Worker logs","text":"journalctl -u worker"},
+            {"name":"Clock","text":"date"},{"name":"Hidden","text":"echo \u202ehello"}]"#;
+        std::fs::write(&path, stored).unwrap();
+        let mut fields = StartupFields {
+            command: "pwd".into(),
+            directory: "/srv/test".into(),
+        };
+        let mut offline = OfflinePicker::open_at(fields.clone(), path.clone()).unwrap();
+        let mut rows = saved_choices(&offline.commands).collect::<Vec<_>>();
+        assert_eq!(rows.len(), 2);
+        let clock = Arc::new(rows.pop().unwrap());
+        let logs = Arc::new(rows.pop().unwrap());
+        assert!(
+            !offline
+                .update(Action::Search("logs journalctl".into()), &mut fields)
+                .unwrap()
+        );
+        assert!(
+            offline
+                .update(Action::Select(clock, false), &mut fields)
+                .is_err()
+        );
+        assert!(
+            offline
+                .update(Action::Select(logs.clone(), true), &mut fields)
+                .is_err()
+        );
+        assert_eq!(fields.command, "pwd");
+        assert!(
+            offline
+                .update(Action::Select(logs, false), &mut fields)
+                .unwrap()
+        );
+        assert_eq!(fields.command, "journalctl -u worker");
+        assert_eq!(fields.directory, "/srv/test");
+        assert_eq!(std::fs::read_to_string(path).unwrap(), stored);
+    }
+
+    #[test]
+    fn offline_selection_rechecks_the_library_and_the_original_form() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("commands.json");
+        std::fs::write(&path, r#"[{"name":"Build","text":"make"}]"#).unwrap();
+        let mut fields = StartupFields::default();
+        let mut offline = OfflinePicker::open_at(fields.clone(), path.clone()).unwrap();
+        let select = |picker: &OfflinePicker| {
+            Action::Select(
+                Arc::new(saved_choices(&picker.commands).next().unwrap()),
+                false,
+            )
+        };
+        let old = select(&offline);
+        std::fs::write(&path, r#"[{"name":"Build","text":"make check"}]"#).unwrap();
+        assert_eq!(
+            offline.update(old, &mut fields).unwrap_err().to_string(),
+            "The saved command changed. Go back and choose it again."
+        );
+        assert!(fields.command.is_empty());
+        let current = select(&offline);
+        fields.directory = "/changed".into();
+        assert!(offline.update(current, &mut fields).is_err());
+        assert!(offline.update(Action::Cancel, &mut fields).unwrap());
+        assert_eq!(fields.directory, "/changed");
+        assert!(fields.command.is_empty());
+    }
 
     fn command(id: u64, text: &str, path: &str) -> Arc<CompletedCommand> {
         Arc::new(CompletedCommand {

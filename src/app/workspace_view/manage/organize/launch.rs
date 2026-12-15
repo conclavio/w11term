@@ -9,6 +9,8 @@ use ssh::SshDraft;
 
 #[derive(Clone)]
 pub(super) enum Event {
+    ChooseCommand,
+    Saved(startup_commands::Action),
     Picked(Arc<()>, String, Result<Option<String>, String>),
     Directory(String),
     Command(String),
@@ -25,6 +27,7 @@ enum Kind {
 pub(super) struct Form {
     kind: Kind,
     picking: Option<Arc<()>>,
+    commands: Option<Box<startup_commands::OfflinePicker>>,
     // Keep both WinUI subscriptions alive when a change in the adjacent
     // field makes the form rerender before the next TextChanged arrives.
     directory_changed: OnceCell<Callback<String>>,
@@ -49,6 +52,7 @@ impl Draft {
                 source => Kind::Ssh(SshDraft::load(source, profiles)?),
             },
             picking: None,
+            commands: None,
             directory_changed: OnceCell::new(),
             command_changed: OnceCell::new(),
         }));
@@ -73,7 +77,35 @@ impl Draft {
         if form.picking.is_some() {
             return Ok(Outcome::Ignored);
         }
+        if let Some(picker) = &mut form.commands {
+            let (Kind::Ssh(ssh), Event::Saved(action)) = (&mut form.kind, event) else {
+                return Ok(Outcome::Ignored);
+            };
+            let mut fields = ssh.fields();
+            if picker.update(action, &mut fields)? {
+                ssh.command = fields.command;
+                form.commands = None;
+                // Remount both fields with fresh callbacks. A queued event from
+                // the previous view cannot replace the command just selected.
+                form.directory_changed.take();
+                form.command_changed.take();
+                self.ticket = Arc::new(());
+            }
+            return Ok(Outcome::Changed);
+        }
         match event {
+            Event::ChooseCommand => {
+                let Kind::Ssh(ssh) = &form.kind else {
+                    return Ok(Outcome::Ignored);
+                };
+                if !ssh.can_edit() {
+                    return Ok(Outcome::Ignored);
+                }
+                form.commands = Some(Box::new(startup_commands::OfflinePicker::open(
+                    ssh.fields(),
+                )?));
+                self.ticket = Arc::new(());
+            }
             Event::Directory(value) => {
                 let directory = match &mut form.kind {
                     Kind::Local(local) => &mut local.directory,
@@ -193,6 +225,11 @@ impl Form {
             Kind::Local(local) => return self.local_view(id, origin, local, status, context),
             Kind::Ssh(ssh) => ssh,
         };
+        if let Some(picker) = &self.commands {
+            return picker.view(&ssh.destination(), status, context, move |action| {
+                send(Event::Saved(action))
+            });
+        }
         let error = ssh.error();
         let ok = error.is_none() && ssh.changed();
         let message = if !status.is_empty() {
@@ -202,11 +239,10 @@ impl Form {
         } else if ssh.command.is_empty() && ssh.directory.is_empty() {
             "Use the SSH profile’s normal startup settings.".to_owned()
         } else {
-            let fields = StartupFields {
-                directory: ssh.directory.clone(),
-                command: ssh.command.clone(),
-            };
-            format!("On open · {}", review::visible_text(&fields.description()))
+            format!(
+                "On open · {}",
+                review::visible_text(&ssh.fields().description())
+            )
         };
         ScrollViewer::new().content(
             StackPanel::new().spacing(12.0).margin(24.0).max_width(610.0)
@@ -218,13 +254,23 @@ impl Form {
                     StackPanel::new().spacing(4.0).children((
                         TextBlock::new().text("Remote starting directory"),
                         TextBox::new().automation_name("Remote starting directory")
+                            .is_enabled(ssh.can_edit())
                             .placeholder_text("/home/me/project")
                             .text(&ssh.directory)
                             .on_text_changed(self.directory_changed.get_or_init(|| field(Event::Directory)).clone()),
                     )),
                     StackPanel::new().spacing(4.0).children((
-                        TextBlock::new().text("Remote startup command"),
+                        Grid::new().columns([GridLength::STAR, GridLength::Auto])
+                            .children((
+                                TextBlock::new().text("Remote startup command").vertical_alignment(VerticalAlignment::Center),
+                                Button::new().grid_column(1)
+                                    .automation_name("Choose saved startup command")
+                                    .is_enabled(ssh.can_edit())
+                                    .on_click(click(Event::ChooseCommand))
+                                    .content("Choose saved…"),
+                            )),
                         TextBox::new().automation_name("Remote startup command")
+                            .is_enabled(ssh.can_edit())
                             .placeholder_text("Leave blank for an interactive shell")
                             .accepts_return(true)
                             .height(86.0)

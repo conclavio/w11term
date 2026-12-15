@@ -8,6 +8,17 @@ pub(super) struct SshDraft {
 }
 
 impl SshDraft {
+    pub(super) fn can_edit(&self) -> bool {
+        self.reviewed.is_ok()
+    }
+
+    pub(super) fn fields(&self) -> StartupFields {
+        StartupFields {
+            directory: self.directory.clone(),
+            command: self.command.clone(),
+        }
+    }
+
     pub(super) fn load(source: &SavedSource, profiles: &Path) -> anyhow::Result<Self> {
         let (connection, launch) = parts(source);
         anyhow::ensure!(

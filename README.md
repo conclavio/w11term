@@ -1282,6 +1282,8 @@ To add a neighboring pane, select the pane to divide in **Edit panes** and use *
 
 For an ordinary SSH pane, choose **Startup…** next to the destination in **Edit panes**. Enter an absolute remote directory, a command, or both. A command with no directory uses the remote login directory. **Clear both** restores the profile defaults, including its starting directory. Review the destination and choose **Apply startup**, then **Apply pane changes** and save the layout. Editing never connects to the server. Commands run on restore and are stored in plain text in the workspace, so keep credentials out of them.
 
+**Choose saved…** searches the saved command library by name or command text. It copies the selected line into the draft for review, keeping the directory you entered. You can edit the copy without changing the library. If someone edits the saved command while the chooser is open, review it again before using it. Live shell history and its reported folders are available only from the connected pane’s startup editor.
+
 Startup settings stay bound to the SSH host, port, user and host-key alias. If the profile is missing or points to a different account, you can remove its old startup settings. Review the replacement destination before configuring a new command.
 
 For a local pane, **Startup…** lets you browse for a Windows folder or type an absolute drive path, including a project folder you plan to create later. Clear the field to remove the saved working directory. This keeps the saved executable and arguments intact and leaves the original profile alone. If WSL uses `--cd`, that argument still selects its Linux directory.
