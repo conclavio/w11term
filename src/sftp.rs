@@ -146,6 +146,17 @@ pub(crate) fn digest_hex(digest: Sha256) -> String {
         .collect()
 }
 
+pub(crate) async fn probe_account_home(opener: &SessionOpener) -> Result<String> {
+    let home = tokio::time::timeout(Duration::from_secs(12), async {
+        Engine::connect(opener).await?.dotfile_home().await
+    })
+    .await
+    .context("SFTP home lookup timed out")??;
+    // The profile editor trims user input. Never silently change a remote path.
+    ensure!(home.trim() == home, "The SFTP home ends in whitespace");
+    Ok(home)
+}
+
 pub(crate) async fn stage_diagnostic_download(
     opener: &SessionOpener,
     remote: &str,

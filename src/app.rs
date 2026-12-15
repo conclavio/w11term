@@ -1770,10 +1770,16 @@ pub enum Message {
     BrowseSavedProfiles(TabId, String),
     ProfileTestChanged(TabId),
     TestConnection(TabId),
+    CheckSftpHome(TabId, profile_dotfiles::account::Section),
     TestDetailsExpanded(TabId, bool),
     RevealProfileField(TabId, Arc<()>, profile_form::Reveal),
     CancelTest(TabId),
-    TestFinished(TabId, Arc<()>, profile_test::Outcome),
+    TestFinished(
+        TabId,
+        Arc<()>,
+        profile_test::Outcome,
+        Option<profile_dotfiles::account::CheckedHome>,
+    ),
     FolderAuthority,
     FolderShare(folder_shares::Action),
     FolderRevoke(TabId, u64, folder_revoke::Action),
@@ -9556,6 +9562,7 @@ impl Component for TerminalApp {
                 }
             }
             Message::TestConnection(id) => self.start_profile_test(id, context),
+            Message::CheckSftpHome(id, section) => self.check_profile_home(id, section, context),
             Message::TestDetailsExpanded(id, expanded) => {
                 if let Some(test) = self
                     .tabs
@@ -9582,13 +9589,14 @@ impl Component for TerminalApp {
                     state.running = None;
                 }
             }
-            Message::TestFinished(id, token, result) => {
-                if let Some(state) = self
-                    .tabs
-                    .get_mut(id)
-                    .and_then(|t| t.page.connection_test_mut())
+            Message::TestFinished(id, token, result, checked) => {
+                if let Some(tab) = self.tabs.get_mut(id)
+                    && let Some(state) = tab.page.connection_test_mut()
+                    && state.finish(&token, result)
                 {
-                    state.finish(&token, result);
+                    if let (Page::NewProfile(draft), Some(checked)) = (&mut tab.page, checked) {
+                        checked.fill(draft);
+                    }
                     self.refresh_open_commands();
                 }
             }

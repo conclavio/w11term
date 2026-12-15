@@ -10,7 +10,7 @@ pub struct Account {
 }
 
 #[derive(Clone, Copy)]
-pub(in crate::app) enum Section {
+pub enum Section {
     Dotfiles,
     Tools,
 }
@@ -78,6 +78,10 @@ pub(in crate::app) struct Offer<'a> {
 }
 
 impl Account {
+    pub(in crate::app) fn connected(&self) -> bool {
+        self.pane.is_some()
+    }
+
     pub(super) fn matches(&self, editor: &Editor) -> bool {
         self.accepts(&editor.fingerprint)
     }
@@ -138,6 +142,102 @@ impl Account {
                 else { "Fill the server key from the verified SSH login." })
                 .text_wrapping(TextWrapping::Wrap),
         ))))
+    }
+}
+
+pub struct CheckedHome {
+    pub section: Section,
+    pub fingerprint: String,
+    pub home: Result<String, String>,
+}
+
+impl Section {
+    fn can_check(self, draft: &ProfileDraft) -> bool {
+        match self {
+            Self::Dotfiles => {
+                draft.dotfiles.expanded
+                    && draft.dotfiles.setup_source.is_none()
+                    && draft.dotfiles.can_open_setup()
+                    && draft.dotfiles.home.trim().is_empty()
+            }
+            Self::Tools => draft.tool_bundle.can_check_home(),
+        }
+    }
+
+    pub(in crate::app) fn check_button(
+        self,
+        draft: &ProfileDraft,
+        id: TabId,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> Option<KeyedView> {
+        if !self.can_check(draft) {
+            return None;
+        }
+        let label = match self {
+            Self::Dotfiles => "Verify SSH account and home",
+            Self::Tools => "Verify SSH account and home for tools",
+        };
+        Some(KeyedView::new("verify-account", StackPanel::new().spacing(4.0).children((
+            Button::new()
+                .is_enabled(draft.save_blocker().is_none())
+                .on_click(ctx.callback(move |_| Message::CheckSftpHome(id, self)))
+                .content(label),
+            TextBlock::new().text("Sign in once to fill the server key and read the home directory over SFTP. No shell or file changes.")
+                .text_wrapping(TextWrapping::Wrap),
+        ))))
+    }
+
+    pub(in crate::app) fn begin_check(self, draft: &mut ProfileDraft) -> Option<String> {
+        if !self.can_check(draft) {
+            return None;
+        }
+        let fields = self.fields(draft);
+        *fields.feedback = None;
+        Some(fields.fingerprint.clone())
+    }
+}
+
+impl CheckedHome {
+    // Called only after the original test token has been accepted. Bundle
+    // fields can change independently of the login while a prompt is open.
+    pub(in crate::app) fn fill(self, draft: &mut ProfileDraft) {
+        let Some(Ok(verified)) = draft.test.result.as_ref() else {
+            return;
+        };
+        let peer = &verified.route.destination;
+        if !self.section.can_check(draft) || peer.host_key_alias != draft.host_key_alias() {
+            return;
+        }
+        let Ok(key) = profile_fingerprint(
+            draft,
+            (&peer.host, &peer.user, peer.port, &peer.key_fingerprint),
+        ) else {
+            return;
+        };
+        let fields = self.section.fields(draft);
+        if *fields.fingerprint != self.fingerprint {
+            return;
+        }
+        if !self.fingerprint.trim().is_empty() && self.fingerprint.trim() != key {
+            *fields.feedback = Some("The entered host key differs from this SSH login. Check the server identity before continuing.".into());
+            return;
+        }
+        *fields.issue = None;
+        *fields.fingerprint = key;
+        match self.home {
+            Ok(home) => {
+                *fields.home = home;
+                *fields.feedback = None;
+            }
+            Err(error) => {
+                *fields.feedback = Some(format!(
+                    "SSH login succeeded. Could not read the SFTP home. Enter it manually. {error}"
+                ));
+            }
+        }
+        if matches!(self.section, Section::Tools) {
+            draft.tool_bundle.invalidate_review();
+        }
     }
 }
 
@@ -381,6 +481,86 @@ impl Section {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn verified_home_respects_the_draft_and_never_grants_approval() {
+        const KEY: &str = "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+        let mut draft = ProfileDraft {
+            host: "build.test".into(),
+            user: "operator".into(),
+            port: "2222".into(),
+            ..Default::default()
+        };
+        draft.dotfiles.expanded = true;
+        draft.test.result = Some(Ok(crate::app::profile_test::Verified {
+            route: Arc::new(w11term::ssh::VerifiedSshRoute {
+                destination: w11term::ssh::VerifiedSshPeer {
+                    host: draft.host.clone(),
+                    user: draft.user.clone(),
+                    port: 2222,
+                    key_fingerprint: KEY.into(),
+                    authentication: w11term::ssh::VerifiedSshAuthentication::None,
+                    host_key_alias: None,
+                    initial_algorithms: None,
+                },
+                jump_hosts: vec![],
+            }),
+            timings: String::new(),
+        }));
+        let checked = || CheckedHome {
+            section: Section::Dotfiles,
+            fingerprint: String::new(),
+            home: Ok("/home/operator".into()),
+        };
+        assert_eq!(
+            Section::Dotfiles.begin_check(&mut draft),
+            Some(String::new())
+        );
+        draft.user = "edited".into();
+        checked().fill(&mut draft);
+        assert!(draft.dotfiles.home.is_empty() && draft.dotfiles.fingerprint.is_empty());
+        draft.user = "operator".into();
+        draft.dotfiles.home = "/manual".into();
+        checked().fill(&mut draft);
+        assert_eq!(draft.dotfiles.home, "/manual");
+        assert!(draft.dotfiles.fingerprint.is_empty());
+        draft.dotfiles.home.clear();
+        draft.dotfiles.fingerprint = "keep-this".into();
+        checked().fill(&mut draft);
+        assert_eq!(draft.dotfiles.fingerprint, "keep-this");
+        assert!(draft.dotfiles.home.is_empty());
+        CheckedHome {
+            fingerprint: "keep-this".into(),
+            ..checked()
+        }
+        .fill(&mut draft);
+        assert!(draft.dotfiles.error.as_deref().unwrap().contains("differs"));
+        draft.dotfiles.fingerprint.clear();
+        CheckedHome {
+            home: Err("missing subsystem".into()),
+            ..checked()
+        }
+        .fill(&mut draft);
+        assert_eq!(draft.dotfiles.fingerprint, KEY);
+        assert!(draft.dotfiles.home.is_empty());
+        assert!(
+            draft
+                .dotfiles
+                .error
+                .as_deref()
+                .unwrap()
+                .contains("missing subsystem")
+        );
+        CheckedHome {
+            fingerprint: KEY.into(),
+            ..checked()
+        }
+        .fill(&mut draft);
+        assert_eq!(draft.dotfiles.home, "/home/operator");
+        assert!(draft.dotfiles.error.is_none());
+        assert!(draft.dotfiles.approval().is_none());
+        assert!(draft.tool_bundle.approval().is_none());
+    }
 
     #[test]
     fn uses_one_canonical_absolute_home_only() {

@@ -92,6 +92,15 @@ impl Editor {
         self.reviewed = None;
     }
 
+    pub(super) fn can_check_home(&self) -> bool {
+        self.expanded
+            && self.home.trim().is_empty()
+            && self.work.is_none()
+            && self.lookup.is_none()
+            && self.starter.is_none()
+            && self.local.is_none()
+    }
+
     pub(super) fn reveal_issue(&self, token: &Arc<()>) -> Option<&ElementRef<TextBox>> {
         if !self.expanded || self.local.is_some() {
             return None;
@@ -422,20 +431,24 @@ impl Editor {
                 ),
             ),
         ]);
-        if self.expanded
-            && let Some(control) = app.dotfile_account(draft).and_then(|offer| {
-                offer.offer(
-                    account::Offer {
-                        section: Section::Tools,
-                        home: &self.home,
-                        fingerprint: &self.fingerprint,
-                        busy: !idle,
-                        looking_up: self.lookup.is_some(),
-                    },
-                    id,
-                    ctx,
-                )
-            })
+        let account = self.expanded.then(|| app.dotfile_account(draft)).flatten();
+        if let Some(control) = account.as_ref().and_then(|offer| {
+            offer.offer(
+                account::Offer {
+                    section: Section::Tools,
+                    home: &self.home,
+                    fingerprint: &self.fingerprint,
+                    busy: !idle,
+                    looking_up: self.lookup.is_some(),
+                },
+                id,
+                ctx,
+            )
+        }) {
+            fields.push(control);
+        }
+        if !account.is_some_and(|offer| offer.connected())
+            && let Some(control) = Section::Tools.check_button(draft, id, ctx)
         {
             fields.push(control);
         }

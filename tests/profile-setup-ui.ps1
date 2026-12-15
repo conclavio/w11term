@@ -32,6 +32,10 @@ function Set-Field([string]$Name, [string]$Text) {
         $field.SetValue($Text)
     }
 }
+function Get-DraftValue([string]$Name) {
+    $field = Find-Element $Name $edit
+    if ($field) { $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value }
+}
 function Wait-ProblemField([string]$Section, [string]$Name) {
     try {
         $null = Wait-Until "validation reveals '$Name'" {
@@ -512,6 +516,29 @@ try {
             throw 'Finding an unsaved profile opened a connection'
         }
     } finally { $listener.Stop() }
+
+    # Only "test" has a live pane on this host. The resumed "edited" draft
+    # already passed Test connection, which must not have looked up a home.
+    $original = [IO.File]::ReadAllText($profiles)
+    $verify = 'Verify SSH account and home'
+    Set-NativeExpansion 'SSH dotfiles' $true
+    $null = Wait-Until 'a tested draft without its own SSH pane offers account verification' {
+        (Find-Element "SSH login succeeded for edited@$($peer.host) on port $($peer.port).") -and
+            (Find-Element $verify $button) -and !(Find-Element 'Use connected SSH account' $button) -and
+            (Get-DraftValue 'Dotfiles host-key fingerprint') -ceq '' -and
+            (Get-DraftValue 'Remote SFTP home') -ceq ''
+    }
+    Click $verify
+    $null = Wait-Until 'verification fills the draft key and SFTP home without approving sync' {
+        $disable = Find-Element 'Disable dotfiles sync' $button
+        $disable -and !$disable.Current.IsEnabled -and !(Find-Element $verify $button) -and
+            (Get-DraftValue 'Dotfiles host-key fingerprint') -ceq $peer.host_key -and
+            (Get-DraftValue 'Remote SFTP home') -ceq '/home/edited' -and
+            (Get-DraftValue 'Dotfiles bundle') -ceq ''
+    }
+    if ([IO.File]::ReadAllText($profiles) -cne $original -or @((Control @('list')).sessions).Count -ne $sessions) {
+        throw 'Verifying the SSH account changed the profile catalog or opened a terminal'
+    }
 } finally {
     Close-FixtureApp $app
 }

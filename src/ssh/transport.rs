@@ -1088,10 +1088,39 @@ pub async fn test_connection_with_progress(
 /// Snapshot the verified peers of a successful login test. The snapshot owns
 /// no SSH channels, credential material or connection handles.
 pub async fn test_connection_route(
-    mut options: SshOptions,
+    options: SshOptions,
     prompts: Prompts,
     output: Option<&mpsc::Sender<Event>>,
 ) -> Result<Arc<super::VerifiedSshRoute>> {
+    let link = connect_for_test(options, prompts, output).await?;
+    Ok(link.verified_route())
+}
+
+/// Authenticate once and resolve the destination's SFTP home for profile setup.
+/// A failed home lookup leaves the verified SSH route available. No shell or
+/// profile automation runs, and the returned snapshot owns no live connection.
+pub async fn test_connection_home(
+    options: SshOptions,
+    prompts: Prompts,
+    output: Option<&mpsc::Sender<Event>>,
+) -> Result<(Arc<super::VerifiedSshRoute>, Result<String>)> {
+    let link = connect_for_test(options, prompts, output).await?;
+    report_connection_step(
+        output,
+        link.options(),
+        None,
+        ConnectionStep::OpeningSessionChannel,
+    )
+    .await?;
+    let home = crate::sftp::probe_account_home(link.session_opener()).await;
+    Ok((link.verified_route(), home))
+}
+
+async fn connect_for_test(
+    mut options: SshOptions,
+    prompts: Prompts,
+    output: Option<&mpsc::Sender<Event>>,
+) -> Result<ConnectionShare> {
     options.validate_route()?;
     // A draft vault reference may never be saved. Ask for the password as
     // usual, but don't create an orphaned Windows credential on a test run.
@@ -1103,8 +1132,7 @@ pub async fn test_connection_route(
     let mut credentials: Vec<_> = (0..=options.proxy_jump.len())
         .map(|_| EndpointCredentials::default())
         .collect();
-    let link = connect(&options, Some(&prompts), &mut credentials, None, output).await?;
-    Ok(link.verified_route())
+    connect(&options, Some(&prompts), &mut credentials, None, output).await
 }
 
 async fn connect(

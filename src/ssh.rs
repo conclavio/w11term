@@ -31,7 +31,7 @@ pub(crate) use sharing::{
 pub use sharing::{ConnectionShare, SshTransport, VerifiedSshPeer, VerifiedSshRoute};
 pub(crate) use transport::{AttemptStopped, Handler, run_with_sharing};
 pub use transport::{
-    Event, run, run_configured, test_connection, test_connection_route,
+    Event, run, run_configured, test_connection, test_connection_home, test_connection_route,
     test_connection_with_progress,
 };
 pub use triage::capture_job::CaptureStop;

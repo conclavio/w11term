@@ -1,9 +1,123 @@
 use super::*;
 use sha2::{Digest, Sha256};
+use tokio::time::timeout;
 use w11term::{
     options::DotfileSync,
+    prompts::Prompts,
     sftp::{DotfileBundle, DotfileShell, DotfileTarget, Operation},
+    ssh,
 };
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn profile_test_home_uses_one_verified_login_without_file_transfers() -> anyhow::Result<()> {
+    use ssh::ConnectionStep::*;
+
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (Source::Ssh(options), root, opens, server) =
+        fixture_counting_accepts(false, 1, accepted.clone()).await
+    else {
+        unreachable!()
+    };
+    let pin = options.host_key.clone().unwrap();
+    let transfer = root.path().join("transfer-trace");
+    fs::write(&transfer, [])?;
+    fs::write(
+        root.path().join("fixture-links.json"),
+        json!({".": ["unused", "/home/test user"]}).to_string(),
+    )?;
+    let prompts = Prompts::with_known_hosts(root.path().join("known_hosts"));
+    let (events, mut progress) = tokio::sync::mpsc::channel(8);
+    let (route, home) = timeout(
+        Duration::from_secs(20),
+        ssh::test_connection_home(options, prompts, Some(&events)),
+    )
+    .await??;
+    // Holding the result must not keep the login or its SFTP channel alive.
+    timeout(Duration::from_secs(5), server).await??;
+    assert_eq!(route.destination.key_fingerprint, pin);
+    assert_eq!(home?, "/home/test user");
+    assert_eq!(accepted.load(Ordering::Relaxed), 1);
+    assert_eq!(opens.load(Ordering::Relaxed), 1);
+    assert!(fs::read(transfer)?.is_empty());
+    for step in [
+        OpeningTcp,
+        KeyExchange,
+        Authenticating,
+        OpeningSessionChannel,
+    ] {
+        let ssh::Event::ConnectionProgress(update) = progress.try_recv()? else {
+            panic!("unexpected session activity during the SFTP home test");
+        };
+        assert_eq!(update.step, step);
+        assert_eq!(update.jump, None);
+    }
+    assert!(progress.try_recv().is_err());
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn profile_test_home_preserves_verified_route_on_sftp_errors() -> anyhow::Result<()> {
+    for (reject, path, expected) in [
+        (true, "/", "SFTP subsystem"),
+        (false, "/home/../bad", "invalid home directory"),
+        (false, "/home/test ", "whitespace"),
+    ] {
+        let (Source::Ssh(options), root, opens, server) = fixture_server(reject).await else {
+            unreachable!()
+        };
+        let pin = options.host_key.clone().unwrap();
+        fs::write(
+            root.path().join("fixture-links.json"),
+            json!({".": ["unused", path]}).to_string(),
+        )?;
+        let prompts = Prompts::with_known_hosts(root.path().join("known_hosts"));
+        let (route, home) = timeout(
+            Duration::from_secs(20),
+            ssh::test_connection_home(options, prompts, None),
+        )
+        .await??;
+        timeout(Duration::from_secs(5), server).await??;
+        assert_eq!(route.destination.key_fingerprint, pin);
+        let error = home.unwrap_err();
+        assert!(format!("{error:#}").contains(expected), "{error:#}");
+        assert_eq!(opens.load(Ordering::Relaxed), 1);
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn profile_test_home_stops_before_sftp_on_wrong_host_key() -> anyhow::Result<()> {
+    let (Source::Ssh(mut options), root, opens, server) = fixture_server(false).await else {
+        unreachable!()
+    };
+    options.host_key = Some(format!("SHA256:{}", "A".repeat(43)));
+    let prompts = Prompts::with_known_hosts(root.path().join("known_hosts"));
+    let result = timeout(
+        Duration::from_secs(10),
+        ssh::test_connection_home(options, prompts, None),
+    )
+    .await?;
+    assert!(result.is_err());
+    timeout(Duration::from_secs(5), server).await??;
+    assert_eq!(opens.load(Ordering::Relaxed), 0);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn profile_test_ordinary_logins_open_no_session_channels() -> anyhow::Result<()> {
+    let (Source::Ssh(options), root, opens, server) = fixture_connections(true, 2).await else {
+        unreachable!()
+    };
+    let prompts = Prompts::with_known_hosts(root.path().join("known_hosts"));
+    timeout(Duration::from_secs(15), async {
+        ssh::test_connection(options.clone(), prompts.clone()).await?;
+        ssh::test_connection_route(options, prompts, None).await
+    })
+    .await??;
+    timeout(Duration::from_secs(5), server).await??;
+    assert_eq!(opens.load(Ordering::Relaxed), 0);
+    Ok(())
+}
 
 fn bundle(shell: DotfileShell, zdotdir: Option<&str>) -> Operation {
     Operation::PreviewDotfiles {

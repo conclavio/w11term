@@ -2018,11 +2018,16 @@ async fn native_live_pane_scheme_preserves_remote_colors_input_and_profile() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "creates an SSH profile and discards a pending jump edit in the native editor"]
 async fn native_profile_setup_keeps_authentication_and_save_feedback_in_reach() {
-    let (Source::Ssh(ssh), remote, shells, server) = fixture_connections(false, 6).await else {
+    let (Source::Ssh(ssh), remote, channels, server) = fixture_connections(false, 7).await else {
         unreachable!()
     };
     let authenticated = remote.path().join("authenticated-users");
     fs::write(&authenticated, []).unwrap();
+    fs::write(
+        remote.path().join("fixture-links.json"),
+        br#"{".":[".","/home/edited"]}"#,
+    )
+    .unwrap();
     let trace = remote.path().join("workspace-exec.bin");
     fs::write(&trace, []).unwrap();
     let state = tempfile::tempdir().unwrap();
@@ -2031,13 +2036,16 @@ async fn native_profile_setup_keeps_authentication_and_save_feedback_in_reach() 
         w11term::workspace::SshStartup::new(&ssh, "/srv/Pilot's Work".into(), String::new())
             .unwrap();
     assert_eq!(fs::read_to_string(trace).unwrap(), startup.exec_request());
-    // New profile, real connection, unsaved edit and unsaved copy. Only the real
-    // connection gets a shell, and each draft uses its own username.
+    // Test the new profile, connect, test two drafts, then verify the first draft's home.
     assert_eq!(
         fs::read_to_string(authenticated).unwrap(),
-        "test\ntest\nedited\ncopied\n"
+        "test\ntest\nedited\ncopied\nedited\n"
     );
-    assert_eq!(shells.load(Ordering::Relaxed), 1);
+    assert_eq!(
+        channels.load(Ordering::Relaxed),
+        2,
+        "only the workspace command and explicit SFTP home lookup should open channels"
+    );
     server.abort();
 }
 

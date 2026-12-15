@@ -437,7 +437,15 @@ impl Editor {
                 "SHA256:… or leave blank to use a pinned profile key",
             ),
         ));
-        if let Some(control) = account.and_then(|offer| offer.control(self, id, ctx)) {
+        if let Some(control) = account
+            .as_ref()
+            .and_then(|offer| offer.control(self, id, ctx))
+        {
+            content.push(control);
+        }
+        if !account.is_some_and(|offer| offer.connected())
+            && let Some(control) = account::Section::Dotfiles.check_button(draft, id, ctx)
+        {
             content.push(control);
         }
         content.push(KeyedView::new(
