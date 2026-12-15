@@ -329,6 +329,13 @@ impl Editor {
             ToolBundlePreset::Custom(names) => Some(names),
             _ => None,
         };
+        let download = if self.starter.is_some() {
+            "Cancel tool download".into()
+        } else if custom.is_some() {
+            "Use selected tools".into()
+        } else {
+            format!("Use {}", self.preset.label())
+        };
         let mut fields = vec![
             KeyedView::new(
                 "bundle",
@@ -340,33 +347,46 @@ impl Editor {
                 ),
             ),
             KeyedView::new(
-                "browse",
-                Button::new()
-                    .is_enabled(idle)
-                    .on_click(send(Action::Browse))
-                    .content("Browse for tool bundle"),
-            ),
-            KeyedView::new(
-                "create",
-                Button::new()
-                    .is_enabled(idle)
-                    .on_click(send(Action::Local(local_bundle::Action::Open)))
-                    .content("Create bundle from local tools"),
-            ),
-            KeyedView::new(
-                "revise",
-                Button::new()
-                    .is_enabled(idle && !self.bundle.trim().is_empty())
-                    .on_click(send(Action::Local(local_bundle::Action::Revise)))
-                    .content("Revise selected tool bundle"),
+                "bundle-actions",
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(6.0)
+                    .children((
+                        profile_field::bundle_button(
+                            app,
+                            "Browse for tool bundle",
+                            "Browse…",
+                            "\u{e8e5}",
+                            idle,
+                            send(Action::Browse),
+                        ),
+                        profile_field::bundle_button(
+                            app,
+                            "Create bundle from local tools",
+                            "Create…",
+                            "\u{e710}",
+                            idle,
+                            send(Action::Local(local_bundle::Action::Open)),
+                        ),
+                        profile_field::bundle_button(
+                            app,
+                            "Revise selected tool bundle",
+                            "Revise…",
+                            "\u{e70f}",
+                            idle && !self.bundle.trim().is_empty(),
+                            send(Action::Local(local_bundle::Action::Revise)),
+                        ),
+                    )),
             ),
             KeyedView::new(
                 "builtin",
-                StackPanel::new()
-                    .orientation(Orientation::Horizontal)
-                    .spacing(8.0)
+                Grid::new()
+                    .columns([GridLength::STAR, GridLength::Auto])
+                    .column_spacing(8.0)
                     .children((
                         ComboBox::new()
+                            .min_width(0.0)
+                            .horizontal_alignment(HorizontalAlignment::Stretch)
                             .automation_name("Built-in Linux tool bundle")
                             .is_enabled(idle)
                             .items_source(ToolBundlePreset::LABELS)
@@ -375,6 +395,8 @@ impl Editor {
                                 Message::ProfileTools(id, Action::Preset(index))
                             })),
                         Button::new()
+                            .grid_column(1)
+                            .automation_name(&download)
                             .is_enabled(
                                 self.work.is_none()
                                     && self.lookup.is_none()
@@ -382,12 +404,11 @@ impl Editor {
                             )
                             .on_click(send(Action::Starter))
                             .content(if self.starter.is_some() {
-                                "Cancel tool download".into()
-                            } else if custom.is_some() {
-                                "Use selected tools".into()
+                                "Cancel"
                             } else {
-                                format!("Use {}", self.preset.label())
-                            }),
+                                "Download"
+                            })
+                            .tooltip_with(title_tools::below(download)),
                     )),
             ),
         ];

@@ -1,6 +1,38 @@
 //! Shared account and bundle fields for SSH dotfiles and tools.
 use super::*;
 
+/// Shared profile bundle toolbar. Space is measured in logical pixels
+/// after accounting for a review open next to the editor.
+pub(super) fn bundle_button(
+    app: &TerminalApp,
+    name: &'static str,
+    caption: &'static str,
+    glyph: &'static str,
+    enabled: bool,
+    click: Callback<()>,
+) -> View {
+    let mut available = app.workspace_width();
+    if app.command_reference.open {
+        available -= app.reference_width();
+    }
+    if !caption.is_empty() && available >= 440.0 {
+        Button::new()
+            .automation_name(name)
+            .is_enabled(enabled)
+            .on_click(click)
+            .content(caption)
+            .tooltip_with(title_tools::below(name))
+    } else {
+        title_tools::button(name)
+            .width(34.0)
+            .height(34.0)
+            .is_enabled(enabled)
+            .on_click(click)
+            .content(FontIcon::new().glyph(glyph))
+            .tooltip_with(title_tools::below(name))
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Field {
     Bundle,

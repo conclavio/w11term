@@ -547,12 +547,6 @@ impl Editor {
     }
 
     fn bundle_toolbar(&self, id: TabId, app: &TerminalApp, ctx: &ViewContext<TerminalApp>) -> View {
-        let width = app.workspace_width();
-        let available = if app.command_reference.open {
-            width - app.reference_width()
-        } else {
-            width
-        };
         let can_edit = self.can_compose();
         let selected = can_edit && !self.bundle.trim().is_empty();
         let button = |name: &'static str,
@@ -561,22 +555,7 @@ impl Editor {
                       enabled: bool,
                       action: Action| {
             let click = ctx.callback(move |_| Message::ProfileDotfiles(id, action.clone()));
-            if !caption.is_empty() && available >= 440.0 {
-                Button::new()
-                    .automation_name(name)
-                    .is_enabled(enabled)
-                    .on_click(click)
-                    .content(caption)
-                    .tooltip_with(title_tools::below(name))
-            } else {
-                title_tools::button(name)
-                    .width(34.0)
-                    .height(34.0)
-                    .is_enabled(enabled)
-                    .on_click(click)
-                    .content(FontIcon::new().glyph(glyph))
-                    .tooltip_with(title_tools::below(name))
-            }
+            profile_field::bundle_button(app, name, caption, glyph, enabled, click)
         };
         Grid::new()
             .columns([GridLength::STAR, GridLength::Auto])

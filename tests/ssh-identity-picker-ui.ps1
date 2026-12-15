@@ -122,9 +122,9 @@ function Pick-LinuxExecutable([string]$Action, [string]$Name) {
     }
     $null = Wait-Until "accept '$Name' in the native picker" { [FixtureDialog]::ClickButton($dialog, 1) }
 }
-function Wait-DotfileControl([string]$Name, [System.Windows.Automation.ControlType]$Type) {
+function Wait-ProfileControl([string]$Name, [System.Windows.Automation.ControlType]$Type) {
     $search = @{ scroll = $null }
-    Wait-Until "visible dotfile control '$Name'" {
+    Wait-Until "visible profile control '$Name'" {
         $control = Find-Element $Name $Type
         if ($control -and $control.Current.IsEnabled) {
             if (!$control.Current.IsOffscreen) { return $control }
@@ -132,9 +132,55 @@ function Wait-DotfileControl([string]$Name, [System.Windows.Automation.ControlTy
         }
     }
 }
+function Assert-ToolBundleRows {
+    # Use the editor's actual bounds at this DPI. The manifest can scroll out
+    # of view while the second row is being revealed in a short window.
+    $field = (Wait-ProfileControl 'Tool bundle manifest' $edit).Current.BoundingRectangle
+    $rows = @(
+        [ordered]@{
+            'Browse for tool bundle' = $button
+            'Create bundle from local tools' = $button
+            'Revise selected tool bundle' = $button
+        }
+        [ordered]@{
+            'Built-in Linux tool bundle' = [System.Windows.Automation.ControlType]::ComboBox
+            'Use Linux essentials' = $button
+        }
+    )
+    $search = @{ scroll = $null }
+    $null = Wait-Until 'two non-overlapping tool rows fit within the manifest field width' {
+        try {
+            $above = [double]::NegativeInfinity
+            foreach ($row in $rows) {
+                $previous = $null
+                $bottom = $above
+                foreach ($name in $row.Keys) {
+                    $item = Find-Element $name $row[$name]
+                    if (!$item -or !$item.Current.IsEnabled) { return }
+                    if ($item.Current.IsOffscreen) {
+                        Move-NativeControlIntoView $item $search
+                        return
+                    }
+                    $box = $item.Current.BoundingRectangle
+                    if ($box.Width -le 0 -or $box.Height -le 0 -or $box.Top -lt $above -or
+                        $box.Left -lt ($field.Left - 2) -or $box.Right -gt ($field.Right + 2)) { return }
+                    if ($previous -and ($box.Left -lt $previous.Right -or
+                        $box.Top -ge $previous.Bottom -or $box.Bottom -le $previous.Top)) { return }
+                    $previous = $box
+                    $bottom = [Math]::Max($bottom, $box.Bottom)
+                }
+                $above = $bottom
+            }
+            return $true
+        } catch {
+            if (!(Test-RetiredNativeProvider $_)) { throw }
+            $search.scroll = $null
+        }
+    }
+}
 function Assert-DotfileIssue([string]$Name, [string]$Hint) {
     # Start with the approval action in view. From this point the app owns focus and scrolling.
-    Invoke-Button (Wait-DotfileControl 'Approve dotfiles sync' $button)
+    Invoke-Button (Wait-ProfileControl 'Approve dotfiles sync' $button)
     $null = Wait-Until "approval explains the problem with '$Name'" { Find-Element $Hint }
     $null = Wait-Until "approval scrolls '$Name' into view" { Find-Element $Name $edit -Visible }
     $null = Wait-Until "approval focuses '$Name'" {
@@ -147,10 +193,10 @@ function Assert-DotfileIssue([string]$Name, [string]$Hint) {
     }
 }
 function Dotfile-Fragment([string]$Name) {
-    (Wait-DotfileControl $Name $edit).GetCurrentPattern($value).Current.Value -replace '\r\n?', "`n"
+    (Wait-ProfileControl $Name $edit).GetCurrentPattern($value).Current.Value -replace '\r\n?', "`n"
 }
 function Set-DotfileFragment([string]$Name, [string]$Text) {
-    $field = Wait-DotfileControl $Name $edit
+    $field = Wait-ProfileControl $Name $edit
     $field.SetFocus()
     $field.GetCurrentPattern($value).SetValue($Text.Replace("`n", "`r"))
     $null = Wait-Until "the multiline dotfile fragment '$Name' is retained" { (Dotfile-Fragment $Name) -ceq $Text }
@@ -200,7 +246,7 @@ function Add-ShellSetup([string]$Mode) {
     Invoke-Button (Get-DotfileMenuAction 'Add shell setup' $Mode)
 }
 function Save-DotfilesBundle([string]$Action, [string]$Path) {
-    Invoke-Button (Wait-DotfileControl $Action $button)
+    Invoke-Button (Wait-ProfileControl $Action $button)
     $dialog = Wait-Until 'owned dotfiles bundle save dialog' { Find-OwnedDialog 'Save new dotfiles bundle' }
     $null = Wait-Until "enter a draft filename for '$Action'" {
         [FixtureDialog]::SetCommonDialogFilename($dialog, "$Path.draft")
@@ -299,7 +345,7 @@ try {
             $dotfiles.home -ceq '/home/test' -and $dotfiles.fingerprint -ceq $fingerprint -and
             [FixtureDialog]::SameFile($bundle, $dotfiles.bundle)
     }
-    Invoke-Button (Wait-DotfileControl 'Create dotfiles bundle' $button)
+    Invoke-Button (Wait-ProfileControl 'Create dotfiles bundle' $button)
     $shared = "export EDITOR=vi`nexport PAGER=less"
     $bash = "PS1='fleet> '`nalias ll='ls -l'"
     $zsh = "PROMPT='fleet%# '`nsetopt autocd"
@@ -322,7 +368,7 @@ try {
         $initial.bash -cne $bash -or $initial.zsh -cne $zsh -or $initial.fish -cne $fishDirectory) {
         throw 'The authored dotfiles did not preserve the original fragments and added Fish setup'
     }
-    Invoke-Button (Wait-DotfileControl 'Revise selected dotfiles bundle' $button)
+    Invoke-Button (Wait-ProfileControl 'Revise selected dotfiles bundle' $button)
     if ((Dotfile-Fragment 'Bash startup fragment') -cne $bash -or
         (Dotfile-Fragment 'Zsh startup fragment') -cne $zsh) {
         throw 'The revision editor did not load the complete multiline fragments'
@@ -373,7 +419,7 @@ try {
         ![FixtureDialog]::SameFile($bundle, $approved)) {
         throw 'Revising a bundle changed its source, another fragment, or the saved approval'
     }
-    Invoke-Button (Wait-DotfileControl 'Approve dotfiles sync' $button)
+    Invoke-Button (Wait-ProfileControl 'Approve dotfiles sync' $button)
     $null = Wait-Until 'the revision has been approved' { Find-Element $approval }
     Click 'Save profile changes'
     $null = Wait-Until 'the saved profile uses the approved revision' {
@@ -417,6 +463,7 @@ try {
         $field = Find-Element 'Tool bundle manifest' $edit
         if ($field) { [FixtureDialog]::SameFile($toolBundle, $field.GetCurrentPattern($value).Current.Value) }
     }
+    Assert-ToolBundleRows
     $example = Join-Path $PSScriptRoot '../examples/tool-bundles/essentials.json'
     $starterDigest = File-Sha256 $example
     $starterDirectory = Join-Path $env:W11TERM_DATA_DIR "tools/bundles/$starterDigest"
