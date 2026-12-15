@@ -342,6 +342,7 @@ pub enum CommandId {
     SaveLiveProfile(live_profile::Kind, Option<clipboard_paste::Origin>),
     CopySshAddress(Option<clipboard_paste::Origin>),
     CopySshRoute(ssh_report::Target),
+    SshSetupStatus(command_reference::ToolPane),
     SetupSshProfile(
         clipboard_paste::Origin,
         command_history::SetupAccount,
@@ -1410,6 +1411,14 @@ impl TerminalApp {
                 enabled: true,
             });
         }
+        if let Some(target) = self.ssh_setup_target() {
+            rows.push(Row {
+                id: CommandId::SshSetupStatus(target),
+                label: command_reference::setup_status::LABEL.into(),
+                chord: String::new(),
+                enabled: !self.command_reference.has_work(),
+            });
+        }
         if let Some(origin) = origin
             && let Some(account) = self.setup_account(command_reference::ToolPane {
                 pane: origin.pane,
@@ -2199,6 +2208,9 @@ impl TerminalApp {
             CommandId::SaveLiveProfile(kind, origin) => live_profile::open(kind, origin),
             CommandId::CopySshAddress(origin) => return self.copy_ssh_address(origin),
             CommandId::CopySshRoute(target) => return self.copy_ssh_route(target),
+            CommandId::SshSetupStatus(target) => {
+                Message::CommandReference(command_reference::Action::SetupStatus(target))
+            }
             CommandId::SetupSshProfile(origin, account, section) => {
                 if self.paste_origin() == Some(origin) {
                     let target = command_reference::ToolPane {

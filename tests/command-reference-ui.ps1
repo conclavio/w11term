@@ -227,13 +227,19 @@ try {
         (Find-Element 'mdd') -and (Find-Element "Linux${dot}w11term manual") -and
             (Find-Element '/.local/bin/mdd') -and !(Find-Element '/.local/bin/rg')
     }
-    Click 'Install SSH tools'
+    $hyperlink = [System.Windows.Automation.ControlType]::Hyperlink
+    $null = Wait-ProfileControl 'SSH setup status' $hyperlink -Invoke
+    $null = Wait-Until 'setup separates installed commands from PATH conflicts' {
+        (Find-Element $loginSummary) -and (Find-Element 'Managed PATH skipped') -and
+            (Find-Element 'Resolve the managed PATH conflict at /.bashrc') -and
+            (Find-Element 'Review PATH repair' $hyperlink)
+    }
+    $null = Wait-ProfileControl 'Review PATH repair' $hyperlink -Invoke
     $null = Wait-Until 'configured profile manifest offered' { Find-Element (Join-Path $State 'fleet.json') }
     $null = Wait-Until 'tool installation and blocked PATH are reported separately' {
         (Find-Element $loginSummary) -and (Find-Element 'Managed PATH skipped') -and
             (Find-Element 'Resolve the managed PATH conflict at /.bashrc')
     }
-    Click 'Review PATH repair'
     $null = Wait-Until 'reviewed repair identifies the edited startup block' {
         (Find-Element "Replace managed block in${dot}/.bashrc") -and
             (Find-Element 'The repaired PATH applies to new shells.')

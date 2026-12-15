@@ -84,6 +84,7 @@ impl Row {
             CommandId::SaveLiveProfile(live_profile::Kind::Local, _) => "save_local_profile",
             CommandId::CopySshAddress(_) => "copy_ssh_address",
             CommandId::CopySshRoute(_) => "copy_verified_ssh_route",
+            CommandId::SshSetupStatus(_) => "ssh_setup_status",
             CommandId::SetupSshProfile(_, _, profile_dotfiles::account::Section::Tools) => {
                 "setup_ssh_tools"
             }

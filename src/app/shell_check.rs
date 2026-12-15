@@ -27,7 +27,7 @@ enum Progress {
     Recorded(CommandLink),
 }
 
-fn recorded(entry: &CompletedCommand) -> bool {
+pub(super) fn recorded(entry: &CompletedCommand) -> bool {
     entry.start_token.is_some()
         && entry
             .command

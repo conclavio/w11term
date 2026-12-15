@@ -10,7 +10,7 @@ use w11term::sftp::{
 
 mod download;
 mod history;
-mod path_repair;
+pub(super) mod path_repair;
 
 pub enum Action {
     Open(ToolPane, Option<String>),
@@ -305,11 +305,7 @@ impl Installer {
                     .text_wrapping(TextWrapping::Wrap),
             ));
             if let Some(path) = report.path {
-                let status = match path {
-                    ToolPathSyncStatus::Updated => "Managed PATH updated",
-                    ToolPathSyncStatus::Current => "Managed PATH already current",
-                    ToolPathSyncStatus::Skipped => "Managed PATH skipped",
-                };
+                let status = setup_status::path_label(path);
                 fields.push(KeyedView::new(
                     "tool-login-path",
                     TextBlock::new().text(status),

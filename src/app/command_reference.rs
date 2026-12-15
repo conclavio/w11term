@@ -17,6 +17,7 @@ mod example;
 mod private_page;
 mod related;
 mod saved_pages;
+pub(super) mod setup_status;
 mod tool_install;
 mod tool_removal;
 
@@ -27,6 +28,8 @@ pub(super) const SELECTION: &str = "Look up selected command";
 
 pub enum Action {
     Open,
+    SetupStatus(ToolPane),
+    SetupRequest(ToolPane, setup_status::Request),
     Selection(Option<clipboard_paste::Origin>),
     Close,
     Query(String),
@@ -51,7 +54,7 @@ pub enum Action {
     Dotfiles(dotfiles::Action),
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ToolPane {
     pub(super) pane: u64,
     pub(super) generation: u64,
@@ -127,6 +130,7 @@ struct ControlLookup {
 #[derive(Default)]
 pub(super) struct Panel {
     pub(super) open: bool,
+    setup_status: bool,
     loading: bool,
     library: Option<Loaded>,
     error: Option<String>,
@@ -202,6 +206,9 @@ fn fuzzy_results(library: &catalog::Catalog, text: &str, preferred: Platform) ->
 
 impl Panel {
     pub(super) fn back_message(&self) -> Option<Message> {
+        if self.setup_status {
+            return Some(Message::CommandReference(Action::Open));
+        }
         if let Some(installer) = &self.dotfiles {
             return installer
                 .can_return_to_profile()
@@ -225,6 +232,7 @@ impl Panel {
     }
 
     pub(super) fn close(&mut self) {
+        self.setup_status = false;
         self.cancel_control_lookup();
         if let Some(installer) = &mut self.tool_install {
             installer.cancel_download(None);
@@ -262,7 +270,8 @@ impl Panel {
     }
 
     pub(super) fn subpanel_open(&self) -> bool {
-        self.private_page.is_some()
+        self.setup_status
+            || self.private_page.is_some()
             || self.tool_install.is_some()
             || self.tool_removal.is_some()
             || self.dotfiles.is_some()
@@ -560,6 +569,12 @@ impl Panel {
             pieces.push(KeyedView::new(
                 "installed-tools",
                 StackPanel::new().spacing(6.0).children((
+                    HyperlinkButton::new()
+                        .is_enabled(!self.has_work())
+                        .on_click(ctx.callback(move |_| {
+                            Message::CommandReference(Action::SetupStatus(target))
+                        }))
+                        .content(setup_status::LABEL),
                     Button::new()
                         .is_enabled(lookup.is_none_or(|lookup| lookup.result.is_some()))
                         .on_click(ctx.callback(move |_| {
@@ -1189,7 +1204,11 @@ impl TerminalApp {
         ctx: &mut ViewContext<Self>,
     ) -> View {
         let width = self.reference_width();
-        let tools = self.reference_tool_target();
+        let tools = if self.command_reference.setup_status {
+            None
+        } else {
+            self.reference_tool_target()
+        };
         let tool_sync =
             tools.and_then(|(target, session)| session.events.tool_bundle_sync(target.generation));
         let dotfile_sync =
@@ -1204,7 +1223,9 @@ impl TerminalApp {
                         .automation_id(self.sidebar_focus_id("reference"))
                         .grid_column(1)
                         .background(Color::rgb(35, 35, 35))
-                        .content(
+                        .content(if self.command_reference.setup_status {
+                            self.ssh_setup_view(ctx)
+                        } else {
                             self.command_reference.view(
                                 self.reference_platform(),
                                 self.manual_review_target()
@@ -1220,8 +1241,8 @@ impl TerminalApp {
                                 tool_sync.as_deref(),
                                 dotfile_sync.as_deref(),
                                 ctx,
-                            ),
-                        ),
+                            )
+                        }),
                 ),
             ])
     }
@@ -1319,6 +1340,23 @@ impl TerminalApp {
         action: Action,
         ctx: &ComponentContext<Self>,
     ) {
+        match action {
+            Action::SetupRequest(target, request) => {
+                return self.ssh_setup_request(target, request, ctx);
+            }
+            Action::SetupStatus(target) => {
+                if self.ssh_setup_target() == Some(target) && !self.command_reference.has_work() {
+                    self.set_diagnostics_drawer(None);
+                    let panel = &mut self.command_reference;
+                    panel.cancel_control_lookup();
+                    panel.open = true;
+                    panel.setup_status = true;
+                }
+                return;
+            }
+            Action::Open => self.command_reference.setup_status = false,
+            _ => {}
+        }
         if matches!(action, Action::Selection(_)) && self.command_reference.has_work() {
             return;
         }
@@ -1338,6 +1376,7 @@ impl TerminalApp {
         let owner = self.keyboard.hwnd().map(|window| window.0 as usize);
         let panel = &mut self.command_reference;
         match action {
+            Action::SetupStatus(_) | Action::SetupRequest(..) => unreachable!("handled above"),
             Action::Open | Action::Selection(_) => {
                 panel.cancel_control_lookup();
                 let was_open = panel.open;
