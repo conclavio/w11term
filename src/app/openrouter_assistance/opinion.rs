@@ -26,7 +26,7 @@ fn event(id: TabId, action: Action) -> Message {
 fn response_label(reply: &Reply) -> String {
     reply.model.as_deref().map_or_else(
         || "Model response".into(),
-        |model| format!("Response from {}", display_safe(model)),
+        |model| format!("Response from {}", approval_text_preview(model, 96)),
     )
 }
 
@@ -330,6 +330,19 @@ mod tests {
             model: None,
             usage: None,
         }
+    }
+
+    #[test]
+    fn model_headings_bound_and_escape_reported_labels() {
+        let mut answer = reply("answer");
+        assert_eq!(response_label(&answer), "Model response");
+        answer.model = Some("model\u{200b}name".into());
+        assert_eq!(response_label(&answer), r"Response from model\u{200b}name");
+        answer.model = Some("雪".repeat(120));
+        assert_eq!(
+            response_label(&answer),
+            format!("Response from {}…", "雪".repeat(95))
+        );
     }
 
     fn page() -> PageState {

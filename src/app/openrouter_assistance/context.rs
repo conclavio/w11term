@@ -124,7 +124,7 @@ impl PageState {
     }
 }
 
-fn input_bytes(text: &str) -> usize {
+pub(super) fn input_bytes(text: &str) -> usize {
     // Review converts CRLF and single CR to LF. Saved exchanges are already
     // in their outbound form, including any newlines in the model reply.
     text.len() - text.matches("\r\n").count()

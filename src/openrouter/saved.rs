@@ -229,6 +229,11 @@ fn validate(items: &[Entry]) -> Result<()> {
                         .as_ref()
                         .is_none_or(|a| a.len() <= MAX_INPUT && !a.trim().is_empty())
                     && !turn.reply.text.trim().is_empty()
+                    && turn
+                        .reply
+                        .model
+                        .as_deref()
+                        .is_none_or(super::webui::Upload::includes_model)
                     && turn.reply.text.len() <= 1024 * 1024,
                 "Invalid saved analysis turn"
             );
@@ -517,6 +522,26 @@ mod tests {
         assert!(insert(&path, "Second".into(), sample()).is_err());
         assert_eq!(std::fs::read(&path)?, contents);
         Ok(())
+    }
+
+    #[test]
+    fn reject_invalid_model_metadata_on_save_and_salvage_legacy_answers_on_load() {
+        let mut entry = Entry {
+            id: 1,
+            title: "t".into(),
+            saved_at: 0,
+            transcript: sample(),
+        };
+        for label in ["é".repeat(129), "untrusted\rlabel".into(), String::new()] {
+            entry.transcript.turns[0].reply.model = Some(label);
+            assert!(validate(std::slice::from_ref(&entry)).is_err());
+            let restored: Entry =
+                serde_json::from_value(serde_json::to_value(&entry).unwrap()).unwrap();
+            let reply = &restored.transcript.turns[0].reply;
+            assert_eq!(reply.text, "**First reply**");
+            assert!(reply.model.is_none());
+            assert!(validate(&[restored]).is_ok());
+        }
     }
 
     #[test]

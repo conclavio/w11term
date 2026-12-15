@@ -23,6 +23,7 @@ pub(super) struct Response {
 
 #[derive(Deserialize)]
 struct Chunk {
+    #[serde(default, deserialize_with = "super::reply_model")]
     model: Option<String>,
     usage: Option<Usage>,
     error: Option<IgnoredAny>,
@@ -189,6 +190,27 @@ mod tests {
         let mut reply = Response::default();
         reply.push(bytes, &mut |_| {})?;
         reply.finish()
+    }
+
+    #[test]
+    fn optional_model_names_have_identical_bounds_for_json_and_streams() {
+        for (model, valid) in [
+            ("vendor/model".to_owned(), true),
+            ("é".repeat(128), true),
+            ("é".repeat(129), false),
+            ("vendor\nmodel".to_owned(), false),
+            (String::new(), false),
+        ] {
+            let json =
+                serde_json::json!({"model": model, "choices": [{"message": {"content": "Hello"}}]});
+            let chunk =
+                serde_json::json!({"model": model, "choices": [{"delta": {"content":"Hello"}}]});
+            for body in [json.to_string(), format!("data: {chunk}\n\n{STOP}{DONE}")] {
+                let answer = read(body.as_bytes()).unwrap();
+                assert_eq!(answer.text, "Hello");
+                assert_eq!(answer.model.as_deref(), valid.then_some(model.as_str()));
+            }
+        }
     }
 
     #[test]

@@ -297,6 +297,19 @@ mod tests {
     }
 
     #[test]
+    fn chat_scrubs_addresses_in_colon_prefixed_and_tagged_model_ids() {
+        for label in ["local:1:192.0.2.10", "2001:db8::42:latest", "host-fe80::1"] {
+            let mut data = page().completed().unwrap();
+            data.turns[0].reply.model = Some(label.into());
+            let mut title = "test".to_owned();
+            assert_eq!(chat_addresses(&title, &data), 4);
+            mask_chat(&mut title, &mut data).unwrap();
+            assert!(data.turns[0].reply.model.is_none());
+            assert_eq!(chat_addresses(&title, &data), 0);
+        }
+    }
+
+    #[test]
     fn chat_scan_counts_only_exportable_model_labels_and_keeps_safe_ids() {
         let mut data = page().completed().unwrap();
         data.turns[0].reply.model = Some("ignored\n192.0.2.9".into());

@@ -924,13 +924,21 @@ pub struct Usage {
 pub struct Reply {
     pub truncated: bool,
     pub text: String,
+    #[serde(default, deserialize_with = "reply_model")]
     pub model: Option<String>,
     pub usage: Option<Usage>,
+}
+
+// The reported name is optional metadata. Discard an unusable label without
+// losing the answer or preventing access to an older saved conversation.
+fn reply_model<'de, D: Deserializer<'de>>(input: D) -> Result<Option<String>, D::Error> {
+    Ok(Option::<String>::deserialize(input)?.filter(|label| webui::Upload::includes_model(label)))
 }
 
 fn parse_reply(bytes: &[u8]) -> Result<Reply> {
     #[derive(Deserialize)]
     struct Response {
+        #[serde(default, deserialize_with = "reply_model")]
         model: Option<String>,
         usage: Option<Usage>,
         choices: Vec<Choice>,

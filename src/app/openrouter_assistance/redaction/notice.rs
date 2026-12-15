@@ -116,6 +116,16 @@ mod tests {
     }
 
     #[test]
+    fn exposure_count_and_mask_share_the_same_log_and_range_boundaries() {
+        let evidence = "tcp:443:192.0.2.1-192.0.2.2 host-2001:db8::1: link down";
+        let request = review(evidence);
+        assert_eq!(Notice::scan(&request, false).draft, 3);
+        let masked = addresses::Aliases::default().mask(evidence).unwrap();
+        assert_eq!(masked.as_str(), "tcp:443:ip-1-ip-2 host-ip-3: link down");
+        assert_eq!(Notice::scan(&review(&masked), false).draft, 0);
+    }
+
+    #[test]
     fn history_and_comparisons_report_only_addresses_in_the_reviewed_path() {
         let quote = Attachment::WebChat {
             web_chat: "192.0.2.4:221".into(),

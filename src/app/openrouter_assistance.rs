@@ -3563,21 +3563,36 @@ pub(super) fn clip(text: &str, bytes: usize) -> &str {
 }
 
 pub(super) fn display_safe(text: &str) -> String {
-    text.chars().fold(String::new(), |mut buffer, c| {
-        if (c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
-            || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-        {
-            buffer.extend(c.escape_default());
-        } else {
-            buffer.push(c);
-        }
-        buffer
-    })
+    w11term::diagnostic_text::approval_reply_text(text)
 }
 
 #[cfg(test)]
 mod conversation_tests {
     use super::*;
+
+    #[test]
+    fn model_text_and_copies_reveal_invisible_characters_without_reescaping() {
+        let plain = "雪 🙂\r\n\tC:\\example\\file\n";
+        assert_eq!(display_safe(plain), plain);
+        for c in [
+            '\0',
+            '\u{1b}',
+            '\u{ad}',
+            '\u{200b}',
+            '\u{2028}',
+            '\u{2029}',
+            '\u{202e}',
+            '\u{2060}',
+            '\u{fe0f}',
+            '\u{e0000}',
+            '\u{e0061}',
+            '\u{e007f}',
+        ] {
+            let shown = display_safe(&format!("before{c}after"));
+            assert_eq!(shown, format!("before{}after", c.escape_default()));
+            assert_eq!(display_safe(&shown), shown);
+        }
+    }
 
     #[test]
     fn preview_tracks_recent_lines_without_splitting_utf8() {

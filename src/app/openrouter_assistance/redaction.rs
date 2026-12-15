@@ -30,6 +30,10 @@ enum Field {
 
 type Changes = Vec<(Field, Zeroizing<String>)>;
 
+fn fits_input(text: &str) -> bool {
+    text.len() <= openrouter::MAX_INPUT * 2 && context::input_bytes(text) <= openrouter::MAX_INPUT
+}
+
 impl Field {
     fn label(self) -> &'static str {
         match self {
@@ -201,23 +205,26 @@ impl Editor {
         let mut total = 0;
         let mut changes = Vec::new();
         for (field, text) in inputs {
-            if text.len() > openrouter::MAX_INPUT {
+            if !fits_input(text) {
                 return Err("Shorten each field to 16 KiB before redacting.");
             }
             let count = text.matches(self.find.as_str()).count();
             if count == 0 {
                 continue;
             }
-            // Validate per field before allocating. Matching never crosses
-            // field boundaries, even for a multi-line replacement.
+            // CRLF can occupy two editor bytes per outbound byte. Cap the
+            // allocation first, then count the exact CRLF pairs in the result
+            // (including pairs split or joined at a replacement boundary).
             let retained = text.len() - self.find.len() * count;
-            if replacement.len() > (openrouter::MAX_INPUT - retained) / count {
-                return Err("This would exceed 16 KiB in one field. Use a shorter replacement.");
+            let oversized = "This would exceed 16 KiB in one field. Use a shorter replacement.";
+            if replacement.len() > (openrouter::MAX_INPUT * 2 - retained) / count {
+                return Err(oversized);
             }
-            changes.push((
-                field,
-                Zeroizing::new(text.replace(self.find.as_str(), replacement)),
-            ));
+            let edited = Zeroizing::new(text.replace(self.find.as_str(), replacement));
+            if !fits_input(&edited) {
+                return Err(oversized);
+            }
+            changes.push((field, edited));
             total += count;
         }
         if changes.is_empty() {
@@ -374,6 +381,30 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exact_edits_and_ip_masking_use_the_same_crlf_budget_as_review_and_preserve_undo() {
+        let mut page = PageState::default();
+        let prefix = "\r\n".repeat(openrouter::MAX_INPUT - "192.0.2.1".len());
+        let original = format!("{prefix}192.0.2.1");
+        page.evidence = original.clone();
+        page.redact(Edit::Toggle);
+        page.redact(Edit::MaskIps);
+        assert_eq!(page.evidence, format!("{prefix}ip-1"));
+        page.redact(Edit::Undo);
+        assert_eq!(page.evidence, original);
+        page.redact(Edit::Find("192.0.2.1".into()));
+        page.redact(Edit::Replacement("é".repeat(5)));
+        assert!(page.redaction.as_ref().unwrap().plan(&page).is_err());
+        page.redact(Edit::Replacement("masked!\r\nx".into()));
+        page.redact(Edit::Apply);
+        assert_eq!(page.evidence, format!("{prefix}masked!\r\nx"));
+        page.redact(Edit::Undo);
+        assert_eq!(page.evidence, original);
+        page.evidence.push('x');
+        page.redact(Edit::Find("192.0.2.1".into()));
+        assert!(page.redaction.as_ref().unwrap().plan(&page).is_err());
+    }
 
     #[test]
     fn exact_redaction_preserves_case_newlines_and_literal_syntax_and_can_be_undone_once() {
