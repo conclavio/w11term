@@ -132,6 +132,20 @@ function Wait-DotfileControl([string]$Name, [System.Windows.Automation.ControlTy
         }
     }
 }
+function Assert-DotfileIssue([string]$Name, [string]$Hint) {
+    # Start with the approval action in view. From this point the app owns focus and scrolling.
+    Invoke-Button (Wait-DotfileControl 'Approve dotfiles sync' $button)
+    $null = Wait-Until "approval explains the problem with '$Name'" { Find-Element $Hint }
+    $null = Wait-Until "approval scrolls '$Name' into view" { Find-Element $Name $edit -Visible }
+    $null = Wait-Until "approval focuses '$Name'" {
+        $field = Find-Element $Name $edit -Visible
+        $field -and $field.Current.HasKeyboardFocus
+    }
+    $null = Wait-Until "the '$Name' hint is visible beside the focused input" {
+        $field = Find-Element $Name $edit -Visible
+        $field -and $field.Current.HasKeyboardFocus -and (Find-Element $Hint -Visible)
+    }
+}
 function Dotfile-Fragment([string]$Name) {
     (Wait-DotfileControl $Name $edit).GetCurrentPattern($value).Current.Value -replace '\r\n?', "`n"
 }
@@ -255,12 +269,7 @@ try {
     $bundle = Join-Path $State $bundleName
     [IO.File]::WriteAllText($bundle, '{"version":2,"bash":"export EDITOR=vi"}')
     Set-NativeExpansion 'SSH dotfiles' $true
-    Click 'Approve dotfiles sync'
-    $null = Wait-Until 'approval reveals the missing server key and how to get it' {
-        $field = Find-Element 'Dotfiles host-key fingerprint' $edit -Visible
-        $field -and $field.Current.HasKeyboardFocus -and
-            (Find-Element 'Use a connected SSH account or run Test connection to get the server key.' -Visible)
-    }
+    Assert-DotfileIssue 'Dotfiles host-key fingerprint' 'Use a connected SSH account or run Test connection to get the server key.'
     Click 'Browse for dotfiles bundle'
     $bundleTitle = 'Choose dotfiles bundle'
     $bundleDialog = Wait-Until 'owned dotfiles bundle picker' { Find-OwnedDialog $bundleTitle }
@@ -272,12 +281,7 @@ try {
     }
     $fingerprint = 'SHA256:' + ('A' * 43)
     Set-Field 'Dotfiles host-key fingerprint' $fingerprint
-    Click 'Approve dotfiles sync'
-    $null = Wait-Until 'approval reveals the missing remote home' {
-        $field = Find-Element 'Remote SFTP home' $edit -Visible
-        $field -and $field.Current.HasKeyboardFocus -and
-            (Find-Element 'Enter an absolute Linux home directory' -Visible)
-    }
+    Assert-DotfileIssue 'Remote SFTP home' 'Enter an absolute Linux home directory'
     Set-Field 'Remote SFTP home' '/home/test'
     Click 'Approve dotfiles sync'
     $null = Wait-Until 'unsupported bundle rejected' {

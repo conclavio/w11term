@@ -100,7 +100,7 @@ impl Editor {
                 true
             }
             Err(error) => {
-                self.issue = Some((Field::Bundle, error));
+                self.issue = Some(Issue::new(Field::Bundle, error));
                 false
             }
         }

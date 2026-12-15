@@ -91,6 +91,27 @@ enum Problem {
 }
 
 #[derive(Clone)]
+struct Issue {
+    field: Field,
+    reason: String,
+    token: Arc<()>,
+    row: ElementRef<Grid>,
+    input: ElementRef<TextBox>,
+}
+
+impl Issue {
+    fn new(field: Field, reason: String) -> Self {
+        Self {
+            field,
+            reason,
+            token: Arc::new(()),
+            row: ElementRef::new(),
+            input: ElementRef::new(),
+        }
+    }
+}
+
+#[derive(Clone)]
 pub enum Action {
     Prepare(DotfileShell, Option<account::Account>),
     Prepared(
@@ -134,11 +155,24 @@ pub(super) struct Editor {
     composer: Option<bundle::Editor>,
     rollout: Option<Box<rollout::Panel>>,
     error: Option<String>,
-    issue: Option<(Field, String)>,
-    inputs: [ElementRef<TextBox>; 5],
+    issue: Option<Issue>,
 }
 
 impl Editor {
+    pub(super) fn reveal_issue(&self, token: &Arc<()>) -> Option<&ElementRef<TextBox>> {
+        let issue = self.issue.as_ref()?;
+        if !self.expanded
+            || self.composer.is_some()
+            || self.rollout.is_some()
+            || !Arc::ptr_eq(&issue.token, token)
+        {
+            return None;
+        }
+        // Scrolling just the input can leave the explanation below the viewport.
+        let _ = issue.row.request_bring_into_view();
+        Some(&issue.input)
+    }
+
     pub(super) fn differs_from(&self, base: &Self) -> bool {
         self.composer.is_some()
             || self.bundle != base.bundle
@@ -278,28 +312,31 @@ impl Editor {
         let send =
             |action: Action| ctx.callback(move |_| Message::ProfileDotfiles(id, action.clone()));
         let field = |which: Field, label: &str, value: &str, placeholder: &str| {
-            StackPanel::new().spacing(4.0).children((
+            let mut row = Grid::new();
+            let mut input = TextBox::new();
+            let hint = if let Some(issue) = self.issue.as_ref().filter(|issue| issue.field == which)
+            {
+                row = row.element_ref(&issue.row);
+                input = input.element_ref(&issue.input);
+                TextBlock::new()
+                    .text(&issue.reason)
+                    .text_wrapping(TextWrapping::Wrap)
+                    .foreground(Color::rgb(255, 160, 150))
+                    .into()
+            } else {
+                View::empty()
+            };
+            row.children((StackPanel::new().spacing(4.0).children((
                 TextBlock::new().text(label),
-                TextBox::new()
-                    .element_ref(&self.inputs[which as usize])
+                input
                     .text(value)
                     .placeholder_text(placeholder)
                     .automation_name(label)
                     .on_text_changed(ctx.callback(move |text| {
                         Message::ProfileDotfiles(id, Action::Text(which, text))
                     })),
-                if let Some((target, reason)) = &self.issue
-                    && *target == which
-                {
-                    TextBlock::new()
-                        .text(reason)
-                        .text_wrapping(TextWrapping::Wrap)
-                        .foreground(Color::rgb(255, 160, 150))
-                        .into()
-                } else {
-                    View::empty()
-                },
-            ))
+                hint,
+            )),))
         };
         let current = self.approved.as_deref().is_some_and(|approved| {
             self.pin_version == approved.bundle_sha256.is_some()
@@ -738,11 +775,11 @@ impl TerminalApp {
                         return;
                     }
                     Err(Problem::Input(field, reason)) => {
-                        draft.dotfiles.issue = Some((field, reason));
+                        let issue = Issue::new(field, reason);
+                        let token = issue.token.clone();
+                        draft.dotfiles.issue = Some(issue);
                         if active && draft.dotfiles.expanded {
-                            let input = &draft.dotfiles.inputs[field as usize];
-                            let _ = input.request_bring_into_view();
-                            let _ = input.request_focus();
+                            profile_form::schedule_reveal(id, token, true, ctx);
                         }
                         return;
                     }
@@ -887,7 +924,7 @@ impl TerminalApp {
                     if editor
                         .issue
                         .as_ref()
-                        .is_some_and(|(invalid, _)| *invalid == field)
+                        .is_some_and(|issue| issue.field == field)
                     {
                         editor.issue = None;
                     }
