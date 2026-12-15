@@ -75,13 +75,18 @@ fn profile_fingerprint(
     approved_fingerprint(fingerprint, &draft.fingerprint)
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Field {
     Bundle,
     Home,
     Fingerprint,
     Zdotdir,
     FishConfigDir,
+}
+
+enum Problem {
+    Address(anyhow::Error),
+    Input(Field, String),
 }
 
 #[derive(Clone)]
@@ -122,6 +127,8 @@ pub(super) struct Editor {
     composer: Option<bundle::Editor>,
     rollout: Option<Box<rollout::Panel>>,
     error: Option<String>,
+    issue: Option<(Field, String)>,
+    inputs: [ElementRef<TextBox>; 5],
 }
 
 impl Editor {
@@ -164,6 +171,7 @@ impl Editor {
         self.snapshot_version = None;
         self.checking = None;
         self.preview = review::Preview::Closed;
+        self.issue = None;
         self.error = None;
     }
 
@@ -198,19 +206,35 @@ impl Editor {
         Ok(())
     }
 
-    fn candidate(&self, draft: &ProfileDraft, base: &Path) -> anyhow::Result<DotfileSync> {
-        let (host, user, port) = parse_ssh_address(&draft.host, &draft.user, &draft.port)?;
-        anyhow::ensure!(
-            !self.fingerprint.trim().is_empty() || !draft.fingerprint.trim().is_empty(),
-            "Fill in Dotfiles host-key fingerprint below Remote SFTP home. Use a connected account or run Test connection to get the server key."
-        );
-        let fingerprint = approved_fingerprint(&self.fingerprint, &draft.fingerprint)?;
-        anyhow::ensure!(!self.bundle.trim().is_empty(), "Choose a dotfiles bundle");
+    fn candidate(&self, draft: &ProfileDraft, base: &Path) -> Result<DotfileSync, Problem> {
+        let (host, user, port) =
+            parse_ssh_address(&draft.host, &draft.user, &draft.port).map_err(Problem::Address)?;
+        if self.fingerprint.trim().is_empty() && draft.fingerprint.trim().is_empty() {
+            return Err(Problem::Input(
+                Field::Fingerprint,
+                "Use a connected SSH account or run Test connection to get the server key.".into(),
+            ));
+        }
+        let fingerprint = approved_fingerprint(&self.fingerprint, &draft.fingerprint)
+            .map_err(|e| Problem::Input(Field::Fingerprint, e.to_string()))?;
+        if self.bundle.trim().is_empty() {
+            return Err(Problem::Input(
+                Field::Bundle,
+                "Choose a dotfiles bundle".into(),
+            ));
+        }
         let home = self.home.trim();
-        validate_dotfiles_home(home)?;
+        validate_dotfiles_home(home).map_err(|e| Problem::Input(Field::Home, e.to_string()))?;
         let shell = self.shell;
         let (zdotdir, fish_config_dir) =
-            startup_fields(shell, &self.zdotdir, &self.fish_config_dir)?;
+            startup_fields(shell, &self.zdotdir, &self.fish_config_dir).map_err(|e| {
+                let field = if shell == DotfileShell::Fish {
+                    Field::FishConfigDir
+                } else {
+                    Field::Zdotdir
+                };
+                Problem::Input(field, e.to_string())
+            })?;
         Ok(DotfileSync {
             bundle: base.join(self.bundle.trim()),
             shell,
@@ -239,16 +263,28 @@ impl Editor {
     ) -> View {
         let send =
             |action: Action| ctx.callback(move |_| Message::ProfileDotfiles(id, action.clone()));
-        let field = |which, label: &str, value: &str, placeholder: &str| {
+        let field = |which: Field, label: &str, value: &str, placeholder: &str| {
             StackPanel::new().spacing(4.0).children((
                 TextBlock::new().text(label),
                 TextBox::new()
+                    .element_ref(&self.inputs[which as usize])
                     .text(value)
                     .placeholder_text(placeholder)
                     .automation_name(label)
                     .on_text_changed(ctx.callback(move |text| {
                         Message::ProfileDotfiles(id, Action::Text(which, text))
                     })),
+                if let Some((target, reason)) = &self.issue
+                    && *target == which
+                {
+                    TextBlock::new()
+                        .text(reason)
+                        .text_wrapping(TextWrapping::Wrap)
+                        .foreground(Color::rgb(255, 160, 150))
+                        .into()
+                } else {
+                    View::empty()
+                },
             ))
         };
         let current = self.approved.as_deref().is_some_and(|approved| {
@@ -330,13 +366,6 @@ impl Editor {
                 )),
             ),
         ];
-        if self.expanded
-            && let Some(control) = app
-                .dotfile_account(draft)
-                .and_then(|offer| offer.control(self, id, ctx))
-        {
-            content.push(control);
-        }
         content.push(KeyedView::new(
             "home",
             field(
@@ -376,9 +405,16 @@ impl Editor {
                 "SHA256:… or leave blank to use a pinned profile key",
             ),
         ));
+        if self.expanded
+            && let Some(control) = app
+                .dotfile_account(draft)
+                .and_then(|offer| offer.control(self, id, ctx))
+        {
+            content.push(control);
+        }
         content.push(KeyedView::new(
             "key-help",
-            TextBlock::new().text("Startup files can run commands at login. Sync checks the server key and account before writing. Use a connected SSH pane or Test connection to get the key.")
+            TextBlock::new().text("Startup files can run commands at login. Sync checks the server key and account before writing.")
                 .text_wrapping(TextWrapping::Wrap),
         ));
         if let Ok((host, user, port)) = parse_ssh_address(&draft.host, &draft.user, &draft.port) {
@@ -568,6 +604,7 @@ impl TerminalApp {
             return;
         }
         let owner = self.keyboard.hwnd();
+        let active = self.tabs.active_id() == Some(id);
         let base = self.store.path().parent().unwrap_or(Path::new("."));
         let Some(AppTab {
             page: Page::NewProfile(draft),
@@ -647,10 +684,21 @@ impl TerminalApp {
                 {
                     return;
                 }
+                draft.dotfiles.issue = None;
+                draft.dotfiles.error = None;
                 let settings = match draft.dotfiles.candidate(draft, base) {
                     Ok(settings) => Box::new(settings),
-                    Err(error) => {
-                        draft.dotfiles.error = Some(format!("{error:#}"));
+                    Err(Problem::Address(error)) => {
+                        draft.report_problem(id, error, ctx);
+                        return;
+                    }
+                    Err(Problem::Input(field, reason)) => {
+                        draft.dotfiles.issue = Some((field, reason));
+                        if active && draft.dotfiles.expanded {
+                            let input = &draft.dotfiles.inputs[field as usize];
+                            let _ = input.request_bring_into_view();
+                            let _ = input.request_focus();
+                        }
                         return;
                     }
                 };
@@ -659,7 +707,6 @@ impl TerminalApp {
                 let preview_version = draft.dotfiles.preview.digest();
                 let pin_version = draft.dotfiles.pin_version;
                 draft.dotfiles.checking = Some(request.clone());
-                draft.dotfiles.error = None;
                 let rejected = Message::ProfileDotfiles(
                     id,
                     Action::Reviewed(
@@ -792,6 +839,13 @@ impl TerminalApp {
                 };
                 if *target != text {
                     *target = text;
+                    if editor
+                        .issue
+                        .as_ref()
+                        .is_some_and(|(invalid, _)| *invalid == field)
+                    {
+                        editor.issue = None;
+                    }
                     if matches!(field, Field::Home | Field::Fingerprint) {
                         editor.lookup = None;
                     }
@@ -809,6 +863,7 @@ impl TerminalApp {
                     && draft.dotfiles.shell != shell
                 {
                     draft.dotfiles.shell = shell;
+                    draft.dotfiles.issue = None;
                     draft.dotfiles.snapshot_version = None;
                     draft.dotfiles.preview = review::Preview::Closed;
                     draft.dotfiles.checking = None;
@@ -824,6 +879,8 @@ impl TerminalApp {
             }
             Action::Disable => {
                 draft.dotfiles.approved = None;
+                draft.dotfiles.issue = None;
+                draft.dotfiles.lookup = None;
                 draft.dotfiles.checking = None;
                 draft.dotfiles.preview = review::Preview::Closed;
                 draft.dotfiles.error = None;
@@ -834,8 +891,43 @@ impl TerminalApp {
 }
 
 #[cfg(test)]
-mod close_tests {
+mod tests {
     use super::*;
+
+    #[test]
+    fn approval_reveals_the_specific_invalid_setting() {
+        let mut draft = ProfileDraft {
+            host: "example.test".into(),
+            user: "test".into(),
+            port: "22".into(),
+            ..Default::default()
+        };
+        let invalid = |draft: &ProfileDraft| match draft.dotfiles.candidate(draft, Path::new(".")) {
+            Err(Problem::Input(field, _)) => field,
+            _ => panic!("Expected a dotfiles field error"),
+        };
+        assert_eq!(invalid(&draft), Field::Fingerprint);
+        draft.fingerprint = format!("SHA256:{}", "A".repeat(43));
+        assert_eq!(invalid(&draft), Field::Bundle);
+        draft.dotfiles.bundle = "bundle.json".into();
+        assert_eq!(invalid(&draft), Field::Home);
+        draft.dotfiles.home = "/home/test".into();
+        draft.dotfiles.shell = DotfileShell::Zsh;
+        draft.dotfiles.zdotdir = "../other".into();
+        assert_eq!(invalid(&draft), Field::Zdotdir);
+        draft.dotfiles.shell = DotfileShell::Fish;
+        draft.dotfiles.fish_config_dir = "/etc/fish".into();
+        assert_eq!(invalid(&draft), Field::FishConfigDir);
+        draft.dotfiles.fish_config_dir.clear();
+        assert!(draft.dotfiles.candidate(&draft, Path::new(".")).is_ok());
+        draft.dotfiles.fingerprint = "invalid".into();
+        assert_eq!(invalid(&draft), Field::Fingerprint);
+        draft.host.clear();
+        assert!(matches!(
+            draft.dotfiles.candidate(&draft, Path::new(".")),
+            Err(Problem::Address(_))
+        ));
+    }
 
     #[test]
     fn protect_unapproved_dotfile_fields_but_ignore_the_expander() {

@@ -256,8 +256,10 @@ try {
     [IO.File]::WriteAllText($bundle, '{"version":2,"bash":"export EDITOR=vi"}')
     Set-NativeExpansion 'SSH dotfiles' $true
     Click 'Approve dotfiles sync'
-    $null = Wait-Until 'fingerprint required' {
-        Find-Element 'Fill in Dotfiles host-key fingerprint below Remote SFTP home. Use a connected account or run Test connection to get the server key.'
+    $null = Wait-Until 'approval reveals the missing server key and how to get it' {
+        $field = Find-Element 'Dotfiles host-key fingerprint' $edit -Visible
+        $field -and $field.Current.HasKeyboardFocus -and
+            (Find-Element 'Use a connected SSH account or run Test connection to get the server key.' -Visible)
     }
     Click 'Browse for dotfiles bundle'
     $bundleTitle = 'Choose dotfiles bundle'
@@ -269,8 +271,14 @@ try {
         if ($field) { [FixtureDialog]::SameFile($bundle, $field.GetCurrentPattern($value).Current.Value) }
     }
     $fingerprint = 'SHA256:' + ('A' * 43)
-    Set-Field 'Remote SFTP home' '/home/test'
     Set-Field 'Dotfiles host-key fingerprint' $fingerprint
+    Click 'Approve dotfiles sync'
+    $null = Wait-Until 'approval reveals the missing remote home' {
+        $field = Find-Element 'Remote SFTP home' $edit -Visible
+        $field -and $field.Current.HasKeyboardFocus -and
+            (Find-Element 'Enter an absolute Linux home directory' -Visible)
+    }
+    Set-Field 'Remote SFTP home' '/home/test'
     Click 'Approve dotfiles sync'
     $null = Wait-Until 'unsupported bundle rejected' {
         Find-Element 'Checking the dotfiles bundle: Unsupported dotfiles bundle version'

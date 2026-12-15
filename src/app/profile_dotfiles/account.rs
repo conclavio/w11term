@@ -162,6 +162,7 @@ impl TerminalApp {
             return;
         }
         editor.error = None;
+        editor.issue = None;
         editor.fingerprint.clone_from(&offered.fingerprint);
         let Some((target, input)) = input.filter(|_| editor.home.trim().is_empty()) else {
             return;
