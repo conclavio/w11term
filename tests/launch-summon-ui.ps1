@@ -1,6 +1,7 @@
 param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+. (Join-Path $PSScriptRoot 'support/launch-windows.ps1')
 Add-Type -Path (Join-Path $PSScriptRoot 'support/window-bounds.cs')
 $settings = [IO.File]::ReadAllText($env:W11TERM_SETTINGS_PATH)
 $dot = ' ' + [char]0xb7 + ' '
@@ -65,6 +66,10 @@ foreach ($conflict in $true,$false) {
             Wait-Text $pane 'ready'
         }
         if ([IO.File]::ReadAllText($env:W11TERM_SETTINGS_PATH) -cne $settings) { throw 'Launch options changed the saved shortcuts' }
+        if (!$conflict) {
+            Close-LaunchSibling $window $owner.window_id $pane
+            Close-LastLaunchWindow $window
+        }
     } finally {
         Close-FixtureApp $app
     }
