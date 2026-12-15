@@ -62,11 +62,14 @@ pub enum Action {
 }
 
 impl WorkspacePage {
+    pub(in crate::app) fn has_tab_changes(&self) -> bool {
+        self.editor.as_ref().is_some_and(
+            |editor| matches!(&editor.mode, Mode::Organize(draft) if draft.changed(&editor.entry)),
+        )
+    }
+
     pub(super) fn keep_tab_changes(&mut self) -> bool {
-        if let Some(editor) = &self.editor
-            && let Mode::Organize(draft) = &editor.mode
-            && draft.changed(&editor.entry)
-        {
+        if self.has_tab_changes() {
             self.status = "Save or cancel your tab changes before leaving this editor.".into();
             return true;
         }

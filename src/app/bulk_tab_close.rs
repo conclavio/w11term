@@ -123,6 +123,7 @@ impl Offer {
 enum Editor {
     Profile,
     QuickConnect,
+    Workspace,
     Sftp { pane: TabId, serial: u64 },
 }
 
@@ -145,6 +146,7 @@ impl Offer {
                 let editor = match &tab.value.page {
                     Page::NewProfile(_) | Page::LocalProfile(_) => Editor::Profile,
                     Page::QuickConnect(_) => Editor::QuickConnect,
+                    Page::Workspaces(page) if page.has_tab_changes() => Editor::Workspace,
                     Page::Terminal(live) => Editor::Sftp {
                         pane: tab.id,
                         serial: live.files.at_risk_draft()?,
@@ -180,21 +182,23 @@ impl Review {
     }
 
     pub(super) fn dialog_detail(&self) -> String {
-        let profiles = self
-            .editors
-            .iter()
-            .filter(|(_, kind)| *kind == Editor::Profile)
-            .count();
-        let quick = self
-            .editors
-            .iter()
-            .filter(|(_, kind)| *kind == Editor::QuickConnect)
-            .count();
-        let files = self.editors.len() - profiles - quick;
+        let mut profiles = 0;
+        let mut quick = 0;
+        let mut files = 0;
+        let mut workspaces = 0;
+        for (_, kind) in &self.editors {
+            match kind {
+                Editor::Profile => profiles += 1,
+                Editor::QuickConnect => quick += 1,
+                Editor::Sftp { .. } => files += 1,
+                Editor::Workspace => workspaces += 1,
+            }
+        }
         let names = [
             (profiles, "profile editor"),
             (quick, "Quick Connect form"),
             (files, "SFTP draft"),
+            (workspaces, "workspace editor"),
         ]
         .into_iter()
         .filter(|(n, _)| *n > 0)
@@ -287,6 +291,46 @@ mod tests {
             page,
             label: String::new(),
         }
+    }
+
+    #[test]
+    fn keep_editors_preserves_unsaved_workspace_changes_and_rechecks_before_discard() {
+        let mut tabs = Tabs::default();
+        let anchor = tabs.insert(tab(Page::Settings(None)));
+        let editor = tabs.insert(tab(Page::Workspaces(
+            workspace_view::WorkspacePage::with_tab_changes(),
+        )));
+        let other = tabs.insert(tab(Page::Settings(None)));
+        tabs.select(anchor);
+        let offer = Offer::capture(&tabs, Scope::Other).unwrap();
+        let review = Review {
+            editors: offer.editors(&tabs),
+            offer,
+        };
+        assert_eq!(review.editors, [(editor, Editor::Workspace)]);
+        assert!(review.dialog_detail().contains("1 workspace editor"));
+        assert!(!review.dialog_detail().contains("SFTP"));
+        assert_eq!(
+            review
+                .accepted(&tabs, ContentDialogResult::Primary)
+                .unwrap()
+                .targets,
+            [other]
+        );
+        assert_eq!(
+            review
+                .accepted(&tabs, ContentDialogResult::Secondary)
+                .unwrap()
+                .targets,
+            [editor, other]
+        );
+        tabs.get_mut(editor).unwrap().page = Page::Workspaces(Default::default());
+        assert!(review.offer.editors(&tabs).is_empty());
+        assert!(
+            review
+                .accepted(&tabs, ContentDialogResult::Secondary)
+                .is_none()
+        );
     }
 
     #[test]

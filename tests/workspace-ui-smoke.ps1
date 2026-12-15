@@ -295,6 +295,25 @@ function Test-OrganizeWorkspaceTabs {
         Wait-EditableTab $split
         Invoke-OrganizerButton 'Pin saved tab'
         $null = Wait-Until 'the pin is staged' { Find-Element 'Unpin saved tab' }
+        Press-Key 0x77 # F8 must preserve edits when Workspaces is invoked again.
+        $null = Wait-Until 'reopening Workspaces preserves the draft' {
+            Find-Element 'Save or cancel your tab changes before leaving this editor.'
+        }
+        Run-Palette 'Close tab    Ctrl+Shift+W'
+        $null = Wait-Until 'tab close identifies the layout draft' {
+            Find-Element 'Closing will discard 1 unsaved workspace layout.'
+        }
+        Invoke-OrganizerButton 'Resume draft'
+        $null = Wait-Until 'the pin survived close review' {
+            !(Find-Element 'Discard and close') -and (Find-Element 'Unpin saved tab')
+        }
+        Run-PaletteAfterDialog ('Find unsaved drafts' + [char]0x2026)
+        $picker = Wait-PickerEditor 'Search unsaved drafts' 'find the edited layout'
+        $picker.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('workspace')
+        Invoke-PaletteResult "Resume workspace layout${dot}tab 2" -Enter
+        $null = Wait-Until 'the draft picker returned to the organizer' {
+            !(Find-Element 'Search unsaved drafts') -and (Find-Element 'Unpin saved tab')
+        }
         Invoke-OrganizerButton 'Cancel'
         $reopen = Wait-Until 'cancel returns to workspace management' { Find-Element $organize }
         if ([IO.File]::ReadAllText($catalog) -cne $before) { throw 'Cancelling the organizer modified the saved layout' }
@@ -319,6 +338,18 @@ function Test-OrganizeWorkspaceTabs {
             $field -and $field.GetCurrentPattern($value).Current.Value -ceq 'Build dashboard'
         }
         if ([IO.File]::ReadAllText($catalog) -cne $before) { throw 'Tab edits were published before Save' }
+        if (![FixtureMessages]::PostMessage($window, 0x10, [UIntPtr]::Zero, [IntPtr]::Zero)) {
+            throw 'Cannot request window close for the workspace organizer'
+        }
+        $null = Wait-Until 'window close identifies the workspace draft' {
+            Find-Element 'Closing this window will discard 1 unsaved workspace layout, including any in pinned tabs.'
+        }
+        Invoke-OrganizerButton 'Resume draft'
+        $null = Wait-Until 'resuming after window close preserved the title' {
+            $field = Find-Element 'Saved tab title' ([System.Windows.Automation.ControlType]::Edit)
+            !(Find-Element 'Discard and close') -and $field -and
+                $field.GetCurrentPattern($value).Current.Value -ceq 'Build dashboard'
+        }
         Invoke-OrganizerButton 'Save tab changes'
         $null = Wait-Until 'the organizer saved the incomplete layout' { Find-Element 'Updated tabs in missing-profile' }
         $workspace = ([IO.File]::ReadAllText($catalog) | ConvertFrom-Json).workspaces.'missing-profile'

@@ -2608,6 +2608,11 @@ impl TerminalApp {
                             (close_review::Draft::LocalProfile, Page::LocalProfile(form)) => {
                                 ("local profile", form.name())
                             }
+                            (close_review::Draft::Workspace, Page::Workspaces(page))
+                                if page.has_tab_changes() =>
+                            {
+                                ("workspace layout", "")
+                            }
                             _ => return None,
                         };
                         let index = headers.iter().position(|entry| entry.id == id)? + 1;

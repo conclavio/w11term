@@ -4,6 +4,29 @@ mod draft;
 mod panes;
 pub(super) use draft::Draft;
 
+#[cfg(test)]
+impl WorkspacePage {
+    pub(in crate::app) fn with_tab_changes() -> Self {
+        use w11term::pane_layout::Layout;
+        let layout =
+            Workspace::capture([(&Layout::Leaf(1), 1)], 0, |_| Ok(SavedSource::Demo)).unwrap();
+        let mut draft = Draft::new(&layout);
+        draft.set_title("Changed".into());
+        Self {
+            editor: Some(Editor {
+                name: "Desk".into(),
+                original: "Desk".into(),
+                entry: WorkspaceEntry {
+                    identity: WorkspaceIdentity::Legacy("Desk".into()),
+                    layout,
+                },
+                mode: Mode::Organize(draft),
+            }),
+            ..Self::default()
+        }
+    }
+}
+
 /// Callbacks belong to the tab that was selected when the controls were rendered.
 #[derive(Clone)]
 pub struct Command(Arc<()>, Edit);
