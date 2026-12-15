@@ -1244,6 +1244,58 @@ fn quote_sh(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
+#[derive(Default)]
+struct LockHandshake {
+    output: Vec<u8>,
+    stderr_bytes: usize,
+}
+
+impl LockHandshake {
+    fn ready(&mut self, message: Option<ChannelMsg>) -> Result<bool> {
+        const FAILED: &str = "Could not lock the managed tool directory.";
+        match message {
+            // OpenSSH can adjust the channel window before acknowledging exec.
+            // Only the remote process's marker confirms it holds the lock.
+            Some(ChannelMsg::Success | ChannelMsg::WindowAdjusted { .. }) => Ok(false),
+            Some(ChannelMsg::Data { data }) => {
+                ensure!(
+                    self.output.len() + data.len() <= MAX_PROBE,
+                    "Too much output from the tool bundle lock"
+                );
+                self.output.extend_from_slice(&data);
+                Ok(self.output.ends_with(LOCK_READY))
+            }
+            Some(ChannelMsg::ExtendedData { data, .. }) => {
+                self.stderr_bytes += data.len();
+                ensure!(
+                    self.stderr_bytes <= MAX_PROBE,
+                    "Too much output from the tool bundle lock"
+                );
+                Ok(false)
+            }
+            Some(ChannelMsg::Failure) => bail!("{FAILED} The SSH server refused the lock command."),
+            Some(ChannelMsg::ExitStatus { exit_status: 2 }) => {
+                bail!("{FAILED} Check that the directory exists and is readable.")
+            }
+            Some(ChannelMsg::ExitStatus { exit_status: 3 }) => {
+                bail!("{FAILED} Check that flock is available or retry after the other operation.")
+            }
+            Some(ChannelMsg::ExitStatus { exit_status }) => {
+                bail!(
+                    "{FAILED} The lock command exited with status {exit_status} before confirming the lock."
+                )
+            }
+            Some(ChannelMsg::ExitSignal { .. }) => {
+                bail!("{FAILED} A signal interrupted the lock command.")
+            }
+            Some(ChannelMsg::Eof | ChannelMsg::Close) | None => {
+                bail!("{FAILED} The SSH channel ended before the lock was confirmed.")
+            }
+            _ => bail!("{FAILED} Unexpected SSH reply while waiting for the lock."),
+        }
+    }
+}
+
 pub(in crate::sftp) async fn with_lock<T>(
     opener: &SessionOpener,
     directory: &str,
@@ -1259,24 +1311,12 @@ pub(in crate::sftp) async fn with_lock<T>(
     let channel = lock.channel();
     channel.exec(true, command).await?;
     tokio::time::timeout(Duration::from_secs(8), async {
-        let mut output = Vec::new();
-        let mut stderr = 0;
-        loop {
-            match channel.wait().await {
-                Some(ChannelMsg::Data {data}) => {
-                    ensure!(output.len() + data.len() <= MAX_PROBE, "Too much output from the tool bundle lock");
-                    output.extend_from_slice(&data);
-                    if output.ends_with(LOCK_READY) { return Ok::<_, anyhow::Error>(()); }
-                }
-                Some(ChannelMsg::ExtendedData {data, ..}) => {
-                    stderr += data.len();
-                    ensure!(stderr <= MAX_PROBE, "Too much output from the tool bundle lock");
-                }
-                Some(ChannelMsg::Success) => (),
-                _ => bail!("Could not lock the managed tool directory. Check flock or retry after the other operation."),
-            }
-        }
-    }).await.context("Timed out acquiring the managed tool bundle lock")??;
+        let mut handshake = LockHandshake::default();
+        while !handshake.ready(channel.wait().await)? {}
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .context("Timed out acquiring the managed tool bundle lock")??;
     let lost = async {
         while matches!(
             channel.wait().await,
@@ -1291,4 +1331,82 @@ pub(in crate::sftp) async fn with_lock<T>(
     let _ = channel.eof().await;
     let _ = channel.close().await;
     result
+}
+
+#[cfg(test)]
+mod lock_tests {
+    use super::*;
+
+    #[test]
+    fn window_adjustments_do_not_reject_or_grant_the_lock() {
+        for split in 1..LOCK_READY.len() {
+            let mut handshake = LockHandshake::default();
+            for message in [
+                ChannelMsg::WindowAdjusted {
+                    new_size: 2_097_152,
+                },
+                ChannelMsg::Success,
+                ChannelMsg::Data {
+                    data: (&LOCK_READY[..split]).into(),
+                },
+                ChannelMsg::WindowAdjusted {
+                    new_size: 4_194_304,
+                },
+                ChannelMsg::ExtendedData {
+                    ext: 1,
+                    data: LOCK_READY.into(),
+                },
+            ] {
+                assert!(!handshake.ready(Some(message)).unwrap());
+            }
+            assert!(
+                handshake
+                    .ready(Some(ChannelMsg::Data {
+                        data: (&LOCK_READY[split..]).into(),
+                    }))
+                    .unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn failed_or_closed_channels_cannot_confirm_a_partial_marker() {
+        for (message, reason) in [
+            (Some(ChannelMsg::Failure), "refused"),
+            (Some(ChannelMsg::ExitStatus { exit_status: 2 }), "readable"),
+            (Some(ChannelMsg::ExitStatus { exit_status: 3 }), "flock"),
+            (Some(ChannelMsg::ExitStatus { exit_status: 0 }), "status 0"),
+            (Some(ChannelMsg::Eof), "channel ended"),
+            (Some(ChannelMsg::Close), "channel ended"),
+            (None, "channel ended"),
+        ] {
+            let mut handshake = LockHandshake::default();
+            assert!(
+                !handshake
+                    .ready(Some(ChannelMsg::Data {
+                        data: "w11term-tools-locked-v1".into(),
+                    }))
+                    .unwrap()
+            );
+            let error = handshake.ready(message).unwrap_err().to_string();
+            assert!(error.contains(reason), "{error}");
+        }
+    }
+
+    #[test]
+    fn lock_output_limits_apply_across_packets_on_each_stream() {
+        for stderr in [false, true] {
+            let message = |length| {
+                let data = vec![b'x'; length].into();
+                Some(if stderr {
+                    ChannelMsg::ExtendedData { data, ext: 1 }
+                } else {
+                    ChannelMsg::Data { data }
+                })
+            };
+            let mut handshake = LockHandshake::default();
+            assert!(!handshake.ready(message(MAX_PROBE)).unwrap());
+            assert!(handshake.ready(message(1)).is_err());
+        }
+    }
 }
