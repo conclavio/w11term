@@ -82,14 +82,16 @@ fn profile_fingerprint(
 }
 
 #[derive(Clone)]
+pub enum Starter {
+    Local(Option<account::Account>),
+    Review(ToolPane),
+}
+
+#[derive(Clone)]
 pub enum Action {
     RevealSetup(ToolPane),
-    Prepare(DotfileShell, Option<account::Account>),
-    Prepared(
-        Arc<()>,
-        Option<account::Account>,
-        Result<(String, String), String>,
-    ),
+    Prepare(DotfileShell, Starter),
+    Prepared(Arc<()>, Starter, Result<(String, String), String>),
     UseAccount(account::Account),
     Resolved(Arc<()>, account::Account, Result<String, String>),
     Expand(bool),
@@ -352,6 +354,14 @@ impl Editor {
             })
             .cloned();
         let starter = self.can_prepare();
+        let review_target = account
+            .as_ref()
+            .and_then(|offer| offer.startup_pane(self))
+            .filter(|target| {
+                draft.setup_source == Some((account::Section::Dotfiles, *target))
+                    && draft.save_blocker().is_none()
+                    && app.command_reference.can_review_dotfiles(id, *target)
+            });
         let mut content = vec![
             KeyedView::new(
                 "shell",
@@ -365,17 +375,28 @@ impl Editor {
                             .on_selection_changed(ctx.callback(move |index| {
                                 Message::ProfileDotfiles(id, Action::Shell(index))
                             })),
-                        if starter {
+                        if starter && one_time {
+                            let shell = self.shell;
+                            Button::new()
+                                .is_enabled(can_compose && review_target.is_some())
+                                .on_click(ctx.callback(move |_| match review_target {
+                                    Some(target) => Message::ProfileDotfiles(id, Action::Prepare(shell, Starter::Review(target))),
+                                    None => Message::ControlIdle,
+                                }))
+                                .content(format!("Review {} integration…", shell.label()))
+                        } else if starter {
                             Button::new().is_enabled(can_compose)
-                                .on_click(send(Action::Prepare(self.shell, offered.clone())))
+                                .on_click(send(Action::Prepare(self.shell, Starter::Local(offered.clone()))))
                                 .content(format!("Set up {} integration", self.shell.label()))
                         } else { View::empty() },
                     )),
                     if starter {
                         TextBlock::new().text(if self.checking.is_some() {
                             "Preparing the local shell integration…"
-                        } else if one_time && offered.is_some() {
-                            "Create a local bundle for command history and directory tracking. Fill missing settings from this SSH login, then review the changes."
+                        } else if one_time && review_target.is_none() {
+                            "Check this login, the server key and any custom paths. Finish any open review first."
+                        } else if one_time {
+                            "Prepare command history and directory tracking locally, then review the startup files on this SSH account. Only Apply writes to the server."
                         } else if offered.is_some() {
                             "Create a local bundle for command history and directory tracking. Fill missing settings from the verified SSH account. Review before enabling sync."
                         } else {
@@ -769,6 +790,11 @@ impl TerminalApp {
         if let Action::ReviewConnected(target) = action {
             return self.start_connected_review(id, target, ctx);
         }
+        if let Action::Prepare(_, Starter::Review(target)) = &action
+            && !self.can_review_starter(id, *target)
+        {
+            return;
+        }
         if let Action::UseAccount(offered) = action {
             return self.use_dotfile_account(id, offered, ctx);
         }
@@ -800,14 +826,20 @@ impl TerminalApp {
                     let _ = editor.setup_anchor.request_bring_into_view();
                 }
             }
-            Action::Prepare(shell, account) => {
-                draft.dotfiles.prepare_setup(id, base, shell, account, ctx);
+            Action::Prepare(shell, starter) => {
+                if matches!(starter, Starter::Review(_)) == draft.one_time_setup() {
+                    draft.dotfiles.prepare_setup(id, base, shell, starter, ctx);
+                }
             }
-            Action::Prepared(ticket, account, result) => {
-                if draft.dotfiles.finish_setup(&ticket, result)
-                    && let Some(account) = account
-                {
-                    self.use_dotfile_account(id, account, ctx);
+            Action::Prepared(ticket, starter, result) => {
+                if draft.dotfiles.finish_setup(&ticket, result) {
+                    match starter {
+                        Starter::Review(target) if self.can_review_starter(id, target) => {
+                            self.start_connected_review(id, target, ctx);
+                        }
+                        Starter::Local(Some(account)) => self.use_dotfile_account(id, account, ctx),
+                        _ => (),
+                    }
                 }
             }
             Action::Rollout(_)
@@ -1052,6 +1084,9 @@ impl TerminalApp {
                 draft.dotfiles.expanded = expanded;
                 if !expanded {
                     draft.dotfiles.review_after_lookup = None;
+                    if draft.one_time_setup() {
+                        draft.dotfiles.checking = None;
+                    }
                 }
             }
             Action::Text(field, text) => {

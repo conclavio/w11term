@@ -154,10 +154,13 @@ impl Account {
     }
 
     pub(super) fn review_pane(&self, editor: &Editor) -> Option<ToolPane> {
+        self.startup_pane(editor)
+            .filter(|_| !editor.bundle.trim().is_empty())
+    }
+
+    pub(super) fn startup_pane(&self, editor: &Editor) -> Option<ToolPane> {
         self.matching_pane(&editor.fingerprint).filter(|_| {
-            !editor.bundle.trim().is_empty()
-                && (editor.home.trim().is_empty()
-                    || validate_dotfiles_home(editor.home.trim()).is_ok())
+            (editor.home.trim().is_empty() || validate_dotfiles_home(editor.home.trim()).is_ok())
                 && startup_fields(editor.shell, &editor.zdotdir, &editor.fish_config_dir).is_ok()
         })
     }
@@ -833,8 +836,16 @@ mod tests {
             generation: 3,
         });
         assert!(account.review_pane(&editor) == account.pane);
+        editor.bundle.clear();
+        assert!(account.review_pane(&editor).is_none());
+        assert!(account.startup_pane(&editor) == account.pane);
+        account.read_only = true;
+        assert!(account.startup_pane(&editor).is_none());
+        account.read_only = false;
+        editor.bundle = "custom.json".into();
         editor.fingerprint = "key-B".into();
         assert!(account.review_pane(&editor).is_none());
+        assert!(account.startup_pane(&editor).is_none());
         editor.fingerprint = "key-A".into();
         editor.home = "relative".into();
         assert!(account.review_pane(&editor).is_none());

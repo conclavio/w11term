@@ -37,6 +37,30 @@ fn prepare(directory: &Path, shell: DotfileShell) -> anyhow::Result<(String, Str
     Ok((name.to_owned(), digest))
 }
 
+impl TerminalApp {
+    // The same live login must still own this draft after staging the local
+    // starter. A late result can never open a review over another tab.
+    pub(super) fn can_review_starter(&self, id: TabId, target: ToolPane) -> bool {
+        if self.tabs.active_id() != Some(id)
+            || !self.command_reference.can_review_dotfiles(id, target)
+        {
+            return false;
+        }
+        let Some(Page::NewProfile(draft)) = self.tabs.active().map(|tab| &tab.page) else {
+            return false;
+        };
+        draft.one_time_setup()
+            && draft.setup_source == Some((account::Section::Dotfiles, target))
+            && draft.save_blocker().is_none()
+            && draft.dotfiles.expanded
+            && draft.dotfiles.can_open_setup()
+            && self
+                .dotfile_account(draft)
+                .and_then(|account| account.startup_pane(&draft.dotfiles))
+                == Some(target)
+    }
+}
+
 impl Editor {
     pub(super) fn can_prepare(&self) -> bool {
         self.approved.is_none()
@@ -50,7 +74,7 @@ impl Editor {
         id: TabId,
         base: &Path,
         shell: DotfileShell,
-        account: Option<account::Account>,
+        starter: Starter,
         ctx: &ComponentContext<TerminalApp>,
     ) {
         if !self.can_prepare() || self.shell != shell || !self.can_compose() {
@@ -64,7 +88,7 @@ impl Editor {
         let reply = move |result| {
             Message::ProfileDotfiles(
                 id,
-                Action::Prepared(ticket.clone(), account.clone(), result),
+                Action::Prepared(ticket.clone(), starter.clone(), result),
             )
         };
         let rejected = reply(Err("Shell integration setup unavailable".into()));

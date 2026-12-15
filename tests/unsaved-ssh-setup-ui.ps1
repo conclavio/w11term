@@ -18,6 +18,11 @@ $text = [System.Windows.Automation.ControlType]::Text
 function Invoke-SetupButton([string]$Name) {
     $null = Wait-ProfileControl $Name $button -Invoke
 }
+function Assert-NoStartupChanges {
+    foreach ($path in '.bashrc', '.profile', '.zshrc', '.config') {
+        if (Test-Path -LiteralPath (Join-Path $peer $path)) { throw "Setup wrote $path before Apply" }
+    }
+}
 function Assert-FocusedSetup([string]$Section, [string]$Other) {
     $null = Wait-Until "one-time $Section setup for this endpoint" {
         $expanded = Get-NativeExpander $Section
@@ -61,13 +66,23 @@ try {
     Assert-UnboundHistory $remote.id
     Invoke-SetupButton $setup
     Assert-FocusedSetup 'SSH dotfiles' 'SSH tools'
-    $null = Wait-Until 'the focused setup reveals the Bash starter' { Find-Element 'Set up Bash integration' $button -Visible }
-    if ((Read-AnalysisField 'Dotfiles bundle') -or [IO.Directory]::Exists((Join-Path $State 'shell-integration'))) {
-        throw 'Opening setup prepared a bundle before the shell was chosen'
+    $reviewBash = 'Review Bash integration' + [char]0x2026
+    $null = Wait-Until 'the focused setup reveals Bash review' { Find-Element $reviewBash $button -Visible }
+    foreach ($shell in 'Zsh','Fish','Bash') {
+        Select-NativeComboItem 'Dotfiles shell' $shell -Close
+        $label = "Review $shell integration" + [char]0x2026
+        $null = Wait-Until "the primary action follows the selected $shell shell" {
+            $review = Find-Element $label $button -Visible
+            $review -and $review.Current.IsEnabled
+        }
     }
+    if ((Read-AnalysisField 'Dotfiles bundle') -or [IO.Directory]::Exists((Join-Path $State 'shell-integration'))) {
+        throw 'Opening setup or choosing a shell prepared a bundle before review'
+    }
+    Assert-NoStartupChanges
 
-    Invoke-SetupButton 'Set up Bash integration'
-    $bundle = Wait-Until 'the starter uses the connected account and SFTP home' {
+    Invoke-SetupButton $reviewBash
+    $bundle = Wait-Until 'Bash review uses the connected account and SFTP home' {
         $path = Read-AnalysisField 'Dotfiles bundle'
         if ([IO.File]::Exists($path) -and (Read-AnalysisField 'Remote SFTP home') -ceq '/' -and
             (Read-AnalysisField 'Dotfiles host-key fingerprint') -ceq $account.host_key) { $path }
@@ -75,8 +90,7 @@ try {
     if (!([IO.File]::ReadAllText($bundle) | ConvertFrom-Json).bash.Contains(']133;C')) {
         throw 'The Bash starter lacks OSC 133 command markers'
     }
-    Invoke-SetupButton 'Review on connected SSH'
-    $null = Wait-Until 'SSH review proposes both startup files' {
+    $null = Wait-Until 'the same click opens SSH review and proposes both startup files' {
         (Find-Element 'SFTP home /') -and (Find-Element "Create${dot}/.bashrc") -and
             (Find-Element "Create${dot}/.profile")
     }
@@ -86,9 +100,7 @@ try {
         $close -and $full -and !$close.Current.IsEnabled -and !$full.Current.IsEnabled -and
             (Find-Element 'Finish the SSH review before closing setup or opening the full profile.')
     }
-    foreach ($path in '.bashrc', '.profile', '.config') {
-        if (Test-Path -LiteralPath (Join-Path $peer $path)) { throw "Review wrote $path before Apply" }
-    }
+    Assert-NoStartupChanges
     Invoke-SetupButton 'Apply reviewed dotfiles'
     $null = Wait-Until 'the one-time install applies the Bash starter' {
         Find-Element "Dotfiles applied${dot}5 files changed"
