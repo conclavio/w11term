@@ -3227,9 +3227,11 @@ async fn native_title_tools_follow_the_active_ssh_and_powershell_panes() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "switches between differently sized SSH and PowerShell profiles and checks launch placement"]
 async fn native_window_placement_can_stay_fixed_across_profile_switches() {
-    let (Source::Ssh(ssh), _remote, _, server) = fixture_server(false).await else {
+    // All three launches need a real session, especially the one opening Health.
+    let (Source::Ssh(ssh), remote, _, server) = fixture_connections(false, 3).await else {
         unreachable!()
     };
+    capture_process_fixture(remote.path());
     let state = tempfile::tempdir().unwrap();
     drive_mixed_gui("tab-placement-ui.ps1", &ssh, state.path());
     server.abort();

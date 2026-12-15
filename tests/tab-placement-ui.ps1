@@ -55,7 +55,7 @@ try {
     $null = Wait-Grid 'palette-ssh' 86 22
     Press-Key 0x78 # F9
     $null = Wait-Grid 'Palette PowerShell' 89 23
-    $saved = Get-Content -LiteralPath $placement -Raw | ConvertFrom-Json
+    $saved = Read-AtomicFixtureJson $placement
     if ($saved.'palette-ssh'.cols -ne 86 -or $saved.'palette-ssh'.rows -ne 22 -or
         $saved.'Palette PowerShell'.cols -ne 89 -or $saved.'Palette PowerShell'.rows -ne 23) {
         throw "A rapid switch saved the other profile's grid: $($saved | ConvertTo-Json -Compress)"
@@ -79,7 +79,7 @@ try {
     }
     $setting.Toggle()
     $null = Wait-Until 'placement preference is saved' {
-        (Get-Content $env:W11TERM_SETTINGS_PATH -Raw | ConvertFrom-Json).interaction.restoreWindowOnTabSwitch -eq $false
+        (Read-AtomicFixtureJson $env:W11TERM_SETTINGS_PATH).interaction.restoreWindowOnTabSwitch -eq $false
     }
     $bounds = $root.Current.BoundingRectangle
     Press-Key 0x77 # F8
@@ -97,12 +97,13 @@ try {
 
 # With no preference saved, restore once on launch and keep subsequent manual resizes.
 [IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"command_palette":"F7","select_tab_1":"F8","select_tab_2":"F9"}}')
-$app = Start-PlacementFixture 'relaunch.log'
+$app = Start-PlacementFixture 'reopen.log'
 try {
     $window = Wait-InputWindow
     $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
     $null = Wait-Until 'second control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
-    $null = Wait-Grid 'palette-ssh' 79 21
+    $ssh = Wait-Grid 'palette-ssh' 79 21
+    $null = Control @('wait-ssh-connected','--pane',"$($ssh.id)",'--timeout','15')
     $original = $root.Current.BoundingRectangle
     $root.GetCurrentPattern([System.Windows.Automation.TransformPattern]::Pattern).Resize(($original.Width + 100), ($original.Height + 60))
     $manual = Wait-Until 'manual resize reaches the active terminal' {
@@ -139,9 +140,12 @@ try {
         (Control @('list')).sessions | Where-Object { $_.active -and $_.label -eq 'palette-ssh' -and $_.cols -lt 89 }
     }
     Press-Key 0x78 # F9 saves the SSH profile while Health is open.
-    $null = Wait-Until 'the full window is saved without the temporary grid' {
-        $saved = (Get-Content -LiteralPath $placement -Raw | ConvertFrom-Json).'palette-ssh'
-        $saved.width -gt 0 -and $null -eq $saved.cols -and $null -eq $saved.rows
+    # The shortcut is asynchronous. Do not race the outgoing profile's only
+    # save with a reader that prevents Windows from replacing the file.
+    Wait-Focus $local.id
+    $saved = (Read-AtomicFixtureJson $placement).'palette-ssh'
+    if (!$saved -or $saved.width -le 0 -or $null -ne $saved.cols -or $null -ne $saved.rows) {
+        throw "Expected the full window without a temporary Health grid. Saved $($saved | ConvertTo-Json -Compress)"
     }
 } finally {
     Close-FixtureApp $app
@@ -153,7 +157,8 @@ try {
     $window = Wait-InputWindow
     $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
     $null = Wait-Until 'control pipe after Health' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
-    $null = Wait-Grid 'palette-ssh' 89 23
+    $ssh = Wait-Grid 'palette-ssh' 89 23
+    $null = Control @('wait-ssh-connected','--pane',"$($ssh.id)",'--timeout','15')
     if (!$bounds.Equals($root.Current.BoundingRectangle)) { throw 'Health changed the next launch placement' }
 } finally {
     Close-FixtureApp $app

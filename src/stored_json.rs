@@ -24,9 +24,10 @@ pub(crate) fn update<T: Serialize>(
     })
 }
 
-// A short-lived Windows reader can block replacement without taking our
-// writer lock. Keep the lock and the synced file and never replay the edit.
-pub(crate) fn persist_with_retry(
+/// A short-lived Windows reader can block replacement without taking our
+/// writer lock. The caller keeps the lock while we retry the same prepared
+/// file and validate the destination before each replacement attempt.
+pub fn persist_with_retry(
     mut file: tempfile::NamedTempFile,
     path: &Path,
     label: &str,

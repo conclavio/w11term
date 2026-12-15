@@ -3778,8 +3778,10 @@ impl TerminalApp {
             })
             .map(str::to_owned);
         if profile != self.window_profile {
-            if let Some(previous) = self.window_profile.take() {
-                let _ = self.windows.borrow_mut().remember(&previous);
+            if let Some(previous) = self.window_profile.take()
+                && let Err(error) = self.windows.borrow_mut().remember(&previous)
+            {
+                log::warn!("Saving window placement during tab switch: {error:#}");
             }
             self.window_profile = profile;
             if group_changed

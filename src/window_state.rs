@@ -310,6 +310,18 @@ impl Windows {
         self.save_placements(&dir, name)
     }
     fn save_placements(&mut self, dir: &std::path::Path, current: &str) -> Result<()> {
+        // Tab switches run on the UI thread. Only wait on transient sharing
+        // conflicts and keep each of the three retries short.
+        self.save_placements_waiting(dir, current, |delay| {
+            std::thread::sleep(delay.min(std::time::Duration::from_millis(2)))
+        })
+    }
+    fn save_placements_waiting(
+        &mut self,
+        dir: &std::path::Path,
+        current: &str,
+        wait: impl FnMut(std::time::Duration),
+    ) -> Result<()> {
         let lock = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
@@ -343,7 +355,7 @@ impl Windows {
         let mut f = tempfile::NamedTempFile::new_in(dir)?;
         serde_json::to_writer_pretty(&mut f, &latest)?;
         f.write_all(b"\n")?;
-        f.persist(path)?;
+        w11term::persist_stored_json(f, &path, "window placement", || Ok(()), wait)?;
         self.saved_profiles = latest.clone();
         self.profiles = latest;
         Ok(())
@@ -468,6 +480,56 @@ mod tests {
             corrected_client_extent(current, (919.6, 567.25), 1.5, delta, true),
             Some((919.6, 537.25))
         );
+    }
+
+    #[test]
+    fn temporary_reader_does_not_lose_the_full_window_when_leaving_health() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows::Win32::Storage::FileSystem::FILE_SHARE_READ;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("windows.json");
+        let mut windows = Windows::default();
+        windows.profiles.insert(
+            "ssh".into(),
+            Placement {
+                x: 32,
+                y: 40,
+                width: 880,
+                height: 560,
+                maximized: false,
+                cols: Some(86),
+                rows: Some(22),
+            },
+        );
+        windows.save_placements(dir.path(), "ssh").unwrap();
+        let mut reader = Some(
+            std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(FILE_SHARE_READ.0)
+                .open(&path)
+                .unwrap(),
+        );
+        let current = windows.profiles.get_mut("ssh").unwrap();
+        current.width = 920;
+        current.cols = None;
+        current.rows = None;
+        let mut waits = 0;
+        windows
+            .save_placements_waiting(dir.path(), "ssh", |_| {
+                waits += 1;
+                let old: BTreeMap<String, Placement> =
+                    serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+                assert_eq!(old["ssh"].cols, Some(86));
+                drop(reader.take());
+            })
+            .unwrap();
+        assert_eq!(waits, 1);
+        let saved: BTreeMap<String, Placement> =
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(saved["ssh"].width, 920);
+        assert_eq!((saved["ssh"].cols, saved["ssh"].rows), (None, None));
+        assert_eq!(windows.saved_profiles["ssh"].width, 920);
     }
 
     #[test]

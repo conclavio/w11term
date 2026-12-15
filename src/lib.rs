@@ -41,6 +41,7 @@ pub mod sound;
 pub mod ssh;
 pub mod ssh_config;
 mod stored_json;
+pub use stored_json::persist_with_retry as persist_stored_json;
 pub mod syscall_trace;
 pub mod tabs;
 pub mod terminal;
