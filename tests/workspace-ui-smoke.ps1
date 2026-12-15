@@ -138,12 +138,89 @@ function Test-OpenOneTab {
                 $active[0].tab_id -eq $other[0].tab_id -and $other[0].cols -gt 0 -and
                 [Math]::Abs($active[0].cols - (2 * $other[0].cols)) -le 5
         }
+        Test-OpenOneTabFromCli
         if ([IO.File]::ReadAllText($catalog) -cne $before) { throw 'Opening one tab changed the saved layout' }
         Write-Output 'Selected workspace tab smoke passed'
     } finally {
         Stop-WorkspaceGui $demo
         [IO.File]::WriteAllText($catalog, $fixture, $encoding)
     }
+}
+
+function Test-OpenOneTabFromCli {
+    # Reuse the four-tab catalog and the foreground selection from the UI test.
+    $Cli = $ctl
+    $original = @((Control @('list')).sessions)
+    $selected = @($original | Where-Object active)
+    if ($selected.Count -ne 1) { throw 'Expected one selected pane before the CLI restore' }
+    $target = $selected[0].window_id
+    $recipe = @('--window', "$target", '--name', 'missing-profile')
+    $firstTab = Control (@('get-workspace') + $recipe + @('--tab-index', '0'))
+    if ($firstTab.tab_index -ne 0 -or $firstTab.tabs.Count -ne 1 -or
+        ($firstTab.required_ssh_profiles -join ',') -cne 'absent-profile' -or
+        ($firstTab.profile_check.missing_ssh_profiles -join ',') -cne 'absent-profile') {
+        throw 'The first tab should report only its missing SSH profile'
+    }
+    $preview = Control (@('get-workspace') + $recipe + @('--tab-index', '2'))
+    $split = $preview.tabs[0]
+    $nodes = $split.layout
+    if ($preview.name -cne 'missing-profile' -or $preview.tab_index -ne 2 -or
+        $preview.active_tab -ne 0 -or $preview.tabs.Count -ne 1 -or $preview.required_ssh_profiles.Count -ne 0 -or
+        $preview.profile_check.window_id -ne $target -or $preview.profile_check.missing_ssh_profiles.Count -ne 0 -or
+        $split.title -cne 'Build console' -or $split.focused_slot -ne 22 -or $nodes.Count -ne 3 -or
+        $nodes[0].axis -cne 'columns' -or $nodes[$nodes[0].first].pane_name -cne 'Log tail' -or
+        $nodes[$nodes[0].second].slot -ne $split.focused_slot) {
+        throw "Unexpected selected tab preview: $($preview | ConvertTo-Json -Depth 8 -Compress)"
+    }
+    foreach ($verb in 'get-workspace', 'open-workspace') {
+        $failed = & $Cli --pid $app.Id $verb @recipe --tab-index 4 | ConvertFrom-Json
+        if ($LASTEXITCODE -eq 0 -or $failed.ok -or $failed.error -notlike '*tab*') {
+            throw "$verb did not reject the first out-of-range tab index"
+        }
+    }
+
+    $opened = Control (@('open-workspace') + $recipe + @('--tab-index', '2', '--skip-ssh-commands'))
+    if ($opened.window_id -ne $target -or $opened.active -or $opened.tab_index -ne 2 -or
+        !$opened.skip_ssh_commands -or $opened.tabs.Count -ne 1 -or $opened.tabs[0].panes.Count -ne 2 -or
+        $opened.workspace_active_pane -ne $opened.tabs[0].panes[1]) {
+        throw "Unexpected selected tab restore: $($opened | ConvertTo-Json -Depth 5 -Compress)"
+    }
+    $null = Wait-Until 'the CLI appends just the selected split without switching panes' {
+        $sessions = @((Control @('list')).sessions)
+        $added = @($sessions | Where-Object { $_.id -notin $original.id })
+        $active = @($sessions | Where-Object active)
+        $sessions.Count -eq ($original.Count + 2) -and $active.Count -eq 1 -and
+            $active[0].id -eq $selected[0].id -and $added.Count -eq 2 -and
+            @($added | Where-Object {
+                !$_.visible -and $_.window_id -eq $target -and $_.tab_id -eq $opened.tabs[0].tab_id -and
+                    $_.id -in $opened.tabs[0].panes
+            }).Count -eq 2
+    }
+
+    $child = Control @('open-workspace', '--new-window', '--name', 'missing-profile', '--tab-index', '3', '--skip-ssh-commands')
+    if ($child.window_id -eq $target -or $child.tab_index -ne 3 -or !$child.skip_ssh_commands -or
+        $child.tabs.Count -ne 1 -or $child.tabs[0].panes.Count -ne 1 -or
+        $child.workspace_active_pane -ne $child.tabs[0].panes[0]) {
+        throw "Unexpected selected tab in a new window: $($child | ConvertTo-Json -Depth 5 -Compress)"
+    }
+    $windows = @((Control @('list-windows')).windows)
+    $copy = $windows | Where-Object window_id -eq $child.window_id
+    if ($windows.Count -ne 2 -or $copy.tab_count -ne 1 -or $copy.pane_count -ne 1) {
+        throw 'The new window should contain just the fourth tab'
+    }
+    $manifest = Get-ControlManifestPath $app.Id
+    $instance = Get-Content -Raw -LiteralPath $manifest | ConvertFrom-Json
+    if ($instance.pid -ne $app.Id -or ($instance.workspace_windows | Where-Object window_id -eq $child.window_id)) {
+        throw 'Opening a single tab must not register its window as the owner of the full workspace'
+    }
+    # Close the original window here so the fixture can shut down the child in finally.
+    $null = [FixtureMessages]::PostMessage($window, 0x10, [UIntPtr]::Zero, [IntPtr]::Zero) # WM_CLOSE
+    $null = Wait-Until 'only the child window remains' {
+        $windows = @((Control @('list-windows')).windows)
+        $windows.Count -eq 1 -and $windows[0].window_id -eq $child.window_id
+    }
+    $app.Refresh()
+    Write-Output 'Selected workspace tab CLI smoke passed'
 }
 
 function Test-StartupWorkspace {

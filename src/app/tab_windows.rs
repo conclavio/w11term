@@ -514,7 +514,7 @@ impl TerminalApp {
         ctx: &ComponentContext<Self>,
     ) -> anyhow::Result<()> {
         let workspace = match &launch {
-            ChildLaunch::Workspace { opening, .. } => Some(opening.key.clone()),
+            ChildLaunch::Workspace { opening, .. } => opening.key.clone(),
             _ => None,
         };
         let window = self.reserve_child_window(workspace)?;

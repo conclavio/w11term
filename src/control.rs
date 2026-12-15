@@ -930,6 +930,8 @@ pub enum Request {
     GetWorkspace {
         name: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        tab_index: Option<usize>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         window_id: Option<WindowTarget>,
     },
     RenameWorkspace {
@@ -948,11 +950,19 @@ pub enum Request {
     OpenWorkspace {
         window_id: WindowTarget,
         name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tab_index: Option<usize>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        skip_ssh_commands: bool,
         #[serde(default)]
         activate: bool,
     },
     OpenWorkspaceWindow {
         name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tab_index: Option<usize>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        skip_ssh_commands: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         window_name: Option<TabTitle>,
     },
@@ -1309,11 +1319,13 @@ pub enum UiRequest {
     },
     OpenWorkspace {
         name: String,
+        selection: crate::workspace::WorkspaceSelection,
         activate: bool,
         reply: oneshot::Sender<Result<Value, String>>,
     },
     OpenWorkspaceWindow {
         name: String,
+        selection: crate::workspace::WorkspaceSelection,
         window_name: Option<TabTitle>,
         reply: oneshot::Sender<Result<Value, String>>,
     },
@@ -3386,10 +3398,15 @@ impl Registry {
                     .collect();
                 Ok(json!({ "workspaces": workspaces }))
             }
-            Request::GetWorkspace { name, window_id } => {
+            Request::GetWorkspace {
+                name,
+                window_id,
+                tab_index,
+            } => {
                 self.get_workspace(
                     &name,
                     window_id.map(|target| self.target_id(target)).transpose()?,
+                    tab_index,
                 )
                 .await
             }
@@ -3436,12 +3453,19 @@ impl Registry {
             Request::OpenWorkspace {
                 window_id,
                 name,
+                tab_index,
+                skip_ssh_commands,
                 activate,
             } => {
+                let selection = crate::workspace::WorkspaceSelection {
+                    tab_index,
+                    skip_ssh_commands,
+                };
                 let ui = self.window_ui(self.target_id(window_id)?)?;
                 let (reply, response) = oneshot::channel();
                 ui(UiRequest::OpenWorkspace {
                     name,
+                    selection,
                     activate,
                     reply,
                 });
@@ -3450,12 +3474,23 @@ impl Registry {
                     .context("open-workspace timed out; tabs may have been created")?
                     .context("GUI is closed")?
                     .map_err(anyhow::Error::msg)
+                    .map(|result| workspace_preview::opened(result, selection))
             }
-            Request::OpenWorkspaceWindow { name, window_name } => {
+            Request::OpenWorkspaceWindow {
+                name,
+                window_name,
+                tab_index,
+                skip_ssh_commands,
+            } => {
+                let selection = crate::workspace::WorkspaceSelection {
+                    tab_index,
+                    skip_ssh_commands,
+                };
                 let ui = self.active_ui()?;
                 let (reply, response) = oneshot::channel();
                 ui(UiRequest::OpenWorkspaceWindow {
                     name,
+                    selection,
                     window_name,
                     reply,
                 });
@@ -3464,6 +3499,7 @@ impl Registry {
                     .context("open-workspace timed out; the window may have been created")?
                     .context("GUI is closed")?
                     .map_err(anyhow::Error::msg)
+                    .map(|result| workspace_preview::opened(result, selection))
             }
             Request::List => {
                 let mut sessions = Vec::new();

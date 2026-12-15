@@ -9,40 +9,8 @@ pub(super) struct Draft {
     skip: bool,
 }
 
-/// Transform only the resolved copy. Directory-only launches are ordinary
-/// interactive shells. Without a directory the profile supplies the shell.
-fn without_commands(layout: &mut SavedLayout) {
-    match layout {
-        SavedLayout::Split { first, second, .. } => {
-            without_commands(first);
-            without_commands(second);
-        }
-        SavedLayout::Leaf(pane) => {
-            if let SavedSource::Startup { connection, launch } = &mut pane.source {
-                if launch.directory.is_empty() {
-                    pane.source = (**connection).clone();
-                } else {
-                    launch.command.clear();
-                }
-            }
-        }
-    }
-}
-
 fn resolve(layout: &Workspace, index: usize, profiles: &Path) -> anyhow::Result<WorkspaceLaunch> {
-    let tab = layout
-        .tabs
-        .get(index)
-        .context("The saved tab no longer exists")?;
-    // Resolve only the requested subtree. An unrelated missing profile should
-    // not prevent the user from rescuing the other tabs in the workspace.
-    WorkspaceLaunch::resolve(
-        Workspace {
-            active_tab: 0,
-            tabs: vec![tab.clone()],
-        },
-        profiles,
-    )
+    WorkspaceLaunch::resolve(layout.only_tab(index)?, profiles)
 }
 
 impl Draft {
@@ -101,7 +69,7 @@ impl Draft {
             "A profile changed. Reopen the tab preview to review the new settings."
         );
         if self.skip {
-            without_commands(&mut launch.layout.tabs[0].layout);
+            launch.skip_ssh_commands();
         }
         Ok(launch)
     }

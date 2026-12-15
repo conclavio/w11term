@@ -61,7 +61,7 @@ mod triage;
 #[path = "w11term-cli/workspace_file.rs"]
 mod workspace_file;
 
-const HELP: &str = "w11term-cli [--pid PID] list\nw11term-cli [--pid PID] list-windows\nw11term-cli [--pid PID] find-window --name NAME [--timeout SECONDS]\nw11term-cli [--pid PID] list-alerts --window ID|@NAME [--unread] [--pane ID | --tab ID] [--filter QUERY] [--after-arrival ID] [--include-text] [--timeout SECONDS]\nw11term-cli [--pid PID] mark-alerts-read --window ID|@NAME --arrival ID [--arrival ID ...]\nw11term-cli [--pid PID] list-tabs --window ID|@NAME\nw11term-cli [--pid PID] set-tab-position --window ID|@NAME --tab ID --position N|first|last\nw11term-cli [--pid PID] reorder-tabs --window ID|@NAME --tab ID [--tab ID ...]\nw11term-cli [--pid PID] rename-window --window ID|@NAME (--name NAME | --reset)\nw11term-cli [--pid PID] rename-tab --window ID|@NAME --tab ID (--name NAME | --reset)\nw11term-cli [--pid PID] rename-pane --pane ID (--name NAME | --reset)\nw11term-cli [--pid PID] pin-tab --window ID|@NAME --tab ID (--on | --off)\nw11term-cli [--pid PID] set-tab-color --window ID|@NAME --tab ID (--color NAME | --reset)\nw11term-cli [--pid PID] list-profiles\nw11term-cli [--pid PID] list-workspaces\nw11term-cli [--pid PID] get-workspace --name NAME [--window ID|@NAME]\nw11term-cli [--pid PID] rename-workspace --name OLD --to NEW\nw11term-cli [--pid PID] repair-workspace --window ID|@NAME --name NAME --replace OLD NEW [--replace OLD NEW ...]\nw11term-cli [--pid PID] save-workspace --window ID|@NAME --name NAME\nw11term-cli [--pid PID] open-workspace (--window ID|@NAME [--activate] | --new-window [--window-name TITLE]) --name NAME\nw11term-cli [--pid PID] send-text --pane ID --no-paste [--connection-generation N] [TEXT | --base64 BASE64 | --file PATH | --stdin]\nw11term-cli [--pid PID] get-text --pane ID\nw11term-cli [--pid PID] screenshot --pane ID PATH\nw11term-cli instances\n\nTEXT is literal UTF-8 (no escape interpretation). Use --base64/--file/--stdin for arbitrary bytes.\nControl commands without --pid require exactly one live instance. No command starts a GUI or changes focus.";
+const HELP: &str = "w11term-cli [--pid PID] list\nw11term-cli [--pid PID] list-windows\nw11term-cli [--pid PID] find-window --name NAME [--timeout SECONDS]\nw11term-cli [--pid PID] list-alerts --window ID|@NAME [--unread] [--pane ID | --tab ID] [--filter QUERY] [--after-arrival ID] [--include-text] [--timeout SECONDS]\nw11term-cli [--pid PID] mark-alerts-read --window ID|@NAME --arrival ID [--arrival ID ...]\nw11term-cli [--pid PID] list-tabs --window ID|@NAME\nw11term-cli [--pid PID] set-tab-position --window ID|@NAME --tab ID --position N|first|last\nw11term-cli [--pid PID] reorder-tabs --window ID|@NAME --tab ID [--tab ID ...]\nw11term-cli [--pid PID] rename-window --window ID|@NAME (--name NAME | --reset)\nw11term-cli [--pid PID] rename-tab --window ID|@NAME --tab ID (--name NAME | --reset)\nw11term-cli [--pid PID] rename-pane --pane ID (--name NAME | --reset)\nw11term-cli [--pid PID] pin-tab --window ID|@NAME --tab ID (--on | --off)\nw11term-cli [--pid PID] set-tab-color --window ID|@NAME --tab ID (--color NAME | --reset)\nw11term-cli [--pid PID] list-profiles\nw11term-cli [--pid PID] list-workspaces\nw11term-cli [--pid PID] get-workspace --name NAME [--window ID|@NAME] [--tab-index N]\nw11term-cli [--pid PID] rename-workspace --name OLD --to NEW\nw11term-cli [--pid PID] repair-workspace --window ID|@NAME --name NAME --replace OLD NEW [--replace OLD NEW ...]\nw11term-cli [--pid PID] save-workspace --window ID|@NAME --name NAME\nw11term-cli [--pid PID] open-workspace (--window ID|@NAME [--activate] | --new-window [--window-name TITLE]) --name NAME [--tab-index N] [--skip-ssh-commands]\nw11term-cli [--pid PID] send-text --pane ID --no-paste [--connection-generation N] [TEXT | --base64 BASE64 | --file PATH | --stdin]\nw11term-cli [--pid PID] get-text --pane ID\nw11term-cli [--pid PID] screenshot --pane ID PATH\nw11term-cli instances\n\nUse --tab-index to select one saved workspace tab (zero-based). Use --skip-ssh-commands to open without replaying saved SSH commands.\nTEXT is literal UTF-8 (no escape interpretation). Use --base64/--file/--stdin for arbitrary bytes.\nControl commands without --pid require exactly one live instance. No command starts a GUI or changes focus.";
 
 #[derive(Debug)]
 struct Invocation {
@@ -2682,6 +2682,84 @@ mod tests {
             "open-workspace --new-window --new-window --name fleet",
         ] {
             assert!(parse_line(invalid).is_err(), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn selects_saved_tabs_and_skips_ssh_commands_independently() {
+        for (command, expected) in [
+            (
+                "get-workspace --name Ops --tab-index 0",
+                serde_json::json!({"verb":"get-workspace","name":"Ops","tab_index":0}),
+            ),
+            (
+                "get-workspace --tab-index 63 --window 12 --name Ops",
+                serde_json::json!({
+                    "verb":"get-workspace","name":"Ops","window_id":12,"tab_index":63
+                }),
+            ),
+            (
+                "open-workspace --window @Desk --activate --name Ops --tab-index 0 --skip-ssh-commands",
+                serde_json::json!({
+                    "verb":"open-workspace","name":"Ops","window_id":{"name":"Desk"},
+                    "activate":true,"tab_index":0,"skip_ssh_commands":true
+                }),
+            ),
+            (
+                "open-workspace --new-window --skip-ssh-commands --tab-index 63 --name Ops --window-name Dev",
+                serde_json::json!({
+                    "verb":"open-workspace-window","name":"Ops","window_name":"Dev",
+                    "tab_index":63,"skip_ssh_commands":true
+                }),
+            ),
+            (
+                "open-workspace --name Ops --new-window --tab-index 1",
+                serde_json::json!({"verb":"open-workspace-window","name":"Ops","tab_index":1}),
+            ),
+            (
+                "open-workspace --name Ops --window 1 --skip-ssh-commands",
+                serde_json::json!({
+                    "verb":"open-workspace","name":"Ops","window_id":1,
+                    "activate":false,"skip_ssh_commands":true
+                }),
+            ),
+        ] {
+            let (_, request) = parse(command.split_whitespace().map(str::to_owned)).unwrap();
+            assert_eq!(
+                serde_json::to_value(request).unwrap(),
+                expected,
+                "{command}"
+            );
+            serde_json::from_value::<Request>(expected).unwrap();
+        }
+    }
+
+    #[test]
+    fn rejects_ambiguous_or_misplaced_workspace_restore_options() {
+        for invalid in [
+            "get-workspace --name Ops --tab-index",
+            "get-workspace --name Ops --tab-index -1",
+            "get-workspace --name Ops --tab-index 64",
+            "get-workspace --name Ops --tab-index 0 --tab-index 1",
+            "get-workspace --name Ops --skip-ssh-commands",
+            "get-workspace --name Ops --tab 1",
+            "open-workspace --name Ops --new-window --tab-index abc",
+            "open-workspace --name Ops --window 1 --tab-index 64",
+            "open-workspace --name Ops --window 1 --tab-index 1 --tab-index 1",
+            "open-workspace --name Ops --new-window --skip-ssh-commands --skip-ssh-commands",
+            "open-workspace --name Ops --window 1 --skip-ssh-commands false",
+            "open-workspace --name Ops --new-window --window-name --skip-ssh-commands",
+            "open-workspace --new-window --name --skip-ssh-commands",
+            "open-workspace --name Ops --new-window --tab 1",
+            "open-workspace --name Ops --tab-index 0 --skip-ssh-commands",
+            "save-workspace --name Ops --window 1 --tab-index 1",
+            "open --profile Dev --new-window --skip-ssh-commands",
+            "rename-tab --window 1 --tab 2 --name Ops --tab-index 1",
+        ] {
+            assert!(
+                parse(invalid.split_whitespace().map(str::to_owned)).is_err(),
+                "{invalid}"
+            );
         }
     }
 

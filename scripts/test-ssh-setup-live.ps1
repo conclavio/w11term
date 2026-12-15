@@ -10,8 +10,8 @@ Use the pinned built-in Bash starter and a Linux essentials or admin manifest
 from this checkout. Pre-download the builds into the Windows cache first.
 Use -ExpectFreshInstall on a new test account to require the first login to
 install both bundles and the PATH hook. The script never resets the home.
-Use -CheckWorkspace to open two additional SSH shells in /tmp, first
-skipping a saved printf command through the UI, then running it normally.
+Use -CheckWorkspace to open three additional SSH shells in /tmp. Skip
+a saved printf command through the UI and CLI, then run it normally.
 .EXAMPLE
 ./scripts/test-ssh-setup-live.ps1 -BinaryDirectory target/release -Profiles C:\fixtures\ssh\profiles.json -Profile smoke
 #>
@@ -179,14 +179,25 @@ function Test-SmokeWorkspace {
     $saved = $layout | ConvertTo-Json -Depth 16
     [IO.File]::WriteAllText($file, $saved)
     [IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"workspaces":"F8"}}')
-    foreach ($skip in $true, $false) {
+    foreach ($mode in 'ui', 'cli', 'normal') {
+        $skip = $mode -ne 'normal'
         $launch = if ($skip) { @('--demo') } else { @('--workspace', 'probe') }
         $arguments = @('--profiles', ('"' + $catalog + '"'), '--cols', '150', '--rows', '38') + $launch
         $gui = Start-Process -FilePath $guiPath -WorkingDirectory $state -WindowStyle Hidden -PassThru -ArgumentList $arguments
         $app = $gui
         try {
             $window = Wait-InputWindow
-            if ($skip) {
+            if ($mode -eq 'cli') {
+                $id = Wait-Until 'a demo window on the control pipe' {
+                    $list = Invoke-SmokeControl @('list') -Starting
+                    if ($list.sessions.Count -eq 1) { [string]$list.sessions[0].window_id }
+                }
+                $opened = Invoke-SmokeControl @('open-workspace', '--name', 'probe', '--window', $id,
+                    '--tab-index', '0', '--skip-ssh-commands', '--activate')
+                if (!$opened.active -or !$opened.skip_ssh_commands -or $opened.tab_index -ne 0) {
+                    throw 'The CLI did not acknowledge the selected restore options.'
+                }
+            } elseif ($mode -eq 'ui') {
                 Press-Key 0x77
                 $button = [System.Windows.Automation.ControlType]::Button
                 $null = Wait-ProfileControl 'Manage workspace probe' $button -Invoke
@@ -199,6 +210,9 @@ function Test-SmokeWorkspace {
                 $list = Invoke-SmokeControl @('list') -Starting
                 $target = @($list.sessions | Where-Object { $_.active -and $_.label -ceq $ProfileName })
                 if ($target.Count -eq 1) { [string]$target[0].id }
+            }
+            if ($mode -eq 'cli' -and $pane -ne [string]$opened.workspace_active_pane) {
+                throw 'The CLI selected a different SSH pane.'
             }
             $login = Invoke-SmokeControl @('wait-ssh-connected', '--pane', $pane, '--timeout', '75')
             $scope = @('--pane', $pane, '--connection-generation', [string]$login.connection_generation)
@@ -214,7 +228,7 @@ function Test-SmokeWorkspace {
             if (!$check.matched -or [IO.File]::ReadAllText($file) -cne $saved) {
                 throw 'Unexpected working directory or change to the saved workspace.'
             }
-            Write-Output "Live workspace passed in /tmp with skip set to $skip."
+            Write-Output "Live workspace passed in /tmp ($mode, skip set to $skip)."
         } finally { Close-FixtureApp $app }
     }
 }

@@ -8574,7 +8574,7 @@ async fn native_keyboard_copy_reads_scrollback_and_keeps_mode_keys_off_the_wire(
 async fn native_workspace_startup_is_sent_only_by_the_reopened_pane() {
     let accepted = Arc::new(AtomicUsize::new(0));
     let (Source::Ssh(ssh), remote, opens, server) =
-        fixture_counting_accepts(false, 3, accepted.clone()).await
+        fixture_counting_accepts(false, 4, accepted.clone()).await
     else {
         unreachable!()
     };
@@ -8626,19 +8626,19 @@ async fn native_workspace_startup_is_sent_only_by_the_reopened_pane() {
         String::from_utf8_lossy(&output.stderr),
         fs::read_to_string(state.path().join("gui.log")).unwrap_or_default()
     );
-    assert_eq!(accepted.load(Ordering::Relaxed), 3);
-    assert_eq!(opens.load(Ordering::Relaxed), 3);
+    assert_eq!(accepted.load(Ordering::Relaxed), 4);
+    assert_eq!(opens.load(Ordering::Relaxed), 4);
     assert!(
         fs::read(inputs).unwrap().is_empty(),
         "unexpected shell input"
     );
-    // The peer appends the exact SSH exec bytes in launch order.
+    // GUI and CLI restore the directory only. A fresh process runs the saved command.
     let exec = |command: &str| {
         w11term::workspace::SshStartup::new(&ssh, "/srv/crew's project".into(), command.into())
             .unwrap()
             .exec_request()
     };
-    let expected = exec("") + &exec("tail -f build.log");
+    let expected = exec("") + &exec("") + &exec("tail -f build.log");
     assert_eq!(fs::read_to_string(trace).unwrap(), expected);
     server.abort();
 }

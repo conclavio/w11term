@@ -16,15 +16,17 @@ use std::path::{Path, PathBuf};
 const VERSION: u32 = 2;
 const MAX_DEPTH: usize = 32;
 const MAX_FILE_BYTES: usize = 8 * 1024 * 1024;
-const MAX_WORKSPACE_TABS: usize = 64;
+pub const MAX_WORKSPACE_TABS: usize = 64;
 const MAX_WORKSPACE_PANES: usize = 256;
 mod portable;
 mod preview;
 mod profile_repair;
+mod selection;
 mod startup;
 pub use portable::{WorkspaceFile, WorkspaceImport, WorkspaceImportRestriction};
 pub use preview::WorkspacePreview;
 pub use profile_repair::{MissingProfile, ProfileReference};
+pub use selection::WorkspaceSelection;
 pub use startup::SshStartup;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1000,6 +1002,74 @@ mod tests {
             remote_starting_directory: String::new(),
             player: Default::default(),
         }
+    }
+
+    #[test]
+    fn selecting_a_tab_resolves_only_its_saved_slots() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("absent.json");
+        let layout = Workspace::capture(
+            [(&Layout::Leaf(22), 22), (&Layout::Leaf(44), 44)],
+            0,
+            |id| {
+                Ok(if id == 22 {
+                    SavedSource::SavedProfile("missing".into())
+                } else {
+                    SavedSource::Demo
+                })
+            },
+        )
+        .unwrap();
+        assert!(WorkspaceLaunch::resolve(layout.clone(), &path).is_err());
+        assert!(layout.only_tab(2).is_err());
+        let selection = WorkspaceSelection {
+            tab_index: Some(1),
+            skip_ssh_commands: false,
+        };
+        let launch = selection.resolve(layout.clone(), &path).unwrap();
+        assert_eq!(launch.layout.active_tab, 0);
+        assert_eq!(launch.layout.tabs, layout.tabs[1..]);
+        assert_eq!(
+            launch.sources,
+            BTreeMap::from([(layout.tabs[1].focused, Source::Demo)])
+        );
+    }
+
+    #[test]
+    fn skip_commands_validates_destinations_and_preserves_directories_across_tabs() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("absent.json");
+        let opts = ssh("dev.example");
+        let layout = Workspace::capture([(&Layout::Leaf(1), 1), (&Layout::Leaf(2), 2)], 1, |id| {
+            let directory = if id == 1 { "/work" } else { "" };
+            Ok(SavedSource::Startup {
+                connection: Box::new(SavedSource::Ssh(Box::new(opts.clone()))),
+                launch: SshStartup::new(&opts, directory.into(), "make".into())?,
+            })
+        })
+        .unwrap();
+        let selection = WorkspaceSelection {
+            tab_index: None,
+            skip_ssh_commands: true,
+        };
+        let launch = selection.resolve(layout.clone(), &path).unwrap();
+        assert_eq!(launch.layout.active_tab, 1);
+        let mut panes = launch.layout.tabs.iter().flat_map(|tab| tab.layout.panes());
+        assert!(
+            matches!(&panes.next().unwrap().source, SavedSource::Startup { launch, .. }
+            if launch.directory == "/work" && launch.command.is_empty())
+        );
+        assert!(matches!(&panes.next().unwrap().source, SavedSource::Ssh(_)));
+        let mut changed = layout;
+        let SavedLayout::Leaf(pane) = &mut changed.tabs[1].layout else {
+            unreachable!()
+        };
+        let SavedSource::Startup { connection, .. } = &mut pane.source else {
+            unreachable!()
+        };
+        **connection = SavedSource::Ssh(Box::new(ssh("other.example")));
+        let error = selection.resolve(changed, &path).unwrap_err();
+        assert!(format!("{error:#}").contains("destination has changed"));
     }
 
     #[test]

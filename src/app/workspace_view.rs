@@ -1,7 +1,7 @@
 use super::*;
 use w11term::workspace::{
     SavedLayout, SavedPane, SavedSource, SshStartup, Workspace, WorkspaceIdentity, WorkspaceLaunch,
-    WorkspaceStore,
+    WorkspaceSelection, WorkspaceStore,
 };
 
 mod duplicate;
@@ -87,10 +87,14 @@ impl TerminalApp {
     pub(super) fn control_open_workspace(
         &mut self,
         name: &str,
+        selection: WorkspaceSelection,
         activate: bool,
         context: &ComponentContext<Self>,
     ) -> anyhow::Result<serde_json::Value> {
-        let launch = WorkspaceLaunch::load(&WorkspaceStore::open()?, name, self.store.path())?;
+        let launch = selection.resolve(
+            WorkspaceStore::open()?.entry(name)?.layout,
+            self.store.path(),
+        )?;
         let preferences = self.appearance.read().unwrap().pane_preferences();
         let previous = self.tabs.active_id();
         let groups =
@@ -112,11 +116,16 @@ impl TerminalApp {
     pub(super) fn control_open_workspace_window(
         &self,
         name: String,
+        selection: WorkspaceSelection,
         window_name: Option<w11term::tabs::TabTitle>,
         reply: tab_windows::WindowReply,
         context: &ComponentContext<Self>,
     ) {
-        let opening = match crate::workspace_window::prepare_copy(&name, self.store.path()) {
+        let opening = match crate::workspace_window::prepare_selected_copy(
+            &name,
+            self.store.path(),
+            selection,
+        ) {
             Ok(opening) => opening,
             Err(error) => {
                 let _ = reply.send(Err(format!("{error:#}")));

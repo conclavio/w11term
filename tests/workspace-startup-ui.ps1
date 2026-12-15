@@ -88,7 +88,7 @@ foreach ($mode in @('profile', 'workspace')) {
         $null = Wait-Until 'workspace saved' { Find-Element 'Saved recipe' }
         if ((Get-Item -LiteralPath $Trace).Length -ne 0) { throw 'Editing the live pane dispatched a command' }
 
-        # Skip only this restore. The next process must still run the saved command.
+        # Skip commands for the GUI and CLI restores. The next process must still run the saved command.
         $catalog = Join-Path $env:W11TERM_DATA_DIR 'workspaces.json'
         $before = [IO.File]::ReadAllText($catalog)
         $null = Wait-ProfileControl 'Manage workspace recipe' $buttonType -Invoke
@@ -109,6 +109,15 @@ foreach ($mode in @('profile', 'workspace')) {
         }
         $null = Control @('wait-for-text','--pane',"$($shell.id)",'--timeout','12','workspace-command-started')
         if ([IO.File]::ReadAllText($catalog) -cne $before) { throw 'Skipping commands modified the saved workspace' }
+
+        $opened = Control @('open-workspace','--name','recipe','--tab-index','0','--skip-ssh-commands','--window',"$($shell.window_id)")
+        if ($opened.window_id -ne $shell.window_id -or $opened.active -ne $false -or $opened.tab_index -ne 0 -or
+            $opened.skip_ssh_commands -ne $true -or $opened.tabs.Count -ne 1 -or $opened.tabs[0].panes.Count -ne 1 -or
+            $opened.workspace_active_pane -ne $opened.tabs[0].panes[0] -or $opened.workspace_active_pane -in @($pane, $shell.id)) {
+            throw "Unexpected background SSH restore: $($opened | ConvertTo-Json -Depth 5 -Compress)"
+        }
+        $null = Control @('wait-for-text','--pane',"$($opened.workspace_active_pane)",'--timeout','12','workspace-command-started')
+        if ([IO.File]::ReadAllText($catalog) -cne $before) { throw 'CLI restore modified the saved workspace' }
     } finally {
         Close-FixtureApp $app
     }

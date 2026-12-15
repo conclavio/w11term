@@ -6542,7 +6542,7 @@ impl Component for TerminalApp {
             .and_then(|transfer| transfer.new_window.as_ref())
             .or_else(|| child.map(|child| child.claim()));
         let registry = new_window.map_or_else(
-            || Registry::window(1, opening.as_ref().map(|window| window.key.clone())),
+            || Registry::window(1, opening.as_ref().and_then(|window| window.key.clone())),
             |window| window.registry.clone(),
         );
         let wake = control_sender.clone();
@@ -7852,11 +7852,12 @@ impl Component for TerminalApp {
             }
             Message::Control(w11term::control::UiRequest::OpenWorkspace {
                 name,
+                selection,
                 activate,
                 reply,
             }) => {
                 if !reply.is_closed() {
-                    let result = self.control_open_workspace(&name, activate, context);
+                    let result = self.control_open_workspace(&name, selection, activate, context);
                     let _ = reply.send(result.map_err(|error| format!("{error:#}")));
                 }
             }
@@ -7886,11 +7887,18 @@ impl Component for TerminalApp {
             }
             Message::Control(w11term::control::UiRequest::OpenWorkspaceWindow {
                 name,
+                selection,
                 window_name,
                 reply,
             }) => {
                 if !reply.is_closed() {
-                    self.control_open_workspace_window(name, window_name, reply, context);
+                    self.control_open_workspace_window(
+                        name,
+                        selection,
+                        window_name,
+                        reply,
+                        context,
+                    );
                 }
             }
             Message::Control(w11term::control::UiRequest::ClosePane { pane, reply }) => {
