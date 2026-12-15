@@ -121,7 +121,14 @@ try {
     Press-Key 0x77
     $null = Wait-Grid 'palette-ssh' $manual.cols $manual.rows
     if (!$bounds.Equals($root.Current.BoundingRectangle)) { throw 'Returning from the syscall viewer changed the window' }
-    $null = Control @('open','--profile','Palette PowerShell','--activate','--cols','89','--rows','23')
+    # Opening a pane seeds its frame with the requested grid before WinUI
+    # finishes measuring. Switch to our existing PowerShell and use resize,
+    # whose acknowledgement checks both the canvas and the running session.
+    # The first fixture above covers explicit geometry at open.
+    Press-Key 0x78
+    $local = Wait-Grid 'Palette PowerShell' $manual.cols $manual.rows
+    if (!$bounds.Equals($root.Current.BoundingRectangle)) { throw 'Switching to the existing PowerShell moved the window' }
+    $null = Control @('resize','--pane',"$($local.id)",'--cols','89','--rows','23')
     $null = Wait-Grid 'Palette PowerShell' 89 23
     $bounds = $root.Current.BoundingRectangle
     Press-Key 0x77
