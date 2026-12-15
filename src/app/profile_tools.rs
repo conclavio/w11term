@@ -41,6 +41,7 @@ pub enum Action {
     Text(Field, String),
     PathMode(Option<usize>),
     FollowManifest(bool),
+    Reuse(Arc<profile_field::saved::Saved>),
     Browse,
     Picked(Arc<()>, Result<Option<String>, String>),
     Preset(Option<usize>),
@@ -66,6 +67,7 @@ pub(super) struct Editor {
     expanded: bool,
     setup_anchor: ElementRef<Grid>,
     bundle: String,
+    reused: Option<Arc<profile_field::saved::Saved>>,
     home: String,
     fingerprint: String,
     zdotdir: String,
@@ -143,6 +145,7 @@ impl Editor {
         self.local.is_some()
             || self.starter.is_some()
             || self.bundle != base.bundle
+            || self.reused != base.reused
             || self.home != base.home
             || self.fingerprint != base.fingerprint
             || self.zdotdir != base.zdotdir
@@ -252,6 +255,13 @@ impl Editor {
         })
     }
 
+    fn reused_for(&self, path: &Path) -> Option<Arc<profile_field::saved::Saved>> {
+        self.reused
+            .as_ref()
+            .filter(|source| profile_field::same_manifest_path(Path::new(&source.path), path))
+            .cloned()
+    }
+
     fn edited(&mut self) {
         self.invalidate_review();
         self.work = None;
@@ -275,6 +285,7 @@ impl Editor {
         );
         editor.edited();
         editor.expanded = true;
+        editor.reused = None;
         editor.bundle = manifest.to_string_lossy().into_owned();
         editor.home = home.into();
         editor.fingerprint = fingerprint;
@@ -357,6 +368,11 @@ impl Editor {
         } else {
             format!("Use {}", self.preset.label())
         };
+        let reuse = if self.expanded && self.bundle.trim().is_empty() {
+            profile_field::reuse_menu(app, id, profile_field::saved::Kind::Tools, idle, ctx)
+        } else {
+            None
+        };
         let mut fields = vec![
             KeyedView::new(
                 "bundle",
@@ -389,14 +405,16 @@ impl Editor {
                             idle,
                             send(Action::Local(local_bundle::Action::Open)),
                         ),
-                        profile_field::bundle_button(
-                            app,
-                            "Revise selected tool bundle",
-                            "Revise…",
-                            "\u{e70f}",
-                            idle && !self.bundle.trim().is_empty(),
-                            send(Action::Local(local_bundle::Action::Revise)),
-                        ),
+                        profile_field::revise_or_reuse(reuse, || {
+                            profile_field::bundle_button(
+                                app,
+                                "Revise selected tool bundle",
+                                "Revise…",
+                                "\u{e70f}",
+                                idle && !self.bundle.trim().is_empty(),
+                                send(Action::Local(local_bundle::Action::Revise)),
+                            )
+                        }),
                     )),
             ),
             KeyedView::new(
@@ -766,6 +784,28 @@ impl TerminalApp {
                     }
                 }
             }
+            Action::Reuse(item) => {
+                if !active
+                    || !draft.tool_bundle.expanded
+                    || !draft.tool_bundle.can_open_setup()
+                    || !draft.tool_bundle.bundle.trim().is_empty()
+                {
+                    return;
+                }
+                if let Err(error) =
+                    item.recheck(&self.store, draft, profile_field::saved::Kind::Tools)
+                {
+                    draft.tool_bundle.feedback = Some(error);
+                    return;
+                }
+                let editor = &mut draft.tool_bundle;
+                editor.edited();
+                editor.bundle.clone_from(&item.path);
+                editor.preset =
+                    ToolBundlePreset::from_managed_path(Path::new(&item.path)).unwrap_or_default();
+                editor.follow_manifest = false;
+                editor.reused = Some(item);
+            }
             Action::Browse if draft.tool_bundle.idle() => {
                 let Some(owner) = owner else { return };
                 let text = draft.tool_bundle.bundle.trim();
@@ -891,6 +931,7 @@ impl TerminalApp {
                 let request = Arc::new(());
                 draft.tool_bundle.work = Some(request.clone());
                 let follow_manifest = draft.tool_bundle.follow_manifest;
+                let reused = draft.tool_bundle.reused_for(&settings.bundle);
                 let rejected = Message::ProfileTools(
                     id,
                     Action::Reviewed(request.clone(), Err("Bundle review unavailable".into())),
@@ -898,18 +939,21 @@ impl TerminalApp {
                 ctx.spawn_background_with_rejection(
                     move |_| {
                         let result = UtilityBundle::load_with_manifest_sha256(&settings.bundle)
-                            .map(move |(bundle, digest)| {
+                            .map_err(|error| format!("{error:#}"))
+                            .and_then(move |(bundle, digest)| {
+                                if let Some(source) = reused {
+                                    source.check_tools(&bundle, &digest)?;
+                                }
                                 settings.manifest_sha256 =
                                     (!follow_manifest).then(|| digest.clone());
                                 settings.name = bundle.name;
                                 settings.bin_directory = bundle.bin_directory;
-                                Arc::new(ReviewedBundle {
+                                Ok(Arc::new(ReviewedBundle {
                                     approval: settings,
                                     manifest_sha256: digest,
                                     tools: bundle.tools,
-                                })
-                            })
-                            .map_err(|error| format!("{error:#}"));
+                                }))
+                            });
                         Message::ProfileTools(id, Action::Reviewed(request, result))
                     },
                     rejected,
@@ -955,6 +999,7 @@ impl TerminalApp {
                     && draft.tool_bundle.agrees(&review.approval, draft, base)
                 {
                     draft.tool_bundle.approved = Some(review.approval.clone());
+                    draft.tool_bundle.reused = None;
                     draft.tool_bundle.feedback = None;
                     draft.saved = false;
                 }

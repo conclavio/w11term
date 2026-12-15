@@ -25,14 +25,15 @@ impl ConnectedReview {
         // The digest covers a bundle's shell fragments. Changing only
         // the account or startup directory cannot drop a checked pin.
         if editor.approved.as_ref().is_none_or(|approved| {
-            approved.bundle != settings.bundle || approved.shell != settings.shell
+            !profile_field::same_manifest_path(&approved.bundle, &settings.bundle)
+                || approved.shell != settings.shell
         }) {
             settings.bundle_sha256 = None;
         }
         Some(Self {
             id,
             settings,
-            snapshot: editor.snapshot_version.clone(),
+            snapshot: editor.snapshot_digest(base).map(str::to_owned),
             preview: editor.preview.digest(),
         })
     }
@@ -233,6 +234,28 @@ mod tests {
         editor.review_after_lookup = editor.lookup.clone();
         editor.lookup = None;
         assert!(!editor.take_review_lookup(&request));
+    }
+
+    #[test]
+    fn reselecting_a_saved_bundle_keeps_the_source_pin_for_its_own_shell() {
+        let mut draft = profile();
+        let editor = &mut draft.dotfiles;
+        editor.reused_pin = Some((
+            DotfileShell::Bash,
+            r"C:\fleet\prompt.json".into(),
+            "source".into(),
+        ));
+        editor.select_bundle("other.json".into());
+        assert_eq!(editor.snapshot_digest(Path::new(".")), None);
+        editor.select_bundle(r" C:\FLEET\subdir\..\PROMPT.json ".into());
+        editor.shell = DotfileShell::Zsh;
+        assert_eq!(editor.snapshot_digest(Path::new(".")), None);
+        editor.shell = DotfileShell::Bash;
+        editor.pin_version = false;
+        assert_eq!(editor.snapshot_digest(Path::new(".")), Some("source"));
+        let review = snapshot(&draft);
+        assert!(review.validate("/home/test", Some("changed")).is_err());
+        assert!(review.validate("/home/test", Some("source")).is_ok());
     }
 
     #[test]

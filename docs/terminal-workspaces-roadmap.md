@@ -390,6 +390,8 @@ Use a single SSH profile to bring your shell setup and tools to a Linux account.
 
 The SSH dotfiles editor can create a bundle locally or revise an existing bundle in a new file. It edits Bash and Zsh startup fragments and their shared environment, plus two separate Fish fragments. Choosing the new file leaves the profile's saved approval in place until the new selection is approved and saved.
 
+Choose **Reuse…** in an empty SSH dotfiles or tools editor to use another profile’s local bundle on a new host. Each target retains its own SSH account, startup settings and approval. The chooser uses the saved profiles without scanning local directories or signing in.
+
 **Import shell fragment** appends an existing local shell file to the selected editor section for review before saving a bundle. [Import local dotfiles](../CONTROL.md#sync-dotfiles-on-ssh-connect)
 
 From an SSH text preview, **Use in dotfiles editor** carries an excerpt to the connected profile's bundle draft. Select the line range and destination fragment before saving. [Import an SSH excerpt](../CONTROL.md#sync-dotfiles-on-ssh-connect)

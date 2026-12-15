@@ -601,7 +601,7 @@ impl ToolSync {
         self.approves_account(host, user, port) && self.fingerprint == fingerprint
     }
 
-    pub(crate) fn validate_profile(&self, profile: &SshOptions) -> Result<()> {
+    pub fn validate_profile(&self, profile: &SshOptions) -> Result<()> {
         ensure!(
             self.approves_account(&profile.host, &profile.user, profile.port),
             "The tool approval names a different SSH account"

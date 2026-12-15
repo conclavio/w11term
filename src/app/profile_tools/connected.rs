@@ -2,28 +2,12 @@
 use super::*;
 use w11term::sftp::validate_dotfiles_home;
 
-// Compare Windows spellings without opening a file or resolving a network
-// share while the profile editor is rendering.
-fn same_manifest_path(left: &Path, right: &Path) -> bool {
-    use std::os::windows::ffi::OsStrExt;
-    use windows::Win32::Globalization::{CSTR_EQUAL, CompareStringOrdinal};
-
-    if left == right {
-        return true;
-    }
-    let (Ok(left), Ok(right)) = (std::path::absolute(left), std::path::absolute(right)) else {
-        return false;
-    };
-    let left: Vec<_> = left.as_os_str().encode_wide().collect();
-    let right: Vec<_> = right.as_os_str().encode_wide().collect();
-    unsafe { CompareStringOrdinal(&left, &right, true) == CSTR_EQUAL }
-}
-
 #[derive(PartialEq)]
 pub(in crate::app) struct ConnectedReview {
     pub(in crate::app) id: TabId,
     pub(in crate::app) settings: ToolSync,
     follow_manifest: bool,
+    reused: Option<Arc<profile_field::saved::Saved>>,
     local_digest: Option<String>,
 }
 
@@ -39,7 +23,7 @@ impl ConnectedReview {
         if let Some(saved) = editor
             .approved
             .as_ref()
-            .filter(|s| same_manifest_path(&s.bundle, &settings.bundle))
+            .filter(|s| profile_field::same_manifest_path(&s.bundle, &settings.bundle))
         {
             settings.manifest_sha256.clone_from(&saved.manifest_sha256);
             settings.name.clone_from(&saved.name);
@@ -47,6 +31,7 @@ impl ConnectedReview {
         }
         Some(Self {
             id,
+            reused: editor.reused_for(&settings.bundle),
             settings,
             follow_manifest: editor.follow_manifest,
             local_digest: editor.reviewed.as_ref().map(|r| r.manifest_sha256.clone()),
@@ -58,6 +43,9 @@ impl ConnectedReview {
         bundle: &UtilityBundle,
         digest: &str,
     ) -> Result<(), String> {
+        if let Some(source) = &self.reused {
+            source.check_tools(bundle, digest)?;
+        }
         let saved = &self.settings;
         if saved
             .manifest_sha256
@@ -271,6 +259,36 @@ mod tests {
         assert!(snapshot(&draft).check_manifest(&changed, "new").is_err());
         draft.tool_bundle.bundle = "another.json".into();
         assert!(snapshot(&draft).check_manifest(&changed, "new").is_ok());
+    }
+
+    #[test]
+    fn reused_manifest_checks_survive_a_path_alias_and_follow_toggle_on_ssh() {
+        use profile_field::saved::{Kind, eligible};
+        let mut draft = profile();
+        let key = draft.fingerprint.clone();
+        let bundle = w11term::sftp::builtin_tool_bundle("rg").unwrap();
+        let mut catalog = Profiles::default();
+        catalog.profile_order.push("East".into());
+        catalog.profiles.insert("East".into(), serde_json::from_value(serde_json::json!({
+            "host": "east.test", "user": "operator", "auth": "agent", "host_key": key,
+            "tool_bundle": {
+                "host": "east.test", "user": "operator", "port": 22, "fingerprint": key,
+                "home": "/home/operator", "name": bundle.name, "bin_directory": bundle.bin_directory,
+                "bundle": r"C:\fleet\tools.json", "manifest_sha256": "a".repeat(64)
+            }
+        })).unwrap());
+        let source = eligible(&catalog, None, Kind::Tools).pop().unwrap();
+        draft.tool_bundle.reused = Some(Arc::new(source));
+        draft.tool_bundle.bundle = r"C:\FLEET\subdir\..\TOOLS.json".into();
+        draft.tool_bundle.follow_manifest = true;
+        draft.tool_bundle.path_shell = Some(DotfileShell::Fish);
+        draft.tool_bundle.edited();
+        let review = snapshot(&draft);
+        assert!(review.check_manifest(&bundle, &"a".repeat(64)).is_ok());
+        assert!(review.check_manifest(&bundle, &"b".repeat(64)).is_err());
+        assert!(draft.tool_bundle.approval().is_none());
+        draft.tool_bundle.bundle = "other.json".into();
+        assert!(snapshot(&draft).check_manifest(&bundle, "new").is_ok());
     }
 
     #[test]

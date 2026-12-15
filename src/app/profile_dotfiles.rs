@@ -96,6 +96,7 @@ pub enum Action {
     Text(Field, String),
     Shell(Option<usize>),
     PinVersion(bool),
+    Reuse(Arc<profile_field::saved::Saved>),
     Browse,
     Picked(Arc<()>, Result<Option<PathBuf>, String>),
     Preview,
@@ -121,6 +122,7 @@ pub(super) struct Editor {
     approved: Option<Box<DotfileSync>>,
     pin_version: bool,
     snapshot_version: Option<String>,
+    reused_pin: Option<(DotfileShell, String, String)>,
     checking: Option<Arc<()>>,
     lookup: Option<Arc<()>>,
     review_after_lookup: Option<Arc<()>>,
@@ -171,6 +173,7 @@ impl Editor {
             || self.approved != base.approved
             || self.pin_version != base.pin_version
             || self.snapshot_version != base.snapshot_version
+            || self.reused_pin != base.reused_pin
     }
 
     pub(super) fn new(approved: Option<Box<DotfileSync>>) -> Self {
@@ -192,6 +195,18 @@ impl Editor {
 
     pub(super) fn approval(&self) -> Option<Box<DotfileSync>> {
         self.approved.clone()
+    }
+
+    // A text edit or a file picker round trip can spell the same Windows
+    // path differently. Keep the source pin for its original shell and file.
+    fn snapshot_digest(&self, base: &Path) -> Option<&str> {
+        if let Some((shell, path, pin)) = &self.reused_pin
+            && *shell == self.shell
+            && profile_field::same_manifest_path(Path::new(path), &base.join(self.bundle.trim()))
+        {
+            return Some(pin);
+        }
+        self.snapshot_version.as_deref()
     }
 
     fn select_bundle(&mut self, path: String) {
@@ -224,6 +239,7 @@ impl Editor {
             "Finish the open dotfiles edit before selecting the saved bundle"
         );
         editor.select_bundle(path);
+        editor.reused_pin = None;
         editor.expanded = true;
         editor.home = saved.home;
         editor.fingerprint = fingerprint;
@@ -360,7 +376,7 @@ impl Editor {
                         } else {
                             "Create a local bundle for command history and directory tracking, or choose your own bundle below."
                         }).text_wrapping(TextWrapping::Wrap).into()
-                    } else if self.snapshot_version.is_some() {
+                    } else if self.snapshot_digest(base).is_some() {
                         TextBlock::new().text("Local bundle selected. Review on SSH to install once, or approve sync and save for future connections.")
                             .text_wrapping(TextWrapping::Wrap).into()
                     } else { View::empty() },
@@ -434,7 +450,7 @@ impl Editor {
             })
                 .text_wrapping(TextWrapping::Wrap),
         ));
-        if let Some(version) = &self.snapshot_version {
+        if let Some(version) = self.snapshot_digest(base) {
             content.push(KeyedView::new(
                 "snapshot-version",
                 TextBlock::new()
@@ -548,6 +564,17 @@ impl Editor {
     fn bundle_toolbar(&self, id: TabId, app: &TerminalApp, ctx: &ViewContext<TerminalApp>) -> View {
         let can_edit = self.can_compose();
         let selected = can_edit && !self.bundle.trim().is_empty();
+        let reuse = if self.expanded && self.bundle.trim().is_empty() {
+            profile_field::reuse_menu(
+                app,
+                id,
+                profile_field::saved::Kind::Dotfiles(self.shell),
+                can_edit,
+                ctx,
+            )
+        } else {
+            None
+        };
         let button = |name: &'static str,
                       caption: &'static str,
                       glyph: &'static str,
@@ -578,13 +605,15 @@ impl Editor {
                             can_edit,
                             Action::Bundle(bundle::Action::Create),
                         ),
-                        button(
-                            "Revise selected dotfiles bundle",
-                            "Revise…",
-                            "\u{e70f}",
-                            selected,
-                            Action::Bundle(bundle::Action::Revise),
-                        ),
+                        profile_field::revise_or_reuse(reuse, || {
+                            button(
+                                "Revise selected dotfiles bundle",
+                                "Revise…",
+                                "\u{e70f}",
+                                selected,
+                                Action::Bundle(bundle::Action::Revise),
+                            )
+                        }),
                     )),
                 StackPanel::new()
                     .grid_column(1)
@@ -770,7 +799,7 @@ impl TerminalApp {
                 }
                 let path = base.join(editor.bundle.trim());
                 let shell = editor.shell;
-                let snapshot = editor.snapshot_version.clone();
+                let snapshot = editor.snapshot_digest(base).map(str::to_owned);
                 let approved = editor.approved.clone().map(|mut settings| {
                     settings.bundle = base.join(&settings.bundle);
                     settings
@@ -837,7 +866,7 @@ impl TerminalApp {
                     }
                 };
                 let request = Arc::new(());
-                let snapshot_version = draft.dotfiles.snapshot_version.clone();
+                let snapshot_version = draft.dotfiles.snapshot_digest(base).map(str::to_owned);
                 let preview_version = draft.dotfiles.preview.digest();
                 let pin_version = draft.dotfiles.pin_version;
                 draft.dotfiles.checking = Some(request.clone());
@@ -897,6 +926,7 @@ impl TerminalApp {
                     Ok(version) => {
                         settings.bundle_sha256 = version;
                         draft.dotfiles.approved = Some(settings);
+                        draft.dotfiles.reused_pin = None;
                         draft.dotfiles.snapshot_version = None;
                         draft.dotfiles.preview = review::Preview::Closed;
                         draft.dotfiles.error = None;
@@ -904,6 +934,27 @@ impl TerminalApp {
                     }
                     Err(error) => draft.dotfiles.error = Some(error),
                 }
+            }
+            Action::Reuse(item) => {
+                if !active
+                    || !draft.dotfiles.expanded
+                    || !draft.dotfiles.can_open_setup()
+                    || !draft.dotfiles.bundle.trim().is_empty()
+                {
+                    return;
+                }
+                let kind = profile_field::saved::Kind::Dotfiles(draft.dotfiles.shell);
+                if let Err(error) = item.recheck(&self.store, draft, kind) {
+                    draft.dotfiles.error = Some(error);
+                    return;
+                }
+                let editor = &mut draft.dotfiles;
+                editor.select_bundle(item.path.clone());
+                editor.reused_pin = item
+                    .digest
+                    .clone()
+                    .map(|pin| (editor.shell, item.path.clone(), pin));
+                editor.pin_version = true;
             }
             Action::Browse => {
                 if draft.dotfiles.browsing.is_some() {

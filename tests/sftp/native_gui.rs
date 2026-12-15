@@ -7439,6 +7439,72 @@ fn native_dotfile_rollout_updates_reviewed_saved_profiles() {
 }
 
 #[test]
+#[ignore = "reuses pinned SSH bundles in a separate Windows profile without transferring approval"]
+fn native_ssh_bundle_reuse_preserves_target_and_source_pins() {
+    use super::utilities::{executable, tool_sha256};
+    use w11term::sftp::{DotfileBundle, DotfileShell, UtilityArchitecture};
+
+    let state = tempfile::tempdir().unwrap();
+    let root = state.path();
+    let prompt = root.join("prompt.json");
+    fs::write(&prompt, br#"{"version":1,"bash":"PS1=original"}"#).unwrap();
+    let prompt_pin = DotfileBundle::load(&prompt)
+        .unwrap()
+        .content_version(DotfileShell::Bash)
+        .unwrap();
+    let rg = executable(UtilityArchitecture::X86_64, None);
+    let tools = json!({"version": 1, "name": "portable", "tools": [{
+        "name": "rg", "builds": [{
+            "architecture": "x86_64", "path": "rg", "sha256": tool_sha256(&rg),
+        }],
+    }]})
+    .to_string();
+    fs::write(root.join("rg"), rg).unwrap();
+    fs::write(root.join("tools.json"), &tools).unwrap();
+
+    let key = "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+    let catalog = json!({"profiles": {
+        "East": {
+            "host": "east.example.test", "user": "operator", "auth": "agent", "host_key": key,
+            "dotfiles": {
+                "host": "east.example.test", "user": "operator", "port": 22,
+                "fingerprint": key, "home": "/home/operator", "shell": "bash",
+                "bundle": "prompt.json", "bundle_sha256": prompt_pin,
+            },
+            "tool_bundle": {
+                "host": "east.example.test", "user": "operator", "port": 22,
+                "fingerprint": key, "home": "/home/operator", "name": "portable",
+                "bin_directory": ".local/bin", "add_to_path": {"shell": "fish"},
+                "bundle": "tools.json", "manifest_sha256": tool_sha256(tools.as_bytes()),
+            },
+        },
+        "West": {
+            "host": "west.example.test", "user": "admin", "port": 2222, "auth": "agent",
+            "host_key": format!("SHA256:{}A", "B".repeat(42)),
+        },
+    }});
+    let path = root.join("profiles.json");
+    fs::write(&path, catalog.to_string()).unwrap();
+    drive_gui("ssh-bundle-reuse-ui.ps1", root);
+
+    let saved: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    assert_eq!(saved["profiles"]["East"], catalog["profiles"]["East"]);
+    let west = &saved["profiles"]["West"];
+    let target = &catalog["profiles"]["West"];
+    assert_eq!(west["host_key"], target["host_key"]);
+    for section in ["dotfiles", "tool_bundle"] {
+        let approval = &west[section];
+        assert_eq!(approval["fingerprint"], target["host_key"]);
+        assert_eq!(approval["host"], target["host"]);
+        assert_eq!(approval["user"], target["user"]);
+        assert_eq!(approval["port"], target["port"]);
+        assert_eq!(approval["home"], "/srv/west");
+    }
+    assert_eq!(west["dotfiles"]["shell"], "bash");
+    assert!(west["tool_bundle"]["add_to_path"].is_null());
+}
+
+#[test]
 #[ignore = "audits saved SSH tool approvals, prepares pinned downloads and opens an existing Windows profile draft"]
 fn native_tool_profile_audit_filters_refreshes_and_preserves_a_draft() {
     let state = tempfile::tempdir().unwrap();

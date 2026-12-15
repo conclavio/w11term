@@ -1,6 +1,174 @@
 //! Shared account and bundle fields for SSH dotfiles and tools.
 use super::*;
 
+pub(super) mod saved;
+
+// Compare Windows spellings without opening a file or resolving a network
+// share while the profile editor is rendering.
+pub(super) fn same_manifest_path(left: &Path, right: &Path) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::Win32::Globalization::{CSTR_EQUAL, CompareStringOrdinal};
+
+    if left == right {
+        return true;
+    }
+    let (Ok(left), Ok(right)) = (std::path::absolute(left), std::path::absolute(right)) else {
+        return false;
+    };
+    let left: Vec<_> = left.as_os_str().encode_wide().collect();
+    let right: Vec<_> = right.as_os_str().encode_wide().collect();
+    unsafe { CompareStringOrdinal(&left, &right, true) == CSTR_EQUAL }
+}
+
+fn wide_toolbar(app: &TerminalApp) -> bool {
+    let mut available = app.workspace_width();
+    if app.command_reference.open {
+        available -= app.reference_width();
+    }
+    available >= 440.0
+}
+
+// Put Reuse in the slot reserved for Revise while the field is empty.
+pub(super) fn reuse_menu(
+    app: &TerminalApp,
+    id: TabId,
+    kind: saved::Kind,
+    enabled: bool,
+    ctx: &ViewContext<TerminalApp>,
+) -> Option<View> {
+    let Page::NewProfile(draft) = &app.tabs.get(id)?.page else {
+        return None;
+    };
+    let excluded = draft.origin.editing().map(|base| base.name.as_str());
+    let choices = saved::eligible(&app.catalog, excluded, kind);
+    if choices.is_empty() {
+        return None;
+    }
+    Some(View::component::<ReuseMenu>(MenuInput {
+        id,
+        kind,
+        enabled,
+        wide: wide_toolbar(app),
+        choices,
+        sender: ctx.sender(),
+    }))
+}
+
+// A button with a flyout and a plain click handler have different native
+// structures. Remount only this slot when switching between them.
+pub(super) fn revise_or_reuse(reuse: Option<View>, revise: impl FnOnce() -> View) -> View {
+    let action = match reuse {
+        Some(button) => KeyedView::new("reuse", button),
+        None => KeyedView::new("revise", revise()),
+    };
+    Grid::new().keyed_children([action])
+}
+
+#[derive(Clone)]
+struct MenuInput {
+    id: TabId,
+    kind: saved::Kind,
+    enabled: bool,
+    wide: bool,
+    choices: Vec<saved::Saved>,
+    sender: LocalSender<Message>,
+}
+
+impl PartialEq for MenuInput {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+            && self.kind == other.kind
+            && self.enabled == other.enabled
+            && self.wide == other.wide
+            && self.choices == other.choices
+    }
+}
+
+// Leave the flyout open across terminal repaints.
+struct ReuseMenu;
+
+impl Component for ReuseMenu {
+    type Input = MenuInput;
+    type Message = ();
+
+    fn create(_: &Self::Input, _: &ComponentContext<Self>) -> Self {
+        Self
+    }
+
+    fn view(&self, input: &MenuInput, _: &mut ViewContext<Self>) -> View {
+        let (id, kind, enabled) = (input.id, input.kind, input.enabled);
+        let choices = input.choices.clone();
+        let name = match kind {
+            saved::Kind::Dotfiles(_) => "Reuse saved dotfiles bundle",
+            saved::Kind::Tools => "Reuse saved tool bundle",
+        };
+        let items: Vec<_> = choices
+            .iter()
+            .map(|item| MenuItem::item(item.source.as_str(), item.label.as_str()))
+            .collect();
+        let menu = Menu::new(
+            items,
+            input.sender.callback(move |label: String| {
+                let mut matches = choices.iter().filter(|item| item.label == label);
+                let Some(item) = matches.next() else {
+                    return Message::ControlIdle;
+                };
+                if matches.next().is_some() {
+                    return Message::ControlIdle;
+                }
+                let item = Arc::new(item.clone());
+                match kind {
+                    saved::Kind::Dotfiles(_) => {
+                        Message::ProfileDotfiles(id, profile_dotfiles::Action::Reuse(item))
+                    }
+                    saved::Kind::Tools => {
+                        Message::ProfileTools(id, profile_tools::Action::Reuse(item))
+                    }
+                }
+            }),
+        );
+        if input.wide {
+            Button::new()
+                .automation_name(name)
+                .is_enabled(enabled)
+                .content(
+                    TextBlock::new()
+                        .text("Reuse…")
+                        .tooltip_with(title_tools::below(name)),
+                )
+                .menu(menu)
+        } else {
+            title_tools::button(name)
+                .width(34.0)
+                .height(34.0)
+                .is_enabled(enabled)
+                .content(
+                    FontIcon::new()
+                        .glyph("\u{e8a5}")
+                        .tooltip_with(title_tools::below(name)),
+                )
+                .menu(menu)
+        }
+    }
+}
+
+impl saved::Saved {
+    pub(super) fn recheck(
+        &self,
+        store: &w11term::profiles::ProfileStore,
+        draft: &ProfileDraft,
+        kind: saved::Kind,
+    ) -> Result<(), String> {
+        let excluded = draft.origin.editing().map(|base| base.name.as_str());
+        let current = store
+            .inspect_catalog(&self.source)
+            .is_ok_and(|(catalog, _)| self.is_current(&catalog, excluded, kind));
+        current.then_some(()).ok_or_else(|| {
+            "The saved bundle changed. Refresh the profiles and choose again.".to_owned()
+        })
+    }
+}
+
 /// Shared profile bundle toolbar. Space is measured in logical pixels
 /// after accounting for a review open next to the editor.
 pub(super) fn bundle_button(
@@ -11,11 +179,7 @@ pub(super) fn bundle_button(
     enabled: bool,
     click: Callback<()>,
 ) -> View {
-    let mut available = app.workspace_width();
-    if app.command_reference.open {
-        available -= app.reference_width();
-    }
-    if !caption.is_empty() && available >= 440.0 {
+    if !caption.is_empty() && wide_toolbar(app) {
         Button::new()
             .automation_name(name)
             .is_enabled(enabled)
