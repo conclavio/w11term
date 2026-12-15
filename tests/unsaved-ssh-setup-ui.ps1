@@ -30,13 +30,25 @@ function Assert-NoStartupChanges {
         throw 'Setup changed managed versions before Apply'
     }
 }
-function Assert-FocusedSetup([string]$Section, [string]$Other) {
+function Assert-SetupAccount([switch]$Resolved) {
+    $homeLabel = if ($Resolved) { "SFTP home${dot}/" } else { 'Review on SSH will check the SFTP home on this login.' }
+    $null = Wait-Until "verified SSH account with '$homeLabel'" {
+        (Find-Element 'Verified SSH host key' $text) -and (Find-Element $account.host_key $text) -and
+            (Find-Element $homeLabel $text)
+    }
+    foreach ($name in 'Remote SFTP home','Dotfiles host-key fingerprint',
+            'Tool bundle SFTP home','Tool bundle host-key fingerprint') {
+        if (Find-Element $name $edit) { throw "One-time setup exposed an editor for '$name'" }
+    }
+}
+function Assert-FocusedSetup([string]$Section, [string]$Other, [switch]$Resolved) {
     $null = Wait-Until "one-time $Section setup for this endpoint" {
         $expanded = Get-NativeExpander $Section
         $expanded -and $expanded.Current.ExpandCollapseState -eq 'Expanded' -and
             (Find-Element 'SSH setup' $text) -and (Find-Element $endpoint $text) -and
             (Find-Element 'Show full profile' $button) -and (Find-Element 'Close setup' $button)
     }
+    Assert-SetupAccount -Resolved:$Resolved
     if (Get-NativeExpanderElement $Other) { throw "One-time $Section setup also showed $Other" }
     foreach ($label in 'Profile name','Save and connect','Connect without saving',
             'Approve dotfiles sync','Disable dotfiles sync','Pin approved dotfile version',
@@ -89,10 +101,9 @@ try {
     Assert-NoStartupChanges
 
     Invoke-SetupButton $reviewBash
-    $bundle = Wait-Until 'Bash review uses the connected account and SFTP home' {
+    $bundle = Wait-Until 'Bash review prepares the local starter' {
         $path = Read-AnalysisField 'Dotfiles bundle'
-        if ([IO.File]::Exists($path) -and (Read-AnalysisField 'Remote SFTP home') -ceq '/' -and
-            (Read-AnalysisField 'Dotfiles host-key fingerprint') -ceq $account.host_key) { $path }
+        if ([IO.File]::Exists($path)) { $path }
     }
     if (!([IO.File]::ReadAllText($bundle) | ConvertFrom-Json).bash.Contains(']133;C')) {
         throw 'The Bash starter lacks OSC 133 command markers'
@@ -103,6 +114,7 @@ try {
             (Find-Element 'SFTP home /') -and (Find-Element "Create${dot}/.bashrc") -and
             (Find-Element "Create${dot}/.profile")
     }
+    Assert-SetupAccount -Resolved
     $null = Wait-Until 'the pending review explains why setup actions are unavailable' {
         $close = Find-Element 'Close setup' $button
         $full = Find-Element 'Show full profile' $button
@@ -129,7 +141,7 @@ try {
     $null = Wait-Until 'the one-time install applies the Bash starter' {
         Find-Element "Dotfiles applied${dot}5 files changed"
     }
-    Assert-FocusedSetup 'SSH dotfiles' 'SSH tools'
+    Assert-FocusedSetup 'SSH dotfiles' 'SSH tools' -Resolved
     $version = [IO.File]::ReadAllText($selector).Trim()
     if ($version -ceq $previous -or [IO.Path]::GetFileNameWithoutExtension($bundle) -ceq "bash-$version") {
         throw 'Apply did not activate a merged version'
@@ -161,7 +173,7 @@ try {
         (Find-Element $fish $button -Visible) -and !(Find-Element ('Review Bash startup files' + [char]0x2026) $button)
     }
     Invoke-SetupButton $fish
-    Assert-FocusedSetup 'SSH dotfiles' 'SSH tools'
+    Assert-FocusedSetup 'SSH dotfiles' 'SSH tools' -Resolved
     $null = Wait-Until 'the selected Fish script opens its own live startup comparison' {
         $path = Read-AnalysisField 'Dotfiles bundle'
         [IO.File]::Exists($path) -and ([IO.File]::ReadAllText($path) | ConvertFrom-Json).fish -and
@@ -213,10 +225,7 @@ try {
             throw 'The ARM64 host was offered another architecture for download'
         }
     }
-    if ((Read-AnalysisField 'Tool bundle SFTP home') -cne '/' -or
-        (Read-AnalysisField 'Tool bundle host-key fingerprint') -cne $account.host_key) {
-        throw 'Preset review did not use the connected SSH account'
-    }
+    Assert-SetupAccount -Resolved
     if (Test-Path -LiteralPath (Join-Path $peer '.local')) { throw 'Preset review installed remote tools' }
     Invoke-SetupButton 'Back to profile'
     $null = Wait-Until 'the selected preset remains editable after SSH review' {
@@ -224,7 +233,7 @@ try {
         $close -and $close.Current.IsEnabled -and !(Find-Element 'Back to profile' $button) -and
             (Read-AnalysisField 'Tool bundle manifest') -ceq $manifest
     }
-    Assert-FocusedSetup 'SSH tools' 'SSH dotfiles'
+    Assert-FocusedSetup 'SSH tools' 'SSH dotfiles' -Resolved
     Invoke-SetupButton 'Close setup'
     $null = Wait-Until 'closing an edited setup asks before discarding the selected manifest' {
         (Find-Element 'Discard and close' $button -Visible) -and (Find-Element 'Resume draft' $button -Visible)
@@ -245,6 +254,20 @@ try {
         throw 'The full profile did not preserve the unnamed SSH destination'
     }
     Set-NativeExpansion 'SSH tools' $true
+    $null = Wait-Until 'the full profile restores both editable SSH account fields with the verified values' {
+        try {
+            $homeField = Find-Element 'Tool bundle SFTP home' $edit
+            $keyField = Find-Element 'Tool bundle host-key fingerprint' $edit
+            if (!$homeField -or !$keyField -or !$homeField.Current.IsEnabled -or !$keyField.Current.IsEnabled) { return }
+            $value = [System.Windows.Automation.ValuePattern]::Pattern
+            $homeValue = $homeField.GetCurrentPattern($value).Current
+            $keyValue = $keyField.GetCurrentPattern($value).Current
+            !$homeValue.IsReadOnly -and !$keyValue.IsReadOnly -and
+                $homeValue.Value -ceq '/' -and $keyValue.Value -ceq $account.host_key
+        } catch {
+            if (!(Test-RetiredNativeProvider $_)) { throw }
+        }
+    }
     $null = Wait-Until 'the manifest still requires sync approval in the full profile' {
         $approve = Find-Element 'Approve tool sync' $button
         $disable = Find-Element 'Disable tool sync' $button

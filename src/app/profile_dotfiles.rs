@@ -443,15 +443,17 @@ impl Editor {
             ),
             KeyedView::new("bundle-actions", self.bundle_toolbar(id, app, one_time, ctx)),
         ];
-        content.push(KeyedView::new(
-            "home",
-            field(
-                Field::Home,
-                "Remote SFTP home",
-                &self.home,
-                "/home/operator",
-            ),
-        ));
+        if !one_time {
+            content.push(KeyedView::new(
+                "home",
+                field(
+                    Field::Home,
+                    "Remote SFTP home",
+                    &self.home,
+                    "/home/operator",
+                ),
+            ));
+        }
         if self.shell == DotfileShell::Zsh {
             content.push(KeyedView::new(
                 "zdotdir",
@@ -473,19 +475,17 @@ impl Editor {
                 ),
             ));
         }
-        content.push(KeyedView::new(
-            "fingerprint",
-            field(
-                Field::Fingerprint,
-                "Dotfiles host-key fingerprint",
-                &self.fingerprint,
-                if one_time {
-                    "SHA256:… from this SSH login"
-                } else {
-                    "SHA256:… or leave blank to use a pinned profile key"
-                },
-            ),
-        ));
+        if !one_time {
+            content.push(KeyedView::new(
+                "fingerprint",
+                field(
+                    Field::Fingerprint,
+                    "Dotfiles host-key fingerprint",
+                    &self.fingerprint,
+                    "SHA256:… or leave blank to use a pinned profile key",
+                ),
+            ));
+        }
         let login = account::Offer {
             section: account::Section::Dotfiles,
             bundle: &self.bundle,
@@ -501,12 +501,12 @@ impl Editor {
                 "On SSH, integration keeps the active managed environment and prompt. Local preview shows only the built-in script."
             } else if self.integration {
                 "In the full profile, Apply and sync replace the managed bundle with this script. To keep other settings, add shell setup to your existing bundle."
-            } else if offered.as_ref().is_some_and(|a| a.connected()) && !self.bundle.trim().is_empty() {
-                "Review on SSH can fill the missing key and home from this login. Check the changes before applying. Startup files can run commands."
             } else if one_time {
                 "Startup files can run commands at login. Review changes before installing them on this SSH account."
+            } else if offered.as_ref().is_some_and(|a| a.connected()) && !self.bundle.trim().is_empty() {
+                "Review on SSH can fill the missing key and home from this login. Check the changes before applying. Startup files can run commands."
             } else {
-                "Startup files can run commands at login. Sync checks the server key and account before writing."
+                "Startup files can run commands at login. The host key makes sure sync writes only to the server you approved."
             })
                 .text_wrapping(TextWrapping::Wrap),
         ));

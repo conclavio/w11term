@@ -465,30 +465,28 @@ impl Editor {
                     })),
             ));
         }
-        fields.extend([
-            KeyedView::new(
-                "home",
-                field(
-                    Field::Home,
-                    "Tool bundle SFTP home",
-                    &self.home,
-                    "/home/operator",
+        if !one_time {
+            fields.extend([
+                KeyedView::new(
+                    "home",
+                    field(
+                        Field::Home,
+                        "Tool bundle SFTP home",
+                        &self.home,
+                        "/home/operator",
+                    ),
                 ),
-            ),
-            KeyedView::new(
-                "fingerprint",
-                field(
-                    Field::Fingerprint,
-                    "Tool bundle host-key fingerprint",
-                    &self.fingerprint,
-                    if one_time {
-                        "Uses this connection’s verified host key when blank"
-                    } else {
-                        "Uses the profile host fingerprint when blank"
-                    },
+                KeyedView::new(
+                    "fingerprint",
+                    field(
+                        Field::Fingerprint,
+                        "Tool bundle host-key fingerprint",
+                        &self.fingerprint,
+                        "Uses the profile host fingerprint when blank",
+                    ),
                 ),
-            ),
-        ]);
+            ]);
+        }
         let login = account::Offer {
             section: Section::Tools,
             bundle: &self.bundle,
@@ -538,7 +536,13 @@ impl Editor {
             "local",
             Button::new()
                 .automation_name("Review tool bundle")
-                .is_enabled(idle && login.is_none())
+                .is_enabled(
+                    idle && login.is_none()
+                        && (!one_time
+                            || (!self.bundle.trim().is_empty()
+                                && !self.home.trim().is_empty()
+                                && !self.fingerprint.trim().is_empty())),
+                )
                 .on_click(send(Action::Review))
                 .content("Review locally"),
         )];

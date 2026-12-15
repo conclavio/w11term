@@ -81,6 +81,26 @@ pub(in crate::app) struct Offer<'a> {
 }
 
 impl Offer<'_> {
+    fn setup_login<'a>(
+        &self,
+        draft: &ProfileDraft,
+        account: Option<&'a Account>,
+    ) -> Option<&'a Account> {
+        let account = account?;
+        let pane = account.matching_pane(self.fingerprint)?;
+        (draft.setup_source == Some((self.section, pane))).then_some(account)
+    }
+
+    fn home_summary(&self) -> String {
+        if self.looking_up {
+            "Reading the SFTP home…".into()
+        } else if self.home.trim().is_empty() {
+            "Review on SSH will check the SFTP home on this login.".into()
+        } else {
+            format!("SFTP home · {}", self.home.trim())
+        }
+    }
+
     // Keep the local actions local. When they would fail on an empty field,
     // show a separate, explicit account lookup beside the sync controls.
     fn needs_login(&self, profile_pin: &str, account: Option<&Account>) -> bool {
@@ -102,7 +122,33 @@ impl Offer<'_> {
         ctx: &ViewContext<TerminalApp>,
     ) -> Option<KeyedView> {
         let next = !self.bundle.trim().is_empty() && self.needs_login(&draft.fingerprint, account);
-        let login = account.and_then(|login| login.offer(&self, draft.one_time_setup(), id, ctx));
+        if draft.one_time_setup() {
+            // Show the identity established by SSH even before the first
+            // review. Never represent a draft pin as a verified login.
+            let login = self.setup_login(draft, account)?;
+            fields.push(KeyedView::new(
+                "verified-account",
+                StackPanel::new().spacing(4.0).children((
+                    TextBlock::new().text("Verified SSH host key"),
+                    TextBlock::new()
+                        .text(login.fingerprint.clone())
+                        .text_wrapping(TextWrapping::Wrap)
+                        .is_text_selection_enabled(true),
+                    TextBlock::new()
+                        .text(self.home_summary())
+                        .text_wrapping(TextWrapping::Wrap)
+                        .is_text_selection_enabled(true),
+                )),
+            ));
+            // Local tool review needs the destination even without a probe.
+            // Dotfile preview reads only the local bundle.
+            return if next && self.section == Section::Tools {
+                login.offer(&self, true, id, ctx)
+            } else {
+                None
+            };
+        }
+        let login = account.and_then(|login| login.offer(&self, false, id, ctx));
         let verify = if self.home.trim().is_empty() && !account.is_some_and(Account::can_fill_home)
         {
             self.section.check_button(draft, id, Home::Lookup(()), ctx)
@@ -206,8 +252,7 @@ impl Account {
                     "The entered host key differs from this connection. Check the server identity before continuing."
                 } else if fields.looking_up { "Reading the SFTP home…" }
                 else if home && self.checked_home.is_some() { "Fill the key and SFTP home from the account check in this draft. No additional login or file changes." }
-                else if one_time && home { "Use this login’s server key and SFTP home to review the installation. This step changes no files." }
-                else if one_time { "Use this login’s verified server key to review the installation. This step changes no files." }
+                else if one_time { "Use the connected account for a local review. Review on SSH does this automatically." }
                 else if home { "Use this login’s server key and SFTP home to check where sync will write. This step changes no files." }
                 else { "Use the verified key to restrict sync to this SSH server. This step changes no files." })
                 .text_wrapping(TextWrapping::Wrap),
@@ -581,6 +626,7 @@ impl Section {
         current: Option<&Account>,
         result: Result<String, String>,
     ) {
+        let one_time = draft.one_time_setup();
         let fields = self.fields(draft);
         if fields
             .lookup
@@ -603,9 +649,12 @@ impl Section {
                     Section::Dotfiles => "Remote SFTP home",
                     Section::Tools => "Tool bundle SFTP home",
                 };
-                *fields.feedback = Some(format!(
-                    "Could not read {label}. Enter it manually. {error}"
-                ))
+                let retry = if one_time {
+                    "Retry the review or choose Show full profile to enter the home manually."
+                } else {
+                    "Enter it manually."
+                };
+                *fields.feedback = Some(format!("Could not read {label}. {retry} {error}"))
             }
         }
     }
@@ -614,6 +663,59 @@ impl Section {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_time_account_details_follow_only_the_verified_source_login() {
+        let target = ToolPane {
+            pane: 3,
+            generation: 7,
+        };
+        let mut login = Account {
+            pane: Some(target),
+            fingerprint: "verified".into(),
+            checked_home: None,
+            read_only: false,
+        };
+        for section in [Section::Dotfiles, Section::Tools] {
+            let mut draft = ProfileDraft {
+                setup_source: Some((section, target)),
+                compact_setup: true,
+                ..Default::default()
+            };
+            let mut offer = Offer {
+                section,
+                bundle: "",
+                home: "",
+                fingerprint: "",
+                busy: false,
+                looking_up: false,
+            };
+            assert!(offer.setup_login(&draft, Some(&login)).is_some());
+            assert!(offer.setup_login(&draft, None).is_none());
+            assert!(offer.home_summary().contains("Review on SSH"));
+            offer.looking_up = true;
+            assert!(offer.home_summary().starts_with("Reading"));
+            offer.looking_up = false;
+            offer.home = "/home/operator";
+            offer.fingerprint = "verified";
+            assert_eq!(offer.home_summary(), "SFTP home · /home/operator");
+            assert!(offer.setup_login(&draft, Some(&login)).is_some());
+            offer.fingerprint = "other";
+            assert!(offer.setup_login(&draft, Some(&login)).is_none());
+            offer.fingerprint = "";
+            login.read_only = true;
+            assert!(offer.setup_login(&draft, Some(&login)).is_none());
+            login.read_only = false;
+            draft.setup_source = Some((
+                section,
+                ToolPane {
+                    generation: 8,
+                    ..target
+                },
+            ));
+            assert!(offer.setup_login(&draft, Some(&login)).is_none());
+        }
+    }
 
     #[test]
     fn sync_guides_only_missing_fields_the_login_can_supply() {
