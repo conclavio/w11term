@@ -8,7 +8,7 @@ use w11term::{
     options::{ToolPath, ToolSync},
     sftp::{
         BuiltinPreparation, DotfileShell, ToolBundlePreset, UtilityArchitecture, UtilityBundle,
-        UtilityTool, builtin_tool_names, prepare_builtin_selection,
+        UtilityTool, builtin_tool_names, prepare_builtin_selection_with_progress,
     },
 };
 
@@ -464,6 +464,11 @@ impl Editor {
                     )),
             ),
         ];
+        if let Some(work) = &self.starter
+            && work.preparation != BuiltinPreparation::ManifestOnly
+        {
+            fields.push(KeyedView::new("preset-progress", work.task.view()));
+        }
         if let Some(selected) = custom {
             let names = builtin_tool_names();
             let columns = 3;
@@ -887,11 +892,18 @@ impl TerminalApp {
                     ),
                 );
                 let work_request = request.clone();
+                let progress = tool_download::Progress::default();
+                let reporter = progress.clone();
                 let task = ctx.spawn_background_with_rejection(
                     move |cancel| {
-                        let result = prepare_builtin_selection(&preset, preparation, || {
-                            cancel.is_cancelled()
-                        })
+                        let result = prepare_builtin_selection_with_progress(
+                            &preset,
+                            preparation,
+                            || cancel.is_cancelled() || reporter.cancel.is_cancelled(),
+                            |current, total, name, arch| {
+                                reporter.preparing(current, total, name, arch)
+                            },
+                        )
                         .and_then(|(path, digest)| {
                             path.into_os_string()
                                 .into_string()
@@ -909,7 +921,7 @@ impl TerminalApp {
                 );
                 editor.starter = Some(builtins::Pending {
                     ticket: request,
-                    task,
+                    task: Arc::new(tool_download::Running::new(task, progress)),
                     preparation,
                 });
             }

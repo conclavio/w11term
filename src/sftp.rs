@@ -56,7 +56,8 @@ pub use utilities::{
     ToolCommandAudit, ToolExecutableAudit, ToolExecutableSource, ToolExecutableStatus,
     UtilityArchitecture, UtilityBuild, UtilityBundle, UtilityDownload, UtilityTool,
     builtin_tool_bundle, builtin_tool_names, export_builtin_tool_bundle, fetch_tool_bundle,
-    fetch_tool_bundle_cancellable, prepare_builtin_selection, prepare_builtin_tool_bundle,
+    fetch_tool_bundle_cancellable, fetch_tool_bundle_with_progress, prepare_builtin_selection,
+    prepare_builtin_selection_with_progress, prepare_builtin_tool_bundle,
 };
 mod group_download;
 pub mod group_file_report;

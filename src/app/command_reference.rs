@@ -226,6 +226,9 @@ impl Panel {
 
     pub(super) fn close(&mut self) {
         self.cancel_control_lookup();
+        if let Some(installer) = &mut self.tool_install {
+            installer.cancel_download(None);
+        }
         if self
             .dotfiles
             .as_ref()

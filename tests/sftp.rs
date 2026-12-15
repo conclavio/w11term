@@ -3677,6 +3677,20 @@ impl server::Handler for Peer {
             && let Ok(report) = fs::read(self.root.join("utility-probe-response"))
         {
             fs::write(self.root.join("utility-probe-command"), command)?;
+            #[cfg(feature = "ui-smoke")]
+            {
+                let gate = self.root.join("hold-utility-probe");
+                if gate.is_file() {
+                    fs::write(self.root.join("utility-probe-held"), [])?;
+                    // Bound the hold below the tool probe's eight-second deadline.
+                    tokio::time::timeout(Duration::from_secs(7), async {
+                        while gate.is_file() {
+                            tokio::time::sleep(Duration::from_millis(10)).await;
+                        }
+                    })
+                    .await?;
+                }
+            }
             s.channel_success(c)?;
             s.data(c, report)?;
             s.exit_status_request(c, 0)?;

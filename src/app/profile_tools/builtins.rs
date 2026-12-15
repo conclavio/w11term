@@ -81,7 +81,7 @@ impl Component for Options {
 #[derive(Clone)]
 pub(super) struct Pending {
     pub ticket: Arc<()>,
-    pub task: ComponentTask,
+    pub task: Arc<tool_download::Running>,
     pub preparation: BuiltinPreparation,
 }
 

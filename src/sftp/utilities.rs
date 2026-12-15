@@ -17,7 +17,8 @@ use build::{LibcVersion, Verified};
 pub use downloads::{
     BuiltinPreparation, ToolBundlePreset, UtilityDownload, builtin_tool_bundle, builtin_tool_names,
     export_builtin_tool_bundle, fetch_tool_bundle, fetch_tool_bundle_cancellable,
-    prepare_builtin_selection, prepare_builtin_tool_bundle,
+    fetch_tool_bundle_with_progress, prepare_builtin_selection,
+    prepare_builtin_selection_with_progress, prepare_builtin_tool_bundle,
 };
 pub(super) use install::with_lock;
 use install::{InstallPlan, Release, StoredTool};

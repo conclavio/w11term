@@ -1,10 +1,11 @@
 use super::*;
 use crate::app::profile_tools::ConnectedReview;
+use crate::app::tool_download;
 use serde::Deserialize;
 use std::path::PathBuf;
 use w11term::sftp::{
     UtilityArchitecture, UtilityBundle, UtilityDownload, builtin_tool_bundle, builtin_tool_names,
-    fetch_tool_bundle_cancellable,
+    fetch_tool_bundle_with_progress,
 };
 
 mod download;
@@ -17,6 +18,7 @@ pub enum Action {
     Picked(Arc<()>, Result<Option<PathBuf>, String>),
     Preview,
     Download(Arc<()>),
+    CancelDownload(Arc<()>),
     Previewed(Arc<()>, Result<Box<Review>, String>),
     Apply(Arc<()>),
     Applied(Arc<()>, Result<Installation, String>),
@@ -159,6 +161,7 @@ pub(super) struct Installer {
     source: BundleSource,
     review: Option<Box<Review>>,
     pending: Option<(Arc<()>, Work)>,
+    transfer: Option<tool_download::Running>,
     status: Option<String>,
     history: Option<history::Panel>,
     path_review: Option<Box<path_repair::Review>>,
@@ -171,6 +174,23 @@ fn message(action: Action) -> Message {
 }
 
 impl Installer {
+    pub(super) fn cancel_download(&mut self, ticket: Option<&Arc<()>>) {
+        if self
+            .pending
+            .take_if(|(current, kind)| {
+                *kind == Work::Download
+                    && ticket.is_none_or(|clicked| Arc::ptr_eq(clicked, current))
+            })
+            .is_none()
+        {
+            return;
+        }
+        if let Some(transfer) = self.transfer.take() {
+            transfer.cancel();
+        }
+        self.status = Some("Download cancelled. Verified builds stay in the Windows cache.".into());
+    }
+
     pub(super) fn draft_target(&self) -> Option<(ToolPane, &ConnectedReview)> {
         Some((self.target, self.draft.as_deref()?))
     }
@@ -372,7 +392,20 @@ impl Installer {
         } else {
             self.status.as_deref()
         };
-        if let Some(status) = status {
+        if let Some(transfer) = &self.transfer
+            && let Some((ticket, Work::Download)) = &self.pending
+        {
+            let ticket = ticket.clone();
+            fields.push(KeyedView::new("transfer", transfer.view()));
+            fields.push(KeyedView::new(
+                "cancel-download",
+                Button::new()
+                    .on_click(
+                        ctx.callback(move |_| message(Action::CancelDownload(ticket.clone()))),
+                    )
+                    .content("Cancel tool download"),
+            ));
+        } else if let Some(status) = status {
             fields.push(KeyedView::new(
                 "status",
                 TextBlock::new()
@@ -633,6 +666,7 @@ impl TerminalApp {
             profile: None,
             source: BundleSource::Manifest(Some(settings.bundle.clone())),
             draft: Some(Arc::new(draft)),
+            transfer: None,
             fresh_shell: None,
             review: None,
             pending: None,
@@ -658,6 +692,7 @@ impl TerminalApp {
                 action,
                 Action::Preview
                     | Action::Download(_)
+                    | Action::CancelDownload(_)
                     | Action::Previewed(..)
                     | Action::Apply(_)
                     | Action::Applied(..)
@@ -709,6 +744,7 @@ impl TerminalApp {
                 self.command_reference.tool_install = Some(Installer {
                     target,
                     draft: None,
+                    transfer: None,
                     fresh_shell: None,
                     account: format!("{}@{}:{}", ssh.user, ssh.host, ssh.port),
                     profile: live.profile_name.clone(),
@@ -765,6 +801,7 @@ impl TerminalApp {
                     }
                 }
             }
+            Action::CancelDownload(ticket) => installer.cancel_download(Some(&ticket)),
             Action::Close => {
                 if !installer
                     .pending
@@ -895,16 +932,21 @@ impl TerminalApp {
                         Err("Review worker unavailable".into()),
                     ))
                 };
-                ctx.spawn_background_with_rejection(
+                let progress = download
+                    .as_ref()
+                    .map(|_| tool_download::Progress::default());
+                let download = download.zip(progress.clone());
+                let refresh = progress.clone();
+                let task = ctx.spawn_background_with_rejection(
                     move |scope| {
                         let mut manifest_sha256 = None;
                         let result = (|| -> Result<serde_json::Value, String> {
                             let operation = match source {
                                 BundleSource::Manifest(Some(path)) => {
                                     let load = || read_manifest(&path, draft.as_deref(), expected.as_deref());
-                                    if let Some(download) = download {
+                                    if let Some((download, reporter)) = download {
                                         let (source, _) = load()?;
-                                        download.fetch(&source, || scope.is_cancelled())?;
+                                        download.fetch(&source, &reporter, || scope.is_cancelled())?;
                                     }
                                     let (bundle, digest) = load()?;
                                     manifest_sha256 = Some(digest);
@@ -919,8 +961,8 @@ impl TerminalApp {
                                     let bundle = builtin_tool_bundle(&name).map_err(|error| {
                                         format!("Reading the built-in command: {error:#}")
                                     })?;
-                                    if let Some(download) = download {
-                                        download.fetch(&bundle, || scope.is_cancelled())?;
+                                    if let Some((download, reporter)) = download {
+                                        download.fetch(&bundle, &reporter, || scope.is_cancelled())?;
                                     }
                                     Operation::AddToToolBundle {
                                         bundle,
@@ -936,7 +978,11 @@ impl TerminalApp {
                             }
                             let timeout =
                                 Duration::from_secs(if apply || manual_review { 600 } else { 30 });
-                            run_pane_sftp_job(input, target, operation, timeout, None)
+                            let cancel = refresh.map(|progress| {
+                                progress.set("Checking the full bundle on SSH…".into());
+                                progress.cancel
+                            });
+                            run_pane_sftp_job(input, target, operation, timeout, cancel)
                         })();
                         if apply {
                             message(Action::Applied(ticket, decode(result)))
@@ -953,11 +999,14 @@ impl TerminalApp {
                     },
                     rejected,
                 );
+                installer.transfer =
+                    progress.map(|progress| tool_download::Running::new(task, progress));
             }
             Action::Previewed(ticket, result) => {
                 if installer.finish(&ticket, Work::Preview)
                     || installer.finish(&ticket, Work::Download)
                 {
+                    installer.transfer = None;
                     match result {
                         Ok(review) => {
                             if let Some(command) = installer.source.command()
@@ -1042,6 +1091,39 @@ fn decode<T: serde::de::DeserializeOwned>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn late_cancel_and_queued_reply_cannot_affect_a_new_review_or_install() {
+        let mut installer = Installer {
+            target: ToolPane {
+                pane: 1,
+                generation: 1,
+            },
+            account: "test".into(),
+            draft: None,
+            profile: None,
+            source: BundleSource::Manifest(None),
+            review: None,
+            pending: None,
+            transfer: None,
+            status: None,
+            history: None,
+            path_review: None,
+            path_setup: None,
+            fresh_shell: None,
+        };
+        let first = installer.begin(Work::Download);
+        installer.cancel_download(Some(&first));
+        assert!(!installer.finish(&first, Work::Download));
+        let next = installer.begin(Work::Download);
+        installer.cancel_download(Some(&first));
+        assert!(installer.finish(&next, Work::Download));
+        for work in [Work::Apply, Work::PathApply, Work::Preview] {
+            let active = installer.begin(work);
+            installer.cancel_download(None);
+            assert!(installer.finish(&active, work));
+        }
+    }
 
     #[test]
     fn stale_install_click_cannot_apply_a_new_plan() {

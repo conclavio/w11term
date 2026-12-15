@@ -45,6 +45,32 @@ function Assert-NoToolWrites {
         if (Test-Path -LiteralPath (Join-Path $peer $path)) { throw "Review wrote $path before Install" }
     }
 }
+function Test-DownloadCancelled {
+    $install = Find-Element 'Install reviewed bundle' $button
+    (!$install -or !$install.Current.IsEnabled) -and
+        (Find-Element 'Download cancelled. Verified builds stay in the Windows cache.')
+}
+function Cancel-ToolDownload([string]$Action, [uint64]$Pane) {
+    $gate = Join-Path $peer 'hold-utility-probe'
+    $held = Join-Path $peer 'utility-probe-held'
+    $checking = 'Checking the full bundle on SSH' + [char]0x2026
+    [IO.File]::WriteAllText($gate, '')
+    try {
+        Invoke-ToolButton $Action
+        $null = Wait-Until 'the host review is waiting and download can still be cancelled' {
+            if (![IO.File]::Exists($held)) { return }
+            $cancel = Find-Element 'Cancel tool download' $button
+            $cancel -and $cancel.Current.IsEnabled -and (Find-Element $checking -Visible)
+        } -TimeoutSeconds 5
+        Invoke-ToolButton 'Cancel tool download'
+        $null = Wait-Until 'cancellation clears the plan before the SSH reply' { Test-DownloadCancelled }
+    } finally {
+        [IO.File]::Delete($gate)
+    }
+    # This pane's SFTP worker handles stat only after the held review has finished.
+    $null = Control @('sftp','--pane',"$Pane",'stat','/utility-probe-held')
+    if (!(Test-DownloadCancelled)) { throw 'The late SSH review replaced the cancelled download' }
+}
 
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles', ('"' + $profiles + '"'), '--profile',
     'palette-ssh','--cols','144','--rows','36') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
@@ -81,7 +107,7 @@ try {
     $cached = Join-Path $cache $x64.sha256
     $downloadAction = 'Download missing Linux builds'
     Set-Field 'Tool bundle manifest' $downloadManifest
-    foreach ($changeManifest in $true,$false) {
+    foreach ($scenario in 'changed','cancelled','ready') {
         Invoke-ToolButton 'Review tools on connected SSH'
         $null = Wait-Until 'only the missing build for this SSH host is offered for download' {
             $download = Find-Element $downloadAction $button
@@ -95,13 +121,23 @@ try {
         # the host build without contacting either example.invalid URL.
         $null = [IO.Directory]::CreateDirectory($cache)
         [IO.File]::Copy((Join-Path $State 'rg'), $cached)
-        if ($changeManifest) { [IO.File]::AppendAllText($downloadManifest, ' ') }
-        Invoke-ToolButton $downloadAction
-        if ($changeManifest) {
+        if ($scenario -eq 'changed') {
+            [IO.File]::AppendAllText($downloadManifest, ' ')
+            Invoke-ToolButton $downloadAction
             $null = Wait-Until 'download rejects a changed manifest even with a matching cached build' {
                 Find-Element 'The tool manifest changed since review. Review the bundle again.'
             }
+        } elseif ($scenario -eq 'cancelled') {
+            Cancel-ToolDownload $downloadAction $remote.id
+            $sha = [Security.Cryptography.SHA256]::Create()
+            try { $actual = [BitConverter]::ToString($sha.ComputeHash([IO.File]::ReadAllBytes($cached))).Replace('-', '') }
+            finally { $sha.Dispose() }
+            if ($actual -ine $x64.sha256) {
+                throw 'Cancellation lost the verified executable'
+            }
+            Assert-ToolDraft '/' -ExpectedManifest $downloadManifest -ReviewOpen
         } else {
+            Invoke-ToolButton $downloadAction
             $null = Wait-Until 'download refreshes the plan and leaves installation to the user' {
                 $install = Find-Element 'Install reviewed bundle' $button
                 $install -and $install.Current.IsEnabled -and !(Find-Element $downloadAction $button) -and

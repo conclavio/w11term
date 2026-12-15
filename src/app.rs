@@ -87,6 +87,7 @@ mod profile_tools;
 mod saved_commands;
 mod settings_search;
 mod shell_setup;
+mod tool_download;
 mod tool_profile_audit;
 mod vault_forget;
 mod word_delimiters;

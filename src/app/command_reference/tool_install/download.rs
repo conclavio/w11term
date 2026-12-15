@@ -158,11 +158,17 @@ impl Downloads {
     pub(super) fn fetch(
         &self,
         source: &UtilityBundle,
+        progress: &tool_download::Progress,
         cancelled: impl Fn() -> bool,
     ) -> Result<(), String> {
         let selected = self.selected_bundle(source)?;
-        fetch_tool_bundle_cancellable(&selected, Some(self.architecture), cancelled)
-            .map_err(|error| format!("Downloading the reviewed Linux builds: {error:#}"))?;
+        fetch_tool_bundle_with_progress(
+            &selected,
+            Some(self.architecture),
+            || cancelled() || progress.cancel.is_cancelled(),
+            |current, total, name, arch| progress.preparing(current, total, name, arch),
+        )
+        .map_err(|error| format!("Downloading the reviewed Linux builds: {error:#}"))?;
         Ok(())
     }
 }
