@@ -2717,11 +2717,11 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
         Search::Workspaces => (
             "Workspace search syntax",
             [
-                "bcon matches Build console by letters in order.",
-                "'build matches a literal substring. 'logs' matches a whole word.",
-                r"^build matches the start of a name. ^build\ console$ matches the whole name.",
-                "!staging excludes a term. build | ops matches either term.",
-                "Combine names with SSH addresses. ^ops@ :2290$ matches an SSH user and port.",
+                "is:pinned, is:startup and is:split find pinned, startup and split layouts.",
+                "has:command finds SSH startup commands. has:missing finds missing SSH profiles.",
+                "bcon matches Build console. 'build matches a literal substring. 'logs' matches a whole word.",
+                r"^build\ console$ matches a whole name. ^ops@ :2290$ matches an SSH user and port.",
+                "is:split !has:missing excludes broken references. build | ops matches either name.",
             ],
         ),
         Search::CommandHistory => (

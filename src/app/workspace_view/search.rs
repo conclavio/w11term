@@ -1,4 +1,7 @@
-use crate::app::{command_palette::query::Query, host_groups::ssh_address};
+use crate::app::{
+    command_palette::query::{Query, WorkspaceState},
+    host_groups::ssh_address,
+};
 use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet},
@@ -17,6 +20,7 @@ pub(in crate::app) struct Metadata {
     ssh_addresses: BTreeSet<String>,
     tab_count: usize,
     pane_count: usize,
+    has_command: bool,
 }
 
 pub(in crate::app) fn load() -> anyhow::Result<Index> {
@@ -36,6 +40,7 @@ impl Metadata {
             ssh_addresses: BTreeSet::new(),
             tab_count: workspace.tabs.len(),
             pane_count: 0,
+            has_command: false,
         };
         for tab in &workspace.tabs {
             entry
@@ -59,6 +64,19 @@ impl Metadata {
         catalog.pinned_workspaces.contains(&self.identity)
     }
 
+    fn state(&self, catalog: &Profiles) -> WorkspaceState {
+        WorkspaceState {
+            pinned: self.is_pinned(catalog),
+            startup: catalog.startup_workspace.as_ref() == Some(&self.identity),
+            split: self.pane_count > self.tab_count,
+            command: self.has_command,
+            missing: self
+                .ssh_profiles
+                .iter()
+                .any(|name| !catalog.profiles.contains_key(name)),
+        }
+    }
+
     pub(in crate::app) fn summary(&self) -> String {
         let tabs = if self.tab_count == 1 { "tab" } else { "tabs" };
         let panes = if self.pane_count == 1 {
@@ -76,9 +94,11 @@ impl Metadata {
             | SavedSource::HerdrDiscovery(name) => {
                 self.ssh_profiles.insert(name.clone());
             }
-            SavedSource::Startup { connection, .. } | SavedSource::Durable { connection, .. } => {
+            SavedSource::Startup { connection, launch } => {
+                self.has_command |= !launch.command.trim().is_empty();
                 self.add_ssh_destination(connection);
             }
+            SavedSource::Durable { connection, .. } => self.add_ssh_destination(connection),
             SavedSource::Ssh(ssh) => {
                 self.ssh_addresses.insert(address(ssh));
             }
@@ -108,33 +128,34 @@ pub(in crate::app) fn matching_names<'a>(
     catalog: &Profiles,
     query: &str,
 ) -> Vec<&'a str> {
-    let query = query.trim().to_lowercase();
-    if query.is_empty() {
+    let (query, pattern) = Query::workspaces(query);
+    if pattern.is_empty() {
         let mut ordered: Vec<_> = index.iter().collect();
         ordered.sort_by_key(|(_, metadata)| !metadata.is_pinned(catalog));
         return ordered.into_iter().map(|(name, _)| name.as_str()).collect();
     }
 
-    let pattern = Query::names_and_details(&query);
     let mut matches: Vec<_> = index
         .iter()
         .filter_map(|(name, metadata)| {
             let folded = name.to_lowercase();
+            let state = metadata.state(catalog);
             let fields = std::iter::once(name)
                 .chain(&metadata.labels)
                 .map(|label| (Cow::Borrowed(label.as_str()), true))
                 .chain(metadata.addresses(catalog).map(|target| (target, false)));
-            let rank = pattern.rank_text_fields(fields)?;
+            let rank = pattern.rank_workspace(state, fields)?;
             Some((
                 folded != query,
                 !folded.contains(&query),
                 rank,
+                query.is_empty() && !state.pinned,
                 name.as_str(),
             ))
         })
         .collect();
     matches.sort_unstable();
-    matches.into_iter().map(|(_, _, _, name)| name).collect()
+    matches.into_iter().map(|(_, _, _, _, name)| name).collect()
 }
 
 #[cfg(test)]
@@ -188,6 +209,21 @@ mod tests {
             matching_names(&index, &profiles, "admcon"),
             ["Admin console"]
         );
+        profiles.startup_workspace = Some(WorkspaceIdentity::Legacy("Original audit".into()));
+        assert_eq!(
+            matching_names(&index, &profiles, "is:pinned is:startup"),
+            ["Audit desk"]
+        );
+        assert_eq!(
+            matching_names(&index, &profiles, "!has:missing"),
+            ["Audit desk", "Admin console", "Console"]
+        );
+        assert_eq!(
+            matching_names(&index, &profiles, "!has:command CoNsOlE"),
+            ["Console", "Admin console", "Audit desk"]
+        );
+        profiles.startup_workspace = None;
+        assert!(matching_names(&index, &profiles, "is:startup").is_empty());
         assert!(matching_names(&index, &profiles, "absent").is_empty());
     }
 
@@ -250,6 +286,8 @@ mod tests {
             r"^night\ operations$ ntrl 'log' !staging",
             "^ops@ | ^build ^remote@ :2290$ :2223$",
             "remote@[2001:db8::44]:2223$ !:22$",
+            "is:split has:command !has:missing ^ops@ :2290$",
+            "has:missing | has:command bdrm",
         ] {
             assert_eq!(
                 matching_names(&index, &profiles, query),
@@ -266,6 +304,10 @@ mod tests {
             "secret-command",
             "secret-key",
             "secret-dir",
+            "has:command secret-command",
+            "has:command secret-dir",
+            "has:missing",
+            "!is:split",
         ] {
             assert!(
                 matching_names(&index, &profiles, query).is_empty(),
@@ -280,8 +322,48 @@ mod tests {
         );
         profiles.profiles.clear();
         assert_eq!(
+            matching_names(&index, &profiles, "has:missing bdrm"),
+            ["Night operations"]
+        );
+        assert_eq!(
             matching_names(&index, &profiles, "bdrm"),
             ["Night operations"]
+        );
+    }
+
+    #[test]
+    fn separate_tabs_directory_only_startup_and_missing_wrapped_profiles_are_distinct() {
+        let ssh: SshOptions = serde_json::from_value(json!({
+            "auth": "none", "host": "example.test", "port": 22, "user": "ops",
+        }))
+        .unwrap();
+        let startup = SavedSource::Startup {
+            connection: Box::new(SavedSource::SavedProfile("Remote".into())),
+            launch: SshStartup::new(&ssh, "/private".into(), String::new()).unwrap(),
+        };
+        let layout = Workspace::capture([(&Layout::Leaf(1), 1), (&Layout::Leaf(2), 2)], 0, |id| {
+            Ok(if id == 1 {
+                startup.clone()
+            } else {
+                SavedSource::Demo
+            })
+        })
+        .unwrap();
+        let index = BTreeMap::from([(
+            "Desk".to_owned(),
+            Metadata::new(WorkspaceIdentity::Legacy("Desk".into()), &layout),
+        )]);
+        let mut catalog = Profiles::default();
+        assert_eq!(
+            matching_names(&index, &catalog, "has:missing !is:split !has:command"),
+            ["Desk"]
+        );
+        assert!(matching_names(&index, &catalog, "private").is_empty());
+        catalog.profiles.insert("Remote".into(), ssh);
+        assert!(matching_names(&index, &catalog, "has:missing").is_empty());
+        assert_eq!(
+            matching_names(&index, &catalog, "!has:missing ^ops@"),
+            ["Desk"]
         );
     }
 }

@@ -84,14 +84,32 @@ function Test-OpenOneTab {
             $reply = & $ctl --pid $demo.Id list 2>$null | ConvertFrom-Json
             if ($reply.ok -and $reply.result.sessions.Count -eq 1) { $reply.result.sessions[0].id }
         }
-        $null = Open-WorkspacePicker
+        $value = [System.Windows.Automation.ValuePattern]::Pattern
+        $dot = ' ' + [char]0xb7 + ' '
+        Press-Key 0x78 # F9 opens Find workspace.
+        $finder = Wait-PickerEditor 'Search workspaces' 'the workspace filter shortcut'
+        $finder.GetCurrentPattern($value).SetValue('has:command is:split ^ops@')
+        $null = Wait-Until 'the finder finds the split layout with a startup command' {
+            (Find-Element "missing-profile    4 tabs${dot}5 panes") -and
+                !(Find-Element "two-tabs    2 tabs${dot}3 panes")
+        }
+        Press-Key 27
+        $null = Wait-Until 'the workspace finder closes' { !(Find-Element 'Search workspaces') }
+        $field = Open-WorkspacePicker
+        $field.GetCurrentPattern($value).SetValue('is:split !has:missing')
+        $null = Wait-Until 'the workspace page excludes the incomplete layout' {
+            (Find-Element 'Manage workspace two-tabs') -and !(Find-Element 'Manage workspace missing-profile')
+        }
+        $field.GetCurrentPattern($value).SetValue('has:missing :2290$')
+        $null = Wait-Until 'the missing profile and SSH address target the same workspace' {
+            !(Find-Element 'Manage workspace two-tabs') -and (Find-Element 'Manage workspace missing-profile')
+        }
         Invoke-Button (Wait-Until 'manage a workspace with a missing profile' { Find-Element 'Manage workspace missing-profile' })
         Invoke-Button (Wait-Until 'choose an individual tab' { Find-Element ('Open one tab' + [char]0x2026) })
         $null = Wait-Until 'only the unresolved tab is unavailable' {
             $open = Find-Element 'Open selected tab'
             $open -and !$open.Current.IsEnabled -and (Find-Element 'Unknown workspace profile absent-profile')
         }
-        $dot = ' ' + [char]0xb7 + ' '
         Select-NativeComboItem 'Saved workspace tab' "Tab 2${dot}1 pane" -Close
         $null = Wait-Until 'review the command and current SSH destination before opening' {
             $labels = (Get-NativeTextLabels) -join ' '
