@@ -819,13 +819,15 @@ impl ProfileStore {
         })
     }
 
+    /// Return the exact catalog committed under the write lock. Another
+    /// window can rename or remove this profile immediately after the save.
     pub fn save_local(
         &self,
         original: Option<&LocalProfileSnapshot>,
         name: &str,
         shell: &crate::options::LocalOptions,
-    ) -> Result<()> {
-        self.write_local(original, name, shell, false).map(|_| ())
+    ) -> Result<Profiles> {
+        self.write_local(original, name, shell, false)
     }
 
     pub fn add_local_to_catalog(
@@ -833,7 +835,7 @@ impl ProfileStore {
         name: &str,
         shell: &crate::options::LocalOptions,
     ) -> Result<Profiles> {
-        self.write_local(None, name, shell, false)
+        self.save_local(None, name, shell)
     }
 
     pub fn duplicate_local(
@@ -841,9 +843,8 @@ impl ProfileStore {
         source: &LocalProfileSnapshot,
         name: &str,
         shell: &crate::options::LocalOptions,
-    ) -> Result<()> {
+    ) -> Result<Profiles> {
         self.write_local(Some(source), name, shell, true)
-            .map(|_| ())
     }
 
     pub fn remove_local(&self, base: &LocalProfileSnapshot) -> Result<Profiles> {
@@ -2293,13 +2294,12 @@ mod order_tests {
         }
         let mut edited = source.options.clone();
         edited.args.push("-new".into());
-        store.duplicate_local(&source, &copy, &edited).unwrap();
+        let catalog = store.duplicate_local(&source, &copy, &edited).unwrap();
         let document = disk(&store);
         assert_eq!(document["profiles"]["Lima"], local);
         let mut expected_copy = local;
         expected_copy["args"] = json!(["two words", "-new"]);
         assert_eq!(document["profiles"][&copy], expected_copy);
-        let catalog = store.catalog().unwrap();
         assert_eq!(catalog.copy_name("Lima"), "Lima copy 2");
         assert_eq!(catalog.profile_order.last(), Some(&copy));
 
@@ -2315,6 +2315,25 @@ mod order_tests {
         assert!(!catalog.profile_order.contains(&copy));
         assert!(catalog.local.contains_key("Lima"));
         assert!(store.inspect_local(&copy).is_err());
+    }
+
+    #[test]
+    fn local_save_returns_the_renamed_shell_even_if_another_window_removes_it() {
+        let (_dir, store) = fixture();
+        let mut doc = disk(&store);
+        doc["profiles"]["Lima"] = json!({"backend":"local", "executable":"bin/shell.exe"});
+        std::fs::write(store.path(), doc.to_string()).unwrap();
+        let source = store.inspect_local("Lima").unwrap();
+        let saved = store
+            .save_local(Some(&source), "Renamed", &source.options)
+            .unwrap();
+        let other = ProfileStore::new(store.path().to_owned()).unwrap();
+        let removed = other
+            .remove_local(&other.inspect_local("Renamed").unwrap())
+            .unwrap();
+        assert!(!removed.local.contains_key("Renamed"));
+        assert_eq!(saved.local.get("Renamed"), Some(&source.options));
+        assert!(!saved.local.contains_key("Lima"));
     }
 
     #[test]
