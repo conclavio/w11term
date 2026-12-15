@@ -53,6 +53,7 @@ function Assert-ToolDraft([string]$ExpectedHome, [switch]$ReviewOpen) {
     if ([IO.File]::ReadAllText($profiles) -cne $original) { throw 'One-time install saved the profile' }
 }
 function Assert-NoToolWrites {
+    if (Find-Element 'Open fresh SSH shell' $button) { throw 'A fresh shell was offered before installation' }
     foreach ($path in '.local', '.bashrc', '.profile', '.config', 'home/keep-my-edit', "$fishDirectory/config.fish") {
         if (Test-Path -LiteralPath (Join-Path $peer $path)) { throw "Review wrote $path before Install" }
     }
@@ -121,17 +122,50 @@ try {
         (Find-Element 'Managed PATH added for new shells') -and [IO.File]::Exists($fishStartup)
     }
     Invoke-ToolButton 'Back to tool installer'
-    Invoke-ToolButton 'Back to profile'
+
+    # Have the peer report which release and launcher exist when the new shell opens.
+    $selector = Join-Path $peer '.local/share/w11term/tools/portable/current'
+    $installed = [IO.File]::ReadAllText($selector)
+    $version = [IO.Path]::GetFileName([IO.File]::ReadAllLines($selector)[1])
+    if ($version -cnotmatch '^[0-9a-f]{64}$') { throw 'The installed tool release is missing' }
+    $startup = [IO.File]::ReadAllText($fishStartup)
+    [IO.File]::WriteAllText((Join-Path $peer 'utility-shell-probe'), 'fish')
+    Invoke-ToolButton 'Open fresh SSH shell'
+    $fresh = Wait-Until 'a fresh SSH shell is active in a different tab' {
+        $panes = @(Sessions)
+        $child = $panes | Where-Object active
+        if ($panes.Count -eq 2 -and $child -and $child.visible -and $child.id -ne $remote.id -and
+            $child.tab_id -ne $remote.tab_id -and $child.ssh_transport_id) { $child }
+    }
+    if ($fresh.ssh_transport_id -ne $remote.ssh_transport_id) { throw 'Fresh tool shell started another login' }
+    Wait-Text $fresh.id "tools-at-shell:$version"
+    Wait-Text $remote.id 'ready'
+    $null = Wait-Until 'return to the existing SSH tool draft' {
+        try {
+            $item = Find-Element 'Edit palette-ssh' $tab
+            if (!$item) { return }
+            $provider = $item.GetCurrentPattern($selection)
+            if ($provider.Current.IsSelected) { return $true }
+            $provider.Select()
+        } catch {
+            if (!(Test-RetiredNativeProvider $_)) { throw }
+        }
+    }
     Assert-ToolDraft '/'
     if ((Read-AnalysisField 'Tool PATH Fish configuration directory') -cne $fishDirectory) {
         throw 'PATH setup changed the draft Fish directory'
     }
     $panes = @(Sessions)
-    if ($panes.Count -ne 1 -or $panes[0].id -ne $remote.id -or $panes[0].tab_id -ne $remote.tab_id -or
-        $panes[0].ssh_transport_id -ne $remote.ssh_transport_id) {
-        throw 'Installing the draft changed the connected SSH pane'
+    if ($panes.Count -ne 2) { throw 'Expected the original and fresh SSH shells' }
+    foreach ($expected in $remote,$fresh) {
+        $pane = $panes | Where-Object id -eq $expected.id
+        if (!$pane -or $pane.tab_id -ne $expected.tab_id -or $pane.ssh_transport_id -ne $remote.ssh_transport_id) {
+            throw "Opening the tool shell changed SSH pane $($expected.id)"
+        }
     }
-    Wait-Text $remote.id 'ready'
+    if ([IO.File]::ReadAllText($selector) -cne $installed -or [IO.File]::ReadAllText($fishStartup) -cne $startup) {
+        throw 'Opening the tool shell changed the reviewed release or Fish startup file'
+    }
     if ([IO.File]::Exists($env:W11TERM_TEST_COPY_FILE)) { throw 'Tool review wrote to the clipboard' }
 } finally {
     Close-FixtureApp $app

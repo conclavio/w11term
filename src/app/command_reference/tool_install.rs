@@ -19,6 +19,7 @@ pub enum Action {
     Previewed(Arc<()>, Result<Box<Review>, String>),
     Apply(Arc<()>),
     Applied(Arc<()>, Result<Installation, String>),
+    FreshShell(Arc<()>),
     History(history::Action),
     Path(path_repair::Action),
     Close,
@@ -159,6 +160,7 @@ pub(super) struct Installer {
     history: Option<history::Panel>,
     path_review: Option<Box<path_repair::Review>>,
     path_setup: Option<path_repair::Setup>,
+    fresh_shell: Option<Arc<()>>,
 }
 
 fn message(action: Action) -> Message {
@@ -196,6 +198,12 @@ impl Installer {
     }
 
     fn begin(&mut self, work: Work) -> Arc<()> {
+        if matches!(
+            work,
+            Work::Browse | Work::Preview | Work::Download | Work::Apply
+        ) {
+            self.fresh_shell = None;
+        }
         let ticket = Arc::new(());
         self.pending = Some((ticket.clone(), work));
         self.status = None;
@@ -375,6 +383,15 @@ impl Installer {
                 button("Manage PATH for new shells", available, || {
                     Action::Path(path_repair::Action::OpenSetup)
                 }),
+            ));
+        }
+        if let Some(ticket) = self.fresh_shell.clone().filter(|_| available) {
+            fields.push(KeyedView::new(
+                "fresh-shell",
+                Button::new()
+                    .on_click(ctx.callback(move |_| message(Action::FreshShell(ticket.clone()))))
+                    .content("Open fresh SSH shell")
+                    .tooltip_with(title_tools::below("Start a new tab on this login to pick up startup changes. The current shell stays open.")),
             ));
         }
         if let Some(review) = &self.review {
@@ -633,6 +650,7 @@ impl TerminalApp {
             profile: None,
             source: BundleSource::Manifest(Some(settings.bundle.clone())),
             draft: Some(Arc::new(draft)),
+            fresh_shell: None,
             review: None,
             pending: None,
             status: None,
@@ -659,6 +677,7 @@ impl TerminalApp {
                     | Action::Previewed(..)
                     | Action::Apply(_)
                     | Action::Applied(..)
+                    | Action::FreshShell(_)
                     | Action::Path(_)
                     | Action::Close
             )
@@ -706,6 +725,7 @@ impl TerminalApp {
                 self.command_reference.tool_install = Some(Installer {
                     target,
                     draft: None,
+                    fresh_shell: None,
                     account: format!("{}@{}:{}", ssh.user, ssh.host, ssh.port),
                     profile: live.profile_name.clone(),
                     source,
@@ -738,6 +758,29 @@ impl TerminalApp {
             Action::Open(..) => unreachable!("opening handled above"),
             Action::History(_) => unreachable!("history handled above"),
             Action::Path(_) => unreachable!("PATH repair handled above"),
+            Action::FreshShell(ticket) => {
+                if !panel.open
+                    || installer.pending.is_some()
+                    || current.as_ref().is_none_or(|(pane, _)| *pane != target)
+                    || installer.draft.is_none()
+                    || installer.path_setup.as_ref().is_none_or(|setup| setup.open)
+                    || installer
+                        .fresh_shell
+                        .take_if(|pending| Arc::ptr_eq(pending, &ticket))
+                        .is_none()
+                {
+                    return;
+                }
+                match self.open_fresh_ssh_shell(target, ctx) {
+                    Ok(()) => self.command_reference.close(),
+                    Err(error) => {
+                        if let Some(installer) = &mut self.command_reference.tool_install {
+                            installer.fresh_shell = Some(Arc::new(()));
+                            installer.status = Some(error);
+                        }
+                    }
+                }
+            }
             Action::Close => {
                 if !installer
                     .pending
@@ -959,6 +1002,9 @@ impl TerminalApp {
                     installer.status = Some(match result {
                         Ok(installation) => {
                             panel.tools = None;
+                            if installer.draft.is_some() {
+                                installer.fresh_shell = Some(ticket);
+                            }
                             installer.path_setup = Some(path_repair::Setup::new(
                                 installation.bundle.clone(),
                                 installation.bundle_sha256,

@@ -2577,6 +2577,8 @@ For a one-time install from this editor, choose **Review on SSH…** with the ma
 
 After installation, **Manage PATH for new shells** starts with the draft’s shell and startup directory, or Bash if PATH setup was manual. Confirm that the shell actually uses that directory. Choose **Review PATH setup** to see the startup files for this installed release. Only **Apply reviewed PATH setup** writes those changes. You can also review removal of the managed blocks. Both actions leave profile sync settings unchanged. Changes take effect in new shells.
 
+Choose **Open fresh SSH shell** in the installer to try the tools in a new tab. If you reviewed PATH, choose **Back to tool installer** first. This requests the account’s default shell on the same authenticated connection. The profile editor and original shell stay open. w11term sends no test command and does not rerun profile setup. Choose a startup file that your default shell reads.
+
 If the manifest changes, review it again. Changing an approved name, launcher directory or pinned file requires local review and new approval. Switching SSH connections or editing the destination also requires a new SSH review.
 
 The review lists the commands and their available architectures. Expand a command to see each build's local path or download URL, executable SHA-256, and archive member and SHA-256 when applicable.
