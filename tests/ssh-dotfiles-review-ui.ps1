@@ -569,6 +569,29 @@ try {
         $approved.shell -ceq 'fish' -and $approved.fish_config_dir -ceq 'xdg settings/fish' -and
             [FixtureDialog]::SameFile($fishBundle, $approved.bundle)
     }
+    $savedProfile = [IO.File]::ReadAllText($profiles)
+    Click 'Disable dotfiles sync'
+    foreach ($name in @('Remote SFTP home', 'Dotfiles host-key fingerprint', 'Dotfiles bundle')) {
+        (Find-Element $name $edit).GetCurrentPattern($value).SetValue('')
+        $null = Wait-Until "clear $name in the draft" {
+            (Find-Element $name $edit).GetCurrentPattern($value).Current.Value -ceq ''
+        }
+    }
+    Click 'Set up Fish integration' 'prepare a local bundle from the verified account'
+    $starter = Wait-Until 'shell setup stages a local file and the current SSH destination' {
+        $path = (Find-Element 'Dotfiles bundle' $edit).GetCurrentPattern($value).Current.Value
+        if ([IO.File]::Exists($path) -and
+            (Find-Element 'Remote SFTP home' $edit).GetCurrentPattern($value).Current.Value -ceq '/' -and
+            (Find-Element 'Dotfiles host-key fingerprint' $edit).GetCurrentPattern($value).Current.Value -ceq $account.host_key) {
+            $path
+        }
+    }
+    $null = Wait-CheckBox $pinLabel ([System.Windows.Automation.ToggleState]::On)
+    if (!([IO.File]::ReadAllText($starter) | ConvertFrom-Json).fish.Contains(']133;C')) {
+        throw 'The prepared Fish setup did not include command markers'
+    }
+    if (Find-Element "Approved for ${target}${dot}/") { throw 'Shell setup approved itself' }
+    if ([IO.File]::ReadAllText($profiles) -cne $savedProfile) { throw 'Shell setup saved the profile' }
     if ([IO.File]::ReadAllText($selectorPath) -cne "$first`n") { throw 'Profile review changed the active remote version' }
 } finally {
     if ($app) { Close-FixtureApp $app }

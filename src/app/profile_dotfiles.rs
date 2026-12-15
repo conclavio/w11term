@@ -13,6 +13,7 @@ mod account;
 mod bundle;
 mod review;
 mod rollout;
+mod starter;
 
 const TITLE: &str = "SSH dotfiles";
 
@@ -91,6 +92,12 @@ enum Problem {
 
 #[derive(Clone)]
 pub enum Action {
+    Prepare(DotfileShell, Option<account::Account>),
+    Prepared(
+        Arc<()>,
+        Option<account::Account>,
+        Result<(String, String), String>,
+    ),
     UseAccount(account::Account),
     Resolved(Arc<()>, account::Account, Result<String, String>),
     Expand(bool),
@@ -253,6 +260,13 @@ impl Editor {
         })
     }
 
+    fn can_compose(&self) -> bool {
+        self.browsing.is_none()
+            && self.checking.is_none()
+            && self.lookup.is_none()
+            && !self.preview.loading()
+    }
+
     pub(super) fn view(
         &self,
         id: TabId,
@@ -313,11 +327,49 @@ impl Editor {
         if let Some(rollout) = &self.rollout {
             return self.section(id, header, rollout.view(id, ctx), ctx);
         }
-        let can_compose = self.browsing.is_none()
-            && self.checking.is_none()
-            && self.lookup.is_none()
-            && !self.preview.loading();
+        let can_compose = self.can_compose();
+        let account = self.expanded.then(|| app.dotfile_account(draft)).flatten();
+        let offered = account
+            .as_ref()
+            .filter(|offer| {
+                offer.matches(self)
+                    && (self.home.trim().is_empty() || self.fingerprint.trim().is_empty())
+            })
+            .cloned();
+        let starter = self.can_prepare();
         let mut content = vec![
+            KeyedView::new(
+                "shell",
+                StackPanel::new().spacing(4.0).children((
+                    TextBlock::new().text("Dotfiles shell"),
+                    StackPanel::new().orientation(Orientation::Horizontal).spacing(8.0).children((
+                        ComboBox::new()
+                            .automation_name("Dotfiles shell")
+                            .items_source(DotfileShell::ALL.map(DotfileShell::label))
+                            .selected_index(self.shell.menu_index())
+                            .on_selection_changed(ctx.callback(move |index| {
+                                Message::ProfileDotfiles(id, Action::Shell(index))
+                            })),
+                        if starter {
+                            Button::new().is_enabled(can_compose)
+                                .on_click(send(Action::Prepare(self.shell, offered.clone())))
+                                .content(format!("Set up {} integration", self.shell.label()))
+                        } else { View::empty() },
+                    )),
+                    if starter {
+                        TextBlock::new().text(if self.checking.is_some() {
+                            "Preparing the local shell integration…"
+                        } else if offered.is_some() {
+                            "Create a local bundle for command history and directory tracking. Fill missing settings from the verified SSH account. Review before enabling sync."
+                        } else {
+                            "Create a local bundle for command history and directory tracking, or choose your own bundle below."
+                        }).text_wrapping(TextWrapping::Wrap).into()
+                    } else if self.snapshot_version.is_some() {
+                        TextBlock::new().text("Local bundle selected. Review the destination below, approve sync and save the profile. Changes take effect on reconnect.")
+                            .text_wrapping(TextWrapping::Wrap).into()
+                    } else { View::empty() },
+                )),
+            ),
             KeyedView::new(
                 "bundle",
                 field(
@@ -331,7 +383,7 @@ impl Editor {
                 "bundle-actions",
                 StackPanel::new().spacing(6.0).children((
                     Button::new()
-                        .is_enabled(self.browsing.is_none())
+                        .is_enabled(self.browsing.is_none() && self.checking.is_none())
                         .on_click(send(Action::Browse))
                         .content("Browse for dotfiles bundle"),
                     Button::new()
@@ -350,19 +402,6 @@ impl Editor {
                         .is_enabled(can_compose)
                         .on_click(send(Action::Rollout(rollout::Action::OpenReceipt)))
                         .content("Review rollout receipt"),
-                )),
-            ),
-            KeyedView::new(
-                "shell",
-                StackPanel::new().spacing(4.0).children((
-                    TextBlock::new().text("Dotfiles shell"),
-                    ComboBox::new()
-                        .automation_name("Dotfiles shell")
-                        .items_source(DotfileShell::ALL.map(DotfileShell::label))
-                        .selected_index(self.shell.menu_index())
-                        .on_selection_changed(ctx.callback(move |index| {
-                            Message::ProfileDotfiles(id, Action::Shell(index))
-                        })),
                 )),
             ),
         ];
@@ -405,11 +444,7 @@ impl Editor {
                 "SHA256:… or leave blank to use a pinned profile key",
             ),
         ));
-        if self.expanded
-            && let Some(control) = app
-                .dotfile_account(draft)
-                .and_then(|offer| offer.control(self, id, ctx))
-        {
+        if let Some(control) = account.and_then(|offer| offer.control(self, id, ctx)) {
             content.push(control);
         }
         content.push(KeyedView::new(
@@ -614,6 +649,16 @@ impl TerminalApp {
             return;
         };
         match action {
+            Action::Prepare(shell, account) => {
+                draft.dotfiles.prepare_setup(id, base, shell, account, ctx);
+            }
+            Action::Prepared(ticket, account, result) => {
+                if draft.dotfiles.finish_setup(&ticket, result)
+                    && let Some(account) = account
+                {
+                    self.use_dotfile_account(id, account, ctx);
+                }
+            }
             Action::Rollout(_) | Action::UseAccount(_) | Action::Resolved(..) => {
                 unreachable!("dispatched before borrowing the editor")
             }

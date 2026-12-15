@@ -10,7 +10,7 @@ pub struct Account {
 }
 
 impl Account {
-    fn matches(&self, editor: &Editor) -> bool {
+    pub(super) fn matches(&self, editor: &Editor) -> bool {
         editor.fingerprint.trim().is_empty() || editor.fingerprint.trim() == self.fingerprint
     }
 
