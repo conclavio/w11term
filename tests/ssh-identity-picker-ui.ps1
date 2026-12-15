@@ -1,6 +1,7 @@
 param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+. (Join-Path $PSScriptRoot 'support/profile-controls.ps1')
 Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
 
 $keyFolder = Join-Path $State 'other keys'
@@ -127,33 +128,6 @@ function Pick-LinuxExecutable([string]$Action, [string]$Name) {
         [FixtureDialog]::SetFilename($dialog, $path, '')
     }
     $null = Wait-Until "accept '$Name' in the native picker" { [FixtureDialog]::ClickButton($dialog, 1) }
-}
-function Wait-ProfileControl([string]$Name, [System.Windows.Automation.ControlType]$Type) {
-    $search = @{ scroll = $null; position = 0.0 }
-    Wait-Until "visible profile control '$Name'" {
-        try {
-            $control = Find-Element $Name $Type
-            if (!$control -or !$control.Current.IsEnabled) { return }
-            if (!$control.Current.IsOffscreen) { return $control }
-            if (!$search.scroll) {
-                $search.scroll = Find-NativeVerticalScroll $control
-                $search.position = 0.0
-            }
-            if ($search.scroll) {
-                # Search in overlapping half pages, including the final viewport.
-                $search.scroll.SetScrollPercent(-1, $search.position)
-                $view = $search.scroll.Current.VerticalViewSize
-                if ($view -gt 0 -and $view -lt 100) {
-                    $step = 50.0 * $view / (100.0 - $view)
-                    $search.position = [Math]::Min(100.0, $search.position + $step)
-                }
-            }
-        } catch {
-            if (!(Test-RetiredNativeProvider $_) -and
-                $_.Exception.GetBaseException() -isnot [System.InvalidOperationException]) { throw }
-            $search.scroll = $null
-        }
-    }
 }
 function Assert-ToolBundleRows {
     # Focus an edit just below the rows. WinUI then scrolls the owning form

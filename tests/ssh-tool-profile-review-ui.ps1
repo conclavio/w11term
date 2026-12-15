@@ -2,6 +2,7 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
 . (Join-Path $PSScriptRoot 'support/analysis.ps1')
+. (Join-Path $PSScriptRoot 'support/profile-controls.ps1')
 
 $edit = [System.Windows.Automation.ControlType]::Edit
 $tab = [System.Windows.Automation.ControlType]::TabItem
@@ -17,21 +18,7 @@ $account = ($original | ConvertFrom-Json).profiles.'palette-ssh'
 $env:W11TERM_TEST_COPY_FILE = Join-Path $State 'tool-review-copy.txt'
 
 function Invoke-ToolButton([string]$Name) {
-    $search = @{ scroll = $null }
-    $null = Wait-Until "visible and enabled '$Name'" {
-        try {
-            $item = Find-Element $Name $button
-            if (!$item -or !$item.Current.IsEnabled) { return }
-            if ($item.Current.IsOffscreen) {
-                Move-NativeControlIntoView $item $search
-                return
-            }
-            Invoke-Button $item
-            return $true
-        } catch {
-            if (!(Test-RetiredNativeProvider $_)) { throw }
-        }
-    }
+    $null = Wait-ProfileControl $Name $button -Invoke
 }
 function Assert-ToolDraft([string]$ExpectedHome, [switch]$ReviewOpen) {
     $null = Wait-Until "unsaved tools draft with review open=$ReviewOpen" {
@@ -102,6 +89,7 @@ try {
 
     Set-Field 'Tool bundle SFTP home' ''
     Set-Field 'Tool bundle host-key fingerprint' ''
+    $null = Wait-ProfileControl 'Tool bundle shell PATH' ([System.Windows.Automation.ControlType]::ComboBox)
     Select-NativeComboItem 'Tool bundle shell PATH' 'Manage Fish PATH' -Close
     Set-Field 'Tool PATH Fish configuration directory' $fishDirectory
     Invoke-ToolButton 'Review tools on connected SSH'
