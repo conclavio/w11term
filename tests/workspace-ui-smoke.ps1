@@ -182,6 +182,12 @@ function Test-OpenOneTabFromCli {
         ($firstTab.profile_check.missing_ssh_profiles -join ',') -cne 'absent-profile') {
         throw 'The first tab should report only its missing SSH profile'
     }
+    $remote = Control (@('get-workspace') + $recipe + @('--tab-index', '1'))
+    $source = $remote.tabs[0].layout[0].source
+    if (!$source.startup -or !$source.startup_command -or !$source.startup_directory -or
+        ($remote | ConvertTo-Json -Depth 10) -match 'echo preview-only|/srv/test') {
+        throw 'Expected the saved SSH startup flags without the private command or directory'
+    }
     $preview = Control (@('get-workspace') + $recipe + @('--tab-index', '2'))
     $split = $preview.tabs[0]
     $nodes = $split.layout

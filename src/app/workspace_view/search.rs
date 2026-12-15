@@ -95,7 +95,7 @@ impl Metadata {
                 self.ssh_profiles.insert(name.clone());
             }
             SavedSource::Startup { connection, launch } => {
-                self.has_command |= !launch.command.trim().is_empty();
+                self.has_command |= launch.has_command();
                 self.add_ssh_destination(connection);
             }
             SavedSource::Durable { connection, .. } => self.add_ssh_destination(connection),

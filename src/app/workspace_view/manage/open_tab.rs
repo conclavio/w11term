@@ -40,7 +40,7 @@ impl Draft {
     fn has_commands(&self) -> bool {
         self.launch.as_ref().is_ok_and(|plan| {
             plan.layout.tabs[0].layout.panes().any(|pane| {
-                matches!(&pane.source, SavedSource::Startup { launch, .. } if !launch.command.is_empty())
+                matches!(&pane.source, SavedSource::Startup { launch, .. } if launch.has_command())
             })
         })
     }
