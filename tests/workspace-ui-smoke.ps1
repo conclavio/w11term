@@ -6,12 +6,14 @@ param(
     # The single-tab scenario also runs on an isolated Windows desktop. The
     # multi-window scenarios below it check the interactive foreground HWND.
     [switch]$SingleTabOnly,
-    [switch]$ComposeOnly
+    [ValidateSet('Tabs', 'Split')]
+    [string]$ComposeOnly
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'support/native-ui.ps1')
 . (Join-Path $PSScriptRoot 'support/organize-panes.ps1')
 . (Join-Path $PSScriptRoot 'support/compose-workspace.ps1')
+. (Join-Path $PSScriptRoot 'support/split-workspace.ps1')
 Add-Type @'
 using System;
 using System.Runtime.InteropServices;
@@ -488,13 +490,15 @@ try {
 }
 '@
     [IO.File]::WriteAllText($catalog, $fixture, $encoding)
-    if ($ComposeOnly) { Test-ComposeWorkspace; return }
+    if ($ComposeOnly -eq 'Tabs') { Test-ComposeWorkspace; return }
+    if ($ComposeOnly -eq 'Split') { Test-SplitWorkspace; return }
     Assert-FailedLaunch 'absent-workspace' 'Unknown workspace absent-workspace'
     Assert-FailedLaunch 'missing-profile' 'Unknown workspace profile absent-profile'
     Test-OpenOneTab
     Test-OrganizeWorkspaceTabs
     Test-OrganizeWorkspacePanes
     Test-ComposeWorkspace
+    Test-SplitWorkspace
     if ($SingleTabOnly) { return }
     $terminal = Start-WorkspaceGui @('--workspace', 'two-tabs') 'startup.err'
     $manifest = Get-ControlManifestPath $terminal.Id

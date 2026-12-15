@@ -1,5 +1,7 @@
 use super::*;
 
+mod split;
+
 impl Workspace {
     /// Append a tab to the recipe without changing the startup tab or launching
     /// a session. Returns the new tab's zero-based index for the editor.

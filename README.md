@@ -1274,6 +1274,8 @@ Use **+** in **Organize tabs** to add a tab without making a connection. Search 
 
 Inside **Organize tabs**, choose **Edit panes…** to name a pane, change its position or choose **Focus on open**. Click a number in the layout preview or choose a pane from the list. The highlighted pane is the one being edited. When a layout is too dense for readable buttons, use the list and the position shown beside **Focus on open**. The arrows swap neighboring panes in layout order and preserve the divider proportions. Removing a pane expands its sibling to fill the space. A tab always retains at least one pane. **Cancel** discards edits to the current split. **Apply pane changes** returns to the tab editor, where **Save tab changes** writes all staged edits together.
 
+To add a neighboring pane, select the pane to divide in **Edit panes** and use **+**. Pick a profile and choose **Split right** or **Split below**. Both halves start at 50%. The editor selects the new pane so you can divide it again, while the saved focus stays on the original pane. Use **Apply pane changes**, then **Save tab changes**.
+
 Use the slider to set the width of the left side or the height of the top side as a percentage. Choose **50/50** to balance a split or **Rotate split** to switch between columns and rows. For nested splits, **Divider to edit** starts with the divider closest to the selected pane. Choose an outer divider to resize a whole group of panes.
 
 Choose **Manage…** beside a saved workspace to rename or remove it. A renamed workspace still switches to its existing window. Removing the saved layout asks for confirmation and leaves any open windows and sessions running. If you save a new workspace under the old name, it has its own identity.

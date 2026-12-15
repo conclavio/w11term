@@ -1,8 +1,28 @@
 use super::*;
 use command_palette::{CommandId, ProfileDestination};
 use std::path::Path;
+use w11term::pane_layout::Axis;
+
+#[derive(Clone)]
+pub(super) enum Target {
+    Tab,
+    Split(Arc<()>),
+}
+
+impl Target {
+    pub(super) fn valid(&self, panes: Option<&panes::Model>) -> bool {
+        match (self, panes) {
+            (Self::Tab, None) => true,
+            (Self::Split(ticket), Some(model)) => {
+                Arc::ptr_eq(ticket, &model.ticket) && model.error().is_none()
+            }
+            _ => false,
+        }
+    }
+}
 
 pub(super) struct Picker {
+    target: Target,
     catalog: Profiles,
     counts: BTreeMap<String, usize>,
     filter: String,
@@ -13,7 +33,7 @@ pub(super) struct Picker {
 pub(super) enum Event {
     Search(String),
     Choose(String),
-    Confirm(String),
+    Confirm(String, Option<Axis>),
     Cancel,
 }
 
@@ -34,11 +54,31 @@ impl Draft {
             Event::Choose(name) if picker.matches().any(|item| item == name) => {
                 picker.selected = Some(name);
             }
-            Event::Confirm(name) if picker.selected.as_ref() == Some(&name) => {
+            Event::Confirm(name, axis)
+                if picker.selected.as_ref() == Some(&name)
+                    && picker.target.valid(self.panes.as_deref()) =>
+            {
                 let source = picker.reviewed(profiles, &name)?;
-                let index = self.layout.add_profile_tab(source)?;
+                match (&picker.target, axis, &mut self.panes) {
+                    (Target::Tab, None, None) => {
+                        let index = self.layout.add_profile_tab(source)?;
+                        self.select(index);
+                    }
+                    (Target::Split(_), Some(axis), Some(model)) => {
+                        let slot = model.current().slot;
+                        let index = self.layout.split_profile_pane(
+                            self.index,
+                            &mut model.tab,
+                            slot,
+                            axis,
+                            source,
+                        )?;
+                        model.select(index);
+                        self.ticket = Arc::new(());
+                    }
+                    _ => return Ok(Outcome::Ignored),
+                }
                 self.picker = None;
-                self.select(index);
             }
             Event::Cancel => {
                 self.picker = None;
@@ -51,8 +91,13 @@ impl Draft {
 }
 
 impl Picker {
-    pub(super) fn load(path: &Path, counts: BTreeMap<String, usize>) -> anyhow::Result<Self> {
+    pub(super) fn load(
+        target: Target,
+        path: &Path,
+        counts: BTreeMap<String, usize>,
+    ) -> anyhow::Result<Self> {
         Ok(Self {
+            target,
             catalog: ProfileStore::new(path.to_owned())?.catalog()?,
             counts,
             filter: String::new(),
@@ -132,6 +177,39 @@ impl Picker {
             context.callback(move |_| send(event.clone()))
         };
         let search = dispatch.clone();
+        let confirm = |label: &str, axis: Option<Axis>| {
+            Button::new()
+                .style(if axis.is_none() {
+                    ButtonStyle::Accent
+                } else {
+                    ButtonStyle::Default
+                })
+                .is_enabled(self.has_selection())
+                .on_click(click(Event::Confirm(
+                    self.selected.clone().unwrap_or_default(),
+                    axis,
+                )))
+                .content(label)
+        };
+        let (heading, mut actions) = match self.target {
+            Target::Tab => (
+                "Add tab from profile",
+                vec![KeyedView::new("add", confirm("Add tab", None))],
+            ),
+            Target::Split(_) => (
+                "Split pane from profile",
+                vec![
+                    KeyedView::new("right", confirm("Split right", Some(Axis::Columns))),
+                    KeyedView::new("below", confirm("Split below", Some(Axis::Rows))),
+                ],
+            ),
+        };
+        actions.push(KeyedView::new(
+            "cancel",
+            Button::new()
+                .on_click(click(Event::Cancel))
+                .content("Cancel"),
+        ));
         let mut rows = self
             .matches()
             .map(|name| {
@@ -174,9 +252,7 @@ impl Picker {
                 .max_width(610.0)
                 .horizontal_alignment(HorizontalAlignment::Left)
                 .children((
-                    TextBlock::new()
-                        .font_size(24.0)
-                        .text("Add tab from profile"),
+                    TextBlock::new().font_size(24.0).text(heading),
                     TextBox::new()
                         .automation_name("Find a profile")
                         .placeholder_text("Find a profile by name or host")
@@ -197,18 +273,7 @@ impl Picker {
                     StackPanel::new()
                         .orientation(Orientation::Horizontal)
                         .spacing(8.0)
-                        .children((
-                            Button::new()
-                                .style(ButtonStyle::Accent)
-                                .is_enabled(self.has_selection())
-                                .on_click(click(Event::Confirm(
-                                    self.selected.clone().unwrap_or_default(),
-                                )))
-                                .content("Add tab"),
-                            Button::new()
-                                .on_click(click(Event::Cancel))
-                                .content("Cancel"),
-                        )),
+                        .keyed_children(actions),
                 )),
         )
     }

@@ -130,6 +130,10 @@ impl Model {
             context.callback(move |_| send(op.clone()))
         };
         let valid = self.error().is_none();
+        let split = Command(
+            draft.ticket.clone(),
+            Edit::Pick(profile::Target::Split(self.ticket.clone())),
+        );
         let icon = |name: &str, glyph: &str, enabled: bool, op| {
             title_tools::button(name)
                 .is_enabled(enabled && valid)
@@ -210,6 +214,18 @@ impl Model {
                                         self.index + 1 < count,
                                         Operation::Later,
                                     ),
+                                    title_tools::button("Split pane from profile")
+                                        .is_enabled(valid)
+                                        .on_click(context.callback(move |_| {
+                                            Message::Workspace(WorkspaceAction::Manage(
+                                                id,
+                                                Action::EditTabs(split.clone()),
+                                            ))
+                                        }))
+                                        .content(FontIcon::new().glyph("\u{e710}"))
+                                        .tooltip_with(title_tools::below(
+                                            "Split pane from profile",
+                                        )),
                                     icon(
                                         "Remove pane from layout",
                                         "\u{e74d}",

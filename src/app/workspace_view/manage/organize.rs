@@ -34,13 +34,13 @@ pub struct Command(Arc<()>, Edit);
 
 impl Command {
     pub(in crate::app::workspace_view) fn opens_picker(&self) -> bool {
-        matches!(self.1, Edit::AddTab)
+        matches!(self.1, Edit::Pick(_))
     }
 }
 
 #[derive(Clone)]
 enum Edit {
-    AddTab,
+    Pick(profile::Target),
     Profile(profile::Event),
     OpenPanes,
     Pane(panes::Change),
@@ -93,6 +93,14 @@ impl Draft {
                 _ => Ok(Outcome::Ignored),
             };
         }
+        if let Edit::Pick(target) = edit {
+            if self.error().is_some() || !target.valid(self.panes.as_deref()) {
+                return Ok(Outcome::Ignored);
+            }
+            self.picker = Some(Box::new(profile::Picker::load(target, profiles, counts)?));
+            self.ticket = Arc::new(());
+            return Ok(Outcome::Changed);
+        }
         if self.panes.is_some() {
             return Ok(match edit {
                 Edit::Pane(change) => self.update_panes(change),
@@ -100,15 +108,11 @@ impl Draft {
             });
         }
         match edit {
-            Edit::AddTab if self.error().is_none() => {
-                self.picker = Some(Box::new(profile::Picker::load(profiles, counts)?));
-                self.ticket = Arc::new(());
-            }
             Edit::OpenPanes if self.error().is_none() => {
                 self.panes = Some(Box::new(panes::Model::new(&self.layout.tabs[self.index])));
                 self.ticket = Arc::new(());
             }
-            Edit::AddTab | Edit::Profile(_) | Edit::OpenPanes | Edit::Pane(_) => {
+            Edit::Pick(_) | Edit::Profile(_) | Edit::OpenPanes | Edit::Pane(_) => {
                 return Ok(Outcome::Ignored);
             }
             Edit::Select(Some(index)) if index != self.index => self.select(index),
@@ -243,7 +247,7 @@ impl Draft {
                             title_tools::button("Add tab from profile")
                                 .grid_column(1)
                                 .is_enabled(valid)
-                                .on_click(click(Edit::AddTab))
+                                .on_click(click(Edit::Pick(profile::Target::Tab)))
                                 .content(FontIcon::new().glyph("\u{e710}"))
                                 .tooltip_with(title_tools::below("Add tab from profile")),
                             HyperlinkButton::new()
