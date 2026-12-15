@@ -202,9 +202,15 @@ fn fuzzy_results(library: &catalog::Catalog, text: &str, preferred: Platform) ->
 
 impl Panel {
     pub(super) fn back_message(&self) -> Option<Message> {
+        if let Some(installer) = &self.dotfiles {
+            return installer
+                .can_return_to_profile()
+                .then_some(Message::CommandReference(Action::Dotfiles(
+                    dotfiles::Action::Close,
+                )));
+        }
         if self.private_page.is_some()
             || self.tool_install.is_some()
-            || self.dotfiles.is_some()
             || self.tool_removal.is_some()
             || self.draft.is_some()
         {
@@ -221,6 +227,13 @@ impl Panel {
 
     pub(super) fn close(&mut self) {
         self.cancel_control_lookup();
+        if self
+            .dotfiles
+            .as_ref()
+            .is_some_and(dotfiles::Installer::can_return_to_profile)
+        {
+            self.dotfiles = None;
+        }
         let was_open = std::mem::take(&mut self.open);
         if let Some(draft) = &mut self.draft {
             draft.pending_manual = None;
@@ -1067,6 +1080,12 @@ impl TerminalApp {
     }
 
     fn reference_tool_target(&self) -> Option<(ToolPane, &Session)> {
+        if let Some(installer) = &self.command_reference.dotfiles
+            && let Some((target, draft)) = installer.draft_target()
+        {
+            let (current, session) = self.connected_dotfile_draft(draft.id, target)?;
+            return (current == *draft).then_some((target, session));
+        }
         let Page::Terminal(live) = &self.tabs.active()?.page else {
             return None;
         };

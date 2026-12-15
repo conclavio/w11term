@@ -1,0 +1,173 @@
+//! Review a draft on the verified SSH transport while the profile stays open.
+use super::*;
+
+// The editor remains interactive beside the preview. Rebuild this snapshot
+// before applying so neither a tab switch nor a draft edit can retarget it.
+#[derive(PartialEq)]
+pub(in crate::app) struct ConnectedReview {
+    pub(in crate::app) id: TabId,
+    pub(in crate::app) settings: DotfileSync,
+    snapshot: Option<String>,
+    preview: Option<String>,
+}
+
+impl ConnectedReview {
+    fn from_draft(id: TabId, draft: &ProfileDraft, base: &Path) -> Option<Self> {
+        let editor = &draft.dotfiles;
+        if !editor.expanded
+            || !editor.can_open_setup()
+            || !editor.preview.can_approve()
+            || draft.save_blocker().is_some()
+        {
+            return None;
+        }
+        let mut settings = editor.candidate(draft, base).ok()?;
+        // candidate carries the previous approval's digest while a new
+        // approval is being edited. It applies only to that exact bundle.
+        if editor.approved.as_deref() != Some(&settings) {
+            settings.bundle_sha256 = None;
+        }
+        Some(Self {
+            id,
+            settings,
+            snapshot: editor.snapshot_version.clone(),
+            preview: editor.preview.digest(),
+        })
+    }
+
+    pub(in crate::app) fn validate(&self, home: &str, digest: Option<&str>) -> Result<(), String> {
+        if home != self.settings.home {
+            return Err(
+                "SFTP home differs from the profile. Check the home directory before applying."
+                    .into(),
+            );
+        }
+        let Some(digest) = digest else {
+            return Err("The server review did not identify the dotfile version.".into());
+        };
+        if self
+            .settings
+            .bundle_sha256
+            .as_deref()
+            .is_some_and(|pin| pin != digest)
+        {
+            return Err("The bundle differs from the pinned version. Review and approve the new version in the profile first.".into());
+        }
+        if self
+            .snapshot
+            .as_deref()
+            .is_some_and(|saved| saved != digest)
+        {
+            return Err(
+                "The saved dotfiles bundle changed. Select the intended bundle again.".into(),
+            );
+        }
+        if self.preview.as_deref().is_some_and(|seen| seen != digest) {
+            return Err(
+                "The bundle changed since the local preview. Preview the dotfile changes again."
+                    .into(),
+            );
+        }
+        Ok(())
+    }
+}
+
+impl TerminalApp {
+    pub(in crate::app) fn connected_dotfile_draft(
+        &self,
+        id: TabId,
+        target: ToolPane,
+    ) -> Option<(ConnectedReview, &Session)> {
+        if self.tabs.active_id() != Some(id) {
+            return None;
+        }
+        let Page::NewProfile(draft) = &self.tabs.active()?.page else {
+            return None;
+        };
+        let base = self.store.path().parent().unwrap_or(Path::new("."));
+        let review = ConnectedReview::from_draft(id, draft, base)?;
+        let session =
+            self.connected_profile_session(draft, target, &review.settings.fingerprint)?;
+        Some((review, session))
+    }
+
+    pub(super) fn review_connected_dotfiles(
+        &mut self,
+        id: TabId,
+        target: ToolPane,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let error = if self.command_reference.has_work() {
+            "Finish the open Command reference review or edit before starting another."
+        } else if let Some((review, _)) = self.connected_dotfile_draft(id, target) {
+            if let Some(Page::NewProfile(draft)) = self.tabs.get_mut(id).map(|tab| &mut tab.page) {
+                draft.dotfiles.error = None;
+            }
+            self.open_profile_dotfiles_review(target, review, ctx);
+            return;
+        } else {
+            "Check the draft and its matching writable SSH connection, then review again."
+        };
+        if let Some(Page::NewProfile(draft)) = self.tabs.get_mut(id).map(|tab| &mut tab.page) {
+            draft.dotfiles.error = Some(error.into());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn profile() -> ProfileDraft {
+        let mut draft = ProfileDraft {
+            host: "example.test".into(),
+            user: "test".into(),
+            port: "22".into(),
+            fingerprint: format!("SHA256:{}", "A".repeat(43)),
+            ..Default::default()
+        };
+        draft.dotfiles.expanded = true;
+        draft.dotfiles.bundle = "test.json".into();
+        draft.dotfiles.home = "/home/test".into();
+        draft
+    }
+
+    fn snapshot(draft: &ProfileDraft) -> ConnectedReview {
+        ConnectedReview::from_draft(17, draft, Path::new(".")).unwrap()
+    }
+
+    #[test]
+    fn connected_review_checks_home_and_all_retained_digests() {
+        let mut review = snapshot(&profile());
+        let digest = Some("current");
+        assert!(review.validate("/other", digest).is_err());
+        assert!(review.validate("/home/test", None).is_err());
+        review.snapshot = Some("saved".into());
+        review.preview = Some("current".into());
+        assert!(review.validate("/home/test", digest).is_err());
+        review.snapshot = Some("current".into());
+        review.preview = Some("old".into());
+        assert!(review.validate("/home/test", digest).is_err());
+        review.preview = Some("current".into());
+        assert!(review.validate("/home/test", digest).is_ok());
+    }
+
+    #[test]
+    fn pin_stays_with_approved_settings_and_edits_invalidate_the_review() {
+        let mut draft = profile();
+        let mut settings = snapshot(&draft).settings;
+        settings.bundle_sha256 = Some("approved".into());
+        draft.dotfiles.pin_version = true;
+        draft.dotfiles.approved = Some(Box::new(settings));
+        let pinned = snapshot(&draft);
+        assert!(pinned.validate("/home/test", Some("replacement")).is_err());
+        draft.dotfiles.select_bundle("other.json".into());
+        let other = snapshot(&draft);
+        assert!(other != pinned);
+        assert!(other.validate("/home/test", Some("replacement")).is_ok());
+        draft.dotfiles.shell = DotfileShell::Fish;
+        assert!(snapshot(&draft) != other);
+        draft.dotfiles.preview = review::Preview::Failed;
+        assert!(ConnectedReview::from_draft(17, &draft, Path::new(".")).is_none());
+    }
+}

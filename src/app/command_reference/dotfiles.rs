@@ -1,7 +1,9 @@
 use super::*;
+use crate::app::profile_dotfiles::ConnectedReview;
 use serde::Deserialize;
 use std::path::PathBuf;
 use w11term::events::DotfileSyncStatus;
+use w11term::options::DotfileSync;
 use w11term::sftp::{DotfileBundle, DotfileShell};
 
 pub(in crate::app) mod comparison;
@@ -193,6 +195,7 @@ enum Work {
 
 pub(super) struct Installer {
     target: ToolPane,
+    draft: Option<Box<ConnectedReview>>,
     account: String,
     profile: Option<String>,
     bundle: Option<PathBuf>,
@@ -232,6 +235,38 @@ pub(in crate::app) fn login_summary(report: &DotfileSyncReport) -> String {
 }
 
 impl Installer {
+    fn new(
+        target: ToolPane,
+        account: String,
+        profile: Option<String>,
+        settings: Option<&DotfileSync>,
+    ) -> Self {
+        Self {
+            target,
+            account,
+            profile,
+            draft: None,
+            bundle: settings.map(|settings| settings.bundle.clone()),
+            shell: settings.map_or(DotfileShell::Bash, |settings| settings.shell),
+            zdotdir: settings.and_then(|s| s.zdotdir.clone()).unwrap_or_default(),
+            fish_config_dir: settings
+                .and_then(|s| s.fish_config_dir.clone())
+                .unwrap_or_default(),
+            pending: None,
+            review: None,
+            status: None,
+            history: None,
+        }
+    }
+
+    pub(super) fn draft_target(&self) -> Option<(ToolPane, &ConnectedReview)> {
+        Some((self.target, self.draft.as_deref()?))
+    }
+
+    pub(super) fn can_return_to_profile(&self) -> bool {
+        self.draft.is_some() && !self.applying()
+    }
+
     fn begin(&mut self, work: Work) -> Arc<()> {
         let ticket = Arc::new(());
         self.pending = Some((ticket.clone(), work));
@@ -283,87 +318,110 @@ impl Installer {
             ),
             detail("account", self.account.clone()),
         ];
-        if let Some(report) = login_sync.filter(|_| connected) {
-            fields.push(detail("login-sync", login_summary(report)));
-            if let Some(reason) = &report.detail {
-                fields.push(detail("login-sync-detail", reason.clone()));
-            }
-        }
-        fields.extend([
-            detail(
+        if let Some(draft) = &self.draft {
+            let shell = self.shell.label();
+            let location = draft
+                .settings
+                .zdotdir
+                .as_ref()
+                .or(draft.settings.fish_config_dir.as_ref());
+            fields.push(detail(
                 "source",
-                self.bundle.as_ref().map_or_else(
-                    || "Choose a local dotfiles bundle".into(),
-                    |path| path.display().to_string(),
+                format!("{shell} · {}", draft.settings.bundle.display()),
+            ));
+            if let Some(path) = location {
+                fields.push(detail("startup", format!("Startup directory · {path}")));
+            }
+            fields.push(detail("scope", "Apply updates startup files for new shells. Your current shell and saved login settings stay unchanged.".into()));
+            if self.pending.is_none() && self.review.is_none() && connected {
+                fields.push(KeyedView::new(
+                    "retry",
+                    button("Review again", ready, || Action::Preview),
+                ));
+            }
+        } else {
+            if let Some(report) = login_sync.filter(|_| connected) {
+                fields.push(detail("login-sync", login_summary(report)));
+                if let Some(reason) = &report.detail {
+                    fields.push(detail("login-sync-detail", reason.clone()));
+                }
+            }
+            fields.extend([
+                detail(
+                    "source",
+                    self.bundle.as_ref().map_or_else(
+                        || "Choose a local dotfiles bundle".into(),
+                        |path| path.display().to_string(),
+                    ),
                 ),
-            ),
-            KeyedView::new(
-                "browse",
-                button("Browse for dotfiles bundle", ready, || Action::Browse),
-            ),
-            KeyedView::new(
-                "shell",
-                StackPanel::new().spacing(4.0).children((
-                    TextBlock::new().text("Target shell"),
-                    ComboBox::new()
-                        .automation_name("Target dotfiles shell")
-                        .items_source(DotfileShell::ALL.map(DotfileShell::label))
-                        .selected_index(self.shell.menu_index())
-                        .is_enabled(ready)
-                        .on_selection_changed(ctx.callback(|index| message(Action::Shell(index)))),
-                )),
-            ),
-        ]);
-        if self.shell != DotfileShell::Bash {
-            let shell = self.shell;
-            let (title, name, directory) = if shell == DotfileShell::Zsh {
-                (
-                    "Zsh startup directory (optional)",
-                    "Dotfiles Zsh startup directory",
-                    &self.zdotdir,
-                )
-            } else {
-                (
-                    "Fish configuration directory (optional)",
-                    "Dotfiles Fish configuration directory",
-                    &self.fish_config_dir,
-                )
-            };
-            fields.push(KeyedView::new(
-                name,
-                StackPanel::new().spacing(4.0).children((
-                    TextBlock::new().text(title),
-                    TextBox::new()
-                        .automation_name(name)
-                        .placeholder_text("Relative to the SFTP home")
-                        .text(directory)
-                        .is_enabled(ready)
-                        .on_text_changed(
-                            ctx.callback(move |text| {
+                KeyedView::new(
+                    "browse",
+                    button("Browse for dotfiles bundle", ready, || Action::Browse),
+                ),
+                KeyedView::new(
+                    "shell",
+                    StackPanel::new().spacing(4.0).children((
+                        TextBlock::new().text("Target shell"),
+                        ComboBox::new()
+                            .automation_name("Target dotfiles shell")
+                            .items_source(DotfileShell::ALL.map(DotfileShell::label))
+                            .selected_index(self.shell.menu_index())
+                            .is_enabled(ready)
+                            .on_selection_changed(
+                                ctx.callback(|index| message(Action::Shell(index))),
+                            ),
+                    )),
+                ),
+            ]);
+            if self.shell != DotfileShell::Bash {
+                let shell = self.shell;
+                let (title, name, directory) = if shell == DotfileShell::Zsh {
+                    (
+                        "Zsh startup directory (optional)",
+                        "Dotfiles Zsh startup directory",
+                        &self.zdotdir,
+                    )
+                } else {
+                    (
+                        "Fish configuration directory (optional)",
+                        "Dotfiles Fish configuration directory",
+                        &self.fish_config_dir,
+                    )
+                };
+                fields.push(KeyedView::new(
+                    name,
+                    StackPanel::new().spacing(4.0).children((
+                        TextBlock::new().text(title),
+                        TextBox::new()
+                            .automation_name(name)
+                            .placeholder_text("Relative to the SFTP home")
+                            .text(directory)
+                            .is_enabled(ready)
+                            .on_text_changed(ctx.callback(move |text| {
                                 message(Action::StartupDirectory(shell, text))
-                            }),
-                        ),
-                )),
+                            })),
+                    )),
+                ));
+            }
+            fields.push(KeyedView::new(
+                "versions",
+                button("Dotfile versions", ready, || {
+                    Action::History(history::Action::Open)
+                }),
+            ));
+            fields.push(KeyedView::new(
+                "preview",
+                button(
+                    "Review dotfiles changes",
+                    ready && self.bundle.is_some(),
+                    || Action::Preview,
+                ),
+            ));
+            fields.push(KeyedView::new(
+                "preview-hooks",
+                button("Review startup hook repair", ready, || Action::PreviewHooks),
             ));
         }
-        fields.push(KeyedView::new(
-            "versions",
-            button("Dotfile versions", ready, || {
-                Action::History(history::Action::Open)
-            }),
-        ));
-        fields.push(KeyedView::new(
-            "preview",
-            button(
-                "Review dotfiles changes",
-                ready && self.bundle.is_some(),
-                || Action::Preview,
-            ),
-        ));
-        fields.push(KeyedView::new(
-            "preview-hooks",
-            button("Review startup hook repair", ready, || Action::PreviewHooks),
-        ));
         let mut footer = Vec::with_capacity(2);
         if let Some(review) = &self.review {
             review.describe(&mut fields);
@@ -381,8 +439,12 @@ impl Installer {
         if !connected {
             fields.push(detail(
                 "connection",
-                "Return to the original SSH connection, or reopen this panel after reconnecting"
-                    .into(),
+                if self.draft.is_some() {
+                    "The profile or SSH session changed. Go back and review the current settings."
+                } else {
+                    "Return to the original SSH connection, or reopen this panel after reconnecting"
+                }
+                .into(),
             ));
         }
         if let Some(status) = self.status.clone().or_else(|| {
@@ -407,9 +469,15 @@ impl Installer {
         }
         footer.push(KeyedView::new(
             "back",
-            button("Back to command reference", !self.applying(), || {
-                Action::Close
-            }),
+            button(
+                if self.draft.is_some() {
+                    "Back to profile"
+                } else {
+                    "Back to command reference"
+                },
+                !self.applying(),
+                || Action::Close,
+            ),
         ));
         Grid::new()
             .rows([GridLength::Star(1.0), GridLength::Auto])
@@ -436,6 +504,27 @@ impl Installer {
 }
 
 impl TerminalApp {
+    pub(in crate::app) fn open_profile_dotfiles_review(
+        &mut self,
+        target: ToolPane,
+        draft: ConnectedReview,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let settings = &draft.settings;
+        let mut installer = Installer::new(
+            target,
+            format!("{}@{}:{}", settings.user, settings.host, settings.port),
+            None,
+            Some(settings),
+        );
+        installer.draft = Some(Box::new(draft));
+        self.set_diagnostics_drawer(None);
+        self.command_reference.cancel_control_lookup();
+        self.command_reference.open = true;
+        self.command_reference.dotfiles = Some(installer);
+        self.reference_dotfiles_action(Action::Preview, ctx);
+    }
+
     pub(super) fn reference_dotfiles_action(
         &mut self,
         action: Action,
@@ -444,6 +533,22 @@ impl TerminalApp {
         let current = self
             .reference_tool_target()
             .map(|(target, session)| (target, session.input.clone()));
+        if self
+            .command_reference
+            .dotfiles
+            .as_ref()
+            .is_some_and(|i| i.draft.is_some())
+            && !matches!(
+                action,
+                Action::Preview
+                    | Action::Previewed(..)
+                    | Action::Apply
+                    | Action::Applied(..)
+                    | Action::Close
+            )
+        {
+            return;
+        }
         if let Action::History(action) = action {
             self.dotfile_history_action(action, current, ctx);
             return;
@@ -461,25 +566,13 @@ impl TerminalApp {
             let Source::Ssh(ssh) = &live.source else {
                 return;
             };
-            let settings = ssh.dotfiles.as_deref();
             self.command_reference.draft = None;
-            self.command_reference.dotfiles = Some(Installer {
+            self.command_reference.dotfiles = Some(Installer::new(
                 target,
-                account: format!("{}@{}:{}", ssh.user, ssh.host, ssh.port),
-                profile: live.profile_name.clone(),
-                bundle: settings.map(|settings| settings.bundle.clone()),
-                shell: settings.map_or(DotfileShell::Bash, |settings| settings.shell),
-                zdotdir: settings
-                    .and_then(|settings| settings.zdotdir.clone())
-                    .unwrap_or_default(),
-                fish_config_dir: settings
-                    .and_then(|settings| settings.fish_config_dir.clone())
-                    .unwrap_or_default(),
-                pending: None,
-                review: None,
-                status: None,
-                history: None,
-            });
+                format!("{}@{}:{}", ssh.user, ssh.host, ssh.port),
+                live.profile_name.clone(),
+                ssh.dotfiles.as_deref(),
+            ));
             return;
         }
         let owner = self.keyboard.hwnd().map(|window| window.0 as usize);
@@ -492,7 +585,7 @@ impl TerminalApp {
         }
         let target = installer.target;
         let connected = current.as_ref().is_some_and(|(pane, _)| *pane == target);
-        let idle = connected && installer.pending.is_none();
+        let idle = connected && panel.open && installer.pending.is_none();
         match action {
             Action::Browse if idle => {
                 let Some(owner) = owner else { return };
@@ -655,7 +748,12 @@ impl TerminalApp {
                 if installer.finish(&ticket, Work::Preview)
                     || installer.finish(&ticket, Work::PreviewHooks)
                 {
-                    match result {
+                    match result.and_then(|review| {
+                        if let Some(draft) = &installer.draft {
+                            draft.validate(&review.home, review.bundle_sha256.as_deref())?;
+                        }
+                        Ok(review)
+                    }) {
                         Ok(review) => installer.review = Some(review),
                         Err(error) => installer.status = Some(error),
                     }
@@ -682,8 +780,17 @@ impl TerminalApp {
                 }
             }
             Action::Close if !installer.applying() => {
+                let origin = installer.draft.as_ref().map(|draft| draft.id);
                 panel.dotfiles = None;
-                panel.request_focus();
+                if let Some(id) = origin {
+                    panel.close();
+                    if self.tabs.active_id() != Some(id) && self.tabs.select(id) {
+                        self.sync_selection(ctx);
+                        self.activate(ctx);
+                    }
+                } else {
+                    panel.request_focus();
+                }
             }
             _ => {}
         }

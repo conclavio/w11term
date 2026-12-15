@@ -14,6 +14,8 @@ pub use super::profile_field::Field;
 use super::profile_field::{Issue, Problem};
 pub(super) mod account;
 mod bundle;
+mod connected;
+pub(super) use connected::ConnectedReview;
 mod review;
 mod rollout;
 mod starter;
@@ -97,6 +99,7 @@ pub enum Action {
     Browse,
     Picked(Arc<()>, Result<Option<PathBuf>, String>),
     Preview,
+    ReviewConnected(ToolPane),
     Previewed(Arc<()>, Result<Arc<review::Report>, String>),
     Approve,
     Reviewed(Arc<()>, Box<DotfileSync>, Result<Option<String>, String>),
@@ -443,7 +446,7 @@ impl Editor {
         {
             content.push(control);
         }
-        if !account.is_some_and(|offer| offer.connected())
+        if !account.as_ref().is_some_and(|offer| offer.connected())
             && let Some(control) = account::Section::Dotfiles.check_button(draft, id, ctx)
         {
             content.push(control);
@@ -481,12 +484,34 @@ impl Editor {
                     .text_wrapping(TextWrapping::Wrap),
             ));
         }
-        content.push(KeyedView::new(
-            "preview-button",
+        let mut previews = vec![KeyedView::new(
+            "local",
             Button::new()
                 .is_enabled(can_compose && !self.bundle.trim().is_empty())
                 .on_click(send(Action::Preview))
                 .content("Preview dotfile changes"),
+        )];
+        if let Some(target) = account.as_ref().and_then(|account| {
+            let settings = self.candidate(draft, base).ok()?;
+            account.verified_pane(&settings.fingerprint)
+        }) {
+            previews.push(KeyedView::new(
+                "connected",
+                Button::new()
+                    .automation_name("Review on connected SSH")
+                    .is_enabled(
+                        can_compose && self.preview.can_approve() && draft.save_blocker().is_none(),
+                    )
+                    .on_click(send(Action::ReviewConnected(target)))
+                    .content("Review on SSH…"),
+            ));
+        }
+        content.push(KeyedView::new(
+            "preview-button",
+            StackPanel::new()
+                .orientation(Orientation::Horizontal)
+                .spacing(8.0)
+                .keyed_children(previews),
         ));
         self.preview.describe(&mut content);
         content.extend([
@@ -629,6 +654,9 @@ impl TerminalApp {
         action: Action,
         ctx: &ComponentContext<Self>,
     ) {
+        if let Action::ReviewConnected(target) = action {
+            return self.review_connected_dotfiles(id, target, ctx);
+        }
         if let Action::UseAccount(offered) = action {
             return self.use_dotfile_account(id, offered, ctx);
         }
@@ -670,7 +698,10 @@ impl TerminalApp {
                     self.use_dotfile_account(id, account, ctx);
                 }
             }
-            Action::Rollout(_) | Action::UseAccount(_) | Action::Resolved(..) => {
+            Action::Rollout(_)
+            | Action::UseAccount(_)
+            | Action::Resolved(..)
+            | Action::ReviewConnected(_) => {
                 unreachable!("dispatched before borrowing the editor")
             }
             Action::Bundle(action) => draft.dotfiles.edit_bundle(

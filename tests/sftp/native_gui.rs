@@ -2776,8 +2776,10 @@ async fn native_ssh_command_history_searches_and_copies_the_full_command() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "opens shell setup from empty SSH command history and preserves the unsaved profile"]
+#[ignore = "reviews and applies shell setup from empty SSH command history without saving the profile"]
 async fn native_history_opens_shell_setup_for_the_connected_profile() {
+    use w11term::sftp::{DotfileBundle, DotfileShell};
+
     let accepted = Arc::new(AtomicUsize::new(0));
     let (Source::Ssh(ssh), remote, opens, server) =
         fixture_counting_accepts(false, 2, accepted.clone()).await
@@ -2808,12 +2810,33 @@ async fn native_history_opens_shell_setup_for_the_connected_profile() {
     assert_eq!(
         opens.load(Ordering::Relaxed),
         2,
-        "shell and SFTP home lookup"
+        "one shell and one SFTP channel for home lookup, reviews and apply"
     );
     assert!(fs::read(input).unwrap().is_empty());
-    for path in [".bashrc", ".profile", ".config/w11term/dotfiles"] {
-        assert!(!remote.path().join(path).exists(), "setup wrote {path}");
+    for path in [".bashrc", ".profile"] {
+        let startup = fs::read_to_string(remote.path().join(path)).unwrap();
+        assert!(startup.contains("bash-current"), "missing hook in {path}");
     }
+    let store = remote.path().join(".config/w11term/dotfiles");
+    let active = fs::read_to_string(store.join("bash-current")).unwrap();
+    let id = active.strip_suffix('\n').unwrap();
+    assert!(id.len() == 64 && id.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    let local = state
+        .path()
+        .join("shell-integration")
+        .join(format!("bash-{id}.json"));
+    let bundle = DotfileBundle::load(&local).unwrap();
+    bundle.verify_version(DotfileShell::Bash, id).unwrap();
+    let [environment, prompt] = bundle.normalized_fragments(DotfileShell::Bash).unwrap();
+    let version = store.join(format!("bash-{id}"));
+    assert_eq!(
+        fs::read_to_string(version.join("environment.sh")).unwrap(),
+        environment
+    );
+    assert_eq!(
+        fs::read_to_string(version.join("prompt.sh")).unwrap(),
+        prompt
+    );
     server.abort();
 }
 

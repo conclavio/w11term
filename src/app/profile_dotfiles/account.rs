@@ -78,6 +78,10 @@ pub(in crate::app) struct Offer<'a> {
 }
 
 impl Account {
+    pub(in crate::app) fn verified_pane(&self, key: &str) -> Option<ToolPane> {
+        self.pane.filter(|_| key == self.fingerprint)
+    }
+
     pub(in crate::app) fn connected(&self) -> bool {
         self.pane.is_some()
     }
@@ -254,6 +258,21 @@ fn home_path(reply: serde_json::Value) -> Result<String, String> {
 }
 
 impl TerminalApp {
+    pub(in crate::app) fn connected_profile_session(
+        &self,
+        draft: &ProfileDraft,
+        target: ToolPane,
+        fingerprint: &str,
+    ) -> Option<&Session> {
+        if self.dotfile_account(draft)?.verified_pane(fingerprint) != Some(target) {
+            return None;
+        }
+        let Page::Terminal(live) = &self.tabs.get(self.tab_for_pane(target.pane)?)?.page else {
+            return None;
+        };
+        (!live.read_only.get()).then_some(&live.session)
+    }
+
     pub(in crate::app) fn dotfile_account(&self, draft: &ProfileDraft) -> Option<Account> {
         let alias = draft.host_key_alias();
         let source = draft.dotfiles.setup_source;

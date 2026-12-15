@@ -18,11 +18,16 @@ function Get-DraftValue([string]$Name) {
     $field = Find-Element $Name $edit
     if ($field) { $field.GetCurrentPattern($value).Current.Value }
 }
-function Invoke-VisibleButton([string]$Name) {
+function Invoke-VisibleButton([string]$Name, [switch]$Scroll) {
+    $search = @{ scroll = $null }
     $null = Wait-Until "visible and enabled '$Name'" {
         try {
-            $control = Find-Element $Name $button -Visible
+            $control = Find-Element $Name $button -Visible:(!$Scroll)
             if ($control -and $control.Current.IsEnabled) {
+                if ($Scroll -and $control.Current.IsOffscreen) {
+                    Move-NativeControlIntoView $control $search
+                    return
+                }
                 Invoke-Button $control
                 return $true
             }
@@ -42,6 +47,34 @@ function Select-Tab([string]$Name) {
         } catch {
             if (!(Test-RetiredNativeProvider $_)) { throw }
         }
+    }
+}
+function Test-ProfileSelected {
+    try {
+        $item = Find-Element 'Edit palette-ssh' $tab
+        $item -and $item.GetCurrentPattern($selection).Current.IsSelected
+    } catch {
+        if (!(Test-RetiredNativeProvider $_)) { throw }
+    }
+}
+function Wait-ShellDraft([string]$ExpectedHome) {
+    $null = Wait-Until 'the original unsaved shell setup after closing review' {
+        try {
+            $disable = Find-Element 'Disable dotfiles sync' $button
+            (Test-ProfileSelected) -and !(Find-Element 'Back to profile' $button -Visible) -and
+                $disable -and !$disable.Current.IsEnabled -and (Find-Element 'Sync off') -and
+                (Get-DraftValue 'Remote SFTP home') -ceq $ExpectedHome -and
+                (Get-DraftValue 'Dotfiles bundle') -ceq $bundle -and
+                (Get-DraftValue 'Dotfiles host-key fingerprint') -ceq $account.host_key
+        } catch {
+            if (!(Test-RetiredNativeProvider $_)) { throw }
+        }
+    }
+    $null = Wait-CheckBox 'Pin approved dotfile version' ([System.Windows.Automation.ToggleState]::On)
+}
+function Assert-NoStartupChanges {
+    foreach ($path in '.bashrc', '.profile', '.config') {
+        if (Test-Path -LiteralPath (Join-Path $peer $path)) { throw "Review wrote $path before Apply" }
     }
 }
 
@@ -116,9 +149,36 @@ try {
     $null = Wait-Until 'the existing draft retains the manual home and chosen bundle' {
         (Get-DraftValue 'Remote SFTP home') -ceq $manual -and (Get-DraftValue 'Dotfiles bundle') -ceq $bundle
     }
+    $peer = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
+    Invoke-VisibleButton 'Review on connected SSH' -Scroll
+    $null = Wait-Until 'review blocks a mismatched SFTP home beside the profile' {
+        (Test-ProfileSelected) -and (Find-Element 'SFTP home differs from the profile. Check the home directory before applying.')
+    }
+    $apply = Find-Element 'Apply reviewed dotfiles' $button
+    if ($apply -and $apply.Current.IsEnabled) { throw 'The wrong SFTP home allowed Apply' }
+    Assert-NoStartupChanges
+    Invoke-VisibleButton 'Back to profile'
+    Wait-ShellDraft $manual
+
+    Set-Field 'Remote SFTP home' '/'
+    Invoke-VisibleButton 'Review on connected SSH' -Scroll
+    $dot = ' ' + [char]0xb7 + ' '
+    $null = Wait-Until 'review shows the proposed Bash startup changes without leaving the draft' {
+        $apply = Find-Element 'Apply reviewed dotfiles' $button -Visible
+        $apply -and $apply.Current.IsEnabled -and (Test-ProfileSelected) -and
+            (Find-Element 'SFTP home /') -and (Find-Element "Create${dot}/.bashrc") -and
+            (Find-Element "Create${dot}/.profile")
+    }
+    Assert-NoStartupChanges
+    Invoke-VisibleButton 'Apply reviewed dotfiles'
+    $null = Wait-Until 'the explicit Apply updates the remote Bash hooks and managed bundle' {
+        Find-Element "Dotfiles applied${dot}5 files changed"
+    }
+    Invoke-VisibleButton 'Back to profile'
+    Wait-ShellDraft '/'
+
     Select-Tab $history
     $null = Wait-Until 'setup is still waiting for the first command' { Find-Element 'Prompt markers received' -Visible }
-    $peer = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
     [IO.File]::Delete((Join-Path $peer 'hold-shell-output'))
     $null = Wait-Until 'first completed command replaces setup without refreshing' {
         (Find-Element 'Search command history' $edit -Visible) -and !(Find-Element $setup $button)
