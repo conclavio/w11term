@@ -1,12 +1,16 @@
 param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+. (Join-Path $PSScriptRoot 'support/analysis.ps1')
 
 $edit = [System.Windows.Automation.ControlType]::Edit
 $tab = [System.Windows.Automation.ControlType]::TabItem
 $value = [System.Windows.Automation.ValuePattern]::Pattern
 $selection = [System.Windows.Automation.SelectionItemPattern]::Pattern
 $setup = 'Set up for this SSH profile' + [char]0x2026
+$historySetup = 'Set up command history' + [char]0x2026
+$preview = 'OpenRouter request preview'
+$edited = 'Local edit retained while setting up command history'
 $original = [IO.File]::ReadAllText($profiles)
 $account = ($original | ConvertFrom-Json).profiles.'palette-ssh'
 
@@ -41,15 +45,34 @@ function Select-Tab([string]$Name) {
     }
 }
 
-$app = Start-Process -FilePath $Gui -ArgumentList @('--profiles', ('"' + $profiles + '"'), '--profile',
-    'palette-ssh','--cols','144','--rows','36') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
+# In a UI smoke build any accidental provider connection would queue here.
+$listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+$listener.Start()
 try {
+    $env:W11TERM_OPENROUTER_FIXTURE_PORT = "$($listener.LocalEndpoint.Port)"
+    $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles', ('"' + $profiles + '"'), '--profile',
+        'palette-ssh','--cols','144','--rows','36') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
     $window = Wait-InputWindow
     $remote = Wait-Until 'original SSH login' { Sessions | Where-Object ssh_transport_id -gt 0 }
     Wait-Text $remote.id 'history-ready'
-    Run-Palette 'Command history'
+    Run-Palette 'Explain visible pane with OpenRouter' -Enter
+    $null = Wait-Until 'editable local analysis of the SSH viewport' {
+        $field = Find-Element $preview $edit
+        $field -and $field.Current.IsEnabled -and $field.GetCurrentPattern($value).Current.Value.Contains('history-ready')
+    }
+    if (Find-Element 'Hide model settings' $button) { Click 'Hide model settings' }
+    Set-Field $preview $edited
+    if (Find-Element 'Last command output' $button) { throw 'An empty SSH pane offered a last command' }
+    $heading = 'Command history ' + [char]0xb7 + ' Pane ' + $remote.id
+    Invoke-VisibleButton $historySetup
+    $null = Wait-Until 'analysis opens history for the original pane' { Find-Element $heading -Visible }
+    Invoke-VisibleButton 'Back to analysis'
+    $null = Wait-Until 'returning from setup restores the local edit and source choice' {
+        (Find-Element $historySetup $button -Visible) -and (Get-DraftValue $preview) -ceq $edited
+    }
+    Invoke-VisibleButton $historySetup
     $null = Wait-Until 'history recognizes the prompt before the first command' {
-        Find-Element 'Prompt markers received' -Visible
+        (Find-Element $heading -Visible) -and (Find-Element 'Prompt markers received' -Visible)
     }
     $null = Wait-Until 'temporary setup remains available' { Find-Element 'Copy shell integration' $button -Visible }
     Invoke-VisibleButton $setup
@@ -100,6 +123,13 @@ try {
     $null = Wait-Until 'first completed command replaces setup without refreshing' {
         (Find-Element 'Search command history' $edit -Visible) -and !(Find-Element $setup $button)
     }
+    Select-Tab 'OpenRouter assistance'
+    $null = Wait-Until 'the new command becomes available without replacing the edited viewport' {
+        $last = Find-Element 'Last command output' $button -Visible
+        $last -and $last.Current.IsEnabled -and !(Find-Element $historySetup $button) -and
+            (Get-DraftValue $preview) -ceq $edited
+    }
+    if ($listener.Pending()) { throw 'Local shell setup contacted the OpenRouter fixture' }
     if ([IO.File]::ReadAllText($profiles) -cne $original) { throw 'Shell setup wrote to the saved profiles' }
     $remaining = @(Sessions)
     if ($remaining.Count -ne 1 -or $remaining[0].id -ne $remote.id -or
@@ -107,5 +137,5 @@ try {
         throw 'Shell setup changed the original SSH session'
     }
 } finally {
-    if ($app) { Close-FixtureApp $app }
+    try { if ($app) { Close-FixtureApp $app } } finally { $listener.Stop() }
 }

@@ -38,13 +38,40 @@ fn guidance(status: Option<ShellMarkerStatus>) -> (&'static str, &'static str) {
 }
 
 impl TerminalApp {
+    pub(in crate::app) fn has_shell_setup(&self, pane: u64) -> bool {
+        self.tab_for_pane(pane).and_then(|id| self.tabs.get(id)).is_some_and(|source| {
+            matches!(&source.page, Page::Terminal(live) if live.session.is_direct_ssh_shell()
+                || matches!(&live.source, Source::Local(shell) if shell.wsl_distribution().is_some()))
+        })
+    }
+
+    pub(in crate::app) fn open_history_for_setup(
+        &mut self,
+        pane: u64,
+        target: openrouter_assistance::ConversationTarget,
+        ctx: &ComponentContext<Self>,
+    ) {
+        self.choose_history_output(pane, ctx);
+        if let Some(id) = self.tabs.active_id()
+            && let Some(Page::CommandHistory(page)) = self.tabs.get_mut(id).map(|tab| &mut tab.page)
+            && page.pane == pane
+            && page.window_search.is_none()
+            && page.save.is_none()
+        {
+            page.setup_return = Some(target);
+        }
+    }
+
     pub(super) fn history_setup_view(
         &self,
         page: &HistoryPage,
         frame: &Snapshot,
         ctx: &ViewContext<Self>,
     ) -> Option<View> {
-        if !frame.command_history.is_empty() || page.save.is_some() {
+        if !frame.command_history.is_empty()
+            || page.save.is_some()
+            || !self.has_shell_setup(page.pane)
+        {
             return None;
         }
         let pane = page.pane;
@@ -53,15 +80,9 @@ impl TerminalApp {
         let Page::Terminal(live) = &source.page else {
             return None;
         };
-        let ssh = live.session.is_direct_ssh_shell();
-        if !ssh
-            && !matches!(&live.source, Source::Local(shell) if shell.wsl_distribution().is_some())
-        {
-            return None;
-        }
         let (heading, advice) = guidance(live.session.events.shell_marker_status(generation));
         let profile = source.ssh_profile_name().filter(|name| {
-            ssh && self.catalog.profiles.contains_key(*name)
+            self.catalog.profiles.contains_key(*name)
                 && live.session.ssh_connection_at(generation).is_some()
         });
         let persistent = if let Some(profile) = profile {

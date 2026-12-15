@@ -34,6 +34,7 @@ pub enum ReferenceFile {
 pub(super) struct HistoryPage {
     pane: u64,
     setup_menu: std::cell::OnceCell<Menu>,
+    setup_return: Option<openrouter_assistance::ConversationTarget>,
     selected: Option<(u64, u64)>, // Connection generation and command id.
     search: HistorySearch,
     show_search_help: bool,
@@ -59,6 +60,8 @@ impl HistoryPage {
             HistoryAction::Compare(CompareRequest::Back(panel.request.clone()))
         } else if self.window_search.is_some() {
             HistoryAction::ReturnToWindowSearch
+        } else if let Some(target) = self.setup_return {
+            HistoryAction::ReturnToAnalysis(target)
         } else {
             HistoryAction::Return
         };
@@ -215,6 +218,7 @@ pub enum Action {
 }
 
 pub enum HistoryAction {
+    ReturnToAnalysis(openrouter_assistance::ConversationTarget),
     Setup(u64, String),
     Preview(CommandLink, navigation::Request),
     OutputPage(pages::Change),
@@ -1096,6 +1100,7 @@ impl TerminalApp {
         let page = Page::CommandHistory(HistoryPage {
             pane,
             setup_menu: Default::default(),
+            setup_return: None,
             selected,
             search,
             show_search_help: false,
@@ -1307,6 +1312,21 @@ impl TerminalApp {
         if source != pane {
             return;
         }
+        if let HistoryAction::ReturnToAnalysis(target) = action {
+            if history.setup_return == Some(target) {
+                if let Some(tab) = self.history_return_tab(target) {
+                    self.tabs.select(tab);
+                    self.sync_selection(ctx);
+                    self.activate(ctx);
+                } else if let Some(Page::CommandHistory(view)) =
+                    self.tabs.get_mut(id).map(|tab| &mut tab.page)
+                {
+                    view.setup_return = None;
+                    view.feedback = "The original analysis changed or was closed.".into();
+                }
+            }
+            return;
+        }
         if let HistoryAction::Setup(generation, name) = action {
             if let Err(error) = self.history_shell_setup(pane, generation, &name, ctx)
                 && let Some(Page::CommandHistory(view)) =
@@ -1373,6 +1393,7 @@ impl TerminalApp {
         let previous_selection = page.selected;
         match action {
             HistoryAction::Setup(..)
+            | HistoryAction::ReturnToAnalysis(_)
             | HistoryAction::Compare(_)
             | HistoryAction::Preview(..)
             | HistoryAction::OutputPage(..)
@@ -1649,6 +1670,16 @@ impl TerminalApp {
                             ctx.callback(move |_| action(HistoryAction::ReturnToWindowSearch)),
                         )
                         .content("Back to search results")
+                } else if let Some(target) = page
+                    .setup_return
+                    .filter(|target| self.history_return_tab(*target).is_some())
+                {
+                    Button::new()
+                        .grid_column(1)
+                        .on_click(
+                            ctx.callback(move |_| action(HistoryAction::ReturnToAnalysis(target))),
+                        )
+                        .content("Back to analysis")
                 } else {
                     View::empty()
                 },
@@ -2145,6 +2176,7 @@ mod tests {
         let mut page = HistoryPage {
             pane: 4,
             setup_menu: Default::default(),
+            setup_return: None,
             selected: Some((7, 15)),
             search: HistorySearch::default(),
             show_search_help: false,

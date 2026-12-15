@@ -133,6 +133,7 @@ pub enum Action {
     DismissReviewed(TabId, u64, w11term::events::PromptToken),
     AttachSelected(ConversationTarget),
     GoToPane(ConversationTarget),
+    SetupHistory(ConversationTarget),
     ChooseOutput(TabId, u64, u64),
     CommandLine(TabId, u64, bool),
     Attach(TabId, u64, u64),
@@ -1507,6 +1508,10 @@ impl TerminalApp {
                 self.go_to_analysis_pane(*target, ctx);
                 return;
             }
+            Action::SetupHistory(target) => {
+                self.setup_history_from_analysis(*target, ctx);
+                return;
+            }
             Action::Source(id, sequence, request) => {
                 self.change_analysis_source(*id, *sequence, *request, ctx);
                 return;
@@ -2619,6 +2624,7 @@ impl PageState {
             };
             fields.push(KeyedView::new("attach", controls));
         } else if let Some((pane, generation)) = self.terminal().filter(|_| self.can_attach()) {
+            let setup = self.history_setup_target(id, app);
             let choose = "Choose output from command history";
             let snapshot = if self.linked.is_some() {
                 "Attach visible text from the linked pane"
@@ -2685,6 +2691,8 @@ impl PageState {
                             .tooltip_with(title_tools::below(latest)),
                     ),
                 )
+            } else if let Some(target) = setup {
+                (source::setup_button(target, ctx), View::empty())
             } else {
                 (
                     Button::new()
@@ -2696,13 +2704,15 @@ impl PageState {
             };
             let sequence = self.sequence;
             let turns = self.turns.len();
-            let control =
-                StackPanel::new()
-                    .orientation(Orientation::Horizontal)
-                    .spacing(4.0)
-                    .children((
-                        primary,
-                        alternate,
+            let control = StackPanel::new()
+                .orientation(Orientation::Horizontal)
+                .spacing(4.0)
+                .children((
+                    primary,
+                    alternate,
+                    if setup.is_some() {
+                        View::empty()
+                    } else {
                         title_tools::button(choose)
                             .is_enabled(idle)
                             .on_click(ctx.callback(move |_| {
@@ -2712,25 +2722,26 @@ impl PageState {
                                 FontIcon::new()
                                     .glyph("\u{e81c}")
                                     .tooltip_with(title_tools::below(choose)),
-                            ),
-                        title_tools::button(snapshot)
-                            .is_enabled(idle)
-                            .on_click(ctx.callback(move |_| {
-                                message(Action::AttachViewport(
-                                    id, pane, generation, sequence, turns,
-                                ))
-                            }))
-                            .content(
-                                FontIcon::new()
-                                    .glyph("\u{e722}")
-                                    .tooltip_with(title_tools::below(snapshot)),
-                            ),
-                    ));
+                            )
+                    },
+                    title_tools::button(snapshot)
+                        .is_enabled(idle)
+                        .on_click(ctx.callback(move |_| {
+                            message(Action::AttachViewport(
+                                id, pane, generation, sequence, turns,
+                            ))
+                        }))
+                        .content(
+                            FontIcon::new()
+                                .glyph("\u{e722}")
+                                .tooltip_with(title_tools::below(snapshot)),
+                        ),
+                ));
             fields.push(KeyedView::new("attach", control));
         }
         if self.editable() {
             let sequence = self.sequence;
-            let picker = self.source_picker(id, ctx, idle);
+            let picker = self.source_picker(id, app, ctx, idle);
             if let Some(picker) = picker {
                 fields.push(picker);
             } else {

@@ -44,7 +44,41 @@ pub(super) struct Draft {
     output: Option<output::Source>,
 }
 
+pub(super) fn setup_button(target: ConversationTarget, ctx: &ViewContext<TerminalApp>) -> View {
+    Button::new()
+        .style(ButtonStyle::Subtle)
+        .on_click(ctx.callback(move |_| message(Action::SetupHistory(target))))
+        .content("Set up command history…")
+        .tooltip_with(title_tools::below(
+            "Open shell setup for this pane. Your preview and question stay here.",
+        ))
+}
+
 impl TerminalApp {
+    pub(in crate::app) fn history_return_tab(&self, target: ConversationTarget) -> Option<TabId> {
+        let Page::OpenRouter(page) = &self.tabs.get(target.analysis)?.page else {
+            return None;
+        };
+        (page.source_target(target.analysis, target.origin) == Some(target))
+            .then_some(target.analysis)
+    }
+
+    pub(super) fn setup_history_from_analysis(
+        &mut self,
+        target: ConversationTarget,
+        ctx: &ComponentContext<Self>,
+    ) {
+        if self.tabs.active_id() != Some(target.analysis) {
+            return;
+        }
+        let Some(Page::OpenRouter(page)) = self.tabs.active().map(|tab| &tab.page) else {
+            return;
+        };
+        if page.history_setup_target(target.analysis, self) == Some(target) {
+            self.open_history_for_setup(target.origin.pane, target, ctx);
+        }
+    }
+
     pub(super) fn change_analysis_source(
         &mut self,
         id: TabId,
@@ -120,6 +154,39 @@ impl TerminalApp {
 }
 
 impl PageState {
+    fn needs_history(&self) -> bool {
+        // Even after a terminal reset a cached preview may contain user edits.
+        // The original tab must continue to lead to that snapshot.
+        self.loaded
+            && self.conversation_visible()
+            && self.redaction.is_none()
+            && self.reviewed_prompt.is_none()
+            && (self.can_attach()
+                || (matches!(
+                    self.initial_source(),
+                    Some(Choice::Viewport | Choice::InView)
+                ) && !self
+                    .alternates
+                    .iter()
+                    .any(|draft| draft.choice == Choice::Latest)))
+    }
+
+    pub(super) fn history_setup_target(
+        &self,
+        id: TabId,
+        app: &TerminalApp,
+    ) -> Option<ConversationTarget> {
+        if !self.needs_history() {
+            return None;
+        }
+        let (pane, generation) = self.terminal()?;
+        let (origin, frame) = app.analysis_source(pane, generation)?;
+        if !frame.command_history.is_empty() || !app.has_shell_setup(pane) {
+            return None;
+        }
+        self.source_target(id, origin)
+    }
+
     pub(super) fn restart_evidence(&mut self) {
         let scrollback = self.scrollback;
         self.switch_away();
@@ -250,6 +317,7 @@ impl PageState {
     pub(super) fn source_picker(
         &self,
         id: TabId,
+        app: &TerminalApp,
         ctx: &ViewContext<TerminalApp>,
         idle: bool,
     ) -> Option<KeyedView> {
@@ -353,7 +421,13 @@ impl PageState {
                     } else {
                         View::empty()
                     },
-                    tab(2, Choice::Latest, "Last command output"),
+                    if let Some(target) = self.history_setup_target(id, app) {
+                        Grid::new()
+                            .grid_column(2)
+                            .children((setup_button(target, ctx),))
+                    } else {
+                        tab(2, Choice::Latest, "Last command output")
+                    },
                     refresh,
                 ))),
         ))
@@ -376,6 +450,27 @@ mod tests {
         page.evidence = "edited [redacted]".into();
         page.input_edited = true;
         page
+    }
+
+    #[test]
+    fn setup_never_displaces_an_edited_command_preview() {
+        let mut page = command();
+        assert!(!page.needs_history());
+        page.input_edited = true;
+        page.evidence = "redacted local review".into();
+        page.exchange_preview(Draft {
+            choice: Choice::Viewport,
+            evidence: "visible".into(),
+            command: None,
+            output: None,
+            edited: false,
+        });
+        assert!(!page.needs_history());
+        assert_eq!(
+            page.take_preview(Choice::Latest).unwrap().evidence,
+            "redacted local review"
+        );
+        assert!(page.needs_history());
     }
 
     #[test]
