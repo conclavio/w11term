@@ -13,6 +13,7 @@ mod known_hosts;
 mod local_forward;
 mod negotiation;
 mod sharing;
+mod shell;
 mod transport;
 pub(crate) mod triage;
 pub use authentication::{AdditionalSshAuthentication, SshKeySource, VerifiedSshAuthentication};
@@ -29,6 +30,7 @@ pub(crate) use sharing::{
     ConnectionOffer, LoginGate, NETWORK, SessionOpener, ShareSlot, Sharing, TransportWatch,
 };
 pub use sharing::{ConnectionShare, SshTransport, VerifiedSshPeer, VerifiedSshRoute};
+pub(crate) use shell::quote;
 pub(crate) use transport::{AttemptStopped, Handler, run_with_sharing};
 pub use transport::{
     Event, run, run_configured, test_connection, test_connection_home, test_connection_route,

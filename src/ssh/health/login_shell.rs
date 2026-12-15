@@ -9,7 +9,10 @@ use tokio::{sync::oneshot, time};
 const PROBE: &str = include_str!("login_shell.sh");
 
 fn command() -> String {
-    format!("/bin/sh -c {} w11term-login-shell", triage::quote(PROBE))
+    // csh and tcsh reject literal newlines inside quotes and can expand
+    // history even in quoted text. Keep this probe one line and free of '!'.
+    let script = PROBE.lines().map(str::trim).collect::<Vec<_>>().join(" ");
+    format!("/bin/sh -c {} w11term-login-shell", triage::quote(&script))
 }
 
 fn parse(output: &[u8]) -> Result<Option<DotfileShell>> {
@@ -52,10 +55,15 @@ mod tests {
 
     #[test]
     fn probe_passes_a_single_script_and_uses_only_the_effective_uid() {
-        let args = shlex::split(&command()).unwrap();
-        assert_eq!(args, ["/bin/sh", "-c", PROBE, "w11term-login-shell"]);
-        assert!(PROBE.contains("uid=$(id -u)"));
-        assert!(PROBE.contains(r#"getent passwd "$uid""#));
+        let command = command();
+        assert!(!command.contains(['\r', '\n', '!']));
+        assert_eq!(command.matches('\'').count(), 2);
+        let args = shlex::split(&command).unwrap();
+        assert_eq!(args.len(), 4);
+        assert_eq!(&args[..2], ["/bin/sh", "-c"]);
+        assert_eq!(args[3], "w11term-login-shell");
+        assert!(args[2].contains("uid=$(id -u)"));
+        assert!(args[2].contains(r#"getent passwd "$uid""#));
         assert!(!PROBE.contains("$SHELL"));
         assert!(!PROBE.contains("$USER"));
     }

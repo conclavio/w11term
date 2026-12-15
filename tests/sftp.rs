@@ -3661,7 +3661,7 @@ impl server::Handler for Peer {
             return Ok(());
         }
         #[cfg(feature = "ui-smoke")]
-        if command.starts_with(b"/bin/sh -c '# w11term-login-shell-v1\n")
+        if command.starts_with(b"/bin/sh -c ': w11term-login-shell-v1; ")
             && command.ends_with(b"' w11term-login-shell")
             && let Ok(response) = fs::read(self.root.join("login-shell-response"))
         {

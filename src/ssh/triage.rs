@@ -1,3 +1,4 @@
+pub(super) use super::quote;
 use super::{ConnectionShare, Endpoint, ShareSlot};
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -392,10 +393,6 @@ fn command() -> String {
         quote(SUPERVISOR),
         quote(WORKER)
     )
-}
-
-pub(super) fn quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "'\\''"))
 }
 
 pub(super) async fn read_diagnostic(

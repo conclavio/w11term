@@ -213,7 +213,7 @@ jobs:
       - name: Install missing shells from Ubuntu
         run: |
           missing=()
-          for candidate in zsh fish; do
+          for candidate in zsh fish tcsh; do
             command -v "$candidate" >/dev/null || missing+=("$candidate")
           done
           if (( ${#missing[@]} )); then
@@ -224,6 +224,10 @@ jobs:
         run: python3 tests/shell-directory.py
       - name: Check login shell detection against simulated Linux accounts
         run: python3 tests/login-shell.py
+      - name: Round-trip SSH arguments and scripts through Linux login shells
+        run: |
+          rustc --edition=2021 --test src/ssh/shell.rs -o "$RUNNER_TEMP/ssh-shell"
+          "$RUNNER_TEMP/ssh-shell"
       - name: Exercise SSH dotfiles and managed tool PATH in Fish
         run: python3 tests/fish-dotfiles.py
       - name: Exercise Fish 4 native and fallback prompt marking

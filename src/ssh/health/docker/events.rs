@@ -82,6 +82,9 @@ pub struct ComposeActivityScope {
 
 impl ComposeActivityScope {
     pub fn new(project: &str, service: Option<&str>) -> Option<Self> {
+        if service.is_some_and(|name| name.is_empty() || name.chars().any(char::is_control)) {
+            return None;
+        }
         valid_compose_project(project).then(|| Self {
             project: project.into(),
             service: service.map(str::to_owned),
@@ -498,6 +501,9 @@ mod tests {
         let project = ComposeActivityScope::new("edge-prod", None).unwrap();
         let worker = ComposeActivityScope::new("edge-prod", Some("worker")).unwrap();
         assert!(ComposeActivityScope::new("../edge-prod", None).is_none());
+        for service in ["", "worker\nextra", "worker\0extra"] {
+            assert!(ComposeActivityScope::new("edge-prod", Some(service)).is_none());
+        }
         let record = |id, kind, project, service, action| {
             json!({
                 "id": id, "kind": kind, "compose_project": project, "compose_service": service,

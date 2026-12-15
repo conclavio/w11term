@@ -1,4 +1,5 @@
 use super::*;
+use crate::ssh::quote as quote_sh;
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use russh::ChannelMsg;
 use std::collections::BTreeMap;
@@ -1274,10 +1275,6 @@ fn private_mode(mode: u32) -> FileAttributes {
         permissions: Some(mode),
         ..FileAttributes::empty()
     }
-}
-
-fn quote_sh(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "'\\''"))
 }
 
 #[derive(Default)]
