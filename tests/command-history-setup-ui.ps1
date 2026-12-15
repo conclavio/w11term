@@ -57,11 +57,12 @@ function Test-ProfileSelected {
         if (!(Test-RetiredNativeProvider $_)) { throw }
     }
 }
-function Wait-ShellDraft([string]$ExpectedHome) {
-    $null = Wait-Until 'the original unsaved shell setup after closing review' {
+function Wait-ShellDraft([string]$ExpectedHome, [switch]$ReviewOpen) {
+    $null = Wait-Until "unsaved shell setup with home '$ExpectedHome' and review open=$ReviewOpen" {
         try {
             $disable = Find-Element 'Disable dotfiles sync' $button
-            (Test-ProfileSelected) -and !(Find-Element 'Back to profile' $button -Visible) -and
+            $reviewing = [bool](Find-Element 'Back to profile' $button -Visible)
+            (Test-ProfileSelected) -and $reviewing -eq $ReviewOpen.IsPresent -and
                 $disable -and !$disable.Current.IsEnabled -and (Find-Element 'Sync off') -and
                 (Get-DraftValue 'Remote SFTP home') -ceq $ExpectedHome -and
                 (Get-DraftValue 'Dotfiles bundle') -ceq $bundle -and
@@ -186,7 +187,11 @@ try {
     Invoke-VisibleButton 'Back to profile'
     Wait-ShellDraft $manual
 
-    Set-Field 'Remote SFTP home' '/'
+    Set-Field 'Remote SFTP home' ''
+    Set-Field 'Dotfiles host-key fingerprint' ''
+    if ((Read-AnalysisField 'Remote SFTP home') -cne '' -or (Read-AnalysisField 'Dotfiles host-key fingerprint') -cne '') {
+        throw 'Expected both account fields to be blank before review'
+    }
     Invoke-VisibleButton 'Review on connected SSH' -Scroll
     $dot = ' ' + [char]0xb7 + ' '
     $null = Wait-Until 'review shows the proposed Bash startup changes without leaving the draft' {
@@ -195,6 +200,7 @@ try {
             (Find-Element 'SFTP home /') -and (Find-Element "Create${dot}/.bashrc") -and
             (Find-Element "Create${dot}/.profile")
     }
+    Wait-ShellDraft '/' -ReviewOpen
     Assert-NoStartupChanges
     Invoke-VisibleButton 'Apply reviewed dotfiles'
     $null = Wait-Until 'the explicit Apply updates the remote Bash hooks and managed bundle' {

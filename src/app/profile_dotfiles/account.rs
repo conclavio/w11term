@@ -90,6 +90,16 @@ impl Account {
         self.accepts(&editor.fingerprint)
     }
 
+    pub(super) fn review_pane(&self, editor: &Editor) -> Option<ToolPane> {
+        self.pane.filter(|_| {
+            self.matches(editor)
+                && !editor.bundle.trim().is_empty()
+                && (editor.home.trim().is_empty()
+                    || validate_dotfiles_home(editor.home.trim()).is_ok())
+                && startup_fields(editor.shell, &editor.zdotdir, &editor.fish_config_dir).is_ok()
+        })
+    }
+
     fn accepts(&self, fingerprint: &str) -> bool {
         fingerprint.trim().is_empty() || fingerprint.trim() == self.fingerprint
     }
@@ -421,16 +431,6 @@ impl TerminalApp {
         );
     }
 
-    pub(super) fn finish_dotfile_account(
-        &mut self,
-        id: TabId,
-        ticket: &Arc<()>,
-        offered: &Account,
-        result: Result<String, String>,
-    ) {
-        self.finish_profile_account(id, Section::Dotfiles, ticket, offered, result);
-    }
-
     pub(in crate::app) fn finish_profile_account(
         &mut self,
         id: TabId,
@@ -610,6 +610,34 @@ mod tests {
         assert!(account.matches(&editor));
         editor.fingerprint = "key-B".into();
         assert!(!account.matches(&editor));
+    }
+
+    #[test]
+    fn connected_review_can_fill_blanks_but_needs_a_live_pane_and_valid_edits() {
+        let mut account = Account {
+            fingerprint: "key-A".into(),
+            pane: None,
+        };
+        let mut editor = Editor {
+            bundle: "custom.json".into(),
+            ..Default::default()
+        };
+        assert!(account.review_pane(&editor).is_none());
+        account.pane = Some(ToolPane {
+            pane: 9,
+            generation: 3,
+        });
+        assert!(account.review_pane(&editor) == account.pane);
+        editor.fingerprint = "key-B".into();
+        assert!(account.review_pane(&editor).is_none());
+        editor.fingerprint = "key-A".into();
+        editor.home = "relative".into();
+        assert!(account.review_pane(&editor).is_none());
+        editor.home = "/home/operator".into();
+        assert!(account.review_pane(&editor) == account.pane);
+        editor.shell = DotfileShell::Zsh;
+        editor.zdotdir = "../other".into();
+        assert!(account.review_pane(&editor).is_none());
     }
 
     #[test]

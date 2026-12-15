@@ -124,6 +124,7 @@ pub(super) struct Editor {
     snapshot_version: Option<String>,
     checking: Option<Arc<()>>,
     lookup: Option<Arc<()>>,
+    review_after_lookup: Option<Arc<()>>,
     preview: review::Preview,
     browsing: Option<Arc<()>>,
     composer: Option<bundle::Editor>,
@@ -197,6 +198,7 @@ impl Editor {
 
     fn select_bundle(&mut self, path: String) {
         self.bundle = path;
+        self.review_after_lookup = None;
         self.snapshot_version = None;
         self.checking = None;
         self.preview = review::Preview::Closed;
@@ -361,7 +363,7 @@ impl Editor {
                             "Create a local bundle for command history and directory tracking, or choose your own bundle below."
                         }).text_wrapping(TextWrapping::Wrap).into()
                     } else if self.snapshot_version.is_some() {
-                        TextBlock::new().text("Local bundle selected. Review the destination below, approve sync and save the profile. Changes take effect on reconnect.")
+                        TextBlock::new().text("Local bundle selected. Review on SSH to install once, or approve sync and save for future connections.")
                             .text_wrapping(TextWrapping::Wrap).into()
                     } else { View::empty() },
                 )),)),
@@ -453,7 +455,11 @@ impl Editor {
         }
         content.push(KeyedView::new(
             "key-help",
-            TextBlock::new().text("Startup files can run commands at login. Sync checks the server key and account before writing.")
+            TextBlock::new().text(if offered.as_ref().is_some_and(|a| a.connected()) && !self.bundle.trim().is_empty() {
+                "Review on SSH can fill the missing key and home from this login. Check the changes before applying. Startup files can run commands."
+            } else {
+                "Startup files can run commands at login. Sync checks the server key and account before writing."
+            })
                 .text_wrapping(TextWrapping::Wrap),
         ));
         if let Ok((host, user, port)) = parse_ssh_address(&draft.host, &draft.user, &draft.port) {
@@ -491,10 +497,10 @@ impl Editor {
                 .on_click(send(Action::Preview))
                 .content("Preview dotfile changes"),
         )];
-        if let Some(target) = account.as_ref().and_then(|account| {
-            let settings = self.candidate(draft, base).ok()?;
-            account.verified_pane(&settings.fingerprint)
-        }) {
+        if let Some(target) = account
+            .as_ref()
+            .and_then(|account| account.review_pane(self))
+        {
             previews.push(KeyedView::new(
                 "connected",
                 Button::new()
@@ -655,13 +661,13 @@ impl TerminalApp {
         ctx: &ComponentContext<Self>,
     ) {
         if let Action::ReviewConnected(target) = action {
-            return self.review_connected_dotfiles(id, target, ctx);
+            return self.start_connected_review(id, target, ctx);
         }
         if let Action::UseAccount(offered) = action {
             return self.use_dotfile_account(id, offered, ctx);
         }
         if let Action::Resolved(ticket, offered, result) = action {
-            return self.finish_dotfile_account(id, &ticket, &offered, result);
+            return self.finish_connected_lookup(id, &ticket, &offered, result, ctx);
         }
         if let Action::Rollout(action) = action {
             self.edit_profile_rollout(id, action, ctx);
@@ -914,7 +920,12 @@ impl TerminalApp {
                     Err(error) => draft.dotfiles.error = Some(error),
                 }
             }
-            Action::Expand(expanded) => draft.dotfiles.expanded = expanded,
+            Action::Expand(expanded) => {
+                draft.dotfiles.expanded = expanded;
+                if !expanded {
+                    draft.dotfiles.review_after_lookup = None;
+                }
+            }
             Action::Text(field, text) => {
                 let editor = &mut draft.dotfiles;
                 let target = match field {
@@ -926,6 +937,7 @@ impl TerminalApp {
                 };
                 if *target != text {
                     *target = text;
+                    editor.review_after_lookup = None;
                     if editor
                         .issue
                         .as_ref()
@@ -950,6 +962,7 @@ impl TerminalApp {
                     && draft.dotfiles.shell != shell
                 {
                     draft.dotfiles.shell = shell;
+                    draft.dotfiles.review_after_lookup = None;
                     draft.dotfiles.issue = None;
                     draft.dotfiles.snapshot_version = None;
                     draft.dotfiles.preview = review::Preview::Closed;
@@ -960,6 +973,7 @@ impl TerminalApp {
             Action::PinVersion(pin) => {
                 if draft.dotfiles.pin_version != pin {
                     draft.dotfiles.pin_version = pin;
+                    draft.dotfiles.review_after_lookup = None;
                     draft.dotfiles.checking = None;
                     draft.dotfiles.error = None;
                 }
@@ -968,6 +982,7 @@ impl TerminalApp {
                 draft.dotfiles.approved = None;
                 draft.dotfiles.issue = None;
                 draft.dotfiles.lookup = None;
+                draft.dotfiles.review_after_lookup = None;
                 draft.dotfiles.checking = None;
                 draft.dotfiles.preview = review::Preview::Closed;
                 draft.dotfiles.error = None;

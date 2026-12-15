@@ -72,7 +72,86 @@ impl ConnectedReview {
     }
 }
 
+impl Editor {
+    fn take_review_lookup(&mut self, ticket: &Arc<()>) -> bool {
+        self.review_after_lookup
+            .take_if(|pending| Arc::ptr_eq(pending, ticket))
+            .is_some()
+            && self
+                .lookup
+                .as_ref()
+                .is_some_and(|lookup| Arc::ptr_eq(lookup, ticket))
+    }
+}
+
 impl TerminalApp {
+    pub(super) fn start_connected_review(
+        &mut self,
+        id: TabId,
+        target: ToolPane,
+        ctx: &ComponentContext<Self>,
+    ) {
+        if self.tabs.active_id() != Some(id) {
+            return;
+        }
+        let Some(Page::NewProfile(draft)) = self.tabs.active().map(|tab| &tab.page) else {
+            return;
+        };
+        let editor = &draft.dotfiles;
+        if !self.command_reference.has_work()
+            && editor.expanded
+            && editor.can_open_setup()
+            && editor.preview.can_approve()
+            && draft.save_blocker().is_none()
+            && (editor.home.trim().is_empty() || editor.fingerprint.trim().is_empty())
+            && let Some(offer) = self.dotfile_account(draft)
+            && offer.review_pane(editor) == Some(target)
+        {
+            let needs_home = editor.home.trim().is_empty();
+            self.use_dotfile_account(id, offer, ctx);
+            if needs_home {
+                if let Some(Page::NewProfile(draft)) =
+                    self.tabs.get_mut(id).map(|tab| &mut tab.page)
+                {
+                    draft.dotfiles.review_after_lookup = draft.dotfiles.lookup.clone();
+                }
+                return;
+            }
+        }
+        self.review_connected_dotfiles(id, target, ctx);
+    }
+
+    pub(super) fn finish_connected_lookup(
+        &mut self,
+        id: TabId,
+        ticket: &Arc<()>,
+        offered: &account::Account,
+        result: Result<String, String>,
+        ctx: &ComponentContext<Self>,
+    ) {
+        // Only a lookup explicitly started by Review may continue. Ordinary
+        // account fills and starter setup must never open a remote review.
+        let then_review = self.tabs.get_mut(id).and_then(|tab| {
+            let Page::NewProfile(draft) = &mut tab.page else {
+                return None;
+            };
+            let editor = &mut draft.dotfiles;
+            if !editor.take_review_lookup(ticket) {
+                return None;
+            }
+            offered.review_pane(editor)
+        });
+        self.finish_profile_account(id, account::Section::Dotfiles, ticket, offered, result);
+        if let Some(target) = then_review
+            && self.tabs.active_id() == Some(id)
+            && let Some(Page::NewProfile(draft)) = self.tabs.active().map(|tab| &tab.page)
+            && draft.dotfiles.error.is_none()
+            && !draft.dotfiles.home.trim().is_empty()
+        {
+            self.review_connected_dotfiles(id, target, ctx);
+        }
+    }
+
     pub(in crate::app) fn connected_dotfile_draft(
         &self,
         id: TabId,
@@ -91,7 +170,7 @@ impl TerminalApp {
         Some((review, session))
     }
 
-    pub(super) fn review_connected_dotfiles(
+    fn review_connected_dotfiles(
         &mut self,
         id: TabId,
         target: ToolPane,
@@ -134,6 +213,24 @@ mod tests {
 
     fn snapshot(draft: &ProfileDraft) -> ConnectedReview {
         ConnectedReview::from_draft(17, draft, Path::new(".")).unwrap()
+    }
+
+    #[test]
+    fn only_the_one_requested_home_lookup_can_open_the_review() {
+        let mut editor = profile().dotfiles;
+        let request = Arc::new(());
+        editor.lookup = Some(request.clone());
+        assert!(!editor.take_review_lookup(&request));
+        editor.review_after_lookup = editor.lookup.clone();
+        assert!(!editor.take_review_lookup(&Arc::new(())));
+        assert!(editor.take_review_lookup(&request));
+        assert!(!editor.take_review_lookup(&request));
+        editor.review_after_lookup = editor.lookup.clone();
+        editor.select_bundle("new.json".into());
+        assert!(!editor.take_review_lookup(&request));
+        editor.review_after_lookup = editor.lookup.clone();
+        editor.lookup = None;
+        assert!(!editor.take_review_lookup(&request));
     }
 
     #[test]
