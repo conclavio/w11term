@@ -1066,7 +1066,8 @@ impl ProfileStore {
         name: &str,
         options: &SshOptions,
     ) -> Result<()> {
-        self.write(None, name, options, Some(&base.options), Some(base))
+        let isolated = base.isolated_copy(options);
+        self.write(None, name, &isolated, Some(&base.options), Some(base))
             .map(|_| ())
     }
 
@@ -1158,6 +1159,7 @@ impl ProfileStore {
                 object.remove("certificate");
             }
             object.remove("agent_fingerprint");
+            object.remove("credential_ref");
             if options.agent_pipe.is_none() {
                 object.remove("agent_pipe");
             }

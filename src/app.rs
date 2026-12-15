@@ -563,7 +563,7 @@ struct AppTab {
 impl AppTab {
     fn ssh_profile_copy(base: ProfileSnapshot, name: String, folder: Option<String>) -> Self {
         let label = format!("Duplicate {}", base.name);
-        let mut copy = ProfileDraft::from_options(name, &base.options);
+        let mut copy = ProfileDraft::from_options(name, &base.copy_options());
         copy.origin = DraftOrigin::Copy(base);
         if let Some(path) = folder {
             copy.remote_starting_directory = path;
