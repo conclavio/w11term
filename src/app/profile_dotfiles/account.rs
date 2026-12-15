@@ -72,10 +72,50 @@ impl Section {
 
 pub(in crate::app) struct Offer<'a> {
     pub section: Section,
+    pub bundle: &'a str,
     pub home: &'a str,
     pub fingerprint: &'a str,
     pub busy: bool,
     pub looking_up: bool,
+}
+
+impl Offer<'_> {
+    // Keep the local actions local. When they would fail on an empty field,
+    // show a separate, explicit account lookup beside the sync controls.
+    fn needs_login(&self, profile_pin: &str, account: Option<&Account>) -> bool {
+        let missing_key = self.fingerprint.trim().is_empty() && profile_pin.trim().is_empty();
+        if self.home.trim().is_empty() {
+            return account
+                .is_some_and(|login| login.connected() && login.accepts(self.fingerprint))
+                || missing_key;
+        }
+        missing_key && account.is_some()
+    }
+
+    pub(in crate::app) fn show(
+        self,
+        fields: &mut Vec<KeyedView>,
+        draft: &ProfileDraft,
+        account: Option<&Account>,
+        id: TabId,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> Option<KeyedView> {
+        let next = !self.bundle.trim().is_empty() && self.needs_login(&draft.fingerprint, account);
+        let login = account.and_then(|login| login.offer(&self, id, ctx));
+        let verify = if account.is_some_and(Account::connected) {
+            None
+        } else {
+            self.section.check_button(draft, id, ctx)
+        };
+        if next {
+            // A test verifies the key only. Prefer the home check if both
+            // fields are empty and the draft can start its own connection.
+            return verify.or(login);
+        }
+        fields.extend(login);
+        fields.extend(verify);
+        None
+    }
 }
 
 impl Account {
@@ -117,28 +157,9 @@ impl Account {
         fingerprint.trim().is_empty() || fingerprint.trim() == self.fingerprint
     }
 
-    pub(super) fn control(
+    fn offer(
         &self,
-        editor: &Editor,
-        id: TabId,
-        ctx: &ViewContext<TerminalApp>,
-    ) -> Option<KeyedView> {
-        self.offer(
-            Offer {
-                section: Section::Dotfiles,
-                home: &editor.home,
-                fingerprint: &editor.fingerprint,
-                busy: editor.checking.is_some(),
-                looking_up: editor.lookup.is_some(),
-            },
-            id,
-            ctx,
-        )
-    }
-
-    pub(in crate::app) fn offer(
-        &self,
-        fields: Offer<'_>,
+        fields: &Offer<'_>,
         id: TabId,
         ctx: &ViewContext<TerminalApp>,
     ) -> Option<KeyedView> {
@@ -165,8 +186,8 @@ impl Account {
                 .text(if !matches {
                     "The entered host key differs from this connection. Check the server identity before continuing."
                 } else if fields.looking_up { "Reading the SFTP home…" }
-                else if home { "Fill the server key and SFTP home from this window's verified SSH session. No files will be changed." }
-                else { "Fill the server key from the verified SSH login." })
+                else if home { "Use this login’s server key and SFTP home to check where sync will write. This step changes no files." }
+                else { "Use the verified key to restrict sync to this SSH server. This step changes no files." })
                 .text_wrapping(TextWrapping::Wrap),
         ))))
     }
@@ -519,6 +540,45 @@ impl Section {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sync_guides_only_missing_fields_the_login_can_supply() {
+        let mut login = Account {
+            fingerprint: "key".into(),
+            pane: Some(ToolPane {
+                pane: 1,
+                generation: 2,
+            }),
+            read_only: false,
+        };
+        for section in [Section::Dotfiles, Section::Tools] {
+            let mut fields = Offer {
+                section,
+                bundle: "tools.json",
+                home: "",
+                fingerprint: "",
+                busy: false,
+                looking_up: false,
+            };
+            assert!(fields.needs_login("", None));
+            assert!(fields.needs_login("key", Some(&login)));
+            fields.fingerprint = "other";
+            assert!(!fields.needs_login("", Some(&login)));
+            fields.fingerprint = "";
+            fields.home = "/manual";
+            assert!(fields.needs_login("", Some(&login)));
+            assert!(!fields.needs_login("key", Some(&login)));
+            fields.fingerprint = "key";
+            assert!(!fields.needs_login("", Some(&login)));
+            let tested = Account {
+                pane: None,
+                ..login.clone()
+            };
+            fields.home = "";
+            assert!(!fields.needs_login("", Some(&tested)));
+            login.read_only = true;
+        }
+    }
 
     #[test]
     fn verified_home_respects_the_draft_and_never_grants_approval() {

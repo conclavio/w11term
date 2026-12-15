@@ -481,26 +481,15 @@ impl Editor {
             ),
         ]);
         let account = self.expanded.then(|| app.dotfile_account(draft)).flatten();
-        if let Some(control) = account.as_ref().and_then(|offer| {
-            offer.offer(
-                account::Offer {
-                    section: Section::Tools,
-                    home: &self.home,
-                    fingerprint: &self.fingerprint,
-                    busy: !idle,
-                    looking_up: self.lookup.is_some(),
-                },
-                id,
-                ctx,
-            )
-        }) {
-            fields.push(control);
+        let login = account::Offer {
+            section: Section::Tools,
+            bundle: &self.bundle,
+            home: &self.home,
+            fingerprint: &self.fingerprint,
+            busy: !idle,
+            looking_up: self.lookup.is_some(),
         }
-        if !account.as_ref().is_some_and(|offer| offer.connected())
-            && let Some(control) = Section::Tools.check_button(draft, id, ctx)
-        {
-            fields.push(control);
-        }
+        .show(&mut fields, draft, account.as_ref(), id, ctx);
         fields.push(KeyedView::new(
             "path",
             StackPanel::new().spacing(4.0).children((
@@ -541,7 +530,7 @@ impl Editor {
             "local",
             Button::new()
                 .automation_name("Review tool bundle")
-                .is_enabled(idle)
+                .is_enabled(idle && login.is_none())
                 .on_click(send(Action::Review))
                 .content("Review locally"),
         )];
@@ -561,6 +550,7 @@ impl Editor {
                     .text_wrapping(TextWrapping::Wrap),
             ));
         }
+        fields.extend(login);
         fields.extend([
             KeyedView::new(
                 "review",

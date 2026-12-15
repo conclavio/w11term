@@ -416,17 +416,15 @@ impl Editor {
                 "SHA256:… or leave blank to use a pinned profile key",
             ),
         ));
-        if let Some(control) = account
-            .as_ref()
-            .and_then(|offer| offer.control(self, id, ctx))
-        {
-            content.push(control);
+        let login = account::Offer {
+            section: account::Section::Dotfiles,
+            bundle: &self.bundle,
+            home: &self.home,
+            fingerprint: &self.fingerprint,
+            busy: !can_compose,
+            looking_up: self.lookup.is_some(),
         }
-        if !account.as_ref().is_some_and(|offer| offer.connected())
-            && let Some(control) = account::Section::Dotfiles.check_button(draft, id, ctx)
-        {
-            content.push(control);
-        }
+        .show(&mut content, draft, account.as_ref(), id, ctx);
         content.push(KeyedView::new(
             "key-help",
             TextBlock::new().text(if offered.as_ref().is_some_and(|a| a.connected()) && !self.bundle.trim().is_empty() {
@@ -436,14 +434,6 @@ impl Editor {
             })
                 .text_wrapping(TextWrapping::Wrap),
         ));
-        if let Ok((host, user, port)) = parse_ssh_address(&draft.host, &draft.user, &draft.port) {
-            content.push(KeyedView::new(
-                "destination",
-                TextBlock::new()
-                    .text(format!("Upload on connect to {user}@{host}:{port}"))
-                    .text_wrapping(TextWrapping::Wrap),
-            ));
-        }
         if let Some(version) = &self.snapshot_version {
             content.push(KeyedView::new(
                 "snapshot-version",
@@ -495,6 +485,16 @@ impl Editor {
                 .keyed_children(previews),
         ));
         self.preview.describe(&mut content);
+        if let Ok((host, user, port)) = parse_ssh_address(&draft.host, &draft.user, &draft.port) {
+            content.push(KeyedView::new(
+                "destination",
+                TextBlock::new()
+                    .text(format!("Upload on connect to {user}@{host}:{port}"))
+                    .text_wrapping(TextWrapping::Wrap),
+            ));
+        }
+        let needs_login = login.is_some();
+        content.extend(login);
         content.extend([
             KeyedView::new(
                 "pin-version",
@@ -516,7 +516,8 @@ impl Editor {
                     .children((
                         Button::new()
                             .is_enabled(
-                                self.lookup.is_none()
+                                !needs_login
+                                    && self.lookup.is_none()
                                     && self.checking.is_none()
                                     && self.preview.can_approve(),
                             )

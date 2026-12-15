@@ -540,18 +540,31 @@ try {
         $lookup = Find-Element 'Use connected SSH account for tools' $button
         $lookup -and !$lookup.Current.IsEnabled
     }
-    Set-Field 'Tool bundle host-key fingerprint' ''
+    Set-Field 'Tool bundle SFTP home' 'relative/home'
+    Set-Field 'Tool bundle host-key fingerprint' $originalProfile.host_key
     Click 'Review tool bundle'
-    $null = Wait-Until 'tool review highlights the missing SFTP home beside its explanation' {
+    $null = Wait-Until 'tool review highlights a relative SFTP home beside its explanation' {
         $field = Find-Element 'Tool bundle SFTP home' $edit -Visible
         $field -and $field.Current.HasKeyboardFocus -and (Find-Element 'Enter an absolute Linux home directory' -Visible)
     }
+    Set-Field 'Tool bundle SFTP home' ''
+    $null = Wait-Until 'a matching host key and empty home direct local review to the connected login' {
+        $lookup = Find-Element 'Use connected SSH account for tools' $button
+        $review = Find-Element 'Review tool bundle' $button
+        $lookup -and $lookup.Current.IsEnabled -and $review -and !$review.Current.IsEnabled -and
+            !(Find-Element 'Enter an absolute Linux home directory')
+    }
+    Set-Field 'Tool bundle host-key fingerprint' ''
     Click 'Use connected SSH account for tools'
     $null = Wait-Until 'the tool editor gets the authenticated home and key and requires a new review' {
+        $review = Find-Element 'Review tool bundle' $button
         $approve = Find-Element 'Approve tool sync' $button
-        $approve -and !$approve.Current.IsEnabled -and
-            (Find-Element 'Tool bundle SFTP home' $edit).GetCurrentPattern($value).Current.Value -ceq '/' -and
-            (Find-Element 'Tool bundle host-key fingerprint' $edit).GetCurrentPattern($value).Current.Value -ceq $originalProfile.host_key
+        $homeField = Find-Element 'Tool bundle SFTP home' $edit
+        $keyField = Find-Element 'Tool bundle host-key fingerprint' $edit
+        $review -and $review.Current.IsEnabled -and $approve -and !$approve.Current.IsEnabled -and
+            $homeField -and $keyField -and $homeField.GetCurrentPattern($value).Current.Value -ceq '/' -and
+            $keyField.GetCurrentPattern($value).Current.Value -ceq $originalProfile.host_key -and
+            !(Find-Element 'Use connected SSH account for tools' $button)
     }
     if ([IO.File]::ReadAllText($profiles) -cne $beforeSave -or [IO.File]::ReadAllText($selectorPath) -cne $unpaused) {
         throw 'Tool account lookup changed the saved profile or active version'

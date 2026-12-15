@@ -52,6 +52,19 @@ function Click([string]$Name, [string]$Stage) {
         throw "$failure $($details -join ' | ')"
     }
 }
+function Clear-ProfileField([string]$Name) {
+    $null = Wait-Until "clear $Name in the draft" {
+        try {
+            $field = Find-Element $Name $edit
+            if (!$field -or !$field.Current.IsEnabled) { return }
+            $provider = $field.GetCurrentPattern($value)
+            if ($provider.Current.Value -ceq '') { return $true }
+            $provider.SetValue('')
+        } catch {
+            if (!(Test-RetiredNativeProvider $_)) { throw }
+        }
+    }
+}
 function Save-DotfileBundleDialog([string]$Path) {
     $dialog = Wait-OwnedDialog 'Save new dotfiles bundle'
     $null = Wait-Until 'enter a draft bundle filename' { [FixtureDialog]::SetCommonDialogFilename($dialog, "$Path.draft") }
@@ -440,14 +453,26 @@ try {
             $keyField.GetCurrentPattern($value).Current.Value -ceq $account.host_key -and
             $chosen.Count -eq 1 -and $chosen[0].Current.Name -ceq 'Bash'
     }
-    (Find-Element 'Remote SFTP home' $edit).GetCurrentPattern($value).SetValue('')
-    (Find-Element 'Dotfiles host-key fingerprint' $edit).GetCurrentPattern($value).SetValue('')
+    Clear-ProfileField 'Remote SFTP home'
+    Clear-ProfileField 'Dotfiles host-key fingerprint'
+    $null = Wait-Until 'dotfiles approval waits for the connected login when the home is empty' {
+        $lookup = Find-Element 'Use connected SSH account' $button
+        $approve = Find-Element 'Approve dotfiles sync' $button
+        $lookup -and $lookup.Current.IsEnabled -and $approve -and !$approve.Current.IsEnabled
+    }
     Click 'Use connected SSH account' 'read the home and key of the verified destination'
     $null = Wait-Until 'the connection fills the SFTP home and host key before approval' {
-        (Find-Element 'Remote SFTP home' $edit).GetCurrentPattern($value).Current.Value -ceq '/' -and
-            (Find-Element 'Dotfiles host-key fingerprint' $edit).GetCurrentPattern($value).Current.Value -ceq $account.host_key
+        $approve = Find-Element 'Approve dotfiles sync' $button
+        $disable = Find-Element 'Disable dotfiles sync' $button
+        $homeField = Find-Element 'Remote SFTP home' $edit
+        $keyField = Find-Element 'Dotfiles host-key fingerprint' $edit
+        $approve -and $approve.Current.IsEnabled -and $disable -and !$disable.Current.IsEnabled -and
+            $homeField -and $keyField -and $homeField.GetCurrentPattern($value).Current.Value -ceq '/' -and
+            $keyField.GetCurrentPattern($value).Current.Value -ceq $account.host_key -and
+            !(Find-Element 'Use connected SSH account' $button)
     }
     if ([IO.File]::ReadAllText($profiles) -cne $beforeProfile) { throw 'Account lookup changed the saved profile' }
+    if ([IO.File]::ReadAllText($selectorPath) -cne "$first`n") { throw 'Account lookup changed the active dotfiles version' }
     $pinLabel = 'Pin approved dotfile version'
     $null = Wait-CheckBox $pinLabel ([System.Windows.Automation.ToggleState]::On)
     $originalSnapshot = [IO.File]::ReadAllText($profileSnapshot)
@@ -572,10 +597,7 @@ try {
     $savedProfile = [IO.File]::ReadAllText($profiles)
     Click 'Disable dotfiles sync'
     foreach ($name in @('Remote SFTP home', 'Dotfiles host-key fingerprint', 'Dotfiles bundle')) {
-        (Find-Element $name $edit).GetCurrentPattern($value).SetValue('')
-        $null = Wait-Until "clear $name in the draft" {
-            (Find-Element $name $edit).GetCurrentPattern($value).Current.Value -ceq ''
-        }
+        Clear-ProfileField $name
     }
     Click 'Set up Fish integration' 'prepare a local bundle from the verified account'
     $starter = Wait-Until 'shell setup stages a local file and the current SSH destination' {
