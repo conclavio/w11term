@@ -90,6 +90,19 @@ pub fn save_profile(
 }
 
 fn write_link(destination: &Path, exe: &Path, arguments: &[u16]) -> Result<()> {
+    // The picker returns on a shared thread-pool worker. ShellLink and all
+    // its COM interfaces must live and be released in our own STA.
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .name("w11term shortcut".into())
+            .spawn_scoped(scope, || write_link_sta(destination, exe, arguments))
+            .context("Starting the shortcut writer")?
+            .join()
+            .map_err(|_| anyhow::anyhow!("The shortcut writer stopped"))?
+    })
+}
+
+fn write_link_sta(destination: &Path, exe: &Path, arguments: &[u16]) -> Result<()> {
     ensure!(
         destination
             .extension()
@@ -205,9 +218,21 @@ mod tests {
     use std::path::PathBuf;
     use windows::Win32::{
         Foundation::{HLOCAL, LocalFree},
-        System::Com::STGM_READ,
+        System::Com::{COINIT_MULTITHREADED, STGM_READ},
         UI::Shell::CommandLineToArgvW,
     };
+
+    #[test]
+    fn an_mta_caller_can_save_a_shortcut_without_changing_apartments() {
+        let dir = tempfile::tempdir().unwrap();
+        let destination = dir.path().join("Worker.lnk");
+        let exe = std::env::current_exe().unwrap();
+        let args = quoted(&[OsStr::new("--demo")], &WindowOptions::default());
+        unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok().unwrap() };
+        let _mta = Apartment;
+        write_link(&destination, &exe, &args).unwrap();
+        assert!(destination.is_file());
+    }
 
     #[test]
     fn shell_link_preserves_the_executable_and_workspace_arguments() {
