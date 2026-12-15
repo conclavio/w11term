@@ -12,14 +12,25 @@ pub(super) struct Editor {
     mode: Mode,
 }
 
-impl Editor {
+pub(super) enum Panel {
+    Saved(Editor),
+    New(organize::Creation),
+}
+
+impl Panel {
     pub(super) fn export_file(&self) -> Option<WorkspaceFile> {
-        matches!(self.mode, Mode::Manage)
-            .then(|| WorkspaceFile::new(self.original.clone(), self.entry.layout.clone()))
+        let Self::Saved(editor) = self else {
+            return None;
+        };
+        matches!(editor.mode, Mode::Manage)
+            .then(|| WorkspaceFile::new(editor.original.clone(), editor.entry.layout.clone()))
     }
 
     pub(super) fn saved_workspace(&self) -> Option<(&str, &WorkspaceIdentity)> {
-        matches!(self.mode, Mode::Manage).then_some((&self.original, &self.entry.identity))
+        let Self::Saved(editor) = self else {
+            return None;
+        };
+        matches!(editor.mode, Mode::Manage).then_some((&editor.original, &editor.entry.identity))
     }
 }
 
@@ -40,6 +51,7 @@ enum Change {
 
 #[derive(Clone)]
 pub enum Action {
+    New,
     Open(String),
     OrganizeTabs,
     EditTabs(organize::Command),
@@ -63,9 +75,12 @@ pub enum Action {
 
 impl WorkspacePage {
     pub(in crate::app) fn has_tab_changes(&self) -> bool {
-        self.editor.as_ref().is_some_and(
-            |editor| matches!(&editor.mode, Mode::Organize(draft) if draft.changed(&editor.entry)),
-        )
+        self.editor.as_ref().is_some_and(|panel| match panel {
+            Panel::Saved(editor) => {
+                matches!(&editor.mode, Mode::Organize(draft) if draft.changed(&editor.entry))
+            }
+            Panel::New(creation) => creation.changed(),
+        })
     }
 
     pub(super) fn keep_tab_changes(&mut self) -> bool {
@@ -82,11 +97,20 @@ impl WorkspacePage {
         profiles: &std::path::Path,
         counts: BTreeMap<String, usize>,
     ) {
-        if let Some(editor) = &mut self.editor
+        if matches!(self.editor, Some(Panel::New(_))) || matches!(action, Action::New) {
+            self.create_layout(action, profiles, counts);
+            return;
+        }
+        if let Some(Panel::Saved(editor)) = &mut self.editor
             && let Mode::Organize(draft) = &mut editor.mode
         {
             if let Action::EditTabs(command) = action {
-                match draft.update(command, &editor.original, &editor.entry, profiles, counts) {
+                match draft.update(
+                    command,
+                    organize::Base::Saved(&editor.original, &editor.entry),
+                    profiles,
+                    counts,
+                ) {
                     Ok(organize::Outcome::Ignored) => {}
                     Ok(organize::Outcome::Changed) => self.status.clear(),
                     Ok(organize::Outcome::Cancel) => {
@@ -111,12 +135,12 @@ impl WorkspacePage {
                 self.status.clear();
                 match WorkspaceStore::open().and_then(|store| store.entry(&name)) {
                     Ok(entry) => {
-                        self.editor = Some(Editor {
+                        self.editor = Some(Panel::Saved(Editor {
                             original: name.clone(),
                             name,
                             entry,
                             mode: Mode::Manage,
-                        });
+                        }));
                     }
                     Err(error) => self.status = format!("{error:#}"),
                 }
@@ -127,7 +151,7 @@ impl WorkspacePage {
                 self.reload_workspaces();
             }
             action => {
-                let Some(editor) = &mut self.editor else {
+                let Some(Panel::Saved(editor)) = &mut self.editor else {
                     return;
                 };
                 self.status.clear();
@@ -300,10 +324,14 @@ fn copy_name(source: &str, workspaces: &search::Index) -> String {
 pub(super) fn view(
     id: TabId,
     page: &WorkspacePage,
-    editor: &Editor,
+    panel: &Panel,
     catalog: &Profiles,
     context: &ViewContext<TerminalApp>,
 ) -> View {
+    let editor = match panel {
+        Panel::New(creation) => return creation.view(id, page, context),
+        Panel::Saved(editor) => editor,
+    };
     let click = |action: Action| {
         context.callback(move |_| Message::Workspace(WorkspaceAction::Manage(id, action.clone())))
     };
@@ -322,7 +350,14 @@ pub(super) fn view(
         .text(&page.status)
         .text_wrapping(TextWrapping::Wrap);
     let content = match &editor.mode {
-        Mode::Organize(draft) => return draft.view(id, editor, &page.status, context),
+        Mode::Organize(draft) => {
+            return draft.view(
+                id,
+                organize::Base::Saved(&editor.original, &editor.entry),
+                page,
+                context,
+            );
+        }
         Mode::OpenTab(draft) => return draft.view(id, editor, &page.status, context),
         Mode::Repair(draft) => return draft.view(id, &editor.original, &page.status, context),
         Mode::ConfirmRemoval => panel.children((

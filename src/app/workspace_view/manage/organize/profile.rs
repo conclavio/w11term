@@ -5,6 +5,7 @@ use w11term::pane_layout::Axis;
 
 #[derive(Clone)]
 pub(super) enum Target {
+    First,
     Tab,
     Split(Arc<()>),
     Replace(Arc<()>),
@@ -48,13 +49,6 @@ impl Draft {
             return Ok(Outcome::Ignored);
         };
         match event {
-            Event::Search(filter) if picker.filter != filter => {
-                picker.filter = filter;
-                picker.selected = None;
-            }
-            Event::Choose(name) if picker.matches().any(|item| item == name) => {
-                picker.selected = Some(name);
-            }
             Event::Confirm(name, axis)
                 if picker.selected.as_ref() == Some(&name)
                     && picker.target.valid(self.panes.as_deref()) =>
@@ -89,13 +83,38 @@ impl Draft {
                 self.picker = None;
                 self.ticket = Arc::new(());
             }
-            _ => return Ok(Outcome::Ignored),
+            other => return Ok(picker.edit(other)),
         }
         Ok(Outcome::Changed)
     }
 }
 
 impl Picker {
+    pub(super) fn edit(&mut self, event: Event) -> Outcome {
+        match event {
+            Event::Search(filter) if self.filter != filter => {
+                self.filter = filter;
+                self.selected = None;
+            }
+            Event::Choose(name) if self.matches().any(|item| item == name) => {
+                self.selected = Some(name);
+            }
+            _ => return Outcome::Ignored,
+        }
+        Outcome::Changed
+    }
+
+    pub(super) fn first_source(
+        &self,
+        profiles: &Path,
+        name: &str,
+    ) -> anyhow::Result<Option<SavedSource>> {
+        if self.selected.as_deref() != Some(name) || !matches!(self.target, Target::First) {
+            return Ok(None);
+        }
+        self.reviewed(profiles, name).map(Some)
+    }
+
     pub(super) fn load(
         target: Target,
         path: &Path,
@@ -190,11 +209,11 @@ impl Picker {
     pub(super) fn view(
         &self,
         id: TabId,
-        draft: &Draft,
+        ticket: Arc<()>,
+        current: Option<&SavedPane>,
         status: &str,
         context: &ViewContext<TerminalApp>,
     ) -> View {
-        let ticket = draft.ticket.clone();
         let dispatch = move |event| {
             Message::Workspace(WorkspaceAction::Manage(
                 id,
@@ -221,6 +240,10 @@ impl Picker {
                 .content(label)
         };
         let (heading, mut actions) = match self.target {
+            Target::First => (
+                "Choose the first tab",
+                vec![KeyedView::new("start", confirm("Start layout", None))],
+            ),
             Target::Replace(_) => (
                 "Replace pane from profile",
                 vec![KeyedView::new("replace", confirm("Replace pane", None))],
@@ -245,12 +268,12 @@ impl Picker {
         ));
         let mut summary = Vec::new();
         if let Target::Replace(_) = self.target
-            && let Some(model) = &draft.panes
+            && let Some(pane) = current
         {
             summary.push(KeyedView::new(
                 "current",
                 TextBlock::new()
-                    .text(Self::replacement_summary(&model.current().source))
+                    .text(Self::replacement_summary(&pane.source))
                     .text_wrapping(TextWrapping::Wrap),
             ));
         }

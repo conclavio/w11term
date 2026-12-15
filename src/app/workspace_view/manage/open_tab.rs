@@ -181,7 +181,7 @@ impl TerminalApp {
         {
             return;
         }
-        let Some(editor) = &mut page.editor else {
+        let Some(Panel::Saved(editor)) = &mut page.editor else {
             return;
         };
         let Mode::OpenTab(draft) = &editor.mode else {

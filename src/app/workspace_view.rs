@@ -185,7 +185,7 @@ pub(super) struct WorkspacePage {
     workspaces: search::Index,
     status: String,
     startup: Option<StartupEditor>,
-    editor: Option<manage::Editor>,
+    editor: Option<manage::Panel>,
     replacement: Option<save::Replacement>,
     transfer: transfer::State,
 }
@@ -523,7 +523,7 @@ impl TerminalApp {
                 let Some(page) = self.workspace_page_mut(id) else {
                     return;
                 };
-                if page.switching {
+                if page.switching || page.editor.is_some() {
                     return;
                 }
                 page.switching = true;
@@ -602,6 +602,7 @@ impl TerminalApp {
             WorkspaceAction::Manage(id, action) => {
                 let profiles = self.store.path().to_owned();
                 let counts = match &action {
+                    manage::Action::New => self.profile_pane_counts(),
                     manage::Action::EditTabs(command) if command.opens_picker() => {
                         self.profile_pane_counts()
                     }
@@ -961,13 +962,27 @@ impl TerminalApp {
                     .content(save_label),
             ),
             KeyedView::new(
-                "import",
-                Button::new()
-                    .is_enabled(!page.switching && !page.transfer.pending())
-                    .on_click(context.callback(move |_| {
-                        Message::Workspace(WorkspaceAction::Transfer(id, transfer::Action::Import))
-                    }))
-                    .content("Import workspace…"),
+                "create",
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(8.0)
+                    .children((
+                        Button::new()
+                            .is_enabled(!page.switching && !page.transfer.pending())
+                            .on_click(context.callback(move |_| {
+                                Message::Workspace(WorkspaceAction::Manage(id, manage::Action::New))
+                            }))
+                            .content("New from profile…"),
+                        Button::new()
+                            .is_enabled(!page.switching && !page.transfer.pending())
+                            .on_click(context.callback(move |_| {
+                                Message::Workspace(WorkspaceAction::Transfer(
+                                    id,
+                                    transfer::Action::Import,
+                                ))
+                            }))
+                            .content("Import workspace…"),
+                    )),
             ),
             KeyedView::new(
                 "status",

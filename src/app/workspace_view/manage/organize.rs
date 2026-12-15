@@ -1,8 +1,11 @@
 use super::*;
 
+mod create;
 mod draft;
 mod panes;
 mod profile;
+pub(super) use create::Base;
+pub(in crate::app::workspace_view) use create::Creation;
 pub(super) use draft::Draft;
 
 #[cfg(test)]
@@ -14,7 +17,7 @@ impl WorkspacePage {
         let mut draft = Draft::new(&layout);
         draft.set_title("Changed".into());
         Self {
-            editor: Some(Editor {
+            editor: Some(Panel::Saved(Editor {
                 name: "Desk".into(),
                 original: "Desk".into(),
                 entry: WorkspaceEntry {
@@ -22,7 +25,7 @@ impl WorkspacePage {
                     layout,
                 },
                 mode: Mode::Organize(draft),
-            }),
+            })),
             ..Self::default()
         }
     }
@@ -40,6 +43,7 @@ impl Command {
 
 #[derive(Clone)]
 enum Edit {
+    NewName(String),
     Pick(profile::Target),
     Profile(profile::Event),
     OpenPanes,
@@ -79,8 +83,7 @@ impl Draft {
     pub(super) fn update(
         &mut self,
         Command(ticket, edit): Command,
-        name: &str,
-        original: &WorkspaceEntry,
+        base: Base<'_>,
         profiles: &std::path::Path,
         counts: BTreeMap<String, usize>,
     ) -> anyhow::Result<Outcome> {
@@ -112,7 +115,11 @@ impl Draft {
                 self.panes = Some(Box::new(panes::Model::new(&self.layout.tabs[self.index])));
                 self.ticket = Arc::new(());
             }
-            Edit::Pick(_) | Edit::Profile(_) | Edit::OpenPanes | Edit::Pane(_) => {
+            Edit::NewName(_)
+            | Edit::Pick(_)
+            | Edit::Profile(_)
+            | Edit::OpenPanes
+            | Edit::Pane(_) => {
                 return Ok(Outcome::Ignored);
             }
             Edit::Select(Some(index)) if index != self.index => self.select(index),
@@ -123,10 +130,10 @@ impl Draft {
             Edit::Pin => self.toggle_pin(),
             Edit::Remove => self.remove(),
             Edit::MakeActive => self.make_active(),
-            Edit::Reset => *self = Self::new(&original.layout),
+            Edit::Reset => *self = Self::new(base.layout()),
             Edit::Cancel => return Ok(Outcome::Cancel),
             Edit::Save => {
-                self.save(&WorkspaceStore::open()?, name, original)?;
+                base.save(self, &WorkspaceStore::open()?)?;
                 return Ok(Outcome::Saved);
             }
         }
@@ -160,12 +167,19 @@ impl Draft {
     pub(super) fn view(
         &self,
         id: TabId,
-        editor: &Editor,
-        status: &str,
+        base: Base<'_>,
+        page: &WorkspacePage,
         context: &ViewContext<TerminalApp>,
     ) -> View {
+        let status = page.status.as_str();
         if let Some(picker) = &self.picker {
-            return picker.view(id, self, status, context);
+            return picker.view(
+                id,
+                self.ticket.clone(),
+                self.panes.as_ref().map(|model| model.current()),
+                status,
+                context,
+            );
         }
         if let Some(panes) = &self.panes {
             return panes.view(id, self, status, context);
@@ -189,7 +203,34 @@ impl Draft {
                 .tooltip_with(title_tools::below(label))
         };
         let tab = &self.layout.tabs[self.index];
-        let original = &editor.entry.layout;
+        let original = base.layout();
+        let name_error = base.name_error(&page.workspaces);
+        let mut fields = Vec::new();
+        let (heading, save_label, can_save) = match base {
+            Base::Saved(name, _) => (
+                format!("Organize tabs · {}", review::visible_text(name)),
+                "Save tab changes",
+                self.dirty(original),
+            ),
+            Base::New(name, _) => {
+                let rename = dispatch.clone();
+                fields.push(KeyedView::new(
+                    "new-name",
+                    TextBox::new()
+                        .automation_name("New workspace name")
+                        .placeholder_text("New workspace name")
+                        .text(name)
+                        .on_text_changed(
+                            context.callback(move |value| rename(Edit::NewName(value))),
+                        ),
+                ));
+                (
+                    "New workspace".into(),
+                    "Create workspace",
+                    name_error.is_none(),
+                )
+            }
+        };
         let valid = self.error().is_none();
         let changed = self.dirty(original);
         let (pin, glyph) = if tab.pinned {
@@ -218,6 +259,10 @@ impl Draft {
         let hint = self.error().unwrap_or_else(|| {
             if !status.is_empty() {
                 review::visible_text(status)
+            } else if let Some(error) = name_error {
+                error
+            } else if matches!(base, Base::New(..)) {
+                "Use + to add tabs or Edit panes to split this tab. Creating a workspace won’t start sessions.".into()
             } else if self.layout.tabs.len() == 1 {
                 "A workspace needs at least one tab.".into()
             } else if self.layout.tabs.iter().any(|tab| tab.pinned) {
@@ -239,10 +284,7 @@ impl Draft {
                         .children((
                             TextBlock::new()
                                 .font_size(24.0)
-                                .text(format!(
-                                    "Organize tabs · {}",
-                                    review::visible_text(&editor.original)
-                                ))
+                                .text(heading)
                                 .text_wrapping(TextWrapping::Wrap),
                             title_tools::button("Add tab from profile")
                                 .grid_column(1)
@@ -256,6 +298,7 @@ impl Draft {
                                 .on_click(click(Edit::OpenPanes))
                                 .content("Edit panes…"),
                         )),
+                    StackPanel::new().keyed_children(fields),
                     Grid::new()
                         .columns([GridLength::STAR, GridLength::Auto])
                         .column_spacing(8.0)
@@ -319,9 +362,9 @@ impl Draft {
                         .children((
                             Button::new()
                                 .style(ButtonStyle::Accent)
-                                .is_enabled(valid && changed)
+                                .is_enabled(valid && can_save)
                                 .on_click(click(Edit::Save))
-                                .content("Save tab changes"),
+                                .content(save_label),
                             Button::new()
                                 .on_click(click(Edit::Cancel))
                                 .content("Cancel"),
