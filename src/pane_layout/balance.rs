@@ -1,4 +1,4 @@
-use super::{Axis, Layout};
+use super::{Arrangement, Axis, Layout};
 
 #[derive(Clone, Copy)]
 struct Span {
@@ -180,6 +180,67 @@ impl Measured {
 }
 
 impl Layout {
+    /// Preserve the current tab's measured outer size when the preset
+    /// changes which panes share an axis. Sizes within the new tree do not
+    /// describe the window until WinUI has measured it again.
+    pub(crate) fn arranged(
+        &self,
+        preset: Arrangement,
+        divider: f64,
+        mut measure: impl FnMut(u64, Axis) -> Option<(f64, f64)>,
+    ) -> Option<Self> {
+        if matches!(self, Self::Leaf(_)) || !divider.is_finite() || divider < 0.0 {
+            return None;
+        }
+        let panes = self.leaves();
+        let mut proposed = preset.layout(&panes);
+        if self.same_splits(&proposed) {
+            // Keep existing weights when they already give the right pixels.
+            return self.balanced(divider, measure);
+        }
+
+        // Read each live surface once per axis for both trees.
+        let mut samples = std::collections::BTreeMap::new();
+        for pane in panes {
+            samples.insert(
+                pane,
+                [measure(pane, Axis::Columns)?, measure(pane, Axis::Rows)?],
+            );
+        }
+        let mut sample = |pane, axis| Some(samples.get(&pane)?[usize::from(axis == Axis::Rows)]);
+        let current = Measured::read(self, divider, &mut sample)?;
+        let next = Measured::read(&proposed, divider, &mut sample)?;
+        // A successful topology change matters even if every weight was already right.
+        next.arrange(
+            &mut proposed,
+            current.width.current,
+            current.height.current,
+            divider.ceil(),
+        )?;
+        Some(proposed)
+    }
+
+    fn same_splits(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Leaf(a), Self::Leaf(b)) => a == b,
+            (
+                Self::Split {
+                    axis,
+                    first,
+                    second,
+                    ..
+                },
+                Self::Split {
+                    axis: new_axis,
+                    first: a,
+                    second: b,
+                    ..
+                },
+            ) => axis == new_axis && first.same_splits(a) && second.same_splits(b),
+            _ => false,
+        }
+    }
+
     /// Compute a replacement using physical outer pane sizes and one-cell minima.
     /// A single pane, an infeasible or unmeasured tree, and a pixel-equivalent layout
     /// all produce no change.
@@ -257,6 +318,60 @@ mod tests {
         let mut result = BTreeMap::new();
         visit(layout, width, height, divider, &mut result);
         result
+    }
+
+    #[test]
+    fn changing_axes_uses_the_original_shared_span_and_keeps_an_equal_split() {
+        for (axis, preset) in [
+            (Axis::Columns, Arrangement::Rows),
+            (Axis::Rows, Arrangement::Columns),
+        ] {
+            let mut tree = Layout::Leaf(1);
+            tree.split(1, 2, axis);
+            let arrange = |shared| {
+                tree.arranged(preset, 5.5, |_, dim| {
+                    Some((if dim == axis { 88.0 } else { shared }, 19.5))
+                })
+            };
+            // Each pane needs 20 pixels plus a single 6-pixel divider.
+            assert!(arrange(45.0).is_none());
+            let result = arrange(46.0).unwrap();
+            assert_eq!(result, preset.layout(&[1, 2]));
+            assert!(
+                result
+                    .arranged(preset, 5.5, |_, _| Some((88.0, 19.5)))
+                    .is_none()
+            );
+            assert!(
+                tree.arranged(preset, 5.5, |id, dim| {
+                    (id != 2 || dim != axis).then_some((88.0, 19.5))
+                })
+                .is_none()
+            );
+        }
+    }
+
+    #[test]
+    fn measured_grid_preserves_order_and_honors_a_large_cell_without_repeated_edits() {
+        let layout = three(Axis::Columns, false);
+        let reflow = |tree: &Layout| {
+            let actual = sizes(tree, 108.0, 56.0, 6.0);
+            tree.arranged(Arrangement::Grid, 6.0, |id, axis| {
+                let min = if id == 1 && axis == Axis::Columns {
+                    70.0
+                } else {
+                    20.0
+                };
+                Some((actual[&id][usize::from(axis == Axis::Rows)], min))
+            })
+        };
+        let grid = reflow(&layout).unwrap();
+        assert_eq!(grid.leaves(), [1, 2, 3]);
+        assert_eq!(
+            sizes(&grid, 108.0, 56.0, 6.0),
+            BTreeMap::from([(1, [70.0, 25.0]), (2, [32.0, 25.0]), (3, [108.0, 25.0])])
+        );
+        assert!(reflow(&grid).is_none());
     }
 
     #[test]

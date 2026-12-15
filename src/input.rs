@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use tokio::sync::mpsc;
 use w11term::{
     interaction::{Interaction, TabSwitcherMode},
-    pane_layout::{Axis, Direction},
+    pane_layout::{Arrangement, Axis, Direction},
     session::Command,
     shortcuts::{Action, KeyMap, Shortcuts},
     terminal::{FrameStore, KeyDetails, KeypadKey},
@@ -351,6 +351,7 @@ pub enum Shortcut {
     ZoomPane,
     RotateSplit,
     BalancePanes,
+    ArrangePanes(Arrangement),
     ClosePane,
     Select(usize),
     Copy,
@@ -3130,6 +3131,9 @@ impl From<Action> for Shortcut {
             Action::ZoomPane => Self::ZoomPane,
             Action::RotateSplit => Self::RotateSplit,
             Action::BalancePanes => Self::BalancePanes,
+            Action::ArrangePanesGrid => Self::ArrangePanes(Arrangement::Grid),
+            Action::ArrangePanesColumns => Self::ArrangePanes(Arrangement::Columns),
+            Action::ArrangePanesRows => Self::ArrangePanes(Arrangement::Rows),
             Action::ClosePane => Self::ClosePane,
             Action::MovePane => Self::MovePane,
             Action::MovePaneToNewWindow => Self::MovePaneToNewWindow,

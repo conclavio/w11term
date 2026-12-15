@@ -41,6 +41,9 @@ pub enum Action {
     ZoomPane,
     RotateSplit,
     BalancePanes,
+    ArrangePanesGrid,
+    ArrangePanesColumns,
+    ArrangePanesRows,
     ClosePane,
     MovePane,
     MovePaneToNewWindow,
@@ -289,6 +292,27 @@ pub const BINDINGS: &[Binding] = &[
         BalancePanes,
         "balance_panes",
         "Balance panes",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
+        ArrangePanesGrid,
+        "arrange_panes_grid",
+        "Arrange panes in a grid",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
+        ArrangePanesColumns,
+        "arrange_panes_columns",
+        "Arrange panes in columns",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
+        ArrangePanesRows,
+        "arrange_panes_rows",
+        "Arrange panes in rows",
         0,
         Mods::NONE,
     ),
@@ -780,6 +804,9 @@ impl Action {
                 | ZoomPane
                 | RotateSplit
                 | BalancePanes
+                | ArrangePanesGrid
+                | ArrangePanesColumns
+                | ArrangePanesRows
                 | ClosePane
                 | MovePane
                 | MovePaneToNewWindow
@@ -1338,6 +1365,9 @@ mod tests {
             SwapPaneDown,
             RotateSplit,
             BalancePanes,
+            ArrangePanesGrid,
+            ArrangePanesColumns,
+            ArrangePanesRows,
             ShowPaneAlerts,
             SplitRightInCurrentDirectory,
             SplitBelowInCurrentDirectory,

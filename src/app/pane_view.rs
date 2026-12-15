@@ -990,17 +990,37 @@ impl TerminalApp {
         )
     }
 
-    pub(super) fn available_balance(&self) -> Option<PaneBalance> {
-        let target = self.tabs.pane_balance()?;
-        self.measure_balance(&target)?;
-        Some(target)
+    pub(super) fn measure_arrangements(&self, offers: &mut PaneArrangement) {
+        let Some(target) = self.tabs.pane_balance() else {
+            return;
+        };
+        if self.measure_balance(&target, None).is_some() {
+            offers.balance = Some(target.clone());
+        }
+        // Two panes have the same grid and column arrangement.
+        let pair = matches!(target.layout(), Layout::Split { first, second, .. }
+            if matches!(**first, Layout::Leaf(_)) && matches!(**second, Layout::Leaf(_)));
+        for (preset, _) in PaneArrangement::PRESETS {
+            if !(pair && preset == Arrangement::Grid)
+                && self.measure_balance(&target, Some(preset)).is_some()
+            {
+                offers.presets.push((preset, target.clone()));
+            }
+        }
     }
 
-    pub(super) fn measure_balance(&self, target: &PaneBalance) -> Option<BalancedPanes> {
+    pub(super) fn measure_balance(
+        &self,
+        target: &PaneBalance,
+        preset: Option<Arrangement>,
+    ) -> Option<BalancedPanes> {
         let scale = self.split_scale()?;
-        target.measure(DIVIDER * f64::from(scale), |pane, axis| {
-            self.measured_extent(pane, axis, scale)
-        })
+        let divider = DIVIDER * f64::from(scale);
+        let measure = |pane, axis| self.measured_extent(pane, axis, scale);
+        match preset {
+            Some(preset) => target.measure_arrangement(preset, divider, measure),
+            None => target.measure(divider, measure),
+        }
     }
 
     pub(super) fn rotation_fits(&self) -> bool {

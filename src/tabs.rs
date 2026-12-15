@@ -1,6 +1,6 @@
 //! Ordered tab headers, each with a split layout and a remembered focused entry.
 use crate::options::TabColor;
-use crate::pane_layout::{Axis, Direction, Layout};
+use crate::pane_layout::{Arrangement, Axis, Direction, Layout};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -68,6 +68,20 @@ pub struct BalancedPanes {
 impl PaneBalance {
     pub fn layout(&self) -> &Layout {
         &self.layout
+    }
+
+    /// Fit a whole-tab preset to the same measured surfaces and bind it to
+    /// the original group and split tree, just like a balance operation.
+    pub fn measure_arrangement(
+        &self,
+        preset: Arrangement,
+        divider_px: f64,
+        measure: impl FnMut(TabId, Axis) -> Option<(f64, f64)>,
+    ) -> Option<BalancedPanes> {
+        Some(BalancedPanes {
+            layout: self.layout.arranged(preset, divider_px, measure)?,
+            expected: self.clone(),
+        })
     }
 
     /// Supply the current outer extent and one-cell minimum in physical pixels.
@@ -1390,6 +1404,43 @@ mod tests {
         assert_eq!(tabs.previous_pane(pane), Some(c));
         tabs.remove(c);
         assert_eq!(tabs.previous_pane(pane), Some(b));
+    }
+
+    #[test]
+    fn arrangement_keeps_the_focused_shell_and_rejects_zoom_and_moved_panes() {
+        let mut tabs = Tabs::default();
+        let a = tabs.insert("SSH");
+        let b = tabs.split(a, "PowerShell", Axis::Columns).unwrap();
+        let c = tabs.split(b, "Log", Axis::Rows).unwrap();
+        let target = tabs.pane_balance().unwrap();
+        let extent = |_, _| Some((100.0, 12.0));
+        let plan = || {
+            target
+                .measure_arrangement(Arrangement::Rows, 6.0, extent)
+                .unwrap()
+        };
+
+        assert!(tabs.toggle_zoom());
+        assert!(!tabs.balance_panes(plan()));
+        assert!(tabs.toggle_zoom());
+        assert!(tabs.select(a));
+        assert!(tabs.balance_panes(plan()));
+        assert_eq!(tabs.active_id(), Some(a));
+        assert_eq!(tabs.active_layout().unwrap().leaves(), [a, b, c]);
+        assert_eq!(tabs.get(b), Some(&"PowerShell"));
+        assert!(!tabs.balance_panes(plan()));
+
+        let next = tabs
+            .pane_balance()
+            .unwrap()
+            .measure_arrangement(Arrangement::Grid, 6.0, extent)
+            .unwrap();
+        assert!(tabs.select(c));
+        assert!(tabs.move_active_to_new_tab());
+        assert!(tabs.select(a));
+        assert!(!tabs.balance_panes(next));
+        assert_eq!(tabs.active_layout().unwrap().leaves(), [a, b]);
+        assert_eq!(tabs.layout_for(c), Some(&Layout::Leaf(c)));
     }
 
     #[test]

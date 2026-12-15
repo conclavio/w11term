@@ -24,7 +24,7 @@ use w11term::{
         AgentPipe, Authentication, ColorScheme, LocalOptions, ProfileTextSize, Profiles,
         ScrollbackLines, Source, SshKeepalive, SshOptions, TabColor, TerminalType,
     },
-    pane_layout::{Axis, Direction},
+    pane_layout::{Arrangement, Axis, Direction},
     profiles::{ProfileSnapshot, ProfileStore},
     session::{Command, PanePreferences, Session},
     shortcuts::Action as KeyAction,
@@ -1428,6 +1428,11 @@ fn tab_menu_message(label: String) -> Message {
         "Zoom pane" | "Restore panes" => Message::ZoomPane,
         "Rotate split" => Message::Shortcut(Shortcut::RotateSplit),
         "Balance panes" => Message::Shortcut(Shortcut::BalancePanes),
+        "Arrange panes in a grid" => Message::Shortcut(Shortcut::ArrangePanes(Arrangement::Grid)),
+        "Arrange panes in columns" => {
+            Message::Shortcut(Shortcut::ArrangePanes(Arrangement::Columns))
+        }
+        "Arrange panes in rows" => Message::Shortcut(Shortcut::ArrangePanes(Arrangement::Rows)),
         "Close pane" => Message::ClosePane,
         "Enable read-only pane input" => Message::SetPaneReadOnly(true),
         "Disable read-only pane input" => Message::SetPaneReadOnly(false),
@@ -1577,6 +1582,7 @@ enum PaneMenu {
 #[derive(Clone, Default, PartialEq)]
 struct PaneArrangement {
     balance: Option<PaneBalance>,
+    presets: Vec<(Arrangement, PaneBalance)>,
     rotation: Option<PaneRotation>,
     left: Option<PaneSwap>,
     right: Option<PaneSwap>,
@@ -1585,6 +1591,12 @@ struct PaneArrangement {
 }
 
 impl PaneArrangement {
+    const PRESETS: [(Arrangement, KeyAction); 3] = [
+        (Arrangement::Grid, KeyAction::ArrangePanesGrid),
+        (Arrangement::Columns, KeyAction::ArrangePanesColumns),
+        (Arrangement::Rows, KeyAction::ArrangePanesRows),
+    ];
+
     fn for_tab<T>(tabs: &Tabs<T>) -> Self {
         if !matches!(
             tabs.active_layout(),
@@ -1594,6 +1606,7 @@ impl PaneArrangement {
         }
         Self {
             balance: None,
+            presets: Vec::new(),
             left: tabs.pane_swap(Direction::Left),
             rotation: tabs.pane_rotation(),
             right: tabs.pane_swap(Direction::Right),
@@ -1618,9 +1631,21 @@ impl PaneArrangement {
     }
 
     fn balance(&self) -> Message {
-        self.balance
-            .clone()
-            .map_or(Message::ControlIdle, Message::BalancePanes)
+        self.balance.clone().map_or(Message::ControlIdle, |target| {
+            Message::BalancePanes(target, None)
+        })
+    }
+
+    fn preset(&self, preset: Arrangement) -> Option<&PaneBalance> {
+        self.presets
+            .iter()
+            .find_map(|(kind, target)| (*kind == preset).then_some(target))
+    }
+
+    fn arrange(&self, preset: Arrangement) -> Message {
+        self.preset(preset).map_or(Message::ControlIdle, |target| {
+            Message::BalancePanes(target.clone(), Some(preset))
+        })
     }
 
     fn message(&self, direction: Direction) -> Message {
@@ -1902,7 +1927,7 @@ pub enum Message {
     FocusPreviousPane(previous_pane::Target),
     SwapPanes(PaneSwap),
     RotateSplit(PaneRotation),
-    BalancePanes(PaneBalance),
+    BalancePanes(PaneBalance, Option<Arrangement>),
     ZoomPane,
     ClosePane,
     MovePaneToTab,
@@ -5106,6 +5131,7 @@ impl TerminalApp {
                 Message::Shortcut(Shortcut::SwapPane(direction)) => offered.message(direction),
                 Message::Shortcut(Shortcut::RotateSplit) => offered.rotate(),
                 Message::Shortcut(Shortcut::BalancePanes) => offered.balance(),
+                Message::Shortcut(Shortcut::ArrangePanes(preset)) => offered.arrange(preset),
                 Message::Shortcut(shortcut)
                     if let Some(destination) = directory_split::shared_destination(shortcut) =>
                 {
@@ -5942,7 +5968,7 @@ impl TerminalApp {
             PaneArrangement::default()
         } else {
             let mut arrangement = PaneArrangement::for_tab(&self.tabs);
-            arrangement.balance = self.available_balance();
+            self.measure_arrangements(&mut arrangement);
             if arrangement.rotation.is_some() && !self.rotation_fits() {
                 arrangement.rotation = None;
             }
@@ -5970,15 +5996,21 @@ impl TerminalApp {
         ]
     }
 
-    fn split_arrangement_items(&self, arrangement: &PaneArrangement) -> [MenuItem; 2] {
-        [
-            (KeyAction::RotateSplit, arrangement.rotation.is_some()),
-            (KeyAction::BalancePanes, arrangement.balance.is_some()),
-        ]
-        .map(|(action, enabled)| {
+    fn split_arrangement_items(&self, arrangement: &PaneArrangement) -> [MenuItem; 3] {
+        let item = |action: KeyAction, enabled| {
             let binding = action.binding();
             self.binding_menu_enabled(binding.id, binding.label, action, enabled)
-        })
+        };
+        [
+            item(KeyAction::RotateSplit, arrangement.rotation.is_some()),
+            item(KeyAction::BalancePanes, arrangement.balance.is_some()),
+            MenuItem::submenu(
+                "arrange-panes",
+                "Arrange panes",
+                PaneArrangement::PRESETS
+                    .map(|(preset, action)| item(action, arrangement.preset(preset).is_some())),
+            ),
+        ]
     }
 
     fn active_layout_is_split(&self) -> bool {
@@ -6376,6 +6408,12 @@ impl Component for TerminalApp {
                     .borrow()
                     .as_ref()
                     .map_or(Message::ControlIdle, |menu| menu.arrangement.balance()),
+                Shortcut::ArrangePanes(preset) => shortcut_menu
+                    .borrow()
+                    .as_ref()
+                    .map_or(Message::ControlIdle, |menu| {
+                        menu.arrangement.arrange(preset)
+                    }),
                 shortcut
                     if let Some(destination) = directory_split::shared_destination(shortcut) =>
                 {
@@ -8388,10 +8426,10 @@ impl Component for TerminalApp {
                     self.panes_rearranged(panes);
                 }
             }
-            Message::BalancePanes(target) => {
+            Message::BalancePanes(target, preset) => {
                 if self.incoming.is_none()
                     && self.outgoing.is_none()
-                    && let Some(plan) = self.measure_balance(&target)
+                    && let Some(plan) = self.measure_balance(&target, preset)
                     && self.tabs.balance_panes(plan)
                 {
                     let panes = target.layout().leaves();
@@ -8744,6 +8782,7 @@ impl Component for TerminalApp {
                 Shortcut::SwapPane(_)
                 | Shortcut::RotateSplit
                 | Shortcut::BalancePanes
+                | Shortcut::ArrangePanes(_)
                 | Shortcut::SplitRightInCurrentDirectory
                 | Shortcut::SplitBelowInCurrentDirectory
                 | Shortcut::NewTabInCurrentDirectory
@@ -9531,17 +9570,12 @@ impl Component for TerminalApp {
                     } else {
                         self.restore_rotation_hover();
                     }
-                    let available = self.incoming.is_none() && self.outgoing.is_none();
-                    let rotation = available && self.rotation_fits();
-                    let balance = available && self.available_balance().is_some();
+                    let arrangement = self.pane_arrangement();
                     let changed = self
                         .caret_menu_binding
                         .borrow()
                         .as_ref()
-                        .is_none_or(|cached| {
-                            cached.arrangement.rotation.is_some() != rotation
-                                || cached.arrangement.balance.is_some() != balance
-                        });
+                        .is_none_or(|cached| cached.arrangement != arrangement);
                     if changed {
                         self.header.borrow_mut().take();
                     }
@@ -11222,6 +11256,32 @@ mod profile_ui_tests {
     }
 
     #[test]
+    fn arrangement_shortcuts_and_menu_bind_only_the_offered_shape_and_tab() {
+        let mut tabs = Tabs::default();
+        let left = tabs.insert(());
+        let right = tabs.split(left, (), Axis::Columns).unwrap();
+        tabs.split(right, (), Axis::Rows).unwrap();
+        let offered = tabs.pane_balance().unwrap();
+        for (preset, action) in PaneArrangement::PRESETS {
+            let binding = action.binding();
+            assert!(
+                matches!(tab_menu_message(format!("{}    F8", binding.label)),
+                Message::Shortcut(Shortcut::ArrangePanes(kind)) if kind == preset)
+            );
+            let mut menu = PaneArrangement::default();
+            assert!(matches!(menu.arrange(preset), Message::ControlIdle));
+            menu.presets.push((preset, offered.clone()));
+            assert!(matches!(menu.arrange(preset),
+                Message::BalancePanes(target, Some(kind)) if kind == preset && target == offered));
+            for (other, _) in PaneArrangement::PRESETS {
+                if other != preset {
+                    assert!(matches!(menu.arrange(other), Message::ControlIdle));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn balance_actions_keep_the_offered_layout_after_geometry_or_tab_changes() {
         let mut tabs = Tabs::default();
         let left = tabs.insert(());
@@ -11239,7 +11299,7 @@ mod profile_ui_tests {
             PaneArrangement::default().balance(),
             Message::ControlIdle
         ));
-        let Message::BalancePanes(original) = offered.balance() else {
+        let Message::BalancePanes(original, None) = offered.balance() else {
             unreachable!()
         };
         let measure =

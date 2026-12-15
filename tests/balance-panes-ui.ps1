@@ -5,17 +5,20 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'support/native-ui.ps1')
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
-[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"command_palette":"F7","zoom_pane":"F6"}}')
+[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"command_palette":"F7","zoom_pane":"F6","arrange_panes_rows":"F8"}}')
 $profiles = Join-Path $State 'profiles.json'
 $balance = 'Balance panes'
+$grid = 'Arrange panes in a grid'
 $button = [System.Windows.Automation.ControlType]::Button
 
-function Disabled-Balance {
+function Assert-LayoutCommandsDisabled {
     $field = Open-Palette $balance
-    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($balance)
-    $null = Wait-Until 'disabled Balance panes command' {
-        $item = Find-Element $balance $button
-        $item -and !$item.Current.IsEnabled
+    foreach ($command in @($balance, $grid)) {
+        $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($command)
+        $null = Wait-Until "disabled '$command' command" {
+            $item = Find-Element $command $button
+            $item -and !$item.Current.IsEnabled
+        }
     }
     Press-Key 27
     $null = Wait-Until 'command palette dismissed' { !(Find-Element 'Search commands') }
@@ -39,6 +42,56 @@ function Three-Panes {
     if ($panes.Count -eq 3 -and @($panes | Where-Object { !$_.visible -or $_.connection_generation -lt 1 }).Count -eq 0 -and
         @($panes.tab_id | Select-Object -Unique).Count -eq 1 -and $panes[2].active) { $panes }
 }
+function Wait-LiveGeometry([string]$Mode) {
+    $splitWidth = ($before.cols | Measure-Object -Sum).Sum
+    $fullHeight = $before[0].rows
+    $null = Wait-Until "three original panes in $Mode with the same active PowerShell" {
+        $p = @(Three-Panes)
+        if ($p.Count -ne 3) { return $false }
+        for ($i = 0; $i -lt 3; $i++) {
+            $old = $before[$i]
+            $new = $p[$i]
+            if ($new.id -ne $old.id -or $new.tab_id -ne $old.tab_id -or $new.window_id -ne $old.window_id -or
+                $new.active -ne $old.active -or $new.connection_generation -ne $old.connection_generation) { return $false }
+        }
+        $widths = $p.cols | Measure-Object -Minimum -Maximum -Sum
+        $heights = $p.rows | Measure-Object -Minimum -Maximum -Sum
+        switch ($Mode) {
+            'columns' {
+                $heights.Minimum -eq $fullHeight -and $heights.Maximum -eq $fullHeight -and
+                    $widths.Maximum - $widths.Minimum -le 1 -and [Math]::Abs($widths.Sum - $splitWidth) -le 2
+            }
+            'grid' {
+                # SSH and the middle PowerShell share the top row. The focused shell spans the bottom.
+                $heights.Maximum - $heights.Minimum -le 1 -and [Math]::Abs($p[0].rows + $p[2].rows + $cost.Rows - $fullHeight) -le 2 -and
+                    [Math]::Abs($p[0].cols - $p[1].cols) -le 1 -and [Math]::Abs($p[0].cols + $p[1].cols + $cost.Columns - $fullWidth) -le 2 -and
+                    [Math]::Abs($p[2].cols - $fullWidth) -le 1
+            }
+            'rows' {
+                $widths.Minimum -eq $widths.Maximum -and [Math]::Abs($widths.Maximum - $fullWidth) -le 1 -and
+                    $heights.Maximum - $heights.Minimum -le 1 -and [Math]::Abs($heights.Sum + 2 * $cost.Rows - $fullHeight) -le 3
+            }
+        }
+    }
+}
+function Assert-LiveArrangement([string]$Mode) {
+    Wait-LiveGeometry $Mode
+    $tab = Control @('get-tab-layout','--pane',"$right")
+    $nodes = $tab.layout
+    $root = $nodes[0]
+    if ($Mode -eq 'grid') {
+        $pair = $nodes[$root.first]
+        $order = @($nodes[$pair.first].pane, $nodes[$pair.second].pane, $nodes[$root.second].pane)
+        $axes = $root.axis -eq 'rows' -and $pair.axis -eq 'columns'
+    } else {
+        $pair = $nodes[$root.second]
+        $order = @($nodes[$root.first].pane, $nodes[$pair.first].pane, $nodes[$pair.second].pane)
+        $axes = $root.axis -eq $Mode -and $pair.axis -eq $Mode
+    }
+    if (!$tab.selected -or $tab.zoomed -or $tab.focused_pane -ne $right -or !$axes -or
+        ($order -join ',') -ne "$ssh,$mid,$right") { throw "Wrong layout, order or focus after arranging in $Mode" }
+    $null = Control @('wait-for-text','--pane',"$ssh",'--timeout','15','balance-ssh-live')
+}
 function New-ShellSplit([int[]]$Existing) {
     Run-Palette 'Split right with Palette PowerShell'
     $pane = Wait-Until 'new active local shell in the original split tab' {
@@ -55,7 +108,8 @@ try {
     $null = Wait-Until 'fixture control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
     $ssh = (Control @('list')).sessions[0].id
     $null = Control @('wait-for-text','--pane',"$ssh",'--timeout','15','ready')
-    Disabled-Balance
+    Assert-LayoutCommandsDisabled
+    $fullWidth = (Control @('list')).sessions[0].cols
     $mid = New-ShellSplit @($ssh)
     $right = New-ShellSplit @($ssh,$mid)
     $before = @(Wait-Until 'three uneven columns with stable PTY measurements' {
@@ -63,6 +117,7 @@ try {
         if ($p.Count -eq 3 -and @($p.rows | Select-Object -Unique).Count -eq 1 -and
             $p[0].cols -gt $p[1].cols + 10 -and [Math]::Abs($p[1].cols - $p[2].cols) -le 1) { $p }
     })
+    $cost = Wait-Until 'measured cell size at this DPI' { Get-PaneSplitCost $ssh }
     $middlePid = Shell-Proof $mid midBefore -Init
     $rightPid = Shell-Proof $right rightBefore -Init
     if ($middlePid -eq $rightPid) { throw 'Expected distinct PowerShell processes' }
@@ -72,7 +127,7 @@ try {
         $p = @((Control @('list')).sessions | Where-Object visible)
         $p.Count -eq 1 -and $p[0].id -eq $right
     }
-    Disabled-Balance
+    Assert-LayoutCommandsDisabled
     Press-Key 0x75
     $null = Wait-Until 'uneven columns restored after zoom' {
         $p = @(Three-Panes)
@@ -80,24 +135,23 @@ try {
     }
 
     Invoke-NativeMenuAction 'Pane layout' $balance
-    $null = Wait-Until 'three live terminal grids balanced within one column' {
-        $p = @(Three-Panes)
-        if ($p.Count -ne 3) { return $false }
-        for ($i = 0; $i -lt 3; $i++) {
-            $old = $before[$i]
-            $new = $p[$i]
-            if ($new.id -ne $old.id -or $new.tab_id -ne $old.tab_id -or $new.window_id -ne $old.window_id -or
-                $new.active -ne $old.active -or $new.connection_generation -ne $old.connection_generation -or $new.rows -ne $old.rows) { return $false }
-        }
-        $widths = $p.cols | Measure-Object -Minimum -Maximum -Sum
-        $oldTotal = ($before.cols | Measure-Object -Sum).Sum
-        $widths.Maximum - $widths.Minimum -le 1 -and [Math]::Abs($widths.Sum - $oldTotal) -le 2
-    }
+    Wait-LiveGeometry 'columns'
     if ((Shell-Proof $mid midAfter) -cne $middlePid -or (Shell-Proof $right rightAfter) -cne $rightPid) {
         throw 'Balancing restarted a PowerShell process'
     }
     Send-Bytes $ssh 'balance-ssh-live'
     $null = Control @('wait-for-text','--pane',"$ssh",'--timeout','15','balance-ssh-live')
+    Wait-Focus $right
+
+    Run-Palette $grid
+    Assert-LiveArrangement 'grid'
+    Press-Key 0x77 # F8 in this fixture.
+    Assert-LiveArrangement 'rows'
+    Invoke-NativeMenuAction 'Pane layout' 'Arrange panes in columns' -Submenu 'Arrange panes'
+    Assert-LiveArrangement 'columns'
+    if ((Shell-Proof $mid midArranged) -cne $middlePid -or (Shell-Proof $right rightArranged) -cne $rightPid) {
+        throw 'Arranging panes restarted a PowerShell process'
+    }
     Wait-Focus $right
 } catch {
     $observed = try { (Control @('list')).sessions | Select-Object id,active,visible,cols,rows,tab_id,connection_generation | ConvertTo-Json -Compress } catch {}

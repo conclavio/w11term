@@ -349,6 +349,18 @@ function Open-ComparisonAfterDialog([int]$WindowId, [string]$Path) {
         [pscustomobject]@{ ExitCode = $LASTEXITCODE; Reply = $reply }
     }
 }
+function Get-PaneSplitCost([long]$Pane) {
+    $g = Control @('inspect','--pane',"$Pane")
+    if ($g.pixel_width -gt 0 -and $g.pixel_height -gt 0 -and $g.dpi -gt 0) {
+        # Every extra pane needs two 12 DIP margins, two 1 DIP borders and a
+        # 6 DIP divider. Each extra row also has its own 26 DIP status line.
+        $scale = $g.dpi / 96.0
+        return [pscustomobject]@{
+            Columns = 32 * $scale * $g.cols / $g.pixel_width
+            Rows = 58 * $scale * $g.rows / $g.pixel_height
+        }
+    }
+}
 function Get-PaneCellHeight([int]$Pane) {
     $geometry = Control @('inspect','--pane',"$Pane")
     if ($geometry.dpi -gt 0 -and $geometry.rows -gt 0 -and $geometry.pixel_height -gt 0) {

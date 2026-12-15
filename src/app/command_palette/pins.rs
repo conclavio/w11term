@@ -169,6 +169,9 @@ impl Row {
             CommandId::ReopenClosedPane(_) => "reopen_closed_pane",
             CommandId::RotateSplit(_) => "rotate_split",
             CommandId::BalancePanes(_) => "balance_panes",
+            CommandId::ArrangePanes(Arrangement::Grid, _) => "arrange_panes_grid",
+            CommandId::ArrangePanes(Arrangement::Columns, _) => "arrange_panes_columns",
+            CommandId::ArrangePanes(Arrangement::Rows, _) => "arrange_panes_rows",
             CommandId::OpenInDirectory(directory_split::Destination::Tab, _) => {
                 "new_tab_in_current_directory"
             }
