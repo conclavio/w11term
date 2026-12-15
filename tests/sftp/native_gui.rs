@@ -2778,6 +2778,16 @@ async fn native_ssh_command_history_searches_and_copies_the_full_command() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "reviews shell setup from command history and opens a fresh shell on the same SSH login"]
 async fn native_history_opens_shell_setup_for_the_connected_profile() {
+    history_shell_setup("command-history-setup-ui.ps1").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "checks one-time shell setup on a direct SSH connection with no saved profile"]
+async fn native_history_sets_up_an_unsaved_ssh_account_without_saving() {
+    history_shell_setup("unsaved-ssh-setup-ui.ps1").await;
+}
+
+async fn history_shell_setup(script: &str) {
     use w11term::sftp::{DotfileBundle, DotfileShell};
 
     let accepted = Arc::new(AtomicUsize::new(0));
@@ -2797,18 +2807,20 @@ async fn native_history_opens_shell_setup_for_the_connected_profile() {
         remote.path().to_str().unwrap(),
     )
     .unwrap();
-    fs::write(remote.path().join("hold-shell-output"), []).unwrap();
-    fs::write(
-        remote.path().join("copy-history.vt"),
-        b"history-ready\r\n\x1b]133;A\x07$ \x1b]133;B\x07",
-    )
-    .unwrap();
-    fs::write(
-        remote.path().join("deferred-output.vt"),
-        b"echo marker-test\r\n\x1b]133;C\x07marker-test\r\n\x1b]133;D;0\x07",
-    )
-    .unwrap();
-    drive_mixed_gui("command-history-setup-ui.ps1", &ssh, state.path());
+    if script == "command-history-setup-ui.ps1" {
+        fs::write(remote.path().join("hold-shell-output"), []).unwrap();
+        fs::write(
+            remote.path().join("copy-history.vt"),
+            b"history-ready\r\n\x1b]133;A\x07$ \x1b]133;B\x07",
+        )
+        .unwrap();
+        fs::write(
+            remote.path().join("deferred-output.vt"),
+            b"echo marker-test\r\n\x1b]133;C\x07marker-test\r\n\x1b]133;D;0\x07",
+        )
+        .unwrap();
+    }
+    drive_mixed_gui(script, &ssh, state.path());
     assert_eq!(accepted.load(Ordering::Relaxed), 1, "unexpected SSH login");
     assert_eq!(
         opens.load(Ordering::Relaxed),

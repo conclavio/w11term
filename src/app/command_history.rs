@@ -220,10 +220,16 @@ pub enum Action {
     },
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SetupAccount {
+    Saved(String),
+    OneTime,
+}
+
 pub enum HistoryAction {
     Script(setup::Request),
     ReturnToAnalysis(openrouter_assistance::ConversationTarget),
-    Setup(u64, String),
+    Setup(u64, SetupAccount),
     Preview(CommandLink, navigation::Request),
     OutputPage(pages::Change),
     Browse(browser::Action),
@@ -1336,8 +1342,8 @@ impl TerminalApp {
             }
             return;
         }
-        if let HistoryAction::Setup(generation, name) = action {
-            if let Err(error) = self.history_shell_setup(pane, generation, &name, ctx)
+        if let HistoryAction::Setup(generation, account) = action {
+            if let Err(error) = self.history_shell_setup(pane, generation, &account, ctx)
                 && let Some(Page::CommandHistory(view)) =
                     self.tabs.get_mut(id).map(|tab| &mut tab.page)
             {

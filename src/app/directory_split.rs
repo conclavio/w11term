@@ -236,7 +236,7 @@ fn child_options(
 // A shell opened to try reviewed startup changes must not reinstall the
 // source profile's bundles. Copy the authenticated route and presentation
 // explicitly so new profile automation stays opt-in.
-fn fresh_shell_options(
+pub(super) fn fresh_shell_options(
     connection: &SshOptions,
     pane: &SshOptions,
     color_scheme: ColorScheme,

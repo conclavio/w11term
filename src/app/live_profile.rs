@@ -71,7 +71,7 @@ pub(super) fn open(kind: Kind, origin: Option<Origin>) -> Message {
     })
 }
 
-fn profile_options(
+pub(super) fn profile_options(
     source: &Source,
     startup: Option<&SshStartup>,
 ) -> anyhow::Result<Box<SshOptions>> {

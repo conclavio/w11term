@@ -85,18 +85,22 @@ impl TerminalApp {
             return None;
         };
         let (heading, advice) = guidance(live.session.events.shell_marker_status(generation));
-        let profile = source.ssh_profile_name().filter(|name| {
-            self.catalog.profiles.contains_key(*name)
-                && live.session.ssh_connection_at(generation).is_some()
-        });
-        let persistent = if let Some(profile) = profile {
-            let profile = profile.to_owned();
-            let login = live.session.events.dotfile_sync(generation);
-            let detail = login.as_deref().map_or_else(
-                || format!("Choose a shell for {profile}. Review its startup files before syncing on reconnect."),
-                |report| format!("{}\nReview the bundle for {profile} and check that its shell sends OSC 133 markers.",
-                    command_reference::dotfiles::login_summary(report))
-            );
+        let persistent = if let Some(account) = self.setup_account(ToolPane { pane, generation }) {
+            let (detail, action) = match &account {
+                SetupAccount::Saved(profile) => {
+                    let login = live.session.events.dotfile_sync(generation);
+                    let detail = login.as_deref().map_or_else(
+                        || format!("Choose a shell for {profile}. Review its startup files before syncing on reconnect."),
+                        |report| format!("{}\nReview the bundle for {profile} and check that its shell sends OSC 133 markers.",
+                            command_reference::dotfiles::login_summary(report))
+                    );
+                    (detail, "Set up for this SSH profile…")
+                }
+                SetupAccount::OneTime => (
+                    "Choose your shell and review startup changes on this login. You can install once without saving a profile.".to_owned(),
+                    "Set up on this SSH account…"
+                ),
+            };
             StackPanel::new().spacing(6.0).children((
                 TextBlock::new().font_size(18.0).text("Future SSH sessions"),
                 TextBlock::new()
@@ -106,10 +110,10 @@ impl TerminalApp {
                     .on_click(ctx.callback(move |_| {
                         Message::History(Action::InPane(
                             pane,
-                            HistoryAction::Setup(generation, profile.clone()),
+                            HistoryAction::Setup(generation, account.clone()),
                         ))
                     }))
-                    .content("Set up for this SSH profile…"),
+                    .content(action),
             ))
         } else {
             View::empty()
@@ -185,7 +189,7 @@ impl TerminalApp {
         &mut self,
         pane: u64,
         generation: u64,
-        name: &str,
+        account: &SetupAccount,
         ctx: &ComponentContext<Self>,
     ) -> Result<(), &'static str> {
         let changed = "The SSH session changed. Reopen Command history from the connected pane.";
@@ -198,41 +202,104 @@ impl TerminalApp {
         };
         let frame = live.session.frames.load();
         if !live.session.is_direct_ssh_shell()
-            || source.ssh_profile_name() != Some(name)
             || frame.connection_generation != generation
             || !frame.command_history.is_empty()
         {
             return Err(changed);
         }
-        self.open_live_profile_setup(name, ToolPane { pane, generation }, Section::Dotfiles, ctx)
+        self.open_live_profile_setup(
+            account,
+            ToolPane { pane, generation },
+            Section::Dotfiles,
+            ctx,
+        )
     }
 
-    pub(in crate::app) fn setup_profile_name(&self, target: ToolPane) -> Option<&str> {
+    pub(in crate::app) fn setup_account(&self, target: ToolPane) -> Option<SetupAccount> {
         let source = self.tabs.get(self.tab_for_pane(target.pane)?)?;
         let Page::Terminal(live) = &source.page else {
             return None;
         };
-        let name = source.ssh_profile_name()?;
-        let saved = self.catalog.profiles.get(name)?;
+        let Source::Ssh(options) = &live.source else {
+            return None;
+        };
         let connection = live.session.ssh_connection_at(target.generation)?;
-        (live.session.is_direct_ssh_shell()
-            && !live.read_only.get()
-            && live.session.frames.load().prompt.is_none()
-            && same_route(saved, connection.options()))
-        .then_some(name)
+        let frame = live.session.frames.load();
+        if !live.session.is_direct_ssh_shell()
+            || live.read_only.get()
+            || frame.connection_generation != target.generation
+            || frame.prompt.is_some()
+            || live.session.prompts.current().is_some()
+            || live.prompt_id.is_some()
+        {
+            return None;
+        }
+        match source.ssh_profile_name() {
+            Some(name) => same_route(self.catalog.profiles.get(name)?, connection.options())
+                .then(|| SetupAccount::Saved(name.to_owned())),
+            None => same_route(options, connection.options()).then_some(SetupAccount::OneTime),
+        }
     }
 
     pub(in crate::app) fn open_live_profile_setup(
         &mut self,
-        name: &str,
+        account: &SetupAccount,
         target: ToolPane,
         section: Section,
         ctx: &ComponentContext<Self>,
     ) -> Result<(), &'static str> {
         let changed = "The SSH session changed. Reopen setup from the connected pane.";
-        if self.setup_profile_name(target) != Some(name) {
+        if self.setup_account(target).as_ref() != Some(account) {
             return Err(changed);
         }
+        let id = match account {
+            SetupAccount::Saved(name) => self.saved_setup_editor(name, section, ctx)?,
+            SetupAccount::OneTime => {
+                let source = self
+                    .tab_for_pane(target.pane)
+                    .and_then(|id| self.tabs.get(id))
+                    .ok_or(changed)?;
+                let Page::Terminal(live) = &source.page else {
+                    return Err(changed);
+                };
+                let Source::Ssh(options) = &live.source else {
+                    return Err(changed);
+                };
+                let connection = live
+                    .session
+                    .ssh_connection_at(target.generation)
+                    .ok_or(changed)?;
+                // An unnamed draft must not inherit sync approvals or forwards,
+                // even if this login happens to match a saved profile.
+                let clean = directory_split::fresh_shell_options(
+                    connection.options(),
+                    options,
+                    live.color_scheme,
+                    &live.session.player.read().unwrap(),
+                );
+                let options = live_profile::profile_options(&Source::Ssh(clean), None)
+                    .map_err(|_| "Could not prepare this SSH connection for setup.")?;
+                self.open_profile_draft(ProfileDraft::from_options(String::new(), &options), ctx);
+                self.tabs.active_id().ok_or(changed)?
+            }
+        };
+        let Some(Page::NewProfile(draft)) = self.tabs.get_mut(id).map(|tab| &mut tab.page) else {
+            return Err(changed);
+        };
+        draft.setup_source = Some((section, target));
+        match section {
+            Section::Dotfiles => draft.dotfiles.open_setup(id, target, ctx),
+            Section::Tools => draft.tool_bundle.open_setup(id, target, ctx),
+        }
+        Ok(())
+    }
+
+    fn saved_setup_editor(
+        &mut self,
+        name: &str,
+        section: Section,
+        ctx: &ComponentContext<Self>,
+    ) -> Result<TabId, &'static str> {
         let (catalog, base) = self
             .store
             .inspect_catalog(name)
@@ -273,15 +340,7 @@ impl TerminalApp {
         } else {
             self.insert_profile_editor(base, ctx)
         };
-        let Some(Page::NewProfile(draft)) = self.tabs.get_mut(id).map(|tab| &mut tab.page) else {
-            return Err(changed);
-        };
-        draft.setup_source = Some((section, target));
-        match section {
-            Section::Dotfiles => draft.dotfiles.open_setup(id, target, ctx),
-            Section::Tools => draft.tool_bundle.open_setup(id, target, ctx),
-        }
-        Ok(())
+        Ok(id)
     }
 }
 

@@ -344,7 +344,7 @@ pub enum CommandId {
     CopySshRoute(ssh_report::Target),
     SetupSshProfile(
         clipboard_paste::Origin,
-        String,
+        command_history::SetupAccount,
         profile_dotfiles::account::Section,
     ),
     QuickConnectSelection(Option<clipboard_paste::Origin>),
@@ -1411,7 +1411,7 @@ impl TerminalApp {
             });
         }
         if let Some(origin) = origin
-            && let Some(name) = self.setup_profile_name(command_reference::ToolPane {
+            && let Some(account) = self.setup_account(command_reference::ToolPane {
                 pane: origin.pane,
                 generation: origin.connection,
             })
@@ -1422,7 +1422,7 @@ impl TerminalApp {
                 (Section::Dotfiles, "Set up SSH dotfiles…"),
             ] {
                 rows.push(Row {
-                    id: CommandId::SetupSshProfile(origin, name.to_owned(), section),
+                    id: CommandId::SetupSshProfile(origin, account.clone(), section),
                     label: label.into(),
                     chord: String::new(),
                     enabled: true,
@@ -2199,13 +2199,14 @@ impl TerminalApp {
             CommandId::SaveLiveProfile(kind, origin) => live_profile::open(kind, origin),
             CommandId::CopySshAddress(origin) => return self.copy_ssh_address(origin),
             CommandId::CopySshRoute(target) => return self.copy_ssh_route(target),
-            CommandId::SetupSshProfile(origin, name, section) => {
+            CommandId::SetupSshProfile(origin, account, section) => {
                 if self.paste_origin() == Some(origin) {
                     let target = command_reference::ToolPane {
                         pane: origin.pane,
                         generation: origin.connection,
                     };
-                    if let Err(error) = self.open_live_profile_setup(&name, target, section, ctx) {
+                    if let Err(error) = self.open_live_profile_setup(&account, target, section, ctx)
+                    {
                         self.window_error = Some(error.into());
                     }
                 }
