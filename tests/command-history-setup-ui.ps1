@@ -271,9 +271,34 @@ try {
         (Find-Element "Active version $previous") -and (Find-Element 'Apply reviewed dotfiles' $button)
     }
     Assert-NoStartupChanges
-    Invoke-VisibleButton 'Apply reviewed dotfiles'
+    # Hide the review while the first SFTP publication is waiting for its
+    # reply. The profile should be able to reopen that same result.
+    $gate = Join-Path $peer 'hold-rename-reply'
+    [IO.File]::WriteAllText($gate, '')
+    try {
+        Invoke-VisibleButton 'Apply reviewed dotfiles'
+        $null = Wait-Until 'the installer is waiting for the first new fragment rename' {
+            [IO.Directory]::GetDirectories($store, 'bash-*') | Where-Object {
+                $_ -cne $managed -and [IO.File]::Exists((Join-Path $_ 'environment.sh'))
+            } | Select-Object -First 1
+        }
+        if ([IO.File]::ReadAllText($selector).Trim() -cne $previous) {
+            throw 'The selector changed before the first fragment rename was confirmed'
+        }
+        Invoke-Button (Get-NativeMenuAction 'Tab menu' 'Diagnostics overview' -Submenu 'Diagnostics')
+        $null = Wait-Until 'Diagnostics replaces the pending install' { Find-Element 'Diagnostics overview panel' -Visible }
+    } finally {
+        [IO.File]::Delete($gate)
+    }
+    $null = Wait-Until 'the install finishes in the background without re-opening the review' {
+        [IO.File]::ReadAllText($selector).Trim() -cne $previous -and
+            (Test-ProfileSelected) -and (Find-Element 'Diagnostics overview panel' -Visible) -and
+            (Find-Element 'Resume SSH review' $button -Visible) -and !(Find-Element 'Back to profile' $button)
+    }
+    Invoke-VisibleButton 'Resume SSH review'
     $null = Wait-Until 'the explicit Apply updates the remote Bash hooks and managed bundle' {
-        Find-Element "Dotfiles applied${dot}5 files changed"
+        (Find-Element "Dotfiles applied${dot}5 files changed") -and !(Find-Element 'Resume SSH review' $button) -and
+            !(Find-Element 'Diagnostics overview panel' -Visible)
     }
     $version = [IO.File]::ReadAllText($selector).Trim()
     if ($version -ceq $previous -or [IO.Path]::GetFileNameWithoutExtension($starterPath) -ceq "bash-$version") {

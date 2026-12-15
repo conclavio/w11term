@@ -4,6 +4,7 @@ use crate::app::profile_dotfiles::account::Section as SetupSection;
 
 #[derive(Clone, Copy)]
 pub enum SetupAction {
+    ResumeReview,
     ShowProfile,
     Close,
 }
@@ -19,6 +20,17 @@ impl ProfileDraft {
 }
 
 impl TerminalApp {
+    // A drawer switch hides a review that is still writing. The original
+    // draft owns its result, even if its connection has since closed.
+    pub(super) fn resume_ssh_review(&self, id: TabId, ctx: &ViewContext<Self>) -> View {
+        if self.command_reference.open || !self.command_reference.reviewing_setup(id) {
+            return View::empty();
+        }
+        Button::new()
+            .on_click(ctx.callback(move |_| Message::SetupForm(id, SetupAction::ResumeReview)))
+            .content("Resume SSH review")
+    }
+
     pub(super) fn setup_form(
         &self,
         id: TabId,
@@ -33,7 +45,9 @@ impl TerminalApp {
         };
         let reviewing = self.command_reference.reviewing_setup(id);
         let idle = draft.setup_idle() && !reviewing;
-        let detail = if reviewing {
+        let detail = if reviewing && !self.command_reference.open {
+            "Resume this account’s SSH review to see progress or check the result."
+        } else if reviewing {
             "Finish the SSH review before closing setup or opening the full profile."
         } else if !idle {
             "Finish the current step before closing setup or opening the full profile."
@@ -54,22 +68,28 @@ impl TerminalApp {
                 .text(detail)
                 .text_wrapping(TextWrapping::Wrap),
         ));
-        let actions = StackPanel::new()
-            .grid_row(2)
-            .orientation(Orientation::Horizontal)
-            .spacing(8.0)
-            .children((
-                Button::new()
-                    .is_enabled(idle)
-                    .on_click(
-                        ctx.callback(move |_| Message::SetupForm(id, SetupAction::ShowProfile)),
-                    )
-                    .content("Show full profile"),
-                Button::new()
-                    .is_enabled(idle && !self.active_tab_is_pinned())
-                    .on_click(ctx.callback(move |_| Message::SetupForm(id, SetupAction::Close)))
-                    .content("Close setup"),
-            ));
+        let actions = if reviewing && !self.command_reference.open {
+            StackPanel::new()
+                .grid_row(2)
+                .children((self.resume_ssh_review(id, ctx),))
+        } else {
+            StackPanel::new()
+                .grid_row(2)
+                .orientation(Orientation::Horizontal)
+                .spacing(8.0)
+                .children((
+                    Button::new()
+                        .is_enabled(idle)
+                        .on_click(
+                            ctx.callback(move |_| Message::SetupForm(id, SetupAction::ShowProfile)),
+                        )
+                        .content("Show full profile"),
+                    Button::new()
+                        .is_enabled(idle && !self.active_tab_is_pinned())
+                        .on_click(ctx.callback(move |_| Message::SetupForm(id, SetupAction::Close)))
+                        .content("Close setup"),
+                ))
+        };
         Grid::new()
             .max_width(640.0)
             .margin(16.0)
@@ -91,10 +111,13 @@ impl TerminalApp {
         action: SetupAction,
         ctx: &ComponentContext<Self>,
     ) {
-        if self.tabs.active_id() != Some(id)
-            || self.close_review.is_some()
-            || self.command_reference.reviewing_setup(id)
-        {
+        if self.tabs.active_id() != Some(id) || self.close_review.is_some() {
+            return;
+        }
+        if self.command_reference.reviewing_setup(id) {
+            if matches!(action, SetupAction::ResumeReview) && !self.command_reference.open {
+                self.command_reference_action(command_reference::Action::Open, ctx);
+            }
             return;
         }
         let Some(AppTab {
@@ -115,7 +138,7 @@ impl TerminalApp {
                 self.activate(ctx);
             }
             SetupAction::Close if !self.active_tab_is_pinned() => self.close_user_tab(id, ctx),
-            SetupAction::Close => (),
+            SetupAction::Close | SetupAction::ResumeReview => (),
         }
     }
 }

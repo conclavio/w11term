@@ -472,10 +472,11 @@ impl TerminalApp {
                 KeyedView::new(format!("profile-{id}"), ScrollViewer::new().content(body)),
                 KeyedView::new(
                     "actions",
-                    StackPanel::new()
-                        .grid_row(1)
-                        .spacing(8.0)
-                        .children((form.feedback(), form.actions())),
+                    StackPanel::new().grid_row(1).spacing(8.0).children((
+                        form.feedback(),
+                        self.resume_ssh_review(id, context),
+                        form.actions(),
+                    )),
                 ),
             ])
     }
