@@ -954,22 +954,7 @@ impl KeyboardBridge {
     }
     pub fn set_modal(&self, visible: bool) {
         let _native = self.scope.enter();
-        let changed = with_input(|i| {
-            if let Some(s) = i.borrow_mut().as_mut() {
-                if s.modal == visible {
-                    return false;
-                }
-                if visible {
-                    ime::cancel();
-                    s.release_keys();
-                    s.wheel_panes.hovered = None;
-                }
-                s.modal = visible;
-                return true;
-            }
-            false
-        });
-        if changed {
+        if with_input_mut(|input| input.as_mut().is_some_and(|s| s.set_modal(visible))) {
             ime::sync_context();
         }
     }
@@ -1851,6 +1836,22 @@ impl State {
 
     fn watch_find(&self) -> bool {
         self.search || self.analysis.is_some_and(|target| target.open)
+    }
+
+    fn set_modal(&mut self, visible: bool) -> bool {
+        if self.modal == visible {
+            return false;
+        }
+        if visible {
+            ime::cancel();
+            self.release_keys();
+            self.wheel_panes.hovered = None;
+        }
+        self.modal = visible;
+        // Authentication can reattach the terminal while its prompt still
+        // owns focus. Closing the dialog may be the last focus transition.
+        self.report_focus();
+        true
     }
 
     fn set_search(&mut self, visible: bool) {
@@ -5149,6 +5150,35 @@ mod tests {
             terminal.try_recv().unwrap(),
             Command::Key { down: true, .. }
         ));
+    }
+
+    #[test]
+    fn dismissing_a_modal_restores_focus_to_a_reattached_terminal() {
+        let _guard = WindowScope::default().enter();
+        window::activated(true);
+        let pane = Session::start(Source::Demo);
+        let (sender, mut input) = mpsc::unbounded_channel();
+        let mut state = State::new(|_| {});
+        assert!(state.set_modal(true));
+        state.retarget(Some(Target {
+            sender,
+            frames: pane.frames.clone(),
+        }));
+        assert!(matches!(input.try_recv(), Ok(Command::Focus(false))));
+        assert!(state.set_modal(false));
+        assert!(matches!(input.try_recv(), Ok(Command::Focus(true))));
+        assert!(!state.set_modal(false));
+        assert!(input.try_recv().is_err());
+
+        // Standalone dialogs keep the target attached. Closing one must
+        // still respect a drawer that now owns keyboard focus.
+        assert!(state.set_modal(true));
+        assert!(matches!(input.try_recv(), Ok(Command::Focus(false))));
+        state.drawer_focused = true;
+        assert!(state.set_modal(false));
+        assert!(matches!(input.try_recv(), Ok(Command::Focus(false))));
+        assert!(state.set_drawer_focus(false));
+        assert!(matches!(input.try_recv(), Ok(Command::Focus(true))));
     }
 
     #[test]
