@@ -28,7 +28,7 @@ const OPENAI: Store = Store {
     filename: "openai.dpapi",
     magic: b"W11TERM-OPENAI-1\n",
     label: "OpenAI",
-    changed: "The OpenAI connection changed. Reopen model settings to refresh it.",
+    changed: "The OpenAI connection changed. Choose Reload OpenAI connection in Model settings.",
     openai: true,
 };
 
@@ -376,7 +376,12 @@ fn prefer(path: &Path, server: &Server, expected: Option<&str>, model: Option<&s
                     .as_deref()
                     .filter(|id| super::completions::valid_model(id))
                     == expected,
-                "The preferred model changed. Reopen model settings to refresh it."
+                "The preferred model changed. {}",
+                if server.is_openai() {
+                    "Choose Reload OpenAI connection in Model settings."
+                } else {
+                    "Reopen Open WebUI history and select Use for analysis."
+                }
             );
             data.preferred = model.map(str::to_owned);
             persist(path, directory, data)?;

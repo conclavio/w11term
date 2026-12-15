@@ -1120,13 +1120,7 @@ impl TerminalApp {
         else {
             return;
         };
-        page.suggestion = None;
-        page.find = None;
-        page.link_picker = None;
-        page.picker = None;
-        page.opinion = None;
-        page.web = None;
-        page.recent_panel = None;
+        page.dismiss_analysis_panels();
         if matches!(evidence, Evidence::Saved) {
             if page.loaded {
                 page.open_library(id, ctx);
@@ -1871,6 +1865,21 @@ impl PageState {
             .iter()
             .filter_map(|turn| turn.formatted.get())
             .any(|reply| reply.snippets.iter().any(|s| Arc::ptr_eq(s, code)))
+    }
+
+    fn dismiss_analysis_panels(&mut self) {
+        // Saved analyses can open over an existing draft without switch_away.
+        // Retire the importer's credentials and callbacks before a library read.
+        self.terminal_output = None;
+        self.direct = direct::State::default();
+        self.key = Zeroizing::default();
+        self.suggestion = None;
+        self.find = None;
+        self.link_picker = None;
+        self.picker = None;
+        self.opinion = None;
+        self.web = None;
+        self.recent_panel = None;
     }
 
     fn conversation_visible(&self) -> bool {
@@ -3640,6 +3649,19 @@ pub(super) fn display_safe(text: &str) -> String {
 #[cfg(test)]
 mod conversation_tests {
     use super::*;
+
+    #[test]
+    fn opening_saved_analyses_dismisses_the_importer_and_keeps_the_draft() {
+        let mut page = PageState::default();
+        page.loaded = true;
+        page.set_settings_visible(true);
+        page.question.push_str("Why did the build fail?");
+        page.open_terminal_output();
+        assert!(!page.conversation_visible() && page.terminal_output.is_some());
+        page.dismiss_analysis_panels();
+        assert!(page.terminal_output.is_none() && page.conversation_visible());
+        assert_eq!(page.question, "Why did the build fail?");
+    }
 
     #[test]
     fn closing_settings_forgets_an_unsaved_key() {

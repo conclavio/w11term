@@ -28,9 +28,46 @@ pub(super) struct Panel {
 
 #[derive(Default)]
 struct Draft {
+    ticket: Arc<()>,
     name: String,
     address: String,
     token: Zeroizing<String>,
+    key_owner: Arc<()>,
+}
+
+impl Draft {
+    fn update(&mut self, action: Action) {
+        match action {
+            Action::Name(ticket, name) if Arc::ptr_eq(&ticket, &self.ticket) => self.name = name,
+            Action::Address(ticket, address)
+                if Arc::ptr_eq(&ticket, &self.ticket) && self.address != address =>
+            {
+                // Retire the previous password box and its Save button, even
+                // if the user later changes the address back to the same URL.
+                self.key_owner = Arc::new(());
+                self.token = Zeroizing::default();
+                self.address = address;
+            }
+            Action::Key(owner, token) if Arc::ptr_eq(&owner, &self.key_owner) => self.token = token,
+            _ => {}
+        }
+    }
+
+    fn missing(&self) -> Option<&'static str> {
+        if self.name.trim().is_empty() {
+            Some("Add a connection name to continue.")
+        } else if self.address.trim().is_empty() {
+            Some("Enter the server URL before entering the API key.")
+        } else if self.token.is_empty() {
+            Some("Enter the API key for this server to continue.")
+        } else {
+            None
+        }
+    }
+
+    fn can_save(&self, owner: &Arc<()>) -> bool {
+        Arc::ptr_eq(owner, &self.key_owner) && self.missing().is_none()
+    }
 }
 
 pub struct List {
@@ -182,10 +219,10 @@ pub enum Action {
     Close,
     Stop,
     Edit,
-    Name(String),
-    Address(String),
-    Key(Zeroizing<String>),
-    Save,
+    Name(Arc<()>, String),
+    Address(Arc<()>, String),
+    Key(Arc<()>, Zeroizing<String>),
+    Save(Arc<()>),
     Forget,
     Confirm,
     Back,
@@ -460,26 +497,15 @@ impl PageState {
                 }
             }
             _ if web.reader.as_ref().is_some_and(Reader::choosing) => (),
-            Action::Name(value) => {
+            edit @ (Action::Name(..) | Action::Address(..) | Action::Key(..)) => {
                 if let Some(draft) = &mut web.edit {
-                    draft.name = value;
+                    draft.update(edit);
                 }
             }
-            Action::Address(value) => {
-                if let Some(draft) = &mut web.edit
-                    && draft.address != value
-                {
-                    draft.token = Zeroizing::default();
-                    draft.address = value;
-                }
-            }
-            Action::Key(value) => {
-                if let Some(draft) = &mut web.edit {
-                    draft.token = value;
-                }
-            }
-            Action::Save => {
-                let Some(draft) = &web.edit else { return };
+            Action::Save(owner) => {
+                let Some(draft) = web.edit.as_ref().filter(|draft| draft.can_save(&owner)) else {
+                    return;
+                };
                 let (name, address, token) = (
                     draft.name.clone(),
                     draft.address.clone(),
@@ -574,7 +600,7 @@ impl PageState {
                 web.edit = Some(Draft {
                     name: server.name.clone(),
                     address: server.address.clone(),
-                    token: Zeroizing::default(),
+                    ..Default::default()
                 });
                 self.status = None;
             }
@@ -641,6 +667,37 @@ impl PageState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn webui_password_and_save_callbacks_belong_to_one_draft_and_address() {
+        let mut edit = Draft {
+            name: "Lab".into(),
+            address: "https://example.org/".into(),
+            ..Default::default()
+        };
+        let ticket = edit.ticket.clone();
+        let old = edit.key_owner.clone();
+        edit.update(Action::Key(old.clone(), Zeroizing::new("original".into())));
+        edit.update(Action::Address(ticket.clone(), edit.address.clone()));
+        assert!(edit.can_save(&old));
+
+        edit.update(Action::Address(ticket.clone(), "https://other.org/".into()));
+        assert!(edit.token.is_empty());
+        edit.update(Action::Key(old.clone(), Zeroizing::new("late".into())));
+        assert!(edit.token.is_empty());
+        let current = edit.key_owner.clone();
+        assert!(!edit.can_save(&current));
+        edit.update(Action::Key(current.clone(), Zeroizing::new("fresh".into())));
+        edit.update(Action::Key(old.clone(), Zeroizing::default()));
+        assert!(!edit.can_save(&old));
+        assert!(edit.can_save(&current));
+
+        let mut reopened = Draft::default();
+        reopened.update(Action::Address(ticket, "https://other.org/".into()));
+        reopened.update(Action::Key(current, Zeroizing::new("previous".into())));
+        assert!(reopened.address.is_empty());
+        assert!(reopened.token.is_empty());
+    }
 
     #[test]
     fn choosing_the_provider_survives_setup_but_browsing_and_stale_results_cannot_switch() {

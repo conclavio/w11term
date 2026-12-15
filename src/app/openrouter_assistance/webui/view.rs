@@ -91,33 +91,29 @@ impl Panel {
                 ));
             }
         } else if let Some(draft) = &self.edit {
-            let missing = if draft.name.trim().is_empty() {
-                Some("Add a connection name to continue.")
-            } else if draft.address.trim().is_empty() {
-                Some("Enter the server URL before entering the API key.")
-            } else if draft.token.is_empty() {
-                Some("Enter the API key for this server to continue.")
-            } else {
-                None
-            };
+            let missing = draft.missing();
+            let name = draft.ticket.clone();
+            let address = draft.ticket.clone();
+            let key = draft.key_owner.clone();
+            let save = draft.key_owner.clone();
             fields.extend([
                 line("info","Use a separate Open WebUI API key with permission for the features you need. Saving protects the connection for this Windows user and makes no request."),
                 KeyedView::new("connection-name",TextBox::new()
                     .automation_name("Open WebUI connection name").placeholder_text("Connection name")
                     .is_enabled(idle).text(&draft.name)
-                    .on_text_changed(ctx.callback(move |s| event(id,Action::Name(s))))),
+                    .on_text_changed(ctx.callback(move |s| event(id,Action::Name(name.clone(), s))))),
                 KeyedView::new("connection-url",TextBox::new()
                     .automation_name("Open WebUI server URL").placeholder_text("https://chat.example.org")
                     .is_enabled(idle).text(&draft.address)
-                    .on_text_changed(ctx.callback(move |s| event(id,Action::Address(s))))),
+                    .on_text_changed(ctx.callback(move |s| event(id,Action::Address(address.clone(), s))))),
                 KeyedView::new("key-label",label("Open WebUI API key · Changing the URL clears the key")),
                 KeyedView::new("connection-key",PasswordBox::new()
                     .automation_name("Open WebUI API key").password_reveal_mode(PasswordRevealMode::Hidden)
                     .is_enabled(idle).password(draft.token.as_str())
-                    .on_password_changed(ctx.callback(move |s| event(id,Action::Key(Zeroizing::new(s)))))),
+                    .on_password_changed(ctx.callback(move |s| event(id,Action::Key(key.clone(), Zeroizing::new(s)))))),
                 KeyedView::new("save",Button::new()
                     .is_enabled(idle && missing.is_none())
-                    .on_click(ctx.callback(move |_| event(id,Action::Save)))
+                    .on_click(ctx.callback(move |_| event(id,Action::Save(save.clone()))))
                     .content(if self.choose_provider { "Save and use Open WebUI" } else { "Save Open WebUI connection" })),
             ]);
             if let Some(reason) = missing {

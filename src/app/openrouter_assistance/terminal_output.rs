@@ -11,7 +11,7 @@ pub(super) struct Panel {
     address: String,
     session: String,
     key: Zeroizing<String>,
-    key_ticket: Arc<()>,
+    destination: Arc<()>,
     connection: Option<Arc<Connection>>,
     rows: Vec<Process>,
     preview: Option<Preview>,
@@ -29,9 +29,9 @@ pub enum Edit {
     Close,
     Back,
     Address(String),
-    Session(String),
+    Session(Arc<()>, String),
     Key(Arc<()>, Zeroizing<String>),
-    List,
+    List(Arc<()>),
     Read(usize),
     Text(String),
     Include(bool),
@@ -69,6 +69,13 @@ impl Preview {
     }
 
     fn as_evidence(&self, command: &str) -> Result<String, String> {
+        const TOO_LONG: &str =
+            "Shorten the preview or omit the command to fit the 16 KiB evidence limit.";
+        // Only CRLF normalization can shrink a pasted edit. Bound the work
+        // before revealing invisible characters as the analysis editor does.
+        if self.text.len() > 2 * openrouter::MAX_INPUT {
+            return Err(TOO_LONG.into());
+        }
         let mut result = format!("Open Terminal · {} · untrusted output", self.status);
         if self.truncated {
             result.push_str(" · earlier output omitted");
@@ -78,21 +85,40 @@ impl Preview {
             result.push_str(&display_safe(command));
         }
         result.push_str("\nOutput\n");
-        result.push_str(&self.text);
+        result.push_str(&display_safe(&self.text));
         let result = result.replace("\r\n", "\n").replace('\r', "\n");
         if result.len() > openrouter::MAX_INPUT {
-            return Err(
-                "Shorten the preview or omit the command to fit the 16 KiB evidence limit.".into(),
-            );
+            return Err(TOO_LONG.into());
         }
         Ok(result)
     }
 }
 
 impl Panel {
-    fn change_destination(&mut self) {
-        self.key_ticket = Arc::new(());
+    fn clear_key(&mut self) {
+        self.destination = Arc::new(());
         self.key = Zeroizing::default();
+    }
+
+    fn update_setup(&mut self, edit: Edit) {
+        match edit {
+            Edit::Address(address) if address != self.address => {
+                // Keep the URL input alive while retiring all controls that
+                // could send credentials or a session ID to the old URL.
+                self.clear_key();
+                self.session.clear();
+                self.address = address;
+            }
+            Edit::Session(owner, session) if Arc::ptr_eq(&owner, &self.destination) => {
+                self.session = session;
+            }
+            Edit::Key(owner, key) if Arc::ptr_eq(&owner, &self.destination) => self.key = key,
+            _ => {}
+        }
+    }
+
+    fn can_list(&self, owner: &Arc<()>) -> bool {
+        self.preview.is_none() && Arc::ptr_eq(owner, &self.destination)
     }
 }
 
@@ -122,7 +148,7 @@ impl PageState {
                 panel.connection = Some(connection);
                 panel.rows = rows;
                 panel.preview = None;
-                panel.change_destination();
+                panel.clear_key();
             }
             Change::Loaded(index, output) if index < panel.rows.len() => {
                 panel.preview = Some(Preview::new(index, output));
@@ -158,24 +184,16 @@ impl PageState {
         }
         let setup = panel.connection.is_none();
         match edit {
-            Edit::Back => {
+            Edit::Back if !setup => {
                 if panel.preview.take().is_none() {
                     panel.connection = None;
                     panel.rows.clear();
-                    panel.change_destination();
+                    panel.clear_key();
                 }
                 panel.ticket = Arc::new(());
                 self.status = None;
             }
-            Edit::Address(address) if setup && address != panel.address => {
-                panel.change_destination();
-                panel.address = address;
-            }
-            Edit::Session(session) if setup => panel.session = session,
-            Edit::Key(ticket, value) if setup && Arc::ptr_eq(&ticket, &panel.key_ticket) => {
-                panel.key = value
-            }
-            Edit::List if panel.preview.is_none() => {
+            Edit::List(destination) if panel.can_list(&destination) => {
                 let connection = match &panel.connection {
                     Some(connection) => connection.clone(),
                     None => match Connection::new(&panel.address, &panel.key, panel.session.trim())
@@ -194,6 +212,7 @@ impl PageState {
                     Ok(Outcome::TerminalOutput(Change::Listed(connection, rows)))
                 });
             }
+            other if setup => panel.update_setup(other),
             Edit::Read(index) if panel.preview.is_none() => {
                 let Some(connection) = panel.connection.clone() else {
                     return;
@@ -258,6 +277,63 @@ impl PageState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn changing_the_url_retires_the_session_key_and_queued_list_request() {
+        let mut panel = Panel::default();
+        let first = "https://example.org/first";
+        panel.update_setup(Edit::Address(first.into()));
+        let old = panel.destination.clone();
+        panel.update_setup(Edit::Session(old.clone(), "session-one".into()));
+        panel.update_setup(Edit::Key(old.clone(), Zeroizing::new("key-one".into())));
+        // A redundant change notification must not erase valid edits.
+        panel.update_setup(Edit::Address(first.into()));
+        assert!(panel.can_list(&old));
+        assert_eq!(panel.session, "session-one");
+        assert_eq!(panel.key.as_str(), "key-one");
+
+        panel.update_setup(Edit::Address("https://example.org/second".into()));
+        assert!(!panel.can_list(&old));
+        assert!(panel.session.is_empty() && panel.key.is_empty());
+        let current = panel.destination.clone();
+        panel.update_setup(Edit::Session(current.clone(), "session-two".into()));
+        panel.update_setup(Edit::Key(current.clone(), Zeroizing::new("key-two".into())));
+        panel.update_setup(Edit::Session(old.clone(), "late-session".into()));
+        panel.update_setup(Edit::Key(old.clone(), Zeroizing::new("late-key".into())));
+        assert_eq!(panel.session, "session-two");
+        assert_eq!(panel.key.as_str(), "key-two");
+        assert!(panel.can_list(&current));
+
+        panel.update_setup(Edit::Address(first.into()));
+        assert!(!panel.can_list(&old));
+        assert!(panel.session.is_empty() && panel.key.is_empty());
+    }
+
+    #[test]
+    fn pasted_edits_fit_only_if_the_full_visible_text_fits_the_analysis_editor() {
+        let mut preview = Preview {
+            index: 0,
+            status: "done".into(),
+            truncated: false,
+            text: format!("{}final error", "\u{200b}".repeat(4_000)),
+            include_command: false,
+        };
+        assert!(preview.text.len() < openrouter::MAX_INPUT);
+        assert!(preview.as_evidence("").is_err());
+        preview.text = "\u{200b}\r\nfinal error".into();
+        let visible = preview.as_evidence("").unwrap();
+        assert!(visible.ends_with("\\u{200b}\nfinal error"));
+        preview
+            .text
+            .push_str(&"x".repeat(openrouter::MAX_INPUT - visible.len()));
+        let full = preview.as_evidence("").unwrap();
+        assert_eq!(full.len(), openrouter::MAX_INPUT);
+        let mut page = PageState::default();
+        assert_eq!(page.prepare_text(&full), full.replace('\n', "\r"));
+        assert!(page.status.is_none());
+        preview.text.push('x');
+        assert!(preview.as_evidence("").is_err());
+    }
 
     #[test]
     fn late_output_keeps_the_tail_on_a_character_boundary_and_excludes_the_command() {

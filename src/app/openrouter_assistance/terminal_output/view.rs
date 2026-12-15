@@ -8,20 +8,23 @@ impl Panel {
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         let idle = page.pending.is_none();
-        let button = |label: &str, enabled: bool, edit: fn() -> Edit| {
+        let button = |label: &str, enabled: bool, edit: fn(Arc<()>) -> Edit| {
             let ticket = self.ticket.clone();
+            let destination = self.destination.clone();
             Button::new()
                 .is_enabled(enabled)
-                .on_click(ctx.callback(move |_| event(id, ticket.clone(), edit())))
+                .on_click(
+                    ctx.callback(move |_| event(id, ticket.clone(), edit(destination.clone()))),
+                )
                 .content(label)
         };
         let back = if self.connection.is_some() {
-            button("Back", idle, || Edit::Back)
+            button("Back", idle, |_| Edit::Back)
         } else {
             View::empty()
         };
         let refresh = if self.connection.is_some() && self.preview.is_none() {
-            button("Refresh", idle, || Edit::List)
+            button("Refresh", idle, Edit::List)
         } else {
             View::empty()
         };
@@ -39,7 +42,7 @@ impl Panel {
                         .grid_column(1)
                         .orientation(Orientation::Horizontal)
                         .spacing(8.0)
-                        .children((refresh, back, button("Close", true, || Edit::Close))),
+                        .children((refresh, back, button("Close", true, |_| Edit::Close))),
                 )),
         )];
         if let Some(connection) = &self.connection {
@@ -57,7 +60,8 @@ impl Panel {
             let address = self.ticket.clone();
             let session = self.ticket.clone();
             let key = self.ticket.clone();
-            let owner = self.key_ticket.clone();
+            let session_owner = self.destination.clone();
+            let key_owner = self.destination.clone();
             fields.extend([
                 line("intro", "Browse existing commands and read their output. This connection cannot run commands. Nothing goes to a model until you review and send a request."),
                 line("url-label", "Open Terminal URL · Use HTTPS or HTTP on 127.0.0.1."),
@@ -77,7 +81,9 @@ impl Panel {
                         .placeholder_text("Session ID (optional)")
                         .text(&self.session)
                         .is_enabled(idle)
-                        .on_text_changed(ctx.callback(move |s| event(id, session.clone(), Edit::Session(s)))),
+                        .on_text_changed(ctx.callback(move |s| {
+                            event(id, session.clone(), Edit::Session(session_owner.clone(), s))
+                        })),
                 ),
                 line("key-label", "Open Terminal API key (optional) · Used only for this connection and never saved."),
                 KeyedView::new(
@@ -88,12 +94,12 @@ impl Panel {
                         .password(self.key.as_str())
                         .is_enabled(idle)
                         .on_password_changed(ctx.callback(move |s| {
-                            event(id, key.clone(), Edit::Key(owner.clone(), Zeroizing::new(s)))
+                            event(id, key.clone(), Edit::Key(key_owner.clone(), Zeroizing::new(s)))
                         })),
                 ),
                 KeyedView::new(
                     "list",
-                    button("List commands", idle && !self.address.trim().is_empty(), || Edit::List),
+                    button("List commands", idle && !self.address.trim().is_empty(), Edit::List),
                 ),
             ]);
         } else if let Some(preview) = &self.preview {
@@ -155,7 +161,7 @@ impl Panel {
                 ));
                 fields.push(KeyedView::new(
                     "use",
-                    button("Use as evidence", idle && reason.is_none(), || Edit::Use),
+                    button("Use as evidence", idle && reason.is_none(), |_| Edit::Use),
                 ));
                 if let Some(reason) = reason {
                     fields.push(line("reason", reason));
@@ -170,7 +176,7 @@ impl Panel {
             fields.push(line(
                 "instructions",
                 if self.rows.is_empty() {
-                    "No commands found. Go back to check the server and session ID."
+                    "No commands found. Check the server and session ID. Only runs without an Open WebUI user ID are visible here."
                 } else {
                     "Choose a command to read its latest output. This does not run it again."
                 },

@@ -218,6 +218,11 @@ impl PageState {
                 .on_click(ctx.callback(move |_| event(id, Action::Open(server.clone(), forget))))
                 .content(label)
         };
+        // A different window can rotate or remove the credential without
+        // changing this tab's cached current flag. Allow an explicit reload
+        // without making the user switch providers or retrying a request.
+        let previous = active.server.clone();
+        let reload = "Reload OpenAI connection";
         KeyedView::new(
             "openai-controls",
             StackPanel::new()
@@ -226,6 +231,18 @@ impl PageState {
                 .children((
                     button("Edit OpenAI connection", false),
                     button("Forget OpenAI connection", true),
+                    title_tools::button(reload)
+                        .is_enabled(idle)
+                        .on_click(
+                            ctx.callback(move |_| {
+                                event(id, Action::Choose(Some(previous.clone())))
+                            }),
+                        )
+                        .content(
+                            FontIcon::new()
+                                .glyph("\u{e72c}")
+                                .tooltip_with(title_tools::below(reload)),
+                        ),
                 )),
         )
     }
@@ -348,6 +365,66 @@ mod tests {
         edit.update(Action::Key(owner, Zeroizing::new("previous".into())));
         assert!(edit.key.is_empty());
         assert!(edit.missing().is_some());
+    }
+
+    #[test]
+    fn reloading_a_replaced_connection_preserves_the_draft_but_retires_review_and_old_destinations()
+    {
+        let mut page = PageState::default();
+        let original = server(true, 1);
+        page.use_server(Profile {
+            server: original.clone(),
+            preferred: Some("first".into()),
+        });
+        page.question = "earlier".into();
+        page.switch_away();
+        let earlier = page.sequence;
+        page.evidence = "draft".into();
+        page.question = "current".into();
+        page.review = Some(
+            Review::prepare_via(
+                Task::Explain,
+                Preferences {
+                    model: "first".into(),
+                    require_zdr: false,
+                },
+                page.evidence.clone(),
+                Some(original.clone()),
+            )
+            .unwrap(),
+        );
+        let ticket = page.review.as_ref().unwrap().ticket();
+        assert!(page.can_submit());
+
+        let replacement = server(true, 2);
+        page.direct_outcome(Outcome::Connection(Some(Profile {
+            server: replacement.clone(),
+            preferred: Some("second".into()),
+        })));
+        assert!(page.review.is_none());
+        assert!(page.take_review(&ticket).is_none());
+        assert_eq!(page.evidence, "draft");
+        assert_eq!(page.question, "current");
+        assert_eq!(page.server(), Some(&replacement));
+        assert_eq!(page.selected_model(), "second");
+        assert!(page.can_submit());
+
+        page.resume(earlier);
+        assert_eq!(page.server(), Some(&original));
+        assert!(!page.can_submit());
+    }
+
+    #[test]
+    fn reloading_a_removed_connection_opens_setup_without_router_fallback() {
+        let mut page = PageState::default();
+        page.saved_key = true;
+        let original = server(true, 1);
+        page.use_server(original.clone().into());
+        page.direct_outcome(Outcome::Connection(None));
+        assert!(page.direct.editing());
+        assert_eq!(page.server(), Some(&original));
+        assert!(!page.can_submit());
+        assert!(page.show_settings);
     }
 
     #[test]
