@@ -8,6 +8,7 @@ pub struct Account {
     fingerprint: String,
     pane: Option<ToolPane>,
     read_only: bool,
+    checked_home: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -86,7 +87,7 @@ impl Offer<'_> {
         let missing_key = self.fingerprint.trim().is_empty() && profile_pin.trim().is_empty();
         if self.home.trim().is_empty() {
             return account
-                .is_some_and(|login| login.connected() && login.accepts(self.fingerprint))
+                .is_some_and(|login| login.can_fill_home() && login.accepts(self.fingerprint))
                 || missing_key;
         }
         missing_key && account.is_some()
@@ -102,7 +103,7 @@ impl Offer<'_> {
     ) -> Option<KeyedView> {
         let next = !self.bundle.trim().is_empty() && self.needs_login(&draft.fingerprint, account);
         let login = account.and_then(|login| login.offer(&self, id, ctx));
-        let verify = if account.is_some_and(Account::connected) {
+        let verify = if account.is_some_and(Account::can_fill_home) {
             None
         } else {
             self.section.check_button(draft, id, ctx)
@@ -136,6 +137,10 @@ impl Account {
         self.pane.is_some()
     }
 
+    fn can_fill_home(&self) -> bool {
+        self.connected() || self.checked_home.is_some()
+    }
+
     pub(in crate::app) fn matching_pane(&self, key: &str) -> Option<ToolPane> {
         self.pane.filter(|_| !self.read_only && self.accepts(key))
     }
@@ -163,13 +168,19 @@ impl Account {
         id: TabId,
         ctx: &ViewContext<TerminalApp>,
     ) -> Option<KeyedView> {
-        let home = self.pane.is_some() && fields.home.trim().is_empty();
+        let home = self.can_fill_home() && fields.home.trim().is_empty();
         if !home && !fields.fingerprint.trim().is_empty() {
             return None;
         }
         let offered = self.clone();
         let section = fields.section;
         let label = match (section, home) {
+            (Section::Dotfiles, true) if self.checked_home.is_some() => {
+                "Reuse verified SSH account"
+            }
+            (Section::Tools, true) if self.checked_home.is_some() => {
+                "Reuse verified SSH account for tools"
+            }
             (Section::Dotfiles, true) => "Use connected SSH account",
             (Section::Dotfiles, false) => "Use verified host key",
             (Section::Tools, true) => "Use connected SSH account for tools",
@@ -186,6 +197,7 @@ impl Account {
                 .text(if !matches {
                     "The entered host key differs from this connection. Check the server identity before continuing."
                 } else if fields.looking_up { "Reading the SFTP home…" }
+                else if home && self.checked_home.is_some() { "Fill the key and SFTP home from the account check in this draft. No additional login or file changes." }
                 else if home { "Use this login’s server key and SFTP home to check where sync will write. This step changes no files." }
                 else { "Use the verified key to restrict sync to this SSH server. This step changes no files." })
                 .text_wrapping(TextWrapping::Wrap),
@@ -274,8 +286,11 @@ impl CheckedHome {
         *fields.fingerprint = key;
         match self.home {
             Ok(home) => {
-                *fields.home = home;
+                fields.home.clone_from(&home);
                 *fields.feedback = None;
+                if let Some(Ok(verified)) = &mut draft.test.result {
+                    verified.sftp_home = Some(home);
+                }
             }
             Err(error) => {
                 *fields.feedback = Some(format!(
@@ -356,6 +371,7 @@ impl TerminalApp {
                 fingerprint,
                 pane: Some(pane),
                 read_only: live.read_only.get(),
+                checked_home: None,
             };
             if matched
                 .as_ref()
@@ -372,7 +388,8 @@ impl TerminalApp {
         {
             return matched;
         }
-        let peer = &draft.test.result.as_ref()?.as_ref().ok()?.route.destination;
+        let verified = draft.test.result.as_ref()?.as_ref().ok()?;
+        let peer = &verified.route.destination;
         if peer.host_key_alias != alias {
             return None;
         }
@@ -385,6 +402,7 @@ impl TerminalApp {
             fingerprint,
             pane: None,
             read_only: false,
+            checked_home: verified.sftp_home.clone().filter(|_| source.is_none()),
         })
     }
 
@@ -442,6 +460,11 @@ impl TerminalApp {
         *fields.feedback = None;
         *fields.issue = None;
         fields.fingerprint.clone_from(&offered.fingerprint);
+        if fields.home.trim().is_empty()
+            && let Some(home) = &offered.checked_home
+        {
+            fields.home.clone_from(home);
+        }
         let input = input.filter(|_| fields.home.trim().is_empty());
         let ticket = Arc::new(());
         *fields.lookup = input.as_ref().map(|_| ticket.clone());
@@ -544,6 +567,7 @@ mod tests {
     #[test]
     fn sync_guides_only_missing_fields_the_login_can_supply() {
         let mut login = Account {
+            checked_home: None,
             fingerprint: "key".into(),
             pane: Some(ToolPane {
                 pane: 1,
@@ -576,6 +600,15 @@ mod tests {
             };
             fields.home = "";
             assert!(!fields.needs_login("", Some(&tested)));
+            let checked = Account {
+                checked_home: Some("/home/test".into()),
+                ..tested
+            };
+            assert!(fields.needs_login("", Some(&checked)));
+            assert!(!checked.connected());
+            assert!(checked.matching_pane("key").is_none());
+            fields.fingerprint = "wrong";
+            assert!(!fields.needs_login("", Some(&checked)));
             login.read_only = true;
         }
     }
@@ -591,6 +624,7 @@ mod tests {
         };
         draft.dotfiles.expanded = true;
         draft.test.result = Some(Ok(crate::app::profile_test::Verified {
+            sftp_home: None,
             route: Arc::new(w11term::ssh::VerifiedSshRoute {
                 destination: w11term::ssh::VerifiedSshPeer {
                     host: draft.host.clone(),
@@ -656,8 +690,22 @@ mod tests {
         .fill(&mut draft);
         assert_eq!(draft.dotfiles.home, "/home/operator");
         assert!(draft.dotfiles.error.is_none());
+        assert_eq!(
+            draft
+                .test
+                .result
+                .as_ref()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .sftp_home
+                .as_deref(),
+            Some("/home/operator")
+        );
         assert!(draft.dotfiles.approval().is_none());
         assert!(draft.tool_bundle.approval().is_none());
+        draft.clear_feedback();
+        assert!(draft.test.result.is_none());
     }
 
     #[test]
@@ -682,6 +730,7 @@ mod tests {
     #[test]
     fn never_replace_a_different_user_entered_host_key() {
         let account = Account {
+            checked_home: None,
             fingerprint: "key-A".into(),
             pane: None,
             read_only: false,
@@ -695,6 +744,7 @@ mod tests {
     #[test]
     fn connected_review_can_fill_blanks_but_needs_a_live_pane_and_valid_edits() {
         let mut account = Account {
+            checked_home: None,
             fingerprint: "key-A".into(),
             pane: None,
             read_only: false,
@@ -724,6 +774,7 @@ mod tests {
     #[test]
     fn review_prefers_writable_logins_without_retargeting_history() {
         let first = Account {
+            checked_home: None,
             fingerprint: "key-A".into(),
             pane: Some(ToolPane {
                 pane: 1,
@@ -753,6 +804,7 @@ mod tests {
     fn tool_home_lookup_requires_the_same_request_and_ssh_generation() {
         let mut draft = ProfileDraft::default();
         let account = |generation| Account {
+            checked_home: None,
             fingerprint: "key-A".into(),
             read_only: false,
             pane: Some(ToolPane {

@@ -536,6 +536,21 @@ try {
             (Get-DraftValue 'Remote SFTP home') -ceq '/home/edited' -and
             (Get-DraftValue 'Dotfiles bundle') -ceq ''
     }
+    Set-NativeExpansion 'SSH dotfiles' $false
+    Set-NativeExpansion 'SSH tools' $true
+    $reuse = 'Reuse verified SSH account for tools'
+    $null = Wait-Until 'the checked home is offered for tools without editing the other section' {
+        (Find-Element $reuse $button) -and !(Find-Element 'Verify SSH account and home for tools' $button) -and
+            (Get-DraftValue 'Tool bundle SFTP home') -ceq '' -and
+            (Get-DraftValue 'Tool bundle host-key fingerprint') -ceq ''
+    }
+    Click $reuse
+    $null = Wait-Until 'reusing the checked login fills both tool fields and keeps sync off' {
+        $disable = Find-Element 'Disable tool sync' $button
+        $disable -and !$disable.Current.IsEnabled -and !(Find-Element $reuse $button) -and
+            (Get-DraftValue 'Tool bundle host-key fingerprint') -ceq $peer.host_key -and
+            (Get-DraftValue 'Tool bundle SFTP home') -ceq '/home/edited'
+    }
     if ([IO.File]::ReadAllText($profiles) -cne $original -or @((Control @('list')).sessions).Count -ne $sessions) {
         throw 'Verifying the SSH account changed the profile catalog or opened a terminal'
     }

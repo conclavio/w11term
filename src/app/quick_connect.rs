@@ -891,6 +891,7 @@ mod tests {
             initial_algorithms: None,
         };
         let report = profile_test::Verified {
+            sftp_home: None,
             route: Arc::new(VerifiedSshRoute {
                 destination: peer.clone(),
                 jump_hosts: vec![],

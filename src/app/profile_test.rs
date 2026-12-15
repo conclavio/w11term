@@ -10,6 +10,9 @@ use w11term::ssh::{ConnectionProgress, ConnectionStep, Event, VerifiedSshRoute};
 pub struct Verified {
     pub(super) route: Arc<VerifiedSshRoute>,
     pub(super) timings: String,
+    // Only the account check explicitly requests SFTP. This follows the
+    // verified login's lifetime and is never written to profile storage.
+    pub(super) sftp_home: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -427,6 +430,7 @@ impl TerminalApp {
                 Ok((Ok((route, checked)), finished)) => (Ok(Verified {
                     route,
                     timings: setup_times(&steps, finished),
+                    sftp_home: None,
                 }), checked),
                 Ok((Err(error), finished)) => (Err(failure(error, &steps, finished)), None),
                 Err(error) => (Err(Failed { message: format!("{error:#}"), timings: None }), None),
@@ -605,6 +609,7 @@ mod tests {
         });
         let route = Verified {
             route,
+            sftp_home: None,
             timings: "SSH setup".into(),
         };
         draft.test.finish(&old_token, Ok(route.clone()));
