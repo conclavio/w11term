@@ -4,6 +4,7 @@ use super::*;
 use filtered::Filtered;
 
 mod filtered;
+mod keys;
 #[cfg(test)]
 mod tests;
 mod view;
@@ -220,6 +221,7 @@ impl Read {
 }
 
 struct Reader {
+    keys: keys::Bindings,
     source: Arc<Source>,
     page: Page,
     // Keep the previous unfiltered position when narrowing a search.
@@ -237,6 +239,7 @@ struct Reader {
 }
 
 enum Edit {
+    Shortcut(keys::Action),
     Filter(String),
     Regex(bool),
     MatchCase(bool),
@@ -253,6 +256,7 @@ enum Edit {
 impl Reader {
     fn new(source: Arc<Source>) -> Self {
         Self {
+            keys: keys::Bindings::default(),
             page: Page {
                 first: source.first,
                 rows: source.rows.clone(),
@@ -446,6 +450,14 @@ impl Component for Reader {
     }
 
     fn update(&mut self, edit: Edit, ctx: &ComponentContext<Self>) {
+        let edit = if let Edit::Shortcut(action) = edit {
+            let Some(command) = self.shortcut(action) else {
+                return;
+            };
+            command
+        } else {
+            edit
+        };
         match edit {
             Edit::Filter(text) if self.query.text != text => {
                 self.query.text = text;

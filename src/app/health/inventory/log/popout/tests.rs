@@ -118,6 +118,36 @@ fn editing_a_pending_time_jump_cancels_it_and_ignores_its_late_reply() {
 }
 
 #[test]
+fn reader_keys_wrap_at_match_boundaries_and_back_out_one_step_at_a_time() {
+    use keys::Action::*;
+    let mut reader = open(&document(0));
+    assert!(reader.shortcut(Next).is_none());
+    assert!(reader.shortcut(Jump).is_none());
+    assert!(reader.shortcut(Escape).is_none());
+    reader.set_destination("27".into());
+    assert!(matches!(reader.shortcut(Jump), Some(Edit::Jump)));
+    reader.query.text = "hit".into();
+    let search = Read::Search(reader.query.clone());
+    complete(&mut reader, search);
+    assert!(matches!(reader.shortcut(Next), Some(Edit::ToggleContext)));
+    let open = reader.toggle_context().unwrap();
+    complete(&mut reader, open);
+    assert!(matches!(reader.shortcut(Previous), Some(Edit::Page(49))));
+    let last = reader.navigate(49).unwrap();
+    complete(&mut reader, last);
+    assert!(matches!(reader.shortcut(Next), Some(Edit::Page(0))));
+    assert!(matches!(reader.shortcut(Previous), Some(Edit::Page(48))));
+    assert!(matches!(reader.shortcut(Escape), Some(Edit::ToggleContext)));
+    let back = reader.toggle_context().unwrap();
+    complete(&mut reader, back);
+    assert!(matches!(reader.shortcut(Escape), Some(Edit::Filter(v)) if v.is_empty()));
+    reader.begin(true);
+    assert!(reader.shortcut(Jump).is_none());
+    assert!(reader.shortcut(Next).is_none());
+    assert!(matches!(reader.shortcut(Escape), Some(Edit::Destination(v)) if v.is_empty()));
+}
+
+#[test]
 fn context_keeps_the_original_result_page_and_the_unfiltered_position() {
     let mut reader = open(&document(400));
     assert!(reader.toggle_context().is_none());

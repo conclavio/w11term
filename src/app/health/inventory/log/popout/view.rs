@@ -145,13 +145,13 @@ impl Reader {
                     (
                         "Back to matches",
                         "Back to matches",
-                        "Return to the filtered page",
+                        "Return to the filtered page (Esc)",
                     )
                 } else {
                     (
                         "Show match context",
                         "Show context",
-                        "Read around the first match on this page",
+                        "Read around the first match on this page (F3)",
                     )
                 };
                 Button::new()
@@ -205,8 +205,9 @@ impl Reader {
             .column_spacing(14.0)
             .children((
                 TextBox::new()
+                    .element_ref(&self.keys.filter)
                     .automation_name("Filter log snapshot")
-                    .placeholder_text("Filter all lines…")
+                    .placeholder_text("Filter all lines… (Ctrl+F)")
                     .text(&self.query.text)
                     .min_width(0.0)
                     .on_text_changed(ctx.callback(Edit::Filter)),
@@ -296,13 +297,14 @@ impl Reader {
                     .spacing(6.0)
                     .children((
                         TextBox::new()
+                            .element_ref(&self.keys.destination)
                             .automation_name("Log line number or timestamp")
-                            .placeholder_text("Line or timestamp")
+                            .placeholder_text("Line or time (Ctrl+G)")
                             .min_width(0.0)
                             .width(192.0)
                             .text(&self.jump)
                             .on_text_changed(ctx.callback(Edit::Destination))
-                            .tooltip_with(title_tools::below("Enter a line number, Windows local time (YYYY-MM-DD HH:MM), or a timestamp with an offset")),
+                            .tooltip_with(title_tools::below("Enter a line number, Windows local time (YYYY-MM-DD HH:MM), or a timestamp with an offset. Ctrl+Enter jumps.")),
                         Button::new()
                             .is_enabled(self.pending.is_none() && !self.jump.trim().is_empty())
                             .on_click(ctx.callback(|_| Edit::Jump))
@@ -328,6 +330,7 @@ impl Reader {
             .padding(14.0)
             .content(
                 Grid::new()
+                    .key_accelerators(self.keys.accelerators(ctx))
                     .rows([
                         GridLength::Auto,
                         GridLength::Auto,

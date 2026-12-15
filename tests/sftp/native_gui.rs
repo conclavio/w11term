@@ -11158,6 +11158,13 @@ async fn native_ssh_health_log_export_freezes_the_displayed_capture() {
 }
 
 #[test]
+#[ignore = "uses keyboard shortcuts in a detached Health log on an isolated offline fixture"]
+fn native_log_reader_shortcuts_work_without_a_terminal() {
+    let state = tempfile::tempdir().unwrap();
+    drive_gui("ssh-log-reader-shortcuts-ui.ps1", state.path());
+}
+
+#[test]
 #[ignore = "opens an exported SSH log from the CLI, picker, and recent Diagnostics without a terminal"]
 fn native_saved_ssh_log_snapshot_opens_and_searches_offline() {
     let state = tempfile::tempdir().unwrap();
