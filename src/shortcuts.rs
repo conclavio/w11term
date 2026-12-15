@@ -322,7 +322,7 @@ pub const BINDINGS: &[Binding] = &[
     Binding::new(
         ApplyWorkspaceLayout,
         "apply_workspace_layout",
-        "Apply saved pane layout…",
+        "Apply pane layout…",
         0,
         Mods::NONE,
     ),

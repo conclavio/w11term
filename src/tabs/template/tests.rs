@@ -108,6 +108,52 @@ fn template_uses_live_traversal_order_preserves_focus_and_is_one_exact_undo_step
 }
 
 #[test]
+fn borrowing_an_open_split_changes_only_the_target_and_undoes_in_one_step() {
+    let mut tabs = Tabs::default();
+    let source = tabs.insert("top");
+    let lower = tabs.split(source, "bottom left", Axis::Rows).unwrap();
+    let right = tabs.split(lower, "bottom right", Axis::Columns).unwrap();
+    assert!(tabs.set_ratio(&[], 0.625));
+    assert!(tabs.set_ratio(&[true], 0.375));
+    let original = tabs.group_layout(source).unwrap().clone();
+    let revision = tabs.layout_revision(source).unwrap();
+    assert!(tabs.toggle_zoom());
+
+    let a = tabs.insert("SSH");
+    let b = tabs.split(a, "PowerShell", Axis::Columns).unwrap();
+    let c = tabs.split(a, "logs", Axis::Rows).unwrap();
+    tabs.select(b);
+    let before = tabs.pane_balance().unwrap();
+    let dividers = SavedDividers::from_live(tabs.group_layout(source).unwrap()).unwrap();
+    let same = split(
+        Axis::Rows,
+        0.625,
+        leaf(7),
+        split(Axis::Columns, 0.375, leaf(3), leaf(8)),
+    );
+    assert_eq!(dividers, SavedDividers::from_saved(&same).unwrap());
+    let template = before.bind_dividers(&dividers).unwrap();
+    assert_eq!(template.layout().leaves(), [a, c, b]);
+    assert_eq!(
+        SavedDividers::from_live(template.layout()).unwrap(),
+        dividers
+    );
+    assert!(tabs.balance_panes(template.measure(9.0, roomy).unwrap()));
+    assert_eq!(tabs.active_id(), Some(b));
+    assert_eq!(tabs.active_layout(), Some(template.layout()));
+    assert_eq!(tabs.group_layout(source), Some(&original));
+    assert_eq!(tabs.group_focus(source), Some(right));
+    assert!(tabs.group_zoomed(source));
+    assert_eq!(tabs.layout_revision(source), Some(revision));
+
+    let undo = tabs.pane_restore(LayoutDirection::Undo).unwrap();
+    assert!(tabs.balance_panes(undo.measure(9.0, roomy).unwrap()));
+    assert_eq!(tabs.pane_balance(), Some(before));
+    assert!(tabs.pane_restore(LayoutDirection::Undo).is_none());
+    assert_eq!(tabs.layout_revision(source), Some(revision));
+}
+
+#[test]
 fn dispatch_snapshot_can_rebind_only_to_the_same_pane_count() {
     fn assert_dispatch<T: Send + 'static>() {}
     assert_dispatch::<SavedDividers>();
@@ -156,6 +202,11 @@ fn snapshot_limits_pane_count_even_in_a_shallow_tree() {
     assert!(SavedDividers::from_saved(&leaf(1)).is_none());
     assert!(SavedDividers::from_saved(&balanced(1, MAX_WORKSPACE_PANES)).is_some());
     assert!(SavedDividers::from_saved(&balanced(1, MAX_WORKSPACE_PANES + 1)).is_none());
+    let ids: Vec<_> = (1..=MAX_WORKSPACE_PANES as u64 + 1).collect();
+    let full = Arrangement::Grid.layout(&ids[..MAX_WORKSPACE_PANES]);
+    assert!(SavedDividers::from_live(&Layout::Leaf(1)).is_none());
+    assert!(SavedDividers::from_live(&full).is_some());
+    assert!(SavedDividers::from_live(&Arrangement::Grid.layout(&ids)).is_none());
 }
 
 #[test]
@@ -169,6 +220,13 @@ fn reject_wrong_counts_bad_weights_and_excessive_depth() {
     for ratio in [0.0, 1.0, -0.1, f64::NAN, f64::INFINITY] {
         let bad = split(Axis::Columns, ratio, leaf(1), leaf(2));
         assert!(current.saved_template(&bad).is_none());
+        let bad = Layout::Split {
+            axis: Axis::Rows,
+            ratio,
+            first: Box::new(Layout::Leaf(1)),
+            second: Box::new(Layout::Leaf(2)),
+        };
+        assert!(SavedDividers::from_live(&bad).is_none());
     }
     for depth in 2..=MAX_DEPTH + 1 {
         tree = split(Axis::Rows, 0.5, tree, leaf(depth as u64 + 1));
@@ -176,6 +234,10 @@ fn reject_wrong_counts_bad_weights_and_excessive_depth() {
         tabs.split(a, (), Axis::Rows).unwrap();
         let offer = tabs.pane_balance().unwrap();
         assert_eq!(offer.saved_template(&tree).is_some(), depth <= MAX_DEPTH);
+        assert_eq!(
+            SavedDividers::from_live(offer.layout()).is_some(),
+            depth <= MAX_DEPTH
+        );
     }
 }
 

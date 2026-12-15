@@ -1431,7 +1431,7 @@ fn tab_menu_message(label: String) -> Message {
         "Zoom pane" | "Restore panes" => Message::ZoomPane,
         "Rotate split" => Message::Shortcut(Shortcut::RotateSplit),
         "Balance panes" => Message::Shortcut(Shortcut::BalancePanes),
-        "Apply saved pane layout…" => Message::Shortcut(Shortcut::ApplyWorkspaceLayout),
+        "Apply pane layout…" => Message::Shortcut(Shortcut::ApplyWorkspaceLayout),
         "Undo pane layout" => Message::Shortcut(Shortcut::UndoPaneLayout),
         "Redo pane layout" => Message::Shortcut(Shortcut::RedoPaneLayout),
         "Arrange panes in a grid" => Message::Shortcut(Shortcut::ArrangePanes(Arrangement::Grid)),

@@ -6,8 +6,8 @@ $ErrorActionPreference = 'Stop'
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
 $profiles = Join-Path $State 'profiles.json'
-$command = 'Apply saved pane layout' + [char]0x2026
-$editor = 'Search saved pane layouts'
+$command = 'Apply pane layout' + [char]0x2026
+$editor = 'Search open tabs and saved layouts'
 
 function Send-Bytes([long]$Pane, [string]$Text) {
     $bytes = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Text))
@@ -22,26 +22,29 @@ function Shell-Identity([long]$Pane, [string]$Tag, [switch]$Init) {
     if (!$match.Success -or $match.Groups[1].Value -cne $match.Groups[2].Value) { throw "PowerShell state lost for $Tag" }
     $match.Groups[1].Value
 }
-function New-LocalSplit([long]$Pane) {
-    $id = (Control @('split-pane','--pane',"$Pane",'--profile','Palette PowerShell','--axis','columns','--activate')).pane
+function New-LocalSplit([long]$Pane, [string]$Axis = 'columns') {
+    $id = (Control @('split-pane','--pane',"$Pane",'--profile','Palette PowerShell','--axis',$Axis,'--activate')).pane
     $null = Control @('wait-for-text','--pane',"$id",'--timeout','15','PS ')
     $id
 }
-function Find-Template {
-    $field = Wait-PickerEditor $editor 'saved layout picker'
-    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('Benchlight')
+function Wait-Template([string]$Pattern, [bool]$Enabled) {
     $buttons = [System.Windows.Automation.PropertyCondition]::new(
         [System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
-    $null = Wait-Until 'one matching three-pane tab from Benchlight' {
+    $null = Wait-Until "one matching layout '$Pattern' (enabled=$Enabled)" {
         try {
             $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
             $rows = @($root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $buttons) |
-                Where-Object { $_.Current.Name -match '^(Benchlight|Alternate)' -and $_.Current.IsEnabled })
-            $rows.Count -eq 1 -and $rows[0].Current.Name -like 'Benchlight*Cutover*'
+                Where-Object { $_.Current.Name -match '^(Benchlight|Alternate|Open . Tab )' })
+            $rows.Count -eq 1 -and $rows[0].Current.Name -like $Pattern -and $rows[0].Current.IsEnabled -eq $Enabled
         } catch {
             if (!(Test-RetiredNativeProvider $_)) { throw }
         }
     }
+}
+function Find-Template([string]$Query = 'Benchlight', [string]$Pattern = 'Benchlight*Cutover*') {
+    $field = Wait-PickerEditor $editor 'pane layout picker'
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($Query)
+    Wait-Template $Pattern $true
 }
 function Get-Split { Control @('get-tab-layout','--pane',"$ssh") }
 function Assert-SameSplit($Expected, [string]$Reason) {
@@ -65,12 +68,12 @@ function Invoke-SavedLayout($Prior, [bool]$Changed) {
     $reply.layout_revision
 }
 function Get-LivePanes {
-    $p = @((Control @('list')).sessions | Sort-Object id)
+    $p = @((Control @('list')).sessions | Where-Object { $_.tab_id -ne $sourceTab } | Sort-Object id)
     if ($p.Count -eq 3 -and ($p.id -join ',') -eq "$ssh,$mid,$right" -and $p[2].active -and
         @($p.tab_id | Select-Object -Unique).Count -eq 1 -and
         @($p | Where-Object { !$_.visible -or $_.connection_generation -lt 1 }).Count -eq 0) { $p }
 }
-function Assert-LivePanes([switch]$Original) {
+function Assert-LivePanes([switch]$Original, [double]$Top = 0.625, [double]$Left = 0.375) {
     $null = Wait-Until 'original sessions, focus and measured PTY dimensions' {
         $p = @(Get-LivePanes)
         if ($p.Count -ne 3) { return $false }
@@ -83,19 +86,19 @@ function Assert-LivePanes([switch]$Original) {
             if ($Original -and ($old.cols -ne $new.cols -or $old.rows -ne $new.rows)) { return $false }
         }
         if ($Original) { return $true }
-        # The two upper panes split the width 3:5. The bottom shell spans
-        # the full width. Allow for the new divider and per-pane chrome.
+        # The bottom shell spans the full width. Allow for the new divider and per-pane chrome.
         $p[0].rows -eq $p[1].rows -and $p[0].rows -gt $p[2].rows -and
             [Math]::Abs($p[0].rows + $p[2].rows + $cost.Rows - $full.rows) -le 2 -and
-            [Math]::Abs($p[0].rows - 0.625 * $full.rows) -le 3 -and
+            [Math]::Abs($p[0].rows - $Top * $full.rows) -le 3 -and
             [Math]::Abs($p[0].cols + $p[1].cols + $cost.Columns - $full.cols) -le 2 -and
-            [Math]::Abs($p[0].cols - 0.375 * $full.cols) -le 3 -and
+            [Math]::Abs($p[0].cols - $Left * $full.cols) -le 3 -and
             [Math]::Abs($p[2].cols - $full.cols) -le 1
     }
 }
 
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh','--cols','177','--rows','35') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
+    $sourceTab = $null
     $window = Wait-InputWindow
     $null = Wait-Until 'fixture control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
     $ssh = (Control @('list')).sessions[0].id
@@ -182,6 +185,64 @@ try {
         !$final.can_redo -or $final.focused_pane -ne $right -or ($final.layout | ConvertTo-Json -Compress) -cne $tree) {
         throw 'Undo of the control command did not restore the original layout in one step'
     }
+
+    # Give a second, unsaved tab a split that neither workspace contains.
+    # Its top-right pane has focus. The destination must keep its bottom pane focused.
+    $source = (Control @('open','--profile','Palette PowerShell','--activate')).pane
+    $null = Control @('wait-for-text','--pane',"$source",'--timeout','15','PS ')
+    $bottom = New-LocalSplit $source 'rows'
+    $upper = New-LocalSplit $source
+    $sourcePid = Shell-Identity $upper sourceBefore -Init
+    $divider = Control @('resize-split','--pane',"$source",'--target-pane',"$bottom",'--percent','59')
+    $sourceTab = $divider.tab_id
+    $null = Control @('rename-tab','--window',"$($divider.window_id)",'--tab',"$sourceTab",'--name','Canary')
+    $null = Control @('focus-pane','--pane',"$right")
+    Assert-LivePanes -Original
+    $hidden = Control @('get-tab-layout','--pane',"$source")
+    if ($hidden.selected -or $hidden.focused_pane -ne $upper -or $hidden.layout[0].ratio -ne 0.59) {
+        throw 'The source split did not retain its focus and geometry'
+    }
+
+    $pattern = 'Open * Tab 2 * Canary*'
+    Run-Palette $command
+    Find-Template '^open Canary' $pattern
+    Press-Key 13
+    $null = Wait-Until 'Enter applies the open tab layout' { !(Find-Element $editor) }
+    Assert-LivePanes -Top 0.59 -Left 0.5
+    $copied = Get-Split
+    $nodes = $copied.layout
+    $outer = $nodes[0]
+    $inner = $nodes[$outer.first]
+    $order = @($nodes[$inner.first].pane, $nodes[$inner.second].pane, $nodes[$outer.second].pane)
+    if (!$copied.can_undo -or $copied.can_redo -or $copied.focused_pane -ne $right -or
+        $outer.axis -cne 'rows' -or $outer.ratio -ne 0.59 -or $inner.axis -cne 'columns' -or
+        $inner.ratio -ne 0.5 -or ($order -join ',') -ne "$ssh,$mid,$right") {
+        throw 'Copying a live split changed divider proportions, pane order or focus'
+    }
+    if ((Shell-Identity $mid midOpen) -cne $firstPid -or (Shell-Identity $right rightOpen) -cne $secondPid -or
+        (Shell-Identity $upper sourceAfter) -cne $sourcePid) {
+        throw 'Copying an open layout restarted a shell'
+    }
+    Run-Palette 'Undo pane layout'
+    Assert-LivePanes -Original
+    $reverted = Get-Split
+    if (!$reverted.can_redo -or ($reverted.layout | ConvertTo-Json -Compress) -cne $tree) {
+        throw 'Copying an open layout took more than one undo step'
+    }
+    $after = Control @('get-tab-layout','--pane',"$source")
+    if (($hidden | ConvertTo-Json -Depth 5 -Compress) -cne ($after | ConvertTo-Json -Depth 5 -Compress)) {
+        throw 'Copy or undo changed the hidden source tab'
+    }
+
+    # Invalidate the selected result while the picker owns keyboard focus.
+    Run-Palette $command
+    Find-Template '^open Canary' $pattern
+    $null = Control @('close-pane','--pane',"$bottom")
+    Wait-Template $pattern $false
+    Press-Key 13
+    Press-Key 27
+    $null = Wait-Until 'Esc closes the stale picker' { !(Find-Element $editor) }
+    Assert-SameSplit $reverted 'Enter on a stale open layout'
     Send-Bytes $ssh ([Environment]::NewLine + 'layout-undone')
     $null = Control @('wait-for-text','--pane',"$ssh",'--timeout','15','layout-undone')
     Wait-Focus $right

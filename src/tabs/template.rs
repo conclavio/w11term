@@ -1,12 +1,11 @@
-//! Borrow the geometry of a saved tab without retaining any launch recipes.
+//! Borrow divider geometry from a saved or open tab without copying its panes.
 use super::*;
 use crate::workspace::{MAX_DEPTH, MAX_WORKSPACE_PANES, SavedLayout};
 
 #[cfg(test)]
 mod tests;
 
-/// A snapshot that can cross from the workspace reader to the UI. The
-/// pre-order sequence encodes geometry only, with no stored pane identities.
+/// A pre-order snapshot of divider geometry, with no pane identities or recipes.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SavedDividers(Arc<[Node]>);
 
@@ -18,29 +17,47 @@ enum Node {
 
 impl SavedDividers {
     pub fn from_saved(saved: &SavedLayout) -> Option<Self> {
+        Self::capture(saved, |node| match node {
+            SavedLayout::Leaf(_) => None,
+            SavedLayout::Split {
+                axis,
+                ratio,
+                first,
+                second,
+            } => Some((*axis, *ratio, first.as_ref(), second.as_ref())),
+        })
+    }
+
+    pub fn from_live(layout: &Layout) -> Option<Self> {
+        Self::capture(layout, |node| match node {
+            Layout::Leaf(_) => None,
+            Layout::Split {
+                axis,
+                ratio,
+                first,
+                second,
+            } => Some((*axis, *ratio, first.as_ref(), second.as_ref())),
+        })
+    }
+
+    fn capture<T>(root: &T, split: impl Fn(&T) -> Option<(Axis, f64, &T, &T)>) -> Option<Self> {
         // A binary split tree with N panes has N - 1 dividers.
         let mut nodes = Vec::new();
-        let mut pending = vec![(saved, 0)];
+        let mut pending = vec![(root, 0)];
         while let Some((node, depth)) = pending.pop() {
             if depth > MAX_DEPTH || nodes.len() >= 2 * MAX_WORKSPACE_PANES - 1 {
                 return None;
             }
-            nodes.push(match node {
-                SavedLayout::Leaf(_) => Node::Pane,
-                SavedLayout::Split {
-                    axis,
-                    ratio,
-                    first,
-                    second,
-                } => {
-                    if !(*ratio > 0.0 && *ratio < 1.0) {
-                        return None;
-                    }
-                    pending.push((second, depth + 1));
-                    pending.push((first, depth + 1));
-                    Node::Split(*axis, *ratio)
+            if let Some((axis, ratio, first, second)) = split(node) {
+                if !(ratio > 0.0 && ratio < 1.0) {
+                    return None;
                 }
-            });
+                pending.push((second, depth + 1));
+                pending.push((first, depth + 1));
+                nodes.push(Node::Split(axis, ratio));
+            } else {
+                nodes.push(Node::Pane);
+            }
         }
         (nodes.len() > 1).then(|| Self(nodes.into()))
     }
