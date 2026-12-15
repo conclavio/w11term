@@ -2808,8 +2808,26 @@ async fn history_shell_setup(script: &str) {
     )
     .unwrap();
     let review_tools = script == "unsaved-ssh-setup-ui.ps1";
+    let shell = DotfileShell::Bash;
+    let mut expected = DotfileBundle::shell_integration(shell).unwrap();
+    let starter = expected.content_version(shell).unwrap();
     if review_tools {
         super::utilities::probe_response(remote.path(), "aarch64", "/", "/usr/bin");
+        // An active version exists but its startup hooks are missing. The
+        // starter must keep both fragments and propose the missing hooks.
+        fs::write(remote.path().join("posix-rename-version"), "1").unwrap();
+        let store = remote.path().join(".config/w11term/dotfiles");
+        let hook = expected.bash.take().unwrap();
+        expected.environment = Some("export KEEP_ENV=1\n".into());
+        expected.bash = Some("PS1='keep> '\n".into());
+        let id = expected.content_version(shell).unwrap();
+        let old = store.join(format!("bash-{id}"));
+        fs::create_dir_all(&old).unwrap();
+        let [environment, prompt] = expected.normalized_fragments(shell).unwrap();
+        fs::write(old.join("environment.sh"), environment).unwrap();
+        fs::write(old.join("prompt.sh"), &prompt).unwrap();
+        fs::write(store.join("bash-current"), format!("{id}\n")).unwrap();
+        expected.bash = Some(format!("{prompt}{hook}"));
     } else if script == "command-history-setup-ui.ps1" {
         fs::write(remote.path().join("hold-shell-output"), []).unwrap();
         fs::write(
@@ -2850,10 +2868,11 @@ async fn history_shell_setup(script: &str) {
     let local = state
         .path()
         .join("shell-integration")
-        .join(format!("bash-{id}.json"));
+        .join(format!("bash-{starter}.json"));
     let bundle = DotfileBundle::load(&local).unwrap();
-    bundle.verify_version(DotfileShell::Bash, id).unwrap();
-    let [environment, prompt] = bundle.normalized_fragments(DotfileShell::Bash).unwrap();
+    assert_eq!(bundle, DotfileBundle::shell_integration(shell).unwrap());
+    expected.verify_version(shell, id).unwrap();
+    let [environment, prompt] = expected.normalized_fragments(shell).unwrap();
     let version = store.join(format!("bash-{id}"));
     assert_eq!(
         fs::read_to_string(version.join("environment.sh")).unwrap(),

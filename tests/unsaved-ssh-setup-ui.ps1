@@ -10,6 +10,9 @@ $original = [IO.File]::ReadAllText($profiles)
 $account = ($original | ConvertFrom-Json).profiles.'palette-ssh'
 $endpoint = "$($account.user)@$($account.host):$($account.port)"
 $peer = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
+$store = Join-Path $peer '.config/w11term/dotfiles'
+$selector = Join-Path $store 'bash-current'
+$previous = [IO.File]::ReadAllText($selector).Trim()
 $setup = 'Set up on this SSH account' + [char]0x2026
 $dot = ' ' + [char]0xb7 + ' '
 $edit = [System.Windows.Automation.ControlType]::Edit
@@ -19,8 +22,12 @@ function Invoke-SetupButton([string]$Name) {
     $null = Wait-ProfileControl $Name $button -Invoke
 }
 function Assert-NoStartupChanges {
-    foreach ($path in '.bashrc', '.profile', '.zshrc', '.config') {
+    foreach ($path in '.bashrc', '.profile', '.zshrc', '.config/fish') {
         if (Test-Path -LiteralPath (Join-Path $peer $path)) { throw "Setup wrote $path before Apply" }
+    }
+    if ([IO.File]::ReadAllText($selector).Trim() -cne $previous -or
+        [IO.Directory]::GetFileSystemEntries($store).Count -ne 2) {
+        throw 'Setup changed managed versions before Apply'
     }
 }
 function Assert-FocusedSetup([string]$Section, [string]$Other) {
@@ -91,7 +98,9 @@ try {
         throw 'The Bash starter lacks OSC 133 command markers'
     }
     $null = Wait-Until 'the same click opens SSH review and proposes both startup files' {
-        (Find-Element 'SFTP home /') -and (Find-Element "Create${dot}/.bashrc") -and
+        (Find-Element "Active version $previous") -and
+            (Find-Element 'This keeps the active managed environment and prompt and updates shell integration. Your local starter stays unchanged.') -and
+            (Find-Element 'SFTP home /') -and (Find-Element "Create${dot}/.bashrc") -and
             (Find-Element "Create${dot}/.profile")
     }
     $null = Wait-Until 'the pending review explains why setup actions are unavailable' {
@@ -101,14 +110,29 @@ try {
             (Find-Element 'Finish the SSH review before closing setup or opening the full profile.')
     }
     Assert-NoStartupChanges
+    Invoke-SetupButton 'Back to profile'
+    foreach ($shell in 'Zsh','Bash') {
+        Select-NativeComboItem 'Dotfiles shell' $shell -Close
+        $label = "Review $shell integration" + [char]0x2026
+        $null = Wait-Until "changing to $shell retires the previous starter" {
+            $action = Find-Element $label $button
+            $action -and $action.Current.IsEnabled -and !(Read-AnalysisField 'Dotfiles bundle')
+        }
+    }
+    Invoke-SetupButton $reviewBash
+    $null = Wait-Until 'reviewing Bash again keeps the active settings' {
+        (Find-Element "Active version $previous") -and
+            (Find-Element 'This keeps the active managed environment and prompt and updates shell integration. Your local starter stays unchanged.')
+    }
+    Assert-NoStartupChanges
     Invoke-SetupButton 'Apply reviewed dotfiles'
     $null = Wait-Until 'the one-time install applies the Bash starter' {
         Find-Element "Dotfiles applied${dot}5 files changed"
     }
     Assert-FocusedSetup 'SSH dotfiles' 'SSH tools'
-    $version = [IO.File]::ReadAllText((Join-Path $peer '.config/w11term/dotfiles/bash-current')).Trim()
-    if ([IO.Path]::GetFileNameWithoutExtension($bundle) -cne "bash-$version") {
-        throw 'Apply did not activate the selected Bash starter'
+    $version = [IO.File]::ReadAllText($selector).Trim()
+    if ($version -ceq $previous -or [IO.Path]::GetFileNameWithoutExtension($bundle) -ceq "bash-$version") {
+        throw 'Apply did not activate a merged version'
     }
 
     Invoke-SetupButton 'Open fresh SSH shell'

@@ -7,6 +7,7 @@ use super::*;
 pub(in crate::app) struct ConnectedReview {
     pub(in crate::app) id: TabId,
     pub(in crate::app) settings: DotfileSync,
+    pub(in crate::app) integration: bool,
     snapshot: Option<String>,
     preview: Option<String>,
 }
@@ -33,12 +34,27 @@ impl ConnectedReview {
         Some(Self {
             id,
             settings,
+            integration: draft.one_time_setup() && editor.integration,
             snapshot: editor.snapshot_digest(base).map(str::to_owned),
             preview: editor.preview.digest(),
         })
     }
 
-    pub(in crate::app) fn validate(&self, home: &str, digest: Option<&str>) -> Result<(), String> {
+    pub(in crate::app) fn validate_plan(
+        &self,
+        home: &str,
+        installed: Option<&str>,
+        integration: Option<&str>,
+    ) -> Result<(), String> {
+        if self.integration != integration.is_some() || installed.is_none() {
+            return Err("The SSH review does not match this setup. Review it again.".into());
+        }
+        // A starter pins the local hook. The installer separately binds the
+        // merged version and the verified remote baseline to the review.
+        self.validate(home, integration.or(installed))
+    }
+
+    fn validate(&self, home: &str, digest: Option<&str>) -> Result<(), String> {
         if home != self.settings.home {
             return Err(
                 "SFTP home differs from the profile. Check the home directory before applying."
@@ -216,6 +232,46 @@ mod tests {
 
     fn snapshot(draft: &ProfileDraft) -> ConnectedReview {
         ConnectedReview::from_draft(17, draft, Path::new(".")).unwrap()
+    }
+
+    #[test]
+    fn only_a_built_in_one_time_review_accepts_a_merged_version() {
+        let mut draft = profile();
+        draft.compact_setup = true;
+        draft.setup_source = Some((
+            account::Section::Dotfiles,
+            ToolPane {
+                pane: 7,
+                generation: 2,
+            },
+        ));
+        draft.dotfiles.integration = true;
+        draft.dotfiles.snapshot_version = Some("script".into());
+        let review = snapshot(&draft);
+        let validate = |version, hook| review.validate_plan("/home/test", version, hook);
+        assert!(validate(Some("merged"), Some("script")).is_ok());
+        assert!(validate(Some("merged"), Some("other")).is_err());
+        assert!(validate(None, Some("script")).is_err());
+        assert!(validate(Some("script"), None).is_err());
+        assert!(
+            review
+                .validate_plan("/other", Some("merged"), Some("script"))
+                .is_err()
+        );
+        draft.compact_setup = false;
+        let full = snapshot(&draft);
+        assert!(!full.integration);
+        assert!(
+            full.validate_plan("/home/test", Some("merged"), Some("script"))
+                .is_err()
+        );
+        assert!(
+            full.validate_plan("/home/test", Some("script"), None)
+                .is_ok()
+        );
+        draft.compact_setup = true;
+        draft.dotfiles.select_bundle("my-bundle.json".into());
+        assert!(!snapshot(&draft).integration);
     }
 
     #[test]

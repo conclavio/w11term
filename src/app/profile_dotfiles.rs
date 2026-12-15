@@ -124,6 +124,9 @@ pub(super) struct Editor {
     approved: Option<Box<DotfileSync>>,
     pin_version: bool,
     snapshot_version: Option<String>,
+    // Only the built-in action asks for an additive installation. Browsing
+    // to a manifest (even the same one) explicitly selects a full bundle.
+    integration: bool,
     reused_pin: Option<(DotfileShell, String, String)>,
     checking: Option<Arc<()>>,
     lookup: Option<Arc<()>>,
@@ -213,8 +216,25 @@ impl Editor {
 
     fn select_bundle(&mut self, path: String) {
         self.bundle = path;
+        self.reset_bundle_review();
+    }
+
+    fn select_shell(&mut self, shell: DotfileShell) {
+        if self.shell != shell {
+            self.shell = shell;
+            // A generated starter is single-shell. Never let switching away
+            // and back turn it into an ordinary replacement manifest.
+            if self.integration {
+                self.bundle.clear();
+            }
+            self.reset_bundle_review();
+        }
+    }
+
+    fn reset_bundle_review(&mut self) {
         self.review_after_lookup = None;
         self.snapshot_version = None;
+        self.integration = false;
         self.checking = None;
         self.preview = review::Preview::Closed;
         self.issue = None;
@@ -477,7 +497,11 @@ impl Editor {
         .show(&mut content, draft, account.as_ref(), id, ctx);
         content.push(KeyedView::new(
             "key-help",
-            TextBlock::new().text(if offered.as_ref().is_some_and(|a| a.connected()) && !self.bundle.trim().is_empty() {
+            TextBlock::new().text(if self.integration && one_time {
+                "On SSH, integration keeps the active managed environment and prompt. Local preview shows only the built-in script."
+            } else if self.integration {
+                "In the full profile, Apply and sync replace the managed bundle with this script. To keep other settings, add shell setup to your existing bundle."
+            } else if offered.as_ref().is_some_and(|a| a.connected()) && !self.bundle.trim().is_empty() {
                 "Review on SSH can fill the missing key and home from this login. Check the changes before applying. Startup files can run commands."
             } else if one_time {
                 "Startup files can run commands at login. Review changes before installing them on this SSH account."
@@ -996,6 +1020,7 @@ impl TerminalApp {
                         draft.dotfiles.approved = Some(settings);
                         draft.dotfiles.reused_pin = None;
                         draft.dotfiles.snapshot_version = None;
+                        draft.dotfiles.integration = false;
                         draft.dotfiles.preview = review::Preview::Closed;
                         draft.dotfiles.error = None;
                         draft.saved = false;
@@ -1114,6 +1139,7 @@ impl TerminalApp {
                     if matches!(field, Field::Bundle) {
                         editor.browsing = None;
                         editor.snapshot_version = None;
+                        editor.integration = false;
                         editor.preview = review::Preview::Closed;
                     }
                     editor.checking = None;
@@ -1121,16 +1147,8 @@ impl TerminalApp {
                 }
             }
             Action::Shell(index) => {
-                if let Some(shell) = index.and_then(|index| DotfileShell::ALL.get(index).copied())
-                    && draft.dotfiles.shell != shell
-                {
-                    draft.dotfiles.shell = shell;
-                    draft.dotfiles.review_after_lookup = None;
-                    draft.dotfiles.issue = None;
-                    draft.dotfiles.snapshot_version = None;
-                    draft.dotfiles.preview = review::Preview::Closed;
-                    draft.dotfiles.checking = None;
-                    draft.dotfiles.error = None;
+                if let Some(shell) = index.and_then(|index| DotfileShell::ALL.get(index).copied()) {
+                    draft.dotfiles.select_shell(shell);
                 }
             }
             Action::PinVersion(pin) => {

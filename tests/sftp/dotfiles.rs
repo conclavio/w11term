@@ -482,6 +482,190 @@ async fn startup_hook_repair_replaces_only_the_reviewed_managed_block() {
     server.abort();
 }
 
+fn integrate(shell: DotfileShell, preview: Option<&Value>) -> Operation {
+    Operation::IntegrateShell {
+        shell,
+        zdotdir: None,
+        fish_config_dir: None,
+        review: preview.map(|plan| plan["review"].as_str().unwrap().into()),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shell_integration_uses_the_starter_only_when_no_selector_exists() {
+    let (pane, _, remote, _, server) = fixture(false).await;
+    let generation = Some(pane.frames.load().connection_generation);
+    let run = |operation| guarded_job(&pane, generation, operation);
+    let root = remote.path();
+    let bash = integrate(DotfileShell::Bash, None);
+    assert!(serde_json::to_value(&bash).is_err());
+    let error = guarded_job(&pane, None, bash).await.unwrap_err();
+    assert!(error.contains("original SSH connection"), "{error}");
+
+    for shell in DotfileShell::ALL {
+        let starter = DotfileBundle::shell_integration(shell).unwrap();
+        let id = starter.content_version(shell).unwrap();
+        let selector = root.join(format!(".config/w11term/dotfiles/{}-current", shell.name()));
+        let preview = run(integrate(shell, None)).await.unwrap();
+        assert_eq!(preview["integration_sha256"], id);
+        assert_eq!(preview["bundle_sha256"], id);
+        assert_eq!(preview["fragment_changes"]["baseline"], "inactive");
+        assert!(!selector.exists());
+
+        let installed = run(integrate(shell, Some(&preview))).await.unwrap();
+        assert_eq!(installed["integration_sha256"], id);
+        assert_eq!(installed["bundle_sha256"], id);
+        assert_eq!(fs::read_to_string(selector).unwrap(), format!("{id}\n"));
+    }
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shell_integration_preserves_active_fragments_and_requires_its_own_review() {
+    use w11term::shell_setup::{Mode, Setup};
+
+    let (pane, _, remote, _, server) = fixture(false).await;
+    let generation = Some(pane.frames.load().connection_generation);
+    let run = |operation| guarded_job(&pane, generation, operation);
+    let root = remote.path();
+    fs::write(root.join("posix-rename-version"), "1").unwrap();
+    let shell = DotfileShell::Bash;
+    let original = run(bundle(shell, None)).await.unwrap();
+    run(apply("managed", &original)).await.unwrap();
+    let store = root.join(".config/w11term/dotfiles");
+    let current = store.join("bash-current");
+    let before = original["bundle_sha256"].as_str().unwrap();
+    let active = store.join(format!("bash-{before}"));
+    let environment = fs::read_to_string(active.join("environment.sh")).unwrap();
+    let prompt = fs::read_to_string(active.join("prompt.sh")).unwrap();
+    let merged = DotfileBundle {
+        bash: Some(Setup::for_shell(shell, Mode::Full).insert(&prompt).unwrap()),
+        ..manifest("managed")
+    };
+    let [_, updated] = merged.normalized_fragments(shell).unwrap();
+    let starter = DotfileBundle::shell_integration(shell)
+        .unwrap()
+        .content_version(shell)
+        .unwrap();
+    let version = merged.content_version(shell).unwrap();
+    let destination = store.join(format!("bash-{version}"));
+    assert_ne!(version, starter);
+    let review = run(integrate(shell, None)).await.unwrap();
+    assert_eq!(review["integration_sha256"], starter);
+    assert_eq!(review["bundle_sha256"], version);
+    assert_eq!(review["active_bundle_sha256"], before);
+    assert_eq!(review["fragment_changes"]["baseline"], "verified");
+    let fragments = &review["fragment_changes"]["fragments"];
+    assert_eq!(fragments[0]["before"], environment);
+    assert_eq!(fragments[0]["after"], environment);
+    assert_eq!(fragments[1]["before"], prompt);
+    assert_eq!(fragments[1]["after"], updated);
+
+    // Identical destination bytes do not authorize a different operation.
+    let ordinary = run(Operation::PreviewDotfiles {
+        bundle: merged.clone(),
+        shell,
+        zdotdir: None,
+        fish_config_dir: None,
+    })
+    .await
+    .unwrap();
+    assert_eq!(ordinary["bundle_sha256"], version);
+    for operation in [
+        integrate(shell, Some(&ordinary)),
+        Operation::ApplyDotfiles {
+            bundle: merged,
+            shell,
+            zdotdir: None,
+            fish_config_dir: None,
+            review: review["review"].as_str().unwrap().into(),
+        },
+    ] {
+        let error = run(operation).await.unwrap_err();
+        assert!(error.contains("review is stale"), "{error}");
+        assert!(!destination.exists());
+        assert_eq!(fs::read_to_string(&current).unwrap(), format!("{before}\n"));
+    }
+    let applied = run(integrate(shell, Some(&review))).await.unwrap();
+    assert_eq!(applied["integration_sha256"], starter);
+    assert_eq!(applied["bundle_sha256"], version);
+    assert_eq!(
+        fs::read_to_string(&current).unwrap(),
+        format!("{version}\n")
+    );
+    assert_eq!(
+        fs::read_to_string(destination.join("environment.sh")).unwrap(),
+        environment
+    );
+    assert_eq!(
+        fs::read_to_string(destination.join("prompt.sh")).unwrap(),
+        updated
+    );
+    assert_eq!(
+        fs::read_to_string(active.join("prompt.sh")).unwrap(),
+        prompt
+    );
+    let again = run(integrate(shell, None)).await.unwrap();
+    assert_eq!(again["bundle_sha256"], version);
+    let result = run(integrate(shell, Some(&again))).await.unwrap();
+    assert_eq!(result["changed_files"], json!([]));
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shell_integration_refuses_held_unknown_stale_or_damaged_sources_without_writing() {
+    let (pane, _, remote, _, server) = fixture(false).await;
+    let generation = Some(pane.frames.load().connection_generation);
+    let run = |operation| guarded_job(&pane, generation, operation);
+    let root = remote.path();
+    fs::write(root.join("posix-rename-version"), "1").unwrap();
+    let shell = DotfileShell::Bash;
+    let store = root.join(".config/w11term/dotfiles");
+    let selector = store.join("bash-current");
+    let source = manifest("keep");
+    let id = source.content_version(shell).unwrap();
+    let active = store.join(format!("bash-{id}"));
+    let [environment, prompt] = source.normalized_fragments(shell).unwrap();
+    fs::create_dir_all(&active).unwrap();
+    fs::write(active.join("environment.sh"), &environment).unwrap();
+    fs::write(active.join("prompt.sh"), &prompt).unwrap();
+    fs::write(&selector, format!("{id}\n")).unwrap();
+    let preview = run(integrate(shell, None)).await.unwrap();
+
+    fs::remove_file(&selector).unwrap();
+    let error = run(integrate(shell, Some(&preview))).await.unwrap_err();
+    assert!(error.contains("review is stale"), "{error}");
+    assert!(!selector.exists());
+    for state in [
+        format!("{id}\nmanual\n"),
+        "disabled\n".into(),
+        "automatic\n".into(),
+        "unknown\n".into(),
+    ] {
+        fs::write(&selector, &state).unwrap();
+        let error = run(integrate(shell, None)).await.unwrap_err();
+        assert!(error.contains("selector"), "{error}");
+        assert_eq!(fs::read_to_string(&selector).unwrap(), state);
+    }
+    fs::write(&selector, format!("{id}\n")).unwrap();
+    for (role, original) in [("environment", environment), ("prompt", prompt)] {
+        let path = active.join(format!("{role}.sh"));
+        fs::write(&path, "unverified text\n").unwrap();
+        for plan in [None, Some(&preview)] {
+            let error = run(integrate(shell, plan)).await.unwrap_err();
+            assert!(error.contains("do not match bundle"), "{error}");
+            assert!(!error.contains("unverified text"));
+        }
+        assert_eq!(fs::read_to_string(&path).unwrap(), "unverified text\n");
+        fs::write(path, original).unwrap();
+    }
+    assert_eq!(fs::read_to_string(selector).unwrap(), format!("{id}\n"));
+    assert_eq!(fs::read_dir(store).unwrap().count(), 2);
+    assert!(!root.join(".bashrc").exists());
+    assert!(!root.join(".profile").exists());
+    server.abort();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn dotfiles_installation_rechecks_the_review_and_publishes_one_active_version() {
     let (pane, _, remote, opens, server) = fixture(false).await;

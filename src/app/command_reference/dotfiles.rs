@@ -34,6 +34,7 @@ pub struct Review {
     #[serde(default)]
     operation: ReviewOperation,
     bundle_sha256: Option<String>,
+    integration_sha256: Option<String>,
     active_bundle_sha256: Option<String>,
     #[serde(default)]
     directories_to_create: Vec<String>,
@@ -114,6 +115,14 @@ impl Review {
 
     fn describe(&self, fields: &mut Vec<KeyedView>) {
         fields.push(detail("home", format!("SFTP home {}", self.home)));
+        if self.integration_sha256.is_some() {
+            let scope = if self.active_bundle_sha256.is_some() {
+                "This keeps the active managed environment and prompt and updates shell integration. Your local starter stays unchanged."
+            } else {
+                "This adds command history and directory tracking for new shells on this account."
+            };
+            fields.push(detail("integration-scope", scope.into()));
+        }
         if let Some(active) = &self.active_bundle_sha256 {
             fields.push(detail("active", format!("Active version {active}")));
         }
@@ -700,6 +709,10 @@ impl TerminalApp {
                 };
                 let apply = matches!(work, Work::Apply | Work::ApplyHooks);
                 let repairing = matches!(work, Work::PreviewHooks | Work::ApplyHooks);
+                let integration = installer
+                    .draft
+                    .as_ref()
+                    .is_some_and(|draft| draft.integration);
                 let path = if repairing {
                     None
                 } else {
@@ -750,15 +763,26 @@ impl TerminalApp {
                                 let bundle = DotfileBundle::load(&path).map_err(|error| {
                                     format!("Reading dotfiles bundle: {error:#}")
                                 })?;
-                                match review {
-                                    Some(review) => Operation::ApplyDotfiles {
+                                match (integration, review) {
+                                    (true, review) => {
+                                        // Check the entire local file again on both Review and
+                                        // Apply. The SSH worker only uses the built-in script.
+                                        check_integration(&bundle, shell)?;
+                                        Operation::IntegrateShell {
+                                            shell,
+                                            zdotdir,
+                                            fish_config_dir,
+                                            review,
+                                        }
+                                    }
+                                    (false, Some(review)) => Operation::ApplyDotfiles {
                                         bundle,
                                         shell,
                                         zdotdir,
                                         fish_config_dir,
                                         review,
                                     },
-                                    None => Operation::PreviewDotfiles {
+                                    (false, None) => Operation::PreviewDotfiles {
                                         bundle,
                                         shell,
                                         zdotdir,
@@ -795,7 +819,11 @@ impl TerminalApp {
                 {
                     match result.and_then(|review| {
                         if let Some(draft) = &installer.draft {
-                            draft.validate(&review.home, review.bundle_sha256.as_deref())?;
+                            draft.validate_plan(
+                                &review.home,
+                                review.bundle_sha256.as_deref(),
+                                review.integration_sha256.as_deref(),
+                            )?;
                         }
                         Ok(review)
                     }) {
@@ -863,6 +891,16 @@ impl TerminalApp {
     }
 }
 
+fn check_integration(bundle: &DotfileBundle, shell: DotfileShell) -> Result<(), String> {
+    let expected = DotfileBundle::shell_integration(shell).map_err(|error| error.to_string())?;
+    if *bundle != expected {
+        return Err(
+            "The local integration file changed. Check the file before reviewing again.".into(),
+        );
+    }
+    Ok(())
+}
+
 fn decode<T: serde::de::DeserializeOwned>(
     result: Result<serde_json::Value, String>,
 ) -> Result<T, String> {
@@ -872,6 +910,15 @@ fn decode<T: serde::de::DeserializeOwned>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn integration_rechecks_the_whole_script_including_other_shells() {
+        let mut bundle = DotfileBundle::shell_integration(DotfileShell::Bash).unwrap();
+        assert!(check_integration(&bundle, DotfileShell::Bash).is_ok());
+        assert!(check_integration(&bundle, DotfileShell::Zsh).is_err());
+        bundle.fish = Some("echo extra".into());
+        assert!(check_integration(&bundle, DotfileShell::Bash).is_err());
+    }
 
     #[test]
     fn replacing_a_preview_retires_its_apply_button_even_for_an_identical_plan() {

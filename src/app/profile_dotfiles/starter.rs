@@ -1,23 +1,9 @@
 //! Create a reviewable, version-pinned bundle for the built-in shell hooks.
 use super::*;
 use anyhow::{Context, ensure};
-use w11term::shell_setup::{Mode, Setup};
 
 fn prepare(directory: &Path, shell: DotfileShell) -> anyhow::Result<(String, String)> {
-    let mut bundle = DotfileBundle {
-        version: 1,
-        environment: None,
-        bash: None,
-        zsh: None,
-        fish_environment: None,
-        fish: None,
-    };
-    let prompt = match shell {
-        DotfileShell::Bash => &mut bundle.bash,
-        DotfileShell::Zsh => &mut bundle.zsh,
-        DotfileShell::Fish => &mut bundle.fish,
-    };
-    *prompt = Some(Setup::for_shell(shell, Mode::Full).insert("")?);
+    let bundle = DotfileBundle::shell_integration(shell)?;
     let digest = bundle.content_version(shell)?;
     let directory = directory.join("shell-integration");
     let path = directory.join(format!("{}-{digest}.json", shell.name()));
@@ -120,6 +106,7 @@ impl Editor {
             Ok((path, digest)) => {
                 self.select_bundle(path);
                 self.snapshot_version = Some(digest);
+                self.integration = true;
                 self.pin_version = true;
                 true
             }
@@ -162,6 +149,30 @@ mod tests {
     }
 
     #[test]
+    fn switching_shells_discards_only_the_generated_starter() {
+        let mut editor = Editor {
+            shell: DotfileShell::Bash,
+            home: "/home/operator".into(),
+            bundle: "bash.json".into(),
+            snapshot_version: Some("script".into()),
+            integration: true,
+            ..Default::default()
+        };
+        editor.select_shell(DotfileShell::Bash);
+        assert!(editor.integration);
+        editor.select_shell(DotfileShell::Zsh);
+        assert!(!editor.integration && editor.snapshot_version.is_none());
+        assert!(editor.can_prepare());
+        editor.select_shell(DotfileShell::Bash);
+        assert!(editor.bundle.is_empty());
+        assert_eq!(editor.home, "/home/operator");
+        editor.select_bundle("custom.json".into());
+        editor.select_shell(DotfileShell::Fish);
+        assert_eq!(editor.bundle, "custom.json");
+        assert!(!editor.integration);
+    }
+
+    #[test]
     fn setup_only_stages_a_pinned_draft_and_ignores_late_results() {
         let ticket = Arc::new(());
         let mut editor = Editor {
@@ -173,8 +184,10 @@ mod tests {
         assert!(editor.finish_setup(&ticket, result()));
         assert!(editor.pin_version && editor.approved.is_none());
         assert_eq!(editor.snapshot_version.as_deref(), Some("version"));
+        assert!(editor.integration);
         assert!(!editor.can_prepare());
         editor.select_bundle("chosen.json".into());
+        assert!(!editor.integration);
         assert!(!editor.finish_setup(&ticket, result()));
         assert_eq!(editor.bundle, "chosen.json");
     }

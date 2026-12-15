@@ -424,6 +424,13 @@ pub enum Operation {
         fish_config_dir: Option<String>,
         review: String,
     },
+    #[serde(skip)]
+    IntegrateShell {
+        shell: DotfileShell,
+        zdotdir: Option<String>,
+        fish_config_dir: Option<String>,
+        review: Option<String>,
+    },
     RepairDotfileHooks {
         shell: DotfileShell,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1017,6 +1024,9 @@ pub(crate) async fn run(
         } = job;
         if expected_generation.is_none() {
             let missing = match operation {
+                Operation::IntegrateShell { .. } => {
+                    Some("Shell integration needs its original SSH connection")
+                }
                 Operation::ReviewToolPath { .. } | Operation::ReviewInstalledToolPath { .. } => {
                     Some("The PATH review needs its original SSH connection")
                 }
@@ -1195,7 +1205,8 @@ pub(crate) async fn run(
                 },
                 Operation::Put { .. } => JobStage::Upload,
                 Operation::Get { resume: true, .. } => JobStage::ResumableDownload,
-                Operation::PreviewDotfiles { .. } => {
+                Operation::PreviewDotfiles { .. }
+                | Operation::IntegrateShell { review: None, .. } => {
                     JobStage::Checking("Dotfiles preview did not finish")
                 }
                 Operation::ListDotfileVersions { .. } => {
@@ -1232,7 +1243,10 @@ pub(crate) async fn run(
                 | Operation::ResumeToolBundleUpdates { .. } => {
                     JobStage::Checking("Tool bundle review did not finish")
                 }
-                Operation::ApplyDotfiles { .. } => JobStage::Checking(
+                Operation::ApplyDotfiles { .. }
+                | Operation::IntegrateShell {
+                    review: Some(_), ..
+                } => JobStage::Checking(
                     "Dotfiles installation did not finish. Preview again to check the active bundle.",
                 ),
                 Operation::RepairDotfileHooks { .. } => JobStage::Checking(
@@ -2030,6 +2044,20 @@ impl Engine {
                     fish_config_dir.as_deref(),
                 )?;
                 self.apply_dotfiles(bundle, shell, directory, &review, stage)
+                    .await?
+            }
+            IntegrateShell {
+                shell,
+                zdotdir,
+                fish_config_dir,
+                review,
+            } => {
+                let directory = select_startup_directory(
+                    shell,
+                    zdotdir.as_deref(),
+                    fish_config_dir.as_deref(),
+                )?;
+                self.integrate_shell(shell, directory, review.as_deref(), stage)
                     .await?
             }
             RepairDotfileHooks {
