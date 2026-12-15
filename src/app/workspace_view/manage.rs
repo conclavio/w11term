@@ -2,6 +2,7 @@ use super::*;
 use w11term::workspace::{WorkspaceEntry, WorkspaceFile, WorkspaceIdentity};
 
 mod open_tab;
+mod organize;
 mod repair;
 
 pub(super) struct Editor {
@@ -24,6 +25,7 @@ impl Editor {
 
 enum Mode {
     Manage,
+    Organize(organize::Draft),
     OpenTab(open_tab::Draft),
     ConfirmRemoval,
     Duplicate(String),
@@ -39,6 +41,8 @@ enum Change {
 #[derive(Clone)]
 pub enum Action {
     Open(String),
+    OrganizeTabs,
+    EditTabs(organize::Command),
     ReviewTab,
     SelectTab(Arc<()>, Option<usize>),
     SkipCommands(Arc<()>, bool),
@@ -58,7 +62,42 @@ pub enum Action {
 }
 
 impl WorkspacePage {
+    pub(super) fn keep_tab_changes(&mut self) -> bool {
+        if let Some(editor) = &self.editor
+            && let Mode::Organize(draft) = &editor.mode
+            && draft.changed(&editor.entry)
+        {
+            self.status = "Save or cancel your tab changes before leaving this editor.".into();
+            return true;
+        }
+        false
+    }
+
     pub(super) fn manage(&mut self, action: Action, profiles: &std::path::Path) {
+        if let Some(editor) = &mut self.editor
+            && let Mode::Organize(draft) = &mut editor.mode
+        {
+            if let Action::EditTabs(command) = action {
+                match draft.update(command, &editor.original, &editor.entry) {
+                    Ok(organize::Outcome::Ignored) => {}
+                    Ok(organize::Outcome::Changed) => self.status.clear(),
+                    Ok(organize::Outcome::Cancel) => {
+                        self.status.clear();
+                        editor.mode = Mode::Manage;
+                    }
+                    Ok(organize::Outcome::Saved) => {
+                        let name = editor.original.clone();
+                        self.editor = None;
+                        self.reload_workspaces();
+                        if self.status.is_empty() {
+                            self.status = format!("Updated tabs in {name}");
+                        }
+                    }
+                    Err(error) => self.status = format!("{error:#}"),
+                }
+            }
+            return;
+        }
         match action {
             Action::Open(name) if !self.switching => {
                 self.status.clear();
@@ -87,6 +126,12 @@ impl WorkspacePage {
                 let change = match action {
                     Action::Name(name) if matches!(editor.mode, Mode::Manage) => {
                         editor.name = name;
+                        return;
+                    }
+                    Action::OrganizeTabs
+                        if matches!(editor.mode, Mode::Manage) && !self.transfer.pending() =>
+                    {
+                        editor.mode = Mode::Organize(organize::Draft::new(&editor.entry.layout));
                         return;
                     }
                     Action::ReviewTab if matches!(editor.mode, Mode::Manage) => {
@@ -214,6 +259,17 @@ impl WorkspacePage {
     }
 }
 
+fn tab_labels(layout: &Workspace) -> impl Iterator<Item = String> + '_ {
+    layout.tabs.iter().enumerate().map(|(i, tab)| {
+        let title = tab.title.as_ref().map_or_else(String::new, |title| {
+            format!(" · {}", review::visible_text(title.as_str()))
+        });
+        let count = tab.layout.pane_count();
+        let noun = if count == 1 { "pane" } else { "panes" };
+        format!("Tab {}{title} · {count} {noun}", i + 1)
+    })
+}
+
 fn copy_name(source: &str, workspaces: &search::Index) -> String {
     let base = format!("{source} copy");
     if !workspaces.contains_key(&base) {
@@ -250,6 +306,7 @@ pub(super) fn view(
         .text(&page.status)
         .text_wrapping(TextWrapping::Wrap);
     let content = match &editor.mode {
+        Mode::Organize(draft) => return draft.view(id, editor, &page.status, context),
         Mode::OpenTab(draft) => return draft.view(id, editor, &page.status, context),
         Mode::Repair(draft) => return draft.view(id, &editor.original, &page.status, context),
         Mode::ConfirmRemoval => panel.children((
@@ -296,7 +353,7 @@ pub(super) fn view(
             let pinned = catalog.pinned_workspaces.contains(&identity);
             panel.children((
                 Grid::new()
-                    .columns([GridLength::STAR, GridLength::Auto])
+                    .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
                     .column_spacing(8.0)
                     .children((
                         heading.text(format!("Manage workspace {}", editor.original)),
@@ -305,6 +362,11 @@ pub(super) fn view(
                             .is_enabled(!page.transfer.pending())
                             .on_click(click(Action::ReviewTab))
                             .content("Open one tab…"),
+                        HyperlinkButton::new()
+                            .grid_column(2)
+                            .is_enabled(!page.transfer.pending())
+                            .on_click(click(Action::OrganizeTabs))
+                            .content("Organize tabs…"),
                     )),
                 TextBox::new()
                     .width(340.0)

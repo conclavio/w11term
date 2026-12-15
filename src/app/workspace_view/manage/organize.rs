@@ -1,0 +1,234 @@
+use super::*;
+
+mod draft;
+pub(super) use draft::Draft;
+
+/// Callbacks belong to the tab that was selected when the controls were rendered.
+#[derive(Clone)]
+pub struct Command(Arc<()>, Edit);
+
+#[derive(Clone)]
+enum Edit {
+    Select(Option<usize>),
+    Title(String),
+    Earlier,
+    Later,
+    Pin,
+    Remove,
+    MakeActive,
+    Reset,
+    Save,
+    Cancel,
+}
+
+pub(super) enum Outcome {
+    Ignored,
+    Changed,
+    Cancel,
+    Saved,
+}
+
+impl Draft {
+    pub(super) fn changed(&self, entry: &WorkspaceEntry) -> bool {
+        self.dirty(&entry.layout)
+    }
+
+    pub(super) fn update(
+        &mut self,
+        Command(ticket, edit): Command,
+        name: &str,
+        original: &WorkspaceEntry,
+    ) -> anyhow::Result<Outcome> {
+        if !Arc::ptr_eq(&self.ticket, &ticket) {
+            return Ok(Outcome::Ignored);
+        }
+        match edit {
+            Edit::Select(Some(index)) if index != self.index => self.select(index),
+            Edit::Title(text) if text != self.title => self.set_title(text),
+            Edit::Select(_) | Edit::Title(_) => return Ok(Outcome::Ignored),
+            Edit::Earlier => self.move_up(),
+            Edit::Later => self.move_down(),
+            Edit::Pin => self.toggle_pin(),
+            Edit::Remove => self.remove(),
+            Edit::MakeActive => self.make_active(),
+            Edit::Reset => *self = Self::new(&original.layout),
+            Edit::Cancel => return Ok(Outcome::Cancel),
+            Edit::Save => {
+                self.save(&WorkspaceStore::open()?, name, original)?;
+                return Ok(Outcome::Saved);
+            }
+        }
+        Ok(Outcome::Changed)
+    }
+
+    fn caption(&self, original: &Workspace) -> String {
+        let position = self.index + 1;
+        let count = self.layout.tabs.len();
+        let mut label = format!("Tab {position} of {count}");
+        if self.layout.tabs[self.index].pinned {
+            label.push_str(" · Pinned");
+        }
+        if self.layout.active_tab == self.index {
+            label.push_str(" · Selected on open");
+        } else {
+            label.push_str(&format!(" · Opens on tab {}", self.layout.active_tab + 1));
+        }
+        let removed = original.tabs.len() - count;
+        if removed > 0 {
+            label.push_str(&format!(" · {removed} removed"));
+        }
+        label
+    }
+
+    pub(super) fn view(
+        &self,
+        id: TabId,
+        editor: &Editor,
+        status: &str,
+        context: &ViewContext<TerminalApp>,
+    ) -> View {
+        let ticket = self.ticket.clone();
+        let dispatch = move |edit| {
+            Message::Workspace(WorkspaceAction::Manage(
+                id,
+                Action::EditTabs(Command(ticket.clone(), edit)),
+            ))
+        };
+        let click = |edit: Edit| {
+            let send = dispatch.clone();
+            context.callback(move |_| send(edit.clone()))
+        };
+        let icon = |label: &str, glyph: &str, enabled, edit| {
+            title_tools::button(label)
+                .is_enabled(enabled)
+                .on_click(click(edit))
+                .content(FontIcon::new().glyph(glyph))
+                .tooltip_with(title_tools::below(label))
+        };
+        let tab = &self.layout.tabs[self.index];
+        let original = &editor.entry.layout;
+        let valid = self.error().is_none();
+        let changed = self.dirty(original);
+        let (pin, glyph) = if tab.pinned {
+            ("Unpin saved tab", "\u{e77a}")
+        } else {
+            ("Pin saved tab", "\u{e718}")
+        };
+        let select = dispatch.clone();
+        let title = dispatch.clone();
+        // WinUI clears selection when ItemsSource changes. Replace the picker
+        // together with its labels, keeping the title editor and caret mounted.
+        let picker = StackPanel::new().keyed_children([KeyedView::new(
+            format!(
+                "tabs-{:p}-{}",
+                Arc::as_ptr(&self.ticket),
+                tab.title.as_ref().map_or("", |name| name.as_str())
+            ),
+            ComboBox::new()
+                .automation_name("Tab to edit")
+                .horizontal_alignment(HorizontalAlignment::Stretch)
+                .is_enabled(valid)
+                .items_source(tab_labels(&self.layout))
+                .selected_index(Some(self.index))
+                .on_selection_changed(context.callback(move |index| select(Edit::Select(index)))),
+        )]);
+        let hint = self.error().unwrap_or_else(|| {
+            if !status.is_empty() {
+                review::visible_text(status)
+            } else if self.layout.tabs.len() == 1 {
+                "A workspace needs at least one tab.".into()
+            } else if self.layout.tabs.iter().any(|tab| tab.pinned) {
+                "Pinned tabs open first. Move tabs within their group or change their pin.".into()
+            } else {
+                "Changes apply on the next restore. Open sessions stay as they are.".into()
+            }
+        });
+        ScrollViewer::new().content(
+            StackPanel::new()
+                .margin(24.0)
+                .spacing(12.0)
+                .max_width(610.0)
+                .horizontal_alignment(HorizontalAlignment::Left)
+                .children((
+                    TextBlock::new()
+                        .font_size(24.0)
+                        .text(format!(
+                            "Organize tabs · {}",
+                            review::visible_text(&editor.original)
+                        ))
+                        .text_wrapping(TextWrapping::Wrap),
+                    Grid::new()
+                        .columns([GridLength::STAR, GridLength::Auto])
+                        .column_spacing(8.0)
+                        .children((
+                            picker,
+                            StackPanel::new()
+                                .grid_column(1)
+                                .orientation(Orientation::Horizontal)
+                                .children((
+                                    icon(
+                                        "Move tab earlier",
+                                        "\u{e74a}",
+                                        self.can_move_up(),
+                                        Edit::Earlier,
+                                    ),
+                                    icon(
+                                        "Move tab later",
+                                        "\u{e74b}",
+                                        self.can_move_down(),
+                                        Edit::Later,
+                                    ),
+                                    icon(pin, glyph, valid, Edit::Pin),
+                                    icon(
+                                        "Remove tab from layout",
+                                        "\u{e74d}",
+                                        valid && self.layout.tabs.len() > 1,
+                                        Edit::Remove,
+                                    ),
+                                )),
+                        )),
+                    Grid::new()
+                        .columns([GridLength::STAR, GridLength::Auto])
+                        .column_spacing(8.0)
+                        .children((
+                            TextBlock::new()
+                                .text(self.caption(original))
+                                .vertical_alignment(VerticalAlignment::Center)
+                                .text_wrapping(TextWrapping::Wrap),
+                            Button::new()
+                                .grid_column(1)
+                                .is_enabled(valid && self.layout.active_tab != self.index)
+                                .on_click(click(Edit::MakeActive))
+                                .content("Select on open"),
+                        )),
+                    StackPanel::new().spacing(4.0).children((
+                        TextBlock::new().text("Tab title"),
+                        TextBox::new()
+                            .automation_name("Saved tab title")
+                            .text(&self.title)
+                            .placeholder_text("Use the automatic title")
+                            .on_text_changed(
+                                context.callback(move |text| title(Edit::Title(text))),
+                            ),
+                    )),
+                    TextBlock::new()
+                        .text(hint)
+                        .text_wrapping(TextWrapping::Wrap),
+                    StackPanel::new()
+                        .orientation(Orientation::Horizontal)
+                        .spacing(8.0)
+                        .children((
+                            Button::new()
+                                .style(ButtonStyle::Accent)
+                                .is_enabled(valid && changed)
+                                .on_click(click(Edit::Save))
+                                .content("Save tab changes"),
+                            Button::new()
+                                .on_click(click(Edit::Cancel))
+                                .content("Cancel"),
+                            icon("Reset tab changes", "\u{e7a7}", changed, Edit::Reset),
+                        )),
+                )),
+        )
+    }
+}

@@ -83,14 +83,7 @@ impl Draft {
     ) -> View {
         let select = self.ticket.clone();
         let open = self.ticket.clone();
-        let tabs = editor.entry.layout.tabs.iter().enumerate().map(|(i, tab)| {
-            let title = tab.title.as_ref().map_or_else(String::new, |title| {
-                format!(" · {}", review::visible_text(title.as_str()))
-            });
-            let count = tab.layout.pane_count();
-            let noun = if count == 1 { "pane" } else { "panes" };
-            format!("Tab {}{title} · {count} {noun}", i + 1)
-        });
+        let tabs = tab_labels(&editor.entry.layout);
         let details = match &self.launch {
             Ok(launch) => review::selected_tab(self.index, launch),
             Err(error) => review::visible_text(error),

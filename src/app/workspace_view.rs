@@ -24,6 +24,11 @@ impl TerminalApp {
     ) {
         self.workspace_action(WorkspaceAction::Show, context);
         if let Some(id) = self.tabs.active_id() {
+            if let Some(page) = self.workspace_page_mut(id)
+                && page.keep_tab_changes()
+            {
+                return;
+            }
             self.workspace_transfer(id, transfer::Action::ImportFile(path), context);
         }
     }
@@ -387,6 +392,9 @@ impl TerminalApp {
                 if let Some(id) = self.tabs.active_id()
                     && let Some(page) = self.workspace_page_mut(id)
                 {
+                    if page.keep_tab_changes() {
+                        return;
+                    }
                     let apply = context
                         .sender()
                         .callback(move |_| Message::Workspace(WorkspaceAction::ApplyStartup(id)));
@@ -485,7 +493,9 @@ impl TerminalApp {
                     self.sync_selection(context);
                     id
                 };
-                if let Some(page) = self.workspace_page_mut(id) {
+                if let Some(page) = self.workspace_page_mut(id)
+                    && !page.keep_tab_changes()
+                {
                     page.startup = None;
                     page.editor = None;
                     page.replacement = None;

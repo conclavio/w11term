@@ -1268,6 +1268,8 @@ Choose **Skip SSH startup commands** to inspect a tab without launching its SSH 
 
 For automation, preview the second tab with `w11term-cli get-workspace --name Ops --tab-index 1`, then open it with `w11term-cli open-workspace --name Ops --new-window --tab-index 1 --skip-ssh-commands`. Indices start at zero. Omit `--tab-index` to skip SSH commands across the whole workspace. See [control commands](CONTROL.md).
 
+Choose **Manage… → Organize tabs…** to edit the saved layout without opening sessions. Pick a tab, edit its title or clear it for automatic naming, then use the arrow, pin and remove controls to arrange the layout. Pinned tabs open first. The arrows move tabs within their pin group. **Select on open** chooses the tab that will have focus when the workspace opens. The last tab must stay. **Save tab changes** checks for changes from other windows and leaves live sessions untouched. **Reset tab changes** discards the draft and keeps the editor open.
+
 Choose **Manage…** beside a saved workspace to rename or remove it. A renamed workspace still switches to its existing window. Removing the saved layout asks for confirmation and leaves any open windows and sessions running. If you save a new workspace under the old name, it has its own identity.
 
 Choose **Manage… → Pin workspace** to move a layout to the top of the unfiltered Workspaces list and the **Find workspace…** picker. Pins follow renames and are stored in the current profile catalog. Search results still rank by how well they match the query. Choose **Unpin workspace** to return the layout to alphabetical order.
