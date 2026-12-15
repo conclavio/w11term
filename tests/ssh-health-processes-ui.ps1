@@ -3,6 +3,8 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
 . (Join-Path $PSScriptRoot 'support/ssh-log-follow.ps1')
+. (Join-Path $PSScriptRoot 'support/log-snapshot.ps1')
+. (Join-Path $PSScriptRoot 'support/profile-controls.ps1')
 Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
 $env:W11TERM_EXPORT_SMOKE_DIR = $State
 $env:W11TERM_HEALTH_PICKER_SMOKE_DIR = $State
@@ -20,25 +22,11 @@ $bootId = '90a364b8-a5d7-405f-8d04-920a94650d99'
 $rebootedId = 'b742b517-2a66-4036-8456-55dbe60a2bed'
 
 function Click-ProcessView([string]$Name) {
-    $scroll = @{ scroll = $null }
-    Invoke-Button (Wait-Until "enabled '$Name'" {
-        $item = Find-Element $Name $button
-        if (!$item -or !$item.Current.IsEnabled) { return }
-        if ($item.Current.IsOffscreen) { Move-NativeControlIntoView $item $scroll }
-        else { $item }
-    })
+    $null = Wait-ProfileControl $Name $button -Invoke
 }
 
 function Expand-ProcessView([string]$Name) {
-    $scroll = @{ scroll = $null }
-    $null = Wait-Until "'$Name' is in view" {
-        $item = Get-NativeExpanderElement $Name
-        if ($item -and $item.Current.IsOffscreen) {
-            Move-NativeControlIntoView $item $scroll
-        } elseif ($item) {
-            $item
-        }
-    }
+    $null = Wait-ProfileControl $Name
     Set-NativeExpansion $Name $true
 }
 
@@ -709,22 +697,21 @@ try {
     $null = Control @('send-text','--pane',"$remote",'--no-paste','--base64',$payload)
     $null = Control @('wait-for-text','--pane',"$remote",'--timeout','3',$marker)
 
+    # Select the rows and sort before publishing the only advancing sample.
+    # A later automatic poll repeats its timestamp, so rates correctly expire.
+    Filter-Processes 'worker'
+    Select-NativeComboItem 'Process order' 'Major page faults' -Close
     [IO.File]::Copy($second, $first, $true)
     Click-ProcessView 'Refresh processes'
-    $null = Wait-Until 'refresh keeps the query and reports interval CPU and partial coverage' {
-        (Find-Element "CPU for PID 42${dot}160.0%") -and (Find-Element '1 of 28 processes') -and
+    $null = Wait-Until 'refresh reports interval CPU and ranks major faults in the filtered sample' {
+        $idle = Find-Element "Major page faults for PID 42${dot}0.000 faults/s"
+        $active = Find-Element "Major page faults for PID 222${dot}4.000 faults/s"
+        $idle -and $active -and $active.Current.BoundingRectangle.Top -lt $idle.Current.BoundingRectangle.Top -and
+            (Find-Element "CPU for PID 42${dot}160.0%") -and (Find-Element '2 of 28 processes') -and
             (Find-Element 'Partial process sample')
     }
     $field = Find-Element 'Filter processes'
-    if ($field.GetCurrentPattern($value).Current.Value -cne '42') { throw 'Refresh lost the query' }
-
-    Filter-Processes 'worker'
-    Select-NativeComboItem 'Process order' 'Major page faults' -Close
-    $null = Wait-Until 'major faults rank measured activity ahead of an idle process' {
-        $idle = Find-Element "Major page faults for PID 42${dot}0.000 faults/s"
-        $active = Find-Element "Major page faults for PID 222${dot}4.000 faults/s"
-        $idle -and $active -and $active.Current.BoundingRectangle.Top -lt $idle.Current.BoundingRectangle.Top
-    }
+    if ($field.GetCurrentPattern($value).Current.Value -cne 'worker') { throw 'Refresh lost the query' }
 
     Filter-Processes '444'
     $null = Wait-Until 'a replacement PID gets a new row without an inherited CPU reading' {
@@ -756,6 +743,13 @@ try {
             $text.Contains('Confirmed worker service log') -and
                 (Find-Element 'worker@demo.service') -and (Find-Element 'From PID 42')
         }
+    }
+    Click-ProcessView 'Pop out log snapshot'
+    $reader = Wait-LogSnapshot 'Service journal' 'Confirmed worker service log'
+    try {
+        Assert-ReaderContrast $reader
+    } finally {
+        $reader.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
     }
     $journalMarker = 'shell-live-with-process-service-journal/'
     $journalPayload = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("$crlf$journalMarker$crlf"))
