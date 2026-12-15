@@ -2061,6 +2061,72 @@ async fn fish_login_and_review_use_the_selected_configuration_directory() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn replacing_a_paused_tool_bundle_keeps_the_new_release_on_the_next_login() {
+    let (source, remote, _, server) = fixture_connections(false, 2).await;
+    let root = remote.path();
+    probe_response(root, "x86_64", "/", "/usr/bin");
+    fs::write(root.join("posix-rename-version"), "1").unwrap();
+    fs::write(root.join("utility-shell-probe"), []).unwrap();
+    let profile = tempfile::tempdir().unwrap();
+    save_login_manifest(profile.path(), 1);
+    let options = approved_login(source, profile.path());
+    let pane = connect_tools(&options);
+    wait_tool_login(&pane, 1, "updated", Some("updated")).await;
+
+    let store = root.join(".local/share/w11term/tools/portable");
+    let selector = || fs::read_to_string(store.join("current")).unwrap();
+    let original = selector();
+    let id = original
+        .lines()
+        .nth(1)
+        .unwrap()
+        .strip_prefix("versions/")
+        .unwrap();
+    let pause = |review| Operation::PauseToolBundleUpdates {
+        name: "portable".into(),
+        bundle_sha256: id.into(),
+        review,
+    };
+    let plan = guarded_job(&pane, Some(1), pause(None)).await.unwrap();
+    let token = plan["review"].as_str().unwrap().to_owned();
+    guarded_job(&pane, Some(1), pause(Some(token)))
+        .await
+        .unwrap();
+    let paused = selector();
+    assert!(paused.ends_with(&format!("./versions/{id}\n")));
+
+    // Leave the saved profile pointing at the original, still valid release.
+    let manual = tempfile::tempdir().unwrap();
+    save_login_manifest(manual.path(), 2);
+    let bundle = UtilityBundle::load(&manual.path().join("fleet.json")).unwrap();
+    let replace = || Operation::PreviewToolBundle {
+        bundle: bundle.clone(),
+    };
+    let review = guarded_job(&pane, Some(1), replace()).await.unwrap();
+    let next = review["bundle_sha256"].as_str().unwrap();
+    assert_ne!(next, id);
+    assert_eq!(review["automatic_sync_paused"], true);
+    assert_eq!(selector(), paused);
+    let applied = guarded_job(&pane, Some(1), apply(replace(), &review))
+        .await
+        .unwrap();
+    assert_eq!(applied["changed"], true);
+    assert_eq!(applied["bundle_sha256"], next);
+    assert_eq!(applied["automatic_sync_paused"], true);
+    let installed = selector();
+    assert!(installed.ends_with(&format!("./versions/{next}\n")));
+
+    let held = connect_tools(&options);
+    wait_tool_login(&held, 1, "held", None).await;
+    assert_eq!(selector(), installed);
+    assert!(held.frames.load().rows.iter().any(|row| {
+        row.as_str()
+            .contains(&format!("tools-at-shell:{next}:true"))
+    }));
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn pausing_updates_keeps_the_same_release_until_updates_resume() {
     let (source, remote, _, server) = fixture_connections(false, 3).await;
     let root = remote.path();

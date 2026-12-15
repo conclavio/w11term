@@ -539,12 +539,13 @@ impl Engine {
             }
             _ => Vec::new(),
         };
-        let keeping_active = mode == InstallMode::Replace
-            && selector.version.is_some()
-            && selector.version == bundle_sha256;
-        let manual = (mode == InstallMode::Add
-            && (selector.manual || selector.version != bundle_sha256))
-            || (keeping_active && selector.manual);
+        // A reviewed replacement changes the release, not the account's
+        // update policy. Only an explicit resume may lift a manual hold.
+        let manual = match mode {
+            InstallMode::Replace => selector.manual,
+            InstallMode::Add => selector.manual || selector.version != bundle_sha256,
+            InstallMode::Sync => false,
+        };
         blocked |= !atomic_replace
             && (repairs.iter().any(|repair| repair.replaces_file())
                 || selector.version.as_ref().is_some_and(|current| {
