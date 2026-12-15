@@ -49,7 +49,14 @@ try {
     $pane = ((Control @('list')).sessions | Where-Object label -eq 'palette-ssh').id
     $null = Control @('wait-for-text','--pane',"$pane",'--timeout','15','ready')
     $null = Wait-ToolbarBack $false
+    $before = Control @('inspect','--pane',"$pane")
+    $bounds = $root.Current.BoundingRectangle
     Run-Palette 'CPU flame graph'
+    $null = Wait-Until 'flame graph uses rows and leaves all terminal columns available' {
+        $after = Control @('inspect','--pane',"$pane")
+        $after.cols -eq $before.cols -and $after.rows -lt $before.rows -and $after.rows -gt 0
+    }
+    if (!$bounds.Equals($root.Current.BoundingRectangle)) { throw 'The CPU panel moved the window' }
     Invoke-Button (Wait-Until 'capture' { Find-Element 'Capture from SSH' $button })
     Enter-Digit 0x34 '4'
     Focus-TerminalCanvas

@@ -155,6 +155,16 @@ try {
         (Find-Element 'Stopped by request') -and
         (Find-Element '1 sample') -and (Find-Element 'Perf output')
     }
+    Set-NativeExpansion 'Perf output' $true
+    $search = Wait-Until 'symbol search' { Find-Element 'Search flame graph symbols' $editType }
+    $search.GetCurrentPattern($valuePattern).SetValue('hot_loop')
+    $null = Wait-Until 'perf diagnostics stay open across a graph redraw' {
+        (Get-NativeExpander 'Perf output').Current.ExpandCollapseState -eq 'Expanded' -and
+        ((Get-NativeTextLabels) -match '1 matching frame') -and
+        ((Get-NativeTextLabels) -match 'Processed 3 events and lost 1 chunks')
+    }
+    $search.GetCurrentPattern($valuePattern).SetValue('')
+    Set-NativeExpansion 'Perf output' $false
     if ([IO.File]::ReadAllText($output) -cne ('worker;main;hot_loop 1' + [char]10)) {
         throw 'The saved profile does not contain the reviewed stack'
     }

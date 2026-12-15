@@ -808,6 +808,7 @@ impl TerminalApp {
         }
         self.triage.open = drawer == Some(Drawer::Triage);
         self.triage.profile_return = None;
+        self.flame_graph.divider.cancel();
         self.flame_graph.open = drawer == Some(Drawer::FlameGraph);
         self.packet_capture.open = drawer == Some(Drawer::PacketCapture);
     }

@@ -7125,6 +7125,7 @@ impl Component for TerminalApp {
                     && live.session.pane_id == pane
                 {
                     if open {
+                        self.flame_graph.divider.cancel();
                         self.flame_graph.open = false;
                     }
                     if (live.files.open

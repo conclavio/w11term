@@ -302,6 +302,7 @@ impl Form {
         bar: &mut Vec<KeyedView>,
         active: Option<Connection>,
         idle: bool,
+        width: f64,
         ctx: &ViewContext<TerminalApp>,
     ) -> Vec<KeyedView> {
         let input = |key, field, label, value: &str| {
@@ -319,7 +320,7 @@ impl Form {
                 )),
             )
         };
-        let mut fields = vec![settings::controls(idle, ctx)];
+        let mut fields = Vec::new();
         if self.source.is_none() {
             fields.push(KeyedView::new(
                 "target-mode",
@@ -376,7 +377,7 @@ impl Form {
                 !program.trim().is_empty()
             }
         };
-        fields.extend([
+        let sampling = [
             input(
                 "seconds",
                 Field::Seconds,
@@ -407,8 +408,26 @@ impl Form {
                         })),
                 )),
             ),
-        ]);
-        let mut controls = fields;
+            settings::controls(idle, ctx),
+        ];
+        let mut controls = if width >= 760.0 {
+            vec![KeyedView::new(
+                "capture-options",
+                Grid::new()
+                    .columns([GridLength::Star(3.0), GridLength::Star(2.0)])
+                    .column_spacing(18.0)
+                    .children((
+                        StackPanel::new().spacing(8.0).keyed_children(fields),
+                        StackPanel::new()
+                            .grid_column(1)
+                            .spacing(8.0)
+                            .keyed_children(sampling),
+                    )),
+            )]
+        } else {
+            fields.extend(sampling);
+            fields
+        };
         let mut fields = Vec::new();
         let available = self.available(active);
         if idle {

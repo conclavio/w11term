@@ -5051,6 +5051,8 @@ Captures use the flame graph viewer's limits of 16 MiB and 250,000 distinct call
 
 #### View and share the flame graph
 
+With a terminal open, **CPU flame graph** docks below it and keeps the terminal at its current width. Drag the divider up or down to adjust the height for this window. Expand **Perf output** below a capture to read profiler messages. It stays open as you search or zoom within that profile.
+
 Open **CPU flame graph** from **More** or the command palette, then choose **Open folded stacks**. The viewer reads local UTF-8 folded stacks from w11term and tools that use the same format. It works offline and accepts files up to 16 MiB.
 
 Width represents samples. Callers are below their callees. Hover for the sample count and share of the full capture, or click a frame to zoom. Use **Up** to return to its caller and **Reset zoom** for the full capture. **Shallower** and **Deeper** move through stacks taller than the panel. Search highlights symbols and counts each matching sample once, even when multiple frames in that stack match. Use **Previous** and **Next** to zoom to matches by sample count. **Export SVG** saves the current branch at every depth to a new file. [CPU flame graphs](https://www.brendangregg.com/FlameGraphs/cpuflamegraphs.html)
