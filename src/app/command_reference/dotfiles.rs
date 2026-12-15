@@ -19,8 +19,7 @@ pub enum Action {
     Preview,
     PreviewHooks,
     Previewed(Arc<()>, Result<Box<Review>, String>),
-    Apply,
-    ApplyHooks,
+    Apply(Arc<()>),
     Applied(Arc<()>, Result<Applied, String>),
     FreshShell(Arc<()>),
     History(history::Action),
@@ -29,6 +28,8 @@ pub enum Action {
 
 #[derive(Deserialize)]
 pub struct Review {
+    #[serde(skip)]
+    ticket: Arc<()>,
     home: String,
     #[serde(default)]
     operation: ReviewOperation,
@@ -270,6 +271,26 @@ impl Installer {
         self.draft.is_some() && !self.applying()
     }
 
+    fn reviewed_work(&self, ticket: &Arc<()>) -> Option<Work> {
+        // A queued click on a previous preview cannot authorize a new
+        // plan, even when the user chose the same bundle twice.
+        let review = self
+            .review
+            .as_ref()
+            .filter(|plan| Arc::ptr_eq(&plan.ticket, ticket))?;
+        match review.operation {
+            ReviewOperation::Install => Some(Work::Apply),
+            ReviewOperation::RepairDotfileHooks if self.draft.is_none() => Some(Work::ApplyHooks),
+            _ => None,
+        }
+    }
+
+    pub(super) fn can_refresh(&self, id: TabId, target: ToolPane) -> bool {
+        self.target == target
+            && self.draft.as_ref().is_some_and(|draft| draft.id == id)
+            && self.pending.is_none()
+    }
+
     fn begin(&mut self, work: Work) -> Arc<()> {
         let ticket = Arc::new(());
         self.fresh_shell = None;
@@ -429,22 +450,25 @@ impl Installer {
         let mut footer = Vec::with_capacity(2);
         if let Some(review) = &self.review {
             review.describe(&mut fields);
-            let (label, action): (&str, fn() -> Action) =
-                if review.operation == ReviewOperation::RepairDotfileHooks {
-                    ("Repair reviewed startup hooks", || Action::ApplyHooks)
-                } else {
-                    ("Apply reviewed dotfiles", || Action::Apply)
-                };
+            let ticket = review.ticket.clone();
+            let label = if review.operation == ReviewOperation::RepairDotfileHooks {
+                "Repair reviewed startup hooks"
+            } else {
+                "Apply reviewed dotfiles"
+            };
             footer.push(KeyedView::new(
                 "apply",
-                button(label, ready && review.ready(), action),
+                Button::new()
+                    .is_enabled(ready && review.ready())
+                    .on_click(ctx.callback(move |_| message(Action::Apply(ticket.clone()))))
+                    .content(label),
             ));
         }
         if !connected {
             fields.push(detail(
                 "connection",
                 if self.draft.is_some() {
-                    "The profile or SSH session changed. Go back and review the current settings."
+                    "The profile or SSH session changed. Choose Review on SSH again for this login, or go back to the profile."
                 } else {
                     "Return to the original SSH connection, or reopen this panel after reconnecting"
                 }
@@ -558,7 +582,7 @@ impl TerminalApp {
                 action,
                 Action::Preview
                     | Action::Previewed(..)
-                    | Action::Apply
+                    | Action::Apply(_)
                     | Action::Applied(..)
                     | Action::FreshShell(_)
                     | Action::Close
@@ -662,12 +686,16 @@ impl TerminalApp {
                     installer.status = None;
                 }
             }
-            Action::Preview | Action::PreviewHooks | Action::Apply | Action::ApplyHooks if idle => {
+            Action::Preview | Action::PreviewHooks | Action::Apply(_) if idle => {
                 let Some((_, input)) = current else { return };
                 let work = match action {
                     Action::PreviewHooks => Work::PreviewHooks,
-                    Action::ApplyHooks => Work::ApplyHooks,
-                    Action::Apply => Work::Apply,
+                    Action::Apply(ticket) => {
+                        let Some(work) = installer.reviewed_work(&ticket) else {
+                            return;
+                        };
+                        work
+                    }
                     _ => Work::Preview,
                 };
                 let apply = matches!(work, Work::Apply | Work::ApplyHooks);
@@ -839,4 +867,30 @@ fn decode<T: serde::de::DeserializeOwned>(
     result: Result<serde_json::Value, String>,
 ) -> Result<T, String> {
     serde_json::from_value(result?).map_err(|error| format!("Reading the dotfiles report: {error}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn replacing_a_preview_retires_its_apply_button_even_for_an_identical_plan() {
+        let plan = || {
+            decode::<Box<Review>>(Ok(serde_json::json!({
+            "home": "/home/alice", "files": [], "supports_atomic_replace": true, "review": "same"
+        }))).unwrap()
+        };
+        let target = ToolPane {
+            pane: 1,
+            generation: 3,
+        };
+        let mut installer = Installer::new(target, "alice@host".into(), None, None);
+        assert!(!installer.can_refresh(2, target));
+        let first = plan();
+        let ticket = first.ticket.clone();
+        installer.review = Some(first);
+        assert!(installer.reviewed_work(&ticket) == Some(Work::Apply));
+        installer.review = Some(plan());
+        assert!(installer.reviewed_work(&ticket).is_none());
+    }
 }

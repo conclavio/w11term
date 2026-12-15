@@ -22,9 +22,11 @@ impl ConnectedReview {
             return None;
         }
         let mut settings = editor.candidate(draft, base).ok()?;
-        // candidate carries the previous approval's digest while a new
-        // approval is being edited. It applies only to that exact bundle.
-        if editor.approved.as_deref() != Some(&settings) {
+        // The digest covers a bundle's shell fragments. Changing only
+        // the account or startup directory cannot drop a checked pin.
+        if editor.approved.as_ref().is_none_or(|approved| {
+            approved.bundle != settings.bundle || approved.shell != settings.shell
+        }) {
             settings.bundle_sha256 = None;
         }
         Some(Self {
@@ -98,7 +100,7 @@ impl TerminalApp {
             return;
         };
         let editor = &draft.dotfiles;
-        if !self.command_reference.has_work()
+        if self.command_reference.can_review_dotfiles(id, target)
             && editor.expanded
             && editor.can_open_setup()
             && editor.preview.can_approve()
@@ -176,7 +178,7 @@ impl TerminalApp {
         target: ToolPane,
         ctx: &ComponentContext<Self>,
     ) {
-        let error = if self.command_reference.has_work() {
+        let error = if !self.command_reference.can_review_dotfiles(id, target) {
             "Finish the open Command reference review or edit before starting another."
         } else if let Some((review, _)) = self.connected_dotfile_draft(id, target) {
             if let Some(Page::NewProfile(draft)) = self.tabs.get_mut(id).map(|tab| &mut tab.page) {
@@ -247,6 +249,28 @@ mod tests {
         assert!(review.validate("/home/test", digest).is_err());
         review.preview = Some("current".into());
         assert!(review.validate("/home/test", digest).is_ok());
+    }
+
+    #[test]
+    fn changing_zdotdir_keeps_the_version_check_on_the_same_zsh_bundle() {
+        let mut draft = profile();
+        draft.dotfiles.shell = DotfileShell::Zsh;
+        let mut settings = snapshot(&draft).settings;
+        settings.bundle_sha256 = Some("approved".into());
+        draft.dotfiles.pin_version = true;
+        draft.dotfiles.approved = Some(Box::new(settings));
+        let original = snapshot(&draft);
+        draft.dotfiles.zdotdir = ".config/zsh".into();
+        let moved = snapshot(&draft);
+        assert!(moved != original);
+        assert!(moved.validate("/home/test", Some("replacement")).is_err());
+        assert!(moved.validate("/home/test", Some("approved")).is_ok());
+        draft.dotfiles.pin_version = false;
+        assert!(
+            snapshot(&draft)
+                .validate("/home/test", Some("replacement"))
+                .is_ok()
+        );
     }
 
     #[test]

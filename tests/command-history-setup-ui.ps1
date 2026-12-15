@@ -184,8 +184,7 @@ try {
     $apply = Find-Element 'Apply reviewed dotfiles' $button
     if ($apply -and $apply.Current.IsEnabled) { throw 'The wrong SFTP home allowed Apply' }
     Assert-NoStartupChanges
-    Invoke-VisibleButton 'Back to profile'
-    Wait-ShellDraft $manual
+    Wait-ShellDraft $manual -ReviewOpen
 
     Set-Field 'Remote SFTP home' ''
     Set-Field 'Dotfiles host-key fingerprint' ''
@@ -202,6 +201,9 @@ try {
     }
     Wait-ShellDraft '/' -ReviewOpen
     Assert-NoStartupChanges
+    Invoke-VisibleButton 'Back to profile'
+    Wait-ShellDraft '/'
+    Invoke-VisibleButton 'Review on connected SSH' -Scroll
     Invoke-VisibleButton 'Apply reviewed dotfiles'
     $null = Wait-Until 'the explicit Apply updates the remote Bash hooks and managed bundle' {
         Find-Element "Dotfiles applied${dot}5 files changed"

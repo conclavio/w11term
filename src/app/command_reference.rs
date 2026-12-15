@@ -263,6 +263,16 @@ impl Panel {
         self.subpanel_open() || self.draft.is_some()
     }
 
+    pub(super) fn can_review_dotfiles(&self, id: TabId, target: ToolPane) -> bool {
+        !self.has_work()
+            || (self.open
+                && self.draft.is_none()
+                && self
+                    .dotfiles
+                    .as_ref()
+                    .is_some_and(|installer| installer.can_refresh(id, target)))
+    }
+
     fn displayed_page<'a>(&'a self, results: &'a [Key]) -> Option<&'a Key> {
         self.draft
             .as_ref()
