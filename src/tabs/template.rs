@@ -163,29 +163,15 @@ impl PaneBalance {
     /// Weights are fractions of each split (three lanes use 1:2 then 1:1).
     /// Nested divider widths and pixel rounding can vary visible cell areas.
     pub fn main_template(&self, main: TabId, axis: Axis) -> Option<PaneTemplate> {
-        let mut panes = self.layout.leaves();
+        let panes = self.layout.leaves();
         if !(2..=MAX_WORKSPACE_PANES).contains(&panes.len()) {
             return None;
         }
-        let mut seen = std::collections::HashSet::with_capacity(panes.len());
-        if !panes.iter().all(|&id| seen.insert(id)) {
-            return None;
-        }
-        let index = panes.iter().position(|&id| id == main)?;
-        panes.remove(index);
-        let stack = match axis {
-            Axis::Columns => Arrangement::Rows,
-            Axis::Rows => Arrangement::Columns,
-        };
+        let (target, first_index) = Layout::main_split(panes, main, axis)?;
         Some(PaneTemplate {
             expected: self.clone(),
-            target: Arc::new(Layout::Split {
-                axis,
-                ratio: 0.6,
-                first: Box::new(Layout::Leaf(main)),
-                second: Box::new(stack.layout(&panes)),
-            }),
-            first_index: index,
+            target: Arc::new(target),
+            first_index,
         })
     }
 }

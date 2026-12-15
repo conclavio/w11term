@@ -5,13 +5,17 @@ const MAX_WIDTH: f64 = 460.0;
 // Four stacked pane targets and three gutters.
 const MAX_HEIGHT: f64 = 148.0;
 
-pub(super) fn icon(preset: Arrangement) -> PathIcon {
+pub(super) fn icon(preset: Preset) -> PathIcon {
     let path = match preset {
-        Arrangement::Grid => {
+        Preset::Equal(Arrangement::Grid) => {
             "M0,0 H8 V7 H0 Z M10,0 H18 V7 H10 Z M0,9 H8 V16 H0 Z M10,9 H18 V16 H10 Z"
         }
-        Arrangement::Columns => "M0,0 H5 V16 H0 Z M7,0 H11 V16 H7 Z M13,0 H18 V16 H13 Z",
-        Arrangement::Rows => "M0,0 H18 V4 H0 Z M0,6 H18 V10 H0 Z M0,12 H18 V16 H0 Z",
+        Preset::Equal(Arrangement::Columns) => {
+            "M0,0 H5 V16 H0 Z M7,0 H11 V16 H7 Z M13,0 H18 V16 H13 Z"
+        }
+        Preset::Equal(Arrangement::Rows) => "M0,0 H18 V4 H0 Z M0,6 H18 V10 H0 Z M0,12 H18 V16 H0 Z",
+        Preset::Main(Axis::Columns) => "M0,0 H10 V16 H0 Z M12,0 H18 V7 H12 Z M12,9 H18 V16 H12 Z",
+        Preset::Main(Axis::Rows) => "M0,0 H18 V9 H0 Z M0,11 H8 V16 H0 Z M10,11 H18 V16 H10 Z",
     };
     PathIcon::new().data(path).width(18.0).height(16.0)
 }

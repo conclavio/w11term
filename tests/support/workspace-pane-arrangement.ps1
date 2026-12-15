@@ -8,6 +8,21 @@ function Test-WorkspacePaneArrangement {
         }
     }
 
+    function Wait-SelectedSlot22([int]$Position) {
+        # Slot 22 is the only pane without a name or profile. All other
+        # selections would add a title after the ordinal in the combo.
+        $null = Wait-Until "slot 22 selected as Pane $Position" {
+            try {
+                $combo = Find-Element 'Pane to edit' ([System.Windows.Automation.ControlType]::ComboBox)
+                if (!$combo) { return }
+                $items = @($combo.GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection())
+                $items.Count -eq 1 -and $items[0].Current.Name -ceq "Pane $Position"
+            } catch {
+                if (!(Test-RetiredNativeProvider $_)) { throw }
+            }
+        }
+    }
+
     function Reopen-OriginalPanes {
         $null = Wait-Until 'no pane edits remain staged' {
             $save = Find-Element 'Save tab changes' ([System.Windows.Automation.ControlType]::Button)
@@ -44,6 +59,18 @@ function Test-WorkspacePaneArrangement {
         $app = Start-WorkspaceGui @('--demo') 'workspace-pane-arrangement.err'
         $window = Wait-InputWindow
         $pane = Open-WorkspacePaneEditor $target
+        foreach ($side in 'left', 'top') {
+            Wait-SelectedSlot22 2
+            Invoke-OrganizerButton "Make selected pane main on $side"
+            Wait-PanePosition "the focused pane occupies 60% on the $side" "$side 60%"
+            Wait-SelectedSlot22 1
+            Invoke-OrganizerButton 'Cancel'
+            Wait-EditableTab $target
+            Reopen-OriginalPanes
+            if ([IO.File]::ReadAllText($catalog) -cne $before) { throw "Cancel changed the saved layout for main on $side" }
+        }
+        Wait-SelectedSlot22 2
+        Assert-OnlyLabPane $pane
         Invoke-OrganizerButton 'Arrange panes in rows'
         Wait-PanePosition 'the selected pane is in a stack of rows' '(Top|Bottom) \d+%.*(Top|Bottom) \d+%'
         Invoke-OrganizerButton 'Cancel'

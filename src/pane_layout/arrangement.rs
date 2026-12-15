@@ -53,6 +53,32 @@ fn subdivide(panes: &[u64], rows: usize) -> Layout {
 }
 
 impl Layout {
+    /// Give one pane 60% of this axis. Stack the others in traversal order on
+    /// the opposite axis. Return the original index so callers can move the
+    /// same leaf or measurement to the front without cloning pane contents.
+    pub(crate) fn main_split(mut panes: Vec<u64>, main: u64, axis: Axis) -> Option<(Self, usize)> {
+        if panes.len() < 2 {
+            return None;
+        }
+        let mut seen = std::collections::HashSet::with_capacity(panes.len());
+        if !panes.iter().all(|&id| seen.insert(id)) {
+            return None;
+        }
+        let index = panes.iter().position(|&id| id == main)?;
+        panes.remove(index);
+        let stack = match axis {
+            Axis::Columns => Arrangement::Rows,
+            Axis::Rows => Arrangement::Columns,
+        };
+        let layout = Self::Split {
+            axis,
+            ratio: 0.6,
+            first: Box::new(Self::Leaf(main)),
+            second: Box::new(stack.layout(&panes)),
+        };
+        Some((layout, index))
+    }
+
     /// Replace dividers without changing pane IDs or traversal order.
     pub fn arrange(&mut self, preset: Arrangement) -> bool {
         if matches!(self, Self::Leaf(_)) {

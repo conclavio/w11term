@@ -12,6 +12,12 @@ pub(super) use model::Model;
 #[derive(Clone)]
 pub(super) struct Change(Arc<()>, Operation);
 
+#[derive(Clone, Copy, PartialEq)]
+enum Preset {
+    Equal(Arrangement),
+    Main(Axis),
+}
+
 #[derive(Clone)]
 enum Operation {
     Select(Option<usize>),
@@ -20,7 +26,7 @@ enum Operation {
     Later,
     Remove,
     Focus,
-    Arrange(Arrangement),
+    Arrange(Preset),
     ChooseDivider(Option<usize>),
     Resize(usize, divider::Change),
     Apply,
@@ -44,8 +50,19 @@ impl Draft {
             Operation::Remove => model.remove(),
             Operation::Focus => model.make_focused(),
             Operation::Arrange(preset) => {
-                if model.error().is_some() || !model.tab.layout.arrange(preset) {
+                if model.error().is_some() {
                     return Outcome::Ignored;
+                }
+                let slot = model.current().slot;
+                let changed = match preset {
+                    Preset::Equal(shape) => model.tab.layout.arrange(shape),
+                    Preset::Main(axis) => model.tab.layout.arrange_main(slot, axis),
+                };
+                if !changed {
+                    return Outcome::Ignored;
+                }
+                if matches!(preset, Preset::Main(_)) {
+                    model.index = 0;
                 }
                 // The selected leaf and startup focus keep their identities.
                 // Divider paths and pending slider callbacks belong to the old tree.
@@ -174,9 +191,17 @@ impl Model {
         let count = tab.layout.pane_count();
         let focused = pane.slot == tab.focused;
         let presets = [
-            (Arrangement::Grid, "Arrange panes in a grid"),
-            (Arrangement::Columns, "Arrange panes in columns"),
-            (Arrangement::Rows, "Arrange panes in rows"),
+            (Preset::Equal(Arrangement::Grid), "Arrange panes in a grid"),
+            (
+                Preset::Equal(Arrangement::Columns),
+                "Arrange panes in columns",
+            ),
+            (Preset::Equal(Arrangement::Rows), "Arrange panes in rows"),
+            (
+                Preset::Main(Axis::Columns),
+                "Make selected pane main on left",
+            ),
+            (Preset::Main(Axis::Rows), "Make selected pane main on top"),
         ];
         let arrangements = StackPanel::new()
             .grid_column(1)
@@ -184,7 +209,9 @@ impl Model {
             .keyed_children(
                 presets
                     .into_iter()
-                    .filter(|(preset, _)| count > 1 && (count > 2 || *preset != Arrangement::Grid))
+                    .filter(|(preset, _)| {
+                        count > 1 && (count > 2 || *preset != Preset::Equal(Arrangement::Grid))
+                    })
                     .map(|(preset, name)| {
                         KeyedView::new(
                             name,
@@ -341,6 +368,70 @@ mod tests {
     use w11term::pane_layout::Layout;
 
     #[test]
+    fn promoting_a_saved_pane_keeps_its_edits_and_leaves_the_startup_pane_alone() {
+        let mut tree = Layout::Leaf(1);
+        assert!(tree.split(1, 2, Axis::Columns));
+        assert!(tree.split(2, 3, Axis::Columns));
+        let layout = Workspace::capture([(&tree, 1)], 0, |_| Ok(SavedSource::Demo)).unwrap();
+        let mut draft = Draft::new(&layout);
+        let mut model = Model::new(&layout.tabs[0]);
+        model.select(2);
+        model.divider = Some(1);
+        model.set_name("bad\tname".into());
+        let old = model.ticket.clone();
+        draft.panes = Some(Box::new(model));
+        let operation = Operation::Arrange(Preset::Main(Axis::Columns));
+        let arrange = |ticket| Change(ticket, operation.clone());
+        assert!(matches!(
+            draft.update_panes(arrange(old.clone())),
+            Outcome::Ignored
+        ));
+        draft.panes.as_mut().unwrap().set_name("Journal".into());
+        assert!(matches!(
+            draft.update_panes(arrange(old.clone())),
+            Outcome::Changed
+        ));
+        let model = draft.panes.as_ref().unwrap();
+        let active = model.ticket.clone();
+        assert_eq!(model.index, 0);
+        assert_eq!(model.current().slot, 3);
+        assert_eq!(model.name, "Journal");
+        assert_eq!(model.tab.focused, 1);
+        assert_eq!(model.divider, None);
+        assert_eq!(position(&model.tab, model.index), "Left 60%");
+        assert!(matches!(
+            draft.update_panes(arrange(active.clone())),
+            Outcome::Ignored
+        ));
+        assert!(matches!(
+            draft.update_panes(Change(old, Operation::Select(Some(2)))),
+            Outcome::Ignored
+        ));
+        assert_eq!(draft.layout, layout);
+        assert!(matches!(
+            draft.update_panes(Change(active, Operation::Apply)),
+            Outcome::Changed
+        ));
+        let tab = &draft.layout.tabs[0];
+        assert_eq!(tab.focused, 1);
+        assert_eq!(
+            tab.layout.panes().map(|p| p.slot).collect::<Vec<_>>(),
+            [3, 1, 2]
+        );
+        assert_eq!(
+            tab.layout
+                .panes()
+                .next()
+                .unwrap()
+                .pane_name
+                .as_ref()
+                .unwrap()
+                .as_str(),
+            "Journal"
+        );
+    }
+
+    #[test]
     fn arranging_retires_old_dividers_without_changing_selection_or_initial_focus() {
         let mut tree = Layout::Leaf(1);
         assert!(tree.split(1, 2, Axis::Rows));
@@ -353,7 +444,12 @@ mod tests {
         model.set_name("bad\tname".into());
         let old = model.ticket.clone();
         draft.panes = Some(Box::new(model));
-        let arrange = || Change(old.clone(), Operation::Arrange(Arrangement::Grid));
+        let arrange = || {
+            Change(
+                old.clone(),
+                Operation::Arrange(Preset::Equal(Arrangement::Grid)),
+            )
+        };
         assert!(matches!(draft.update_panes(arrange()), Outcome::Ignored));
         draft.panes.as_mut().unwrap().set_name("Worker".into());
         assert!(matches!(draft.update_panes(arrange()), Outcome::Changed));
