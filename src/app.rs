@@ -1548,6 +1548,14 @@ struct CaretMenuBinding {
     on_click: Callback<String>,
 }
 
+/// Where the layout commands are reachable for this menu invocation.
+#[derive(Clone, Copy, PartialEq)]
+enum PaneMenu {
+    Toolbar,
+    Overflow,
+    Palette,
+}
+
 /// Pane layout actions offered while this menu is visible.
 #[derive(Clone, Default, PartialEq)]
 struct PaneArrangement {
@@ -5342,6 +5350,11 @@ impl TerminalApp {
                     directory_split.as_ref(),
                     previous,
                     recordings,
+                    if layout.has_pane_tools() {
+                        PaneMenu::Toolbar
+                    } else {
+                        PaneMenu::Overflow
+                    },
                 ),
                 menu_callback.clone(),
             ));
@@ -5462,6 +5475,7 @@ impl TerminalApp {
         directory: Option<&directory_split::Origin>,
         previous: Option<previous_pane::Target>,
         recordings: recordings::Choices,
+        surface: PaneMenu,
     ) -> Vec<MenuItem> {
         let close_offers = self.active_close_offers();
         let close_item = |key: &'static str, scope: bulk_tab_close::Scope| {
@@ -5608,7 +5622,13 @@ impl TerminalApp {
                     close_item("close-tabs-right", bulk_tab_close::Scope::Right),
                 ],
             ),
-            self.pane_menu(can_restart, arrangement, directory, previous.is_some()),
+            self.pane_menu(
+                can_restart,
+                arrangement,
+                directory,
+                previous.is_some(),
+                surface,
+            ),
             MenuItem::submenu(
                 "window-options",
                 "Window",
@@ -5918,6 +5938,7 @@ impl TerminalApp {
         arrangement: &PaneArrangement,
         directory: Option<&directory_split::Origin>,
         can_focus_previous: bool,
+        surface: PaneMenu,
     ) -> MenuItem {
         let binding = KeyAction::FocusPreviousPane.binding();
         let previous_item = self.binding_menu_enabled(
@@ -5926,33 +5947,38 @@ impl TerminalApp {
             binding.action,
             can_focus_previous,
         );
-        if self.tabs.active().and_then(AppTab::pane_id).is_none() {
+        let Some(AppTab {
+            page: Page::Terminal(live),
+            ..
+        }) = self.tabs.active()
+        else {
             return if can_focus_previous {
                 MenuItem::submenu("panes", "Panes", [previous_item])
             } else {
                 MenuItem::disabled("panes", "Panes")
             };
-        }
-        let action = KeyAction::MovePaneToExistingTab;
-        let [new_window, existing_window] = self.tab_window_items();
-        let binding = action.binding();
-        let move_item = if self.move_source().is_some_and(|source| {
-            self.has_sibling_panes()
-                || self
-                    .tabs
-                    .headers()
-                    .iter()
-                    .any(|tab| tab.id != source && tab.value.pane_id().is_some())
-        }) {
-            self.binding_menu(binding.id, binding.label, action)
-        } else {
-            MenuItem::disabled(binding.id, binding.label)
         };
-        let can_split_directory = directory.is_some();
-        let mut items = Vec::from(self.split_items());
-        if self.tabs.active().is_some_and(
-            |tab| matches!(&tab.page, Page::Terminal(tab) if tab.session.is_direct_ssh_shell()),
-        ) {
+        let mut items = Vec::new();
+        // Keep a path to the complete toolbar menu on minimal and very narrow windows.
+        if surface != PaneMenu::Toolbar {
+            items.push(MenuItem::submenu(
+                "pane-layout",
+                "Pane layout",
+                self.pane_layout_items(arrangement),
+            ));
+        }
+        if live.session.is_direct_ssh_shell()
+            || matches!(&live.source, Source::Local(shell) if shell.wsl_distribution().is_some())
+        {
+            items.push(MenuItem::submenu(
+                "shell-setup",
+                "Shell integration",
+                shell_setup::menu_items(),
+            ));
+        }
+        items.push(MenuItem::item("command-history", "Command history"));
+        items.push(self.directory_menu(directory));
+        if live.session.is_direct_ssh_shell() {
             let available = self.shared_ssh_origin().is_some();
             items.push(MenuItem::submenu(
                 "open-shared-ssh",
@@ -5963,8 +5989,114 @@ impl TerminalApp {
                 }),
             ));
         }
-        items.push(self.pane_text_size_menu());
-        items.extend([
+        if !self.catalog.profile_order.is_empty() {
+            for (key, label) in [
+                ("right-profile", "Split right with"),
+                ("below-profile", "Split below with"),
+            ] {
+                items.push(MenuItem::submenu(
+                    key,
+                    format!("{label} profile"),
+                    self.catalog
+                        .profile_order
+                        .iter()
+                        .map(|name| MenuItem::item(name.clone(), format!("{label} {name}"))),
+                ));
+            }
+        }
+        items.push(self.move_pane_menu(arrangement, surface));
+        if self.active_layout_is_split() {
+            items.push(self.pane_navigation_menu(previous_item));
+        } else if can_focus_previous || surface == PaneMenu::Palette {
+            items.push(previous_item);
+        }
+        let mut input = vec![
+            self.binding_menu("copy-mode", "Keyboard copy mode", KeyAction::CopyMode),
+            self.binding_menu("keyboard-hints", "Keyboard hints", KeyAction::KeyboardHints),
+            self.broadcast_menu(),
+        ];
+        if matches!(live.source, Source::Ssh(_) | Source::Local(_)) {
+            input.push(MenuItem::item(
+                "pane-read-only",
+                if live.read_only.get() {
+                    "Disable read-only pane input"
+                } else {
+                    "Enable read-only pane input"
+                },
+            ));
+        }
+        items.push(MenuItem::submenu("pane-input", "Input", input));
+        if pane_colors::available(live) {
+            items.push(pane_colors::menu(live.color_scheme));
+        }
+        let mut alerts = Vec::new();
+        alerts.push(match live.session.events.command_watch() {
+            Some(true) => MenuItem::item("command-watch", "Cancel command notification"),
+            Some(false) => MenuItem::item("command-watch", "Notify when command finishes"),
+            None => MenuItem::disabled("command-watch", "Notify when command finishes"),
+        });
+        alerts.push(match live.session.events.long_command_notifications() {
+            Some(enabled) => state_menu_item(
+                "long-command-notifications",
+                attention::LONG_COMMANDS,
+                Some(enabled),
+            ),
+            None => MenuItem::disabled("long-command-notifications", attention::LONG_COMMANDS),
+        });
+        if let Some(enabled) = attention::ssh_disconnects(live) {
+            alerts.push(attention::ssh_disconnect_item(enabled));
+        }
+        alerts.push(self.output_menu());
+        items.push(MenuItem::submenu("pane-alerts", "Notifications", alerts));
+        if let Some(menu) = durable_view::pane_menu(live) {
+            items.push(menu);
+        }
+        if matches!(live.source, Source::Ssh(_)) {
+            items.push(MenuItem::item("files", "SFTP files"));
+        }
+        if can_restart || surface == PaneMenu::Palette {
+            items.push(command_menu_item(
+                "restart-exited",
+                RESTART_EXITED_PANE,
+                can_restart,
+            ));
+        }
+        if self
+            .tabs
+            .active()
+            .and_then(AppTab::pending_pane_retry)
+            .is_some()
+        {
+            items.push(MenuItem::item("retry-ssh-now", RETRY_SSH_NOW));
+        }
+        if self
+            .tabs
+            .active()
+            .and_then(AppTab::pending_pane_attempt)
+            .is_some()
+        {
+            items.push(MenuItem::item("stop-ssh-attempt", STOP_SSH_ATTEMPT));
+        }
+        if self.disconnect_target().is_some() {
+            items.push(MenuItem::item(
+                "disconnect-ssh-shell",
+                disconnect_ssh::LABEL,
+            ));
+        }
+        if self.active_layout_is_split() {
+            items.push(self.binding_menu_enabled(
+                "close-pane",
+                "Close pane",
+                KeyAction::ClosePane,
+                self.can_close_active_pane(),
+            ));
+        }
+        MenuItem::submenu("panes", "Panes", items)
+    }
+
+    fn directory_menu(&self, directory: Option<&directory_split::Origin>) -> MenuItem {
+        let can_split_directory = directory.is_some();
+        let mut items = vec![
             self.binding_menu_enabled(
                 "split-right-here",
                 "Split right in current directory",
@@ -5989,39 +6121,9 @@ impl TerminalApp {
                 KeyAction::CopyCurrentDirectory,
                 can_split_directory,
             ),
-            command_menu_item("restart-exited", RESTART_EXITED_PANE, can_restart),
-            move_item,
-            new_window,
-            existing_window,
-            self.binding_menu("copy-mode", "Keyboard copy mode", KeyAction::CopyMode),
-            self.binding_menu("keyboard-hints", "Keyboard hints", KeyAction::KeyboardHints),
-            self.broadcast_menu(),
-        ]);
-        if self
-            .tabs
-            .active()
-            .and_then(AppTab::pending_pane_retry)
-            .is_some()
-        {
-            items.push(MenuItem::item("retry-ssh-now", RETRY_SSH_NOW));
-        }
-        if self
-            .tabs
-            .active()
-            .and_then(AppTab::pending_pane_attempt)
-            .is_some()
-        {
-            items.push(MenuItem::item("stop-ssh-attempt", STOP_SSH_ATTEMPT));
-        }
-        if self.disconnect_target().is_some() {
-            items.push(MenuItem::item(
-                "disconnect-ssh-shell",
-                disconnect_ssh::LABEL,
-            ));
-        }
+        ];
         if matches!(self.tabs.active(), Some(AppTab { page: Page::Terminal(tab), .. }) if matches!(tab.source, Source::Ssh(_)))
         {
-            items.push(MenuItem::item("files", "SFTP files"));
             items.push(MenuItem::item("files-here", "Open files here"));
         } else if matches!(self.tabs.active(), Some(AppTab { page: Page::Terminal(tab), .. }) if matches!(tab.source, Source::Local(_)))
         {
@@ -6031,154 +6133,27 @@ impl TerminalApp {
                 self.can_open_explorer(directory),
             ));
         }
-        if let Some(AppTab {
-            page: Page::Terminal(live),
-            ..
-        }) = self.tabs.active()
-        {
-            if live.session.is_direct_ssh_shell()
-                || matches!(&live.source, Source::Local(shell) if shell.wsl_distribution().is_some())
-            {
-                items.extend(shell_setup::menu_items());
-            }
-            items.push(self.rename_pane_item());
-            if pane_colors::available(live) {
-                items.push(pane_colors::menu(live.color_scheme));
-            }
-            if matches!(live.source, Source::Ssh(_) | Source::Local(_)) {
-                items.push(MenuItem::item(
-                    "pane-read-only",
-                    if live.read_only.get() {
-                        "Disable read-only pane input"
-                    } else {
-                        "Enable read-only pane input"
-                    },
-                ));
-            }
-            items.push(match live.session.frames.load().copy_output_unavailable() {
-                Some(why) => MenuItem::disabled(
-                    "copy-last-output",
-                    format!("Copy last command output ({why})"),
-                ),
-                None => MenuItem::item("copy-last-output", "Copy last command output"),
-            });
-            items.push(MenuItem::item("command-history", "Command history"));
-            items.push(command_menu_item(
-                "save-scrollback",
-                text_export::SCROLLBACK_LABEL,
-                self.export.pending.is_none(),
-            ));
-            let can_capture =
-                self.export.pending.is_none() && !live.browsing_sessions() && !live.device_busy;
-            items.push(command_menu_item(
-                "copy-visible-text",
-                text_export::COPY_VIEWPORT_LABEL,
-                can_capture,
-            ));
-            items.push(command_menu_item(
-                "copy-pane-image",
-                text_export::COPY_PANE_IMAGE_LABEL,
-                can_capture,
-            ));
-            items.push(command_menu_item(
-                "save-pane-image",
-                text_export::SAVE_PANE_IMAGE_LABEL,
-                can_capture,
-            ));
-            let clear = KeyAction::ClearScrollback.binding();
-            items.push(self.binding_menu_enabled(
-                clear.id,
-                clear.label,
-                clear.action,
-                live.can_clear_scrollback,
-            ));
-            items.push(match live.session.events.command_watch() {
-                Some(true) => MenuItem::item("command-watch", "Cancel command notification"),
-                Some(false) => MenuItem::item("command-watch", "Notify when command finishes"),
-                None => MenuItem::disabled("command-watch", "Notify when command finishes"),
-            });
-            items.push(match live.session.events.long_command_notifications() {
-                Some(enabled) => state_menu_item(
-                    "long-command-notifications",
-                    attention::LONG_COMMANDS,
-                    Some(enabled),
-                ),
-                None => MenuItem::disabled("long-command-notifications", attention::LONG_COMMANDS),
-            });
-            if let Some(enabled) = attention::ssh_disconnects(live) {
-                items.push(attention::ssh_disconnect_item(enabled));
-            }
-            items.push(self.output_menu());
-            if let Some(menu) = durable_view::pane_menu(live) {
-                items.push(menu);
-            }
-        }
-        if !self.catalog.profile_order.is_empty() {
-            for (key, label) in [
-                ("right-profile", "Split right with"),
-                ("below-profile", "Split below with"),
-            ] {
-                items.push(MenuItem::submenu(
-                    key,
-                    format!("{label} profile"),
-                    self.catalog
-                        .profile_order
-                        .iter()
-                        .map(|name| MenuItem::item(name.clone(), format!("{label} {name}"))),
-                ));
-            }
-        }
-        for (action, target) in [
-            (KeyAction::SwapPaneLeft, arrangement.left),
-            (KeyAction::SwapPaneRight, arrangement.right),
-            (KeyAction::SwapPaneUp, arrangement.up),
-            (KeyAction::SwapPaneDown, arrangement.down),
-        ] {
-            let binding = action.binding();
-            items.push(if target.is_some() {
-                self.binding_menu(binding.id, binding.label, action)
-            } else {
-                MenuItem::disabled(binding.id, binding.label)
-            });
-        }
-        items.extend(self.split_arrangement_items(arrangement));
-        items.push(previous_item);
+        MenuItem::submenu("pane-directory", "Current directory", items)
+    }
+
+    fn move_pane_menu(&self, arrangement: &PaneArrangement, surface: PaneMenu) -> MenuItem {
+        let action = KeyAction::MovePaneToExistingTab;
+        let [new_window, existing_window] = self.tab_window_items();
+        let binding = action.binding();
+        let move_item = if self.move_source().is_some_and(|source| {
+            self.has_sibling_panes()
+                || self
+                    .tabs
+                    .headers()
+                    .iter()
+                    .any(|tab| tab.id != source && tab.value.pane_id().is_some())
+        }) {
+            self.binding_menu(binding.id, binding.label, action)
+        } else {
+            MenuItem::disabled(binding.id, binding.label)
+        };
+        let mut items = vec![move_item, new_window, existing_window];
         if self.active_layout_is_split() {
-            items.push(MenuItem::separator("pane-actions"));
-            for (key, action) in [
-                ("left", KeyAction::FocusLeft),
-                ("right", KeyAction::FocusRight),
-                ("up", KeyAction::FocusUp),
-                ("down", KeyAction::FocusDown),
-            ] {
-                items.push(self.binding_menu(key, action.binding().label, action));
-            }
-            if !self.tabs.zoomed()
-                && let Some(id) = self.tabs.active_id()
-                && let Some(layout) = self.tabs.active_layout()
-            {
-                for (axis, actions) in [
-                    (
-                        Axis::Columns,
-                        [KeyAction::ResizeLeft, KeyAction::ResizeRight],
-                    ),
-                    (Axis::Rows, [KeyAction::ResizeUp, KeyAction::ResizeDown]),
-                ] {
-                    if layout.divider_for(id, axis).is_some() {
-                        for action in actions {
-                            let binding = action.binding();
-                            items.push(self.binding_menu(binding.id, binding.label, action));
-                        }
-                    }
-                }
-            }
-            items.push(self.pane_zoom_item());
-            items.push(self.binding_menu_enabled(
-                "close-pane",
-                "Close pane",
-                KeyAction::ClosePane,
-                self.can_close_active_pane(),
-            ));
             items.push(self.binding_menu("move-pane", "Move pane to new tab", KeyAction::MovePane));
             let detach = KeyAction::MovePaneToNewWindow.binding();
             items.push(self.binding_menu_enabled(
@@ -6187,8 +6162,58 @@ impl TerminalApp {
                 detach.action,
                 self.can_detach_pane_to_window(),
             ));
+        } else if surface == PaneMenu::Palette {
+            items.extend(self.split_arrangement_items(arrangement));
         }
-        MenuItem::submenu("panes", "Panes", items)
+        if self.active_layout_is_split() || surface == PaneMenu::Palette {
+            items.push(MenuItem::separator("swap-pane"));
+            for (action, target) in [
+                (KeyAction::SwapPaneLeft, arrangement.left),
+                (KeyAction::SwapPaneRight, arrangement.right),
+                (KeyAction::SwapPaneUp, arrangement.up),
+                (KeyAction::SwapPaneDown, arrangement.down),
+            ] {
+                let binding = action.binding();
+                items.push(if target.is_some() {
+                    self.binding_menu(binding.id, binding.label, action)
+                } else {
+                    MenuItem::disabled(binding.id, binding.label)
+                });
+            }
+        }
+        MenuItem::submenu("pane-relocate", "Move and swap", items)
+    }
+
+    fn pane_navigation_menu(&self, previous_item: MenuItem) -> MenuItem {
+        let mut items = vec![previous_item];
+        for (key, action) in [
+            ("left", KeyAction::FocusLeft),
+            ("right", KeyAction::FocusRight),
+            ("up", KeyAction::FocusUp),
+            ("down", KeyAction::FocusDown),
+        ] {
+            items.push(self.binding_menu(key, action.binding().label, action));
+        }
+        if !self.tabs.zoomed()
+            && let Some(id) = self.tabs.active_id()
+            && let Some(layout) = self.tabs.active_layout()
+        {
+            for (axis, actions) in [
+                (
+                    Axis::Columns,
+                    [KeyAction::ResizeLeft, KeyAction::ResizeRight],
+                ),
+                (Axis::Rows, [KeyAction::ResizeUp, KeyAction::ResizeDown]),
+            ] {
+                if layout.divider_for(id, axis).is_some() {
+                    for action in actions {
+                        let binding = action.binding();
+                        items.push(self.binding_menu(binding.id, binding.label, action));
+                    }
+                }
+            }
+        }
+        MenuItem::submenu("pane-navigation", "Focus and resize", items)
     }
 }
 
@@ -7053,9 +7078,10 @@ impl Component for TerminalApp {
                 }
             }
             Message::CopyShellSetup(setup) => {
-                if let Err(error) = shell_setup::copy(setup) {
-                    self.window_error = Some(format!("Couldn’t copy the shell setup. {error:#}"));
-                }
+                self.export.status = Some(match shell_setup::copy(setup) {
+                    Ok(()) => shell_setup::copied_message(setup),
+                    Err(error) => format!("Couldn’t copy the shell setup. {error:#}"),
+                });
             }
             Message::History(action) => self.handle_history(action, context),
             Message::HostGroup(action) => self.handle_host_group(action, context),
@@ -10083,7 +10109,11 @@ impl Component for TerminalApp {
                     .horizontal_alignment(HorizontalAlignment::Right)
                     .vertical_alignment(VerticalAlignment::Bottom)
                     .on_click(context.callback(|_| Message::Export(text_export::Action::Dismiss)))
-                    .content(format!("{message}  ·  Dismiss")),
+                    .content(
+                        TextBlock::new()
+                            .text_wrapping(TextWrapping::Wrap)
+                            .text(format!("{message}  ·  Dismiss")),
+                    ),
             ));
         }
         if let Some(message) = &self.recordings.status {

@@ -493,6 +493,24 @@ function Get-NativeMenuAction([string]$TriggerName, [string]$Name, [string]$Subm
         throw "$_ Item=$($item.Current.Name) Enabled=$($item.Current.IsEnabled) Offscreen=$($item.Current.IsOffscreen) Bounds=$($item.Current.BoundingRectangle) Submenu=$($category.Current.Name) Menu trigger enabled=$($trigger.Current.IsEnabled)"
     }
 }
+function Get-NativePaneAction([string]$Group, [string]$Name) {
+    $category = Get-NativeMenuAction 'Tab menu' $Group -Submenu 'Panes'
+    $category.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+    Wait-Until "'$Name' in Panes > $Group" {
+        $item = Find-Element $Name ([System.Windows.Automation.ControlType]::MenuItem)
+        if ($item -and $item.Current.IsEnabled) { $item }
+    }
+}
+function Get-PaneLayoutAction([string]$Name) {
+    $kind = [System.Windows.Automation.ControlType]::Button
+    if (Find-Element 'Pane layout' $kind -Visible) {
+        return Get-NativeMenuAction 'Pane layout' $Name
+    }
+    if (Find-Element 'Terminal tools' $kind -Visible) {
+        return Get-NativeMenuAction 'Terminal tools' $Name -Submenu 'Pane layout'
+    }
+    Get-NativePaneAction 'Pane layout' $Name
+}
 function Get-SftpFolderAction([string]$Name, [switch]$Comparison, [switch]$AllowDisabled) {
     $submenu = if ($Comparison) { 'Compare folders' }
     Get-NativeMenuAction 'More folder actions' $Name -Submenu $submenu -AllowDisabled:$AllowDisabled

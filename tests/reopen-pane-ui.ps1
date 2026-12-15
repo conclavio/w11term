@@ -40,7 +40,7 @@ try {
     $initial = Identity $sourceShell.id 'OriginalPane' '$global:DupValue="original"; '
     Send-Remote $sourceSsh.id 'before-local-close/'
 
-    Invoke-Button (Tab-MenuItem ('Rename focused pane' + [char]0x2026) -Panes)
+    Invoke-Button (Get-PaneLayoutAction ('Rename focused pane' + [char]0x2026))
     $field = Wait-Until 'pane-name field' { Find-Element 'Pane name' }
     $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('Local build')
     Invoke-Button (Wait-Until 'enabled Save button' {
@@ -52,7 +52,7 @@ try {
         $document = Find-Element ('Terminal ' + [char]0xb7 + ' Local build') ([System.Windows.Automation.ControlType]::Document)
         $document -and $document.Current.AutomationId -ceq "w11term-pane-$($sourceShell.id)"
     }
-    Invoke-Button (Tab-MenuItem 'Enable read-only pane input' -Panes)
+    Invoke-Button (Get-NativePaneAction 'Input' 'Enable read-only pane input')
     $null = Wait-Until 'original pane locked' { ((Sessions) | Where-Object id -eq $sourceShell.id).read_only }
     Invoke-Button (Tab-MenuItem 'Close pane    Ctrl+Alt+Shift+W' -Panes)
     $null = Wait-Until 'only the original SSH shell remains' {
@@ -70,7 +70,7 @@ try {
     }
     Wait-Split $restored.id $sourceSsh.id
     Wait-Text $restored.id 'PS '
-    Invoke-Button (Tab-MenuItem 'Disable read-only pane input' -Panes)
+    Invoke-Button (Get-NativePaneAction 'Input' 'Disable read-only pane input')
     $null = Wait-Until 'restored input unlocked' { !((Sessions) | Where-Object id -eq $restored.id).read_only }
     $fresh = Identity $restored.id 'ReopenedPane' 'if ($null -eq $global:DupValue) { $global:DupValue="fresh" }; '
     if ($fresh[1].Value -eq $initial[1].Value -or $fresh[2].Value -cne 'fresh') { throw 'PowerShell reused the original PID or variables' }

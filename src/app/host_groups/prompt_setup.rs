@@ -156,7 +156,7 @@ impl TerminalApp {
                     }
                     Form::Copy(shell) => {
                         draft.feedback = match shell_setup::copy(shell) {
-                            Ok(()) => "Copied shell integration.".into(),
+                            Ok(()) => shell_setup::copied_message(shell),
                             Err(error) => format!("Could not copy shell integration · {error}"),
                         };
                     }

@@ -1703,6 +1703,11 @@ impl TerminalApp {
             page.selected, page.output_page
         );
         let mut paging = View::empty();
+        let offer_setup = frame.command_history.is_empty()
+            && self.tab_for_pane(pane).and_then(|id| self.tabs.get(id)).is_some_and(|source| {
+                matches!(&source.page, Page::Terminal(live) if live.session.is_direct_ssh_shell()
+                    || matches!(&live.source, Source::Local(shell) if shell.wsl_distribution().is_some()))
+            });
         let (heading, preview) = match selected {
             Some(entry) => {
                 let heading = entry
@@ -1727,6 +1732,10 @@ impl TerminalApp {
                 };
                 (heading, preview)
             }
+            None if offer_setup => (
+                "Waiting for a completed command".into(),
+                "Copy the integration for your shell, return to its prompt, paste and press Enter. Run a command to check that it appears here. OSC 133 markers apply to new commands only.".into(),
+            ),
             None if frame.command_history.is_empty() => (
                 "Waiting for a completed command".into(),
                 "This pane needs a shell that sends OSC 133 command markers.".into(),
@@ -1970,6 +1979,17 @@ impl TerminalApp {
                     log_menu,
                     directory,
                     comparison,
+                    if offer_setup {
+                        Button::new()
+                            .content("Copy shell integration")
+                            .menu(Menu::new(
+                                shell_setup::Setup::INTEGRATIONS
+                                    .map(|setup| MenuItem::item(setup.label(), setup.label())),
+                                ctx.callback(tab_menu_message),
+                            ))
+                    } else {
+                        View::empty()
+                    },
                     TextBlock::new()
                         .text(preview)
                         .is_text_selection_enabled(true)

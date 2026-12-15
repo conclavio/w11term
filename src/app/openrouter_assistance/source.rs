@@ -114,7 +114,7 @@ impl TerminalApp {
                     .into(),
             );
         } else {
-            page.status = Some("No completed command is available. Enable OSC 133 shell integration and run a command in the original pane.".into());
+            page.status = Some("No completed command is available. In the original pane, open More → Panes → Shell integration, paste the copied setup at the prompt, then run the command again.".into());
         }
     }
 }

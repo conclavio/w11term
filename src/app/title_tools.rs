@@ -52,6 +52,10 @@ pub(super) struct Layout {
 }
 
 impl Layout {
+    pub(super) fn has_pane_tools(&self) -> bool {
+        self.tools != Tools::Hidden
+    }
+
     pub(super) fn caption_width(&self, tabs: usize, pinned: bool) -> u32 {
         // WinUI's equal-width tabs scroll at their minimum width. Leave room
         // for padding and the close button, all in device-independent pixels.
@@ -186,7 +190,7 @@ impl TerminalApp {
         )
     }
 
-    fn pane_layout_items(&self, arrangement: &PaneArrangement) -> Vec<MenuItem> {
+    pub(super) fn pane_layout_items(&self, arrangement: &PaneArrangement) -> Vec<MenuItem> {
         let mut items = Vec::from(self.split_items());
         items.push(self.pane_text_size_menu());
         if self.active_layout_is_split() {
@@ -195,6 +199,49 @@ impl TerminalApp {
             items.extend(self.split_arrangement_items(arrangement));
         }
         items.extend([MenuItem::separator("pane-name"), self.rename_pane_item()]);
+        if let Some(AppTab {
+            page: Page::Terminal(live),
+            ..
+        }) = self.tabs.active()
+        {
+            items.push(MenuItem::separator("pane-export"));
+            items.push(command_menu_item(
+                "save-scrollback",
+                text_export::SCROLLBACK_LABEL,
+                self.export.pending.is_none(),
+            ));
+            let can_capture =
+                self.export.pending.is_none() && !live.browsing_sessions() && !live.device_busy;
+            items.push(command_menu_item(
+                "copy-visible-text",
+                text_export::COPY_VIEWPORT_LABEL,
+                can_capture,
+            ));
+            items.push(match live.session.frames.load().copy_output_unavailable() {
+                Some(why) => MenuItem::disabled(
+                    "copy-last-output",
+                    format!("Copy last command output ({why})"),
+                ),
+                None => MenuItem::item("copy-last-output", "Copy last command output"),
+            });
+            items.push(command_menu_item(
+                "copy-pane-image",
+                text_export::COPY_PANE_IMAGE_LABEL,
+                can_capture,
+            ));
+            items.push(command_menu_item(
+                "save-pane-image",
+                text_export::SAVE_PANE_IMAGE_LABEL,
+                can_capture,
+            ));
+            let clear = KeyAction::ClearScrollback.binding();
+            items.push(self.binding_menu_enabled(
+                clear.id,
+                clear.label,
+                clear.action,
+                live.can_clear_scrollback,
+            ));
+        }
         items
     }
 

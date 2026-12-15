@@ -1274,6 +1274,7 @@ impl TerminalApp {
                 directory_split.as_ref(),
                 previous,
                 recordings,
+                PaneMenu::Palette,
             ),
             false,
             &mut rows,

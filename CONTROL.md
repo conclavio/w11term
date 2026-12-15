@@ -1698,7 +1698,7 @@ With **Notify for long commands** on, the same event also includes integer
 `duration_ms` for commands that ran for at least 10 seconds. If the one-shot
 watch is also armed, that completion produces a single event.
 
-A one-shot **Panes → Output notifications** watch adds `pane-output` with
+A one-shot **Panes → Notifications → Output notifications** watch adds `pane-output` with
 `{"connection":1}` on the next nonempty chunk, or `pane-quiet` with
 `{"connection":1,"seconds":10}` after the selected interval without terminal
 bytes. The connection number identifies the source generation. Neither event

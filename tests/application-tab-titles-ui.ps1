@@ -120,7 +120,7 @@ try {
     Write-Remote "$esc]2;unfocused-watch$bell" 'unfocused-watch'
     Wait-Focus $localPane
     Wait-Titles $localTitle
-    Menu-Action @('Panes','Focus left    Ctrl+Alt+Left')
+    Menu-Action @('Panes','Focus and resize','Focus left    Ctrl+Alt+Left')
     Wait-Focus $remote
     Wait-Titles 'unfocused-watch'
 
@@ -132,14 +132,14 @@ try {
     Wait-Titles 'Operations'
     Write-Remote "$esc]2;renamed-build$bell" 'renamed-build'
     Wait-Titles 'Operations'
-    Menu-Action @('Panes','Focus right    Ctrl+Alt+Right')
+    Menu-Action @('Panes','Focus and resize','Focus right    Ctrl+Alt+Right')
     Wait-Focus $localPane
     Wait-Titles 'Operations'
     if ((Shell-Witness 'title-after') -cne $pidBefore) { throw 'The neighboring PowerShell process was replaced' }
     $panes = @((Control @('list')).sessions | Where-Object tab_id -eq $origin.tab_id)
     if ($panes.Count -ne 2 -or @($panes | Where-Object tab_title -cne 'Operations').Count -or
         ($panes | Where-Object id -eq $remote).title -cne 'renamed-build') { throw 'Application titles changed the saved name or raw pane metadata' }
-    Menu-Action @('Panes','Focus left    Ctrl+Alt+Left')
+    Menu-Action @('Panes','Focus and resize','Focus left    Ctrl+Alt+Left')
     Wait-Focus $remote
     Menu-Action @('Tabs',$rename)
     Click 'Use default'

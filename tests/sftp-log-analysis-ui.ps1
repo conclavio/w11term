@@ -21,7 +21,7 @@ try {
     $window = Wait-AnalysisWindow
     $pane = (Control @('list')).sessions[0]
     Wait-Text $pane.id 'src/trace.rs'
-    Invoke-NativeMenuAction 'Tab menu' 'Open files here' -Submenu 'Panes'
+    Invoke-Button (Get-NativePaneAction 'Current directory' 'Open files here')
     Click 'private-source.log'
     Invoke-SftpEntryAction ('Open full log' + [char]0x2026)
     $null = Wait-Until 'indexed SFTP document' { Find-Element 'Log lines' }

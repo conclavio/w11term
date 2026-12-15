@@ -224,6 +224,7 @@ try {
     Invoke-Button (Wait-Until 'tab menu' { Find-Element 'Tab menu' })
     $panes = Wait-Until 'Panes submenu' { Find-Element 'Panes' $menu }
     $panes.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+    Expand-TabCategory 'Current directory'
     Invoke-Button (Wait-Until 'enabled Explorer folder action' {
         $entry = Find-Element 'Open current folder in File Explorer' $menu
         if ($entry -and $entry.Current.IsEnabled) { $entry }
