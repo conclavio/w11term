@@ -342,6 +342,11 @@ pub enum CommandId {
     SaveLiveProfile(live_profile::Kind, Option<clipboard_paste::Origin>),
     CopySshAddress(Option<clipboard_paste::Origin>),
     CopySshRoute(ssh_report::Target),
+    SetupSshProfile(
+        clipboard_paste::Origin,
+        String,
+        profile_dotfiles::account::Section,
+    ),
     QuickConnectSelection(Option<clipboard_paste::Origin>),
     FocusPreviousPane(Option<previous_pane::Target>),
     FocusUnread(bool, Option<attention::FocusTarget>),
@@ -1405,6 +1410,25 @@ impl TerminalApp {
                 enabled: true,
             });
         }
+        if let Some(origin) = origin
+            && let Some(name) = self.setup_profile_name(command_reference::ToolPane {
+                pane: origin.pane,
+                generation: origin.connection,
+            })
+        {
+            use profile_dotfiles::account::Section;
+            for (section, label) in [
+                (Section::Tools, "Set up SSH tools…"),
+                (Section::Dotfiles, "Set up SSH dotfiles…"),
+            ] {
+                rows.push(Row {
+                    id: CommandId::SetupSshProfile(origin, name.to_owned(), section),
+                    label: label.into(),
+                    chord: String::new(),
+                    enabled: true,
+                });
+            }
+        }
         menu_rows(self.profile_items(), true, &mut rows);
         let can_review_group = self.check_saved_group_launch().is_ok();
         for (name, members) in &self.catalog.ssh_host_groups {
@@ -2175,6 +2199,18 @@ impl TerminalApp {
             CommandId::SaveLiveProfile(kind, origin) => live_profile::open(kind, origin),
             CommandId::CopySshAddress(origin) => return self.copy_ssh_address(origin),
             CommandId::CopySshRoute(target) => return self.copy_ssh_route(target),
+            CommandId::SetupSshProfile(origin, name, section) => {
+                if self.paste_origin() == Some(origin) {
+                    let target = command_reference::ToolPane {
+                        pane: origin.pane,
+                        generation: origin.connection,
+                    };
+                    if let Err(error) = self.open_live_profile_setup(&name, target, section, ctx) {
+                        self.window_error = Some(error.into());
+                    }
+                }
+                return;
+            }
             CommandId::QuickConnectSelection(origin) => {
                 Message::QuickConnect(quick_connect::Action::FromSelection(origin))
             }

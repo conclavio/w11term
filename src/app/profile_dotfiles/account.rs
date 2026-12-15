@@ -10,7 +10,7 @@ pub struct Account {
     read_only: bool,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Section {
     Dotfiles,
     Tools,
@@ -183,11 +183,11 @@ impl Section {
         match self {
             Self::Dotfiles => {
                 draft.dotfiles.expanded
-                    && draft.dotfiles.setup_source.is_none()
+                    && draft.setup_source.is_none()
                     && draft.dotfiles.can_open_setup()
                     && draft.dotfiles.home.trim().is_empty()
             }
-            Self::Tools => draft.tool_bundle.can_check_home(),
+            Self::Tools => draft.setup_source.is_none() && draft.tool_bundle.can_check_home(),
         }
     }
 
@@ -298,7 +298,7 @@ impl TerminalApp {
 
     pub(in crate::app) fn dotfile_account(&self, draft: &ProfileDraft) -> Option<Account> {
         let alias = draft.host_key_alias();
-        let source = draft.dotfiles.setup_source;
+        let source = draft.setup_source.map(|(_, source)| source);
         let mut matched: Option<Account> = None;
         for tab in self.tabs.entries() {
             let Page::Terminal(live) = &tab.value.page else {
@@ -343,7 +343,7 @@ impl TerminalApp {
                 matched = Some(candidate);
             }
         }
-        // History belongs to one login. Never silently substitute another tab
+        // Contextual setup belongs to one login. Never substitute another tab
         // or a reconnected shell for its SFTP home lookup.
         if matched
             .as_ref()

@@ -84,6 +84,12 @@ impl Row {
             CommandId::SaveLiveProfile(live_profile::Kind::Local, _) => "save_local_profile",
             CommandId::CopySshAddress(_) => "copy_ssh_address",
             CommandId::CopySshRoute(_) => "copy_verified_ssh_route",
+            CommandId::SetupSshProfile(_, _, profile_dotfiles::account::Section::Tools) => {
+                "setup_ssh_tools"
+            }
+            CommandId::SetupSshProfile(_, _, profile_dotfiles::account::Section::Dotfiles) => {
+                "setup_ssh_dotfiles"
+            }
             CommandId::QuickConnectSelection(_) => "quick_connect_selection",
             CommandId::FocusPreviousPane(_) => "focus_previous_pane",
             CommandId::FocusUnread(false, _) => "focus_next_unread",

@@ -111,7 +111,6 @@ pub enum Action {
 #[derive(Clone, Default)]
 pub(super) struct Editor {
     expanded: bool,
-    setup_source: Option<ToolPane>,
     setup_anchor: ElementRef<Grid>,
     bundle: String,
     home: String,
@@ -145,7 +144,6 @@ impl Editor {
         ctx: &ComponentContext<TerminalApp>,
     ) {
         self.expanded = true;
-        self.setup_source = Some(source);
         let reveal = move || Message::ProfileDotfiles(id, Action::RevealSetup(source));
         ctx.sender().send(reveal());
         // The editor and expansion animation can finish in separate layout passes.
@@ -731,7 +729,7 @@ impl TerminalApp {
                 if active
                     && editor.expanded
                     && editor.can_open_setup()
-                    && editor.setup_source == Some(source)
+                    && draft.setup_source == Some((account::Section::Dotfiles, source))
                 {
                     let _ = editor.setup_anchor.request_bring_into_view();
                 }

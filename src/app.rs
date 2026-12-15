@@ -675,6 +675,10 @@ struct ProfileDraft {
     proxy_jump: Vec<w11term::options::JumpHost>,
     jump_editor: profile_jumps::Editor,
     local_forwards: Vec<w11term::options::LocalForwardPreset>,
+    setup_source: Option<(
+        profile_dotfiles::account::Section,
+        command_reference::ToolPane,
+    )>,
     dotfiles: Box<profile_dotfiles::Editor>,
     tool_bundle: Box<profile_tools::Editor>,
     forward_editor: profile_forwards::Editor,
@@ -725,6 +729,7 @@ impl Default for ProfileDraft {
             proxy_jump: Vec::new(),
             jump_editor: Default::default(),
             local_forwards: Vec::new(),
+            setup_source: None,
             dotfiles: Default::default(),
             tool_bundle: Default::default(),
             forward_editor: Default::default(),

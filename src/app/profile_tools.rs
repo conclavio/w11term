@@ -37,6 +37,7 @@ pub enum Action {
     UseAccount(Account),
     Resolved(Arc<()>, Account, Result<String, String>),
     Expanded(bool),
+    RevealSetup(ToolPane),
     Text(Field, String),
     PathMode(Option<usize>),
     FollowManifest(bool),
@@ -63,6 +64,7 @@ pub struct ReviewedBundle {
 #[derive(Clone, Default)]
 pub(super) struct Editor {
     expanded: bool,
+    setup_anchor: ElementRef<Grid>,
     bundle: String,
     home: String,
     fingerprint: String,
@@ -83,6 +85,25 @@ pub(super) struct Editor {
 }
 
 impl Editor {
+    pub(super) fn can_open_setup(&self) -> bool {
+        self.idle() && self.local.is_none()
+    }
+
+    pub(super) fn open_setup(
+        &mut self,
+        id: TabId,
+        source: ToolPane,
+        ctx: &ComponentContext<TerminalApp>,
+    ) {
+        self.expanded = true;
+        let reveal = move || Message::ProfileTools(id, Action::RevealSetup(source));
+        ctx.sender().send(reveal());
+        ctx.spawn_background(move |_| {
+            std::thread::sleep(Duration::from_millis(350));
+            reveal()
+        });
+    }
+
     pub(super) fn account_fields(&mut self) -> account::Fields<'_> {
         account::Fields {
             home: &mut self.home,
@@ -339,12 +360,12 @@ impl Editor {
         let mut fields = vec![
             KeyedView::new(
                 "bundle",
-                field(
+                Grid::new().element_ref(&self.setup_anchor).children((field(
                     Field::Bundle,
                     "Tool bundle manifest",
                     &self.bundle,
                     "Windows path to a bundle JSON file",
-                ),
+                ),)),
             ),
             KeyedView::new(
                 "bundle-actions",
@@ -679,6 +700,16 @@ impl TerminalApp {
                 unreachable!("handled above")
             }
             Action::Expanded(expanded) => draft.tool_bundle.expanded = expanded,
+            Action::RevealSetup(source) => {
+                let editor = &draft.tool_bundle;
+                if active
+                    && editor.expanded
+                    && editor.can_open_setup()
+                    && draft.setup_source == Some((Section::Tools, source))
+                {
+                    let _ = editor.setup_anchor.request_bring_into_view();
+                }
+            }
             Action::FollowManifest(follow) => {
                 let editor = &mut draft.tool_bundle;
                 if editor.follow_manifest != follow {

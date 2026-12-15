@@ -66,9 +66,26 @@ try {
     $null = Wait-Until 'control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
     $remote = Wait-Until 'original SSH login' { Sessions | Where-Object ssh_transport_id -gt 0 }
     Wait-Text $remote.id 'ready'
-    Run-Palette 'Settings'
-    Invoke-ToolButton 'Edit profile palette-ssh'
-    Set-NativeExpansion 'SSH tools' $true
+    Run-Palette ('Set up SSH dotfiles' + [char]0x2026)
+    $null = Wait-Until 'the palette reveals dotfile setup for the active SSH profile' {
+        $section = Get-NativeExpander 'SSH dotfiles'
+        $section -and $section.Current.ExpandCollapseState -eq 'Expanded' -and
+            (Find-Element 'Set up Bash integration' $button -Visible)
+    }
+    if (Read-AnalysisField 'Dotfiles bundle') { throw 'Opening dotfile setup selected a bundle' }
+    $null = Control @('focus-pane','--pane',"$($remote.id)")
+    Wait-Focus $remote.id
+    Run-Palette ('Set up SSH tools' + [char]0x2026) -Enter
+    $null = Wait-Until 'the palette reveals the manifest without manual scrolling' {
+        $section = Get-NativeExpander 'SSH tools'
+        $section -and $section.Current.ExpandCollapseState -eq 'Expanded' -and
+            (Find-Element 'Tool bundle manifest' $edit -Visible)
+    }
+    if ((Read-AnalysisField 'Profile name') -cne 'palette-ssh' -or
+        (Read-AnalysisField 'Tool bundle manifest') -or (Read-AnalysisField 'Tool bundle SFTP home')) {
+        throw 'The palette did not preserve the original profile'
+    }
+    Assert-NoToolWrites
     Set-Field 'Tool bundle manifest' $manifest
     $wrong = '/home/keep-my-edit'
     Set-Field 'Tool bundle SFTP home' $wrong

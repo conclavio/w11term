@@ -1,6 +1,7 @@
 //! Show the two ways to start recording commands before there is anything to search.
 use super::*;
 use crate::app::command_reference::ToolPane;
+use crate::app::profile_dotfiles::account::Section;
 use w11term::events::ShellMarkerStatus;
 mod script;
 pub use script::Request;
@@ -203,28 +204,60 @@ impl TerminalApp {
         {
             return Err(changed);
         }
-        let connection = live.session.ssh_connection_at(generation).ok_or(changed)?;
+        self.open_live_profile_setup(name, ToolPane { pane, generation }, Section::Dotfiles, ctx)
+    }
+
+    pub(in crate::app) fn setup_profile_name(&self, target: ToolPane) -> Option<&str> {
+        let source = self.tabs.get(self.tab_for_pane(target.pane)?)?;
+        let Page::Terminal(live) = &source.page else {
+            return None;
+        };
+        let name = source.ssh_profile_name()?;
+        let saved = self.catalog.profiles.get(name)?;
+        let connection = live.session.ssh_connection_at(target.generation)?;
+        (live.session.is_direct_ssh_shell()
+            && !live.read_only.get()
+            && live.session.frames.load().prompt.is_none()
+            && same_route(saved, connection.options()))
+        .then_some(name)
+    }
+
+    pub(in crate::app) fn open_live_profile_setup(
+        &mut self,
+        name: &str,
+        target: ToolPane,
+        section: Section,
+        ctx: &ComponentContext<Self>,
+    ) -> Result<(), &'static str> {
+        let changed = "The SSH session changed. Reopen setup from the connected pane.";
+        if self.setup_profile_name(target) != Some(name) {
+            return Err(changed);
+        }
         let (catalog, base) = self
             .store
             .inspect_catalog(name)
             .map_err(|_| "Could not open the saved SSH profile. Check it in Settings.")?;
-        if self.catalog.profiles.get(name) != Some(&base.options)
-            || !same_route(&base.options, connection.options())
-        {
+        if self.catalog.profiles.get(name) != Some(&base.options) {
             return Err("The saved profile changed. Review its SSH destination in Settings.");
         }
         let existing = if let Some((id, draft)) = self.profile_editor(name) {
             if draft.has_changes()
                 || draft.save_blocker().is_some()
                 || !draft.dotfiles.can_open_setup()
+                || !draft.tool_bundle.can_open_setup()
                 || draft
                     .origin
                     .editing()
                     .is_none_or(|original| original.options != base.options)
             {
-                return Err(
-                    "This profile has unsaved changes. Finish editing it before starting shell setup.",
-                );
+                return Err(match section {
+                    Section::Dotfiles => {
+                        "This profile has unsaved changes. Finish editing it before starting shell setup."
+                    }
+                    Section::Tools => {
+                        "This profile has unsaved changes. Finish editing it before starting tool setup."
+                    }
+                });
             }
             Some(id)
         } else {
@@ -243,9 +276,11 @@ impl TerminalApp {
         let Some(Page::NewProfile(draft)) = self.tabs.get_mut(id).map(|tab| &mut tab.page) else {
             return Err(changed);
         };
-        draft
-            .dotfiles
-            .open_setup(id, ToolPane { pane, generation }, ctx);
+        draft.setup_source = Some((section, target));
+        match section {
+            Section::Dotfiles => draft.dotfiles.open_setup(id, target, ctx),
+            Section::Tools => draft.tool_bundle.open_setup(id, target, ctx),
+        }
         Ok(())
     }
 }
