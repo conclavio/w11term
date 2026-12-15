@@ -8586,7 +8586,15 @@ async fn native_workspace_startup_is_sent_only_by_the_reopened_pane() {
     fs::write(remote.path().join("quiet-resize"), []).unwrap();
     fs::write(
         remote.path().join("copy-history.vt"),
-        b"\x1b]7;file://127.0.0.1/srv/crew%27s%20project\x07workspace-folder-ready\r\n",
+        concat!(
+            "\x1b]7;file:///srv/history%20folder\x07",
+            "\x1b]133;A\x07$ \x1b]133;B\x07tail -f build.log\r\n",
+            "\x1b]133;C\x07build complete\r\n\x1b]133;D;0\x07",
+            "\x1b]7;file:///srv/other\x07",
+            "\x1b]133;A\x07$ \x1b]133;B\x07uptime\r\n",
+            "\x1b]133;C\x07up 3 days\r\n\x1b]133;D;0\x07",
+            "\x1b]7;file://127.0.0.1/srv/crew%27s%20project\x07workspace-folder-ready\r\n",
+        ),
     )
     .unwrap();
     fs::write(

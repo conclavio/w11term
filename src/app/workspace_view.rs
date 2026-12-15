@@ -10,6 +10,7 @@ mod manage;
 mod review;
 mod save;
 pub(super) mod search;
+mod startup_commands;
 mod transfer;
 pub(super) use duplicate::{ClosedPane, ClosedTab, ClosedTabWindow, PreparedTabLayout};
 #[cfg(feature = "ui-smoke")]
@@ -190,6 +191,7 @@ impl WorkspacePage {
 struct StartupEditor {
     pane: TabId,
     token: Arc<()>,
+    picker: Option<startup_commands::Picker>,
     destination: String,
     fields: Rc<RefCell<StartupFields>>,
     directory_changed: Callback<String>,
@@ -228,7 +230,7 @@ impl StartupFolder {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default, PartialEq, Eq)]
 struct StartupFields {
     directory: String,
     command: String,
@@ -275,6 +277,7 @@ impl StartupEditor {
         Self {
             pane,
             token: Arc::new(()),
+            picker: None,
             destination,
             directory_changed: Callback::new(move |value| directory.borrow_mut().directory = value),
             command_changed: Callback::new(move |value| command.borrow_mut().command = value),
@@ -287,6 +290,7 @@ impl StartupEditor {
 pub enum WorkspaceAction {
     Show,
     ConfigureStartup,
+    StartupCommand(TabId, Arc<()>, startup_commands::Action),
     UseStartupFolder(TabId, Arc<()>, Arc<StartupFolder>, String),
     ApplyStartup(TabId),
     CancelStartup(TabId),
@@ -305,7 +309,7 @@ pub enum WorkspaceAction {
 }
 
 impl TerminalApp {
-    fn startup_folder(&self, pane: TabId) -> Option<StartupFolder> {
+    fn startup_login(&self, pane: TabId) -> Option<(&str, u64, Arc<w11term::terminal::Snapshot>)> {
         let Page::Terminal(live) = &self.tabs.get(pane)?.page else {
             return None;
         };
@@ -326,11 +330,16 @@ impl TerminalApp {
         if frame.prompt.is_some() || !connection.matches(ssh, Some(&live.session.prompts)) {
             return None;
         }
+        Some((&ssh.host, connection.forwarding_identity().1, frame))
+    }
+
+    fn startup_folder(&self, pane: TabId) -> Option<StartupFolder> {
+        let (host, transport, frame) = self.startup_login(pane)?;
         StartupFolder::reported(
             pane,
-            generation,
-            connection.forwarding_identity().1,
-            &ssh.host,
+            frame.connection_generation,
+            transport,
+            host,
             frame.reported_directory.as_deref(),
         )
     }
@@ -376,12 +385,16 @@ impl TerminalApp {
                     page.startup = Some(StartupEditor::new(pane, destination, fields, apply));
                 }
             }
+            WorkspaceAction::StartupCommand(id, token, request) => {
+                self.startup_command_action(id, &token, request);
+            }
             WorkspaceAction::UseStartupFolder(id, token, offered, previous) => {
                 let current = self.startup_folder(offered.pane);
                 if self.tabs.active_id() == Some(id)
                     && let Some(page) = self.workspace_page_mut(id)
                     && let Some(editor) = &page.startup
                     && Arc::ptr_eq(&editor.token, &token)
+                    && editor.picker.is_none()
                     && editor.pane == offered.pane
                 {
                     page.status = editor
@@ -400,7 +413,10 @@ impl TerminalApp {
                 }
             }
             WorkspaceAction::ApplyStartup(id) => {
-                let Some(draft) = self.workspace_page_mut(id).and_then(|p| p.startup.take()) else {
+                let Some(draft) = self
+                    .workspace_page_mut(id)
+                    .and_then(|p| p.startup.take_if(|editor| editor.picker.is_none()))
+                else {
                     return;
                 };
                 let result = (|| -> anyhow::Result<()> {
@@ -776,6 +792,9 @@ impl TerminalApp {
             return manage::view(id, page, editor, &self.catalog, context);
         }
         if let Some(editor) = &page.startup {
+            if let Some(picker) = &editor.picker {
+                return self.startup_command_view(id, editor, picker, &page.status, context);
+            }
             let fields = editor.fields.borrow();
             let directory = TextBox::new()
                 .automation_name("Remote starting directory")
@@ -812,6 +831,24 @@ impl TerminalApp {
                 .text(&fields.command)
                 .placeholder_text("tail -f build.log")
                 .on_text_changed(editor.command_changed.clone());
+            let token = editor.token.clone();
+            let choose = Button::new()
+                .automation_name("Choose a workspace startup command")
+                .on_click(context.callback(move |_| {
+                    Message::Workspace(WorkspaceAction::StartupCommand(
+                        id,
+                        token.clone(),
+                        startup_commands::Action::Open,
+                    ))
+                }))
+                .content("Choose…")
+                .tooltip_with(title_tools::below(
+                    "Choose from saved commands or this pane’s history",
+                ));
+            let command = Grid::new()
+                .columns([GridLength::STAR, GridLength::Auto])
+                .column_spacing(6.0)
+                .children((command, Border::new().grid_column(1).content(choose)));
             let buttons = StackPanel::new()
                 .orientation(Orientation::Horizontal)
                 .spacing(8.0)

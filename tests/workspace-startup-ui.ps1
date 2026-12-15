@@ -4,9 +4,19 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State, [Parameter(Mandatory)][string]$Trace)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'support/native-ui.ps1')
+. (Join-Path $PSScriptRoot 'support/profile-controls.ps1')
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'settings.json'
 $profiles = Join-Path $State 'profiles.json'
+$null = [IO.Directory]::CreateDirectory($env:W11TERM_DATA_DIR)
+$library = Join-Path $env:W11TERM_DATA_DIR 'saved-commands.json'
+$saved = '[{"name":"Service journal","text":"journalctl -u worker"}]'
+[IO.File]::WriteAllText($library, $saved)
+$buttonType = [System.Windows.Automation.ControlType]::Button
+$choose = 'Choose a workspace startup command'
+$savedChoice = 'Choose saved command Service journal'
+$recentChoice = 'Choose recent command tail -f build.log'
+$includeFolder = 'Use recorded directory when available'
 
 function Set-Field([string]$Name, [string]$Value) {
     $edit = Wait-Until $Name { Find-Element $Name ([System.Windows.Automation.ControlType]::Edit) }
@@ -34,6 +44,34 @@ foreach ($mode in @('profile', 'workspace')) {
         # WinUI posts TextChanged asynchronously after ValuePattern.SetValue returns.
         $manual = 'On reopen ' + [char]0xb7 + ' Run tail -f build.log in /srv/manual'
         $null = Wait-Until 'the editor to retain both manual fields' { Find-Element $manual }
+        $null = Wait-ProfileControl $choose $buttonType -Invoke
+        Set-Field 'Search workspace commands' 'service'
+        $null = Wait-Until 'filter saved commands by name' {
+            (Find-Element $savedChoice $buttonType) -and !(Find-Element $recentChoice $buttonType)
+        }
+        $null = Wait-ProfileControl $savedChoice $buttonType -Invoke
+        $null = Wait-Until 'saved command keeps the manual directory' {
+            Find-Element ('On reopen ' + [char]0xb7 + ' Run journalctl -u worker in /srv/manual')
+        }
+        Set-Field 'Remote startup command' 'journalctl -u worker -f'
+        $null = Wait-Until 'the imported command remains editable' {
+            Find-Element ('On reopen ' + [char]0xb7 + ' Run journalctl -u worker -f in /srv/manual')
+        }
+        if ([IO.File]::ReadAllText($library) -cne $saved) { throw 'Startup edits changed the saved command library' }
+        $null = Wait-ProfileControl $choose $buttonType -Invoke
+        $null = Wait-Until 'both recorded commands are available' {
+            (Find-Element $recentChoice $buttonType) -and (Find-Element 'Choose recent command uptime' $buttonType)
+        }
+        Set-Field 'Search workspace commands' 'build.log'
+        $null = Wait-Until 'filter recent commands by text' {
+            (Find-Element $recentChoice $buttonType) -and !(Find-Element 'Choose recent command uptime' $buttonType)
+        }
+        (Wait-CheckBox $includeFolder Off).Toggle()
+        $null = Wait-CheckBox $includeFolder On
+        $null = Wait-ProfileControl $recentChoice $buttonType -Invoke
+        $null = Wait-Until 'the selected command uses its original directory' {
+            Find-Element ('On reopen ' + [char]0xb7 + ' Run tail -f build.log in /srv/history folder')
+        }
         Invoke-Button (Wait-Until 'use the reported SSH folder' {
             $button = Find-Element 'Use current SSH folder' ([System.Windows.Automation.ControlType]::Button)
             if ($button -and $button.Current.IsEnabled) { $button }
