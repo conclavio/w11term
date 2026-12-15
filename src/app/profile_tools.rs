@@ -48,6 +48,7 @@ pub enum Action {
     Preset(Option<usize>),
     Tool(&'static str, bool),
     Starter(ToolBundlePreset, BuiltinPreparation),
+    ReviewPreset(ToolBundlePreset, ToolPane),
     CancelStarter(Arc<()>),
     StarterFinished(Arc<()>, Result<(String, String), String>),
     Local(local_bundle::Action),
@@ -261,6 +262,7 @@ impl Editor {
     }
 
     fn edited(&mut self) {
+        self.cancel_preset_review();
         self.invalidate_review();
         self.work = None;
         self.lookup = None;
@@ -362,13 +364,8 @@ impl Editor {
             ToolBundlePreset::Custom(names) => Some(names),
             _ => None,
         };
-        let download = if self.starter.is_some() {
-            "Cancel tool download".into()
-        } else if custom.is_some() {
-            "Use selected tools".into()
-        } else {
-            format!("Use {}", self.preset.label())
-        };
+        let account = self.expanded.then(|| app.dotfile_account(draft)).flatten();
+        let presets = self.show_presets(one_time);
         let reuse = if self.expanded && self.bundle.trim().is_empty() {
             profile_field::reuse_menu(app, id, profile_field::saved::Kind::Tools, idle, ctx)
         } else {
@@ -418,61 +415,30 @@ impl Editor {
                         }),
                     )),
             ),
-            KeyedView::new(
-                "builtin",
-                Grid::new()
-                    .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
-                    .column_spacing(4.0)
-                    .children((
-                        ComboBox::new()
-                            .min_width(0.0)
-                            .horizontal_alignment(HorizontalAlignment::Stretch)
-                            .automation_name("Built-in Linux tool bundle")
-                            .is_enabled(idle)
-                            .items_source(ToolBundlePreset::LABELS)
-                            .selected_index(self.preset.index())
-                            .on_selection_changed(ctx.callback(move |index| {
-                                Message::ProfileTools(id, Action::Preset(index))
-                            })),
-                        Button::new()
-                            .grid_column(1)
-                            .automation_name(&download)
-                            .is_enabled(
-                                self.work.is_none()
-                                    && self.lookup.is_none()
-                                    && custom.is_none_or(|names| !names.is_empty()),
-                            )
-                            .on_click(send(match &self.starter {
-                                Some(work) => Action::CancelStarter(work.ticket.clone()),
-                                None => {
-                                    Action::Starter(self.preset.clone(), BuiltinPreparation::Both)
-                                }
-                            }))
-                            .content(if self.starter.is_some() {
-                                "Cancel"
-                            } else {
-                                "Download"
-                            })
-                            .tooltip_with(title_tools::below(if self.starter.is_some() {
-                                download
-                            } else {
-                                "Download Linux builds for both x86-64 and ARM64".into()
-                            })),
-                        Grid::new().grid_column(2).children((builtins::menu(
-                            id,
-                            idle && custom.is_none_or(|names| !names.is_empty()),
-                            &self.preset,
-                            ctx,
-                        ),)),
-                    )),
-            ),
         ];
+        if presets {
+            let target = account
+                .as_ref()
+                .and_then(|login| self.preset_pane(draft, login))
+                .filter(|&target| app.command_reference.can_review_tools(id, target));
+            fields.push(KeyedView::new(
+                "builtin",
+                self.preset_row(id, one_time, target, ctx),
+            ));
+        } else {
+            fields.push(KeyedView::new(
+                "selected-manifest",
+                TextBlock::new()
+                    .text("Clear the manifest path to choose a built-in preset.")
+                    .text_wrapping(TextWrapping::Wrap),
+            ));
+        }
         if let Some(work) = &self.starter
             && work.preparation != BuiltinPreparation::ManifestOnly
         {
             fields.push(KeyedView::new("preset-progress", work.task.view()));
         }
-        if let Some(selected) = custom {
+        if let Some(selected) = custom.filter(|_| presets) {
             let names = builtin_tool_names();
             let columns = 3;
             fields.push(KeyedView::new(
@@ -523,7 +489,6 @@ impl Editor {
                 ),
             ),
         ]);
-        let account = self.expanded.then(|| app.dotfile_account(draft)).flatten();
         let login = account::Offer {
             section: Section::Tools,
             bundle: &self.bundle,
@@ -710,6 +675,21 @@ impl TerminalApp {
         if let Action::ReviewConnected(target) = action {
             return self.review_connected_tools(id, target, ctx);
         }
+        if let Action::StarterFinished(ticket, result) = action {
+            return self.finish_tool_preset(id, &ticket, result, ctx);
+        }
+        let (action, review) = match action {
+            Action::ReviewPreset(preset, target) => {
+                if !self.can_review_tool_preset(id, target) {
+                    return;
+                }
+                (
+                    Action::Starter(preset.clone(), BuiltinPreparation::ManifestOnly),
+                    Some((preset, target)),
+                )
+            }
+            action => (action, None),
+        };
         let active = self.tabs.active_id() == Some(id);
         let owner = self.keyboard.hwnd().map(|handle| handle.0 as usize);
         let catalog = self.store.path();
@@ -753,10 +733,17 @@ impl TerminalApp {
             Action::Local(_)
             | Action::UseAccount(_)
             | Action::Resolved(..)
+            | Action::ReviewPreset(..)
+            | Action::StarterFinished(..)
             | Action::ReviewConnected(_) => {
                 unreachable!("handled above")
             }
-            Action::Expanded(expanded) => draft.tool_bundle.expanded = expanded,
+            Action::Expanded(expanded) => {
+                if !expanded {
+                    draft.tool_bundle.cancel_preset_review();
+                }
+                draft.tool_bundle.expanded = expanded;
+            }
             Action::RevealSetup(source) => {
                 let editor = &draft.tool_bundle;
                 if active
@@ -782,7 +769,9 @@ impl TerminalApp {
                 }
             }
             Action::PathMode(_) => (),
-            Action::Preset(Some(index)) if draft.tool_bundle.idle() => {
+            Action::Preset(Some(index))
+                if draft.tool_bundle.idle() && draft.tool_bundle.show_presets(one_time) =>
+            {
                 let editor = &mut draft.tool_bundle;
                 if index == editor.preset.index() {
                     return;
@@ -802,6 +791,7 @@ impl TerminalApp {
             Action::Tool(name, checked) => {
                 let editor = &mut draft.tool_bundle;
                 if editor.idle()
+                    && editor.show_presets(one_time)
                     && let ToolBundlePreset::Custom(names) = &mut editor.preset
                 {
                     let changed = if checked {
@@ -902,15 +892,15 @@ impl TerminalApp {
                     .take_if(|work| Arc::ptr_eq(&work.ticket, &ticket))
                 {
                     work.task.cancel();
-                    editor.feedback = Some("Tool download cancelled".into());
+                    editor.feedback = Some(if work.review.is_some() {
+                        "Preset review cancelled".into()
+                    } else {
+                        "Tool download cancelled".into()
+                    });
                 }
             }
             Action::Starter(preset, preparation)
-                if active
-                    && draft.tool_bundle.expanded
-                    && draft.tool_bundle.idle()
-                    && draft.tool_bundle.preset == preset
-                    && !matches!(&preset, ToolBundlePreset::Custom(names) if names.is_empty()) =>
+                if active && draft.tool_bundle.can_start_preset(one_time, &preset) =>
             {
                 let editor = &mut draft.tool_bundle;
                 editor.feedback = None;
@@ -919,7 +909,11 @@ impl TerminalApp {
                     id,
                     Action::StarterFinished(
                         request.clone(),
-                        Err("Tool download unavailable".into()),
+                        Err(if review.is_some() {
+                            "Preset review unavailable".into()
+                        } else {
+                            "Tool download unavailable".into()
+                        }),
                     ),
                 );
                 let work_request = request.clone();
@@ -954,31 +948,8 @@ impl TerminalApp {
                     ticket: request,
                     task: Arc::new(tool_download::Running::new(task, progress)),
                     preparation,
+                    review,
                 });
-            }
-            Action::StarterFinished(request, result) => {
-                let editor = &mut draft.tool_bundle;
-                let Some(work) = editor
-                    .starter
-                    .take_if(|work| Arc::ptr_eq(&work.ticket, &request))
-                else {
-                    return;
-                };
-                match result {
-                    Ok((path, digest)) => {
-                        editor.prepared = Some((PathBuf::from(&path), digest));
-                        editor.bundle = path;
-                        editor.edited();
-                        editor.feedback = Some(
-                            if one_time && work.preparation == BuiltinPreparation::Both {
-                                "Linux builds are ready. Choose Review on SSH to check them on this host.".into()
-                            } else {
-                                work.feedback(&editor.preset)
-                            },
-                        );
-                    }
-                    Err(error) => editor.feedback = Some(error),
-                }
             }
             Action::Review if draft.tool_bundle.idle() => {
                 draft.tool_bundle.edited();

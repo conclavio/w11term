@@ -78,13 +78,30 @@ impl Editor {
     }
 
     pub(super) fn review_pane(&self, account: &Account) -> Option<ToolPane> {
+        self.setup_pane(account)
+            .filter(|_| !self.bundle.trim().is_empty())
+    }
+
+    // A preset can be reviewed before it has a local manifest path.
+    fn setup_pane(&self, account: &Account) -> Option<ToolPane> {
         account.matching_pane(&self.fingerprint).filter(|_| {
-            !self.bundle.trim().is_empty()
-                && (self.home.trim().is_empty() || validate_dotfiles_home(self.home.trim()).is_ok())
+            (self.home.trim().is_empty() || validate_dotfiles_home(self.home.trim()).is_ok())
                 && self.path_shell.is_none_or(|shell| {
                     profile_field::startup(shell, &self.zdotdir, &self.fish_config_dir).is_ok()
                 })
         })
+    }
+
+    fn can_review_preset(&self, draft: &ProfileDraft, target: ToolPane) -> bool {
+        draft.one_time_setup()
+            && draft.setup_source == Some((Section::Tools, target))
+            && self.bundle.trim().is_empty()
+            && self.can_review(draft)
+    }
+
+    pub(super) fn preset_pane(&self, draft: &ProfileDraft, account: &Account) -> Option<ToolPane> {
+        self.setup_pane(account)
+            .filter(|&target| self.can_review_preset(draft, target))
     }
 
     fn take_review_lookup(&mut self, ticket: &Arc<()>) -> bool {
@@ -99,6 +116,21 @@ impl Editor {
 }
 
 impl TerminalApp {
+    // Recheck the same writable login both when the user clicks and after the
+    // asynchronous manifest selection, before starting any work on SSH.
+    pub(super) fn can_review_tool_preset(&self, id: TabId, target: ToolPane) -> bool {
+        if self.tabs.active_id() != Some(id) || !self.command_reference.can_review_tools(id, target)
+        {
+            return false;
+        }
+        let Some(Page::NewProfile(draft)) = self.tabs.active().map(|tab| &tab.page) else {
+            return false;
+        };
+        self.dotfile_account(draft)
+            .and_then(|account| draft.tool_bundle.preset_pane(draft, &account))
+            == Some(target)
+    }
+
     pub(in crate::app) fn connected_tool_draft(
         &self,
         id: TabId,
@@ -216,6 +248,40 @@ mod tests {
 
     fn snapshot(draft: &ProfileDraft) -> ConnectedReview {
         ConnectedReview::from_draft(17, draft, Path::new(".")).unwrap()
+    }
+
+    #[test]
+    fn preset_review_needs_the_same_empty_one_time_draft_and_login() {
+        let target = ToolPane {
+            pane: 2,
+            generation: 1,
+        };
+        let mut draft = profile();
+        draft.compact_setup = true;
+        draft.setup_source = Some((Section::Tools, target));
+        assert!(!draft.tool_bundle.can_review_preset(&draft, target));
+        draft.tool_bundle.bundle.clear();
+        assert!(draft.tool_bundle.can_review_preset(&draft, target));
+        for other in [
+            ToolPane { pane: 3, ..target },
+            ToolPane {
+                generation: 2,
+                ..target
+            },
+        ] {
+            assert!(!draft.tool_bundle.can_review_preset(&draft, other));
+        }
+        draft.tool_bundle.lookup = Some(Arc::new(()));
+        assert!(!draft.tool_bundle.can_review_preset(&draft, target));
+        draft.tool_bundle.lookup = None;
+        draft.generating = true;
+        assert!(!draft.tool_bundle.can_review_preset(&draft, target));
+        draft.generating = false;
+        draft.setup_source = Some((Section::Dotfiles, target));
+        assert!(!draft.tool_bundle.can_review_preset(&draft, target));
+        draft.setup_source = Some((Section::Tools, target));
+        draft.compact_setup = false;
+        assert!(!draft.tool_bundle.can_review_preset(&draft, target));
     }
 
     #[test]

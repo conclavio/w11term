@@ -137,10 +137,43 @@ try {
     $null = Wait-Until 'the focused setup reveals the manifest field' { Find-Element 'Tool bundle manifest' $edit -Visible }
     if (Read-AnalysisField 'Tool bundle manifest') { throw 'Tool setup inherited an existing manifest' }
     $null = Wait-ProfileControl 'Built-in tool options' $button
-    Invoke-NativeFlyoutAction 'Built-in tool options' 'Select manifest only' 'Select manifest only' -VisibleItem
+    $null = Get-NativeMenuAction 'Built-in tool options' 'Download both architectures' -VisibleItem
+    Close-NativeMenu 'Download both architectures'
+    Invoke-SetupButton 'Review Linux essentials on SSH'
     $manifest = Wait-Until 'the local preset manifest is selected' {
         $path = Read-AnalysisField 'Tool bundle manifest'
         if ([IO.File]::Exists($path)) { $path }
+    }
+    # Review filters the download plan, while the local file keeps every executable and archive pin.
+    $essentials = [IO.File]::ReadAllText((Join-Path $PSScriptRoot '../examples/tool-bundles/essentials.json'))
+    if ([IO.File]::ReadAllText($manifest) -cne $essentials) {
+        throw 'The selected manifest did not retain the full Linux essentials preset'
+    }
+    $tools = ($essentials | ConvertFrom-Json).tools
+    $rg = $tools | Where-Object name -ceq 'rg'
+    $arm = $rg.builds | Where-Object architecture -ceq 'aarch64'
+    $null = Wait-Until 'preset review offers the ARM64 build and requires an explicit download' {
+        $download = Find-Element 'Download missing Linux builds' $button
+        $install = Find-Element 'Install reviewed bundle' $button
+        $download -and $download.Current.IsEnabled -and $install -and !$install.Current.IsEnabled -and
+            (Find-Element $arm.download.url $text) -and (Find-Element "SHA-256 $($arm.sha256)" $text)
+    }
+    $labels = Get-NativeTextLabels
+    foreach ($build in $tools.builds) {
+        if ($build.architecture -cne 'aarch64' -and $labels -ccontains $build.download.url) {
+            throw 'The ARM64 host was offered another architecture for download'
+        }
+    }
+    if ((Read-AnalysisField 'Tool bundle SFTP home') -cne '/' -or
+        (Read-AnalysisField 'Tool bundle host-key fingerprint') -cne $account.host_key) {
+        throw 'Preset review did not use the connected SSH account'
+    }
+    if (Test-Path -LiteralPath (Join-Path $peer '.local')) { throw 'Preset review installed remote tools' }
+    Invoke-SetupButton 'Back to profile'
+    $null = Wait-Until 'the selected preset remains editable after SSH review' {
+        $close = Find-Element 'Close setup' $button
+        $close -and $close.Current.IsEnabled -and !(Find-Element 'Back to profile' $button) -and
+            (Read-AnalysisField 'Tool bundle manifest') -ceq $manifest
     }
     Assert-FocusedSetup 'SSH tools' 'SSH dotfiles'
     Invoke-SetupButton 'Close setup'
@@ -174,7 +207,7 @@ try {
     }
     $cache = Join-Path $env:W11TERM_DATA_DIR 'tools/cache/v1'
     if ([IO.Directory]::Exists($cache) -and [IO.Directory]::GetFiles($cache).Count) {
-        throw 'Selecting a manifest downloaded Linux binaries'
+        throw 'Reviewing a preset downloaded Linux binaries'
     }
     Set-NativeExpansion 'SSH dotfiles' $true
     if (Read-AnalysisField 'Dotfiles bundle') {

@@ -2807,7 +2807,10 @@ async fn history_shell_setup(script: &str) {
         remote.path().to_str().unwrap(),
     )
     .unwrap();
-    if script == "command-history-setup-ui.ps1" {
+    let review_tools = script == "unsaved-ssh-setup-ui.ps1";
+    if review_tools {
+        super::utilities::probe_response(remote.path(), "aarch64", "/", "/usr/bin");
+    } else if script == "command-history-setup-ui.ps1" {
         fs::write(remote.path().join("hold-shell-output"), []).unwrap();
         fs::write(
             remote.path().join("copy-history.vt"),
@@ -2822,12 +2825,19 @@ async fn history_shell_setup(script: &str) {
     }
     drive_mixed_gui(script, &ssh, state.path());
     assert_eq!(accepted.load(Ordering::Relaxed), 1, "unexpected SSH login");
+    let probes = usize::from(review_tools);
     assert_eq!(
         opens.load(Ordering::Relaxed),
-        3,
-        "two SSH shells and one SFTP channel for home lookup, reviews and apply"
+        3 + probes,
+        "two shells, one shared SFTP channel and only the requested tool probe"
     );
-    assert!(!fs::read_to_string(channels).unwrap().contains("exec "));
+    let trace = fs::read_to_string(channels).unwrap();
+    assert_eq!(trace.matches("exec ").count(), probes);
+    if review_tools {
+        let probe = fs::read_to_string(remote.path().join("utility-probe-command")).unwrap();
+        assert!(probe.contains("w11term-tools-v1"));
+        assert!(!remote.path().join(".local").exists());
+    }
     assert!(fs::read(input).unwrap().is_empty());
     for path in [".bashrc", ".profile"] {
         let startup = fs::read_to_string(remote.path().join(path)).unwrap();
