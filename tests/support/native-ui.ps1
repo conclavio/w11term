@@ -185,34 +185,41 @@ function Open-SharedFolderPicker([string]$IdentityLabel) {
 }
 function Open-VerifiedPicker([string]$TriggerName, [string]$PickerTitle, [scriptblock]$Ready, [switch]$Visible) {
     $button = [System.Windows.Automation.ControlType]::Button
-    $timer = [Diagnostics.Stopwatch]::new()
-    $state = @{ pending = $false; attempts = 0 }
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    $state = @{ nextProbe = 0; attempts = 0; last = 'waiting for trigger' }
     try {
         Wait-Until "owned picker '$PickerTitle' from '$TriggerName'" {
             $dialog = Find-OwnedDialog $PickerTitle
             if ($dialog) { return $dialog }
-            if ($state.pending -or $state.attempts -ge 3) { return }
+            # During shell startup, poll Win32 for the owned dialog before
+            # querying the modal owner via UI Automation again.
+            if ($timer.ElapsedMilliseconds -lt $state.nextProbe -or $state.attempts -ge 3) { return }
             try {
                 $item = Find-Element $TriggerName $button -Visible:$Visible
-                if (!$item) { return }
-                # Both flows disable the button while a picker request is in
-                # flight. Do not invoke a second time after acknowledgement.
+                if (!$item) { $state.last = 'trigger unavailable'; return }
+                # A disabled control is a snapshot. Recheck it after a pause,
+                # never invoke while busy and require fresh target readiness.
                 if (!$item.Current.IsEnabled) {
-                    if ($timer.IsRunning) { $state.pending = $true }
+                    $state.last = 'trigger disabled'
+                    $state.nextProbe = $timer.ElapsedMilliseconds + 500
                     return
                 }
-                if ($timer.IsRunning -and $timer.ElapsedMilliseconds -lt 500) { return }
-                if (!(& $Ready)) { return }
-                $timer.Restart()
+                if (!(& $Ready)) { $state.last = 'target not ready'; return }
+                $dialog = Find-OwnedDialog $PickerTitle
+                if ($dialog) { return $dialog }
+                if (!$item.Current.IsEnabled) { return }
+                $state.nextProbe = $timer.ElapsedMilliseconds + 1500
                 $state.attempts++
+                $state.last = 'invoked'
                 Invoke-Button $item
             } catch {
                 if (!(Test-RetiredNativeProvider $_)) { throw }
+                $state.last = 'trigger retired'
             }
-        }
+        } -TimeoutSeconds 30
     } catch {
         $windows = [FixtureDialog]::DescribeWindows($app.Id)
-        throw "$_ Owner $window. Attempts $($state.attempts). Pending $($state.pending). Windows $windows"
+        throw "$_ Owner $window. Attempts $($state.attempts). Last probe $($state.last). Windows $windows"
     }
 }
 function Wait-OwnedDialog([string]$Title) {

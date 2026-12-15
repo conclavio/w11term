@@ -4,6 +4,7 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
 . (Join-Path $PSScriptRoot 'support/profile-controls.ps1')
 Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
+$env:W11TERM_DOTFILES_PICKER_TRACE = '1'
 
 $dot = ' ' + [char]0xb7 + ' '
 # An extensionless fixture keeps the dialog item name consistent across Explorer settings.
