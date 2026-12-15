@@ -279,7 +279,10 @@ impl TerminalApp {
                 );
                 let options = live_profile::profile_options(&Source::Ssh(clean), None)
                     .map_err(|_| "Could not prepare this SSH connection for setup.")?;
-                self.open_profile_draft(ProfileDraft::from_options(String::new(), &options), ctx);
+                let mut draft = ProfileDraft::from_options(String::new(), &options);
+                draft.setup_source = Some((section, target));
+                draft.compact_setup = true;
+                self.open_profile_draft(draft, ctx);
                 self.tabs.active_id().ok_or(changed)?
             }
         };

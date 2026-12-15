@@ -102,7 +102,7 @@ impl Offer<'_> {
         ctx: &ViewContext<TerminalApp>,
     ) -> Option<KeyedView> {
         let next = !self.bundle.trim().is_empty() && self.needs_login(&draft.fingerprint, account);
-        let login = account.and_then(|login| login.offer(&self, id, ctx));
+        let login = account.and_then(|login| login.offer(&self, draft.one_time_setup(), id, ctx));
         let verify = if self.home.trim().is_empty() && !account.is_some_and(Account::can_fill_home)
         {
             self.section.check_button(draft, id, Home::Lookup(()), ctx)
@@ -169,6 +169,7 @@ impl Account {
     fn offer(
         &self,
         fields: &Offer<'_>,
+        one_time: bool,
         id: TabId,
         ctx: &ViewContext<TerminalApp>,
     ) -> Option<KeyedView> {
@@ -202,6 +203,8 @@ impl Account {
                     "The entered host key differs from this connection. Check the server identity before continuing."
                 } else if fields.looking_up { "Reading the SFTP home…" }
                 else if home && self.checked_home.is_some() { "Fill the key and SFTP home from the account check in this draft. No additional login or file changes." }
+                else if one_time && home { "Use this login’s server key and SFTP home to review the installation. This step changes no files." }
+                else if one_time { "Use this login’s verified server key to review the installation. This step changes no files." }
                 else if home { "Use this login’s server key and SFTP home to check where sync will write. This step changes no files." }
                 else { "Use the verified key to restrict sync to this SSH server. This step changes no files." })
                 .text_wrapping(TextWrapping::Wrap),

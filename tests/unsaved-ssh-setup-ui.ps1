@@ -12,9 +12,25 @@ $endpoint = "$($account.user)@$($account.host):$($account.port)"
 $peer = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
 $setup = 'Set up on this SSH account' + [char]0x2026
 $dot = ' ' + [char]0xb7 + ' '
+$edit = [System.Windows.Automation.ControlType]::Edit
+$text = [System.Windows.Automation.ControlType]::Text
 
 function Invoke-SetupButton([string]$Name) {
     $null = Wait-ProfileControl $Name $button -Invoke
+}
+function Assert-FocusedSetup([string]$Section, [string]$Other) {
+    $null = Wait-Until "one-time $Section setup for this endpoint" {
+        $expanded = Get-NativeExpander $Section
+        $expanded -and $expanded.Current.ExpandCollapseState -eq 'Expanded' -and
+            (Find-Element 'SSH setup' $text) -and (Find-Element $endpoint $text) -and
+            (Find-Element 'Show full profile' $button) -and (Find-Element 'Close setup' $button)
+    }
+    if (Get-NativeExpanderElement $Other) { throw "One-time $Section setup also showed $Other" }
+    foreach ($label in 'Profile name','Save and connect','Connect without saving',
+            'Approve dotfiles sync','Disable dotfiles sync','Pin approved dotfile version',
+            'Approve tool sync','Disable tool sync','Follow changes to the tool manifest') {
+        if (Find-Element $label) { throw "One-time $Section setup exposed '$label'" }
+    }
 }
 function Assert-UnboundHistory([int]$Pane) {
     Run-Palette 'Command history'
@@ -38,18 +54,14 @@ try {
         Sessions | Where-Object { $_.active -and $_.label -ceq $endpoint -and $_.ssh_transport_id }
     }
     Wait-Text $remote.id 'dotfiles-at-shell:absent'
+    Run-Palette ('Set up SSH dotfiles' + [char]0x2026) -Enter
+    Assert-FocusedSetup 'SSH dotfiles' 'SSH tools'
+    Invoke-SetupButton 'Close setup'
+    Wait-Focus $remote.id
     Assert-UnboundHistory $remote.id
     Invoke-SetupButton $setup
-    $null = Wait-Until 'the new draft reveals the Bash starter' {
-        $section = Get-NativeExpander 'SSH dotfiles'
-        $section -and $section.Current.ExpandCollapseState -eq 'Expanded' -and
-            (Find-Element 'Set up Bash integration' $button -Visible)
-    }
-    if ((Read-AnalysisField 'Profile name') -cne '' -or
-        (Read-AnalysisField 'Host') -cne $account.host -or (Read-AnalysisField 'User') -cne $account.user -or
-        (Read-AnalysisField 'Port') -cne "$($account.port)") {
-        throw 'The new draft did not preserve the unnamed SSH destination'
-    }
+    Assert-FocusedSetup 'SSH dotfiles' 'SSH tools'
+    $null = Wait-Until 'the focused setup reveals the Bash starter' { Find-Element 'Set up Bash integration' $button -Visible }
     if ((Read-AnalysisField 'Dotfiles bundle') -or [IO.Directory]::Exists((Join-Path $State 'shell-integration'))) {
         throw 'Opening setup prepared a bundle before the shell was chosen'
     }
@@ -60,7 +72,6 @@ try {
         if ([IO.File]::Exists($path) -and (Read-AnalysisField 'Remote SFTP home') -ceq '/' -and
             (Read-AnalysisField 'Dotfiles host-key fingerprint') -ceq $account.host_key) { $path }
     }
-    $null = Wait-CheckBox 'Pin approved dotfile version' ([System.Windows.Automation.ToggleState]::On)
     if (!([IO.File]::ReadAllText($bundle) | ConvertFrom-Json).bash.Contains(']133;C')) {
         throw 'The Bash starter lacks OSC 133 command markers'
     }
@@ -69,15 +80,20 @@ try {
         (Find-Element 'SFTP home /') -and (Find-Element "Create${dot}/.bashrc") -and
             (Find-Element "Create${dot}/.profile")
     }
+    $null = Wait-Until 'the pending review explains why setup actions are unavailable' {
+        $close = Find-Element 'Close setup' $button
+        $full = Find-Element 'Show full profile' $button
+        $close -and $full -and !$close.Current.IsEnabled -and !$full.Current.IsEnabled -and
+            (Find-Element 'Finish the SSH review before closing setup or opening the full profile.')
+    }
     foreach ($path in '.bashrc', '.profile', '.config') {
         if (Test-Path -LiteralPath (Join-Path $peer $path)) { throw "Review wrote $path before Apply" }
     }
     Invoke-SetupButton 'Apply reviewed dotfiles'
-    $null = Wait-Until 'the one-time install leaves profile sync off' {
-        $disable = Find-Element 'Disable dotfiles sync' $button
-        (Find-Element "Dotfiles applied${dot}5 files changed") -and
-            $disable -and !$disable.Current.IsEnabled -and (Find-Element 'Sync off')
+    $null = Wait-Until 'the one-time install applies the Bash starter' {
+        Find-Element "Dotfiles applied${dot}5 files changed"
     }
+    Assert-FocusedSetup 'SSH dotfiles' 'SSH tools'
     $version = [IO.File]::ReadAllText((Join-Path $peer '.config/w11term/dotfiles/bash-current')).Trim()
     if ([IO.Path]::GetFileNameWithoutExtension($bundle) -cne "bash-$version") {
         throw 'Apply did not activate the selected Bash starter'
@@ -105,15 +121,52 @@ try {
     Invoke-SetupButton 'Return to pane'
     Wait-Focus $remote.id
     Run-Palette ('Set up SSH tools' + [char]0x2026) -Enter
-    $null = Wait-Until 'the unbound pane also offers SSH tool setup through the palette' {
-        $section = Get-NativeExpander 'SSH tools'
-        $section -and $section.Current.ExpandCollapseState -eq 'Expanded' -and
-            (Find-Element 'Tool bundle manifest' $edit -Visible)
+    Assert-FocusedSetup 'SSH tools' 'SSH dotfiles'
+    $null = Wait-Until 'the focused setup reveals the manifest field' { Find-Element 'Tool bundle manifest' $edit -Visible }
+    if (Read-AnalysisField 'Tool bundle manifest') { throw 'Tool setup inherited an existing manifest' }
+    $null = Wait-ProfileControl 'Built-in tool options' $button
+    Invoke-NativeFlyoutAction 'Built-in tool options' 'Select manifest only' 'Select manifest only' -VisibleItem
+    $manifest = Wait-Until 'the local preset manifest is selected' {
+        $path = Read-AnalysisField 'Tool bundle manifest'
+        if ([IO.File]::Exists($path)) { $path }
+    }
+    Assert-FocusedSetup 'SSH tools' 'SSH dotfiles'
+    Invoke-SetupButton 'Close setup'
+    $null = Wait-Until 'closing an edited setup asks before discarding the selected manifest' {
+        (Find-Element 'Discard and close' $button -Visible) -and (Find-Element 'Resume draft' $button -Visible)
+    }
+    Click 'Resume draft'
+    $null = Wait-Until 'the draft survives dismissal of the close review' {
+        !(Find-Element 'Discard and close' $button) -and
+            (Read-AnalysisField 'Tool bundle manifest') -ceq $manifest
+    }
+    Invoke-SetupButton 'Show full profile'
+    $null = Wait-Until 'the full profile exposes both connection actions' {
+        (Find-Element 'Profile name' $edit) -and (Find-Element 'Save and connect' $button) -and
+            (Find-Element 'Connect without saving' $button) -and !(Find-Element 'Show full profile' $button)
+    }
+    if ((Read-AnalysisField 'Profile name') -cne '' -or
+        (Read-AnalysisField 'Host') -cne $account.host -or (Read-AnalysisField 'User') -cne $account.user -or
+        (Read-AnalysisField 'Port') -cne "$($account.port)") {
+        throw 'The full profile did not preserve the unnamed SSH destination'
+    }
+    Set-NativeExpansion 'SSH tools' $true
+    $null = Wait-Until 'the manifest still requires sync approval in the full profile' {
+        $approve = Find-Element 'Approve tool sync' $button
+        $disable = Find-Element 'Disable tool sync' $button
+        $approve -and !$approve.Current.IsEnabled -and $disable -and !$disable.Current.IsEnabled
+    }
+    $null = Wait-CheckBox 'Follow changes to the tool manifest' ([System.Windows.Automation.ToggleState]::Off)
+    if ((Read-AnalysisField 'Tool bundle manifest') -cne $manifest) {
+        throw 'Opening the full profile lost the selected manifest'
+    }
+    $cache = Join-Path $env:W11TERM_DATA_DIR 'tools/cache/v1'
+    if ([IO.Directory]::Exists($cache) -and [IO.Directory]::GetFiles($cache).Count) {
+        throw 'Selecting a manifest downloaded Linux binaries'
     }
     Set-NativeExpansion 'SSH dotfiles' $true
-    if ((Read-AnalysisField 'Profile name') -or (Read-AnalysisField 'Tool bundle manifest') -or
-        (Read-AnalysisField 'Dotfiles bundle')) {
-        throw 'Tool setup inherited another draft or profile'
+    if (Read-AnalysisField 'Dotfiles bundle') {
+        throw 'The full profile inherited the earlier one-time Bash setup'
     }
 } finally {
     Close-FixtureApp $app

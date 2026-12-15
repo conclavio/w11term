@@ -3,6 +3,8 @@
 use super::*;
 
 mod paste;
+mod setup;
+pub use setup::SetupAction;
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum Section {
@@ -298,7 +300,7 @@ impl ProfileDraft {
             return true;
         }
         // A successful save can normalize text (for example a host alias).
-        !self.saved && !self.same_profile_fields(&base)
+        !self.saved && !self.one_time_setup() && !self.same_profile_fields(&base)
     }
 
     fn same_profile_fields(&self, base: &Self) -> bool {
@@ -413,6 +415,11 @@ impl TerminalApp {
         draft: &ProfileDraft,
         context: &ViewContext<Self>,
     ) -> View {
+        if draft.one_time_setup()
+            && let Some((section, _)) = draft.setup_source
+        {
+            return self.setup_form(id, draft, section, context);
+        }
         let form = Form { id, draft, context };
         let section = |kind, content| form.section(kind, content);
         let directory = self.store.path().parent().unwrap_or(Path::new("."));

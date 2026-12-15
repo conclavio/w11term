@@ -252,7 +252,7 @@ impl State {
 impl Page {
     pub(super) fn connection_test(&self) -> Option<&State> {
         match self {
-            Self::NewProfile(draft) => Some(&draft.test),
+            Self::NewProfile(draft) if !draft.one_time_setup() => Some(&draft.test),
             Self::QuickConnect(draft) => Some(&draft.test),
             _ => None,
         }
@@ -260,7 +260,7 @@ impl Page {
 
     pub(super) fn connection_test_mut(&mut self) -> Option<&mut State> {
         match self {
-            Self::NewProfile(draft) => Some(&mut draft.test),
+            Self::NewProfile(draft) if !draft.one_time_setup() => Some(&mut draft.test),
             Self::QuickConnect(draft) => Some(&mut draft.test),
             _ => None,
         }
@@ -268,7 +268,7 @@ impl Page {
 
     pub(super) fn can_test_connection(&self) -> bool {
         match self {
-            Self::NewProfile(draft) => draft.save_blocker().is_none(),
+            Self::NewProfile(draft) => !draft.one_time_setup() && draft.save_blocker().is_none(),
             Self::QuickConnect(draft) => draft.can_submit(),
             _ => false,
         }

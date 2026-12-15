@@ -676,6 +676,7 @@ struct ProfileDraft {
     proxy_jump: Vec<w11term::options::JumpHost>,
     jump_editor: profile_jumps::Editor,
     local_forwards: Vec<w11term::options::LocalForwardPreset>,
+    compact_setup: bool,
     setup_source: Option<(
         profile_dotfiles::account::Section,
         command_reference::ToolPane,
@@ -731,6 +732,7 @@ impl Default for ProfileDraft {
             jump_editor: Default::default(),
             local_forwards: Vec::new(),
             setup_source: None,
+            compact_setup: false,
             dotfiles: Default::default(),
             tool_bundle: Default::default(),
             forward_editor: Default::default(),
@@ -1952,6 +1954,7 @@ pub enum Message {
     Select(Option<usize>, u64, bool),
     CloseTab(String),
     CancelConnectionForm(TabId),
+    SetupForm(TabId, profile_form::SetupAction),
     Reorder(Vec<String>, Option<TabId>, u64),
     SyncSelection(u64),
     Shortcut(Shortcut),
@@ -4589,7 +4592,12 @@ impl TerminalApp {
 
     fn open_profile_draft(&mut self, draft: ProfileDraft, context: &ComponentContext<Self>) {
         self.tabs.insert(AppTab {
-            label: "New Profile".into(),
+            label: if draft.one_time_setup() {
+                "SSH setup"
+            } else {
+                "New Profile"
+            }
+            .into(),
             page: Page::NewProfile(Box::new(draft)),
         });
         self.sync_selection(context);
@@ -8409,6 +8417,7 @@ impl Component for TerminalApp {
                     self.close_user_tab(id, context);
                 }
             }
+            Message::SetupForm(id, action) => self.setup_form_action(id, action, context),
             Message::CancelConnectionForm(id) => {
                 // Cancel is an explicit discard. An old callback must never close
                 // a terminal that has since replaced the form after connecting.

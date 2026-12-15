@@ -313,6 +313,7 @@ impl Editor {
                 ctx.callback(move |text| Message::ProfileTools(id, Action::Text(which, text))),
             )
         };
+        let one_time = draft.one_time_setup();
         let reviewed = self
             .reviewed
             .as_deref()
@@ -320,7 +321,7 @@ impl Editor {
         let approved = self
             .approved
             .as_ref()
-            .filter(|settings| self.agrees(settings, draft, base));
+            .filter(|settings| !one_time && self.agrees(settings, draft, base));
         let status = if let Some(starter) = &self.starter {
             starter.status()
         } else if let Some(feedback) = &self.feedback {
@@ -336,6 +337,8 @@ impl Editor {
                 settings.home.trim_end_matches('/'),
                 settings.bin_directory
             )
+        } else if one_time {
+            String::new()
         } else if let Some(settings) = approved {
             format!("Approved tool bundle: {}", settings.name)
         } else if self.approved.is_some() {
@@ -512,7 +515,11 @@ impl Editor {
                     Field::Fingerprint,
                     "Tool bundle host-key fingerprint",
                     &self.fingerprint,
-                    "Uses the profile host fingerprint when blank",
+                    if one_time {
+                        "Uses this connection’s verified host key when blank"
+                    } else {
+                        "Uses the profile host fingerprint when blank"
+                    },
                 ),
             ),
         ]);
@@ -582,53 +589,61 @@ impl Editor {
             fields.push(KeyedView::new(
                 "connected-help",
                 TextBlock::new()
-                    .text("Review on SSH uses this login’s server key and home to check a one-time install. Sync is separate.")
+                    .text(if one_time {
+                        "Review on SSH checks which builds can run on this host and where they will be installed."
+                    } else {
+                        "Review on SSH uses this login’s server key and home to check a one-time install. Sync is separate."
+                    })
                     .text_wrapping(TextWrapping::Wrap),
             ));
         }
         fields.extend(login);
-        fields.extend([
-            KeyedView::new(
-                "review",
-                StackPanel::new()
-                    .orientation(Orientation::Horizontal)
-                    .spacing(8.0)
-                    .keyed_children(previews),
-            ),
-            KeyedView::new(
-                "follow-manifest",
-                CheckBox::new()
-                    .automation_name("Follow changes to the tool manifest")
-                    .is_checked(self.follow_manifest)
-                    .is_enabled(idle)
-                    .on_is_checked_changed(ctx.callback(move |follow| {
-                        Message::ProfileTools(id, Action::FollowManifest(follow))
-                    }))
-                    .content("Follow changes to the tool manifest"),
-            ),
-            KeyedView::new(
-                "actions",
-                StackPanel::new()
-                    .orientation(Orientation::Horizontal)
-                    .spacing(8.0)
-                    .children((
-                        Button::new()
-                            .is_enabled(idle && reviewed.is_some())
-                            .on_click(send(Action::Approve))
-                            .content("Approve tool sync"),
-                        Button::new()
-                            .is_enabled(self.approved.is_some())
-                            .on_click(send(Action::Disable))
-                            .content("Disable tool sync"),
-                    )),
-            ),
-            KeyedView::new(
+        fields.push(KeyedView::new(
+            "review",
+            StackPanel::new()
+                .orientation(Orientation::Horizontal)
+                .spacing(8.0)
+                .keyed_children(previews),
+        ));
+        if !one_time {
+            fields.extend([
+                KeyedView::new(
+                    "follow-manifest",
+                    CheckBox::new()
+                        .automation_name("Follow changes to the tool manifest")
+                        .is_checked(self.follow_manifest)
+                        .is_enabled(idle)
+                        .on_is_checked_changed(ctx.callback(move |follow| {
+                            Message::ProfileTools(id, Action::FollowManifest(follow))
+                        }))
+                        .content("Follow changes to the tool manifest"),
+                ),
+                KeyedView::new(
+                    "actions",
+                    StackPanel::new()
+                        .orientation(Orientation::Horizontal)
+                        .spacing(8.0)
+                        .children((
+                            Button::new()
+                                .is_enabled(idle && reviewed.is_some())
+                                .on_click(send(Action::Approve))
+                                .content("Approve tool sync"),
+                            Button::new()
+                                .is_enabled(self.approved.is_some())
+                                .on_click(send(Action::Disable))
+                                .content("Disable tool sync"),
+                        )),
+                ),
+            ]);
+        }
+        if !status.is_empty() {
+            fields.push(KeyedView::new(
                 "status",
                 TextBlock::new()
                     .text(status)
                     .text_wrapping(TextWrapping::Wrap),
-            ),
-        ]);
+            ));
+        }
         if let Some(pin_status) = pin_status {
             fields.push(KeyedView::new(
                 "manifest-pin-status",
@@ -706,13 +721,29 @@ impl TerminalApp {
         else {
             return;
         };
+        let one_time = draft.one_time_setup();
+        if one_time
+            && matches!(
+                action,
+                Action::FollowManifest(_) | Action::Approve | Action::Disable
+            )
+        {
+            return;
+        }
         if let Action::Local(action) = action {
             if draft.tool_bundle.lookup.is_some() {
                 return;
             }
+            let saving = one_time
+                && draft.tool_bundle.local.is_some()
+                && matches!(action, local_bundle::Action::Saved(..));
             draft
                 .tool_bundle
                 .edit_local_bundle(id, action, owner, catalog, ctx);
+            if saving && draft.tool_bundle.local.is_none() {
+                draft.tool_bundle.feedback =
+                    Some("Bundle saved. Choose Review on SSH to check it on this host.".into());
+            }
             return;
         }
         if draft.tool_bundle.local.is_some() && !matches!(action, Action::Expanded(_)) {
@@ -938,7 +969,13 @@ impl TerminalApp {
                         editor.prepared = Some((PathBuf::from(&path), digest));
                         editor.bundle = path;
                         editor.edited();
-                        editor.feedback = Some(work.feedback(&editor.preset));
+                        editor.feedback = Some(
+                            if one_time && work.preparation == BuiltinPreparation::Both {
+                                "Linux builds are ready. Choose Review on SSH to check them on this host.".into()
+                            } else {
+                                work.feedback(&editor.preset)
+                            },
+                        );
                     }
                     Err(error) => editor.feedback = Some(error),
                 }

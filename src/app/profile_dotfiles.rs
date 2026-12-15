@@ -313,25 +313,28 @@ impl Editor {
                 ctx.callback(move |text| Message::ProfileDotfiles(id, Action::Text(which, text))),
             )
         };
-        let current = self.approved.as_deref().is_some_and(|approved| {
+        let one_time = draft.one_time_setup();
+        let approval = self.approved.as_deref().filter(|_| !one_time);
+        let current = approval.is_some_and(|approved| {
             self.pin_version == approved.bundle_sha256.is_some()
                 && self
                     .candidate(draft, base)
                     .is_ok_and(|candidate| candidate == *approved)
         });
-        let (header, status) = match &self.approved {
+        let (header, status) = match approval {
             Some(settings) if current => (
                 "SSH dotfiles · approved",
-                format!(
+                Some(format!(
                     "Approved for {}@{}:{} · {}",
                     settings.user, settings.host, settings.port, settings.home
-                ),
+                )),
             ),
             Some(_) => (
                 "SSH dotfiles · review changes",
-                "Approve the edited dotfiles settings to update the saved approval".into(),
+                Some("Approve the edited dotfiles settings to update the saved approval".into()),
             ),
-            None => (TITLE, "Sync off".into()),
+            None if one_time => (TITLE, None),
+            None => (TITLE, Some("Sync off".into())),
         };
         if let Some(composer) = &self.composer {
             return self.section(id, header, composer.view(id, ctx), ctx);
@@ -371,13 +374,19 @@ impl Editor {
                     if starter {
                         TextBlock::new().text(if self.checking.is_some() {
                             "Preparing the local shell integration…"
+                        } else if one_time && offered.is_some() {
+                            "Create a local bundle for command history and directory tracking. Fill missing settings from this SSH login, then review the changes."
                         } else if offered.is_some() {
                             "Create a local bundle for command history and directory tracking. Fill missing settings from the verified SSH account. Review before enabling sync."
                         } else {
                             "Create a local bundle for command history and directory tracking, or choose your own bundle below."
                         }).text_wrapping(TextWrapping::Wrap).into()
                     } else if self.snapshot_digest(base).is_some() {
-                        TextBlock::new().text("Local bundle selected. Review on SSH to install once, or approve sync and save for future connections.")
+                        TextBlock::new().text(if one_time {
+                            "Local bundle selected. Choose Review on SSH to check the changes before installing."
+                        } else {
+                            "Local bundle selected. Review on SSH to install once, or approve sync and save for future connections."
+                        })
                             .text_wrapping(TextWrapping::Wrap).into()
                     } else { View::empty() },
                 )),)),
@@ -391,7 +400,7 @@ impl Editor {
                     "Path to a dotfiles JSON bundle",
                 ),
             ),
-            KeyedView::new("bundle-actions", self.bundle_toolbar(id, app, ctx)),
+            KeyedView::new("bundle-actions", self.bundle_toolbar(id, app, one_time, ctx)),
         ];
         content.push(KeyedView::new(
             "home",
@@ -429,7 +438,11 @@ impl Editor {
                 Field::Fingerprint,
                 "Dotfiles host-key fingerprint",
                 &self.fingerprint,
-                "SHA256:… or leave blank to use a pinned profile key",
+                if one_time {
+                    "SHA256:… from this SSH login"
+                } else {
+                    "SHA256:… or leave blank to use a pinned profile key"
+                },
             ),
         ));
         let login = account::Offer {
@@ -445,6 +458,8 @@ impl Editor {
             "key-help",
             TextBlock::new().text(if offered.as_ref().is_some_and(|a| a.connected()) && !self.bundle.trim().is_empty() {
                 "Review on SSH can fill the missing key and home from this login. Check the changes before applying. Startup files can run commands."
+            } else if one_time {
+                "Startup files can run commands at login. Review changes before installing them on this SSH account."
             } else {
                 "Startup files can run commands at login. Sync checks the server key and account before writing."
             })
@@ -501,7 +516,9 @@ impl Editor {
                 .keyed_children(previews),
         ));
         self.preview.describe(&mut content);
-        if let Ok((host, user, port)) = parse_ssh_address(&draft.host, &draft.user, &draft.port) {
+        if !one_time
+            && let Ok((host, user, port)) = parse_ssh_address(&draft.host, &draft.user, &draft.port)
+        {
             content.push(KeyedView::new(
                 "destination",
                 TextBlock::new()
@@ -511,48 +528,50 @@ impl Editor {
         }
         let needs_login = login.is_some();
         content.extend(login);
-        content.extend([
-            KeyedView::new(
-                "pin-version",
-                CheckBox::new()
-                    .automation_name("Pin approved dotfile version")
-                    .is_checked(self.pin_version)
-                    .on_is_checked_changed(
-                        ctx.callback(move |pin| {
+        if !one_time {
+            content.extend([
+                KeyedView::new(
+                    "pin-version",
+                    CheckBox::new()
+                        .automation_name("Pin approved dotfile version")
+                        .is_checked(self.pin_version)
+                        .on_is_checked_changed(ctx.callback(move |pin| {
                             Message::ProfileDotfiles(id, Action::PinVersion(pin))
-                        }),
-                    )
-                    .content("Pin approved dotfile version"),
-            ),
-            KeyedView::new(
-                "actions",
-                StackPanel::new()
-                    .orientation(Orientation::Horizontal)
-                    .spacing(8.0)
-                    .children((
-                        Button::new()
-                            .is_enabled(
-                                !needs_login
-                                    && self.lookup.is_none()
-                                    && self.checking.is_none()
-                                    && self.preview.can_approve(),
-                            )
-                            .on_click(send(Action::Approve))
-                            .content("Approve dotfiles sync"),
-                        Button::new()
-                            .is_enabled(self.approved.is_some())
-                            .on_click(send(Action::Disable))
-                            .automation_name("Disable dotfiles sync")
-                            .content("Disable sync"),
-                    )),
-            ),
-            KeyedView::new(
+                        }))
+                        .content("Pin approved dotfile version"),
+                ),
+                KeyedView::new(
+                    "actions",
+                    StackPanel::new()
+                        .orientation(Orientation::Horizontal)
+                        .spacing(8.0)
+                        .children((
+                            Button::new()
+                                .is_enabled(
+                                    !needs_login
+                                        && self.lookup.is_none()
+                                        && self.checking.is_none()
+                                        && self.preview.can_approve(),
+                                )
+                                .on_click(send(Action::Approve))
+                                .content("Approve dotfiles sync"),
+                            Button::new()
+                                .is_enabled(self.approved.is_some())
+                                .on_click(send(Action::Disable))
+                                .automation_name("Disable dotfiles sync")
+                                .content("Disable sync"),
+                        )),
+                ),
+            ]);
+        }
+        if let Some(text) = self.error.as_deref().or(status.as_deref()) {
+            content.push(KeyedView::new(
                 "status",
                 TextBlock::new()
-                    .text(self.error.as_deref().unwrap_or(&status))
+                    .text(text)
                     .text_wrapping(TextWrapping::Wrap),
-            ),
-        ]);
+            ));
+        }
         self.section(
             id,
             header,
@@ -561,7 +580,13 @@ impl Editor {
         )
     }
 
-    fn bundle_toolbar(&self, id: TabId, app: &TerminalApp, ctx: &ViewContext<TerminalApp>) -> View {
+    fn bundle_toolbar(
+        &self,
+        id: TabId,
+        app: &TerminalApp,
+        one_time: bool,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> View {
         let can_edit = self.can_compose();
         let selected = can_edit && !self.bundle.trim().is_empty();
         let reuse = if self.expanded && self.bundle.trim().is_empty() {
@@ -615,26 +640,30 @@ impl Editor {
                             )
                         }),
                     )),
-                StackPanel::new()
-                    .grid_column(1)
-                    .orientation(Orientation::Horizontal)
-                    .spacing(4.0)
-                    .children((
-                        button(
-                            "Roll out to saved profiles",
-                            "",
-                            "\u{e72d}",
-                            selected,
-                            Action::Rollout(rollout::Action::Open),
-                        ),
-                        button(
-                            "Review rollout receipt",
-                            "",
-                            "\u{e81c}",
-                            can_edit,
-                            Action::Rollout(rollout::Action::OpenReceipt),
-                        ),
-                    )),
+                if one_time {
+                    View::empty()
+                } else {
+                    StackPanel::new()
+                        .grid_column(1)
+                        .orientation(Orientation::Horizontal)
+                        .spacing(4.0)
+                        .children((
+                            button(
+                                "Roll out to saved profiles",
+                                "",
+                                "\u{e72d}",
+                                selected,
+                                Action::Rollout(rollout::Action::Open),
+                            ),
+                            button(
+                                "Review rollout receipt",
+                                "",
+                                "\u{e81c}",
+                                can_edit,
+                                Action::Rollout(rollout::Action::OpenReceipt),
+                            ),
+                        ))
+                },
             ))
     }
 
@@ -730,6 +759,13 @@ impl TerminalApp {
         action: Action,
         ctx: &ComponentContext<Self>,
     ) {
+        if matches!(
+            action,
+            Action::Approve | Action::Disable | Action::PinVersion(_) | Action::Rollout(_)
+        ) && matches!(self.tabs.get(id).map(|tab| &tab.page), Some(Page::NewProfile(draft)) if draft.one_time_setup())
+        {
+            return;
+        }
         if let Action::ReviewConnected(target) = action {
             return self.start_connected_review(id, target, ctx);
         }
