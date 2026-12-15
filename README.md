@@ -2713,3 +2713,17 @@ Native profile-editor regression (isolated configuration and loopback SSH only):
 cargo build --features ui-smoke --bin w11term --example echo_server
 .\tests\profile-ui-smoke.ps1
 ```
+
+### Test login sync on real Linux
+
+Use a dedicated, unprivileged Linux test account with OpenSSH, SFTP, Bash 5.1 or newer, `flock` and the usual Linux core utilities. This check **writes the approved bundles and startup hooks into the test home** and leaves them in place. Keep the SSH key and test profile outside the repository. The script uses temporary Windows settings and a separate window for each login.
+
+1. Create a separate catalog containing just one direct SSH profile. Use an identity file, a verified SHA-256 host key and a home of `/home/<user>`.
+2. Approve the pinned built-in Bash starter, download the Linux essentials or admin builds, and approve the tools with Bash PATH management for `.local/bin`. Save the profile.
+3. From a regular Windows PowerShell 7.3+ session, point the script at the directory containing both Windows binaries and the private catalog.
+
+```powershell
+.\scripts\test-ssh-setup-live.ps1 -BinaryDirectory target\release -Profiles C:\fixtures\ssh\profiles.json -Profile smoke
+```
+
+For a clean account, add `-ExpectFreshInstall` to require all three changes on login one. Login two must report all three current. Both logins check the resolved ripgrep launcher, run it, and verify the command, output and exit code through OSC 133. The script uses the existing Windows download cache and does not require any live SSH credentials in CI.
