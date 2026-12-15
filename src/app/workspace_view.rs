@@ -189,11 +189,43 @@ impl WorkspacePage {
 
 struct StartupEditor {
     pane: TabId,
+    token: Arc<()>,
     destination: String,
     fields: Rc<RefCell<StartupFields>>,
     directory_changed: Callback<String>,
     command_changed: Callback<String>,
     apply: Callback<()>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct StartupFolder {
+    pane: TabId,
+    generation: u64,
+    transport: u64,
+    directory: String,
+}
+
+impl StartupFolder {
+    fn reported(
+        pane: TabId,
+        generation: u64,
+        transport: u64,
+        host: &str,
+        report: Option<&str>,
+    ) -> Option<Self> {
+        let directory = file_drawer::shell_directory(report, host)?;
+        // Do not put invisible formatting or direction overrides from terminal
+        // output into an editable recipe that may later be saved or exported.
+        if w11term::diagnostic_text::approval_text(&directory) != directory {
+            return None;
+        }
+        Some(Self {
+            pane,
+            generation,
+            transport,
+            directory,
+        })
+    }
 }
 
 #[derive(Default)]
@@ -203,6 +235,26 @@ struct StartupFields {
 }
 
 impl StartupFields {
+    fn use_folder(
+        &mut self,
+        offered: &StartupFolder,
+        current: Option<&StartupFolder>,
+        previous: &str,
+    ) -> Result<(), &'static str> {
+        if current != Some(offered) {
+            return Err(
+                "The SSH folder changed or is no longer available. Check the directory and try again.",
+            );
+        }
+        if self.directory != previous {
+            return Err(
+                "The starting directory was edited. Choose the current folder again to replace it.",
+            );
+        }
+        self.directory.clone_from(&offered.directory);
+        Ok(())
+    }
+
     fn description(&self) -> String {
         match (self.directory.is_empty(), self.command.is_empty()) {
             (true, true) => "Open the profile’s default shell".into(),
@@ -222,6 +274,7 @@ impl StartupEditor {
         // one change can retire the adjacent field's queued native TextChanged.
         Self {
             pane,
+            token: Arc::new(()),
             destination,
             directory_changed: Callback::new(move |value| directory.borrow_mut().directory = value),
             command_changed: Callback::new(move |value| command.borrow_mut().command = value),
@@ -234,6 +287,7 @@ impl StartupEditor {
 pub enum WorkspaceAction {
     Show,
     ConfigureStartup,
+    UseStartupFolder(TabId, Arc<()>, Arc<StartupFolder>, String),
     ApplyStartup(TabId),
     CancelStartup(TabId),
     Name(TabId, String),
@@ -251,6 +305,36 @@ pub enum WorkspaceAction {
 }
 
 impl TerminalApp {
+    fn startup_folder(&self, pane: TabId) -> Option<StartupFolder> {
+        let Page::Terminal(live) = &self.tabs.get(pane)?.page else {
+            return None;
+        };
+        let Source::Ssh(ssh) = &live.source else {
+            return None;
+        };
+        if ssh.durable
+            || ssh.player.rustmush
+            || !live.session.is_direct_ssh_shell()
+            || live.prompt_id.is_some()
+            || live.session.prompts.current().is_some()
+        {
+            return None;
+        }
+        let frame = live.session.frames.load();
+        let generation = frame.connection_generation;
+        let connection = live.session.ssh_connection_at(generation)?;
+        if frame.prompt.is_some() || !connection.matches(ssh, Some(&live.session.prompts)) {
+            return None;
+        }
+        StartupFolder::reported(
+            pane,
+            generation,
+            connection.forwarding_identity().1,
+            &ssh.host,
+            frame.reported_directory.as_deref(),
+        )
+    }
+
     pub(super) fn workspace_action(
         &mut self,
         action: WorkspaceAction,
@@ -290,6 +374,23 @@ impl TerminalApp {
                         .callback(move |_| Message::Workspace(WorkspaceAction::ApplyStartup(id)));
                     page.status.clear();
                     page.startup = Some(StartupEditor::new(pane, destination, fields, apply));
+                }
+            }
+            WorkspaceAction::UseStartupFolder(id, token, offered, previous) => {
+                let current = self.startup_folder(offered.pane);
+                if self.tabs.active_id() == Some(id)
+                    && let Some(page) = self.workspace_page_mut(id)
+                    && let Some(editor) = &page.startup
+                    && Arc::ptr_eq(&editor.token, &token)
+                    && editor.pane == offered.pane
+                {
+                    page.status = editor
+                        .fields
+                        .borrow_mut()
+                        .use_folder(&offered, current.as_ref(), &previous)
+                        .err()
+                        .unwrap_or_default()
+                        .to_owned();
                 }
             }
             WorkspaceAction::CancelStartup(id) => {
@@ -681,6 +782,31 @@ impl TerminalApp {
                 .text(&fields.directory)
                 .placeholder_text("/home/me/project")
                 .on_text_changed(editor.directory_changed.clone());
+            let use_folder = if let Some(folder) = self.startup_folder(editor.pane) {
+                let token = editor.token.clone();
+                let previous = fields.directory.clone();
+                let offered = Arc::new(folder);
+                let hint = format!("Use current SSH folder · {}", offered.directory);
+                Button::new()
+                    .automation_name("Use current SSH folder")
+                    .is_enabled(previous != offered.directory)
+                    .on_click(context.callback(move |_| {
+                        Message::Workspace(WorkspaceAction::UseStartupFolder(
+                            id,
+                            token.clone(),
+                            offered.clone(),
+                            previous.clone(),
+                        ))
+                    }))
+                    .content("Use current folder")
+                    .tooltip_with(title_tools::below(hint))
+            } else {
+                View::empty()
+            };
+            let directory = Grid::new()
+                .columns([GridLength::STAR, GridLength::Auto])
+                .column_spacing(6.0)
+                .children((directory, Border::new().grid_column(1).content(use_folder)));
             let command = TextBox::new()
                 .automation_name("Remote startup command")
                 .text(&fields.command)
@@ -1155,6 +1281,63 @@ mod tests {
     use w11term::pane_layout::{Axis, Layout};
     use w11term::tabs::TabTitle;
     use w11term::workspace::WorkspaceTab;
+
+    #[test]
+    fn startup_folder_requires_a_safe_report_for_the_ssh_host() {
+        let parse = |report| StartupFolder::reported(7, 2, 3, "host.example", report);
+        assert_eq!(
+            parse(Some("file://HOST.example/srv/crew%27s%20project"))
+                .unwrap()
+                .directory,
+            "/srv/crew's project"
+        );
+        assert_eq!(parse(Some("file:///")).unwrap().directory, "/");
+        assert!(parse(None).is_none());
+        for url in [
+            "file://other.example/srv",
+            "file://user@host.example/srv",
+            "file:///srv/../tmp",
+            "file:///srv/%2fetc",
+            "file:///srv/%0aother",
+            "file:///srv/%E2%80%AEother",
+            "https://host.example/srv",
+        ] {
+            assert!(parse(Some(url)).is_none(), "{url}");
+        }
+    }
+
+    #[test]
+    fn using_a_startup_folder_preserves_commands_and_rechecks_the_offer_and_manual_text() {
+        let folder = |pane, generation, transport, report| {
+            StartupFolder::reported(pane, generation, transport, "host", Some(report)).unwrap()
+        };
+        let offered = folder(7, 2, 3, "file:///current");
+        let mut fields = StartupFields {
+            directory: "/typed".into(),
+            command: "tail -f log".into(),
+        };
+        for current in [
+            None,
+            Some(folder(8, 2, 3, "file:///current")),
+            Some(folder(7, 3, 3, "file:///current")),
+            Some(folder(7, 2, 4, "file:///current")),
+            Some(folder(7, 2, 3, "file:///changed")),
+        ] {
+            assert!(
+                fields
+                    .use_folder(&offered, current.as_ref(), "/typed")
+                    .is_err()
+            );
+            assert_eq!(fields.directory, "/typed");
+        }
+        assert!(fields.use_folder(&offered, Some(&offered), "/old").is_err());
+        assert_eq!(fields.directory, "/typed");
+        fields
+            .use_folder(&offered, Some(&offered), "/typed")
+            .unwrap();
+        assert_eq!(fields.directory, "/current");
+        assert_eq!(fields.command, "tail -f log");
+    }
 
     fn demo(slot: u64) -> SavedLayout {
         SavedLayout::Leaf(SavedPane {

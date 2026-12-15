@@ -8572,12 +8572,23 @@ async fn native_keyboard_copy_reads_scrollback_and_keeps_mode_keys_off_the_wire(
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "saves a startup command in the native workspace editor and reopens it over SSH"]
 async fn native_workspace_startup_is_sent_only_by_the_reopened_pane() {
-    let (Source::Ssh(ssh), remote, opens, server) = fixture_connections(false, 2).await else {
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (Source::Ssh(ssh), remote, opens, server) =
+        fixture_counting_accepts(false, 2, accepted.clone()).await
+    else {
         unreachable!()
     };
     let state = tempfile::tempdir().unwrap();
     let trace = remote.path().join("workspace-exec.bin");
     fs::write(&trace, []).unwrap();
+    let inputs = remote.path().join("keyboard-input.bin");
+    fs::write(&inputs, []).unwrap();
+    fs::write(remote.path().join("quiet-resize"), []).unwrap();
+    fs::write(
+        remote.path().join("copy-history.vt"),
+        b"\x1b]7;file://127.0.0.1/srv/crew%27s%20project\x07workspace-folder-ready\r\n",
+    )
+    .unwrap();
     fs::write(
         state.path().join("profiles.json"),
         serde_json::to_vec(&json!({"profiles":{"fixture":ssh}})).unwrap(),
@@ -8607,7 +8618,12 @@ async fn native_workspace_startup_is_sent_only_by_the_reopened_pane() {
         String::from_utf8_lossy(&output.stderr),
         fs::read_to_string(state.path().join("gui.log")).unwrap_or_default()
     );
+    assert_eq!(accepted.load(Ordering::Relaxed), 2);
     assert_eq!(opens.load(Ordering::Relaxed), 2);
+    assert!(
+        fs::read(inputs).unwrap().is_empty(),
+        "unexpected shell input"
+    );
     let expected = w11term::workspace::SshStartup::new(
         &ssh,
         "/srv/crew's project".into(),

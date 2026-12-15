@@ -23,17 +23,23 @@ foreach ($mode in @('profile', 'workspace')) {
             $null = Control @('wait-for-text','--pane',"$pane",'--timeout','12','workspace-command-started')
             continue
         }
-        $null = Control @('wait-for-text','--pane',"$pane",'--timeout','12','ready')
+        $null = Control @('wait-for-text','--pane',"$pane",'--timeout','12','workspace-folder-ready')
         Invoke-Button (Wait-Until 'tab menu' { Find-Element 'Tab menu' })
         Expand-TabCategory 'SSH & profiles'
         Invoke-Button (Wait-Until 'workspace startup' { Find-Element ('Workspace startup' + [char]0x2026) })
         # Exercise consecutive changes to both fields before applying the draft.
         Set-Field 'Remote startup command' 'initial command'
-        Set-Field 'Remote starting directory' "/srv/crew's project"
+        Set-Field 'Remote starting directory' '/srv/manual'
         Set-Field 'Remote startup command' 'tail -f build.log'
-        $preview = 'On reopen ' + [char]0xb7 + " Run tail -f build.log in /srv/crew's project"
         # WinUI posts TextChanged asynchronously after ValuePattern.SetValue returns.
-        $null = Wait-Until 'the editor to recognize both changes' { Find-Element $preview }
+        $manual = 'On reopen ' + [char]0xb7 + ' Run tail -f build.log in /srv/manual'
+        $null = Wait-Until 'the editor to retain both manual fields' { Find-Element $manual }
+        Invoke-Button (Wait-Until 'use the reported SSH folder' {
+            $button = Find-Element 'Use current SSH folder' ([System.Windows.Automation.ControlType]::Button)
+            if ($button -and $button.Current.IsEnabled) { $button }
+        })
+        $preview = 'On reopen ' + [char]0xb7 + " Run tail -f build.log in /srv/crew's project"
+        $null = Wait-Until 'only the directory changed' { Find-Element $preview }
         Invoke-Button (Wait-Until 'Apply to pane' { Find-Element 'Apply to pane' })
         $null = Wait-Until 'staged workspace command' { Find-Element "$preview. Save or update the workspace to keep this setting." }
         Set-Field 'Workspace name' 'recipe'
