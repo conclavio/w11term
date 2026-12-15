@@ -1,4 +1,7 @@
 set -euo pipefail
+# Bash defers this trap until the foreground perf process returns. Keep
+# timeout's direct child alive for its shutdown grace and hard-kill deadline.
+trap 'exit 143' TERM
 work=$1
 mode=$2
 pid=$3

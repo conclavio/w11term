@@ -24,6 +24,7 @@ def worker(runner=RUNNER):
 
 PERF = """#!/usr/bin/env python3
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -45,8 +46,10 @@ if args[0] == "record":
     assert window[:2] == ["/bin/bash", "-c"]
     assert window[-2:] == ["sleep", "20" if scenario == "stop" else "2"]
     assert destination.parent.stat().st_mode & 0o777 == 0o700
+    if scenario == "ignore-term":
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
     Path(os.environ["W11TERM_TEST_REMOTE_DIR"]).write_text(str(destination.parent))
-    if scenario == "hang":
+    if scenario in ("hang", "ignore-term"):
         time.sleep(30)
     if scenario == "stop":
         subprocess.run(window, check=True)
@@ -156,12 +159,13 @@ def fixture_tests():
             assert not Path(recorded_directory.read_text()).exists(), scenario
 
         # A hang before perf starts its workload still needs an SSH monitor.
-        for action in ("disconnect", "terminate"):
+        # A TERM-resistant perf retains stderr until timeout escalates to KILL.
+        for action, scenario in (("disconnect", "ignore-term"), ("terminate", "hang")):
             recorded_directory.unlink(missing_ok=True)
             with subprocess.Popen(
                 ["/bin/sh", "-c", script, "w11term-cpu-profile", worker(), "29",
                  "capture", target_pid, start, "2", "99", "dwarf,8192", "64", "16"],
-                env={**env, "W11TERM_TEST_PERF": "hang"},
+                env={**env, "W11TERM_TEST_PERF": scenario},
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             ) as proc:
                 deadline = time.monotonic() + 5

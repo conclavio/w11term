@@ -53,6 +53,21 @@ case $mode in
     *) fail 'Invalid syscall capture mode.' ;;
 esac
 flags+=(-ttt -T -yy -s "$string_size" -e "trace=$filter")
+# All sessions for this UID must lock the same directory, independent of
+# their environment, current directory and chosen scratch storage.
+account=$(getent passwd "$EUID") || fail 'Cannot resolve the account home for the syscall capture lock.'
+IFS=: read -r _ _ uid _ _ home _ <<< "$account"
+[[ $uid == "$EUID" && $home == /* && -d $home && -O $home && ! -L $home && -x $home ]] \
+    || fail 'The account home is unavailable for the syscall capture lock.'
+home_mode=$(stat -c %a -- "$home")
+(( (8#$home_mode & 022) == 0 )) || fail 'The syscall capture lock requires a home not writable by other users.'
+guard=${home%/}/.w11term-strace-lock-$EUID
+if [[ -e $guard || -L $guard ]]; then
+    [[ -d $guard && ! -L $guard && -O $guard && $(stat -c %a -- "$guard") == 700 ]] \
+        || fail 'The account syscall capture lock directory is unavailable.'
+else
+    [[ -w $home ]] || fail 'The account home must be writable to create the syscall capture lock.'
+fi
 if [[ $mode == inspect || $mode == inspect-pid ]]; then
     # Never attach to a user process during preview.
     timeout -k 1s 3s strace "${flags[@]}" -o /dev/null -- /bin/true \
@@ -70,15 +85,6 @@ kib=${kib//[[:space:]]/}
 
 workload_umask=$(umask)
 umask 077
-# All sessions for this UID must lock the same directory, independent of
-# their environment, current directory and chosen scratch storage.
-account=$(getent passwd "$EUID") || fail 'Cannot resolve the account home for the syscall capture lock.'
-IFS=: read -r _ _ uid _ _ home _ <<< "$account"
-[[ $uid == "$EUID" && $home == /* && -d $home && -O $home && ! -L $home ]] \
-    || fail 'The account home is unavailable for the syscall capture lock.'
-home_mode=$(stat -c %a -- "$home")
-(( (8#$home_mode & 022) == 0 )) || fail 'The syscall capture lock requires a home not writable by other users.'
-guard=${home%/}/.w11term-strace-lock-$EUID
 mkdir -m 700 -- "$guard" 2>/dev/null || :
 [[ -d $guard && ! -L $guard && -O $guard && $(stat -c %a -- "$guard") == 700 ]] \
     || fail 'The account syscall capture lock directory is unavailable.'

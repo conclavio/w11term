@@ -216,6 +216,18 @@ def smoke():
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as receiver:
             receiver.bind(("127.0.0.1", 0))
             port = receiver.getsockname()[1]
+            # An existing lock with unsafe permissions must fail at review.
+            home = root / "home"
+            home.mkdir(mode=0o700)
+            guard = home / f".w11term-pcap-lock-{os.geteuid()}"
+            guard.mkdir()
+            guard.chmod(0o755)
+            script = 'getent() { echo "fixture:x:$EUID:0::$PWD/home:/bin/bash"; }\n' + SCRIPT
+            bad_lock = subprocess.run(run("inspect", root, port, script=script),
+                                      capture_output=True, timeout=8)
+            assert bad_lock.returncode == 2 and b"lock directory is unavailable" in bad_lock.stderr
+            guard.rmdir()
+            home.rmdir()
             devices = subprocess.run(run("interfaces", root, port), capture_output=True, check=True, timeout=8)
             assert re.search(rb"^\d+\.lo(?:\s|$)", devices.stdout, re.MULTILINE), devices.stdout
             assert not list(root.glob("w11term-pcap-*"))

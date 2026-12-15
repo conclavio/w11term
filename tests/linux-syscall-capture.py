@@ -167,6 +167,18 @@ while time.monotonic() < until:
 def smoke():
     with tempfile.TemporaryDirectory(prefix="w11term syscall ") as tmp:
         directory = Path(tmp)
+        # Inspect must catch a shared home before offering approval. A safe
+        # preview must leave a new account free of lock directories.
+        home = directory / "home"
+        home.mkdir()
+        home.chmod(0o770)
+        inspect = command("inspect", tmp, "/bin/true", [])
+        inspect[2] = 'getent() { echo "fixture:x:$EUID:0::$PWD/home:/bin/bash"; }\n' + SCRIPT
+        rejected = subprocess.run(inspect, capture_output=True, timeout=8)
+        assert rejected.returncode == 2 and b"not writable by other users" in rejected.stderr
+        home.chmod(0o700)
+        subprocess.run(inspect, capture_output=True, check=True, timeout=8)
+        assert not list(home.iterdir())
         literal = "quoted '$ path.txt"
         (directory / literal).write_text("w11term fixture")
         shell = "/bin/sh"

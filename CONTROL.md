@@ -4026,7 +4026,7 @@ Opening **Packet capture** with an empty interface starts a read-only device loo
 
 From the CLI, `w11term-cli [--pid PID] list-packet-interfaces --pane ID` returns device names, details, an optional `recommendation` on the first entry, and the connection generation. [tcpdump device listing](https://github.com/the-tcpdump-group/tcpdump/blob/master/tcpdump.1.in)
 
-Use a connected Linux SSH pane and review the interface, literal tcpdump filter, limits, and scratch location. Pass the same capture options and the returned connection generation and review ID to record. The host needs tcpdump, Bash, GNU coreutils, flock, the SSH SFTP subsystem, and permission to capture on the selected interface. [tcpdump manual](https://github.com/the-tcpdump-group/tcpdump/blob/master/tcpdump.1.in)
+Use a connected Linux SSH pane and review the interface, literal tcpdump filter, limits, and scratch location. Pass the same capture options and the returned connection generation and review ID to record. The host needs tcpdump, Bash, GNU coreutils, flock, getent, the SSH SFTP subsystem, and permission to capture on the selected interface. The per-account lock uses a private directory in the home returned by `getent passwd`. The home must be a directory owned by the account, with no group or world write permission. Symlinked homes are unsupported. The first capture needs permission to create the lock directory. [tcpdump manual](https://github.com/the-tcpdump-group/tcpdump/blob/master/tcpdump.1.in)
 
 ```powershell
 $packetOptions = @('--pane', $pane, '--interface', 'lo', '--filter', 'udp port 4096', '--seconds', '10', '--max-mib', '8', '--tmpfs')
@@ -4080,7 +4080,7 @@ On the CLI, use `--attach-pid 4242 --seconds 10` in place of `--program`, `--arg
 
 Use **Save settings…** to export the capture inputs to JSON. **Load settings…** restores those inputs from either a Windows export or a CLI settings file. Review the loaded setup on the selected SSH pane before starting a new trace.
 
-Use a connected Linux SSH pane with SFTP and strace. Launch mode additionally requires `--kill-on-exit`. Review the working directory, executable identity, exact arguments, and capture bounds first. `--arg` can be repeated and each value is passed literally. The command runs as the remote SSH account with stdin, stdout, and stderr disconnected from the terminal.
+Use a connected Linux SSH pane with SFTP and strace. The per-account lock needs `flock`, `getent` and a home directory owned by the account without group or world write access. Symlinked homes are unsupported. The first capture needs permission to create the lock directory. Launch mode additionally requires `--kill-on-exit`. Review the working directory, executable identity, exact arguments, and capture bounds first. `--arg` can be repeated and each value is passed literally. The command runs as the remote SSH account with stdin, stdout, and stderr disconnected from the terminal.
 
 ```powershell
 $traceOptions = @('--pane','1','--program','/usr/bin/ls','--arg','-l','--arg','/tmp','--directory','/tmp','--filter','files','--seconds','15','--max-mib','4')

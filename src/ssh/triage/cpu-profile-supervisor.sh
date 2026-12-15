@@ -22,6 +22,12 @@ if [ "$1" = inspect ]; then
 fi
 work=$(mktemp -d /tmp/w11term-cpu-profile.XXXXXXXX)
 capture= monitor=
+finish_group() {
+    # Some timeout implementations escalate only against their direct child.
+    # The leader has exited after its grace period. Reap any remaining perf
+    # work in its private group before deleting scratch or closing SSH.
+    bash -c 'kill -KILL -- "-$1"' w11term-cpu-profile "$capture" 2>/dev/null || :
+}
 cleanup() {
     trap '' PIPE HUP TERM
     if [ -n "$monitor" ]; then
@@ -31,6 +37,7 @@ cleanup() {
     if [ -n "$capture" ]; then
         kill -s TERM "$capture" 2>/dev/null || :
         wait "$capture" 2>/dev/null || :
+        finish_group
     fi
     rm -rf -- "$work"
 }
@@ -55,6 +62,7 @@ monitor=$!
 exec 7>&- 8<&-
 code=0
 wait "$capture" || code=$?
+if [ "$code" -ne 0 ]; then finish_group; fi
 capture=
 kill -s TERM "$monitor" 2>/dev/null || :
 wait "$monitor" 2>/dev/null || :

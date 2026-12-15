@@ -81,6 +81,21 @@ if [[ -n $filter ]]; then
     expression=("$filter")
 fi
 capacity
+# Use the same account-owned location for every session, even if their
+# SSH environments or scratch directories differ.
+account=$(getent passwd "$EUID") || fail 'Cannot resolve the account home for the packet capture lock.'
+IFS=: read -r _ _ uid _ _ home _ <<< "$account"
+[[ $uid == "$EUID" && $home == /* && -d $home && -O $home && ! -L $home && -x $home ]] \
+    || fail 'The account home is unavailable for the packet capture lock.'
+home_mode=$(stat -c %a -- "$home")
+(( (8#$home_mode & 022) == 0 )) || fail 'The packet capture lock requires a home not writable by other users.'
+guard=${home%/}/.w11term-pcap-lock-$EUID
+if [[ -e $guard || -L $guard ]]; then
+    [[ -d $guard && ! -L $guard && -O $guard && $(stat -c %a -- "$guard") == 700 ]] \
+        || fail 'The account packet capture lock directory is unavailable.'
+else
+    [[ -w $home ]] || fail 'The account home must be writable to create the packet capture lock.'
+fi
 if [[ $mode == inspect ]]; then
     timeout -k 1s 4s tcpdump "${args[@]}" -d -- "${expression[@]}" >/dev/null
     printf 'w11term-packet-plan-v1\t%s\t%s\t%s\n' "$mount_kind" "$mount_id" "$root"
@@ -91,15 +106,6 @@ fi
 
 # Hold one lease across this Linux account's disk and RAM captures.
 umask 077
-# Use the same account-owned location for every session, even if their
-# SSH environments or scratch directories differ.
-account=$(getent passwd "$EUID") || fail 'Cannot resolve the account home for the packet capture lock.'
-IFS=: read -r _ _ uid _ _ home _ <<< "$account"
-[[ $uid == "$EUID" && $home == /* && -d $home && -O $home && ! -L $home ]] \
-    || fail 'The account home is unavailable for the packet capture lock.'
-home_mode=$(stat -c %a -- "$home")
-(( (8#$home_mode & 022) == 0 )) || fail 'The packet capture lock requires a home not writable by other users.'
-guard=${home%/}/.w11term-pcap-lock-$EUID
 mkdir -m 700 -- "$guard" 2>/dev/null || :
 [[ -d $guard && ! -L $guard && -O $guard && $(stat -c %a -- "$guard") == 700 ]] \
     || fail 'The account packet capture lock directory is unavailable.'
