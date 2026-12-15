@@ -136,94 +136,221 @@ fn exact_local_sound(dir: &std::path::Path, name: &str) -> Option<std::path::Pat
         })
         .map(|entry| entry.path())
 }
-pub fn worker(
+// PlaySoundW is process-wide. Share one lazily started worker. A queued
+// request never keeps its originating pane alive or blocks its shutdown.
+type Job = (std::sync::Weak<Worker>, String);
+
+fn audio_queue() -> Option<&'static std::sync::mpsc::SyncSender<Job>> {
+    static QUEUE: std::sync::OnceLock<Option<std::sync::mpsc::SyncSender<Job>>> =
+        std::sync::OnceLock::new();
+    QUEUE
+        .get_or_init(|| {
+            let (sender, receiver) = std::sync::mpsc::sync_channel::<Job>(16);
+            match std::thread::Builder::new()
+                .name("terminal-audio".into())
+                .spawn(move || {
+                    for (pane, name) in receiver {
+                        if let Some(pane) = pane.upgrade() {
+                            pane.play(&name);
+                        }
+                    }
+                }) {
+                Ok(_) => Some(sender),
+                Err(error) => {
+                    log::warn!("Starting the audio worker: {error}");
+                    None
+                }
+            }
+        })
+        .as_ref()
+}
+
+enum Playback {
+    Idle,
+    Pending,
+    Finished(Instant),
+}
+
+impl Playback {
+    fn reserve(&mut self, now: Instant) -> bool {
+        if matches!(self, Self::Pending)
+            || matches!(self, Self::Finished(last) if now.saturating_duration_since(*last) < Duration::from_millis(40))
+        {
+            return false;
+        }
+        *self = Self::Pending;
+        true
+    }
+}
+
+pub(crate) struct Worker {
     player: Arc<RwLock<PlayerOptions>>,
     store: assets::Store,
     events: Events,
-) -> std::sync::mpsc::SyncSender<String> {
-    let (sender, receiver) = std::sync::mpsc::sync_channel::<String>(16);
-    std::thread::Builder::new()
-        .name("terminal-audio".into())
-        .spawn(move || {
-            let mut previous = Instant::now() - Duration::from_secs(1);
-            for name in receiver {
-                let muted = player.read().unwrap().mute;
-                let outcome = if !assets::name(&name) {
-                    "invalid"
-                } else if muted || name == "off" {
-                    "muted"
-                } else if previous.elapsed() < Duration::from_millis(40) {
-                    "rate-limited"
-                } else {
-                    previous = Instant::now();
-                    if name == "system" {
-                        use windows::Win32::Media::Audio::{
-                            PlaySoundW, SND_ALIAS, SND_NODEFAULT, SND_SYNC,
-                        };
-                        if unsafe {
-                            PlaySoundW(
-                                windows::core::w!("SystemDefault"),
-                                None,
-                                SND_ALIAS | SND_NODEFAULT | SND_SYNC,
-                            )
-                        }
-                        .as_bool()
-                        {
-                            "played"
-                        } else {
-                            "failed"
-                        }
-                    } else {
-                        let path = store.sound(&name).or_else(|| {
-                            crate::keys::data_dir()
-                                .ok()
-                                .and_then(|dir| exact_local_sound(&dir.join("sounds"), &name))
-                        });
-                        if let Some(path) = path {
-                            use windows::Win32::Media::Audio::{
-                                PlaySoundW, SND_MEMORY, SND_NODEFAULT, SND_SYNC,
-                            };
-                            let bytes = std::fs::File::open(&path)
-                                .ok()
-                                .and_then(|file| {
-                                    let mut bytes = Vec::new();
-                                    file.take((assets::MAX_FILE + 1) as u64)
-                                        .read_to_end(&mut bytes)
-                                        .ok()?;
-                                    Some(bytes)
-                                })
-                                .and_then(|b| crate::wav::ValidatedSound::parse(&b).ok());
-                            if let Some(sound) = bytes {
-                                if unsafe {
-                                    PlaySoundW(
-                                        windows::core::PCWSTR(sound.as_bytes().as_ptr().cast()),
-                                        None,
-                                        SND_MEMORY | SND_NODEFAULT | SND_SYNC,
-                                    )
-                                }
-                                .as_bool()
-                                {
-                                    "played"
-                                } else {
-                                    "failed"
-                                }
-                            } else {
-                                "invalid"
-                            }
-                        } else {
-                            "missing"
-                        }
-                    }
-                };
-                events.push("sound", serde_json::json!({"name":name,"outcome":outcome}));
+    shutdown: Arc<std::sync::atomic::AtomicBool>,
+    playback: std::sync::Mutex<Playback>,
+}
+
+pub(crate) fn worker(
+    player: Arc<RwLock<PlayerOptions>>,
+    store: assets::Store,
+    events: Events,
+    shutdown: Arc<std::sync::atomic::AtomicBool>,
+) -> Arc<Worker> {
+    Arc::new(Worker {
+        player,
+        store,
+        events,
+        shutdown,
+        playback: std::sync::Mutex::new(Playback::Idle),
+    })
+}
+
+impl Worker {
+    fn closed(&self) -> bool {
+        self.shutdown.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn report(&self, name: &str, outcome: &str) {
+        self.events
+            .push("sound", serde_json::json!({"name":name,"outcome":outcome}));
+    }
+
+    pub(crate) fn submit(self: &Arc<Self>, name: String) {
+        if self.closed() {
+            return;
+        }
+        if !assets::name(&name) {
+            return self.report(&name, "invalid");
+        }
+        if name == "off" || self.player.read().unwrap().mute {
+            return self.report(&name, "muted");
+        }
+        // At most one outstanding request per pane. Never hold the lock
+        // while queueing, reading assets, or playing audio.
+        if !self.playback.lock().unwrap().reserve(Instant::now()) {
+            return self.report(&name, "rate-limited");
+        }
+        let reason = match audio_queue() {
+            Some(queue) => match queue.try_send((Arc::downgrade(self), name)) {
+                Ok(()) => return,
+                Err(std::sync::mpsc::TrySendError::Full(_)) => "audio queue full",
+                Err(std::sync::mpsc::TrySendError::Disconnected(_)) => "audio worker unavailable",
+            },
+            None => "audio worker unavailable",
+        };
+        *self.playback.lock().unwrap() = Playback::Idle;
+        self.events
+            .push("sound-error", serde_json::json!({"reason":reason}));
+    }
+
+    fn play(&self, name: &str) {
+        if self.closed() {
+            return;
+        }
+        let outcome = if self.player.read().unwrap().mute {
+            "muted"
+        } else if name == "system" {
+            use windows::Win32::Media::Audio::{PlaySoundW, SND_ALIAS, SND_NODEFAULT, SND_SYNC};
+            if unsafe {
+                PlaySoundW(
+                    windows::core::w!("SystemDefault"),
+                    None,
+                    SND_ALIAS | SND_NODEFAULT | SND_SYNC,
+                )
             }
-        })
-        .expect("starting audio worker");
-    sender
+            .as_bool()
+            {
+                "played"
+            } else {
+                "failed"
+            }
+        } else {
+            self.play_file(name)
+        };
+        *self.playback.lock().unwrap() = Playback::Finished(Instant::now());
+        if !self.closed() {
+            self.report(name, outcome);
+        }
+    }
+
+    fn play_file(&self, name: &str) -> &'static str {
+        use windows::Win32::Media::Audio::{PlaySoundW, SND_MEMORY, SND_NODEFAULT, SND_SYNC};
+        let Some(path) = self.store.sound(name).or_else(|| {
+            crate::keys::data_dir()
+                .ok()
+                .and_then(|dir| exact_local_sound(&dir.join("sounds"), name))
+        }) else {
+            return "missing";
+        };
+        let Some(sound) = std::fs::File::open(path)
+            .ok()
+            .and_then(|file| {
+                let mut bytes = Vec::new();
+                file.take((assets::MAX_FILE + 1) as u64)
+                    .read_to_end(&mut bytes)
+                    .ok()?;
+                Some(bytes)
+            })
+            .and_then(|b| crate::wav::ValidatedSound::parse(&b).ok())
+        else {
+            return "invalid";
+        };
+        if self.closed() || self.player.read().unwrap().mute {
+            return "muted";
+        }
+        if unsafe {
+            PlaySoundW(
+                windows::core::PCWSTR(sound.as_bytes().as_ptr().cast()),
+                None,
+                SND_MEMORY | SND_NODEFAULT | SND_SYNC,
+            )
+        }
+        .as_bool()
+        {
+            "played"
+        } else {
+            "failed"
+        }
+    }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn playback_cooldown_is_per_pane_and_starts_after_the_sound_finishes() {
+        let mut playback = Playback::Idle;
+        let now = Instant::now();
+        assert!(playback.reserve(now));
+        let end = now + Duration::from_secs(5);
+        assert!(!playback.reserve(end));
+        let mut other = Playback::Idle;
+        assert!(other.reserve(end));
+        playback = Playback::Finished(end);
+        assert!(!playback.reserve(end + Duration::from_millis(39)));
+        assert!(playback.reserve(end + Duration::from_millis(40)));
+    }
+
+    #[test]
+    fn closing_a_pane_discards_queued_audio_without_touching_the_audio_device() {
+        let pane = worker(
+            Default::default(),
+            Default::default(),
+            Default::default(),
+            Default::default(),
+        );
+        let queued = Arc::downgrade(&pane);
+        assert!(pane.playback.lock().unwrap().reserve(Instant::now()));
+        pane.shutdown
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        pane.play("off");
+        pane.submit("off".into());
+        assert!(pane.events.since(0).events.is_empty());
+        drop(pane);
+        assert!(queued.upgrade().is_none());
+    }
+
     #[test]
     fn repeated_backspace_bells_enqueue_one_sound_and_keep_raw_events() {
         use wezterm_term::{Alert, AlertHandler};
