@@ -24,26 +24,39 @@ fn prepare(directory: &Path, shell: DotfileShell) -> anyhow::Result<(String, Str
 }
 
 impl TerminalApp {
-    // The same live login must still own this draft after staging the local
-    // starter. A late result can never open a review over another tab.
-    pub(super) fn can_review_starter(&self, id: TabId, target: ToolPane) -> bool {
-        if self.tabs.active_id() != Some(id)
+    // A completed profile connection test can supply account fields, but
+    // only a live, matching SSH login can run a shell check.
+    pub(super) fn starter_login(
+        &self,
+        id: TabId,
+        draft: &ProfileDraft,
+        account: Option<&account::Account>,
+    ) -> Option<ToolPane> {
+        let target = account?.startup_pane(&draft.dotfiles)?;
+        if (draft.one_time_setup()
+            && draft.setup_source != Some((account::Section::Dotfiles, target)))
+            || draft.save_blocker().is_some()
             || !self.command_reference.can_review_dotfiles(id, target)
         {
-            return false;
+            return None;
         }
+        Some(target)
+    }
+
+    pub(super) fn can_use_starter_login(&self, id: TabId, target: ToolPane) -> bool {
         let Some(Page::NewProfile(draft)) = self.tabs.active().map(|tab| &tab.page) else {
             return false;
         };
-        draft.one_time_setup()
-            && draft.setup_source == Some((account::Section::Dotfiles, target))
-            && draft.save_blocker().is_none()
+        self.tabs.active_id() == Some(id)
             && draft.dotfiles.expanded
             && draft.dotfiles.can_open_setup()
-            && self
-                .dotfile_account(draft)
-                .and_then(|account| account.startup_pane(&draft.dotfiles))
-                == Some(target)
+            && self.starter_login(id, draft, self.dotfile_account(draft).as_ref()) == Some(target)
+    }
+
+    // Only the one-time editor can chain preparation into a live review.
+    pub(super) fn can_review_starter(&self, id: TabId, target: ToolPane) -> bool {
+        matches!(self.tabs.active().map(|tab| &tab.page), Some(Page::NewProfile(draft)) if draft.one_time_setup())
+            && self.can_use_starter_login(id, target)
     }
 }
 

@@ -11,6 +11,7 @@ $value = [System.Windows.Automation.ValuePattern]::Pattern
 $selection = [System.Windows.Automation.SelectionItemPattern]::Pattern
 $setup = 'Set up for this SSH profile' + [char]0x2026
 $historySetup = 'Set up command history' + [char]0x2026
+$dot = ' ' + [char]0xb7 + ' '
 $preview = 'OpenRouter request preview'
 $edited = 'Local edit retained while setting up command history'
 $original = [IO.File]::ReadAllText($profiles)
@@ -91,6 +92,19 @@ function Assert-NoStartupChanges {
         throw 'Review changed the existing managed settings before Apply'
     }
 }
+function Assert-BlankShellDraft([int]$Checks) {
+    $trace = [IO.File]::ReadAllLines((Join-Path $peer 'session-channel-trace'))
+    if (@($trace -clike 'exec *').Count -ne $Checks -or @($trace -clike 'open *').Count -ne (1 + $Checks)) {
+        throw "Expected only the shell and $Checks explicit login shell checks. Got $trace"
+    }
+    $disable = Find-Element 'Disable dotfiles sync' $button
+    if (!$disable -or $disable.Current.IsEnabled -or !(Find-Element 'Sync off') -or
+        (Get-DraftValue 'Dotfiles bundle') -or [IO.Directory]::Exists((Join-Path $State 'shell-integration')) -or
+        (Find-Element 'Back to profile' $button) -or [IO.File]::ReadAllText($profiles) -cne $original) {
+        throw 'Choosing a shell started setup, approved sync or saved the profile'
+    }
+    Assert-NoStartupChanges
+}
 
 # In a UI smoke build any accidental provider connection would queue here.
 $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
@@ -157,10 +171,29 @@ try {
             (Get-DraftValue 'Profile name') -ceq 'palette-ssh' -and
             (Find-Element 'Set up Bash integration' $button -Visible)
     }
-    if ((Get-DraftValue 'Dotfiles bundle') -or [IO.Directory]::Exists((Join-Path $State 'shell-integration'))) {
-        throw 'Opening setup prepared a local file before the user selected a shell'
+    Assert-BlankShellDraft 0
+    $suggestion = "Account default${dot}Zsh"
+    $null = Wait-ProfileControl 'Check login shell' $button -Invoke
+    $null = Wait-Until 'the verified login suggests Zsh in the empty profile draft' {
+        try {
+            $picker = Find-Element 'Dotfiles shell' ([System.Windows.Automation.ControlType]::ComboBox)
+            $prepare = Find-Element 'Set up Zsh integration' $button
+            if (!$picker -or !$prepare -or !$prepare.Current.IsEnabled) { return }
+            $selected = $picker.GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection()
+            $selected.Count -eq 1 -and $selected[0].Current.Name -ceq 'Zsh' -and
+                (Find-Element $suggestion ([System.Windows.Automation.ControlType]::Text))
+        } catch {
+            if (!(Test-RetiredNativeProvider $_)) { throw }
+        }
     }
-    Invoke-VisibleButton 'Set up Bash integration'
+    Assert-BlankShellDraft 1
+    Select-NativeComboItem 'Dotfiles shell' 'Bash' -Close
+    $null = Wait-Until 'manually selecting Bash clears the account default hint' {
+        $prepare = Find-Element 'Set up Bash integration' $button
+        $prepare -and $prepare.Current.IsEnabled -and !(Find-Element $suggestion)
+    }
+    Assert-BlankShellDraft 1
+    $null = Wait-ProfileControl 'Set up Bash integration' $button -Invoke
     $bundle = Wait-Until 'Bash preset uses the verified server key and SFTP home' {
         $path = Get-DraftValue 'Dotfiles bundle'
         if ([IO.File]::Exists($path) -and (Get-DraftValue 'Remote SFTP home') -ceq '/' -and
@@ -221,7 +254,6 @@ try {
         throw 'Expected both account fields to be blank before review'
     }
     $null = Wait-ProfileControl 'Review on connected SSH' $button -Invoke
-    $dot = ' ' + [char]0xb7 + ' '
     $null = Wait-Until 'review shows the proposed Bash startup changes without leaving the draft' {
         $apply = Find-Element 'Apply reviewed dotfiles' $button -Visible
         $apply -and $apply.Current.IsEnabled -and (Test-ProfileSelected) -and

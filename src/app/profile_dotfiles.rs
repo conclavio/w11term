@@ -383,14 +383,7 @@ impl Editor {
             })
             .cloned();
         let starter = self.can_prepare();
-        let review_target = account
-            .as_ref()
-            .and_then(|offer| offer.startup_pane(self))
-            .filter(|target| {
-                draft.setup_source == Some((account::Section::Dotfiles, *target))
-                    && draft.save_blocker().is_none()
-                    && app.command_reference.can_review_dotfiles(id, *target)
-            });
+        let review_target = app.starter_login(id, draft, account.as_ref());
         let mut content = vec![
             KeyedView::new(
                 "shell",
@@ -419,8 +412,8 @@ impl Editor {
                                 .content(format!("Set up {} integration", self.shell.label()))
                         } else { View::empty() },
                     )),
-                    if starter && one_time {
-                        self.login_shell.view(id, review_target, can_compose, ctx)
+                    if starter && let Some(target) = review_target {
+                        self.login_shell.view(id, target, can_compose, ctx)
                     } else { View::empty() },
                     if starter {
                         TextBlock::new().text(if self.checking.is_some() {

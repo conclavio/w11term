@@ -2826,12 +2826,13 @@ async fn history_shell_setup(script: &str) {
     fs::write(old.join("prompt.sh"), &prompt).unwrap();
     fs::write(store.join("bash-current"), format!("{previous}\n")).unwrap();
     expected.bash = Some(format!("{prompt}{hook}"));
+    let login_shell = if review_tools { "fish" } else { "zsh" };
+    fs::write(
+        remote.path().join("login-shell-response"),
+        format!("w11term-login-shell-v1\t{login_shell}\n"),
+    )
+    .unwrap();
     if review_tools {
-        fs::write(
-            remote.path().join("login-shell-response"),
-            b"w11term-login-shell-v1\tfish\n",
-        )
-        .unwrap();
         super::utilities::probe_response(remote.path(), "aarch64", "/", "/usr/bin");
         // Only the fresh shell will have the output gates armed by the UI test.
         let live_prompt = "\x1b]133;A\x07keep> \x1b]133;B\x07";
@@ -2861,7 +2862,7 @@ async fn history_shell_setup(script: &str) {
     }
     drive_mixed_gui(script, &ssh, state.path());
     assert_eq!(accepted.load(Ordering::Relaxed), 1, "unexpected SSH login");
-    let probes = if review_tools { 2 } else { 0 };
+    let probes = 1 + usize::from(review_tools);
     assert_eq!(
         opens.load(Ordering::Relaxed),
         3 + probes,

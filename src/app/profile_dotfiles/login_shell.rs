@@ -13,9 +13,7 @@ pub(super) enum Hint {
         // background task holds the ticket, never the sender.
         _cancel: Arc<oneshot::Sender<()>>,
     },
-    Found(DotfileShell),
-    Unsupported,
-    Unavailable,
+    Checked(ToolPane, Result<Option<DotfileShell>, ()>),
 }
 
 impl Hint {
@@ -41,37 +39,38 @@ impl Hint {
         true
     }
 
+    fn detail(&self, target: ToolPane) -> String {
+        match self {
+            Self::Pending { .. } => "Checking the account default…".into(),
+            Self::Checked(source, result) if *source == target => match result {
+                Ok(Some(shell)) => format!("Account default · {}", shell.label()),
+                Ok(None) => "Unrecognized login shell. Choose your shell above.".into(),
+                Err(()) => "Could not check the login shell. Choose it above.".into(),
+            },
+            _ => "Optional. Check the account default over SSH.".into(),
+        }
+    }
+
     pub(super) fn view(
         &self,
         id: TabId,
-        target: Option<ToolPane>,
+        target: ToolPane,
         enabled: bool,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
-        let detail = match self {
-            Self::Pending { .. } => "Checking the account default…".into(),
-            _ if target.is_none() => String::new(),
-            Self::Idle => "Optional. Check the account default over SSH.".into(),
-            Self::Found(shell) => format!("Account default · {}", shell.label()),
-            Self::Unsupported => "Unrecognized login shell. Choose your shell above.".into(),
-            Self::Unavailable => "Could not check the login shell. Choose it above.".into(),
-        };
         Grid::new()
             .columns([GridLength::Auto, GridLength::STAR])
             .column_spacing(8.0)
             .children((
                 Button::new()
-                    .is_enabled(enabled && target.is_some())
-                    .on_click(ctx.callback(move |_| match target {
-                        Some(target) => Message::ProfileDotfiles(id, Action::CheckShell(target)),
-                        None => Message::ControlIdle,
-                    }))
+                    .is_enabled(enabled)
+                    .on_click(ctx.callback(move |_| Message::ProfileDotfiles(id, Action::CheckShell(target))))
                     .content("Check login shell")
                     .tooltip_with(title_tools::below("Suggest the default shell using a separate SSH channel. No input goes to the terminal.")),
                 TextBlock::new().grid_column(1)
                     .vertical_alignment(VerticalAlignment::Center)
                     .text_wrapping(TextWrapping::Wrap)
-                    .text(detail),
+                    .text(self.detail(target)),
             ))
     }
 }
@@ -83,7 +82,7 @@ impl TerminalApp {
         target: ToolPane,
         ctx: &ComponentContext<Self>,
     ) {
-        if !self.can_review_starter(id, target) {
+        if !self.can_use_starter_login(id, target) {
             return;
         }
         let remote = self
@@ -100,7 +99,7 @@ impl TerminalApp {
             return;
         }
         let Some(remote) = remote else {
-            draft.dotfiles.login_shell = Hint::Unavailable;
+            draft.dotfiles.login_shell = Hint::Checked(target, Err(()));
             return;
         };
         let (ticket, cancel) = draft.dotfiles.login_shell.begin();
@@ -126,27 +125,44 @@ impl TerminalApp {
         };
         if !draft.dotfiles.login_shell.finish(ticket)
             || !draft.dotfiles.can_prepare()
-            || !self.can_review_starter(id, target)
+            || !self.can_use_starter_login(id, target)
         {
             return;
         }
         let Some(Page::NewProfile(draft)) = self.tabs.get_mut(id).map(|tab| &mut tab.page) else {
             return;
         };
-        draft.dotfiles.login_shell = match result {
-            Ok(Some(shell)) => {
-                draft.dotfiles.select_shell(shell);
-                Hint::Found(shell)
-            }
-            Ok(None) => Hint::Unsupported,
-            Err(()) => Hint::Unavailable,
-        };
+        if let Ok(Some(shell)) = result {
+            draft.dotfiles.select_shell(shell);
+        }
+        draft.dotfiles.login_shell = Hint::Checked(target, result);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_account_default_belongs_only_to_the_probed_login() {
+        let source = ToolPane {
+            pane: 3,
+            generation: 7,
+        };
+        for result in [Ok(Some(DotfileShell::Fish)), Ok(None), Err(())] {
+            let hint = Hint::Checked(source, result);
+            assert_ne!(hint.detail(source), Hint::Idle.detail(source));
+            for other in [
+                ToolPane { pane: 4, ..source },
+                ToolPane {
+                    generation: 8,
+                    ..source
+                },
+            ] {
+                assert_eq!(hint.detail(other), Hint::Idle.detail(other));
+            }
+        }
+    }
 
     #[test]
     fn a_late_suggestion_cannot_replace_a_manual_choice_or_new_lookup() {
