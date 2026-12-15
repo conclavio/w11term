@@ -416,14 +416,14 @@ function Expand-TabCategory([string]$Name) {
     $category = Wait-Until "'$Name' tab menu category" { Find-Element $Name ([System.Windows.Automation.ControlType]::MenuItem) }
     $category.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
 }
-function Invoke-TabMenuAction([string]$Name, [string]$Submenu) {
+function Invoke-TabMenuAction([string]$Name, [string[]]$Submenu = @()) {
     Invoke-NativeFlyoutAction 'Tab menu' $Name 'Settings' -Submenu $Submenu -VisibleItem:([bool]$Submenu)
 }
-function Invoke-NativeFlyoutAction([string]$TriggerName, [string]$Name, [string]$Anchor, [string]$Submenu, [switch]$VisibleItem) {
+function Invoke-NativeFlyoutAction([string]$TriggerName, [string]$Name, [string]$Anchor, [string[]]$Submenu = @(), [switch]$VisibleItem) {
     $button = [System.Windows.Automation.ControlType]::Button
     $menu = [System.Windows.Automation.ControlType]::MenuItem
     $lastInvoke = [Diagnostics.Stopwatch]::new()
-    $path = if ($Submenu) { "$TriggerName > $Submenu" } else { $TriggerName }
+    $path = (@($TriggerName) + $Submenu) -join ' > '
     $probe = {
         try {
             # WinUI may scroll the root menu at high DPI. A direct item can
@@ -433,11 +433,16 @@ function Invoke-NativeFlyoutAction([string]$TriggerName, [string]$Name, [string]
                 if ($item.Current.IsEnabled) { return $item }
                 return
             }
-            $category = if ($Submenu) { Find-Element $Submenu $menu -Visible }
-            if ($category) {
+            # A submenu can outlive its parent during the close animation.
+            # Reacquire the deepest visible ancestor on every poll.
+            for ($level = $Submenu.Count - 1; $level -ge 0; $level--) {
+                $category = Find-Element $Submenu[$level] $menu -Visible
+                if (!$category) { continue }
                 $expand = $category.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern)
                 if ($expand.Current.ExpandCollapseState -eq 'Collapsed') { $expand.Expand() }
-            } elseif (!(Find-Element $Anchor $menu -Visible) -and
+                return
+            }
+            if (!(Find-Element $Anchor $menu -Visible) -and
                 (!$lastInvoke.IsRunning -or $lastInvoke.ElapsedMilliseconds -ge 500)) {
                 # WinUI can report the old menu hidden before its close animation releases the trigger.
                 $trigger = Find-Element $TriggerName $button -Visible
@@ -461,8 +466,10 @@ function Invoke-NativeFlyoutAction([string]$TriggerName, [string]$Name, [string]
     # second terminal or deliver the same input twice.
     Invoke-Button $action
     $null = Wait-Until "the $path flyout closes after '$Name'" {
-        !(Find-Element $Name $menu -Visible) -and (!$Submenu -or !(Find-Element $Submenu $menu -Visible)) -and
-            !(Find-Element $Anchor $menu -Visible)
+        foreach ($entry in @($Name, $Anchor) + $Submenu) {
+            if (Find-Element $entry $menu -Visible) { return $false }
+        }
+        return $true
     }
 }
 function Get-NativeMenuAction([string]$TriggerName, [string]$Name, [string]$Submenu, [switch]$AllowDisabled, [scriptblock]$Reveal, [switch]$VisibleItem) {
