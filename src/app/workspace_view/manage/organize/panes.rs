@@ -1,6 +1,7 @@
 use super::*;
 use w11term::{pane_layout::Axis, workspace::WorkspaceTab};
 
+mod diagram;
 mod model;
 pub(super) use model::Model;
 
@@ -209,6 +210,7 @@ impl Model {
                                     ),
                                 )),
                         )),
+                    diagram::view(self, |index| click(Operation::Select(Some(index)))),
                     Grid::new()
                         .columns([GridLength::STAR, GridLength::Auto])
                         .column_spacing(8.0)

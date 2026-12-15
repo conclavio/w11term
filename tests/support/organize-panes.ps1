@@ -35,10 +35,27 @@ function Test-OrganizeWorkspacePanes {
         Wait-EditableTab $split
 
         Open-SavedPanes
+        $null = Wait-Until 'split buttons match the left third and the right two thirds' {
+            $first = Find-Element 'Select pane 1' $button
+            $second = Find-Element 'Select pane 2' $button
+            if (!$first -or !$second) { return }
+            $left = $first.Current.BoundingRectangle
+            $right = $second.Current.BoundingRectangle
+            $left.Width -gt 0 -and $left.Right -le $right.Left -and
+                [Math]::Abs($left.Top - $right.Top) -le 2 -and
+                [Math]::Abs(2 * $left.Width - $right.Width) -le 5
+        }
+        Invoke-OrganizerButton 'Select pane 1'
+        $null = Wait-Until 'diagram selects the pane without changing its saved focus' {
+            $field = Find-Element 'Saved pane name' $edit
+            $focus = Find-Element 'Focus on open' $button
+            $field -and $field.GetCurrentPattern($value).Current.Value -ceq 'Log tail' -and
+                $focus -and $focus.Current.IsEnabled
+        }
         Invoke-OrganizerButton 'Remove pane from layout'
         $null = Wait-Until 'the remaining pane cannot be removed' {
             $remove = Find-Element 'Remove pane from layout' $button
-            $remove -and !$remove.Current.IsEnabled
+            $remove -and !$remove.Current.IsEnabled -and !(Find-Element 'Select pane 1' $button)
         }
         Invoke-OrganizerButton 'Cancel'
         Wait-EditableTab $split
