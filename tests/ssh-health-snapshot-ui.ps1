@@ -27,6 +27,31 @@ function Click-HealthSnapshot([string]$Name) {
     })
 }
 
+function Open-RecentHealthComparison([string]$Caption, [scriptblock]$Opened) {
+    $search = @{ scroll = $null; sent = $false }
+    $attempt = [Diagnostics.Stopwatch]::new()
+    $null = Wait-Until "reopen the recent comparison '$Caption' in order" {
+        try {
+            # A catalog refresh can retire the row during Invoke, even after
+            # delivery. Check the destination before retrying a stale provider.
+            if ($attempt.IsRunning -and (& $Opened)) { return $true }
+            if ($search.sent -or ($attempt.IsRunning -and $attempt.ElapsedMilliseconds -lt 500)) { return }
+            $row = Find-Element "Reopen comparison $Caption" $button
+            if (!$row -or !$row.Current.IsEnabled) { return }
+            if ($row.Current.IsOffscreen) {
+                Move-NativeControlIntoView $row $search
+                return
+            }
+            $attempt.Restart()
+            Invoke-Button $row
+            $search.sent = $true
+        } catch {
+            if (!(Test-RetiredNativeProvider $_)) { throw }
+            $search.scroll = $null
+        }
+    }
+}
+
 function Set-Reading([string]$Name) {
     foreach ($file in 'health-sample', 'health-process-sample') {
         [IO.File]::Copy((Join-Path $fixture "$file-$Name"), (Join-Path $fixture $file), $true)
@@ -982,10 +1007,7 @@ try {
     if ((Control @('list')).sessions.Count -ne 0) { throw 'Comparing Health histories started a terminal session' }
     Click-HealthSnapshot 'Return to diagnostics overview'
     $historyPair = "SSH Health histories${dot}inspect-health-history.json $([char]0x2192) recorded-health.json"
-    Invoke-Button (Wait-Until 'recent diagnostics lists the compared histories in their new order' {
-        Find-Element "Reopen comparison $historyPair" $button
-    })
-    $null = Wait-Until 'the recent comparison reopens both histories in order' {
+    Open-RecentHealthComparison $historyPair {
         (Find-Element "Before${dot}inspect-health-history.json") -and (Find-Element "After${dot}recorded-health.json")
     }
     $null = Control @('open-diagnostic','--window',"$windowId",'--kind','health-history','--file',$recordedPath,'--compare-with',$recordedPath)
@@ -1060,11 +1082,8 @@ try {
 
     Click-HealthSnapshot 'Return to diagnostics overview'
     $pair = "SSH Health snapshots${dot}winter-health.json $([char]0x2192) summer-health.json"
-    Invoke-Button (Wait-Until 'the comparison is listed in recent diagnostics' {
-        Find-Element "Reopen comparison $pair" $button
-    })
-    $null = Wait-Until 'recent diagnostics can reopen the Health comparison' {
-        Find-Element "After${dot}Stale${dot}Sampled $summer"
+    Open-RecentHealthComparison $pair {
+        (Find-Element "Before${dot}Sampled $winter") -and (Find-Element "After${dot}Stale${dot}Sampled $summer")
     }
 
     Click-HealthSnapshot 'Return to diagnostics overview'
