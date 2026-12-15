@@ -1,6 +1,41 @@
 //! Show the two ways to start recording commands before there is anything to search.
 use super::*;
 use crate::app::command_reference::ToolPane;
+use w11term::events::ShellMarkerStatus;
+
+fn guidance(status: Option<ShellMarkerStatus>) -> (&'static str, &'static str) {
+    use ShellMarkerStatus::*;
+    match status {
+        None => (
+            "Waiting for a shell",
+            "Open a live shell to record commands. History is specific to each connection.",
+        ),
+        Some(Absent) => (
+            "No command markers yet",
+            "Copy the setup for your shell, return to its prompt, paste and press Enter. Run echo marker-test to check that new commands appear here.",
+        ),
+        Some(Reset) => (
+            "Command history reset",
+            "Run echo marker-test at the next prompt. If no markers appear, copy and paste the shell setup again.",
+        ),
+        Some(RegexOnly) => (
+            "Prompt matched by pattern",
+            "A prompt pattern helps SSH host groups detect when a shell is ready. To capture commands and their output, paste the shell integration at the prompt and press Enter.",
+        ),
+        Some(Partial) => (
+            "Incomplete command markers",
+            "The shell sent part of an OSC 133 or 633 sequence. Run echo marker-test. If it does not appear here, check the prompt integration after your theme loads.",
+        ),
+        Some(Prompt) => (
+            "Prompt markers received",
+            "Return to the pane and run echo marker-test. History starts with the first completed command.",
+        ),
+        Some(Command) => (
+            "Command start received",
+            "The shell marked the start of output. If the command has finished, check that the shell also sends a completion marker.",
+        ),
+    }
+}
 
 impl TerminalApp {
     pub(super) fn history_setup_view(
@@ -24,6 +59,7 @@ impl TerminalApp {
         {
             return None;
         }
+        let (heading, advice) = guidance(live.session.events.shell_marker_status(generation));
         let profile = source.ssh_profile_name().filter(|name| {
             ssh && self.catalog.profiles.contains_key(*name)
                 && live.session.ssh_connection_at(generation).is_some()
@@ -60,25 +96,50 @@ impl TerminalApp {
                 ctx.callback(tab_menu_message),
             )
         });
-        Some(ScrollViewer::new().grid_row(1).grid_column_span(2).content(
-            StackPanel::new().spacing(16.0).max_width(620.0)
-                .horizontal_alignment(HorizontalAlignment::Left).children((
-                    StackPanel::new().spacing(6.0).children((
-                        TextBlock::new().text("This session").font_size(18.0),
-                        TextBlock::new().text("Copy the setup for your shell, return to its prompt, paste and press Enter. Run echo marker-test to check that new commands appear here.")
+        Some(
+            ScrollViewer::new().grid_row(1).grid_column_span(2).content(
+                StackPanel::new()
+                    .spacing(16.0)
+                    .max_width(620.0)
+                    .horizontal_alignment(HorizontalAlignment::Left)
+                    .children((
+                        StackPanel::new().spacing(6.0).children((
+                            TextBlock::new().text(heading).font_size(18.0),
+                            TextBlock::new()
+                                .text(advice)
+                                .text_wrapping(TextWrapping::Wrap),
+                            Button::new()
+                                .content("Copy shell integration")
+                                .menu(menu.clone()),
+                        )),
+                        persistent,
+                        TextBlock::new()
+                            .text(&page.feedback)
                             .text_wrapping(TextWrapping::Wrap),
-                        Button::new().content("Copy shell integration").menu(menu.clone()),
+                        StackPanel::new()
+                            .orientation(Orientation::Horizontal)
+                            .spacing(8.0)
+                            .children((
+                                Button::new()
+                                    .on_click(ctx.callback(move |_| {
+                                        Message::History(Action::InPane(
+                                            pane,
+                                            HistoryAction::Return,
+                                        ))
+                                    }))
+                                    .content("Return to pane"),
+                                Button::new()
+                                    .on_click(ctx.callback(move |_| {
+                                        Message::History(Action::InPane(
+                                            pane,
+                                            HistoryAction::Refresh,
+                                        ))
+                                    }))
+                                    .content("Refresh history"),
+                            )),
                     )),
-                    persistent,
-                    TextBlock::new().text(&page.feedback).text_wrapping(TextWrapping::Wrap),
-                    StackPanel::new().orientation(Orientation::Horizontal).spacing(8.0).children((
-                        Button::new().on_click(ctx.callback(move |_|
-                            Message::History(Action::InPane(pane, HistoryAction::Return)))).content("Return to pane"),
-                        Button::new().on_click(ctx.callback(move |_|
-                            Message::History(Action::InPane(pane, HistoryAction::Refresh)))).content("Refresh history"),
-                    )),
-                )),
-        ))
+            ),
+        )
     }
 
     pub(super) fn history_shell_setup(

@@ -684,6 +684,8 @@ Choose **Copy Bash shell integration**, **Copy Zsh shell integration**, or **Cop
 
 When **Command history** is empty on SSH or WSL, choose **Copy shell integration** for this session. Paste at the matching shell prompt and press Enter. Run `echo marker-test` and check that the command appears. History starts with new commands.
 
+The empty page shows what the current shell has reported. **Prompt markers received** means the shell has marked both its prompt and the start of input. Try a command before changing setup. **Command start received** means the shell has begun reporting a command, but no completed entry is available yet. A prompt matched by a regular expression alone cannot populate history. When the first command is captured, the page switches to the command list automatically.
+
 For a connected SSH tab opened from a saved profile, **Set up for this SSH profile…** opens its **SSH dotfiles** section. The shortcut checks that the profile and connection still match, leaves unfinished edits alone, and uses the original SSH pane for the home lookup. Opening setup does not write files. You can also go to **Settings → Edit profile → SSH dotfiles**.
 
 Keep the source SSH tab open. With no bundle selected, choose your shell and **Set up Bash integration** (or Zsh or Fish). This prepares a local bundle and fills the server key and home from the matching connection. Review the destination, choose **Approve dotfiles sync**, save the profile and reconnect. Run `echo marker-test` again. If you already have a bundle, choose **Revise selected dotfiles bundle → Add shell setup** to keep your other settings.

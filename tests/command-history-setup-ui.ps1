@@ -48,6 +48,9 @@ try {
     $remote = Wait-Until 'original SSH login' { Sessions | Where-Object ssh_transport_id -gt 0 }
     Wait-Text $remote.id 'history-ready'
     Run-Palette 'Command history'
+    $null = Wait-Until 'history recognizes the prompt before the first command' {
+        Find-Element 'Prompt markers received' -Visible
+    }
     $null = Wait-Until 'temporary setup remains available' { Find-Element 'Copy shell integration' $button -Visible }
     Invoke-VisibleButton $setup
     $null = Wait-Until 'profile editor reveals shell setup without manual scrolling' {
@@ -89,6 +92,13 @@ try {
     Select-Tab 'Edit palette-ssh'
     $null = Wait-Until 'the existing draft retains the manual home and chosen bundle' {
         (Get-DraftValue 'Remote SFTP home') -ceq $manual -and (Get-DraftValue 'Dotfiles bundle') -ceq $bundle
+    }
+    Select-Tab $history
+    $null = Wait-Until 'setup is still waiting for the first command' { Find-Element 'Prompt markers received' -Visible }
+    $peer = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
+    [IO.File]::Delete((Join-Path $peer 'hold-shell-output'))
+    $null = Wait-Until 'first completed command replaces setup without refreshing' {
+        (Find-Element 'Search command history' $edit -Visible) -and !(Find-Element $setup $button)
     }
     if ([IO.File]::ReadAllText($profiles) -cne $original) { throw 'Shell setup wrote to the saved profiles' }
     $remaining = @(Sessions)
