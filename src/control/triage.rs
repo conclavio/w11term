@@ -50,13 +50,7 @@ pub(super) struct CapturePaths {
     pub report: Option<PathBuf>,
 }
 
-struct CancelDiagnosticArchive(TransferCancel);
-
-impl Drop for CancelDiagnosticArchive {
-    fn drop(&mut self) {
-        self.0.cancel();
-    }
-}
+use super::CancelTransferOnDrop as CancelDiagnosticArchive;
 
 pub struct RetainedGroupRollout {
     pub baseline: Arc<GroupHealthReport>,

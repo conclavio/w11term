@@ -812,6 +812,52 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_disconnected_sftp_caller_cancels_without_using_command_capacity() {
+        let registry = Registry::default();
+        let (input, mut jobs) = mpsc::unbounded_channel();
+        registry.replace([Pane { input, ..pane(1) }]);
+        let request = Request::Sftp {
+            pane: 1,
+            timeout_seconds: 3600,
+            operation: crate::sftp::Operation::Stat {
+                path: "/example".into(),
+            },
+        };
+        assert!(uses_wait_capacity(&request));
+        assert!(uses_wait_capacity(&Request::LinuxTriage {
+            pane: 1,
+            connection_generation: None,
+            output_file: None
+        }));
+        assert!(uses_wait_capacity(&Request::ListPacketInterfaces {
+            pane: 1
+        }));
+        assert!(!uses_wait_capacity(&Request::List));
+        assert!(!uses_wait_capacity(&Request::ClosePane { pane: 1 }));
+        assert!(!uses_wait_capacity(&Request::StopCpuProfile {
+            pane: 1,
+            connection_generation: 1.try_into().unwrap(),
+            job_id: "job".into()
+        }));
+        let (peer, mut pipe) = tokio::io::duplex(8);
+        let running = while_client_waits(&mut pipe, registry.execute(request, capture()));
+        tokio::pin!(running);
+        let job = tokio::select! {
+            msg = jobs.recv() => match msg.unwrap() {
+                Command::Sftp(job) => job,
+                _ => panic!("expected an SFTP job"),
+            },
+            _ = &mut running => panic!("request finished before dispatch"),
+        };
+        let cancel = job.cancel.unwrap();
+        assert!(!cancel.is_cancelled());
+        drop(peer);
+        assert!(running.await.is_none());
+        assert!(cancel.is_cancelled());
+        assert!(job.reply.is_closed());
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn local_forward_wait_rechecks_only_after_updates_and_keeps_the_generation() {
         use super::super::{LocalForwardOperation, LocalForwardReply, LocalForwardTarget};
         use std::num::NonZeroU64;

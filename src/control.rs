@@ -2837,6 +2837,7 @@ impl Registry {
                 );
                 let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout_seconds);
                 let (reply, response) = oneshot::channel();
+                let cancel = CancelTransferOnDrop::default();
                 self.pane(pane)?
                     .input
                     .send(Command::Sftp(crate::sftp::Job {
@@ -2845,7 +2846,7 @@ impl Registry {
                         deadline,
                         reply,
                         progress: None,
-                        cancel: None,
+                        cancel: Some(cancel.0.clone()),
                     }))
                     .context("pane is closed")?;
                 let result = tokio::time::timeout_at(deadline + Duration::from_secs(1), response)
@@ -3979,6 +3980,92 @@ impl Drop for Server {
     }
 }
 
+#[derive(Default)]
+struct CancelTransferOnDrop(crate::sftp::TransferCancel);
+
+impl Drop for CancelTransferOnDrop {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
+}
+
+// Keep stop/interrupt, listing and pane control available while SSH is busy.
+// This pool also monitors the peer and drops pending work on disconnect.
+fn uses_wait_capacity(request: &Request) -> bool {
+    matches!(
+        request,
+        Request::Sftp { .. }
+            | Request::LinuxTriage { .. }
+            | Request::PreviewCpuProfile { .. }
+            | Request::CaptureCpuProfile { .. }
+            | Request::PreviewCpuCommand { .. }
+            | Request::CaptureCpuCommand { .. }
+            | Request::PreviewPacketCapture { .. }
+            | Request::ListPacketInterfaces { .. }
+            | Request::PreviewSyscallCapture { .. }
+            | Request::CaptureSyscalls { .. }
+            | Request::CapturePackets { .. }
+            | Request::SshHealthSnapshot { .. }
+            | Request::SshDockerUsageSnapshot { .. }
+            | Request::SshDockerUsageRecord { .. }
+            | Request::SshCheckDockerUsageRepeat(_)
+            | Request::LinuxTriageMany { .. }
+            | Request::SshGroupHealthSnapshot { .. }
+            | Request::SshHealthHistory { .. }
+            | Request::SshHealthLog { .. }
+            | Request::WaitForSshLog(_)
+            | Request::SshHealthOomLog { .. }
+            | Request::SshHealthServiceRuns { .. }
+            | Request::SshHealthTimers { .. }
+            | Request::SshHealthTimer { .. }
+            | Request::CompareSshWatchJournals(_)
+            | Request::CompareSshDockerPeakEvidence(_)
+            | Request::CompareSshServiceRuns { .. }
+            | Request::SshGroupFileSnapshot { .. }
+            | Request::CompareSftpFolders { .. }
+            | Request::SaveSftpFolderReference { .. }
+            | Request::CheckSftpDeployment { .. }
+            | Request::CheckSftpDeployments { .. }
+            | Request::CheckSshGroupDeployments { .. }
+            | Request::SshHealthRecord { .. }
+            | Request::SshDescriptorRecord { .. }
+            | Request::SshProcessStorageRecord { .. }
+            | Request::SshProcessMemorySnapshot { .. }
+            | Request::SshProcessMemoryRecord { .. }
+            | Request::WaitForText { .. }
+            | Request::ComparePaneText(PaneTextComparison {
+                wait_seconds: Some(_),
+                ..
+            })
+            | Request::ListAlerts(AlertList {
+                timeout_seconds: Some(_),
+                ..
+            })
+            | Request::FindWindow {
+                timeout_seconds: Some(_),
+                ..
+            }
+            | Request::WaitForActivity { .. }
+            | Request::WaitCommand { .. }
+            | Request::WaitCommandCapture { .. }
+            | Request::WaitRunningOutput { .. }
+            | Request::WaitSshConnected { .. }
+            | Request::WaitSshDisconnected { .. }
+            | Request::WaitLocalForward { .. }
+            | Request::WaitPaneExit { .. }
+            | Request::WaitSftpTransfer { .. }
+            | Request::WaitSshGroupRun { .. }
+            | Request::WaitSshGroupApproval { .. }
+            | Request::WaitSshGroupOutput { .. }
+            | Request::FollowSshGroupOutput { .. }
+            | Request::WaitSshGroupReady { .. }
+            | Request::Events {
+                timeout_seconds: 1..,
+                ..
+            }
+    )
+}
+
 async fn serve(
     mut pipe: NamedPipeServer,
     registry: Registry,
@@ -4000,67 +4087,7 @@ async fn serve(
     } else {
         match serde_json::from_slice::<Request>(&line) {
             Ok(r) => {
-                let is_wait = matches!(
-                    r,
-                    Request::SshHealthSnapshot { .. }
-                        | Request::SshDockerUsageSnapshot { .. }
-                        | Request::SshDockerUsageRecord { .. }
-                        | Request::SshCheckDockerUsageRepeat(_)
-                        | Request::LinuxTriageMany { .. }
-                        | Request::SshGroupHealthSnapshot { .. }
-                        | Request::SshHealthHistory { .. }
-                        | Request::SshHealthLog { .. }
-                        | Request::WaitForSshLog(_)
-                        | Request::SshHealthOomLog { .. }
-                        | Request::SshHealthServiceRuns { .. }
-                        | Request::SshHealthTimers { .. }
-                        | Request::SshHealthTimer { .. }
-                        | Request::CompareSshWatchJournals(_)
-                        | Request::CompareSshDockerPeakEvidence(_)
-                        | Request::CompareSshServiceRuns { .. }
-                        | Request::SshGroupFileSnapshot { .. }
-                        | Request::CompareSftpFolders { .. }
-                        | Request::SaveSftpFolderReference { .. }
-                        | Request::CheckSftpDeployment { .. }
-                        | Request::CheckSftpDeployments { .. }
-                        | Request::CheckSshGroupDeployments { .. }
-                        | Request::SshHealthRecord { .. }
-                        | Request::SshDescriptorRecord { .. }
-                        | Request::SshProcessStorageRecord { .. }
-                        | Request::SshProcessMemorySnapshot { .. }
-                        | Request::SshProcessMemoryRecord { .. }
-                        | Request::WaitForText { .. }
-                        | Request::ComparePaneText(PaneTextComparison {
-                            wait_seconds: Some(_),
-                            ..
-                        })
-                        | Request::ListAlerts(AlertList {
-                            timeout_seconds: Some(_),
-                            ..
-                        })
-                        | Request::FindWindow {
-                            timeout_seconds: Some(_),
-                            ..
-                        }
-                        | Request::WaitForActivity { .. }
-                        | Request::WaitCommand { .. }
-                        | Request::WaitCommandCapture { .. }
-                        | Request::WaitRunningOutput { .. }
-                        | Request::WaitSshConnected { .. }
-                        | Request::WaitSshDisconnected { .. }
-                        | Request::WaitLocalForward { .. }
-                        | Request::WaitPaneExit { .. }
-                        | Request::WaitSftpTransfer { .. }
-                        | Request::WaitSshGroupRun { .. }
-                        | Request::WaitSshGroupApproval { .. }
-                        | Request::WaitSshGroupOutput { .. }
-                        | Request::FollowSshGroupOutput { .. }
-                        | Request::WaitSshGroupReady { .. }
-                        | Request::Events {
-                            timeout_seconds: 1..,
-                            ..
-                        }
-                );
+                let is_wait = uses_wait_capacity(&r);
                 let pool = if is_wait { waits } else { commands };
                 match pool.try_acquire_owned() {
                     Ok(_permit) => match r {
