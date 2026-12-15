@@ -1,11 +1,15 @@
 use super::*;
 use std::{cell::OnceCell, path::Path};
 
+mod folder;
+mod local;
 mod ssh;
+use local::LocalDraft;
 use ssh::SshDraft;
 
 #[derive(Clone)]
 pub(super) enum Event {
+    Picked(Arc<()>, String, Result<Option<String>, String>),
     Directory(String),
     Command(String),
     Clear,
@@ -13,8 +17,14 @@ pub(super) enum Event {
     Cancel,
 }
 
+enum Kind {
+    Ssh(SshDraft),
+    Local(LocalDraft),
+}
+
 pub(super) struct Form {
-    ssh: SshDraft,
+    kind: Kind,
+    picking: Option<Arc<()>>,
     // Keep both WinUI subscriptions alive when a change in the adjacent
     // field makes the form rerender before the next TextChanged arrives.
     directory_changed: OnceCell<Callback<String>>,
@@ -34,7 +44,11 @@ impl Draft {
             return Ok(Outcome::Ignored);
         }
         model.launch = Some(Box::new(Form {
-            ssh: SshDraft::load(&model.current().source, profiles)?,
+            kind: match &model.current().source {
+                source @ SavedSource::Local { .. } => Kind::Local(LocalDraft::load(source)?),
+                source => Kind::Ssh(SshDraft::load(source, profiles)?),
+            },
+            picking: None,
             directory_changed: OnceCell::new(),
             command_changed: OnceCell::new(),
         }));
@@ -53,22 +67,45 @@ impl Draft {
         let Some(form) = &mut model.launch else {
             return Ok(Outcome::Ignored);
         };
-        let ssh = &mut form.ssh;
+        if let Event::Picked(token, original, result) = event {
+            return form.picked(&token, original, result);
+        }
+        if form.picking.is_some() {
+            return Ok(Outcome::Ignored);
+        }
         match event {
-            Event::Directory(value) if value != ssh.directory => ssh.directory = value,
+            Event::Directory(value) => {
+                let directory = match &mut form.kind {
+                    Kind::Local(local) => &mut local.directory,
+                    Kind::Ssh(ssh) => &mut ssh.directory,
+                };
+                if *directory == value {
+                    return Ok(Outcome::Ignored);
+                }
+                *directory = value;
+            }
             Event::Command(value) => {
+                let Kind::Ssh(ssh) = &mut form.kind else {
+                    return Ok(Outcome::Ignored);
+                };
                 let value = value.replace("\r\n", "\n").replace('\r', "\n");
                 if value == ssh.command.replace("\r\n", "\n").replace('\r', "\n") {
                     return Ok(Outcome::Ignored);
                 }
                 ssh.command = value;
             }
-            Event::Clear => {
-                ssh.command.clear();
-                ssh.directory.clear();
-            }
-            Event::Apply if ssh.changed() => {
-                let source = ssh.apply(profiles)?;
+            Event::Clear => match &mut form.kind {
+                Kind::Ssh(ssh) => {
+                    ssh.command.clear();
+                    ssh.directory.clear();
+                }
+                Kind::Local(local) => local.directory.clear(),
+            },
+            Event::Apply if form.changed() => {
+                let source = match &form.kind {
+                    Kind::Ssh(ssh) => ssh.apply(profiles)?,
+                    Kind::Local(local) => local.apply()?,
+                };
                 model.replace_source(source);
                 model.launch = None;
                 self.ticket = Arc::new(());
@@ -95,7 +132,10 @@ pub(super) fn source_row(
         .text_wrapping(TextWrapping::Wrap);
     if !matches!(
         source,
-        SavedSource::SavedProfile(_) | SavedSource::Ssh(_) | SavedSource::Startup { .. }
+        SavedSource::SavedProfile(_)
+            | SavedSource::Ssh(_)
+            | SavedSource::Startup { .. }
+            | SavedSource::Local { .. }
     ) {
         return description.into();
     }
@@ -121,7 +161,10 @@ pub(super) fn source_row(
 
 impl Form {
     pub(super) fn changed(&self) -> bool {
-        self.ssh.changed()
+        match &self.kind {
+            Kind::Ssh(ssh) => ssh.changed(),
+            Kind::Local(local) => local.changed(),
+        }
     }
 
     pub(super) fn view(
@@ -131,6 +174,7 @@ impl Form {
         status: &str,
         context: &ViewContext<TerminalApp>,
     ) -> View {
+        let origin = ticket.clone();
         let send = move |event| {
             Message::Workspace(WorkspaceAction::Manage(
                 id,
@@ -145,7 +189,10 @@ impl Form {
             let dispatch = send.clone();
             context.callback(move |value| dispatch(change(value)))
         };
-        let ssh = &self.ssh;
+        let ssh = match &self.kind {
+            Kind::Local(local) => return self.local_view(id, origin, local, status, context),
+            Kind::Ssh(ssh) => ssh,
+        };
         let error = ssh.error();
         let ok = error.is_none() && ssh.changed();
         let message = if !status.is_empty() {

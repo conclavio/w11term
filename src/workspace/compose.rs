@@ -1,5 +1,6 @@
 use super::*;
 
+mod local;
 mod split;
 
 impl Workspace {

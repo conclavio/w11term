@@ -1284,6 +1284,8 @@ For an ordinary SSH pane, choose **Startup…** next to the destination in **Edi
 
 Startup settings stay bound to the SSH host, port, user and host-key alias. If the profile is missing or points to a different account, you can remove its old startup settings. Review the replacement destination before configuring a new command.
 
+For a local pane, **Startup…** lets you browse for a Windows folder or type an absolute drive path, including a project folder you plan to create later. Clear the field to remove the saved working directory. This keeps the saved executable and arguments intact and leaves the original profile alone. If WSL uses `--cd`, that argument still selects its Linux directory.
+
 Use the slider to set the width of the left side or the height of the top side as a percentage. Choose **50/50** to balance a split or **Rotate split** to switch between columns and rows. For nested splits, **Divider to edit** starts with the divider closest to the selected pane. Choose an outer divider to resize a whole group of panes.
 
 Choose **Manage…** beside a saved workspace to rename or remove it. A renamed workspace still switches to its existing window. Removing the saved layout asks for confirmation and leaves any open windows and sessions running. If you save a new workspace under the old name, it has its own identity.

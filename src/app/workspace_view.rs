@@ -305,6 +305,7 @@ pub enum WorkspaceAction {
     Show,
     ConfigureStartup,
     StartupCommand(TabId, Arc<()>, startup_commands::Action),
+    BrowsePaneFolder(TabId, Arc<()>),
     UseStartupFolder(TabId, Arc<()>, Arc<StartupFolder>, String),
     ApplyStartup(TabId),
     CancelStartup(TabId),
@@ -595,6 +596,9 @@ impl TerminalApp {
                         .err()
                         .map_or_else(String::new, |error| format!("{error:#}"));
                 }
+            }
+            WorkspaceAction::BrowsePaneFolder(id, token) => {
+                self.browse_workspace_folder(id, token, context);
             }
             WorkspaceAction::Manage(id, manage::Action::OpenTab(token)) => {
                 self.open_saved_workspace_tab(id, &token, context)

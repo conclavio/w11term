@@ -6,7 +6,7 @@ param(
     # The single-tab scenario also runs on an isolated Windows desktop. The
     # multi-window scenarios below it check the interactive foreground HWND.
     [switch]$SingleTabOnly,
-    [ValidateSet('Tabs', 'Split', 'Replace', 'Create', 'Startup')]
+    [ValidateSet('Tabs', 'Split', 'Replace', 'Create', 'Startup', 'Local')]
     [string]$ComposeOnly
 )
 $ErrorActionPreference = 'Stop'
@@ -17,6 +17,7 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'support/replace-workspace-pane.ps1')
 . (Join-Path $PSScriptRoot 'support/create-workspace.ps1')
 . (Join-Path $PSScriptRoot 'support/workspace-startup-edit.ps1')
+. (Join-Path $PSScriptRoot 'support/workspace-local-directory.ps1')
 Add-Type @'
 using System;
 using System.Runtime.InteropServices;
@@ -498,6 +499,7 @@ try {
     if ($ComposeOnly -eq 'Replace') { Test-ReplaceWorkspacePane; return }
     if ($ComposeOnly -eq 'Create') { Test-CreateWorkspace; return }
     if ($ComposeOnly -eq 'Startup') { Test-WorkspaceStartupEdit; return }
+    if ($ComposeOnly -eq 'Local') { Test-WorkspaceLocalDirectory; return }
     Assert-FailedLaunch 'absent-workspace' 'Unknown workspace absent-workspace'
     Assert-FailedLaunch 'missing-profile' 'Unknown workspace profile absent-profile'
     Test-OpenOneTab
@@ -508,6 +510,7 @@ try {
     Test-ReplaceWorkspacePane
     Test-CreateWorkspace
     Test-WorkspaceStartupEdit
+    Test-WorkspaceLocalDirectory
     if ($SingleTabOnly) { return }
     $terminal = Start-WorkspaceGui @('--workspace', 'two-tabs') 'startup.err'
     $manifest = Get-ControlManifestPath $terminal.Id

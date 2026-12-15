@@ -59,6 +59,13 @@ enum Stage {
 }
 
 impl Creation {
+    pub(super) fn draft_mut(&mut self) -> Option<&mut Draft> {
+        match &mut self.0 {
+            Stage::Choosing(..) => None,
+            Stage::Building { draft, .. } => Some(draft),
+        }
+    }
+
     fn start(path: &Path, counts: BTreeMap<String, usize>) -> anyhow::Result<Self> {
         let picker = profile::Picker::load(profile::Target::First, path, counts)?;
         Ok(Self(Stage::Choosing(Arc::new(()), Box::new(picker))))
