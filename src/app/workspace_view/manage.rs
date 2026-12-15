@@ -41,6 +41,7 @@ pub enum Action {
     Open(String),
     ReviewTab,
     SelectTab(Arc<()>, Option<usize>),
+    SkipCommands(Arc<()>, bool),
     OpenTab(Arc<()>),
     Name(String),
     Rename,
@@ -100,6 +101,12 @@ impl WorkspacePage {
                     Action::SelectTab(ticket, Some(index)) => {
                         if let Mode::OpenTab(draft) = &mut editor.mode {
                             draft.select(&ticket, &editor.entry.layout, index, profiles);
+                        }
+                        return;
+                    }
+                    Action::SkipCommands(ticket, skip) => {
+                        if let Mode::OpenTab(draft) = &mut editor.mode {
+                            draft.skip_commands(&ticket, skip);
                         }
                         return;
                     }

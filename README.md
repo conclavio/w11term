@@ -1261,6 +1261,8 @@ Choose **Open in new window** beside a saved workspace to restore its layout in 
 
 To restore just one saved tab in this window, choose **Manage… → Open one tab…**. Select a tab and review its panes, SSH destinations and any startup commands. **Open selected tab** restores that split layout and its focused pane. Other tabs stay closed, so a missing SSH profile in a different tab does not block this one. If the saved layout or a selected profile changes during review, reopen the preview.
 
+Choose **Skip SSH startup commands** to inspect a tab without launching its SSH jobs. These panes open interactive shells in their saved directories, or use their ordinary SSH profiles if no directory was set. Local programs, normal shell initialization and approved login sync still run. The saved layout is unchanged. The newly opened panes have no workspace startup command, so saving them in another workspace also leaves out those commands.
+
 Choose **Manage…** beside a saved workspace to rename or remove it. A renamed workspace still switches to its existing window. Removing the saved layout asks for confirmation and leaves any open windows and sessions running. If you save a new workspace under the old name, it has its own identity.
 
 Choose **Manage… → Pin workspace** to move a layout to the top of the unfiltered Workspaces list and the **Find workspace…** picker. Pins follow renames and are stored in the current profile catalog. Search results still rank by how well they match the query. Choose **Unpin workspace** to return the layout to alphabetical order.
@@ -2741,3 +2743,5 @@ Use a dedicated, unprivileged Linux test account with OpenSSH, SFTP, Bash 5.1 or
 ```
 
 For a clean account, add `-ExpectFreshInstall` to require all three changes on login one. Login two must report all three current. Both logins check the resolved ripgrep launcher, run it, and verify the command, output and exit code through OSC 133. The script uses the existing Windows download cache and does not require any live SSH credentials in CI.
+
+Add `-CheckWorkspace` to test two more SSH logins. The first opens a single tab through the Windows UI with its startup command skipped. The second restores the same saved workspace normally. The script checks the presence of a fixed `printf` marker and verifies that both shells start in `/tmp`.

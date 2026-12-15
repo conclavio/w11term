@@ -6,6 +6,27 @@ pub(super) struct Draft {
     index: usize,
     ticket: Arc<()>,
     launch: Result<WorkspaceLaunch, String>,
+    skip: bool,
+}
+
+/// Transform only the resolved copy. Directory-only launches are ordinary
+/// interactive shells. Without a directory the profile supplies the shell.
+fn without_commands(layout: &mut SavedLayout) {
+    match layout {
+        SavedLayout::Split { first, second, .. } => {
+            without_commands(first);
+            without_commands(second);
+        }
+        SavedLayout::Leaf(pane) => {
+            if let SavedSource::Startup { connection, launch } = &mut pane.source {
+                if launch.directory.is_empty() {
+                    pane.source = (**connection).clone();
+                } else {
+                    launch.command.clear();
+                }
+            }
+        }
+    }
 }
 
 fn resolve(layout: &Workspace, index: usize, profiles: &Path) -> anyhow::Result<WorkspaceLaunch> {
@@ -30,6 +51,7 @@ impl Draft {
             index,
             ticket: Arc::new(()),
             launch: resolve(layout, index, profiles).map_err(|error| format!("{error:#}")),
+            skip: false,
         }
     }
 
@@ -41,7 +63,25 @@ impl Draft {
         profiles: &Path,
     ) {
         if Arc::ptr_eq(ticket, &self.ticket) && index != self.index && index < layout.tabs.len() {
+            let skip = self.skip;
             *self = Self::new(layout, index, profiles);
+            self.skip = skip;
+        }
+    }
+
+    fn has_commands(&self) -> bool {
+        self.launch.as_ref().is_ok_and(|plan| {
+            plan.layout.tabs[0].layout.panes().any(|pane| {
+                matches!(&pane.source, SavedSource::Startup { launch, .. } if !launch.command.is_empty())
+            })
+        })
+    }
+
+    pub(super) fn skip_commands(&mut self, ticket: &Arc<()>, skip: bool) {
+        if Arc::ptr_eq(&self.ticket, ticket) && self.skip != skip && self.has_commands() {
+            self.skip = skip;
+            // A pending click on the previous preview cannot run its commands.
+            self.ticket = Arc::new(());
         }
     }
 
@@ -55,11 +95,14 @@ impl Draft {
             editor.entry == *current,
             "The saved workspace changed. Reopen Manage to review it again."
         );
-        let launch = resolve(&current.layout, self.index, profiles)?;
+        let mut launch = resolve(&current.layout, self.index, profiles)?;
         anyhow::ensure!(
             self.launch.as_ref().ok() == Some(&launch),
             "A profile changed. Reopen the tab preview to review the new settings."
         );
+        if self.skip {
+            without_commands(&mut launch.layout.tabs[0].layout);
+        }
         Ok(launch)
     }
 
@@ -84,6 +127,27 @@ impl Draft {
             Ok(launch) => review::selected_tab(self.index, launch),
             Err(error) => review::visible_text(error),
         };
+        let commands =
+            if self.has_commands() {
+                let ticket = self.ticket.clone();
+                StackPanel::new().spacing(4.0).children((
+                CheckBox::new()
+                    .is_checked(self.skip)
+                    .on_is_checked_changed(context.callback(move |enabled| {
+                        Message::Workspace(WorkspaceAction::Manage(
+                            id, Action::SkipCommands(ticket.clone(), enabled),
+                        ))
+                    }))
+                    .content("Skip SSH startup commands"),
+                TextBlock::new().text(if self.skip {
+                    "SSH shells keep their starting directories. Other programs still start."
+                } else {
+                    "The saved SSH commands will run when you open this tab."
+                }).text_wrapping(TextWrapping::Wrap),
+            ))
+            } else {
+                View::empty()
+            };
         ScrollViewer::new().content(
             StackPanel::new()
                 .margin(24.0)
@@ -106,12 +170,13 @@ impl Draft {
                             ))
                         })),
                     TextBlock::new()
-                        .text("Only this tab opens in the current window. Its saved commands will run.")
+                        .text("Only this tab opens in the current window. The saved workspace stays unchanged.")
                         .text_wrapping(TextWrapping::Wrap),
                     TextBlock::new()
                         .text(details)
                         .is_text_selection_enabled(true)
                         .text_wrapping(TextWrapping::Wrap),
+                    commands,
                     TextBlock::new().text(review::visible_text(status)).text_wrapping(TextWrapping::Wrap),
                     StackPanel::new()
                         .orientation(Orientation::Horizontal)
@@ -201,6 +266,67 @@ mod tests {
                 layout,
             },
         }
+    }
+
+    #[test]
+    fn skip_is_bound_to_the_preview_and_removes_only_ssh_commands_in_the_opened_split() {
+        let temp = tempfile::tempdir().unwrap();
+        let profiles = temp.path().join("profiles.json");
+        let ssh: SshOptions = serde_json::from_value(serde_json::json!({
+            "host": "build.test", "user": "ops", "auth": "none"
+        }))
+        .unwrap();
+        let connection = SavedSource::Ssh(Box::new(ssh.clone()));
+        let mut split = Layout::Leaf(1);
+        assert!(split.split(1, 2, Axis::Columns));
+        assert!(split.split(2, 3, Axis::Rows));
+        let layout = Workspace::capture([(&split, 1), (&Layout::Leaf(4), 4)], 0, |id| {
+            if id >= 3 {
+                return Ok(SavedSource::Demo);
+            }
+            Ok(SavedSource::Startup {
+                connection: Box::new(connection.clone()),
+                launch: SshStartup::new(
+                    &ssh,
+                    if id == 1 {
+                        "/srv/repo".into()
+                    } else {
+                        String::new()
+                    },
+                    "make".into(),
+                )?,
+            })
+        })
+        .unwrap();
+        let editor = entry(layout);
+        let saved = &editor.entry.layout;
+        let mut draft = Draft::new(saved, 0, &profiles);
+        let normal = draft.ticket.clone();
+        assert!(draft.has_commands() && !draft.skip);
+        draft.skip_commands(&normal, true);
+        assert!(!Arc::ptr_eq(&normal, &draft.ticket));
+        draft.skip_commands(&normal, false);
+        assert!(draft.skip);
+        let plan = draft.check(&editor, &editor.entry, &profiles).unwrap();
+        let panes: Vec<_> = plan.layout.tabs[0].layout.panes().collect();
+        assert!(
+            matches!(&panes[0].source, SavedSource::Startup { launch, .. }
+            if launch.command.is_empty() && launch.directory == "/srv/repo")
+        );
+        assert_eq!(panes[1].source, connection);
+        assert_eq!(panes[2].source, SavedSource::Demo);
+        assert!(draft.has_commands());
+        draft.select(&draft.ticket.clone(), saved, 1, &profiles);
+        assert!(!draft.has_commands());
+        draft.select(&draft.ticket.clone(), saved, 0, &profiles);
+        assert!(draft.skip);
+        draft.skip_commands(&draft.ticket.clone(), false);
+        let plan = draft.check(&editor, &editor.entry, &profiles).unwrap();
+        assert_eq!(plan.layout.tabs[0], saved.tabs[0]);
+        assert!(
+            matches!(&plan.layout.tabs[0].layout.panes().next().unwrap().source,
+            SavedSource::Startup { launch, .. } if launch.command == "make")
+        );
     }
 
     #[test]

@@ -10,6 +10,8 @@ Use the pinned built-in Bash starter and a Linux essentials or admin manifest
 from this checkout. Pre-download the builds into the Windows cache first.
 Use -ExpectFreshInstall on a new test account to require the first login to
 install both bundles and the PATH hook. The script never resets the home.
+Use -CheckWorkspace to open two additional SSH shells in /tmp, first
+skipping a saved printf command through the UI, then running it normally.
 .EXAMPLE
 ./scripts/test-ssh-setup-live.ps1 -BinaryDirectory target/release -Profiles C:\fixtures\ssh\profiles.json -Profile smoke
 #>
@@ -19,7 +21,8 @@ param(
     [Parameter(Mandatory)][string]$Profiles,
     [Parameter(Mandatory)][Alias('Profile')][ValidatePattern('^[a-zA-Z0-9][a-zA-Z0-9._ -]{0,62}$')][string]$ProfileName,
     [string]$CacheDirectory = "$env:LOCALAPPDATA\w11term\tools\cache\v1",
-    [switch]$ExpectFreshInstall
+    [switch]$ExpectFreshInstall,
+    [switch]$CheckWorkspace
 )
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
@@ -145,6 +148,77 @@ function Test-SmokeLogin([int]$Pass) {
     Write-Output "Login $Pass passed in $([math]::Round($startup.Elapsed.TotalSeconds, 1)) s. Dotfiles $($outcomes[0]), tools $($outcomes[1]), PATH $($outcomes[2]). Verified OSC 133 and ripgrep."
 }
 
+function Test-SmokeWorkspace {
+    # The parent test already verified the dedicated, non-root SSH account,
+    # host pin and approved bundles. Use its disposable Windows catalog only.
+    . (Join-Path $PSScriptRoot '../tests/support/native-ui.ps1')
+    . (Join-Path $PSScriptRoot '../tests/support/profile-controls.ps1')
+    $portNumber = $ssh.port ?? 22
+    $layout = @{
+        version = 1
+        workspaces = @{
+            probe = @{
+                active_tab = 0
+                tabs = @(@{ focused = 1; layout = @{
+                    type = 'leaf'; slot = 1; source = @{ kind = 'startup'; value = @{
+                        connection = @{ kind = 'saved_profile'; value = $ProfileName }
+                        launch = @{
+                            user = $ssh.user; host = $ssh.host; port = $portNumber
+                            directory = '/tmp'
+                            command = 'printf "workspace-job@%s\n" "$PWD"; exec "$SHELL" -i'
+                        }
+                    }}
+                }})
+            }
+        }
+    }
+    if ($ssh.host_key_alias) {
+        $layout.workspaces.probe.tabs[0].layout.source.value.launch.host_key_alias = $ssh.host_key_alias
+    }
+    $file = Join-Path $state 'workspaces.json'
+    $saved = $layout | ConvertTo-Json -Depth 16
+    [IO.File]::WriteAllText($file, $saved)
+    [IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"workspaces":"F8"}}')
+    foreach ($skip in $true, $false) {
+        $launch = if ($skip) { @('--demo') } else { @('--workspace', 'probe') }
+        $arguments = @('--profiles', ('"' + $catalog + '"'), '--cols', '150', '--rows', '38') + $launch
+        $gui = Start-Process -FilePath $guiPath -WorkingDirectory $state -WindowStyle Hidden -PassThru -ArgumentList $arguments
+        $app = $gui
+        try {
+            $window = Wait-InputWindow
+            if ($skip) {
+                Press-Key 0x77
+                $button = [System.Windows.Automation.ControlType]::Button
+                $null = Wait-ProfileControl 'Manage workspace probe' $button -Invoke
+                $null = Wait-ProfileControl ('Open one tab' + [char]0x2026) ([System.Windows.Automation.ControlType]::Hyperlink) -Invoke
+                (Wait-CheckBox 'Skip SSH startup commands' Off).Toggle()
+                $null = Wait-CheckBox 'Skip SSH startup commands' On
+                $null = Wait-ProfileControl 'Open selected tab' $button -Invoke
+            }
+            $pane = Wait-Until 'the requested workspace SSH pane' {
+                $list = Invoke-SmokeControl @('list') -Starting
+                $target = @($list.sessions | Where-Object { $_.active -and $_.label -ceq $ProfileName })
+                if ($target.Count -eq 1) { [string]$target[0].id }
+            }
+            $login = Invoke-SmokeControl @('wait-ssh-connected', '--pane', $pane, '--timeout', '75')
+            $scope = @('--pane', $pane, '--connection-generation', [string]$login.connection_generation)
+            $screen = Invoke-SmokeControl (@('wait-for-text') + $scope + @('--timeout', '15', 'w11term command recording is enabled for this Bash session.'))
+            if (!$screen.matched -or $screen.text.Contains('workspace-job@/tmp') -eq $skip) {
+                throw "Unexpected workspace command output with skip set to $skip."
+            }
+            # Verify the actual shell working directory, including on the skipped launch.
+            $probe = 'unset HISTFILE; printf "workspace-shell@%s\n" "$PWD"'
+            $encoded = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("$probe`r"))
+            $null = Invoke-SmokeControl (@('send-text') + $scope + @('--no-paste', '--base64', $encoded))
+            $check = Invoke-SmokeControl (@('wait-for-text') + $scope + @('--timeout', '10', 'workspace-shell@/tmp'))
+            if (!$check.matched -or [IO.File]::ReadAllText($file) -cne $saved) {
+                throw 'Unexpected working directory or change to the saved workspace.'
+            }
+            Write-Output "Live workspace passed in /tmp with skip set to $skip."
+        } finally { Close-FixtureApp $app }
+    }
+}
+
 $state = [IO.Directory]::CreateTempSubdirectory('w11term-ssh-setup-').FullName
 $oldData = $env:W11TERM_DATA_DIR
 $oldSettings = $env:W11TERM_SETTINGS_PATH
@@ -182,6 +256,7 @@ try {
             $gui.Dispose()
         }
     }
+    if ($CheckWorkspace) { Test-SmokeWorkspace }
 } finally {
     $env:W11TERM_DATA_DIR = $oldData
     $env:W11TERM_SETTINGS_PATH = $oldSettings

@@ -87,6 +87,28 @@ foreach ($mode in @('profile', 'workspace')) {
         })
         $null = Wait-Until 'workspace saved' { Find-Element 'Saved recipe' }
         if ((Get-Item -LiteralPath $Trace).Length -ne 0) { throw 'Editing the live pane dispatched a command' }
+
+        # Skip only this restore. The next process must still run the saved command.
+        $catalog = Join-Path $env:W11TERM_DATA_DIR 'workspaces.json'
+        $before = [IO.File]::ReadAllText($catalog)
+        $null = Wait-ProfileControl 'Manage workspace recipe' $buttonType -Invoke
+        $null = Wait-ProfileControl ('Open one tab' + [char]0x2026) ([System.Windows.Automation.ControlType]::Hyperlink) -Invoke
+        (Wait-CheckBox 'Skip SSH startup commands' Off).Toggle()
+        $null = Wait-CheckBox 'Skip SSH startup commands' On
+        $null = Wait-Until 'review the directory-only launch' {
+            (Find-Element 'Open selected tab' $buttonType) -and
+                (Find-Element 'SSH shells keep their starting directories. Other programs still start.')
+        }
+        if ((Get-Item -LiteralPath $Trace).Length -ne 0) { throw 'Preview dispatched a startup command' }
+        $null = Wait-ProfileControl 'Open selected tab' $buttonType -Invoke
+        $shell = Wait-Until 'the selected tab opens beside the original SSH pane' {
+            $sessions = (Control @('list')).sessions
+            if ($sessions.Count -eq 2 -and $sessions.id -contains $pane) {
+                $sessions | Where-Object id -ne $pane
+            }
+        }
+        $null = Control @('wait-for-text','--pane',"$($shell.id)",'--timeout','12','workspace-command-started')
+        if ([IO.File]::ReadAllText($catalog) -cne $before) { throw 'Skipping commands modified the saved workspace' }
     } finally {
         Close-FixtureApp $app
     }
