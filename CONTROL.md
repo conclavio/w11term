@@ -2377,6 +2377,8 @@ From the full text preview of an SSH file, **Use in dotfiles editor** brings a s
 
 For just command history and directory tracking, open **Settings → Edit profile → SSH dotfiles**. With no bundle selected or approved, select your shell and choose **Set up Bash integration**, **Set up Zsh integration** or **Set up Fish integration**. The button creates a local JSON file under `shell-integration` beside the profiles file. It reuses an identical file, refuses a changed file, and selects **Pin approved dotfile version**. The draft can use a matching SSH connection to fill missing account details. Review the proposed script with **Preview locally**. Creating the preset changes only the local draft and bundle file.
 
+**Review on SSH…** and **Apply reviewed dotfiles** preserve verified managed settings with a built-in starter, including in the full profile editor. Login sync always uploads the selected local bundle. If you approve the starter alone, **Replace settings on login** confirms that the local script will replace the managed environment and prompt for the displayed account once you save the profile and reconnect. To keep your managed settings, choose **Cancel replacement**, review and apply the integration on SSH, then choose **Save installed bundle…** when offered.
+
 You can also start from **Command history → Review script…** on a direct writable SSH login with no dotfile sync. Choose the shell, then **Review Bash startup files…**, **Review Zsh startup files…**, or **Review Fish startup files…**. This uses a separate one-time draft even on a saved login. Reviewing the script this way leaves the clipboard and the current shell alone. If sync is enabled, edit the profile’s bundle instead.
 
 In **SSH setup** on an unsaved connection, choose a shell and select its **Review integration** action. For example, **Review Bash integration…** prepares the local bundle, fills the verified key and SFTP home and opens the startup plan on this login. Choosing a shell alone leaves the disk and server unchanged. To use your own bundle, browse for it first.
@@ -2387,7 +2389,7 @@ If an active w11term version already exists for that shell, the built-in action 
 
 After **Apply reviewed dotfiles**, **Save installed bundle…** appears when the installed version contains more than the starter. Choose a new Windows JSON file before opening a fresh shell or leaving the review. w11term reads the exact installed version again over SFTP, verifies its contents and refuses to overwrite an existing file. The managed environment and prompt may include secrets in plain text. Choose a private location. Cancelling leaves the starter selected.
 
-The new file is selected and pinned in the current draft. To use it at login, choose **Back to profile**, then **Show full profile**. Review the file and approve sync separately before saving the profile. Saving the bundle alone leaves sync off.
+The new file is selected and pinned in the current draft. To use it at login, choose **Back to profile**. In compact SSH setup, choose **Show full profile**. Review the file and approve sync separately before saving the profile. Saving the bundle alone leaves sync off.
 
 Selecting a manifest manually or using profile sync installs a complete bundle. If another profile already syncs this account, add the same setup to its bundle before reconnecting to keep the change.
 

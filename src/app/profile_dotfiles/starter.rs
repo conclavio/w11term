@@ -48,6 +48,30 @@ impl TerminalApp {
 }
 
 impl Editor {
+    // A connected install can merge the starter, but login sync always
+    // sends the selected file. Bind an explicit replacement to this account
+    // and file, independent of the installer's one-time Apply ticket.
+    pub(super) fn confirm_sync(
+        &mut self,
+        settings: &DotfileSync,
+        confirmation: Option<Arc<DotfileSync>>,
+    ) -> bool {
+        match (self.integration, confirmation) {
+            (false, None) => true,
+            (false, Some(_)) => false,
+            (true, None) => {
+                self.replacement = Some(Arc::new(settings.clone()));
+                false
+            }
+            (true, Some(ticket)) => {
+                self.replacement
+                    .take_if(|r| Arc::ptr_eq(r, &ticket))
+                    .is_some()
+                    && ticket.as_ref() == settings
+            }
+        }
+    }
+
     pub(super) fn can_prepare(&self) -> bool {
         self.approved.is_none()
             && self.bundle.trim().is_empty()

@@ -3,6 +3,7 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
 . (Join-Path $PSScriptRoot 'support/analysis.ps1')
 . (Join-Path $PSScriptRoot 'support/profile-controls.ps1')
+Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
 
 $edit = [System.Windows.Automation.ControlType]::Edit
 $tab = [System.Windows.Automation.ControlType]::TabItem
@@ -14,6 +15,11 @@ $preview = 'OpenRouter request preview'
 $edited = 'Local edit retained while setting up command history'
 $original = [IO.File]::ReadAllText($profiles)
 $account = ($original | ConvertFrom-Json).profiles.'palette-ssh'
+$peer = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
+$store = Join-Path $peer '.config/w11term/dotfiles'
+$selector = Join-Path $store 'bash-current'
+$previous = [IO.File]::ReadAllText($selector).Trim()
+$managed = Join-Path $store "bash-$previous"
 
 function Get-DraftValue([string]$Name) {
     $field = Find-Element $Name $edit
@@ -75,8 +81,14 @@ function Wait-ShellDraft([string]$ExpectedHome, [switch]$ReviewOpen) {
     $null = Wait-CheckBox 'Pin approved dotfile version' ([System.Windows.Automation.ToggleState]::On)
 }
 function Assert-NoStartupChanges {
-    foreach ($path in '.bashrc', '.profile', '.config') {
+    foreach ($path in '.bashrc', '.profile', '.zshrc', '.config/fish') {
         if (Test-Path -LiteralPath (Join-Path $peer $path)) { throw "Review wrote $path before Apply" }
+    }
+    if ([IO.File]::ReadAllText($selector) -cne "$previous`n" -or
+        [IO.Directory]::GetFileSystemEntries($store).Count -ne 2 -or
+        [IO.File]::ReadAllText((Join-Path $managed 'environment.sh')) -cne "export KEEP_ENV=1`n" -or
+        [IO.File]::ReadAllText((Join-Path $managed 'prompt.sh')) -cne "PS1='keep> '`n") {
+        throw 'Review changed the existing managed settings before Apply'
     }
 }
 
@@ -157,13 +169,29 @@ try {
         }
     }
     $null = Wait-CheckBox 'Pin approved dotfile version' ([System.Windows.Automation.ToggleState]::On)
-    if (!([IO.File]::ReadAllText($bundle) | ConvertFrom-Json).bash.Contains(']133;C')) {
+    $starterPath = $bundle
+    $starter = [IO.File]::ReadAllText($starterPath)
+    if (!($starter | ConvertFrom-Json).bash.Contains(']133;C')) {
         throw 'The Bash bundle lacks OSC 133 command markers'
     }
     $null = Wait-Until 'the preset is still pending approval' {
         $disable = Find-Element 'Disable dotfiles sync' $button
         $disable -and !$disable.Current.IsEnabled -and (Find-Element 'Sync off')
     }
+
+    $null = Wait-ProfileControl 'Approve dotfiles sync' $button -Invoke
+    $null = Wait-Until 'syncing the starter alone requires explicit replacement approval' {
+        $replace = Find-Element 'Replace settings on login' $button
+        $cancel = Find-Element 'Cancel replacement' $button
+        $replace -and $replace.Current.IsEnabled -and $cancel -and $cancel.Current.IsEnabled
+    }
+    $null = Wait-ProfileControl 'Cancel replacement' $button -Invoke
+    $null = Wait-Until 'cancelling leaves the starter unapproved' {
+        !(Find-Element 'Replace settings on login' $button) -and !(Find-Element 'Cancel replacement' $button)
+    }
+    Wait-ShellDraft '/'
+    Assert-NoStartupChanges
+    if ([IO.File]::ReadAllText($profiles) -cne $original) { throw 'Cancelling replacement wrote the profile' }
 
     $manual = '/home/keep-my-edit'
     (Find-Element 'Remote SFTP home' $edit).GetCurrentPattern($value).SetValue($manual)
@@ -178,7 +206,6 @@ try {
     $null = Wait-Until 'the existing draft retains the manual home and chosen bundle' {
         (Get-DraftValue 'Remote SFTP home') -ceq $manual -and (Get-DraftValue 'Dotfiles bundle') -ceq $bundle
     }
-    $peer = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
     $null = Wait-ProfileControl 'Review on connected SSH' $button -Invoke
     $null = Wait-Until 'review blocks a mismatched SFTP home beside the profile' {
         (Test-ProfileSelected) -and (Find-Element 'SFTP home differs from the profile. Check the home directory before applying.')
@@ -198,6 +225,8 @@ try {
     $null = Wait-Until 'review shows the proposed Bash startup changes without leaving the draft' {
         $apply = Find-Element 'Apply reviewed dotfiles' $button -Visible
         $apply -and $apply.Current.IsEnabled -and (Test-ProfileSelected) -and
+            (Find-Element "Active version $previous") -and
+            (Find-Element 'This keeps the active managed environment and prompt and updates shell integration. Your local starter stays unchanged.') -and
             (Find-Element 'SFTP home /') -and (Find-Element "Create${dot}/.bashrc") -and
             (Find-Element "Create${dot}/.profile")
     }
@@ -206,13 +235,33 @@ try {
     Invoke-VisibleButton 'Back to profile'
     Wait-ShellDraft '/'
     $null = Wait-ProfileControl 'Review on connected SSH' $button -Invoke
+    $null = Wait-Until 'the repeated review still starts from the managed version' {
+        (Find-Element "Active version $previous") -and (Find-Element 'Apply reviewed dotfiles' $button)
+    }
+    Assert-NoStartupChanges
     Invoke-VisibleButton 'Apply reviewed dotfiles'
     $null = Wait-Until 'the explicit Apply updates the remote Bash hooks and managed bundle' {
         Find-Element "Dotfiles applied${dot}5 files changed"
     }
-    $version = [IO.File]::ReadAllText((Join-Path $peer '.config/w11term/dotfiles/bash-current')).Trim()
-    if ([IO.Path]::GetFileNameWithoutExtension($bundle) -cne "bash-$version") {
-        throw 'Apply did not activate the reviewed Bash version'
+    $version = [IO.File]::ReadAllText($selector).Trim()
+    if ($version -ceq $previous -or [IO.Path]::GetFileNameWithoutExtension($starterPath) -ceq "bash-$version") {
+        throw 'Apply did not activate the merged Bash version'
+    }
+    $destination = Join-Path $State 'Installed Bash bundle.json'
+    Invoke-VisibleButton ('Save installed bundle' + [char]0x2026) -Scroll
+    Save-ComparisonDialog 'Save new dotfiles bundle' $destination
+    $bundle = Wait-Until 'the installed version is selected in the profile' {
+        try {
+            if (!(Find-Element "Saved dotfile version $version")) { return }
+            $path = Get-DraftValue 'Dotfiles bundle'
+            if ([FixtureDialog]::SameFile($destination, $path)) { $path }
+        } catch {
+            if (!(Test-RetiredNativeProvider $_)) { throw }
+        }
+    }
+    Wait-ShellDraft '/' -ReviewOpen
+    if ([IO.File]::ReadAllText($starterPath) -cne $starter -or [IO.File]::ReadAllText($profiles) -cne $original) {
+        throw 'Export changed the original starter or saved profile'
     }
     # The first shell reserved its deferred output before showing the prompt.
     # Keep its gate closed and give the second shell independent, marker-free output.
@@ -231,6 +280,15 @@ try {
     Wait-Text $remote.id 'history-ready'
     Select-Tab 'Edit palette-ssh'
     Wait-ShellDraft '/'
+    $null = Wait-ProfileControl 'Approve dotfiles sync' $button -Invoke
+    $target = "$($account.user)@$($account.host):$($account.port)"
+    $null = Wait-Until 'one approval pins the merged version without replacing the prompt' {
+        (Find-Element "Approved for ${target}${dot}/") -and (Find-Element "Pinned dotfile version $version") -and
+            !(Find-Element 'Replace settings on login' $button)
+    }
+    if ([IO.File]::ReadAllText($profiles) -cne $original -or [IO.File]::ReadAllText($selector) -cne "$version`n") {
+        throw 'Approving the draft saved the profile or changed the installed version'
+    }
 
     Select-Tab $history
     $null = Wait-Until 'setup is still waiting for the first command' { Find-Element 'Prompt markers received' -Visible }

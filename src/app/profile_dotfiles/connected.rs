@@ -8,7 +8,7 @@ pub(in crate::app) struct ConnectedReview {
     pub(in crate::app) id: TabId,
     pub(in crate::app) settings: DotfileSync,
     pub(in crate::app) integration: bool,
-    starter: bool,
+    one_time: bool,
     snapshot: Option<String>,
     preview: Option<String>,
 }
@@ -35,15 +35,15 @@ impl ConnectedReview {
         Some(Self {
             id,
             settings,
-            integration: draft.one_time_setup() && editor.integration,
-            starter: editor.integration,
+            integration: editor.integration,
+            one_time: draft.one_time_setup(),
             snapshot: editor.snapshot_digest(base).map(str::to_owned),
             preview: editor.preview.digest(),
         })
     }
 
     pub(in crate::app) fn check_shell(&self) -> Option<DotfileShell> {
-        self.starter.then_some(self.settings.shell)
+        self.integration.then_some(self.settings.shell)
     }
 
     pub(in crate::app) fn stage_installed(
@@ -55,7 +55,6 @@ impl ConnectedReview {
     ) -> Result<Self, String> {
         if !self.integration
             || draft.dotfiles.approved.is_some()
-            || !matches!(draft.setup_source, Some((account::Section::Dotfiles, _)))
             || Self::from_draft(self.id, draft, base).as_ref() != Some(self)
         {
             return Err("SSH setup changed. Review the installed version again.".into());
@@ -305,7 +304,28 @@ mod tests {
     }
 
     #[test]
-    fn only_a_built_in_one_time_review_accepts_a_merged_version() {
+    fn replacing_the_managed_prompt_on_login_needs_the_current_starter_confirmation() {
+        let mut draft = one_time_starter();
+        draft.compact_setup = false;
+        let settings = snapshot(&draft).settings;
+        let editor = &mut draft.dotfiles;
+        assert!(!editor.confirm_sync(&settings, None));
+        let stale = editor.replacement.clone();
+        let mut different = settings.clone();
+        different.user = "other".into();
+        assert!(!editor.confirm_sync(&different, stale.clone()));
+        assert!(!editor.confirm_sync(&settings, None));
+        let current = editor.replacement.clone();
+        assert!(!editor.confirm_sync(&settings, stale));
+        assert!(editor.confirm_sync(&settings, current.clone()));
+        assert!(!editor.confirm_sync(&settings, current.clone()));
+        editor.select_bundle("managed.json".into());
+        assert!(!editor.confirm_sync(&settings, current));
+        assert!(editor.confirm_sync(&settings, None));
+    }
+
+    #[test]
+    fn built_in_setup_keeps_managed_fragments_in_both_editors() {
         let mut draft = one_time_starter();
         let review = snapshot(&draft);
         assert_eq!(review.check_shell(), Some(DotfileShell::Bash));
@@ -321,20 +341,30 @@ mod tests {
         );
         draft.compact_setup = false;
         let full = snapshot(&draft);
-        assert!(!full.integration);
+        assert!(full.integration);
+        assert!(full != review);
         assert_eq!(full.check_shell(), Some(DotfileShell::Bash));
         assert!(
             full.validate_plan("/home/test", Some("merged"), Some("script"))
-                .is_err()
+                .is_ok()
         );
         assert!(
             full.validate_plan("/home/test", Some("script"), None)
-                .is_ok()
+                .is_err()
         );
-        draft.compact_setup = true;
         draft.dotfiles.select_bundle("my-bundle.json".into());
         assert!(!snapshot(&draft).integration);
         assert_eq!(snapshot(&draft).check_shell(), None);
+        assert!(
+            snapshot(&draft)
+                .validate_plan("/home/test", Some("merged"), Some("script"))
+                .is_err()
+        );
+        assert!(
+            snapshot(&draft)
+                .validate_plan("/home/test", Some("script"), None)
+                .is_ok()
+        );
     }
 
     fn exported(shell: DotfileShell) -> ExportedDotfileBundle {
@@ -433,13 +463,22 @@ mod tests {
         );
         assert_eq!(draft.dotfiles.bundle, "edited.json");
         draft = one_time_starter();
+        let compact = snapshot(&draft);
         draft.compact_setup = false;
+        draft.setup_source = None;
         let full = snapshot(&draft);
         assert!(
-            full.stage_installed(&mut draft, base, "merged", saved())
+            compact
+                .stage_installed(&mut draft, base, "merged", saved())
                 .is_err()
         );
         assert!(snapshot(&draft) == full);
+        let selected = full
+            .stage_installed(&mut draft, base, "merged", saved())
+            .unwrap();
+        assert!(!selected.integration);
+        assert_eq!(selected.snapshot.as_deref(), Some("merged"));
+        assert!(draft.dotfiles.approval().is_none());
     }
 
     #[test]

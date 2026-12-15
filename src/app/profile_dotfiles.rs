@@ -107,7 +107,8 @@ pub enum Action {
     Preview,
     ReviewConnected(ToolPane),
     Previewed(Arc<()>, Result<Arc<review::Report>, String>),
-    Approve,
+    Approve(Option<Arc<DotfileSync>>),
+    CancelReplacement,
     Reviewed(Arc<()>, Box<DotfileSync>, Result<Option<String>, String>),
     Bundle(bundle::Action),
     Rollout(rollout::Action),
@@ -131,6 +132,7 @@ pub(super) struct Editor {
     // Only the built-in action asks for an additive installation. Browsing
     // to a manifest (even the same one) explicitly selects a full bundle.
     integration: bool,
+    replacement: Option<Arc<DotfileSync>>,
     reused_pin: Option<(DotfileShell, String, String)>,
     checking: Option<Arc<()>>,
     lookup: Option<Arc<()>>,
@@ -236,6 +238,7 @@ impl Editor {
     }
 
     fn reset_bundle_review(&mut self) {
+        self.replacement = None;
         self.login_shell = Default::default();
         self.review_after_lookup = None;
         self.snapshot_version = None;
@@ -509,7 +512,7 @@ impl Editor {
             TextBlock::new().text(if self.integration && one_time {
                 "On SSH, integration keeps the active managed environment and prompt. Local preview shows only the built-in script."
             } else if self.integration {
-                "In the full profile, Apply and sync replace the managed bundle with this script. To keep other settings, add shell setup to your existing bundle."
+                "Review on SSH keeps your managed environment and prompt. To sync them together with this script, apply the changes and choose Save installed bundle."
             } else if one_time {
                 "Startup files can run commands at login. Review changes before installing them on this SSH account."
             } else if offered.as_ref().is_some_and(|a| a.connected()) && !self.bundle.trim().is_empty() {
@@ -583,6 +586,31 @@ impl Editor {
         let needs_login = login.is_some();
         content.extend(login);
         if !one_time {
+            let reviewing = self.integration && app.command_reference.reviewing_dotfiles(id);
+            let can_approve =
+                !needs_login && !reviewing && self.can_open_setup() && self.preview.can_approve();
+            let replacement = self.replacement.as_ref().filter(|planned| {
+                self.integration
+                    && can_approve
+                    && self
+                        .candidate(draft, base)
+                        .is_ok_and(|current| &current == planned.as_ref())
+            });
+            if reviewing {
+                content.push(KeyedView::new(
+                    "reviewing-starter",
+                    TextBlock::new()
+                        .text("Finish the SSH review before approving sync. Choose Save installed bundle if offered to keep existing settings.")
+                        .text_wrapping(TextWrapping::Wrap),
+                ));
+            } else if let Some(settings) = replacement {
+                content.push(KeyedView::new(
+                    "replace-warning",
+                    TextBlock::new()
+                        .text(format!("This file contains only the {} integration script. After you save the profile, the next login will replace the managed environment and prompt for {}@{}:{}.", settings.shell.label(), settings.user, settings.host, settings.port))
+                        .text_wrapping(TextWrapping::Wrap),
+                ));
+            }
             content.extend([
                 KeyedView::new(
                     "pin-version",
@@ -599,22 +627,28 @@ impl Editor {
                     StackPanel::new()
                         .orientation(Orientation::Horizontal)
                         .spacing(8.0)
-                        .children((
-                            Button::new()
-                                .is_enabled(
-                                    !needs_login
-                                        && self.lookup.is_none()
-                                        && self.checking.is_none()
-                                        && self.preview.can_approve(),
-                                )
-                                .on_click(send(Action::Approve))
-                                .content("Approve dotfiles sync"),
-                            Button::new()
-                                .is_enabled(self.approved.is_some())
-                                .on_click(send(Action::Disable))
-                                .automation_name("Disable dotfiles sync")
-                                .content("Disable sync"),
-                        )),
+                        .children(if let Some(settings) = replacement {
+                            (
+                                Button::new()
+                                    .on_click(send(Action::CancelReplacement))
+                                    .content("Cancel replacement"),
+                                Button::new()
+                                    .on_click(send(Action::Approve(Some(settings.clone()))))
+                                    .content("Replace settings on login"),
+                            )
+                        } else {
+                            (
+                                Button::new()
+                                    .is_enabled(can_approve)
+                                    .on_click(send(Action::Approve(None)))
+                                    .content("Approve dotfiles sync"),
+                                Button::new()
+                                    .is_enabled(self.approved.is_some())
+                                    .on_click(send(Action::Disable))
+                                    .automation_name("Disable dotfiles sync")
+                                    .content("Disable sync"),
+                            )
+                        }),
                 ),
             ]);
         }
@@ -815,7 +849,7 @@ impl TerminalApp {
     ) {
         if matches!(
             action,
-            Action::Approve | Action::Disable | Action::PinVersion(_) | Action::Rollout(_)
+            Action::Approve(_) | Action::Disable | Action::PinVersion(_) | Action::Rollout(_)
         ) && matches!(self.tabs.get(id).map(|tab| &tab.page), Some(Page::NewProfile(draft)) if draft.one_time_setup())
         {
             return;
@@ -827,6 +861,9 @@ impl TerminalApp {
             return self.login_shell_checked(id, target, &ticket, result);
         }
         if let Action::ReviewConnected(target) = action {
+            if let Some(Page::NewProfile(draft)) = self.tabs.get_mut(id).map(|tab| &mut tab.page) {
+                draft.dotfiles.replacement = None;
+            }
             return self.start_connected_review(id, target, ctx);
         }
         if let Action::Prepare(_, Starter::Review(target)) = &action
@@ -949,9 +986,12 @@ impl TerminalApp {
                     }
                 };
             }
-            Action::Approve => {
-                if draft.dotfiles.lookup.is_some()
-                    || draft.dotfiles.checking.is_some()
+            Action::CancelReplacement => draft.dotfiles.replacement = None,
+            Action::Approve(confirmation) => {
+                if !active
+                    || !draft.dotfiles.expanded
+                    || !draft.dotfiles.can_open_setup()
+                    || (draft.dotfiles.integration && self.command_reference.reviewing_dotfiles(id))
                     || !draft.dotfiles.preview.can_approve()
                 {
                     return;
@@ -974,6 +1014,9 @@ impl TerminalApp {
                         return;
                     }
                 };
+                if !draft.dotfiles.confirm_sync(&settings, confirmation) {
+                    return;
+                }
                 let request = Arc::new(());
                 let snapshot_version = draft.dotfiles.snapshot_digest(base).map(str::to_owned);
                 let preview_version = draft.dotfiles.preview.digest();
@@ -1126,6 +1169,7 @@ impl TerminalApp {
                 draft.dotfiles.expanded = expanded;
                 if !expanded {
                     draft.dotfiles.login_shell = Default::default();
+                    draft.dotfiles.replacement = None;
                     draft.dotfiles.review_after_lookup = None;
                     if draft.one_time_setup() {
                         draft.dotfiles.checking = None;
@@ -1144,6 +1188,7 @@ impl TerminalApp {
                 if *target != text {
                     *target = text;
                     editor.login_shell = Default::default();
+                    editor.replacement = None;
                     editor.review_after_lookup = None;
                     if editor
                         .issue
@@ -1173,6 +1218,7 @@ impl TerminalApp {
             Action::PinVersion(pin) => {
                 if draft.dotfiles.pin_version != pin {
                     draft.dotfiles.pin_version = pin;
+                    draft.dotfiles.replacement = None;
                     draft.dotfiles.review_after_lookup = None;
                     draft.dotfiles.checking = None;
                     draft.dotfiles.error = None;

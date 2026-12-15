@@ -2811,6 +2811,21 @@ async fn history_shell_setup(script: &str) {
     let shell = DotfileShell::Bash;
     let mut expected = DotfileBundle::shell_integration(shell).unwrap();
     let starter = expected.content_version(shell).unwrap();
+    // Both setup paths start with managed fragments but missing startup
+    // hooks. Installing the starter must preserve the existing settings.
+    fs::write(remote.path().join("posix-rename-version"), "1").unwrap();
+    let store = remote.path().join(".config/w11term/dotfiles");
+    let hook = expected.bash.take().unwrap();
+    expected.environment = Some("export KEEP_ENV=1\n".into());
+    expected.bash = Some("PS1='keep> '\n".into());
+    let previous = expected.content_version(shell).unwrap();
+    let old = store.join(format!("bash-{previous}"));
+    fs::create_dir_all(&old).unwrap();
+    let [environment, prompt] = expected.normalized_fragments(shell).unwrap();
+    fs::write(old.join("environment.sh"), environment).unwrap();
+    fs::write(old.join("prompt.sh"), &prompt).unwrap();
+    fs::write(store.join("bash-current"), format!("{previous}\n")).unwrap();
+    expected.bash = Some(format!("{prompt}{hook}"));
     if review_tools {
         fs::write(
             remote.path().join("login-shell-response"),
@@ -2818,21 +2833,6 @@ async fn history_shell_setup(script: &str) {
         )
         .unwrap();
         super::utilities::probe_response(remote.path(), "aarch64", "/", "/usr/bin");
-        // An active version exists but its startup hooks are missing. The
-        // starter must keep both fragments and propose the missing hooks.
-        fs::write(remote.path().join("posix-rename-version"), "1").unwrap();
-        let store = remote.path().join(".config/w11term/dotfiles");
-        let hook = expected.bash.take().unwrap();
-        expected.environment = Some("export KEEP_ENV=1\n".into());
-        expected.bash = Some("PS1='keep> '\n".into());
-        let id = expected.content_version(shell).unwrap();
-        let old = store.join(format!("bash-{id}"));
-        fs::create_dir_all(&old).unwrap();
-        let [environment, prompt] = expected.normalized_fragments(shell).unwrap();
-        fs::write(old.join("environment.sh"), environment).unwrap();
-        fs::write(old.join("prompt.sh"), &prompt).unwrap();
-        fs::write(store.join("bash-current"), format!("{id}\n")).unwrap();
-        expected.bash = Some(format!("{prompt}{hook}"));
         // Only the fresh shell will have the output gates armed by the UI test.
         let live_prompt = "\x1b]133;A\x07keep> \x1b]133;B\x07";
         fs::write(remote.path().join("deferred-output.vt"), live_prompt).unwrap();
@@ -2846,7 +2846,7 @@ async fn history_shell_setup(script: &str) {
             format!("\x1b]133;D;0\x07{live_prompt}"),
         )
         .unwrap();
-    } else if script == "command-history-setup-ui.ps1" {
+    } else {
         fs::write(remote.path().join("hold-shell-output"), []).unwrap();
         fs::write(
             remote.path().join("copy-history.vt"),
@@ -2879,7 +2879,6 @@ async fn history_shell_setup(script: &str) {
         let startup = fs::read_to_string(remote.path().join(path)).unwrap();
         assert!(startup.contains("bash-current"), "missing hook in {path}");
     }
-    let store = remote.path().join(".config/w11term/dotfiles");
     let active = fs::read_to_string(store.join("bash-current")).unwrap();
     let id = active.strip_suffix('\n').unwrap();
     assert!(id.len() == 64 && id.bytes().all(|byte| byte.is_ascii_hexdigit()));
@@ -2890,6 +2889,8 @@ async fn history_shell_setup(script: &str) {
     let bundle = DotfileBundle::load(&local).unwrap();
     assert_eq!(bundle, DotfileBundle::shell_integration(shell).unwrap());
     expected.verify_version(shell, id).unwrap();
+    let saved = DotfileBundle::load(&state.path().join("Installed Bash bundle.json")).unwrap();
+    saved.verify_version(shell, id).unwrap();
     let [environment, prompt] = expected.normalized_fragments(shell).unwrap();
     let version = store.join(format!("bash-{id}"));
     assert_eq!(

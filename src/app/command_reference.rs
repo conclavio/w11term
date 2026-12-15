@@ -272,11 +272,15 @@ impl Panel {
         self.subpanel_open() || self.draft.is_some()
     }
 
-    pub(super) fn reviewing_setup(&self, id: TabId) -> bool {
+    pub(super) fn reviewing_dotfiles(&self, id: TabId) -> bool {
         self.dotfiles
             .as_ref()
             .and_then(dotfiles::Installer::draft_target)
             .is_some_and(|(_, draft)| draft.id == id)
+    }
+
+    pub(super) fn reviewing_setup(&self, id: TabId) -> bool {
+        self.reviewing_dotfiles(id)
             || self
                 .tool_install
                 .as_ref()
