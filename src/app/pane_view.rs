@@ -1134,12 +1134,7 @@ impl TerminalApp {
         Ok(tab_id)
     }
 
-    pub(super) fn control_restore_pane_layout(
-        &mut self,
-        pane: u64,
-        direction: LayoutDirection,
-        revision: u64,
-    ) -> anyhow::Result<serde_json::Value> {
+    fn reviewed_layout_tab(&self, pane: u64, revision: u64) -> anyhow::Result<TabId> {
         let tab_id = self.control_layout_tab(pane)?;
         // Compare and apply in one UI dispatch. A retry of a successful undo
         // must fail even when a second, older undo is still available.
@@ -1147,6 +1142,47 @@ impl TerminalApp {
             self.tabs.layout_revision(tab_id) == Some(revision),
             "The layout revision has changed. Read get-tab-layout again"
         );
+        Ok(tab_id)
+    }
+
+    pub(super) fn control_apply_workspace_layout(
+        &mut self,
+        pane: u64,
+        revision: u64,
+        name: &str,
+        tab_index: usize,
+        dividers: &w11term::tabs::SavedDividers,
+    ) -> anyhow::Result<serde_json::Value> {
+        let tab_id = self.reviewed_layout_tab(pane, revision)?;
+        let template = self
+            .tabs
+            .pane_balance()
+            .and_then(|target| target.bind_dividers(dividers))
+            .context("The live and saved split tabs must have the same number of panes")?;
+        let plan = self.measure_template(&template).context(
+            "Wait for the panes to be measured or enlarge the window to fit the saved layout",
+        )?;
+        let changed = !template.unchanged();
+        if changed {
+            anyhow::ensure!(
+                self.apply_pane_plan(plan),
+                "The split is no longer available"
+            );
+        }
+        Ok(serde_json::json!({
+            "window_id": self.registry.window_id(), "tab_id": tab_id,
+            "pane": pane, "name": name, "tab_index": tab_index, "changed": changed,
+            "layout_revision": self.tabs.layout_revision(tab_id),
+        }))
+    }
+
+    pub(super) fn control_restore_pane_layout(
+        &mut self,
+        pane: u64,
+        direction: LayoutDirection,
+        revision: u64,
+    ) -> anyhow::Result<serde_json::Value> {
+        let tab_id = self.reviewed_layout_tab(pane, revision)?;
         let action = match direction {
             LayoutDirection::Undo => "undo",
             LayoutDirection::Redo => "redo",

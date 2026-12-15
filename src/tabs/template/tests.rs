@@ -74,6 +74,19 @@ fn template_uses_live_traversal_order_preserves_focus_and_is_one_exact_undo_step
         split(Axis::Columns, 0.27, leaf(9), leaf(10)),
     );
     assert_eq!(offer.saved_template(&other).unwrap(), template);
+    let dividers = SavedDividers::from_saved(&other).unwrap();
+    assert_eq!(SavedDividers::from_saved(&saved).unwrap(), dividers);
+    let debug = format!("{dividers:?}");
+    for private in [
+        "echo unrelated",
+        "another profile",
+        "missing profile",
+        "saved label",
+        "example.invalid",
+        "someone",
+    ] {
+        assert!(!debug.contains(private));
+    }
     tabs.select(b);
     assert!(tabs.balance_panes(template.measure(9.0, roomy).unwrap()));
     assert_eq!(tabs.active_layout(), Some(template.layout()));
@@ -92,6 +105,57 @@ fn template_uses_live_traversal_order_preserves_focus_and_is_one_exact_undo_step
     assert!(tabs.balance_panes(undo.measure(9.0, roomy).unwrap()));
     assert_eq!(tabs.active_layout(), Some(&original));
     assert!(tabs.pane_restore(LayoutDirection::Undo).is_none());
+}
+
+#[test]
+fn dispatch_snapshot_can_rebind_only_to_the_same_pane_count() {
+    fn assert_dispatch<T: Send + 'static>() {}
+    assert_dispatch::<SavedDividers>();
+    let saved = SavedDividers::from_saved(&split(
+        Axis::Rows,
+        0.4,
+        split(Axis::Columns, 0.3, leaf(8), leaf(12)),
+        leaf(2),
+    ))
+    .unwrap();
+    let mut tabs = Tabs::default();
+    for _ in 0..2 {
+        let first = tabs.insert(());
+        let last = tabs.split(first, (), Axis::Columns).unwrap();
+        assert!(tabs.pane_balance().unwrap().bind_dividers(&saved).is_none());
+        let middle = tabs.split(first, (), Axis::Rows).unwrap();
+        let template = tabs.pane_balance().unwrap().bind_dividers(&saved).unwrap();
+        assert_eq!(template.layout().leaves(), [first, middle, last]);
+        assert!(tabs.balance_panes(template.measure(6.0, roomy).unwrap()));
+        assert!(
+            tabs.pane_balance()
+                .unwrap()
+                .bind_dividers(&saved)
+                .unwrap()
+                .unchanged()
+        );
+        tabs.split(middle, (), Axis::Columns).unwrap();
+        assert!(tabs.pane_balance().unwrap().bind_dividers(&saved).is_none());
+    }
+}
+
+#[test]
+fn snapshot_limits_pane_count_even_in_a_shallow_tree() {
+    fn balanced(start: u64, count: usize) -> SavedLayout {
+        if count == 1 {
+            return leaf(start);
+        }
+        let left = count / 2;
+        split(
+            Axis::Rows,
+            0.5,
+            balanced(start, left),
+            balanced(start + left as u64, count - left),
+        )
+    }
+    assert!(SavedDividers::from_saved(&leaf(1)).is_none());
+    assert!(SavedDividers::from_saved(&balanced(1, MAX_WORKSPACE_PANES)).is_some());
+    assert!(SavedDividers::from_saved(&balanced(1, MAX_WORKSPACE_PANES + 1)).is_none());
 }
 
 #[test]

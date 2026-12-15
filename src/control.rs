@@ -739,6 +739,12 @@ pub enum Request {
         pane: u64,
         layout: PaneArrangement,
     },
+    ApplyWorkspaceLayout {
+        pane: u64,
+        layout_revision: u64,
+        name: String,
+        tab_index: usize,
+    },
     UndoPaneLayout {
         pane: u64,
         layout_revision: u64,
@@ -1478,6 +1484,14 @@ pub enum UiRequest {
         layout: PaneArrangement,
         reply: oneshot::Sender<Result<Value, String>>,
     },
+    ApplyWorkspaceLayout {
+        pane: u64,
+        layout_revision: u64,
+        name: String,
+        tab_index: usize,
+        dividers: crate::tabs::SavedDividers,
+        reply: oneshot::Sender<Result<Value, String>>,
+    },
     RestorePaneLayout {
         pane: u64,
         layout_revision: u64,
@@ -1522,6 +1536,7 @@ impl UiRequest {
             | Self::MoveTab { reply, .. }
             | Self::SelectPaneView { reply, .. }
             | Self::ArrangePanes { reply, .. }
+            | Self::ApplyWorkspaceLayout { reply, .. }
             | Self::RestorePaneLayout { reply, .. }
             | Self::GetTabLayout { reply, .. }
             | Self::RenameWindow { reply, .. }
@@ -1609,6 +1624,7 @@ impl UiRequest {
             | Self::MoveTab { pane, .. }
             | Self::SelectPaneView { pane, .. }
             | Self::ArrangePanes { pane, .. }
+            | Self::ApplyWorkspaceLayout { pane, .. }
             | Self::RestorePaneLayout { pane, .. }
             | Self::GetTabLayout { pane, .. }
             | Self::LocalForward { pane, .. }
@@ -1637,6 +1653,7 @@ impl UiRequest {
             | Self::MoveTab { reply, .. }
             | Self::SelectPaneView { reply, .. }
             | Self::ArrangePanes { reply, .. }
+            | Self::ApplyWorkspaceLayout { reply, .. }
             | Self::RestorePaneLayout { reply, .. }
             | Self::GetTabLayout { reply, .. }
             | Self::SshHealthHistory { reply, .. }
@@ -1823,6 +1840,53 @@ impl Registry {
         tokio::time::timeout(TIMEOUT, response)
             .await
             .context("pane selection timed out; use list to check visibility")?
+            .context("GUI is closed")?
+            .map_err(anyhow::Error::msg)
+    }
+
+    async fn apply_workspace_layout(
+        &self,
+        pane: u64,
+        layout_revision: u64,
+        name: String,
+        tab_index: usize,
+    ) -> Result<Value> {
+        ensure!(pane > 0, "pane ID must be positive");
+        ensure!(layout_revision > 0, "layout revision must be positive");
+        ensure!(
+            tab_index < crate::workspace::MAX_WORKSPACE_TABS,
+            "invalid saved tab index"
+        );
+        crate::workspace::validate_name(&name)?;
+
+        // The blocking task only reads the catalog. If the caller times out
+        // while it is reading, no edit is posted to the owning window.
+        let (name, dividers) = tokio::task::spawn_blocking(move || -> Result<_> {
+            let saved = crate::workspace::WorkspaceStore::open()?.entry(&name)?;
+            let tab = saved
+                .layout
+                .tabs
+                .get(tab_index)
+                .with_context(|| format!("No saved tab at index {tab_index}"))?;
+            let dividers = crate::tabs::SavedDividers::from_saved(&tab.layout)
+                .context("Choose a saved split tab with the same number of panes")?;
+            Ok((name, dividers))
+        })
+        .await??;
+        let (reply, response) = oneshot::channel();
+        self.post_pane_request(
+            pane,
+            UiRequest::ApplyWorkspaceLayout {
+                pane,
+                layout_revision,
+                name,
+                tab_index,
+                dividers,
+                reply,
+            },
+        );
+        response
+            .await
             .context("GUI is closed")?
             .map_err(anyhow::Error::msg)
     }
@@ -2083,6 +2147,17 @@ impl Registry {
                     .context("GUI is closed")?
                     .map_err(anyhow::Error::msg)
             }
+            Request::ApplyWorkspaceLayout {
+                pane,
+                layout_revision,
+                name,
+                tab_index,
+            } => tokio::time::timeout(
+                TIMEOUT,
+                self.apply_workspace_layout(pane, layout_revision, name, tab_index),
+            )
+            .await
+            .context("apply-workspace-layout timed out. Use get-tab-layout to check the result")?,
             Request::ArrangePanes { pane, layout } => {
                 ensure!(pane > 0, "pane ID must be positive");
                 let (reply, response) = oneshot::channel();

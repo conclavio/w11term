@@ -167,6 +167,7 @@ fn parse_invocation(args: impl IntoIterator<Item = String>) -> Result<Invocation
             | "arrange-panes"
             | "undo-pane-layout"
             | "redo-pane-layout"
+            | "apply-workspace-layout"
             | "resize-split"
             | "list-commands"
             | "find-command-output"
@@ -217,7 +218,10 @@ fn parse_invocation(args: impl IntoIterator<Item = String>) -> Result<Invocation
                 );
                 if matches!(
                     arg.as_str(),
-                    "arrange-panes" | "undo-pane-layout" | "redo-pane-layout"
+                    "arrange-panes"
+                        | "undo-pane-layout"
+                        | "redo-pane-layout"
+                        | "apply-workspace-layout"
                 ) {
                     ensure!(!repeated_pid, "specify --pid only once");
                 }
@@ -1741,6 +1745,75 @@ mod tests {
             "get-tab-layout --pane 42 --layout rows",
         ] {
             assert!(parse_line(invalid).is_err(), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn saved_layout_requires_a_pane_revision_workspace_and_zero_based_tab() {
+        let usage = "w11term-cli [--pid PID] apply-workspace-layout --pane ID --layout-revision N --name NAME --tab-index INDEX";
+        assert!(automation::HELP.lines().any(|line| line == usage));
+        let verb = "apply-workspace-layout";
+        let args = [
+            "--pid",
+            "3",
+            "--pane",
+            "42",
+            verb,
+            "--name",
+            "Fleet Ops",
+            "--tab-index",
+            "0",
+            "--layout-revision",
+            "17",
+        ];
+        let (pid, request) = parse(args.map(str::to_owned)).unwrap();
+        assert_eq!(pid, Some(3));
+        assert_eq!(
+            serde_json::to_value(request).unwrap(),
+            serde_json::json!({
+                "verb":verb,"pane":42,"layout_revision":17,"name":"Fleet Ops","tab_index":0
+            })
+        );
+        for invalid in ["", "   ", " Ops", "Ops ", "Ops\n", "--skip-ssh-commands"] {
+            let mut bad = args;
+            bad[6] = invalid;
+            assert!(parse(bad.map(str::to_owned)).is_err(), "{invalid:?}");
+        }
+        let parse_line = |command: &str| parse(command.split_whitespace().map(str::to_owned));
+        let limit = w11term::workspace::MAX_WORKSPACE_TABS;
+        let live = format!("{verb} --pane 42 --layout-revision 17");
+        let full = format!("{live} --name Fleet --tab-index 0");
+        let (_, last) =
+            parse_line(&format!("{live} --tab-index {} --name Fleet", limit - 1)).unwrap();
+        assert!(
+            matches!(last, Request::ApplyWorkspaceLayout { tab_index, .. } if tab_index == limit - 1)
+        );
+        for invalid in [
+            format!("{verb} --pane 42 --name Fleet --tab-index 0"),
+            format!("{verb} --layout-revision 17 --name Fleet --tab-index 0"),
+            format!("{live} --tab-index 0"),
+            format!("{live} --name Fleet"),
+            format!("{live} --name Fleet --tab-index"),
+            format!("{live} --name Fleet --tab-index {limit}"),
+            format!("{live} --name Fleet --tab-index -1"),
+            format!("{live} --name Fleet --tab-index abc"),
+            format!("{full} --tab-index 1"),
+            format!("{full} --name Another"),
+            format!("{full} --pane 42"),
+            format!("{full} --layout-revision 18"),
+            format!("--pane 42 {full}"),
+            format!("--pid 0 {full}"),
+            format!("--pid 3 --pid 4 {full}"),
+            format!("--pid 3 {full} --pid 4"),
+            full.replace("--pane 42", "--pane 0"),
+            full.replace("--layout-revision 17", "--layout-revision 0"),
+            format!("{full} --layout grid"),
+            format!("{full} --activate"),
+            format!("{full} --skip-ssh-commands"),
+            format!("{full} --window 2"),
+            format!("{full} trailing"),
+        ] {
+            assert!(parse_line(&invalid).is_err(), "{invalid}");
         }
     }
 

@@ -321,6 +321,17 @@ The `layout` array starts at index 0. A node of kind `pane` contains a live pane
 
 Direct pipe clients can send `{"verb":"get-tab-layout","pane":42}`.
 
+Use `apply-workspace-layout --pane ID --layout-revision N --name NAME --tab-index INDEX` to arrange the running panes like a saved tab. The saved tab index is required and starts at 0, just as in `get-workspace`. The live and saved tabs must both be splits with the same number of panes. The live tab must be selected, unzoomed and large enough to fit the saved divider proportions. Its window can stay in the background.
+
+```powershell
+$tab = (& $ctl --pid 12345 get-tab-layout --pane 42 | ConvertFrom-Json).result
+& $ctl --pid 12345 apply-workspace-layout --pane 42 --layout-revision $tab.layout_revision --name Desk --tab-index 1
+```
+
+Direct pipe clients can send `{"verb":"apply-workspace-layout","pane":42,"layout_revision":18,"name":"Desk","tab_index":1}`. The reply includes `pane`, `window_id`, `tab_id`, `name`, `tab_index`, `changed` and the resulting `layout_revision`.
+
+The revision guards the live tab. The command reads the named workspace from disk at request time. It copies only the split directions and ratios, filling the left or upper branch first in live pane order. It keeps the focused shell and never starts sessions, runs startup commands or edits the workspace. Applying an identical layout with a current revision returns `changed: false` and preserves undo and redo history. A successful change takes one undo step.
+
 Use `undo-pane-layout` or `redo-pane-layout` to step through the same 32 edits as **Pane layout → Arrange panes**. Both take the pane ID and the `layout_revision` from the tab you just inspected. For example, this restores the previous layout only if the tab still has the same revision.
 
 ```powershell

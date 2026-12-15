@@ -1889,6 +1889,53 @@ mod tests {
     }
 
     #[test]
+    fn applying_saved_dividers_requires_an_explicit_tab_and_never_launches_or_activates() {
+        let wire = json!({"verb":"apply-workspace-layout","pane":5,"layout_revision":12,"name":"Desk","tab_index":0});
+        let request: Request = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(serde_json::to_value(request).unwrap(), wire);
+        for field in ["pane", "layout_revision", "name", "tab_index"] {
+            let mut missing = wire.clone();
+            missing.as_object_mut().unwrap().remove(field);
+            assert!(
+                serde_json::from_value::<Request>(missing).is_err(),
+                "{field}"
+            );
+        }
+        for field in ["activate", "skip_ssh_commands", "new_window"] {
+            let mut extra = wire.clone();
+            extra[field] = json!(true);
+            assert!(serde_json::from_value::<Request>(extra).is_err(), "{field}");
+        }
+    }
+
+    #[tokio::test]
+    async fn invalid_workspace_layout_selectors_fail_before_loading_the_catalog() {
+        let source = Registry::default();
+        source.set_ui(|_| panic!("invalid edit reached the window"));
+        for (pane, layout_revision, name, tab_index, message) in [
+            (0, 9, "Desk", 0, "pane ID"),
+            (2, 0, "Desk", 0, "revision"),
+            (
+                2,
+                9,
+                "Desk",
+                crate::workspace::MAX_WORKSPACE_TABS,
+                "tab index",
+            ),
+            (2, 9, " Desk", 0, "workspace name"),
+        ] {
+            let request = Request::ApplyWorkspaceLayout {
+                pane,
+                layout_revision,
+                name: name.into(),
+                tab_index,
+            };
+            let error = source.execute(request, capture()).await.unwrap_err();
+            assert!(error.to_string().contains(message), "{error:#}");
+        }
+    }
+
+    #[test]
     fn layout_history_requests_require_a_revision_and_cannot_activate() {
         for verb in ["undo-pane-layout", "redo-pane-layout"] {
             let value = json!({"verb":verb, "pane":5, "layout_revision":u64::MAX});

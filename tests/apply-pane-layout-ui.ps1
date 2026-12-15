@@ -44,6 +44,26 @@ function Find-Template {
     }
 }
 function Get-Split { Control @('get-tab-layout','--pane',"$ssh") }
+function Assert-SameSplit($Expected, [string]$Reason) {
+    $current = Get-Split
+    if ($current.layout_revision -ne $Expected.layout_revision -or $current.focused_pane -ne $right -or
+        !$current.selected -or $current.zoomed -or $current.can_undo -ne $Expected.can_undo -or
+        $current.can_redo -ne $Expected.can_redo -or
+        ($current.layout | ConvertTo-Json -Compress) -cne ($Expected.layout | ConvertTo-Json -Compress)) {
+        throw "$Reason changed the layout, focus or history"
+    }
+}
+function Invoke-SavedLayout($Prior, [bool]$Changed) {
+    $reply = Control @('apply-workspace-layout','--pane',"$mid",'--layout-revision',"$($Prior.layout_revision)",
+        '--name','Benchlight','--tab-index','1')
+    if ($reply.pane -ne $mid -or $reply.window_id -ne $Prior.window_id -or $reply.tab_id -ne $Prior.tab_id -or
+        $reply.name -cne 'Benchlight' -or $reply.tab_index -ne 1 -or $reply.changed -isnot [bool] -or
+        $reply.changed -ne $Changed -or $reply.layout_revision -le 0 -or
+        ($reply.layout_revision -ne $Prior.layout_revision) -ne $Changed) {
+        throw "Unexpected saved layout reply: $($reply | ConvertTo-Json -Compress)"
+    }
+    $reply.layout_revision
+}
 function Get-LivePanes {
     $p = @((Control @('list')).sessions | Sort-Object id)
     if ($p.Count -eq 3 -and ($p.id -join ',') -eq "$ssh,$mid,$right" -and $p[2].active -and
@@ -130,6 +150,37 @@ try {
     $restored = Get-Split
     if (!$restored.can_redo -or ($restored.layout | ConvertTo-Json -Compress) -cne $tree) {
         throw 'Undo did not restore the original dividers in a single step'
+    }
+
+    # Target a nonfocused pane. The first saved tab has only one leaf.
+    $wrong = & $Cli --pid $app.Id apply-workspace-layout --pane $mid --layout-revision $restored.layout_revision --name Benchlight --tab-index 0 | ConvertFrom-Json
+    if ($LASTEXITCODE -eq 0 -or $wrong.ok -or !$wrong.error) { throw 'Accepted a saved tab with a different pane count' }
+    Assert-SameSplit $restored 'A mismatched tab'
+
+    $revision = Invoke-SavedLayout $restored $true
+    Assert-LivePanes
+    $applied = Get-Split
+    if (!$applied.selected -or $applied.zoomed -or $applied.focused_pane -ne $right -or !$applied.can_undo -or
+        $applied.can_redo -or $applied.layout_revision -ne $revision -or
+        ($applied.layout | ConvertTo-Json -Compress) -cne ($tab.layout | ConvertTo-Json -Compress)) {
+        throw 'The control command did not reproduce the exact picker layout, order and focus'
+    }
+    # Alternate has the right pane count but a different outer ratio. A stale
+    # command must not apply it, even though it would fit the same live tab.
+    $stale = & $Cli --pid $app.Id apply-workspace-layout --pane $mid --layout-revision $restored.layout_revision --name Alternate --tab-index 1 | ConvertFrom-Json
+    if ($LASTEXITCODE -eq 0 -or $stale.ok -or $stale.error -notlike '*revision*') { throw 'Expected stale layout revision rejection' }
+    Assert-SameSplit $applied 'A stale request'
+    $latest = Invoke-SavedLayout $applied $false
+    Assert-SameSplit $applied 'Reapplying the same saved layout'
+    if ((Shell-Identity $mid midCli) -cne $firstPid -or (Shell-Identity $right rightCli) -cne $secondPid) {
+        throw 'The control command replaced a live PowerShell process'
+    }
+    $undo = Control @('undo-pane-layout','--pane',"$mid",'--layout-revision',"$latest")
+    Assert-LivePanes -Original
+    $final = Get-Split
+    if ($final.layout_revision -ne $undo.layout_revision -or $final.layout_revision -eq $latest -or
+        !$final.can_redo -or $final.focused_pane -ne $right -or ($final.layout | ConvertTo-Json -Compress) -cne $tree) {
+        throw 'Undo of the control command did not restore the original layout in one step'
     }
     Send-Bytes $ssh ([Environment]::NewLine + 'layout-undone')
     $null = Control @('wait-for-text','--pane',"$ssh",'--timeout','15','layout-undone')
