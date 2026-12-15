@@ -143,6 +143,7 @@ function Assert-ToolBundleRows {
         [ordered]@{
             'Built-in Linux tool bundle' = [System.Windows.Automation.ControlType]::ComboBox
             'Use Linux essentials' = $button
+            'Built-in tool options' = $button
         }
     )
     $observed = @{ last = 'Waiting for SSH tools' }
@@ -207,7 +208,7 @@ function Set-DotfileFragment([string]$Name, [string]$Text) {
     $field.GetCurrentPattern($value).SetValue($Text.Replace("`n", "`r"))
     $null = Wait-Until "the multiline dotfile fragment '$Name' is retained" { (Dotfile-Fragment $Name) -ceq $Text }
 }
-function Get-DotfileMenuAction([string]$TriggerName, [string]$ItemName) {
+function Get-BundleMenuAction([string]$TriggerName, [string]$ItemName) {
     $search = @{ scroll = $null; attemptedReveal = $false }
     Get-NativeMenuAction $TriggerName $ItemName -VisibleItem -Reveal {
         try {
@@ -233,7 +234,7 @@ function Get-DotfileMenuAction([string]$TriggerName, [string]$ItemName) {
 }
 function Import-ShellFragment([string]$Destination, [string]$Source) {
     $import = 'Import shell fragment'
-    Invoke-Button (Get-DotfileMenuAction $import $Destination)
+    Invoke-Button (Get-BundleMenuAction $import $Destination)
     $title = 'Choose a shell fragment file'
     $dialog = Wait-OwnedDialog $title
     if ($Source) {
@@ -249,7 +250,7 @@ function Import-ShellFragment([string]$Destination, [string]$Source) {
     }
 }
 function Add-ShellSetup([string]$Mode) {
-    Invoke-Button (Get-DotfileMenuAction 'Add shell setup' $Mode)
+    Invoke-Button (Get-BundleMenuAction 'Add shell setup' $Mode)
 }
 function Save-DotfilesBundle([string]$Action, [string]$Path) {
     Invoke-Button (Wait-ProfileControl $Action $button)
@@ -551,9 +552,10 @@ try {
     }
 
     Select-ToolPreset 'Custom tools'
-    $null = Wait-Until 'empty selection cannot start a download' {
+    $null = Wait-Until 'empty selection disables the download and preset options' {
         $use = Find-Element 'Use selected tools' $button
-        $use -and !$use.Current.IsEnabled
+        $options = Find-Element 'Built-in tool options' $button
+        $use -and !$use.Current.IsEnabled -and $options -and !$options.Current.IsEnabled
     }
     foreach ($tool in @('rg','jq','mdd')) {
         $check = Tool-Check $tool
@@ -561,8 +563,9 @@ try {
         $check.Toggle()
         $null = Wait-Until "tool '$tool' selected" { (Tool-Check $tool).Current.ToggleState -eq 'On' }
     }
-    $null = Wait-Until 'three-tool selection enables the download' {
-        (Find-Element 'Use selected tools' $button).Current.IsEnabled
+    $null = Wait-Until 'three-tool selection enables the download and preset options' {
+        (Find-Element 'Use selected tools' $button).Current.IsEnabled -and
+            (Find-Element 'Built-in tool options' $button).Current.IsEnabled
     }
     if (![FixtureDialog]::SameFile($toolBundle, (Find-Element 'Tool bundle manifest' $edit).GetCurrentPattern($value).Current.Value)) {
         throw 'Toggling the catalog selection prematurely changed the manifest'
@@ -619,6 +622,54 @@ try {
             if ((Tool-Check $tool).Current.ToggleState -ne 'On') { throw "Reopened profile lost $tool" }
         }
         if ((Tool-Check 'netwatch').Current.ToggleState -ne 'Off') { throw 'Reopened profile selected an omitted tool' }
+    } else {
+        $select = Get-BundleMenuAction 'Built-in tool options' 'Select manifest only'
+        $null = Wait-Until 'both architecture-specific downloads are offered' {
+            (Find-Element 'Download Linux x86-64 only' $menu -Visible) -and
+                (Find-Element 'Download Linux ARM64 only' $menu -Visible)
+        }
+        Invoke-Button $select
+        $selectedManifest = Wait-Until 'custom manifest selected without approval' {
+            $path = (Find-Element 'Tool bundle manifest' $edit).GetCurrentPattern($value).Current.Value
+            $approve = Find-Element 'Approve tool sync' $button
+            if ($approve -and !$approve.Current.IsEnabled -and [IO.File]::Exists($path) -and
+                ![FixtureDialog]::SameFile($toolBundle, $path)) { $path }
+        }
+        $starter = [IO.File]::ReadAllText($selectedManifest) | ConvertFrom-Json
+        if (($starter.tools.name -join ',') -cne 'rg,jq,mdd') {
+            throw 'Manifest-only selection did not preserve the chosen commands'
+        }
+        foreach ($tool in $starter.tools) {
+            if (($tool.builds.architecture -join ',') -cne 'x86_64,aarch64') {
+                throw "Manifest-only selection omitted a build for $($tool.name)"
+            }
+        }
+        $cacheDirectory = Join-Path $env:W11TERM_DATA_DIR 'tools/cache/v1'
+        if ([IO.Directory]::Exists($cacheDirectory) -and [IO.Directory]::GetFiles($cacheDirectory).Count) {
+            throw 'Manifest-only selection cached a Linux build'
+        }
+        if ((Read-SavedFixtureProfile).tool_bundle) {
+            throw 'Manifest-only selection authorized tool sync'
+        }
+
+        # A whitespace-only change preserves valid JSON but breaks the exact-byte pin.
+        $digest = File-Sha256 $selectedManifest
+        $managed = Join-Path $env:W11TERM_DATA_DIR "tools/bundles/$digest/linux-tools-jq,mdd,rg.json"
+        if (![FixtureDialog]::SameFile($managed, $selectedManifest)) {
+            throw 'The selected manifest is not the expected digest-addressed custom bundle'
+        }
+        $original = [IO.File]::ReadAllBytes($managed)
+        try {
+            [IO.File]::AppendAllText($managed, ' ')
+            Click 'Review tool bundle'
+            $null = Wait-Until 'local review rejects a changed built-in manifest' {
+                $approve = Find-Element 'Approve tool sync' $button
+                $approve -and !$approve.Current.IsEnabled -and
+                    (Find-Element 'The built-in manifest changed. Select the preset again.')
+            }
+        } finally {
+            [IO.File]::WriteAllBytes($managed, $original)
+        }
     }
 
     Click 'Create bundle from local tools'

@@ -7,11 +7,12 @@ use std::path::PathBuf;
 use w11term::{
     options::{ToolPath, ToolSync},
     sftp::{
-        DotfileShell, ToolBundlePreset, UtilityArchitecture, UtilityBundle, UtilityTool,
-        builtin_tool_names, prepare_builtin_tool_bundle,
+        BuiltinPreparation, DotfileShell, ToolBundlePreset, UtilityArchitecture, UtilityBundle,
+        UtilityTool, builtin_tool_names, prepare_builtin_selection,
     },
 };
 
+mod builtins;
 mod connected;
 pub(super) use connected::ConnectedReview;
 mod local_bundle;
@@ -46,8 +47,9 @@ pub enum Action {
     Picked(Arc<()>, Result<Option<String>, String>),
     Preset(Option<usize>),
     Tool(&'static str, bool),
-    Starter,
-    StarterFinished(Arc<()>, Result<String, String>),
+    Starter(ToolBundlePreset, BuiltinPreparation),
+    CancelStarter(Arc<()>),
+    StarterFinished(Arc<()>, Result<(String, String), String>),
     Local(local_bundle::Action),
     Review,
     ReviewConnected(ToolPane),
@@ -78,7 +80,8 @@ pub(super) struct Editor {
     reviewed: Option<Arc<ReviewedBundle>>,
     work: Option<Arc<()>>,
     preset: ToolBundlePreset,
-    starter: Option<(Arc<()>, ComponentTask)>,
+    starter: Option<builtins::Pending>,
+    prepared: Option<(PathBuf, String)>,
     local: Option<local_bundle::Editor>,
     feedback: Option<String>,
     issue: Option<Issue>,
@@ -318,8 +321,8 @@ impl Editor {
             .approved
             .as_ref()
             .filter(|settings| self.agrees(settings, draft, base));
-        let status = if self.starter.is_some() {
-            "Preparing verified Linux builds for x86-64 and ARM64…".into()
+        let status = if let Some(starter) = &self.starter {
+            starter.status()
         } else if let Some(feedback) = &self.feedback {
             feedback.clone()
         } else if let Some(review) = reviewed {
@@ -415,8 +418,8 @@ impl Editor {
             KeyedView::new(
                 "builtin",
                 Grid::new()
-                    .columns([GridLength::STAR, GridLength::Auto])
-                    .column_spacing(8.0)
+                    .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
+                    .column_spacing(4.0)
                     .children((
                         ComboBox::new()
                             .min_width(0.0)
@@ -436,13 +439,28 @@ impl Editor {
                                     && self.lookup.is_none()
                                     && custom.is_none_or(|names| !names.is_empty()),
                             )
-                            .on_click(send(Action::Starter))
+                            .on_click(send(match &self.starter {
+                                Some(work) => Action::CancelStarter(work.ticket.clone()),
+                                None => {
+                                    Action::Starter(self.preset.clone(), BuiltinPreparation::Both)
+                                }
+                            }))
                             .content(if self.starter.is_some() {
                                 "Cancel"
                             } else {
                                 "Download"
                             })
-                            .tooltip_with(title_tools::below(download)),
+                            .tooltip_with(title_tools::below(if self.starter.is_some() {
+                                download
+                            } else {
+                                "Download Linux builds for both x86-64 and ARM64".into()
+                            })),
+                        Grid::new().grid_column(2).children((builtins::menu(
+                            id,
+                            idle && custom.is_none_or(|names| !names.is_empty()),
+                            &self.preset,
+                            ctx,
+                        ),)),
                     )),
             ),
         ];
@@ -773,9 +791,9 @@ impl TerminalApp {
                     *slot = value;
                     editor.edited();
                     if matches!(field, Field::Bundle)
-                        && let Some((_, task)) = editor.starter.take()
+                        && let Some(work) = editor.starter.take()
                     {
-                        task.cancel();
+                        work.task.cancel();
                     }
                 }
             }
@@ -841,17 +859,25 @@ impl TerminalApp {
                     rejected,
                 );
             }
-            Action::Starter
-                if draft.tool_bundle.work.is_none() && draft.tool_bundle.lookup.is_none() =>
+            Action::CancelStarter(ticket) => {
+                let editor = &mut draft.tool_bundle;
+                if let Some(work) = editor
+                    .starter
+                    .take_if(|work| Arc::ptr_eq(&work.ticket, &ticket))
+                {
+                    work.task.cancel();
+                    editor.feedback = Some("Tool download cancelled".into());
+                }
+            }
+            Action::Starter(preset, preparation)
+                if active
+                    && draft.tool_bundle.expanded
+                    && draft.tool_bundle.idle()
+                    && draft.tool_bundle.preset == preset
+                    && !matches!(&preset, ToolBundlePreset::Custom(names) if names.is_empty()) =>
             {
                 let editor = &mut draft.tool_bundle;
-                if let Some((_, task)) = editor.starter.take() {
-                    task.cancel();
-                    editor.feedback = Some("Tool download cancelled".into());
-                    return;
-                }
                 editor.feedback = None;
-                let preset = editor.preset.clone();
                 let request = Arc::new(());
                 let rejected = Message::ProfileTools(
                     id,
@@ -863,44 +889,44 @@ impl TerminalApp {
                 let work_request = request.clone();
                 let task = ctx.spawn_background_with_rejection(
                     move |cancel| {
-                        let result = prepare_builtin_tool_bundle(&preset, || cancel.is_cancelled())
-                            .and_then(|path| {
-                                path.into_os_string().into_string().map_err(|_| {
+                        let result = prepare_builtin_selection(&preset, preparation, || {
+                            cancel.is_cancelled()
+                        })
+                        .and_then(|(path, digest)| {
+                            path.into_os_string()
+                                .into_string()
+                                .map(|path| (path, digest))
+                                .map_err(|_| {
                                     anyhow::anyhow!(
                                         "The starter manifest path cannot be represented as text"
                                     )
                                 })
-                            })
-                            .map_err(|error| format!("{error:#}"));
+                        })
+                        .map_err(|error| format!("{error:#}"));
                         Message::ProfileTools(id, Action::StarterFinished(work_request, result))
                     },
                     rejected,
                 );
-                editor.starter = Some((request, task));
+                editor.starter = Some(builtins::Pending {
+                    ticket: request,
+                    task,
+                    preparation,
+                });
             }
             Action::StarterFinished(request, result) => {
                 let editor = &mut draft.tool_bundle;
-                if editor
+                let Some(work) = editor
                     .starter
-                    .take_if(|(current, _)| Arc::ptr_eq(current, &request))
-                    .is_none()
-                {
+                    .take_if(|work| Arc::ptr_eq(&work.ticket, &request))
+                else {
                     return;
-                }
+                };
                 match result {
-                    Ok(path) => {
+                    Ok((path, digest)) => {
+                        editor.prepared = Some((PathBuf::from(&path), digest));
                         editor.bundle = path;
                         editor.edited();
-                        editor.feedback = Some(match &editor.preset {
-                            ToolBundlePreset::Custom(_) => {
-                                "Selected tools are ready. Review the bundle to approve sync."
-                                    .into()
-                            }
-                            preset => format!(
-                                "{} is ready. Review the bundle to approve sync.",
-                                preset.label()
-                            ),
-                        });
+                        editor.feedback = Some(work.feedback(&editor.preset));
                     }
                     Err(error) => editor.feedback = Some(error),
                 }
@@ -927,6 +953,7 @@ impl TerminalApp {
                 draft.tool_bundle.work = Some(request.clone());
                 let follow_manifest = draft.tool_bundle.follow_manifest;
                 let reused = draft.tool_bundle.reused_for(&settings.bundle);
+                let prepared = draft.tool_bundle.prepared_pin(&settings.bundle);
                 let rejected = Message::ProfileTools(
                     id,
                     Action::Reviewed(request.clone(), Err("Bundle review unavailable".into())),
@@ -936,6 +963,7 @@ impl TerminalApp {
                         let result = UtilityBundle::load_with_manifest_sha256(&settings.bundle)
                             .map_err(|error| format!("{error:#}"))
                             .and_then(move |(bundle, digest)| {
+                                builtins::check_pin(prepared.as_deref(), &digest)?;
                                 if let Some(source) = reused {
                                     source.check_tools(&bundle, &digest)?;
                                 }
@@ -1004,7 +1032,7 @@ impl TerminalApp {
                 draft.tool_bundle.approved = None;
                 draft.saved = false;
             }
-            Action::Browse | Action::Review | Action::Starter | Action::Approve => (),
+            Action::Browse | Action::Review | Action::Starter(..) | Action::Approve => (),
         }
     }
 }

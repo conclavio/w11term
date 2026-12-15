@@ -9,6 +9,7 @@ pub(in crate::app) struct ConnectedReview {
     follow_manifest: bool,
     reused: Option<Arc<profile_field::saved::Saved>>,
     local_digest: Option<String>,
+    prepared_pin: Option<String>,
 }
 
 impl ConnectedReview {
@@ -32,6 +33,7 @@ impl ConnectedReview {
         Some(Self {
             id,
             reused: editor.reused_for(&settings.bundle),
+            prepared_pin: editor.prepared_pin(&settings.bundle),
             settings,
             follow_manifest: editor.follow_manifest,
             local_digest: editor.reviewed.as_ref().map(|r| r.manifest_sha256.clone()),
@@ -43,6 +45,7 @@ impl ConnectedReview {
         bundle: &UtilityBundle,
         digest: &str,
     ) -> Result<(), String> {
+        builtins::check_pin(self.prepared_pin.as_deref(), digest)?;
         if let Some(source) = &self.reused {
             source.check_tools(bundle, digest)?;
         }
@@ -228,6 +231,21 @@ mod tests {
         editor.review_after_lookup = editor.lookup.clone();
         editor.edited();
         assert!(!editor.take_review_lookup(&request));
+    }
+
+    #[test]
+    fn prepared_manifest_is_pinned_before_first_connected_review() {
+        let mut draft = profile();
+        let bundle = w11term::sftp::builtin_tool_bundle("rg").unwrap();
+        let path = snapshot(&draft).settings.bundle;
+        draft.tool_bundle.prepared = Some((path, "original".into()));
+        draft.tool_bundle.follow_manifest = true;
+        draft.tool_bundle.bundle = r"sibling\..\TEST.json".into();
+        let review = snapshot(&draft);
+        assert!(review.check_manifest(&bundle, "original").is_ok());
+        assert!(review.check_manifest(&bundle, "modified").is_err());
+        draft.tool_bundle.bundle = "other.json".into();
+        assert!(snapshot(&draft).check_manifest(&bundle, "modified").is_ok());
     }
 
     #[test]
