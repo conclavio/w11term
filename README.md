@@ -686,6 +686,8 @@ Choose **Copy Bash shell integration**, **Copy Zsh shell integration**, or **Cop
 
 When **Command history** is empty on SSH or WSL, use **Review script…** to read the built-in Bash, Zsh or Fish setup for this session. **Copy and return to pane** copies that exact script and selects the original pane. Nothing is pasted or run automatically. **Back to setup** leaves the clipboard untouched. **Copy shell integration** still offers direct copies for all three shells.
 
+On a writable SSH connection without dotfile sync, the script viewer also offers **Review Bash startup files…** (or Zsh or Fish). It opens a one-time comparison for the shell on screen, using the verified login without changing a saved profile. Check the diff and choose **Apply reviewed dotfiles** if you want this setup in future shells. If the profile already syncs dotfiles, use **Back to setup → Set up for this SSH profile…** to update its bundle.
+
 Paste at an empty prompt in the matching shell with bracketed paste enabled, then press Enter. Without bracketed paste, a multiline paste can run immediately. Run `echo marker-test` and check that the command appears. History starts with new commands.
 
 The empty page shows what the current shell has reported. **Prompt markers received** means the shell has marked both its prompt and the start of input. Try a command before changing setup. **Command start received** means the shell has begun reporting a command, but no completed entry is available yet. A prompt matched by a regular expression alone cannot populate history. When the first command is captured, the page switches to the command list automatically.

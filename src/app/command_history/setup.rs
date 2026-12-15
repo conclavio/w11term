@@ -252,9 +252,28 @@ impl TerminalApp {
         if self.setup_account(target).as_ref() != Some(account) {
             return Err(changed);
         }
-        let id = match account {
-            SetupAccount::Saved(name) => self.saved_setup_editor(name, section, ctx)?,
-            SetupAccount::OneTime => {
+        let profile = match account {
+            SetupAccount::Saved(name) => Some(name.as_str()),
+            SetupAccount::OneTime => None,
+        };
+        self.open_setup_editor(profile, target, section, ctx)
+            .map(|_| ())
+    }
+
+    // Callers have already matched the live session and its original account.
+    // The script viewer can request an unnamed one-time draft for a saved
+    // login too, leaving its saved profile and any unfinished edits alone.
+    fn open_setup_editor(
+        &mut self,
+        profile: Option<&str>,
+        target: ToolPane,
+        section: Section,
+        ctx: &ComponentContext<Self>,
+    ) -> Result<TabId, &'static str> {
+        let changed = "The SSH session changed. Reopen setup from the connected pane.";
+        let id = match profile {
+            Some(name) => self.saved_setup_editor(name, section, ctx)?,
+            None => {
                 let source = self
                     .tab_for_pane(target.pane)
                     .and_then(|id| self.tabs.get(id))
@@ -294,7 +313,7 @@ impl TerminalApp {
             Section::Dotfiles => draft.dotfiles.open_setup(id, target, ctx),
             Section::Tools => draft.tool_bundle.open_setup(id, target, ctx),
         }
-        Ok(())
+        Ok(id)
     }
 
     fn saved_setup_editor(

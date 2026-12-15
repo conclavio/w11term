@@ -1,4 +1,4 @@
-//! Optional, local inspection before copying a temporary shell integration.
+//! Inspect the local script before copying it or reviewing SSH startup files.
 use super::*;
 use w11term::sftp::DotfileShell;
 use w11term::shell_setup::{Mode, Setup};
@@ -8,6 +8,7 @@ pub enum Request {
     Open(u64),
     Shell(Arc<()>, Option<usize>),
     Copy(Arc<()>, DotfileShell),
+    Startup(Arc<()>, DotfileShell, SetupAccount),
     Back(Arc<()>),
 }
 
@@ -61,6 +62,34 @@ impl Review {
         let copy = self.ticket.clone();
         let back = self.ticket.clone();
         let available = app.script_destination(pane, self.generation).is_some();
+        let target = ToolPane {
+            pane,
+            generation: self.generation,
+        };
+        let account = available
+            .then(|| app.script_startup_account(target))
+            .flatten();
+        let about = if account.is_some() {
+            "This script reports the current directory (OSC 7) and marks prompts and commands (OSC 133). Copy it for this shell, or review startup files for future SSH sessions. Only Apply writes to the server."
+        } else {
+            "This script reports the current directory (OSC 7) and marks prompts and commands (OSC 133) for this shell. It leaves startup files alone."
+        };
+        let startup = if let Some(account) = account {
+            let ticket = self.ticket.clone();
+            Button::new()
+                .is_enabled(!app.command_reference.has_work())
+                .on_click(ctx.callback(move |_| {
+                    request(Request::Startup(ticket.clone(), shell, account.clone()))
+                }))
+                .content(format!("Review {} startup files…", shell.label()))
+                .tooltip_with(title_tools::below(if app.command_reference.has_work() {
+                    "Finish the open review before checking startup files."
+                } else {
+                    "Check startup files over SSH without saving a profile."
+                }))
+        } else {
+            View::empty()
+        };
         let prompt = match shell {
             DotfileShell::Bash => "Bash 5.1 or newer",
             DotfileShell::Zsh => "Zsh",
@@ -81,17 +110,24 @@ impl Review {
             .rows([GridLength::Auto, GridLength::STAR, GridLength::Auto])
             .children((
                 StackPanel::new().spacing(6.0).children((
-                    StackPanel::new().orientation(Orientation::Horizontal).spacing(12.0).children((
-                        ComboBox::new()
-                            .automation_name("Integration shell")
-                            .items_source(DotfileShell::ALL.map(DotfileShell::label))
-                            .selected_index(shell.menu_index())
-                            .on_selection_changed(ctx.callback(move |index| request(Request::Shell(select.clone(), index)))),
-                        TextBlock::new().font_size(20.0)
-                            .text(format!("{} shell integration", shell.label())),
-                    )),
-                    TextBlock::new().text_wrapping(TextWrapping::Wrap)
-                        .text("This script reports the current directory (OSC 7) and marks prompts and commands (OSC 133) for this shell. It leaves startup files alone."),
+                    StackPanel::new()
+                        .orientation(Orientation::Horizontal)
+                        .spacing(12.0)
+                        .children((
+                            ComboBox::new()
+                                .automation_name("Integration shell")
+                                .items_source(DotfileShell::ALL.map(DotfileShell::label))
+                                .selected_index(shell.menu_index())
+                                .on_selection_changed(ctx.callback(move |index| {
+                                    request(Request::Shell(select.clone(), index))
+                                })),
+                            TextBlock::new()
+                                .font_size(20.0)
+                                .text(format!("{} shell integration", shell.label())),
+                        )),
+                    TextBlock::new()
+                        .text_wrapping(TextWrapping::Wrap)
+                        .text(about),
                 )),
                 ScrollViewer::new().grid_row(1).content(
                     RichTextBlock::new()
@@ -103,21 +139,59 @@ impl Review {
                         .paragraphs(RichText::single_paragraph(lines)),
                 ),
                 StackPanel::new().grid_row(2).spacing(8.0).children((
-                    TextBlock::new().text(advice).text_wrapping(TextWrapping::Wrap),
-                    StackPanel::new().orientation(Orientation::Horizontal).spacing(8.0).children((
-                        Button::new().is_enabled(available)
-                            .on_click(ctx.callback(move |_| request(Request::Copy(copy.clone(), shell))))
-                            .content("Copy and return to pane"),
-                        Button::new()
-                            .on_click(ctx.callback(move |_| request(Request::Back(back.clone()))))
-                            .content("Back to setup"),
-                    )),
+                    TextBlock::new()
+                        .text(advice)
+                        .text_wrapping(TextWrapping::Wrap),
+                    StackPanel::new()
+                        .orientation(Orientation::Horizontal)
+                        .spacing(8.0)
+                        .children((
+                            Button::new()
+                                .is_enabled(available)
+                                .on_click(
+                                    ctx.callback(move |_| {
+                                        request(Request::Copy(copy.clone(), shell))
+                                    }),
+                                )
+                                .content("Copy and return to pane"),
+                            startup,
+                            Button::new()
+                                .on_click(
+                                    ctx.callback(move |_| request(Request::Back(back.clone()))),
+                                )
+                                .content("Back to setup"),
+                        )),
                 )),
             ))
     }
 }
 
 impl TerminalApp {
+    fn script_startup_account(&self, target: ToolPane) -> Option<SetupAccount> {
+        let account = self.setup_account(target)?;
+        let source = self.tabs.get(self.tab_for_pane(target.pane)?)?;
+        let Page::Terminal(live) = &source.page else {
+            return None;
+        };
+        let Source::Ssh(options) = &live.source else {
+            return None;
+        };
+        // A profile already syncing dotfiles would undo an independent
+        // one-time install at the next login. Use its existing editor instead.
+        if options.dotfiles.is_some()
+            || live
+                .session
+                .ssh_connection_at(target.generation)?
+                .options()
+                .dotfiles
+                .is_some()
+            || matches!(&account, SetupAccount::Saved(name) if self.catalog.profiles.get(name)?.dotfiles.is_some())
+        {
+            return None;
+        }
+        Some(account)
+    }
+
     fn script_destination(&self, pane: u64, generation: u64) -> Option<TabId> {
         let id = self.tab_for_pane(pane)?;
         let Page::Terminal(live) = &self.tabs.get(id)?.page else {
@@ -146,6 +220,47 @@ impl TerminalApp {
             .setup_review
             .as_ref()
             .and_then(|review| self.script_destination(pane, review.generation));
+        if let Request::Startup(ticket, shell, account) = request {
+            let Some(review) = &page.setup_review else {
+                return;
+            };
+            if review.selected(&ticket, shell).is_none() {
+                return;
+            }
+            let target = ToolPane {
+                pane,
+                generation: review.generation,
+            };
+            let result = if destination.is_none()
+                || self.script_startup_account(target).as_ref() != Some(&account)
+            {
+                Err("The SSH session or profile changed. Reopen setup from Command history.")
+            } else if self.command_reference.has_work() {
+                Err("Finish the open review before checking startup files.")
+            } else {
+                self.open_setup_editor(None, target, Section::Dotfiles, ctx)
+            };
+            match result {
+                Ok(draft) => {
+                    use crate::app::profile_dotfiles::{Action as Edit, Starter};
+                    self.edit_profile_dotfiles(draft, Edit::Shell(Some(shell.menu_index())), ctx);
+                    self.edit_profile_dotfiles(
+                        draft,
+                        Edit::Prepare(shell, Starter::Review(target)),
+                        ctx,
+                    );
+                }
+                Err(error) => {
+                    if let Some(Page::CommandHistory(page)) =
+                        self.tabs.get_mut(id).map(|tab| &mut tab.page)
+                        && let Some(review) = &mut page.setup_review
+                    {
+                        review.error = Some(error.into());
+                    }
+                }
+            }
+            return;
+        }
         let Page::CommandHistory(page) = &mut self.tabs.get_mut(id).unwrap().page else {
             return;
         };

@@ -154,7 +154,32 @@ try {
         throw 'One-time setup changed the original SSH pane'
     }
 
-    Invoke-SetupButton 'Return to pane'
+    Invoke-SetupButton 'Review shell integration'
+    Select-NativeComboItem 'Integration shell' 'Fish' -Close
+    $fish = 'Review Fish startup files' + [char]0x2026
+    $null = Wait-Until 'the startup action follows the script being inspected' {
+        (Find-Element $fish $button -Visible) -and !(Find-Element ('Review Bash startup files' + [char]0x2026) $button)
+    }
+    Invoke-SetupButton $fish
+    Assert-FocusedSetup 'SSH dotfiles' 'SSH tools'
+    $null = Wait-Until 'the selected Fish script opens its own live startup comparison' {
+        $path = Read-AnalysisField 'Dotfiles bundle'
+        [IO.File]::Exists($path) -and ([IO.File]::ReadAllText($path) | ConvertFrom-Json).fish -and
+            (Find-Element "Create${dot}/.config/fish/config.fish") -and
+            (Find-Element 'Apply reviewed dotfiles' $button)
+    }
+    Invoke-SetupButton 'Back to profile'
+    Invoke-SetupButton 'Close setup'
+    Invoke-SetupButton 'Discard and close'
+    $null = Wait-Until 'the Fish setup closes without installing' {
+        !(Find-Element 'Discard and close' $button) -and !(Find-Element 'Close setup' $button)
+    }
+    if ([IO.Directory]::Exists((Join-Path $peer '.config/fish')) -or
+        [IO.File]::Exists((Join-Path $store 'fish-current')) -or
+        [IO.File]::ReadAllText($selector).Trim() -cne $version) {
+        throw 'The Fish review changed the account without Apply'
+    }
+    $null = Control @('focus-pane', '--pane', "$($remote.id)")
     Wait-Focus $remote.id
     Run-Palette ('Set up SSH tools' + [char]0x2026) -Enter
     Assert-FocusedSetup 'SSH tools' 'SSH dotfiles'

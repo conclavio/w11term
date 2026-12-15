@@ -2,6 +2,7 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
 . (Join-Path $PSScriptRoot 'support/analysis.ps1')
+. (Join-Path $PSScriptRoot 'support/profile-controls.ps1')
 
 $edit = [System.Windows.Automation.ControlType]::Edit
 $tab = [System.Windows.Automation.ControlType]::TabItem
@@ -122,7 +123,8 @@ try {
     Invoke-VisibleButton 'Review shell integration'
     Select-NativeComboItem 'Integration shell' 'Fish' -Close
     $null = Wait-Until 'the integration preview switches to Fish' {
-        (Find-Element 'Fish shell integration' -Visible) -and (Find-Element 'Shell integration script')
+        (Find-Element 'Fish shell integration' -Visible) -and (Find-Element 'Shell integration script') -and
+            (Find-Element ('Review Fish startup files' + [char]0x2026) $button -Visible)
     }
     if ([IO.File]::Exists($env:W11TERM_TEST_COPY_FILE)) { throw 'Selecting Fish copied a script before confirmation' }
     Invoke-VisibleButton 'Copy and return to pane' -Scroll
@@ -177,7 +179,7 @@ try {
         (Get-DraftValue 'Remote SFTP home') -ceq $manual -and (Get-DraftValue 'Dotfiles bundle') -ceq $bundle
     }
     $peer = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
-    Invoke-VisibleButton 'Review on connected SSH' -Scroll
+    $null = Wait-ProfileControl 'Review on connected SSH' $button -Invoke
     $null = Wait-Until 'review blocks a mismatched SFTP home beside the profile' {
         (Test-ProfileSelected) -and (Find-Element 'SFTP home differs from the profile. Check the home directory before applying.')
     }
@@ -191,7 +193,7 @@ try {
     if ((Read-AnalysisField 'Remote SFTP home') -cne '' -or (Read-AnalysisField 'Dotfiles host-key fingerprint') -cne '') {
         throw 'Expected both account fields to be blank before review'
     }
-    Invoke-VisibleButton 'Review on connected SSH' -Scroll
+    $null = Wait-ProfileControl 'Review on connected SSH' $button -Invoke
     $dot = ' ' + [char]0xb7 + ' '
     $null = Wait-Until 'review shows the proposed Bash startup changes without leaving the draft' {
         $apply = Find-Element 'Apply reviewed dotfiles' $button -Visible
@@ -203,7 +205,7 @@ try {
     Assert-NoStartupChanges
     Invoke-VisibleButton 'Back to profile'
     Wait-ShellDraft '/'
-    Invoke-VisibleButton 'Review on connected SSH' -Scroll
+    $null = Wait-ProfileControl 'Review on connected SSH' $button -Invoke
     Invoke-VisibleButton 'Apply reviewed dotfiles'
     $null = Wait-Until 'the explicit Apply updates the remote Bash hooks and managed bundle' {
         Find-Element "Dotfiles applied${dot}5 files changed"
