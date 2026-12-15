@@ -55,7 +55,7 @@ pub enum Action {
     Review,
     ReviewConnected(ToolPane),
     Reviewed(Arc<()>, Result<Arc<ReviewedBundle>, String>),
-    Approve,
+    Approve(Arc<ReviewedBundle>),
     Disable,
 }
 
@@ -63,6 +63,24 @@ pub struct ReviewedBundle {
     approval: Box<ToolSync>,
     manifest_sha256: String,
     tools: Vec<UtilityTool>,
+}
+
+impl ReviewedBundle {
+    fn from_manifest(
+        mut settings: Box<ToolSync>,
+        bundle: UtilityBundle,
+        digest: String,
+        follow_manifest: bool,
+    ) -> Arc<Self> {
+        settings.manifest_sha256 = (!follow_manifest).then(|| digest.clone());
+        settings.name = bundle.name;
+        settings.bin_directory = bundle.bin_directory;
+        Arc::new(Self {
+            approval: settings,
+            manifest_sha256: digest,
+            tools: bundle.tools,
+        })
+    }
 }
 
 #[derive(Clone, Default)]
@@ -79,6 +97,9 @@ pub(super) struct Editor {
     follow_manifest: bool,
     approved: Option<Box<ToolSync>>,
     reviewed: Option<Arc<ReviewedBundle>>,
+    // An SSH plan can offer the local manifest for approval without becoming
+    // a local review pin or changing the installer snapshot it came from.
+    ssh_reviewed: Option<Arc<ReviewedBundle>>,
     work: Option<Arc<()>>,
     preset: ToolBundlePreset,
     starter: Option<builtins::Pending>,
@@ -123,6 +144,11 @@ impl Editor {
 
     pub(super) fn invalidate_review(&mut self) {
         self.reviewed = None;
+        self.ssh_reviewed = None;
+    }
+
+    pub(in crate::app) fn set_ssh_review(&mut self, review: Option<Arc<ReviewedBundle>>) {
+        self.ssh_reviewed = review.filter(|_| self.reviewed.is_none());
     }
 
     pub(super) fn can_check_home<T>(&self, home: &account::Home<T>) -> bool {
@@ -254,6 +280,69 @@ impl Editor {
         })
     }
 
+    fn matching_review(&self, draft: &ProfileDraft, base: &Path) -> Option<&Arc<ReviewedBundle>> {
+        self.reviewed
+            .as_ref()
+            .or_else(|| {
+                self.ssh_reviewed
+                    .as_ref()
+                    .filter(|_| !draft.one_time_setup())
+            })
+            .filter(|review| self.agrees(&review.approval, draft, base))
+    }
+
+    fn approve(draft: &mut ProfileDraft, base: &Path, offered: &Arc<ReviewedBundle>) -> bool {
+        let editor = &draft.tool_bundle;
+        if draft.one_time_setup()
+            || !editor.expanded
+            || !editor.can_open_setup()
+            || !editor
+                .matching_review(draft, base)
+                .is_some_and(|current| Arc::ptr_eq(current, offered))
+        {
+            return false;
+        }
+        let editor = &mut draft.tool_bundle;
+        editor.approved = Some(offered.approval.clone());
+        editor.invalidate_review();
+        editor.reused = None;
+        editor.feedback = None;
+        draft.saved = false;
+        true
+    }
+
+    fn approval_hint(&self, draft: &ProfileDraft, base: &Path, approved: bool) -> &'static str {
+        if self.lookup.is_some() {
+            return "Wait for the SFTP home check to finish.";
+        }
+        if self.work.is_some() || self.starter.is_some() {
+            return "Finish selecting or checking the tool manifest before approving sync.";
+        }
+        if self.bundle.trim().is_empty() {
+            return "Choose or create a tool manifest before reviewing it for sync.";
+        }
+        if approved {
+            return "Tool sync is approved. Review the manifest again to update the approval.";
+        }
+        match self.candidate(draft, base) {
+            Err(Problem::Address(_)) => {
+                "Check the SSH host, user and port before reviewing tool sync."
+            }
+            Err(Problem::Input(Field::Fingerprint, _)) => {
+                "Verify the account’s SSH host key before reviewing tool sync."
+            }
+            Err(Problem::Input(Field::Home, _)) => {
+                "Check the account’s SFTP home before reviewing tool sync."
+            }
+            Err(Problem::Input(_, _)) => {
+                "Check the shell startup directory before reviewing tool sync."
+            }
+            Ok(_) => {
+                "Choose Review locally to check the manifest for sync, or finish a ready plan with Review on SSH."
+            }
+        }
+    }
+
     fn reused_for(&self, path: &Path) -> Option<Arc<profile_field::saved::Saved>> {
         self.reused
             .as_ref()
@@ -316,10 +405,7 @@ impl Editor {
             )
         };
         let one_time = draft.one_time_setup();
-        let reviewed = self
-            .reviewed
-            .as_deref()
-            .filter(|review| self.agrees(&review.approval, draft, base));
+        let reviewed = self.matching_review(draft, base);
         let approved = self
             .approved
             .as_ref()
@@ -561,7 +647,7 @@ impl Editor {
                     .text(if one_time {
                         "Review on SSH checks which builds can run on this host and where they will be installed."
                     } else {
-                        "Review on SSH uses this login’s server key and home to check a one-time install. Sync is separate."
+                        "A ready SSH plan lets you install once or approve the same manifest for sync."
                     })
                     .text_wrapping(TextWrapping::Wrap),
             ));
@@ -575,6 +661,17 @@ impl Editor {
                 .keyed_children(previews),
         ));
         if !one_time {
+            let mut approve = Button::new().is_enabled(idle && reviewed.is_some());
+            if idle && let Some(review) = reviewed {
+                approve = approve.on_click(send(Action::Approve(review.clone())));
+            } else {
+                fields.push(KeyedView::new(
+                    "approval-hint",
+                    TextBlock::new()
+                        .text(self.approval_hint(draft, base, approved.is_some()))
+                        .text_wrapping(TextWrapping::Wrap),
+                ));
+            }
             fields.extend([
                 KeyedView::new(
                     "follow-manifest",
@@ -593,10 +690,7 @@ impl Editor {
                         .orientation(Orientation::Horizontal)
                         .spacing(8.0)
                         .children((
-                            Button::new()
-                                .is_enabled(idle && reviewed.is_some())
-                                .on_click(send(Action::Approve))
-                                .content("Approve tool sync"),
+                            approve.content("Approve tool sync"),
                             Button::new()
                                 .is_enabled(self.approved.is_some())
                                 .on_click(send(Action::Disable))
@@ -709,7 +803,7 @@ impl TerminalApp {
         if one_time
             && matches!(
                 action,
-                Action::FollowManifest(_) | Action::Approve | Action::Disable
+                Action::FollowManifest(_) | Action::Approve(_) | Action::Disable
             )
         {
             return;
@@ -957,7 +1051,7 @@ impl TerminalApp {
             }
             Action::Review if draft.tool_bundle.idle() => {
                 draft.tool_bundle.edited();
-                let mut settings = match draft.tool_bundle.candidate(draft, base) {
+                let settings = match draft.tool_bundle.candidate(draft, base) {
                     Ok(settings) => Box::new(settings),
                     Err(Problem::Address(error)) => {
                         draft.report_problem(id, error, ctx);
@@ -991,15 +1085,12 @@ impl TerminalApp {
                                 if let Some(source) = reused {
                                     source.check_tools(&bundle, &digest)?;
                                 }
-                                settings.manifest_sha256 =
-                                    (!follow_manifest).then(|| digest.clone());
-                                settings.name = bundle.name;
-                                settings.bin_directory = bundle.bin_directory;
-                                Ok(Arc::new(ReviewedBundle {
-                                    approval: settings,
-                                    manifest_sha256: digest,
-                                    tools: bundle.tools,
-                                }))
+                                Ok(ReviewedBundle::from_manifest(
+                                    settings,
+                                    bundle,
+                                    digest,
+                                    follow_manifest,
+                                ))
                             });
                         Message::ProfileTools(id, Action::Reviewed(request, result))
                     },
@@ -1041,14 +1132,13 @@ impl TerminalApp {
                     Err(error) => draft.tool_bundle.feedback = Some(error),
                 }
             }
-            Action::Approve if draft.tool_bundle.idle() => {
-                if let Some(review) = draft.tool_bundle.reviewed.take()
-                    && draft.tool_bundle.agrees(&review.approval, draft, base)
+            Action::Approve(review) if active => {
+                let before = ConnectedReview::from_draft(id, draft, base);
+                if Editor::approve(draft, base, &review)
+                    && let Some(before) = before
+                    && let Some(after) = ConnectedReview::from_draft(id, draft, base)
                 {
-                    draft.tool_bundle.approved = Some(review.approval.clone());
-                    draft.tool_bundle.reused = None;
-                    draft.tool_bundle.feedback = None;
-                    draft.saved = false;
+                    self.command_reference.refresh_tool_approval(&before, after);
                 }
             }
             Action::Disable => {
@@ -1056,7 +1146,7 @@ impl TerminalApp {
                 draft.tool_bundle.approved = None;
                 draft.saved = false;
             }
-            Action::Browse | Action::Review | Action::Starter(..) | Action::Approve => (),
+            Action::Browse | Action::Review | Action::Starter(..) | Action::Approve(_) => (),
         }
     }
 }

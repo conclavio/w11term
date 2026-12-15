@@ -6,6 +6,7 @@ use w11term::sftp::validate_dotfiles_home;
 pub(in crate::app) struct ConnectedReview {
     pub(in crate::app) id: TabId,
     pub(in crate::app) settings: ToolSync,
+    one_time: bool,
     follow_manifest: bool,
     reused: Option<Arc<profile_field::saved::Saved>>,
     local_digest: Option<String>,
@@ -13,7 +14,7 @@ pub(in crate::app) struct ConnectedReview {
 }
 
 impl ConnectedReview {
-    fn from_draft(id: TabId, draft: &ProfileDraft, base: &Path) -> Option<Self> {
+    pub(super) fn from_draft(id: TabId, draft: &ProfileDraft, base: &Path) -> Option<Self> {
         let editor = &draft.tool_bundle;
         if !editor.can_review(draft) {
             return None;
@@ -32,12 +33,32 @@ impl ConnectedReview {
         }
         Some(Self {
             id,
+            one_time: draft.one_time_setup(),
             reused: editor.reused_for(&settings.bundle),
             prepared_pin: editor.prepared_pin(&settings.bundle),
             settings,
             follow_manifest: editor.follow_manifest,
             local_digest: editor.reviewed.as_ref().map(|r| r.manifest_sha256.clone()),
         })
+    }
+
+    // Only the full local manifest can authorize sync. The SSH plan picks
+    // builds for this host and cannot supply the manifest or its digest.
+    pub(in crate::app) fn sync_review(
+        &self,
+        bundle: &UtilityBundle,
+        digest: &str,
+    ) -> Option<Arc<ReviewedBundle>> {
+        if self.one_time || self.local_digest.is_some() {
+            return None;
+        }
+        self.check_manifest(bundle, digest).ok()?;
+        Some(ReviewedBundle::from_manifest(
+            Box::new(self.settings.clone()),
+            bundle.clone(),
+            digest.to_owned(),
+            self.follow_manifest,
+        ))
     }
 
     pub(in crate::app) fn check_manifest(
@@ -248,6 +269,124 @@ mod tests {
 
     fn snapshot(draft: &ProfileDraft) -> ConnectedReview {
         ConnectedReview::from_draft(17, draft, Path::new(".")).unwrap()
+    }
+
+    #[test]
+    fn approval_guidance_identifies_missing_setup_before_asking_for_a_review() {
+        let mut draft = profile();
+        let hint = |draft: &ProfileDraft| {
+            draft
+                .tool_bundle
+                .approval_hint(draft, Path::new("."), false)
+        };
+        assert!(hint(&draft).contains("Review on SSH"));
+        draft.tool_bundle.home.clear();
+        assert!(hint(&draft).contains("SFTP home"));
+        draft.fingerprint.clear();
+        assert!(hint(&draft).contains("host key"));
+        draft.tool_bundle.bundle.clear();
+        assert!(hint(&draft).contains("Choose or create"));
+    }
+
+    #[test]
+    fn ready_ssh_plan_offers_the_full_manifest_without_approving_or_changing_the_plan() {
+        let mut draft = profile();
+        draft.tool_bundle.path_shell = Some(DotfileShell::Fish);
+        draft.tool_bundle.fish_config_dir = "xdg settings/fish".into();
+        let original = snapshot(&draft);
+        let bundle = w11term::sftp::builtin_tool_bundle("rg").unwrap();
+        let digest = "a".repeat(64);
+        let offered = original.sync_review(&bundle, &digest).unwrap();
+        assert_eq!(offered.tools, bundle.tools);
+        assert_eq!(offered.approval.name, bundle.name);
+        assert_eq!(offered.approval.bin_directory, bundle.bin_directory);
+        assert_eq!(offered.approval.add_to_path, original.settings.add_to_path);
+        assert_eq!(offered.manifest_sha256, digest);
+        assert_eq!(offered.approval.manifest_sha256.as_ref(), Some(&digest));
+        draft.tool_bundle.set_ssh_review(Some(offered.clone()));
+        assert!(draft.tool_bundle.approval().is_none());
+        assert!(snapshot(&draft) == original);
+        assert!(Editor::approve(&mut draft, Path::new("."), &offered));
+        assert_eq!(draft.tool_bundle.approved.as_ref(), Some(&offered.approval));
+        assert!(draft.tool_bundle.ssh_reviewed.is_none());
+        let approved = snapshot(&draft);
+        assert!(approved != original);
+        assert!(approved.sync_review(&bundle, &"b".repeat(64)).is_none());
+    }
+
+    #[test]
+    fn stale_or_replaced_plans_cannot_approve_sync_even_for_the_same_manifest() {
+        let mut draft = profile();
+        draft.tool_bundle.follow_manifest = true;
+        let base = Path::new(".");
+        let original = snapshot(&draft);
+        let bundle = w11term::sftp::builtin_tool_bundle("rg").unwrap();
+        let offer = || original.sync_review(&bundle, "seen").unwrap();
+        let old = offer();
+        draft.tool_bundle.set_ssh_review(Some(old.clone()));
+        draft.tool_bundle.set_ssh_review(None);
+        assert!(snapshot(&draft) == original);
+        assert!(!Editor::approve(&mut draft, base, &old));
+        let latest = offer();
+        draft.tool_bundle.set_ssh_review(Some(latest.clone()));
+        assert!(!Editor::approve(&mut draft, base, &old));
+        draft.host = "other.test".into();
+        assert!(!Editor::approve(&mut draft, base, &latest));
+        draft.host = "example.test".into();
+        draft.tool_bundle.work = Some(Arc::new(()));
+        assert!(!Editor::approve(&mut draft, base, &latest));
+        draft.tool_bundle.work = None;
+        assert!(draft.tool_bundle.approval().is_none());
+        assert!(Editor::approve(&mut draft, base, &latest));
+        assert!(
+            draft
+                .tool_bundle
+                .approval()
+                .unwrap()
+                .manifest_sha256
+                .is_none()
+        );
+        assert!(!Editor::approve(&mut draft, base, &latest));
+    }
+
+    #[test]
+    fn compact_setup_and_explicit_local_review_take_precedence_over_ssh() {
+        let mut draft = profile();
+        let base = Path::new(".");
+        let bundle = w11term::sftp::builtin_tool_bundle("rg").unwrap();
+        let full = snapshot(&draft);
+        let ssh = full.sync_review(&bundle, "seen").unwrap();
+        draft.tool_bundle.set_ssh_review(Some(ssh.clone()));
+        draft.compact_setup = true;
+        draft.setup_source = Some((
+            Section::Tools,
+            ToolPane {
+                pane: 2,
+                generation: 1,
+            },
+        ));
+        let compact = snapshot(&draft);
+        assert!(compact != full);
+        assert!(compact.sync_review(&bundle, "seen").is_none());
+        assert!(!Editor::approve(&mut draft, base, &ssh));
+        draft.compact_setup = false;
+        draft.tool_bundle.edited();
+        assert!(draft.tool_bundle.ssh_reviewed.is_none());
+        let local = ReviewedBundle::from_manifest(
+            Box::new(full.settings),
+            bundle.clone(),
+            "seen".into(),
+            false,
+        );
+        draft.tool_bundle.reviewed = Some(local.clone());
+        let reviewed = snapshot(&draft);
+        assert!(reviewed.sync_review(&bundle, "seen").is_none());
+        assert!(reviewed.sync_review(&bundle, "changed").is_none());
+        draft.tool_bundle.set_ssh_review(Some(ssh.clone()));
+        assert!(!Editor::approve(&mut draft, base, &ssh));
+        draft.tool_bundle.set_ssh_review(None);
+        assert!(snapshot(&draft) == reviewed);
+        assert!(Editor::approve(&mut draft, base, &local));
     }
 
     #[test]

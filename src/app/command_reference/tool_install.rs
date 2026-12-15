@@ -1,5 +1,5 @@
 use super::*;
-use crate::app::profile_tools::ConnectedReview;
+use crate::app::profile_tools::{ConnectedReview, ReviewedBundle};
 use crate::app::tool_download;
 use serde::Deserialize;
 use std::path::PathBuf;
@@ -34,6 +34,9 @@ pub struct Review {
     ticket: Arc<()>,
     #[serde(skip)]
     manifest_sha256: Option<String>,
+    // Constructed from the local manifest bytes, never from the SSH reply.
+    #[serde(skip)]
+    sync_review: Option<Arc<ReviewedBundle>>,
     bundle: String,
     bundle_sha256: Option<String>,
     host: Host,
@@ -652,6 +655,22 @@ fn read_manifest(
     Ok((bundle, digest))
 }
 
+impl Panel {
+    // Approving the identical local manifest should not strand the open
+    // installer. Keep its original SSH target, review token and file digest.
+    pub(in crate::app) fn refresh_tool_approval(
+        &mut self,
+        before: &ConnectedReview,
+        after: ConnectedReview,
+    ) {
+        if let Some(installer) = &mut self.tool_install
+            && installer.draft.as_deref() == Some(before)
+        {
+            installer.draft = Some(Arc::new(after));
+        }
+    }
+}
+
 impl TerminalApp {
     pub(in crate::app) fn open_profile_tools_review(
         &mut self,
@@ -917,6 +936,13 @@ impl TerminalApp {
                     _ => (Work::Preview, None, None, None),
                 };
                 let apply = work == Work::Apply;
+                if !apply
+                    && let Some(origin) = &draft
+                    && let Some(Page::NewProfile(profile)) =
+                        self.tabs.get_mut(origin.id).map(|tab| &mut tab.page)
+                {
+                    profile.tool_bundle.set_ssh_review(None);
+                }
                 installer.review = None;
                 installer.path_review = None;
                 installer.path_setup = None;
@@ -940,6 +966,7 @@ impl TerminalApp {
                 let task = ctx.spawn_background_with_rejection(
                     move |scope| {
                         let mut manifest_sha256 = None;
+                        let mut sync_review = None;
                         let result = (|| -> Result<serde_json::Value, String> {
                             let operation = match source {
                                 BundleSource::Manifest(Some(path)) => {
@@ -949,6 +976,9 @@ impl TerminalApp {
                                         download.fetch(&source, &reporter, || scope.is_cancelled())?;
                                     }
                                     let (bundle, digest) = load()?;
+                                    if !apply && let Some(origin) = &draft {
+                                        sync_review = origin.sync_review(&bundle, &digest);
+                                    }
                                     manifest_sha256 = Some(digest);
                                     match token {
                                         Some(review) => {
@@ -992,6 +1022,9 @@ impl TerminalApp {
                                     return Err(format!("SFTP home does not match the profile. The server reports {}. Check the home and review again.", review.host.home));
                                 }
                                 review.manifest_sha256 = manifest_sha256;
+                                if review.approved_token(&review.ticket).is_some() {
+                                    review.sync_review = sync_review;
+                                }
                                 Ok(review)
                             });
                             message(Action::Previewed(ticket, review))
@@ -1008,7 +1041,18 @@ impl TerminalApp {
                 {
                     installer.transfer = None;
                     match result {
-                        Ok(review) => {
+                        Ok(mut review) => {
+                            // reference_tool_target rechecked the whole draft and
+                            // verified connection generation at message delivery.
+                            if let Some(ready) = review.sync_review.take()
+                                && panel.open
+                                && current.as_ref().is_some_and(|(pane, _)| *pane == target)
+                                && let Some(origin) = &installer.draft
+                                && let Some(Page::NewProfile(profile)) =
+                                    self.tabs.get_mut(origin.id).map(|tab| &mut tab.page)
+                            {
+                                profile.tool_bundle.set_ssh_review(Some(ready));
+                            }
                             if let Some(command) = installer.source.command()
                                 && let Some(id) = &review.current.version
                                 && !review.current.conflict
@@ -1031,6 +1075,13 @@ impl TerminalApp {
             }
             Action::Applied(ticket, result) => {
                 if installer.finish(&ticket, Work::Apply) {
+                    if result.is_err()
+                        && let Some(origin) = &installer.draft
+                        && let Some(Page::NewProfile(profile)) =
+                            self.tabs.get_mut(origin.id).map(|tab| &mut tab.page)
+                    {
+                        profile.tool_bundle.set_ssh_review(None);
+                    }
                     installer.status = Some(match result {
                         Ok(installation) => {
                             panel.tools = None;

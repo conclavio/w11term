@@ -20,6 +20,28 @@ $env:W11TERM_TEST_COPY_FILE = Join-Path $State 'tool-review-copy.txt'
 function Invoke-ToolButton([string]$Name) {
     $null = Wait-ProfileControl $Name $button -Invoke
 }
+function File-Sha256([string]$Path) {
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try {
+        [BitConverter]::ToString($sha.ComputeHash([IO.File]::ReadAllBytes($Path))).Replace('-', '').ToLowerInvariant()
+    } finally { $sha.Dispose() }
+}
+function Wait-ToolSyncApproval([string]$Digest = '') {
+    $ready = [bool]$Digest
+    $label = if ($ready) { "Reviewed manifest SHA-256 $Digest" } else {
+        'Choose Review locally to check the manifest for sync, or finish a ready plan with Review on SSH.'
+    }
+    $null = Wait-Until "tool sync approval enabled=$ready with '$label'" {
+        try {
+            $approve = Find-Element 'Approve tool sync' $button
+            $disable = Find-Element 'Disable tool sync' $button
+            $approve -and $approve.Current.IsEnabled -eq $ready -and
+                $disable -and !$disable.Current.IsEnabled -and (Find-Element $label)
+        } catch {
+            if (!(Test-RetiredNativeProvider $_)) { throw }
+        }
+    }
+}
 function Assert-ToolDraft([string]$ExpectedHome, [switch]$ReviewOpen, [string]$ExpectedManifest = $manifest) {
     $null = Wait-Until "unsaved tools draft with review open=$ReviewOpen" {
         try {
@@ -116,6 +138,7 @@ try {
                 (Find-Element $x64.download.url) -and !(Find-Element $arm.download.url)
         }
         Assert-ToolDraft '/' -ExpectedManifest $downloadManifest -ReviewOpen
+        Wait-ToolSyncApproval
         Assert-NoToolWrites
         # Populate the isolated cache only after review. The explicit fetch can now verify
         # the host build without contacting either example.invalid URL.
@@ -129,10 +152,7 @@ try {
             }
         } elseif ($scenario -eq 'cancelled') {
             Cancel-ToolDownload $downloadAction $remote.id
-            $sha = [Security.Cryptography.SHA256]::Create()
-            try { $actual = [BitConverter]::ToString($sha.ComputeHash([IO.File]::ReadAllBytes($cached))).Replace('-', '') }
-            finally { $sha.Dispose() }
-            if ($actual -ine $x64.sha256) {
+            if ((File-Sha256 $cached) -ine $x64.sha256) {
                 throw 'Cancellation lost the verified executable'
             }
             Assert-ToolDraft '/' -ExpectedManifest $downloadManifest -ReviewOpen
@@ -144,9 +164,23 @@ try {
                     (Find-Element "rg${dot}Create /.local/bin/rg") -and (Find-Element "SHA-256 $($x64.sha256)")
             }
         }
+        $digest = if ($scenario -eq 'ready') { File-Sha256 $downloadManifest } else { '' }
+        Wait-ToolSyncApproval $digest
         Assert-NoToolWrites
         Invoke-ToolButton 'Back to profile'
         Assert-ToolDraft '/' -ExpectedManifest $downloadManifest
+        Wait-ToolSyncApproval $digest
+        if ($scenario -eq 'ready') {
+            Invoke-ToolButton 'Approve tool sync'
+            $null = Wait-Until 'explicit approval pins the exact SSH-reviewed manifest in the draft' {
+                (Find-Element 'Approved tool bundle: download-test') -and
+                    (Find-Element "Pinned manifest SHA-256 $digest")
+            }
+            if ([IO.File]::ReadAllText($profiles) -cne $original) { throw 'Approval saved the profile' }
+            Assert-NoToolWrites
+            Invoke-ToolButton 'Disable tool sync'
+            Assert-ToolDraft '/' -ExpectedManifest $downloadManifest
+        }
         [IO.File]::Delete($cached)
     }
 
@@ -158,6 +192,7 @@ try {
         Get-NativeTextLabels | Where-Object { $_ -clike 'SFTP home does not match*' }
     }
     Assert-ToolDraft $wrong -ReviewOpen
+    Wait-ToolSyncApproval
     $install = Find-Element 'Install reviewed bundle' $button
     if ($install -and $install.Current.IsEnabled) { throw 'Wrong SFTP home allowed Install' }
     Assert-NoToolWrites
@@ -177,6 +212,7 @@ try {
             (Get-NativeTextLabels | Where-Object { $_ -clike "portable${dot}Linux x86_64${dot}Home /*" })
     }
     Assert-ToolDraft '/' -ReviewOpen
+    Wait-ToolSyncApproval (File-Sha256 $manifest)
     Assert-NoToolWrites
     # The parsed tools and Linux release have not changed. The exact bytes have.
     [IO.File]::AppendAllText($manifest, " ")
@@ -184,8 +220,10 @@ try {
     $null = Wait-Until 'an edited manifest needs a fresh review' {
         Get-NativeTextLabels | Where-Object { $_ -clike 'The tool manifest changed since review*' }
     }
+    Wait-ToolSyncApproval
     Assert-NoToolWrites
     Invoke-ToolButton 'Review tools on connected SSH'
+    Wait-ToolSyncApproval (File-Sha256 $manifest)
     Invoke-ToolButton 'Install reviewed bundle'
     $null = Wait-Until 'one-time tool install completed' { Find-Element 'Installed tool bundle portable' }
     if ([IO.File]::Exists($fishStartup)) { throw 'Install changed the Fish startup file before PATH review' }
