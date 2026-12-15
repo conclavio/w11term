@@ -54,7 +54,10 @@ fn matches_plan(tree: &SavedLayout, plan: &Layout) -> bool {
     }
 }
 
-fn assemble(plan: Layout, leaves: &mut impl Iterator<Item = Box<SavedLayout>>) -> Box<SavedLayout> {
+pub(super) fn assemble(
+    plan: Layout,
+    leaves: &mut impl Iterator<Item = Box<SavedLayout>>,
+) -> Box<SavedLayout> {
     match plan {
         Layout::Leaf(_) => leaves.next().expect("one saved pane per planned slot"),
         Layout::Split {

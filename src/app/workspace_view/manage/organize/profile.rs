@@ -1,14 +1,14 @@
 use super::*;
 use command_palette::{CommandId, ProfileDestination};
 use std::path::Path;
-use w11term::pane_layout::{Axis, Layout};
+use w11term::pane_layout::{Arrangement, Axis, Layout};
 
 mod groups;
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) enum Selection {
     Profile(String),
-    Group(String, Option<String>),
+    Group(String, Option<String>, Option<Arrangement>),
 }
 
 #[derive(Clone)]
@@ -43,6 +43,7 @@ pub(super) struct Picker {
 pub(super) enum Event {
     Search(String),
     Choose(Selection),
+    Arrange(Selection, Option<Arrangement>),
     Confirm(Option<Selection>, Option<Axis>),
     Cancel,
 }
@@ -62,11 +63,14 @@ impl Draft {
                     && picker.target.valid(self.panes.as_deref()) =>
             {
                 match (&picker.target, axis, &mut self.panes, choice) {
-                    (Target::Tab, None, None, Selection::Group(name, set)) => {
-                        picker.check_group(profiles, &name, set.as_deref())?;
-                        let index =
-                            self.layout
-                                .add_ssh_group(&picker.catalog, &name, set.as_deref())?;
+                    (Target::Tab, None, None, Selection::Group(name, set, preset)) => {
+                        picker.check_group(profiles, &name, set.as_deref(), preset)?;
+                        let index = self.layout.add_ssh_group(
+                            &picker.catalog,
+                            &name,
+                            set.as_deref(),
+                            preset,
+                        )?;
                         self.select(index);
                     }
                     (Target::Tab, None, None, Selection::Profile(name)) => {
@@ -115,7 +119,7 @@ impl Picker {
             }
             Event::Choose(choice) => {
                 let visible = match &choice {
-                    Selection::Group(name, set) => {
+                    Selection::Group(name, set, _) => {
                         self.groups().contains(&(name.as_str(), set.as_deref()))
                     }
                     Selection::Profile(name) => self.matches().any(|item| item == *name),
@@ -124,6 +128,15 @@ impl Picker {
                     return Outcome::Ignored;
                 }
                 self.selected = Some(choice);
+            }
+            Event::Arrange(choice, preset) if self.selected.as_ref() == Some(&choice) => {
+                let Selection::Group(name, set, old) = choice else {
+                    return Outcome::Ignored;
+                };
+                if old == preset || self.group_count(&name, set.as_deref()) < 2 {
+                    return Outcome::Ignored;
+                }
+                self.selected = Some(Selection::Group(name, set, preset));
             }
             _ => return Outcome::Ignored,
         }
@@ -143,9 +156,9 @@ impl Picker {
                 let source = self.reviewed(profiles, name)?;
                 Workspace::capture([(&Layout::Leaf(1), 1)], 0, |_| Ok(source.clone())).map(Some)
             }
-            Selection::Group(name, set) => {
-                self.check_group(profiles, name, set.as_deref())?;
-                Workspace::from_ssh_group(&self.catalog, name, set.as_deref()).map(Some)
+            Selection::Group(name, set, preset) => {
+                self.check_group(profiles, name, set.as_deref(), *preset)?;
+                Workspace::from_ssh_group(&self.catalog, name, set.as_deref(), *preset).map(Some)
             }
         }
     }
@@ -245,7 +258,7 @@ impl Picker {
         &self,
         id: TabId,
         ticket: Arc<()>,
-        current: Option<&SavedPane>,
+        draft: Option<&Draft>,
         status: &str,
         context: &ViewContext<TerminalApp>,
     ) -> View {
@@ -261,9 +274,13 @@ impl Picker {
         };
         let search = dispatch.clone();
         let group = match &self.selected {
-            Some(Selection::Group(name, set)) => Some((
-                self.group_count(name, set.as_deref()),
-                self.group_preview(name, set.as_deref()),
+            Some(Selection::Group(name, set, preset)) => Some((
+                if preset.is_some() {
+                    1
+                } else {
+                    self.group_count(name, set.as_deref())
+                },
+                self.group_preview(name, set.as_deref(), *preset, draft.map(|d| &d.layout)),
             )),
             _ => None,
         };
@@ -318,7 +335,9 @@ impl Picker {
         ));
         let mut summary = Vec::new();
         if let Target::Replace(_) = self.target
-            && let Some(pane) = current
+            && let Some(pane) = draft
+                .and_then(|d| d.panes.as_ref())
+                .map(|model| model.current())
         {
             summary.push(KeyedView::new(
                 "current",
@@ -364,7 +383,9 @@ impl Picker {
                 TextBlock::new().text("SSH groups and recipient sets"),
             ));
             for (name, set) in groups {
-                let choice = Selection::Group(name.to_owned(), set.map(str::to_owned));
+                let chosen = matches!(&self.selected, Some(Selection::Group(group, subset, _))
+                    if group == name && subset.as_deref() == set);
+                let choice = Selection::Group(name.to_owned(), set.map(str::to_owned), None);
                 let label = Self::group_label(name, set);
                 let (kind, prefix) = if set.is_some() {
                     ("set", "Set")
@@ -372,12 +393,12 @@ impl Picker {
                     ("group", "Group")
                 };
                 let count = self.group_count(name, set);
-                let noun = if count == 1 { "tab" } else { "tabs" };
+                let noun = if count == 1 { "host" } else { "hosts" };
                 rows.push(KeyedView::new(
                     format!("group-{name:?}-{set:?}"),
                     Button::new()
                         .automation_name(format!("Choose SSH {kind} {label}"))
-                        .style(if self.selected.as_ref() == Some(&choice) {
+                        .style(if chosen {
                             ButtonStyle::Accent
                         } else {
                             ButtonStyle::Subtle
@@ -416,15 +437,20 @@ impl Picker {
                     ScrollViewer::new()
                         .max_height(260.0)
                         .content(StackPanel::new().spacing(2.0).keyed_children(rows)),
-                    TextBlock::new()
-                        .text(if !status.is_empty() {
-                            review::visible_text(status)
-                        } else if let Some((_, preview)) = group {
-                            preview.unwrap_or_else(|error| review::visible_text(&error.to_string()))
-                        } else {
-                            self.preview()
-                        })
-                        .text_wrapping(TextWrapping::Wrap),
+                    self.group_controls(click),
+                    ScrollViewer::new().max_height(200.0).content(
+                        TextBlock::new()
+                            .text(if !status.is_empty() {
+                                review::visible_text(status)
+                            } else if let Some((_, preview)) = group {
+                                preview.unwrap_or_else(|error| {
+                                    review::visible_text(&error.to_string())
+                                })
+                            } else {
+                                self.preview()
+                            })
+                            .text_wrapping(TextWrapping::Wrap),
+                    ),
                     StackPanel::new()
                         .orientation(Orientation::Horizontal)
                         .spacing(8.0)

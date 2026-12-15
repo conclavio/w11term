@@ -191,13 +191,7 @@ impl Draft {
     ) -> View {
         let status = page.status.as_str();
         if let Some(picker) = &self.picker {
-            return picker.view(
-                id,
-                self.ticket.clone(),
-                self.panes.as_ref().map(|model| model.current()),
-                status,
-                context,
-            );
+            return picker.view(id, self.ticket.clone(), Some(self), status, context);
         }
         if let Some(panes) = &self.panes {
             return panes.view(id, self, status, context);
