@@ -3463,7 +3463,7 @@ impl TerminalApp {
         let mut rows = Vec::with_capacity(order.len());
         for (index, name) in order.iter().enumerate() {
             let ssh = self.catalog.profiles.get(name);
-            let endpoint = ssh.map(profile_query::address);
+            let endpoint = ssh.map(profile_query::display_address);
             let details = endpoint.as_deref().unwrap_or("Local");
             let mut state = command_palette::query::ProfileState::new(&self.catalog, name);
             state.open_panes = counts

@@ -793,7 +793,7 @@ pub(super) fn profile_results(
         {
             continue;
         }
-        let endpoint = profile.map(profile_query::address);
+        let endpoint = profile.map(profile_query::display_address);
         if matches!(destination, ProfileDestination::Jump { .. }) && endpoint.is_none() {
             continue;
         }
@@ -806,7 +806,11 @@ pub(super) fn profile_results(
                 (rank, folded_name != query, !folded_name.starts_with(&query)),
                 Row {
                     label: format!("{name}{PROFILE_SEPARATOR}{details}"),
-                    id: CommandId::LaunchProfile(destination, name.clone(), endpoint),
+                    id: CommandId::LaunchProfile(
+                        destination,
+                        name.clone(),
+                        profile.map(profile_query::address),
+                    ),
                     chord: pattern.profile_labels(state).join(" · "),
                     enabled: true,
                 },
@@ -3542,7 +3546,7 @@ pub(super) fn view(
         };
         let [label_highlights, chord_highlights] =
             pattern.as_ref().map_or_else(Default::default, |query| {
-                if let CommandId::LaunchProfile(_, name, endpoint) = &row.id {
+                if let CommandId::LaunchProfile(_, name, _) = &row.id {
                     let mut state = query::ProfileState::new(&app.catalog, name);
                     state.open_panes = commands
                         .profile_panes
@@ -3552,7 +3556,10 @@ pub(super) fn view(
                     let [mut label, details] = query.profile_highlights(
                         state,
                         name,
-                        endpoint.as_deref().unwrap_or("Local"),
+                        row.label
+                            .strip_prefix(name)
+                            .and_then(|text| text.strip_prefix(PROFILE_SEPARATOR))
+                            .unwrap_or_default(),
                     );
                     let offset = name.len() + PROFILE_SEPARATOR.len();
                     label.extend(
@@ -4467,6 +4474,29 @@ mod tests {
         login: Option<&profile_query::Login>,
     ) -> Vec<Row> {
         profile_results(catalog, destination, query, login, BTreeMap::new()).rows
+    }
+
+    #[test]
+    fn profile_results_only_search_the_displayed_address_but_keep_exact_identity() {
+        let mut catalog = Profiles::default();
+        let mut ssh = SshOptions::from_destination("ops@[2001:db8::8]:2222").unwrap();
+        ssh.user = "operator:fixture-hidden".into();
+        let address = profile_query::address(&ssh);
+        catalog.profiles.insert("Edge".into(), ssh);
+        catalog.profile_order.push("Edge".into());
+        let search = |q| profile_search_rows(&catalog, ProfileDestination::Tab, q, None);
+        assert!(search("fixture-hidden").is_empty());
+        assert!(search("user:operator").is_empty());
+        assert!(search("user:ssh").is_empty());
+        assert_eq!(search("host:2001:db8::8 port:2222").len(), 1);
+        let rows = search("2001:db8::8");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].label, "Edge · SSH user@[2001:db8::8]:2222");
+        assert!(rows[0].profile_address(&catalog).is_none());
+        assert_eq!(
+            rows[0].id,
+            CommandId::LaunchProfile(ProfileDestination::Tab, "Edge".into(), Some(address))
+        );
     }
 
     #[test]

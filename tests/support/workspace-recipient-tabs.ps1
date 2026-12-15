@@ -47,7 +47,16 @@ function Test-WorkspaceRecipientTabs {
         [IO.File]::WriteAllText($profiles, $before, $encoding)
 
         Invoke-OrganizerButton $newLayout
-        Set-WorkspaceLaunchField 'Find a profile' '' 'Canaries'
+        Set-WorkspaceLaunchField 'Find a profile' '' 'fixture-hidden'
+        $null = Wait-Until 'masked login text cannot match a profile, group or set' {
+            Find-Element 'No matching profiles.'
+        }
+        Set-WorkspaceLaunchField 'Find a profile' 'fixture-hidden' 'edge.example.test'
+        $null = Wait-Until 'the displayed host matches the profile, group and set' {
+            (Find-Element 'Choose profile Edge' $button) -and (Find-Element 'Choose SSH group Fleet' $button) -and
+                (Find-Element $choice $button)
+        }
+        Set-WorkspaceLaunchField 'Find a profile' 'edge.example.test' 'Canaries'
         $null = Wait-Until 'searching by set name hides individual profiles' {
             (Find-Element $choice $button) -and !(Find-Element 'Choose profile Edge' $button)
         }

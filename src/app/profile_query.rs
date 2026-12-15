@@ -93,6 +93,16 @@ pub(super) fn address(ssh: &SshOptions) -> String {
     host_groups::ssh_address(&ssh.user, &ssh.host, ssh.port)
 }
 
+/// Match and highlight only what we can show in a picker. Keep the exact
+/// address for comparing identities and detecting edits to an open profile.
+pub(super) fn display_address(ssh: &SshOptions) -> String {
+    if ssh.user.contains(':') {
+        host_groups::ssh_address("SSH user", &ssh.host, ssh.port)
+    } else {
+        address(ssh)
+    }
+}
+
 /// A profile can be edited or replaced with a different backend while the old pane lives on.
 pub(super) fn pane_counts<'a>(
     catalog: &Profiles,

@@ -8,6 +8,7 @@ pub struct ProfileState<'a> {
     pub open_panes: usize,
     pinned: bool,
     startup: bool,
+    masked_login: bool,
     color: TabColor,
     jumps: &'a [JumpHost],
     auth: Option<&'a Authentication>,
@@ -20,6 +21,7 @@ impl<'a> ProfileState<'a> {
             pinned: catalog.pinned_profiles.contains(name),
             open_panes: 0,
             startup: catalog.startup_profile.as_deref() == Some(name),
+            masked_login: ssh.is_some_and(|s| s.user.contains(':')),
             color: ssh
                 .map(|s| s.tab_color)
                 .or_else(|| catalog.local.get(name).map(|local| local.tab_color))
@@ -116,7 +118,7 @@ impl AddressFilter {
         let (login, port) = address.rsplit_once(':')?;
         let (user, host) = login.rsplit_once('@')?;
         let (field, offset) = match self.part {
-            AddressPart::User if !user.contains(':') => (user, 0),
+            AddressPart::User if !profile.masked_login && !user.contains(':') => (user, 0),
             AddressPart::Host => (
                 unbracket(host),
                 user.len() + 1 + usize::from(host.starts_with('[')),

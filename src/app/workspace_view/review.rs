@@ -135,14 +135,7 @@ fn append_layout(
     }
 }
 
-pub(super) fn address(ssh: &SshOptions) -> String {
-    let user = if ssh.user.contains(':') {
-        "SSH user"
-    } else {
-        &ssh.user
-    };
-    host_groups::ssh_address(user, &ssh.host, ssh.port)
-}
+pub(super) use crate::app::profile_query::display_address as address;
 
 pub(super) fn describe(source: &SavedSource) -> String {
     match source {

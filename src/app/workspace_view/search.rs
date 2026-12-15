@@ -1,13 +1,13 @@
 use crate::app::{
     command_palette::query::{Query, WorkspaceState},
-    host_groups::ssh_address,
+    profile_query::display_address as address,
 };
 use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet},
 };
 use w11term::{
-    options::{Profiles, SshOptions},
+    options::Profiles,
     workspace::{SavedSource, Workspace, WorkspaceIdentity, WorkspaceStore},
 };
 
@@ -119,10 +119,6 @@ impl Metadata {
     }
 }
 
-fn address(ssh: &SshOptions) -> String {
-    ssh_address(&ssh.user, &ssh.host, ssh.port)
-}
-
 pub(in crate::app) fn matching_names<'a>(
     index: &'a Index,
     catalog: &Profiles,
@@ -163,6 +159,7 @@ mod tests {
     use super::*;
     use serde_json::json;
     use w11term::{
+        options::SshOptions,
         pane_layout::{Axis, Layout},
         workspace::SshStartup,
     };
@@ -225,6 +222,30 @@ mod tests {
         profiles.startup_workspace = None;
         assert!(matching_names(&index, &profiles, "is:startup").is_empty());
         assert!(matching_names(&index, &profiles, "absent").is_empty());
+    }
+
+    #[test]
+    fn hidden_login_text_is_not_indexed_for_embedded_or_named_profiles() {
+        let mut ssh = SshOptions::from_destination("ops@edge.test:2222").unwrap();
+        ssh.user = "operator:hidden-value".into();
+        let mut profiles = Profiles::default();
+        profiles.profiles.insert("Edge".into(), ssh.clone());
+        for source in [
+            SavedSource::Ssh(Box::new(ssh)),
+            SavedSource::SavedProfile("Edge".into()),
+        ] {
+            let layout =
+                Workspace::capture([(&Layout::Leaf(1), 1)], 0, |_| Ok(source.clone())).unwrap();
+            let index = BTreeMap::from([(
+                "Team".into(),
+                Metadata::new(WorkspaceIdentity::Legacy("Team".into()), &layout),
+            )]);
+            assert!(matching_names(&index, &profiles, "hidden-value").is_empty());
+            assert_eq!(
+                matching_names(&index, &profiles, "edge.test:2222"),
+                ["Team"]
+            );
+        }
     }
 
     #[test]
