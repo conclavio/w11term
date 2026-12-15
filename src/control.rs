@@ -242,6 +242,7 @@ impl From<SshShellDirectory> for String {
 }
 
 /// Whole-tab layouts for arrange-panes. Balance keeps the existing split tree.
+/// Main layouts promote the requested pane without changing keyboard focus.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum PaneArrangement {
@@ -249,6 +250,8 @@ pub enum PaneArrangement {
     Columns,
     Rows,
     Balance,
+    MainLeft,
+    MainTop,
 }
 
 /// Existing window destinations accept either the original numeric ID or

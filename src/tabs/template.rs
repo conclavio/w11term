@@ -1,4 +1,4 @@
-//! Borrow divider geometry from a saved or open tab without copying its panes.
+//! Bind presets and borrowed divider geometry to the current tab's panes.
 use super::*;
 use crate::workspace::{MAX_DEPTH, MAX_WORKSPACE_PANES, SavedLayout};
 
@@ -67,6 +67,8 @@ impl SavedDividers {
 pub struct PaneTemplate {
     expected: PaneBalance,
     target: Arc<Layout>,
+    // The target starts with this live pane, then takes the rest in order.
+    first_index: usize,
 }
 
 /// One live measurement pass shared by all candidates in a layout picker.
@@ -89,9 +91,14 @@ impl TemplateMeasurements {
     pub fn fits(&self, template: &PaneTemplate) -> bool {
         self.expected == template.expected
             && self.axes.iter().all(|samples| {
-                // Template binding preserves traversal order. Match the IDs as we
-                // walk rather than building a per-candidate map as for a swap.
-                let mut panes = samples.panes.iter();
+                let Some((before, tail)) = samples.panes.split_at_checked(template.first_index)
+                else {
+                    return false;
+                };
+                let Some((first, after)) = tail.split_first() else {
+                    return false;
+                };
+                let mut panes = std::iter::once(first).chain(before).chain(after);
                 let extents =
                     template
                         .target
@@ -147,6 +154,38 @@ impl PaneBalance {
         panes.next().is_none().then(|| PaneTemplate {
             expected: self.clone(),
             target: Arc::new(layout),
+            first_index: 0,
+        })
+    }
+
+    /// Give the main pane 60% of the split on the left or top. Divide the
+    /// opposite axis into equal shares, retaining the other panes' order.
+    /// Weights are fractions of each split (three lanes use 1:2 then 1:1).
+    /// Nested divider widths and pixel rounding can vary visible cell areas.
+    pub fn main_template(&self, main: TabId, axis: Axis) -> Option<PaneTemplate> {
+        let mut panes = self.layout.leaves();
+        if !(2..=MAX_WORKSPACE_PANES).contains(&panes.len()) {
+            return None;
+        }
+        let mut seen = std::collections::HashSet::with_capacity(panes.len());
+        if !panes.iter().all(|&id| seen.insert(id)) {
+            return None;
+        }
+        let index = panes.iter().position(|&id| id == main)?;
+        panes.remove(index);
+        let stack = match axis {
+            Axis::Columns => Arrangement::Rows,
+            Axis::Rows => Arrangement::Columns,
+        };
+        Some(PaneTemplate {
+            expected: self.clone(),
+            target: Arc::new(Layout::Split {
+                axis,
+                ratio: 0.6,
+                first: Box::new(Layout::Leaf(main)),
+                second: Box::new(stack.layout(&panes)),
+            }),
+            first_index: index,
         })
     }
 }

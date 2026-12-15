@@ -5962,6 +5962,7 @@ async fn native_balance_panes_equalizes_live_columns_without_restarting_either_s
         fs::read_to_string(trace).unwrap(),
         concat!(
             "balance-ssh-live\r\nui-grid\r\nui-rows\r\nui-columns",
+            "\r\ncli-main-left\r\nundo-main-left\r\ncli-main-top\r\nundo-main-top",
             "\r\ncli-grid\r\ncli-rows\r\ncli-columns\r\ncli-balance",
             "\r\nundo-resize\r\nnew-grid\r\nredo-grid"
         )

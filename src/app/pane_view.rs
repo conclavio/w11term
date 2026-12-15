@@ -345,6 +345,41 @@ fn rotation_extent(
     ))
 }
 
+fn fit_control_arrangement(
+    target: &PaneBalance,
+    entry: TabId,
+    layout: w11term::control::PaneArrangement,
+    divider: f64,
+    mut measure: impl FnMut(TabId, Axis) -> Option<(f64, f64)>,
+) -> anyhow::Result<BalancedPanes> {
+    use w11term::control::PaneArrangement as Requested;
+    let mut measured = true;
+    let extent = |id, axis| {
+        let sample = measure(id, axis);
+        measured &= sample.is_some();
+        sample
+    };
+    let plan = match layout {
+        Requested::Balance => target.fit(None, divider, extent),
+        Requested::Grid => target.fit(Some(Arrangement::Grid), divider, extent),
+        Requested::Columns => target.fit(Some(Arrangement::Columns), divider, extent),
+        Requested::Rows => target.fit(Some(Arrangement::Rows), divider, extent),
+        Requested::MainLeft | Requested::MainTop => {
+            let axis = if layout == Requested::MainLeft {
+                Axis::Columns
+            } else {
+                Axis::Rows
+            };
+            let template = target
+                .main_template(entry, axis)
+                .context("The requested pane cannot be promoted in this split")?;
+            template.measure(divider, extent)
+        }
+    };
+    anyhow::ensure!(measured, "The split is still being measured");
+    plan.context("The requested layout does not leave room for a cell in every pane")
+}
+
 impl TerminalApp {
     pub(super) fn capture_rotation_hover(&self, panes: &[TabId]) -> Option<RotationHover> {
         RotationHover::capture(
@@ -1120,7 +1155,9 @@ impl TerminalApp {
         true
     }
 
-    fn control_layout_tab(&self, pane: u64) -> anyhow::Result<TabId> {
+    // Resolve the requested leaf and its tab together. A background pane
+    // within the selected tab can become the main pane without taking focus.
+    fn control_layout_tab(&self, pane: u64) -> anyhow::Result<(TabId, TabId)> {
         let id = self
             .tab_for_pane(pane)
             .with_context(|| format!("unknown pane {pane}"))?;
@@ -1133,11 +1170,11 @@ impl TerminalApp {
             self.incoming.is_none() && self.outgoing.is_none(),
             "This window is busy moving a tab or pane"
         );
-        Ok(tab_id)
+        Ok((id, tab_id))
     }
 
     fn reviewed_layout_tab(&self, pane: u64, revision: u64) -> anyhow::Result<TabId> {
-        let tab_id = self.control_layout_tab(pane)?;
+        let (_, tab_id) = self.control_layout_tab(pane)?;
         // Compare and apply in one UI dispatch. A retry of a successful undo
         // must fail even when a second, older undo is still available.
         anyhow::ensure!(
@@ -1252,30 +1289,21 @@ impl TerminalApp {
         pane: u64,
         layout: w11term::control::PaneArrangement,
     ) -> anyhow::Result<serde_json::Value> {
-        use w11term::control::PaneArrangement as Requested;
-        let tab_id = self.control_layout_tab(pane)?;
+        let (entry, tab_id) = self.control_layout_tab(pane)?;
         let target = self
             .tabs
             .pane_balance()
             .context("The tab needs at least two panes")?;
-        let preset = match layout {
-            Requested::Balance => None,
-            Requested::Grid => Some(Arrangement::Grid),
-            Requested::Columns => Some(Arrangement::Columns),
-            Requested::Rows => Some(Arrangement::Rows),
-        };
         let scale = self
             .split_scale()
             .context("The split is still being measured")?;
-        let mut measured = true;
-        let plan = target.fit(preset, DIVIDER * f64::from(scale), |id, axis| {
-            let extent = self.measured_extent(id, axis, scale);
-            measured &= extent.is_some();
-            extent
-        });
-        anyhow::ensure!(measured, "The split is still being measured");
-        let plan =
-            plan.context("The requested layout does not leave room for a cell in every pane")?;
+        let plan = fit_control_arrangement(
+            &target,
+            entry,
+            layout,
+            DIVIDER * f64::from(scale),
+            |id, axis| self.measured_extent(id, axis, scale),
+        )?;
         let changed = plan.layout() != target.layout();
         if changed {
             anyhow::ensure!(
@@ -1420,6 +1448,43 @@ impl TerminalApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn control_main_layout_promotes_the_requested_leaf_and_preserves_focus_on_retry_and_undo() {
+        use w11term::control::PaneArrangement as Requested;
+        for (layout, axis) in [
+            (Requested::MainLeft, Axis::Columns),
+            (Requested::MainTop, Axis::Rows),
+        ] {
+            let mut tabs = Tabs::default();
+            let first = tabs.insert(());
+            let main = tabs.split(first, (), Axis::Columns).unwrap();
+            let focused = tabs.split(main, (), Axis::Rows).unwrap();
+            let original = tabs.pane_balance().unwrap();
+            let roomy = |_, _| Some((320.0, 20.0));
+            let fit = |target: &PaneBalance| {
+                fit_control_arrangement(target, main, layout, 9.0, roomy).unwrap()
+            };
+            assert!(fit_control_arrangement(&original, main, layout, 9.0, |_, _| None).is_err());
+            assert!(
+                fit_control_arrangement(&original, main, layout, 9.0, |_, _| Some((1.0, 1.0)))
+                    .is_err()
+            );
+            assert!(tabs.balance_panes(fit(&original)));
+            let arranged = tabs.pane_balance().unwrap();
+            assert!(
+                matches!(arranged.layout(), Layout::Split { axis: actual, first, .. }
+                if *actual == axis && **first == Layout::Leaf(main))
+            );
+            assert_eq!(arranged.layout().leaves(), [main, first, focused]);
+            assert_eq!(tabs.active_id(), Some(focused));
+            assert_eq!(fit(&arranged).layout(), arranged.layout());
+            let undo = tabs.pane_restore(LayoutDirection::Undo).unwrap();
+            assert!(tabs.balance_panes(undo.measure(9.0, roomy).unwrap()));
+            assert_eq!(tabs.pane_balance().unwrap(), original);
+            assert_eq!(tabs.active_id(), Some(focused));
+        }
+    }
 
     #[test]
     fn a_live_sidebar_offset_moves_the_ime_and_pointer_bounds_at_150_percent() {

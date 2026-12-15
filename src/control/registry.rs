@@ -1819,7 +1819,14 @@ mod tests {
 
     #[test]
     fn arrange_panes_requires_a_known_layout_and_forbids_activation() {
-        for layout in ["grid", "columns", "rows", "balance"] {
+        for layout in [
+            "grid",
+            "columns",
+            "rows",
+            "balance",
+            "main-left",
+            "main-top",
+        ] {
             let value = json!({"verb":"arrange-panes","pane":5,"layout":layout});
             let request: Request = serde_json::from_value(value.clone()).unwrap();
             assert_eq!(serde_json::to_value(request).unwrap(), value);
@@ -1828,6 +1835,8 @@ mod tests {
             json!({"verb":"arrange-panes","pane":5}),
             json!({"verb":"arrange-panes","layout":"grid"}),
             json!({"verb":"arrange-panes","pane":5,"layout":"diagonal"}),
+            json!({"verb":"arrange-panes","pane":5,"layout":"main_left"}),
+            json!({"verb":"arrange-panes","pane":5,"layout":"main-top","target_pane":42}),
             json!({"verb":"arrange-panes","pane":5,"layout":"grid","activate":true}),
         ] {
             assert!(serde_json::from_value::<Request>(bad).is_err());

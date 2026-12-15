@@ -1,4 +1,4 @@
-//! A snapshot of open and saved divider geometry. No launch recipes enter the picker.
+//! Presets and snapshots of divider geometry. No launch recipes enter the picker.
 use super::*;
 use crate::app::command_palette::{CommandId, Row};
 use w11term::{
@@ -16,14 +16,28 @@ pub struct PaneLayoutChoice {
     folded: String,
     summary: String,
     template: PaneTemplate,
-    source: Option<OpenTab>,
+    source: Source,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct OpenTab {
-    index: usize,
-    group: TabId,
-    revision: u64,
+enum Source {
+    Main(TabId),
+    Open {
+        index: usize,
+        group: TabId,
+        revision: u64,
+    },
+    Saved,
+}
+
+impl Source {
+    fn scope(self) -> &'static str {
+        match self {
+            Self::Main(_) => "is:preset",
+            Self::Open { .. } => "is:open",
+            Self::Saved => "is:saved",
+        }
+    }
 }
 
 impl PaneLayoutChoice {
@@ -31,7 +45,7 @@ impl PaneLayoutChoice {
         label: String,
         count: usize,
         template: PaneTemplate,
-        source: Option<OpenTab>,
+        source: Source,
     ) -> Option<Arc<Self>> {
         let Layout::Split { axis, ratio, .. } = template.layout() else {
             return None;
@@ -51,10 +65,17 @@ impl PaneLayoutChoice {
     }
 
     fn current<T>(&self, tabs: &Tabs<T>) -> bool {
-        self.source.is_none_or(|tab| {
-            tabs.group_at(tab.index) == Some(tab.group)
-                && tabs.layout_revision(tab.group) == Some(tab.revision)
-        })
+        match self.source {
+            Source::Main(pane) => tabs.active_id() == Some(pane),
+            Source::Open {
+                index,
+                group,
+                revision,
+            } => {
+                tabs.group_at(index) == Some(group) && tabs.layout_revision(group) == Some(revision)
+            }
+            Source::Saved => true,
+        }
     }
 
     pub(in crate::app) fn preview(&self) -> View {
@@ -103,6 +124,20 @@ fn diagram(tree: &Layout, [x, y, right, bottom]: [i32; 4], path: &mut String) {
 
 type Choices = Vec<Arc<PaneLayoutChoice>>;
 
+fn main_choices(target: &PaneBalance, main: TabId) -> Choices {
+    let count = target.layout().leaves().len();
+    [
+        ("Main pane on left", Axis::Columns),
+        ("Main pane on top", Axis::Rows),
+    ]
+    .into_iter()
+    .filter_map(|(label, axis)| {
+        let template = target.main_template(main, axis)?;
+        PaneLayoutChoice::new(label.into(), count, template, Source::Main(main))
+    })
+    .collect()
+}
+
 fn open_choices<T>(
     target: &PaneBalance,
     tabs: &Tabs<T>,
@@ -119,7 +154,7 @@ fn open_choices<T>(
             }
             let dividers = SavedDividers::from_live(tabs.group_layout(group)?)?;
             let template = target.bind_dividers(&dividers)?;
-            let source = OpenTab {
+            let source = Source::Open {
                 index,
                 group,
                 revision: tabs.layout_revision(group)?,
@@ -129,7 +164,7 @@ fn open_choices<T>(
                 index + 1,
                 approval_text(&title(header.id))
             );
-            PaneLayoutChoice::new(label, count, template, Some(source))
+            PaneLayoutChoice::new(label, count, template, source)
         })
         .collect()
 }
@@ -151,7 +186,7 @@ fn choices(target: &PaneBalance, workspaces: BTreeMap<String, Workspace>) -> Cho
                 label.push_str(" · ");
                 label.push_str(&approval_text(title.as_str()));
             }
-            entries.extend(PaneLayoutChoice::new(label, count, template, None));
+            entries.extend(PaneLayoutChoice::new(label, count, template, Source::Saved));
         }
     }
     entries
@@ -188,14 +223,10 @@ impl FitCache {
             self.results = vec![None; choices.len()];
         }
         let first = query.split_whitespace().next().unwrap_or_default();
-        let open = if first.eq_ignore_ascii_case("is:open") {
-            Some(true)
-        } else if first.eq_ignore_ascii_case("is:saved") {
-            Some(false)
-        } else {
-            None
-        };
-        let query = if open.is_some() {
+        let scope = ["is:preset", "is:open", "is:saved"]
+            .into_iter()
+            .find(|scope| first.eq_ignore_ascii_case(scope));
+        let query = if scope.is_some() {
             query.trim_start()[first.len()..].trim_start()
         } else {
             query
@@ -204,7 +235,7 @@ impl FitCache {
         let prefix = query.trim().to_lowercase();
         let mut matching = Vec::new();
         for (index, choice) in choices.iter().enumerate() {
-            if open.is_some_and(|wanted| wanted != choice.source.is_some()) {
+            if scope.is_some_and(|wanted| wanted != choice.source.scope()) {
                 continue;
             }
             // Search the geometry even when a status occupies its column.
@@ -213,7 +244,11 @@ impl FitCache {
             };
             let reason = blocked.or_else(|| {
                 if !choice.current(tabs) {
-                    return Some("Source changed · reopen");
+                    return Some(if matches!(choice.source, Source::Main(_)) {
+                        "Focus changed · reopen"
+                    } else {
+                        "Source changed · reopen"
+                    });
                 }
                 if choice.template.unchanged() {
                     return Some("Already applied");
@@ -226,7 +261,7 @@ impl FitCache {
                 (!*fits).then_some("Needs more space")
             });
             // Keep a disabled literal match ahead of a fuzzier alternative.
-            // Ties retain strip order, then saved tab order, including double-digit numbers.
+            // Ties retain preset, strip and saved tab order, including double-digit numbers.
             let key = (
                 rank.0 != 0,
                 reason.is_some(),
@@ -298,15 +333,19 @@ impl TerminalApp {
             .unwrap()
             .interaction
             .application_tab_titles;
-        let open = open_choices(&target, &self.tabs, |id| {
+        let Some(main) = self.tabs.active_id() else {
+            return;
+        };
+        let mut available = main_choices(&target, main);
+        available.extend(open_choices(&target, &self.tabs, |id| {
             self.tab_label(id, titles).into_owned()
-        });
+        }));
         self.start_picker(MODE, ctx);
         let Some(picker) = self.picker.as_mut().filter(|p| p.mode == MODE) else {
             return;
         };
         picker.saved_layouts.target = Some((target.clone(), revision));
-        picker.saved_layouts.choices = open;
+        picker.saved_layouts.choices = available;
         picker.saved_layouts.loading = true;
         let launch = picker.launch.clone();
         self.refresh_open_commands();
@@ -414,6 +453,46 @@ mod tests {
     use super::*;
 
     #[test]
+    fn presets_are_available_without_saved_layouts_and_guard_the_original_focus() {
+        let mut tabs = Tabs::default();
+        let left = tabs.insert(());
+        let main = tabs.split(left, (), Axis::Columns).unwrap();
+        tabs.select(main);
+        let target = tabs.pane_balance().unwrap();
+        let choices = main_choices(&target, main);
+        let mut cache = FitCache::default();
+        let mut rows = |tabs: &Tabs<()>, query: &str| {
+            cache.rows(
+                tabs,
+                &choices,
+                query,
+                None,
+                target.template_measurements(9.0, |_, _| Some((300.0, 20.0))),
+            )
+        };
+        assert_eq!(rows(&tabs, "").len(), 2);
+        assert!(rows(&tabs, "is:saved").is_empty());
+        assert!(rows(&tabs, "is:open").is_empty());
+        for (side, index) in [("left", 0), ("top", 1)] {
+            let result = rows(&tabs, &format!(" IS:Preset  {side}"));
+            assert_eq!(result.len(), 1);
+            assert!(result[0].enabled);
+            assert_eq!(result[0].label, format!("Main pane on {side}"));
+            assert_eq!(result[0].chord, format!("2 panes · 60.0% {side}"));
+            assert_eq!(choices[index].template.layout().leaves(), [main, left]);
+        }
+        tabs.select(left);
+        assert_eq!(tabs.pane_balance().as_ref(), Some(&target));
+        assert!(
+            rows(&tabs, "is:preset")
+                .iter()
+                .all(|row| !row.enabled && row.chord == "Focus changed · reopen")
+        );
+        tabs.select(main);
+        assert!(rows(&tabs, "is:preset").iter().all(|row| row.enabled));
+    }
+
+    #[test]
     fn large_catalog_checks_only_matches_and_invalidates_on_resize() {
         let mut tabs = Tabs::default();
         let left = tabs.insert(());
@@ -475,7 +554,7 @@ mod tests {
         assert!(!choices[0].label.contains('\u{202e}'));
         assert!(choices[1].label.starts_with("Open · Tab 4 · Ops"));
         let mut saved = choices[0].clone();
-        Arc::make_mut(&mut saved).source = None;
+        Arc::make_mut(&mut saved).source = Source::Saved;
         choices.push(saved);
         let mut cache = FitCache::default();
         let mut rows = |tabs: &Tabs<()>, query| {

@@ -357,12 +357,15 @@ Direct pipe clients can send `{"verb":"undo-pane-layout","pane":42,"layout_revis
 
 `can_undo` and `can_redo` describe what fits right now. Both are false for hidden or zoomed tabs and while moving panes or waiting for measurements. The window can be in the background. Restoring a layout keeps focus and running sessions in place. Adding or removing a pane clears that tab’s history. Starting a different edit after undo clears redo.
 
-`arrange-panes --pane ID --layout grid|columns|rows|balance` arranges the selected split tab in the window that owns the pane. Any pane in that tab can be the target. The window can stay in the background and the command preserves the focused pane. The tab must be unzoomed, with every pane measured and enough space for at least one cell in each pane.
+`arrange-panes --pane ID --layout grid|columns|rows|balance|main-left|main-top` arranges the selected split tab in the window that owns the pane. Any pane in that tab can be the target. The window can stay in the background and the command preserves the focused pane. The tab must be unzoomed, with every pane measured and enough space for at least one cell in each pane.
 
 Use `grid` to fill rows from left to right in pane order, `columns` for a single row, or `rows` for a vertical stack. With two panes, `grid` gives the same result as `columns`. Use `balance` to even out divider positions while preserving the split tree.
 
+Use `main-left` to give the pane named by `--pane` 60% of the width and stack the remaining panes on the right. Use `main-top` for 60% of the height and a row underneath. The remaining panes keep their relative order and share the space equally, subject to divider widths and rounding. A script can enlarge a monitoring pane while you keep typing in a different shell.
+
 ```powershell
 & $ctl --pid 12345 arrange-panes --pane 42 --layout grid
+& $ctl --pid 12345 arrange-panes --pane 42 --layout main-left
 & $ctl --pid 12345 get-tab-layout --pane 42
 ```
 

@@ -108,6 +108,71 @@ fn template_uses_live_traversal_order_preserves_focus_and_is_one_exact_undo_step
 }
 
 #[test]
+fn main_first_preserves_the_other_sessions_and_undoes_exactly() {
+    let mut tabs = Tabs::default();
+    let a = tabs.insert("SSH");
+    let b = tabs.split(a, "PowerShell", Axis::Columns).unwrap();
+    let c = tabs.split(a, "logs", Axis::Rows).unwrap();
+    let d = tabs.split(b, "stats", Axis::Rows).unwrap();
+    tabs.select(c);
+    let before = tabs.pane_balance().unwrap();
+    for (axis, stack) in [
+        (Axis::Columns, Arrangement::Rows),
+        (Axis::Rows, Arrangement::Columns),
+    ] {
+        let template = before.main_template(c, axis).unwrap();
+        assert_eq!(
+            template.layout(),
+            &Layout::Split {
+                axis,
+                ratio: 0.6,
+                first: Box::new(Layout::Leaf(c)),
+                second: Box::new(stack.layout(&[a, b, d])),
+            }
+        );
+        assert!(tabs.balance_panes(template.measure(9.0, roomy).unwrap()));
+        assert_eq!(tabs.active_id(), Some(c));
+        assert_eq!(tabs.active_layout(), Some(template.layout()));
+        assert!(
+            tabs.pane_balance()
+                .unwrap()
+                .main_template(c, axis)
+                .unwrap()
+                .unchanged()
+        );
+        let undo = tabs.pane_restore(LayoutDirection::Undo).unwrap();
+        assert!(tabs.balance_panes(undo.measure(9.0, roomy).unwrap()));
+        assert_eq!(tabs.pane_balance(), Some(before.clone()));
+        assert!(tabs.pane_restore(LayoutDirection::Undo).is_none());
+    }
+}
+
+#[test]
+fn main_fit_uses_the_promoted_panes_own_cell_and_rejects_missing_or_duplicate_ids() {
+    let mut tabs = Tabs::default();
+    let a = tabs.insert(());
+    let b = tabs.split(a, (), Axis::Rows).unwrap();
+    let c = tabs.split(b, (), Axis::Rows).unwrap();
+    let mut current = tabs.pane_balance().unwrap();
+    assert!(current.main_template(u64::MAX, Axis::Rows).is_none());
+    for (span, main, fits) in [(109.0, c, true), (109.0, b, false), (89.0, c, false)] {
+        let sample = |id, axis| {
+            Some(match axis {
+                Axis::Columns if id == c => (span, 55.0),
+                Axis::Columns => (span, 20.0),
+                Axis::Rows => (120.0, 28.0),
+            })
+        };
+        let samples = current.template_measurements(9.0, sample).unwrap();
+        let template = current.main_template(main, Axis::Columns).unwrap();
+        assert_eq!(samples.fits(&template), fits);
+        assert_eq!(template.measure(9.0, sample).is_some(), fits);
+    }
+    Arc::make_mut(&mut current.layout).replace_leaves(&mut |id| if id == a { b } else { id });
+    assert!(current.main_template(c, Axis::Rows).is_none());
+}
+
+#[test]
 fn borrowing_an_open_split_changes_only_the_target_and_undoes_in_one_step() {
     let mut tabs = Tabs::default();
     let source = tabs.insert("top");

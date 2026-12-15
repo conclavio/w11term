@@ -151,7 +151,7 @@ impl Search {
             Self::Tabs => "Search tabs",
             Self::Windows => "Search windows",
             Self::Workspaces => "Search workspaces",
-            Self::PaneLayouts => "Search open tabs and saved layouts",
+            Self::PaneLayouts => "Search pane layouts",
             Self::ClosedTabs => "Search closed tabs",
             Self::ReviewedDrafts => "Search unsaved drafts",
             Self::Alerts => "Search alerts",
@@ -229,9 +229,7 @@ impl Search {
             Self::Windows => "No matching windows",
             Self::Workspaces if query.trim().is_empty() => "No saved workspaces",
             Self::Workspaces => "No matching workspaces",
-            Self::PaneLayouts if query.trim().is_empty() => {
-                "No other open or saved tabs with the same number of panes"
-            }
+            Self::PaneLayouts if query.trim().is_empty() => "No compatible pane layouts",
             Self::PaneLayouts => "No matching pane layouts",
             Self::ClosedTabs if query.trim().is_empty() => "No recently closed tab layouts",
             Self::ClosedTabs => "No matching closed tabs",
@@ -2767,10 +2765,10 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
         Search::PaneLayouts => (
             "Apply a pane layout",
             [
-                "Tabs in this window and saved tabs must have the same pane count.",
-                "Start with is:open or is:saved. Search by title, workspace, left or top.",
-                "Live panes fill the layout in order, left before right and top before bottom.",
-                "Enter applies the dividers. Your sessions, focus and names stay in place.",
+                "Main pane gives the focused shell 60% of the width or height.",
+                "Start with is:preset, is:open or is:saved. Try is:preset left.",
+                "Borrow a split from an open or saved tab with the same pane count.",
+                "Enter applies the layout. Your sessions and keyboard focus stay in place.",
                 "Esc cancels. Undo pane layout restores your previous split.",
             ],
         ),
@@ -3453,7 +3451,7 @@ pub(super) fn view(
                         .as_deref()
                         .unwrap_or("Search by profile name or SSH address"),
                     Search::Workspaces => "Name, tab, pane, profile or SSH host",
-                    Search::PaneLayouts => "Search workspace or tab · Apply dividers only",
+                    Search::PaneLayouts => "Search presets, open tabs or saved layouts",
                     Search::Alerts => "Search messages and sources · F6 marks read or unread",
                     Search::Tabs => tab_hint
                         .as_deref()
@@ -3916,7 +3914,7 @@ pub(super) fn view(
                             Search::ClosedTabs => "Previous closed tabs",
                             Search::ClosedPanes => "Previous closed panes",
                             Search::Workspaces => "Previous workspaces",
-                            Search::PaneLayouts => "Previous saved layouts",
+                            Search::PaneLayouts => "Previous pane layouts",
                             Search::Profiles(_) => "Previous profiles",
                             _ => "Previous commands",
                         })
@@ -3934,7 +3932,7 @@ pub(super) fn view(
                             Search::ClosedTabs => "Next closed tabs",
                             Search::ClosedPanes => "Next closed panes",
                             Search::Workspaces => "Next workspaces",
-                            Search::PaneLayouts => "Next saved layouts",
+                            Search::PaneLayouts => "Next pane layouts",
                             Search::Profiles(_) => "Next profiles",
                             _ => "Next commands",
                         })

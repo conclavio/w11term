@@ -78,6 +78,16 @@ function Wait-LiveGeometry([string]$Mode) {
                 $widths.Minimum -eq $widths.Maximum -and [Math]::Abs($widths.Maximum - $fullWidth) -le 1 -and
                     $heights.Maximum - $heights.Minimum -le 1 -and [Math]::Abs($heights.Sum + 2 * $cost.Rows - $fullHeight) -le 3
             }
+            'main-left' {
+                [Math]::Abs($p[1].cols - 0.6 * $fullWidth) -le 3 -and $p[1].rows -eq $fullHeight -and
+                    $p[0].cols -eq $p[2].cols -and [Math]::Abs($p[0].rows - $p[2].rows) -le 1 -and
+                    [Math]::Abs($p[0].rows + $p[2].rows + $cost.Rows - $fullHeight) -le 2
+            }
+            'main-top' {
+                [Math]::Abs($p[1].rows - 0.6 * $fullHeight) -le 3 -and [Math]::Abs($p[1].cols - $fullWidth) -le 1 -and
+                    $p[0].rows -eq $p[2].rows -and [Math]::Abs($p[0].cols - $p[2].cols) -le 1 -and
+                    [Math]::Abs($p[0].cols + $p[2].cols + $cost.Columns - $fullWidth) -le 2
+            }
         }
     }
 }
@@ -101,6 +111,7 @@ function Assert-LiveArrangement([string]$Mode, [string]$Probe) {
     $tab = Control @('get-tab-layout','--pane',"$right")
     $nodes = $tab.layout
     $root = $nodes[0]
+    $expected = "$ssh,$mid,$right"
     if ($Mode -eq 'grid') {
         $pair = $nodes[$root.first]
         $order = @($nodes[$pair.first].pane, $nodes[$pair.second].pane, $nodes[$root.second].pane)
@@ -108,10 +119,16 @@ function Assert-LiveArrangement([string]$Mode, [string]$Probe) {
     } else {
         $pair = $nodes[$root.second]
         $order = @($nodes[$root.first].pane, $nodes[$pair.first].pane, $nodes[$pair.second].pane)
-        $axes = $root.axis -eq $Mode -and $pair.axis -eq $Mode
+        if ($Mode -in 'main-left','main-top') {
+            $expected = "$mid,$ssh,$right"
+            $axis = if ($Mode -eq 'main-left') { 'columns' } else { 'rows' }
+            $axes = $root.axis -eq $axis -and $pair.axis -ne $axis -and $root.ratio -eq 0.6 -and $pair.ratio -eq 0.5
+        } else {
+            $axes = $root.axis -eq $Mode -and $pair.axis -eq $Mode
+        }
     }
     if (!$tab.selected -or $tab.zoomed -or $tab.focused_pane -ne $right -or !$axes -or
-        ($order -join ',') -ne "$ssh,$mid,$right") { throw "Wrong layout, order or focus after arranging in $Mode" }
+        ($order -join ',') -ne $expected) { throw "Wrong layout, order or focus after arranging in $Mode" }
     # A previous echo can move into scrollback as the SSH pane shrinks.
     # Require a fresh round trip on the original channel after every change.
     Send-Bytes $ssh "`r`n$Probe"
@@ -177,7 +194,7 @@ try {
 
     # A control client names a nonfocused pane, leaving the right shell active.
     $check = @('get-tab-layout','--pane',"$mid")
-    foreach ($layout in @('grid', 'rows', 'columns', 'balance')) {
+    foreach ($layout in @('main-left', 'main-top', 'grid', 'rows', 'columns', 'balance')) {
         if ($layout -eq 'balance') {
             $null = Control @('resize-split','--pane',"$ssh",'--target-pane',"$mid",'--percent','43.75')
             Wait-LiveGeometry 'custom'
@@ -199,6 +216,11 @@ try {
         if ($changed -ne $false -or $prior.layout_revision -le 0 -or $next.layout_revision -ne $prior.layout_revision) {
             $measurements = foreach ($id in $ssh,$mid,$right) { Control @('inspect','--pane',"$id") | Select-Object dpi,pixel_width,pixel_height }
             throw "Repeating $layout changed the layout again. $($prior | ConvertTo-Json -Depth 4 -Compress) -> $($next | ConvertTo-Json -Depth 4 -Compress) $($measurements | ConvertTo-Json -Compress)"
+        }
+        if ($layout -in 'main-left','main-top') {
+            $restore = Control @('undo-pane-layout','--pane',"$mid",'--layout-revision',"$($prior.layout_revision)")
+            Assert-HistoryReply $restore 'undo' $prior
+            Assert-LiveArrangement 'columns' "undo-$layout"
         }
     }
     # The repeated balance request must not add a history entry. Undo the

@@ -7,7 +7,7 @@ $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
 $profiles = Join-Path $State 'profiles.json'
 $command = 'Apply pane layout' + [char]0x2026
-$editor = 'Search open tabs and saved layouts'
+$editor = 'Search pane layouts'
 
 function Send-Bytes([long]$Pane, [string]$Text) {
     $bytes = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Text))
@@ -34,7 +34,7 @@ function Wait-Template([string]$Pattern, [bool]$Enabled) {
         try {
             $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
             $rows = @($root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $buttons) |
-                Where-Object { $_.Current.Name -match '^(Benchlight|Alternate|Open . Tab )' })
+                Where-Object { $_.Current.Name -match '^(Benchlight|Alternate|Open . Tab |Main pane on )' })
             $rows.Count -eq 1 -and $rows[0].Current.Name -like $Pattern -and $rows[0].Current.IsEnabled -eq $Enabled
         } catch {
             if (!(Test-RetiredNativeProvider $_)) { throw }
@@ -91,7 +91,7 @@ function Get-LivePanes {
         @($p.tab_id | Select-Object -Unique).Count -eq 1 -and
         @($p | Where-Object { !$_.visible -or $_.connection_generation -lt 1 }).Count -eq 0) { $p }
 }
-function Assert-LivePanes([switch]$Original, [double]$Top = 0.625, [double]$Left = 0.375) {
+function Assert-LivePanes([switch]$Original, [double]$Top = 0.625, [double]$Left = 0.375, [string]$Main) {
     $null = Wait-Until 'original sessions, focus and measured PTY dimensions' {
         $p = @(Get-LivePanes)
         if ($p.Count -ne 3) { return $false }
@@ -104,6 +104,20 @@ function Assert-LivePanes([switch]$Original, [double]$Top = 0.625, [double]$Left
             if ($Original -and ($old.cols -ne $new.cols -or $old.rows -ne $new.rows)) { return $false }
         }
         if ($Original) { return $true }
+        if ($Main -eq 'left') {
+            return [Math]::Abs($p[2].cols - 0.6 * $full.cols) -le 3 -and
+                [Math]::Abs($p[2].rows - $full.rows) -le 1 -and $p[0].cols -eq $p[1].cols -and
+                [Math]::Abs($p[0].cols + $p[2].cols + $cost.Columns - $full.cols) -le 2 -and
+                [Math]::Abs($p[0].rows - $p[1].rows) -le 1 -and
+                [Math]::Abs($p[0].rows + $p[1].rows + $cost.Rows - $full.rows) -le 2
+        }
+        if ($Main -eq 'top') {
+            return [Math]::Abs($p[2].rows - 0.6 * $full.rows) -le 3 -and
+                [Math]::Abs($p[2].cols - $full.cols) -le 1 -and $p[0].rows -eq $p[1].rows -and
+                [Math]::Abs($p[0].rows + $p[2].rows + $cost.Rows - $full.rows) -le 2 -and
+                [Math]::Abs($p[0].cols - $p[1].cols) -le 1 -and
+                [Math]::Abs($p[0].cols + $p[1].cols + $cost.Columns - $full.cols) -le 2
+        }
         # The bottom shell spans the full width. Allow for the new divider and per-pane chrome.
         $p[0].rows -eq $p[1].rows -and $p[0].rows -gt $p[2].rows -and
             [Math]::Abs($p[0].rows + $p[2].rows + $cost.Rows - $full.rows) -le 2 -and
@@ -111,6 +125,35 @@ function Assert-LivePanes([switch]$Original, [double]$Top = 0.625, [double]$Left
             [Math]::Abs($p[0].cols + $p[1].cols + $cost.Columns - $full.cols) -le 2 -and
             [Math]::Abs($p[0].cols - $Left * $full.cols) -le 3 -and
             [Math]::Abs($p[2].cols - $full.cols) -le 1
+    }
+}
+
+function Test-MainPreset([string]$Side, [string]$OuterAxis, [string]$InnerAxis) {
+    # The focused PowerShell is last in traversal order. It becomes the
+    # large pane while SSH and the other shell retain their relative order.
+    Run-Palette $command
+    Find-Template "is:preset $Side" "Main pane on $Side*"
+    Press-Key 13
+    $null = Wait-Until "Enter applies main pane on $Side" { !(Find-Element $editor) }
+    Assert-LivePanes -Main $Side
+    $tab = Get-Split
+    $nodes = $tab.layout
+    $outer = $nodes[0]
+    $inner = $nodes[$outer.second]
+    $order = @($nodes[$outer.first].pane, $nodes[$inner.first].pane, $nodes[$inner.second].pane)
+    if (!$tab.selected -or $tab.zoomed -or !$tab.can_undo -or $tab.can_redo -or $tab.focused_pane -ne $right -or
+        $outer.axis -cne $OuterAxis -or $outer.ratio -ne 0.6 -or $inner.axis -cne $InnerAxis -or
+        $inner.ratio -ne 0.5 -or ($order -join ',') -ne "$right,$ssh,$mid") {
+        throw "Wrong main pane on $Side layout or focus: $($tab | ConvertTo-Json -Depth 5 -Compress)"
+    }
+    if ((Shell-Identity $mid "mid$Side") -cne $firstPid -or (Shell-Identity $right "right$Side") -cne $secondPid) {
+        throw "Main pane on $Side replaced a live shell"
+    }
+    Run-Palette 'Undo pane layout'
+    Assert-LivePanes -Original
+    $restored = Get-Split
+    if (!$restored.can_redo -or $restored.focused_pane -ne $right -or ($restored.layout | ConvertTo-Json -Compress) -cne $tree) {
+        throw "Undo of main pane on $Side did not restore the exact split and focus in one step"
     }
 }
 
@@ -145,6 +188,9 @@ try {
     if ($cancelled.layout_revision -ne $initial.layout_revision -or ($cancelled.layout | ConvertTo-Json -Compress) -cne $tree) {
         throw 'Cancelling the picker changed the split'
     }
+
+    Test-MainPreset 'left' 'columns' 'rows'
+    Test-MainPreset 'top' 'rows' 'columns'
 
     Run-Palette $command
     Find-Template

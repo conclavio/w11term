@@ -1714,7 +1714,16 @@ mod tests {
     #[test]
     fn arrange_panes_requires_one_positive_pane_and_an_explicit_layout() {
         let parse_line = |command: &str| parse(command.split_whitespace().map(str::to_owned));
-        for layout in ["grid", "columns", "rows", "balance"] {
+        let usage = "w11term-cli [--pid PID] arrange-panes --pane ID --layout grid|columns|rows|balance|main-left|main-top";
+        assert!(automation::HELP.lines().any(|line| line == usage));
+        for layout in [
+            "grid",
+            "columns",
+            "rows",
+            "balance",
+            "main-left",
+            "main-top",
+        ] {
             let (pid, request) = parse_line(&format!(
                 "--pid 3 arrange-panes --pane 42 --layout {layout}"
             ))
@@ -1734,6 +1743,10 @@ mod tests {
             "arrange-panes --pane 0 --layout rows",
             "arrange-panes --pane -1 --layout columns",
             "arrange-panes --pane 42 --layout diagonal",
+            "arrange-panes --pane 42 --layout main_left",
+            "arrange-panes --pane 42 --layout main-left --activate",
+            "arrange-panes --pane 42 --layout main-top --target-pane 43",
+            "arrange-panes --layout main-top",
             "arrange-panes --pane 42 --layout grid --layout balance",
             "arrange-panes --pane 42 --pane 43 --layout rows",
             "--pane 42 arrange-panes --pane 43 --layout rows",
