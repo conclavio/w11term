@@ -465,12 +465,14 @@ try {
     Show-KernelCheck
     Click ('Review report with OpenRouter' + [char]0x2026)
     try {
-        $null = Wait-Until 'review pane summarizes the saved report and selected sample' {
+        $null = Wait-Until 'review includes measurements from other checks alongside the selected error' {
             $field = Find-Element 'OpenRouter request preview' ([System.Windows.Automation.ControlType]::Edit)
             if (!$field -or !$field.Current.IsEnabled) { return }
             $preview = $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value
             $preview.Contains('Locally observed findings') -and $preview.Contains('Peak CPU busy') -and
                 $preview.Contains('dmesg stderr excerpt') -and $preview.Contains('Operation not permitted') -and
+                $preview.Contains('uptime stdout excerpt') -and $preview.Contains('vmstat stdout excerpt') -and
+                $preview.Contains('3: 3 0 0 8 40 12 46 1 1') -and
                 (Find-Element 'Triage samples' $combo)
         }
     } catch {

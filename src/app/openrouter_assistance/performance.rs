@@ -3,6 +3,8 @@ use super::*;
 use crate::app::triage::Focus;
 use w11term::triage_comparison::status_label;
 
+pub(super) mod report;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct SampleTarget {
     tab: TabId,

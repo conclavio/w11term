@@ -580,7 +580,7 @@ impl TerminalApp {
             Task::Triage,
             Evidence::Report(
                 Arc::downgrade(report),
-                triage_preview(report, preview_sample),
+                performance::report::preview(report, preview_sample),
             ),
             ctx,
         );
@@ -3562,53 +3562,6 @@ pub(super) fn display_safe(text: &str) -> String {
         }
         buffer
     })
-}
-
-fn triage_preview(report: &TriageReport, selected: Option<usize>) -> String {
-    let mut text = String::from("Linux performance report\n\nChecks and their outcomes\n");
-    for (probe, sample) in report.target.probes.iter().zip(&report.collection.samples) {
-        let status = serde_json::to_string(&sample.status).unwrap_or_default();
-        let exit = sample
-            .exit_status
-            .map_or_else(|| "unavailable".into(), |code| code.to_string());
-        let _ = writeln!(
-            text,
-            "{}: {} · {} · Exit {exit}",
-            clip(&sample.id, 48),
-            clip(&probe.command, 180),
-            status.trim_matches('"')
-        );
-    }
-    text.push_str("\nLocally observed findings\n");
-    for finding in report.findings.iter().take(40) {
-        let reference = finding
-            .stdout_line
-            .map_or_else(String::new, |line| format!(" line {line}"));
-        let _ = writeln!(
-            text,
-            "{}{reference}: {} · {}",
-            clip(&finding.sample_id, 48),
-            clip(&finding.label, 100),
-            clip(&finding.value, 180)
-        );
-    }
-    if let Some(sample) = selected.and_then(|index| report.collection.samples.get(index)) {
-        for (stream, output) in [("stdout", &sample.stdout), ("stderr", &sample.stderr)] {
-            if output.text.is_empty() {
-                continue;
-            }
-            let _ = writeln!(text, "\n{} {stream} excerpt", clip(&sample.id, 48));
-            for (line, row) in clip(&output.text, 1500).lines().take(20).enumerate() {
-                let _ = writeln!(
-                    text,
-                    "{}: {}",
-                    line + 1,
-                    clip(row, 200).replace('\r', "\\r")
-                );
-            }
-        }
-    }
-    text
 }
 
 #[cfg(test)]

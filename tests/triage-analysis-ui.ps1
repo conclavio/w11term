@@ -24,10 +24,17 @@ try {
     $windowId = ((Control @('list-windows')).windows | Select-Object -First 1).window_id
     Open-Report
     Click ('Review report with OpenRouter' + [char]0x2026)
-    $null = Wait-Until 'only the first check selected for the initial review' {
+    $null = Wait-Until 'initial review includes readings and errors beyond the selected check' {
         $text = Get-Draft
-        $text -and $text.Contains('1: sample ready') -and $text -notmatch 'first row|private-|unrelated' -and !(Find-Element $attach $button)
+        $text -and $text.Contains('1: sample ready') -and $text.Contains('2: private-row') -and
+            $text.Contains('1: missing counter') -and $text.Contains('2: sda 21 85.0') -and
+            $text -notmatch 'private-host|private-user|SHA256:fixture' -and !(Find-Element $attach $button)
     }
+    Click ('Redact text' + [char]0x2026)
+    Set-Field 'Text to redact' 'private-row'
+    Click 'Replace all'
+    $null = Wait-Until 'redaction applies to the initial report' { (Get-Draft).Contains('2: [redacted]') }
+    Click 'Done redacting'
     Set-MaskedKey
     Click 'Save OpenRouter key'
     $null = Wait-Until 'protected provider key saved' { Find-Element 'OpenRouter API key saved' }

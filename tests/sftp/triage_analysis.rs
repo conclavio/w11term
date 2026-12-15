@@ -130,7 +130,13 @@ fn native_triage_sample_follows_the_reviewed_report() {
     let state = tempfile::tempdir().unwrap();
     let dir = state.path();
     fs::write(dir.join("profiles.json"), br#"{"profiles":{}}"#).unwrap();
-    let report = sample_report();
+    let mut report = sample_report();
+    for sample in report["collection"]["samples"].as_array_mut().unwrap() {
+        if sample["stdout"]["text"] == "unrelated data" {
+            sample["stdout"]["text"] = json!("");
+        }
+    }
+    report["collection"]["samples"][5]["stdout"]["text"] = json!("Device r/s %util\nsda 21 85.0\n");
     fs::write(
         dir.join("sample.json"),
         serde_json::to_vec(&report).unwrap(),
@@ -172,7 +178,14 @@ fn native_triage_sample_follows_the_reviewed_report() {
             assert!(
                 evidence.contains("uptime stdout excerpt") && evidence.contains("1: sample ready")
             );
-            assert!(!evidence.contains("first row"));
+            assert!(
+                evidence
+                    .contains("vmstat stdout excerpt\n1: first row\n2: [redacted]\n3: third row")
+            );
+            assert!(evidence.contains("vmstat stderr excerpt\n1: missing counter"));
+            assert!(
+                evidence.contains("iostat stdout excerpt\n1: Device r/s %util\n2: sda 21 85.0")
+            );
             assert_eq!(
                 messages[2],
                 json!({"role":"user","content":"What else should I check?"})
