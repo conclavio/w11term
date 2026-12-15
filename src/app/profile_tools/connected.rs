@@ -2,6 +2,23 @@
 use super::*;
 use w11term::sftp::validate_dotfiles_home;
 
+// Compare Windows spellings without opening a file or resolving a network
+// share while the profile editor is rendering.
+fn same_manifest_path(left: &Path, right: &Path) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::Win32::Globalization::{CSTR_EQUAL, CompareStringOrdinal};
+
+    if left == right {
+        return true;
+    }
+    let (Ok(left), Ok(right)) = (std::path::absolute(left), std::path::absolute(right)) else {
+        return false;
+    };
+    let left: Vec<_> = left.as_os_str().encode_wide().collect();
+    let right: Vec<_> = right.as_os_str().encode_wide().collect();
+    unsafe { CompareStringOrdinal(&left, &right, true) == CSTR_EQUAL }
+}
+
 #[derive(PartialEq)]
 pub(in crate::app) struct ConnectedReview {
     pub(in crate::app) id: TabId,
@@ -22,7 +39,7 @@ impl ConnectedReview {
         if let Some(saved) = editor
             .approved
             .as_ref()
-            .filter(|s| s.bundle == settings.bundle)
+            .filter(|s| same_manifest_path(&s.bundle, &settings.bundle))
         {
             settings.manifest_sha256.clone_from(&saved.manifest_sha256);
             settings.name.clone_from(&saved.name);
@@ -242,6 +259,12 @@ mod tests {
         assert!(original != edited);
         assert!(edited.check_manifest(&bundle, &"a".repeat(64)).is_ok());
         assert!(edited.check_manifest(&bundle, &"b".repeat(64)).is_err());
+        draft.tool_bundle.bundle = r"subdir\..\TEST.json".into();
+        assert!(
+            snapshot(&draft)
+                .check_manifest(&bundle, &"b".repeat(64))
+                .is_err()
+        );
         draft.tool_bundle.approved.as_mut().unwrap().manifest_sha256 = None;
         let mut changed = bundle.clone();
         changed.bin_directory = "different".into();

@@ -7,6 +7,7 @@ use w11term::sftp::Operation;
 pub struct Account {
     fingerprint: String,
     pane: Option<ToolPane>,
+    read_only: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -78,6 +79,15 @@ pub(in crate::app) struct Offer<'a> {
 }
 
 impl Account {
+    // A history request is tied to its source. Other profile reviews can
+    // prefer a writable login without skipping conflicting fingerprints.
+    fn prefer(&self, candidate: &Self, source: Option<ToolPane>) -> bool {
+        match source {
+            Some(source) => candidate.pane == Some(source),
+            None => self.read_only && !candidate.read_only,
+        }
+    }
+
     pub(in crate::app) fn verified_pane(&self, key: &str) -> Option<ToolPane> {
         self.pane.filter(|_| key == self.fingerprint)
     }
@@ -87,7 +97,7 @@ impl Account {
     }
 
     pub(in crate::app) fn matching_pane(&self, key: &str) -> Option<ToolPane> {
-        self.pane.filter(|_| self.accepts(key))
+        self.pane.filter(|_| !self.read_only && self.accepts(key))
     }
 
     pub(super) fn matches(&self, editor: &Editor) -> bool {
@@ -95,9 +105,8 @@ impl Account {
     }
 
     pub(super) fn review_pane(&self, editor: &Editor) -> Option<ToolPane> {
-        self.pane.filter(|_| {
-            self.matches(editor)
-                && !editor.bundle.trim().is_empty()
+        self.matching_pane(&editor.fingerprint).filter(|_| {
+            !editor.bundle.trim().is_empty()
                 && (editor.home.trim().is_empty()
                     || validate_dotfiles_home(editor.home.trim()).is_ok())
                 && startup_fields(editor.shell, &editor.zdotdir, &editor.fish_config_dir).is_ok()
@@ -322,11 +331,16 @@ impl TerminalApp {
                 pane: live.session.pane_id,
                 generation,
             };
-            if matched.is_none() || source == Some(pane) {
-                matched = Some(Account {
-                    fingerprint,
-                    pane: Some(pane),
-                });
+            let candidate = Account {
+                fingerprint,
+                pane: Some(pane),
+                read_only: live.read_only.get(),
+            };
+            if matched
+                .as_ref()
+                .is_none_or(|old| old.prefer(&candidate, source))
+            {
+                matched = Some(candidate);
             }
         }
         // History belongs to one login. Never silently substitute another tab
@@ -349,6 +363,7 @@ impl TerminalApp {
         Some(Account {
             fingerprint,
             pane: None,
+            read_only: false,
         })
     }
 
@@ -609,6 +624,7 @@ mod tests {
         let account = Account {
             fingerprint: "key-A".into(),
             pane: None,
+            read_only: false,
         };
         let mut editor = Editor::default();
         assert!(account.matches(&editor));
@@ -621,6 +637,7 @@ mod tests {
         let mut account = Account {
             fingerprint: "key-A".into(),
             pane: None,
+            read_only: false,
         };
         let mut editor = Editor {
             bundle: "custom.json".into(),
@@ -645,10 +662,39 @@ mod tests {
     }
 
     #[test]
+    fn review_prefers_writable_logins_without_retargeting_history() {
+        let first = Account {
+            fingerprint: "key-A".into(),
+            pane: Some(ToolPane {
+                pane: 1,
+                generation: 1,
+            }),
+            read_only: true,
+        };
+        let second = Account {
+            pane: Some(ToolPane {
+                pane: 2,
+                generation: 1,
+            }),
+            read_only: false,
+            ..first.clone()
+        };
+        assert!(first.connected());
+        assert!(first.matching_pane("key-A").is_none());
+        assert!(first.prefer(&second, None));
+        assert!(!second.prefer(&first, None));
+        assert!(!first.prefer(&second, first.pane));
+        assert!(second.prefer(&first, first.pane));
+        assert!(second.matching_pane("") == second.pane);
+        assert!(second.matching_pane("key-B").is_none());
+    }
+
+    #[test]
     fn tool_home_lookup_requires_the_same_request_and_ssh_generation() {
         let mut draft = ProfileDraft::default();
         let account = |generation| Account {
             fingerprint: "key-A".into(),
+            read_only: false,
             pane: Some(ToolPane {
                 pane: 1,
                 generation,
