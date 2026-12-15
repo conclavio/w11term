@@ -119,7 +119,7 @@ while time.monotonic() < until:
                                            plan=(*plan[:2], "wrong-start-time")),
                                    capture_output=True, timeout=5)
             assert stale.returncode == 2 and detached()
-            for action in ("time", "stopped", "disconnect", "bytes"):
+            for action in ("time", "stopped", "disconnect", "terminate", "bytes"):
                 job = uuid.uuid4().hex
                 work = Path(f"/tmp/w11term-strace-{job}")
                 cmd = command("capture-pid", "", pid, [], plan=plan, job=job,
@@ -130,12 +130,17 @@ while time.monotonic() < until:
                                       stderr=subprocess.PIPE) as capture:
                     try:
                         trace = work / "trace.strace"
-                        if action in ("stopped", "disconnect"):
+                        if action in ("stopped", "disconnect", "terminate"):
                             wait_for_path(trace)
                             if action == "stopped":
                                 capture.stdin.write(b"stop\n")
                                 capture.stdin.flush()
-                        if action == "disconnect":
+                        if action == "terminate":
+                            capture.terminate()
+                            capture.wait(timeout=6)
+                            out, err = capture.communicate(timeout=6)
+                            assert capture.returncode != 0 and not out, (out, err)
+                        elif action == "disconnect":
                             out, err = capture.communicate(b"", timeout=6)
                             assert capture.returncode != 0 and not out, (out, err)
                         else:
@@ -181,6 +186,9 @@ def smoke():
         assert literal.encode() in raw and b"missing-fixture" in raw and b"ENOENT" in raw
         pids = set(re.findall(rb"^(\d+)\s+\d+\.\d+\s", raw, re.MULTILINE))
         assert len(pids) >= 2 and b"openat(" in raw and b" <0." in raw, raw[:4000]
+
+        reason, status, _ = run(tmp, shell, ["-c", "exit 137"])
+        assert (reason, status) == ("exit", "137")
 
         timed, status, _ = run(tmp, shell, ["-c", "sleep 30 & wait"], seconds=1)
         assert (timed, status) == ("time", "-")

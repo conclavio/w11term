@@ -14,19 +14,37 @@ for tool in bash timeout mktemp rm date base64; do
 done
 umask 077
 work=$(mktemp -d /tmp/w11term-triage.XXXXXXXX)
-trap 'rm -rf -- "$work"' EXIT
-# Let timeout reap the workers and let the supervisor clean up if SSH drops.
-trap '' HUP
-trap 'exit 1' PIPE
+worker= monitor=
+cleanup() {
+    trap '' PIPE HUP TERM
+    if [ -n "$monitor" ]; then
+        kill -s TERM "$monitor" 2>/dev/null || :
+        wait "$monitor" 2>/dev/null || :
+    fi
+    if [ -n "$worker" ]; then
+        kill -s TERM "$worker" 2>/dev/null || :
+        wait "$worker" 2>/dev/null || :
+        bash -c 'kill -KILL -- "-$1"' w11term-triage "$worker" 2>/dev/null || :
+    fi
+    rm -rf -- "$work"
+}
+trap cleanup EXIT
+trap 'exit 1' PIPE HUP TERM
 started=$(date +%s%3N)
 exec 8<&0
 timeout -k 2s 50s bash -c "$1" w11term-triage "$work" </dev/null 8<&- &
 worker=$!
 (
-    if IFS= read -r request <&8 && [ "$request" = stop ]; then
+    if IFS= read -r request <&8; then
+        [ "$request" = stop ] || exit 0
         : > "$work/stopped"
-        kill -s TERM "$worker" 2>/dev/null || :
+    elif [ /proc/self/fd/8 -ef /dev/null ]; then
+        # An explicit noninteractive run has no control channel.
+        exit 0
+    else
+        : > "$work/disconnected"
     fi
+    kill -s TERM "$worker" 2>/dev/null || :
 ) &
 monitor=$!
 exec 8<&-
@@ -34,10 +52,13 @@ code=0
 wait "$worker" || code=$?
 kill -s TERM "$monitor" 2>/dev/null || :
 wait "$monitor" 2>/dev/null || :
+monitor=
 if [ "$code" -ne 0 ]; then
     # The timeout leader can exit before a descendant that ignores TERM.
     bash -c 'kill -KILL -- "-$1"' w11term-triage "$worker" 2>/dev/null || :
 fi
+worker=
+[ ! -e "$work/disconnected" ] || exit 1
 finished=$(date +%s%3N)
 printf 'w11term-linux-triage-v1\t%s\t%s\t%s' "$started" "$finished" "$code"
 if [ "$code" -ne 0 ] && [ -f "$work/stopped" ]; then printf '\tstopped'; fi

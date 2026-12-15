@@ -40,17 +40,25 @@ else:
 COMMAND = """#!/usr/bin/env python3
 import json
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import time
 
+def flush(signum, frame):
+    time.sleep(0.15)
+    Path("flushed").write_text("done")
+    sys.exit(0)
+
+if sys.argv[1] == "delay":
+    signal.signal(signal.SIGTERM, flush)
 Path("args.json").write_text(json.dumps(sys.argv[1:]))
 Path("regular-output").write_bytes(b"x" * 128 * 1024)
 child = subprocess.Popen(["sleep", "30"])
 Path("child-pid").write_text(str(child.pid))
 if sys.argv[1] == "delay":
     time.sleep(30)
-sys.exit(124)
+sys.exit(137 if sys.argv[1] == "exit137" else 124)
 """
 
 
@@ -118,7 +126,8 @@ def fixture():
         assert new_review[:2] == reviewed[:2] and new_review[2] != reviewed[2]
         reviewed = new_review
 
-        for status, values in ((b"exit\t124", argv), (b"timeout", ["delay"])):
+        for status, values in ((b"exit\t124", argv), (b"exit\t137", ["exit137"]),
+                               (b"timeout", ["delay"])):
             taken = run(supervisor, "launch", root, "./cpu worker", reviewed, values, env=env)
             assert taken.returncode == 0, taken.stderr
             actual, stacks = paths(taken.stdout)
@@ -131,6 +140,8 @@ def fixture():
             assert_child_stopped(root)
             assert not Path(record_directory.read_text()).exists()
 
+        assert (root / "flushed").read_text() == "done"
+        (root / "flushed").unlink()
         stopped = stop_recording(
             arguments(supervisor, "launch-raw", root, "./cpu worker", reviewed, ["delay"],
                       seconds="20"),
@@ -143,6 +154,7 @@ def fixture():
         actual, stacks = paths(text)
         assert actual == reviewed, (actual, reviewed)
         assert stacks.startswith(b"stopped\n"), (stacks[:256], stopped.stderr)
+        assert (root / "flushed").read_text() == "done"
         assert b"child (/tmp/cmd)" in stacks
         assert_child_stopped(root)
         assert not Path(record_directory.read_text()).exists()

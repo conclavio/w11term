@@ -7,7 +7,7 @@ if [ "$(uname -s)" != Linux ]; then
     printf '%s\n' 'CPU profiling requires Linux.' >&2
     exit 2
 fi
-for tool in bash timeout perf base64 mktemp rm cat wc sleep; do
+for tool in bash timeout perf base64 mktemp mkfifo rm cat wc sleep; do
     if ! command -v "$tool" >/dev/null; then
         printf 'CPU profiling requires %s.\n' "$tool" >&2
         exit 2
@@ -17,16 +17,49 @@ worker=$1
 deadline=$2
 shift 2
 umask 077
-work=
-if [ "$1" != inspect ]; then
-    work=$(mktemp -d /tmp/w11term-cpu-profile.XXXXXXXX)
-    trap 'rm -rf -- "$work"' EXIT
+if [ "$1" = inspect ]; then
+    exec timeout -k 2s "${deadline}s" bash -c "$worker" w11term-cpu-profile "" "$@" </dev/null
 fi
-# timeout owns the worker group. Keep the supervisor alive to remove its files.
-trap '' HUP
-trap 'exit 1' PIPE
+work=$(mktemp -d /tmp/w11term-cpu-profile.XXXXXXXX)
+capture= monitor=
+cleanup() {
+    trap '' PIPE HUP TERM
+    if [ -n "$monitor" ]; then
+        kill -s TERM "$monitor" 2>/dev/null || :
+        wait "$monitor" 2>/dev/null || :
+    fi
+    if [ -n "$capture" ]; then
+        kill -s TERM "$capture" 2>/dev/null || :
+        wait "$capture" 2>/dev/null || :
+    fi
+    rm -rf -- "$work"
+}
+trap cleanup EXIT
+trap 'exit 1' PIPE HUP TERM
+# Only this supervisor reads SSH stdin. Forward Stop to the workload so
+# perf can finish the recording. EOF must also stop a stuck perf process
+# before the workload starts or while stacks are being generated.
+mkfifo "$work/control"
+exec 7<>"$work/control" 8<&0
+timeout -k 2s "${deadline}s" bash -c "$worker" w11term-cpu-profile "$work" "$@" <&7 7>&- 8<&- &
+capture=$!
+(
+    if IFS= read -r request <&8; then
+        if [ "$request" = stop ]; then printf 'stop\n' >&7; fi
+    elif [ ! /proc/self/fd/8 -ef /dev/null ]; then
+        : > "$work/disconnected"
+        kill -s TERM "$capture" 2>/dev/null || :
+    fi
+) &
+monitor=$!
+exec 7>&- 8<&-
 code=0
-timeout -k 2s "${deadline}s" bash -c "$worker" w11term-cpu-profile "$work" "$@" || code=$?
+wait "$capture" || code=$?
+capture=
+kill -s TERM "$monitor" 2>/dev/null || :
+wait "$monitor" 2>/dev/null || :
+monitor=
+[ ! -e "$work/disconnected" ] || exit 1
 case "$code" in
     124|137) printf '%s\n' 'The remote CPU profile worker exceeded its deadline.' >&2 ;;
 esac

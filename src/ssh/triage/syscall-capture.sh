@@ -10,7 +10,7 @@ shift 2
 
 fail() { printf '%s\n' "$*" >&2; exit 2; }
 [[ $(uname -s) == Linux ]] || fail 'Syscall capture requires Linux.'
-for tool in strace timeout flock mkdir sha256sum stat mkfifo wc head cat df tail id rm; do
+for tool in strace timeout flock mkdir sha256sum stat mkfifo wc head cat df tail getent rm; do
     command -v "$tool" >/dev/null || fail "Syscall capture requires $tool."
 done
 # PID mode uses a separate argument vector. EXITKILL belongs exclusively
@@ -70,7 +70,15 @@ kib=${kib//[[:space:]]/}
 
 workload_umask=$(umask)
 umask 077
-guard=/tmp/w11term-strace-lock-$(id -u)
+# All sessions for this UID must lock the same directory, independent of
+# their environment, current directory and chosen scratch storage.
+account=$(getent passwd "$EUID") || fail 'Cannot resolve the account home for the syscall capture lock.'
+IFS=: read -r _ _ uid _ _ home _ <<< "$account"
+[[ $uid == "$EUID" && $home == /* && -d $home && -O $home && ! -L $home ]] \
+    || fail 'The account home is unavailable for the syscall capture lock.'
+home_mode=$(stat -c %a -- "$home")
+(( (8#$home_mode & 022) == 0 )) || fail 'The syscall capture lock requires a home not writable by other users.'
+guard=${home%/}/.w11term-strace-lock-$EUID
 mkdir -m 700 -- "$guard" 2>/dev/null || :
 [[ -d $guard && ! -L $guard && -O $guard && $(stat -c %a -- "$guard") == 700 ]] \
     || fail 'The account syscall capture lock directory is unavailable.'
@@ -80,9 +88,18 @@ work=/tmp/w11term-strace-$job
 mkdir -m 700 -- "$work" || fail 'Could not create private syscall capture storage.'
 capture= monitor= sink=
 cleanup() {
-    if [[ -n $capture ]]; then kill -TERM "$capture" 2>/dev/null || :; fi
-    if [[ -n $monitor ]]; then kill "$monitor" 2>/dev/null || :; fi
-    if [[ -n $sink ]]; then kill "$sink" 2>/dev/null || :; fi
+    trap '' PIPE HUP TERM
+    if [[ -n $monitor ]]; then
+        kill "$monitor" 2>/dev/null || :
+        wait "$monitor" 2>/dev/null || :
+    fi
+    if [[ -n $capture ]]; then
+        kill -TERM "$capture" 2>/dev/null || :
+        wait "$capture" 2>/dev/null || :
+        kill -KILL -- "-$capture" 2>/dev/null || :
+    fi
+    exec 5>&- 7>&-
+    if [[ -n $sink ]]; then wait "$sink" 2>/dev/null || :; fi
     rm -rf -- "$work"
 }
 trap cleanup EXIT
@@ -104,6 +121,9 @@ exec 5>&-
     fi
     exec timeout -k 2s "${seconds}s" /bin/bash -c '
         work=$1; shift
+        # Bash defers the trap while the foreground tracer detaches and
+        # flushes. Keep timeout watching this group for the full grace period.
+        trap "exit 143" TERM
         status=0
         strace "$@" || status=$?
         printf "%s\n" "$status" > "$work/exit"
@@ -117,6 +137,8 @@ capture=$!
         head -c 1 > "$work/excess"
         if [[ -s $work/excess ]]; then
             kill -TERM "$capture" 2>/dev/null || :
+            # Drain the bounded shutdown tail without retaining extra bytes.
+            cat >/dev/null
         fi
     fi
 ) <&6 &
@@ -156,7 +178,9 @@ elif [[ -s $work/excess ]]; then
     reason=bytes
 elif [[ -e $work/stopped ]]; then
     reason=stopped
-elif [[ -s $work/exit ]]; then
+elif [[ $status == 124 || $status == 137 ]]; then
+    reason=time
+elif [[ $status == 0 && -s $work/exit ]]; then
     if [[ -n $pid ]]; then
         [[ $(<"$work/exit") == 0 ]] || fail 'Could not trace the process. Check the PID, ptrace permissions and whether it is already being traced.'
         reason=detached
@@ -164,8 +188,6 @@ elif [[ -s $work/exit ]]; then
         reason=exit
         exit_code=$(<"$work/exit")
     fi
-elif [[ $status == 124 || $status == 137 ]]; then
-    reason=time
 else
     fail "strace failed (status $status)."
 fi

@@ -7,6 +7,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 from perf_data_fixture import LIVE_STARTUP_TIMEOUT, split_perf_data, stop_recording
 
@@ -96,6 +97,7 @@ def fixture_tests():
                 ["/bin/sh", "-c", script, "w11term-cpu-profile", worker(), deadline,
                  mode, target_pid, start, "2", "99", "dwarf,8192", "64", "16"],
                 env={**env, "W11TERM_TEST_PERF": scenario},
+                stdin=subprocess.DEVNULL,
                 capture_output=True,
                 timeout=12,
             )
@@ -152,6 +154,26 @@ def fixture_tests():
             assert failed.returncode != 0 and expected in failed.stderr, failed
             assert b"w11term-cpu-profile-end" not in failed.stdout
             assert not Path(recorded_directory.read_text()).exists(), scenario
+
+        # A hang before perf starts its workload still needs an SSH monitor.
+        for action in ("disconnect", "terminate"):
+            recorded_directory.unlink(missing_ok=True)
+            with subprocess.Popen(
+                ["/bin/sh", "-c", script, "w11term-cpu-profile", worker(), "29",
+                 "capture", target_pid, start, "2", "99", "dwarf,8192", "64", "16"],
+                env={**env, "W11TERM_TEST_PERF": "hang"},
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            ) as proc:
+                deadline = time.monotonic() + 5
+                while not recorded_directory.exists() or not recorded_directory.stat().st_size:
+                    assert proc.poll() is None and time.monotonic() < deadline
+                    time.sleep(0.01)
+                if action == "terminate":
+                    proc.terminate()
+                    proc.wait(timeout=6)
+                stdout, stderr = proc.communicate(timeout=6)
+                assert proc.returncode and not stdout, (action, stdout, stderr)
+            assert not Path(recorded_directory.read_text()).exists(), action
 
 
 def live_perf_smoke():

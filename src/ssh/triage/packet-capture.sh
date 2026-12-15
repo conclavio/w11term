@@ -47,7 +47,7 @@ if [[ ${1:-} == w11term-netns-v1 ]]; then
 fi
 slots=0
 if [[ ${1:-} == w11term-ring-v1 ]]; then slots=$2 ring_worker=$3; fi
-for tool in flock mkdir stat df tail id sha256sum mkfifo head cat wc rm; do
+for tool in flock mkdir stat df tail getent sha256sum mkfifo head cat wc rm; do
     command -v "$tool" >/dev/null || fail "Packet capture requires $tool."
 done
 if [[ $slots != 0 ]]; then
@@ -87,10 +87,19 @@ if [[ $mode == inspect ]]; then
     exit 0
 fi
 [[ $mount_id == "$expected_mount" ]] || fail 'The reviewed scratch directory changed.'
+[[ $mode == capture && $job =~ ^[0-9a-f]{32}$ ]] || fail 'Invalid packet capture job identifier.'
 
 # Hold one lease across this Linux account's disk and RAM captures.
 umask 077
-guard=/tmp/w11term-pcap-lock-$(id -u)
+# Use the same account-owned location for every session, even if their
+# SSH environments or scratch directories differ.
+account=$(getent passwd "$EUID") || fail 'Cannot resolve the account home for the packet capture lock.'
+IFS=: read -r _ _ uid _ _ home _ <<< "$account"
+[[ $uid == "$EUID" && $home == /* && -d $home && -O $home && ! -L $home ]] \
+    || fail 'The account home is unavailable for the packet capture lock.'
+home_mode=$(stat -c %a -- "$home")
+(( (8#$home_mode & 022) == 0 )) || fail 'The packet capture lock requires a home not writable by other users.'
+guard=${home%/}/.w11term-pcap-lock-$EUID
 mkdir -m 700 -- "$guard" 2>/dev/null || :
 [[ -d $guard && ! -L $guard && -O $guard && $(stat -c %a -- "$guard") == 700 ]] \
     || fail 'The account packet capture lock directory is unavailable.'
@@ -101,10 +110,19 @@ work=${root%/}/w11term-pcap-$job
 mkdir -m 700 -- "$work" || fail 'Could not create private capture storage.'
 capture= monitor= sink= writer=
 cleanup() {
-    if [[ -n $capture ]]; then kill -TERM "$capture" 2>/dev/null || :; fi
-    if [[ -n $monitor ]]; then kill "$monitor" 2>/dev/null || :; fi
-    if [[ -n $sink ]]; then kill "$sink" 2>/dev/null || :; fi
-    if [[ -n $writer ]]; then kill "$writer" 2>/dev/null || :; fi
+    trap '' PIPE TERM HUP
+    if [[ -n $monitor ]]; then
+        kill "$monitor" 2>/dev/null || :
+        wait "$monitor" 2>/dev/null || :
+    fi
+    if [[ -n $capture ]]; then
+        kill -TERM "$capture" 2>/dev/null || :
+        wait "$capture" 2>/dev/null || :
+    fi
+    # Release every supervisor copy of a FIFO writer before waiting for EOF.
+    exec 4>&- 5>&- 7>&-
+    if [[ -n $sink ]]; then wait "$sink" 2>/dev/null || :; fi
+    if [[ -n $writer ]]; then wait "$writer" 2>/dev/null || :; fi
     rm -rf -- "$work"
 }
 trap cleanup EXIT
@@ -114,7 +132,7 @@ mkfifo -- "$work/stderr"
 exec 7<>"$work/stderr"
 exec 6<"$work/stderr" 4>"$work/stderr"
 exec 7>&-
-(head -c 8192; cat >/dev/null) <&6 6<&- 4>&- > "$work/diagnostics" &
+(head -c 8192; cat >/dev/null) <&6 6<&- 4>&- 8<&- 9<&- > "$work/diagnostics" &
 sink=$!
 exec 6<&-
 if [[ $slots != 0 ]]; then
@@ -128,7 +146,7 @@ if [[ $slots != 0 ]]; then
         ulimit -f "$(((slot_limit + 1023) / 1024))"
         ulimit -c 0
         exec python3 -I -S -c "$ring_worker" "$work" "$slot_limit" "$slots" "$snaplen"
-    ) <&6 6<&- 5>&- 4>&- >"$work/ring.manifest" 2>"$work/ring-error" &
+    ) <&6 6<&- 5>&- 4>&- 8<&- 9<&- >"$work/ring.manifest" 2>"$work/ring-error" &
     writer=$!
     exec 6<&-
 else
@@ -141,10 +159,11 @@ if [[ $count != 0 ]]; then packet_limit=(-c "$count"); fi
     ulimit -c 0
     exec timeout -k 2s "${seconds}s" tcpdump "${args[@]}" \
         "${packet_limit[@]}" -w - -- "${expression[@]}"
-) </dev/null >&5 5>&- 2>&4 4>&- &
+) </dev/null >&5 5>&- 2>&4 4>&- 8<&- 9<&- &
 capture=$!
 exec 5>&- 4>&-
 (
+    exec 9<&-
     if IFS= read -r request <&8; then
         if [[ $request == stop ]]; then
             : > "$work/stopped"

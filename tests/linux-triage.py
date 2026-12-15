@@ -102,6 +102,29 @@ wait
             time.sleep(0.01)
 
 
+def interrupted_collection():
+    with tempfile.TemporaryDirectory() as temp:
+        marker = Path(temp) / "ready"
+        worker = f'printf "%s\\n" "$1" > {shlex.quote(str(marker))}; exec sleep 30'
+        for action in ("disconnect", "terminate"):
+            marker.unlink(missing_ok=True)
+            with subprocess.Popen(
+                ["/bin/sh", "-c", SUPERVISOR, "w11term-triage", worker],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            ) as child:
+                deadline = time.monotonic() + 5
+                while not marker.exists() or not marker.stat().st_size:
+                    assert child.poll() is None and time.monotonic() < deadline
+                    time.sleep(0.01)
+                if action == "terminate":
+                    child.terminate()
+                    child.wait(timeout=6)
+                output, error = child.communicate(timeout=6)
+                assert child.returncode and not output, (action, output, error)
+            scratch = Path(marker.read_text().strip())
+            assert scratch.name.startswith("w11term-triage.") and not scratch.exists(), scratch
+
+
 def output_limits(worker):
     # A writer that hits RLIMIT_FSIZE can take longer than the short deadline
     # below to exit. Give each stream the normal supervisor deadline.
@@ -149,6 +172,7 @@ def main():
 
     workers = WORKER.split("run_check uptime uptime &", 1)[0]
     stop_collection(workers)
+    interrupted_collection()
     output_limits(workers)
     deadline(workers)
 
