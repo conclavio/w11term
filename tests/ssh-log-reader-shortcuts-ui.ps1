@@ -81,6 +81,7 @@ try {
         $all = Wait-ReaderPage "Lines 1${dash}7 of 7" '1,2,3,4,5,6,7' ''
         Set-ReaderFilter 'needle'
         $results = Wait-ReaderPage "Matches 1${dash}2 of 2" '3,6'
+        Assert-ReaderContrast $reader -CheckSearchHighlight
 
         Press-ReaderKey 0x72 # F3
         $first = Wait-ReaderPage "Match 1 of 2${dot}Line 3" '1,2,3,4,5,6,7'
@@ -97,7 +98,7 @@ try {
         if ((Wait-ReaderPage "Match 1 of 2${dot}Line 3" '1,2,3,4,5,6,7') -cne $first) {
             throw 'Back lost the filtered match context'
         }
-        Assert-ReaderContrast $reader
+        Assert-ReaderContrast $reader -CheckSearchHighlight
         Invoke-ReaderAction 'Forward to next log location'
         if ((Wait-ReaderPage "Line 6${dot}Showing 4${dash}7 of 7" '4,5,6,7' '') -cne $lineSix) {
             throw 'Forward lost the unfiltered jump destination'

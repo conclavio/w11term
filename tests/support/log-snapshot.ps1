@@ -23,7 +23,7 @@ function Get-ReaderBounds($Element) {
     [Drawing.Rectangle]::new($rect.Left, $rect.Top, $rect.Width, $rect.Height)
 }
 
-function Assert-ReaderContrast($Reader) {
+function Assert-ReaderContrast($Reader, [switch]$CheckSearchHighlight) {
     $descendants = [System.Windows.Automation.TreeScope]::Descendants
     $text = [System.Windows.Automation.PropertyCondition]::new(
         [System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Text)
@@ -38,7 +38,7 @@ function Assert-ReaderContrast($Reader) {
             $body = $Reader.FindFirst($descendants, $log)
             if (!$caption -or !$body) { return }
             $last.reason = [LogSnapshotPixels]::Inspect($handle, (Get-ReaderBounds $caption),
-                (Get-ReaderBounds $body), $env:W11TERM_LOG_TEST_IMAGE)
+                (Get-ReaderBounds $body), $env:W11TERM_LOG_TEST_IMAGE, $CheckSearchHighlight.IsPresent)
             !$last.reason
         } 6
     } catch { throw "$_ Last frame: $($last.reason)" }

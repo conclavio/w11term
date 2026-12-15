@@ -74,9 +74,9 @@ impl Filtered {
         Some(line)
     }
 
-    /// Byte offset in the full, formatted line before preview clipping.
-    pub(super) fn match_offset(&self, displayed: &str) -> Option<usize> {
-        self.pattern.find(displayed).map(|hit| hit.start())
+    /// Resolve the first match on the worker, before clipping changes anchors.
+    pub(super) fn match_range(&self, displayed: &str) -> Option<std::ops::Range<usize>> {
+        self.pattern.find(displayed).map(|hit| hit.range())
     }
 
     /// The caller pages by match rank. Each returned line number remains
@@ -86,7 +86,7 @@ impl Filtered {
         lines: &Lines,
         first: usize,
         cancel: &TransferCancel,
-    ) -> Result<Vec<(usize, String)>> {
+    ) -> Result<Rows> {
         ensure!(!cancel.is_cancelled(), "Log search cancelled");
         if first >= self.len() {
             return Ok(Vec::new());
@@ -106,9 +106,9 @@ impl Filtered {
             ensure!(!cancel.is_cancelled(), "Log search cancelled");
             let text = self.timestamps.for_line(line);
             let hit = self
-                .match_offset(&text)
+                .match_range(&text)
                 .context("The matching log line is unavailable")?;
-            rows.push((cursor.line, log_text::preview(text, Some(hit)).into_owned()));
+            rows.push(Row::new(cursor.line, text, Some(hit)));
             Ok(())
         };
         match lines {
@@ -165,8 +165,11 @@ mod tests {
             }
             assert_eq!(hits.line_at(count), None);
             assert_eq!(hits.line_at(usize::MAX), None);
-            assert_eq!(hits.match_offset("雪 needle needle"), Some("雪 ".len()));
-            assert_eq!(hits.match_offset("skip"), None);
+            assert_eq!(
+                hits.match_range("雪 needle needle"),
+                Some("雪 ".len().."雪 needle".len())
+            );
+            assert_eq!(hits.match_range("skip"), None);
         }
         Ok(())
     }
@@ -187,9 +190,10 @@ mod tests {
             for start in [STRIDE, STRIDE - 2, 0, PAGE + 1, count - 1, count] {
                 let page = matches.page(&lines, start, &cancel)?;
                 assert_eq!(page.len(), PAGE.min(count - start));
-                for (i, (line, text)) in page.iter().enumerate() {
-                    assert_eq!(*line, 2 * (start + i) + 1);
-                    assert_eq!(text, "WARNING 雪");
+                for (i, row) in page.iter().enumerate() {
+                    assert_eq!(row.line, 2 * (start + i) + 1);
+                    assert_eq!(row.text, "WARNING 雪");
+                    assert_eq!(row.highlight, Some(0..row.text.len()));
                 }
             }
         }
@@ -220,13 +224,18 @@ mod tests {
             };
             assert_eq!(
                 search(&displayed)?.page(&lines, 0, &cancel)?,
-                vec![(0, displayed.to_string())]
+                vec![Row {
+                    line: 0,
+                    text: displayed.to_string(),
+                    highlight: Some(0..displayed.len())
+                }]
             );
             assert_eq!(search(raw)?.len(), 0);
             let rows = search("ÉCHEC")?.page(&lines, 0, &cancel)?;
-            assert_eq!(rows[0].0, 1);
-            assert!(rows[0].1.starts_with('…'));
-            assert!(rows[0].1.ends_with("échec 雪"));
+            assert_eq!(rows[0].line, 1);
+            assert!(rows[0].text.starts_with('…'));
+            assert!(rows[0].text.ends_with("échec 雪"));
+            assert_eq!(&rows[0].text[rows[0].highlight.clone().unwrap()], "échec");
         }
         Ok(())
     }

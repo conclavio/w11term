@@ -1771,7 +1771,7 @@ Choose **Pop out log snapshot** in a service log, the kernel journal or another 
 
 **Filter all lines** searches the retained snapshot, including indexed files, using the timestamps shown. **Match case** and **Regex** are optional. Search skips indexed rows longer than 64 KiB and reports how many were skipped. The four navigation buttons page through the log or the matches. Clearing the filter returns to your previous position.
 
-Choose **Show context** on a page of matches to read the surrounding log without clearing your search. The reader highlights the first match on that page and shows up to two preceding lines. The arrows now step between individual matching lines, and the footer shows the match count and original line number. **Back to matches** restores the exact filtered page you started from.
+The reader highlights the first matching text on each result line in cyan. Choose **Show context** to read the surrounding log without clearing your search. Only the active match stays highlighted, with up to two preceding lines. The arrows now step between individual matching lines, and the footer shows the match count and original line number. **Back to matches** restores the exact filtered page you started from.
 
 In the detached reader, **Ctrl+F** focuses the filter. **F3** opens context at the first result on the displayed page. Use **F3** and **Shift+F3** to move forward and backward through matches, wrapping at either end. **Esc** returns to the results, then clears the filter on a second press. **Ctrl+G** focuses the line or time field and **Ctrl+Enter** jumps to that destination.
 

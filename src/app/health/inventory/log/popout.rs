@@ -12,7 +12,32 @@ mod tests;
 mod view;
 
 const PAGE: usize = PAGE_LINES;
-type Rows = Vec<(usize, String)>;
+type Rows = Vec<Row>;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Row {
+    line: usize,
+    text: String,
+    highlight: Option<std::ops::Range<usize>>,
+}
+
+impl Row {
+    fn new(
+        line: usize,
+        text: std::borrow::Cow<'_, str>,
+        hit: Option<std::ops::Range<usize>>,
+    ) -> Self {
+        let (text, highlight) = match hit {
+            Some(hit) => log_text::preview_match(text, hit),
+            None => (log_text::preview(text, None).into_owned(), None),
+        };
+        Self {
+            line,
+            text,
+            highlight,
+        }
+    }
+}
 
 #[derive(Clone)]
 struct Input(Arc<Source>);
@@ -42,10 +67,10 @@ fn displayed(
         .zip(lines.take(PAGE))
         .map(|(i, line)| {
             let text = timestamps.for_line(line.as_ref());
-            let offset = selected
+            let hit = selected
                 .filter(|(row, _)| *row == i)
-                .and_then(|(_, filter)| filter.match_offset(&text));
-            (i, log_text::preview(text, offset).into_owned())
+                .and_then(|(_, filter)| filter.match_range(&text));
+            Row::new(i, text, hit)
         })
         .collect()
 }
@@ -513,7 +538,7 @@ impl Component for Reader {
                     .page
                     .rows
                     .iter()
-                    .map(|(_, s)| s.as_str())
+                    .map(|row| row.text.as_str())
                     .collect::<Vec<_>>()
                     .join("\r\n");
                 self.notice = Some(match w11term::clipboard::write(&text) {

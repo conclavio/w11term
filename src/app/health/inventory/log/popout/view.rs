@@ -101,8 +101,12 @@ impl Reader {
                 .into();
         }
         let dropped = self.source.snapshot.first;
-        let rows = self.page.rows.iter().map(|(i, text)| (dropped + i, text));
-        let text = log_text::numbered_view(
+        let rows = self
+            .page
+            .rows
+            .iter()
+            .map(|row| (dropped + row.line, &row.text, row.highlight.clone()));
+        let text = log_text::numbered_matches_view(
             &self.source.title,
             "ssh-inventory-log",
             rows,

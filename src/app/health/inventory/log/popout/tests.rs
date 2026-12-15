@@ -89,7 +89,7 @@ fn jump_uses_the_earliest_qualifying_timestamp_and_commits_only_after_success() 
         assert_eq!(reader.position, 254);
         assert_eq!(reader.focus, Some(256));
         assert_eq!(reader.page.destination, Some(256));
-        assert!(reader.page.rows[2].1.ends_with("first"));
+        assert!(reader.page.rows[2].text.ends_with("first"));
         jump(&mut reader, "2026-07-01T00:00:12Z");
         assert_eq!(reader.focus, Some(258));
         assert_eq!(reader.page.rows.len(), 3);
@@ -167,9 +167,11 @@ fn context_keeps_the_original_result_page_and_the_unfiltered_position() {
     complete(&mut reader, open);
     assert_eq!(reader.page.first, 18);
     assert_eq!(reader.page.context.as_ref().unwrap().line, 36);
-    assert_eq!(reader.page.rows[0].0, 34);
-    assert_eq!(reader.page.rows[1].1, "skip 35");
-    assert_eq!(reader.page.rows[2].1, "hit 36");
+    assert_eq!(reader.page.rows[0].line, 34);
+    assert_eq!(reader.page.rows[1].text, "skip 35");
+    assert_eq!(reader.page.rows[2].text, "hit 36");
+    assert_eq!(reader.page.rows[2].highlight, Some(0..3));
+    assert!(reader.page.rows[0].highlight.is_none());
     assert_eq!(reader.position, 68);
     assert_eq!(reader.total(), 50);
     assert!(reader.navigate(50).is_none());
@@ -178,7 +180,7 @@ fn context_keeps_the_original_result_page_and_the_unfiltered_position() {
         complete(&mut reader, next);
         assert!(Arc::ptr_eq(&hits, reader.page.filter.as_ref().unwrap()));
         assert_eq!(reader.page.context.as_ref().unwrap().line, 2 * rank);
-        assert_eq!(reader.page.rows[0].0, (2 * rank).saturating_sub(2));
+        assert_eq!(reader.page.rows[0].line, (2 * rank).saturating_sub(2));
     }
     let back = reader.toggle_context().unwrap();
     complete(&mut reader, back);
@@ -216,8 +218,10 @@ fn context_centers_late_matches_in_memory_and_on_disk_and_ignores_stale_navigati
         let read = reader.toggle_context().unwrap();
         complete(&mut reader, read);
         assert_eq!(reader.page.rows.len(), 3);
-        assert!(reader.page.rows[1].1.starts_with('…'));
-        assert!(reader.page.rows[1].1.ends_with("needle 雪"));
+        assert!(reader.page.rows[1].text.starts_with('…'));
+        assert!(reader.page.rows[1].text.ends_with("needle 雪"));
+        let row = &reader.page.rows[1];
+        assert_eq!(&row.text[row.highlight.clone().unwrap()], "needle 雪");
         assert_eq!(reader.page.context.as_ref().unwrap().line, 1);
         let back = reader.toggle_context().unwrap();
         let ticket = reader.prepare();
@@ -238,8 +242,8 @@ fn opens_the_exact_tail_without_inventing_a_selection() {
     assert_eq!(reader.page.first, 68);
     assert_eq!(reader.position, 68);
     assert_eq!(reader.page.rows.len(), 32);
-    assert_eq!(reader.page.rows[0], (68, "hit 68".into()));
-    assert_eq!(reader.page.rows[31], (99, "skip 99".into()));
+    assert_eq!(reader.page.rows[0], Row::new(68, "hit 68".into(), None));
+    assert_eq!(reader.page.rows[31], Row::new(99, "skip 99".into(), None));
     assert_eq!(reader.focus, None);
 
     // An earlier bookmark can remain selected after paging away in the drawer.
@@ -255,7 +259,7 @@ fn opens_the_exact_tail_without_inventing_a_selection() {
 fn jump_resolves_the_original_line_after_an_omitted_prefix() {
     let mut reader = open(&document(400));
     assert_eq!(
-        reader.source.snapshot.first + reader.page.rows[0].0 + 1,
+        reader.source.snapshot.first + reader.page.rows[0].line + 1,
         469
     );
     for (input, index) in [("401", 0usize), (" 488 ", 87), ("500", 99)] {
@@ -263,7 +267,7 @@ fn jump_resolves_the_original_line_after_an_omitted_prefix() {
         assert_eq!(reader.jump_line(), Ok(index));
         let first = index.saturating_sub(log_text::LINE_CONTEXT);
         complete(&mut reader, Read::Lines(first));
-        assert_eq!(reader.page.rows[index - first].0, index);
+        assert_eq!(reader.page.rows[index - first].line, index);
         assert_eq!(reader.position, first);
     }
     for invalid in ["", "0", "400", "501", "-1", "4o1"] {
@@ -321,14 +325,14 @@ fn invalid_filter_then_matching_pages_keep_the_unfiltered_position() {
     assert!(reader.ready());
     assert_eq!(reader.total(), 50);
     assert_eq!(reader.page.first, 0);
-    assert_eq!(reader.page.rows[0].0, 0);
+    assert_eq!(reader.page.rows[0].line, 0);
     assert_eq!(reader.position, 36);
     let hits = reader.page.filter.clone().unwrap();
     complete(&mut reader, Read::Matches(hits, PAGE));
     assert_eq!(reader.page.first, PAGE);
     assert_eq!(reader.page.rows.len(), 50 - PAGE);
-    assert_eq!(reader.page.rows[0].0, 2 * PAGE);
-    assert_eq!(reader.page.rows.last().unwrap().0, 98);
+    assert_eq!(reader.page.rows[0].line, 2 * PAGE);
+    assert_eq!(reader.page.rows.last().unwrap().line, 98);
     assert_eq!(reader.position, 36);
     let restore = Read::Lines(reader.position);
     complete(&mut reader, restore);
