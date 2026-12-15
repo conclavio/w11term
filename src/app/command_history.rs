@@ -53,7 +53,7 @@ pub(super) struct HistoryPage {
 }
 
 impl HistoryPage {
-    pub(super) fn back_message(&self) -> Option<Message> {
+    pub(super) fn back_message(&self, source_open: impl FnOnce(u64) -> bool) -> Option<Message> {
         if self.save.is_some() {
             return None;
         }
@@ -65,8 +65,10 @@ impl HistoryPage {
             HistoryAction::ReturnToWindowSearch
         } else if let Some(target) = self.setup_return {
             HistoryAction::ReturnToAnalysis(target)
-        } else {
+        } else if source_open(self.pane) {
             HistoryAction::Return
+        } else {
+            return None;
         };
         Some(Message::History(Action::InPane(self.pane, request)))
     }
@@ -870,7 +872,7 @@ impl TerminalApp {
     }
 
     #[cfg(feature = "ui-smoke")]
-    pub(super) fn history_smoke_verify_older(&self) {
+    pub(super) fn history_smoke_verify_older(&mut self, ctx: &ComponentContext<Self>) {
         let Page::CommandHistory(page) = &self.tabs.active().unwrap().page else {
             panic!("expected history page")
         };
@@ -879,6 +881,28 @@ impl TerminalApp {
         assert_eq!(selected.command.as_deref(), Some("first"));
         assert_eq!(selected.output.as_deref(), Ok("first result\r\n"));
         assert_eq!(selected.exit_code, Some(0));
+        let pane = page.pane;
+        let id = self.tabs.active_id().unwrap();
+        let generation = frame.connection_generation;
+        self.history_script(id, pane, setup::Request::Open(generation), ctx);
+        assert!(matches!(&self.tabs.active().unwrap().page,
+            Page::CommandHistory(history) if history.setup_review.is_some()));
+        let capture = |id| OutputCapture {
+            pane,
+            link: CommandLink { generation, id },
+        };
+        self.start_history_comparison(
+            id,
+            capture(selected.id),
+            capture(frame.command_history.back().unwrap().id),
+            false,
+            ctx,
+        );
+        assert!(matches!(&self.tabs.active().unwrap().page,
+            Page::CommandHistory(history) if history.setup_review.is_none() && history.comparison.is_some()));
+        self.update(Message::Shortcut(Shortcut::NavigateBack), ctx);
+        assert!(matches!(&self.tabs.active().unwrap().page,
+            Page::CommandHistory(history) if history.comparison.is_none()));
     }
 
     pub(super) fn history_frame(&self, pane: u64) -> Option<Arc<Snapshot>> {
@@ -2190,9 +2214,8 @@ impl TerminalApp {
 mod tests {
     use super::*;
 
-    #[test]
-    fn shell_menu_requires_the_same_history_selection_and_connection() {
-        let mut page = HistoryPage {
+    fn history_page() -> HistoryPage {
+        HistoryPage {
             pane: 4,
             setup_menu: Default::default(),
             setup_review: None,
@@ -2211,7 +2234,22 @@ mod tests {
             save: None,
             showing: None,
             comparison: None,
-        };
+        }
+    }
+
+    #[test]
+    fn history_back_requires_a_live_source_pane() {
+        let page = history_page();
+        assert!(matches!(
+            page.back_message(|pane| pane == 4),
+            Some(Message::History(Action::InPane(4, HistoryAction::Return)))
+        ));
+        assert!(page.back_message(|_| false).is_none());
+    }
+
+    #[test]
+    fn shell_menu_requires_the_same_history_selection_and_connection() {
+        let mut page = history_page();
         let offered = CommandLink {
             generation: 7,
             id: 15,

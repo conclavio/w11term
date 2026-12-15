@@ -482,16 +482,7 @@ impl TerminalApp {
     }
 
     fn show_title_editor(&mut self, target: Target) {
-        let blocked = |live: &LiveTab| {
-            live.session.frames.load().prompt.is_some()
-                || live.session.prompts.current().is_some()
-                || live.files.entry_dialog_open()
-        };
-        if self.clipboard.is_open()
-            || self.close_review.is_some()
-            || self.offline_copies.is_some()
-            || matches!(self.tabs.active().map(|tab| &tab.page), Some(Page::Terminal(active)) if blocked(active))
-        {
+        if !self.can_show_title_editor() {
             return;
         }
         if target == Target::Window {
@@ -511,7 +502,7 @@ impl TerminalApp {
         let group = self.tabs.group_id(id).expect("pane has a tab");
         if !target.matches_terminal(live.session.pane_id, group)
             || matches!(target, Target::Profile(profile) if self.saveable_profile_origin(profile.kind) != Some(profile.origin))
-            || blocked(live)
+            || live.dialog_open()
         {
             return;
         }

@@ -1881,18 +1881,9 @@ impl State {
 
     fn set_drawer_focus(&mut self, focused: bool) -> bool {
         // The Win32 canvas can take focus without a WinUI focus event.
+        // Only the full-page session browser owns keys independently of a drawer.
         let left_search = !focused
-            && matches!(
-                self.search_field,
-                Some(
-                    SearchField::Files(..)
-                        | SearchField::FileLog(..)
-                        | SearchField::FilePreview(..)
-                        | SearchField::HealthInventory
-                        | SearchField::HealthLog(..)
-                        | SearchField::TriageComparison
-                )
-            )
+            && !matches!(self.search_field, Some(SearchField::Sessions(..)))
             && self.focused_field.take().is_some();
         if self.drawer_focused == focused && !left_search {
             return false;
@@ -1960,7 +1951,12 @@ impl State {
     fn app_command(&self, detail: LPARAM) -> bool {
         use windows::Win32::System::SystemServices::APPCOMMAND_BROWSER_BACKWARD;
         let command = (detail.0 as u32 >> 16) & !FAPPCOMMAND_MASK;
-        if self.back_enabled && command == APPCOMMAND_BROWSER_BACKWARD.0 {
+        if self.back_enabled
+            && !self.modal
+            && !self.switcher
+            && self.picker.is_none()
+            && command == APPCOMMAND_BROWSER_BACKWARD.0
+        {
             (self.shortcut)(Shortcut::NavigateBack);
             return true;
         }
@@ -3390,6 +3386,15 @@ mod tests {
         let mouse = |command: u32| LPARAM((((FAPPCOMMAND_MOUSE | command) << 16) as i32) as isize);
         assert!(!state.app_command(mouse(APPCOMMAND_BROWSER_BACKWARD.0)));
         state.back_enabled = true;
+        state.modal = true;
+        assert!(!state.app_command(mouse(APPCOMMAND_BROWSER_BACKWARD.0)));
+        state.modal = false;
+        state.switcher = true;
+        assert!(!state.app_command(mouse(APPCOMMAND_BROWSER_BACKWARD.0)));
+        state.switcher = false;
+        state.picker = Some(PickerStage::Palette);
+        assert!(!state.app_command(mouse(APPCOMMAND_BROWSER_BACKWARD.0)));
+        state.picker = None;
         assert!(!state.app_command(mouse(APPCOMMAND_BROWSER_FORWARD.0)));
         assert!(state.app_command(mouse(APPCOMMAND_BROWSER_BACKWARD.0)));
         assert!(state.app_command(LPARAM((APPCOMMAND_BROWSER_BACKWARD.0 << 16) as isize)));
@@ -4884,6 +4889,36 @@ mod tests {
             input.try_recv().unwrap(),
             Command::Key { down: true, .. }
         ));
+    }
+
+    #[test]
+    fn a_canvas_click_releases_comparison_search_but_not_the_session_browser() {
+        let _window = WindowScope::default().enter();
+        window::activated(true);
+        for field in [SearchField::LogComparison(7), SearchField::FileChanges(8)] {
+            let mut state = State {
+                drawer_focused: true,
+                search_field: Some(field),
+                focused_field: Some(FocusedField::Primary),
+                ..State::new(|_| {})
+            };
+            assert!(!state.terminal_focused());
+            assert!(state.set_drawer_focus(false));
+            assert!(state.terminal_focused());
+            assert!(!state.search_field_owns_keys());
+            // A deferred WinUI focus callback can arrive after the first click.
+            state.focused_field = Some(FocusedField::Primary);
+            assert!(state.set_drawer_focus(false));
+            assert!(state.terminal_focused());
+        }
+        let mut browser = State {
+            search_field: Some(SearchField::Sessions(1, 1, 1)),
+            focused_field: Some(FocusedField::Primary),
+            ..State::new(|_| {})
+        };
+        assert!(!browser.set_drawer_focus(false));
+        assert!(browser.search_field_owns_keys());
+        assert_eq!(browser.focused_field, Some(FocusedField::Primary));
     }
 
     #[test]

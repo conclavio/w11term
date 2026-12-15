@@ -561,7 +561,9 @@ impl TerminalApp {
                     measured.scale,
                 );
             }
-            if !matches!(window_mode, WindowGrid::Off) && initial_grid.get().is_some() {
+            if !matches!(window_mode, WindowGrid::Off)
+                && initial_grid.can_correct(matches!(window_mode, WindowGrid::WithDrawer))
+            {
                 use crate::window_state::GridCorrection;
                 let scale = measured.scale;
                 let pixels = (
@@ -655,7 +657,7 @@ impl TerminalApp {
         tab.surface
             .window_grid
             .set(match self.tabs.active_layout() {
-                Some(Layout::Leaf(_)) if tab.files.open => WindowGrid::WithDrawer,
+                Some(Layout::Leaf(_)) if self.active_drawer().is_some() => WindowGrid::WithDrawer,
                 Some(Layout::Leaf(_)) => WindowGrid::Terminal,
                 _ => WindowGrid::Off,
             });

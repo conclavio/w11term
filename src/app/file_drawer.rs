@@ -4242,6 +4242,9 @@ impl TerminalApp {
             return;
         };
         let visible = self.tabs.active_id() == Some(id);
+        let covered = self
+            .active_drawer()
+            .is_some_and(|drawer| drawer != super::ActiveDrawer::Files);
         let review_busy = matches!(&action, Log(_, _, _, log_document::Action::ReviewEntry(..)))
             && self.openrouter_busy();
         let selected_document = match &action {
@@ -4266,11 +4269,7 @@ impl TerminalApp {
             return;
         };
         if visible
-            && (self.command_reference.open
-                || self.health.open
-                || self.diagnostics_open
-                || self.triage.open
-                || self.packet_capture.open)
+            && covered
             && matches!(
                 action,
                 Toggle
@@ -4289,6 +4288,8 @@ impl TerminalApp {
             self.diagnostics_open = false;
             self.triage.open = false;
             self.packet_capture.open = false;
+            self.flame_graph.divider.cancel();
+            self.flame_graph.open = false;
             if matches!(action, Toggle) && tab.files.open {
                 return;
             }
@@ -6183,7 +6184,7 @@ impl TerminalApp {
                 8
             }
             8 => {
-                self.history_smoke_verify_older();
+                self.history_smoke_verify_older(context);
                 self.update(
                     Message::History(super::command_history::Action::InPane(
                         pane,
@@ -6198,6 +6199,17 @@ impl TerminalApp {
             _ if files.busy() => step,
             1 => {
                 assert_eq!(files.directory.as_deref(), Some("/"), "{status}");
+                assert!(self.active_drawer() == Some(super::ActiveDrawer::Files));
+                for cover in [super::ActiveDrawer::Health, super::ActiveDrawer::FlameGraph] {
+                    self.health.open = cover == super::ActiveDrawer::Health;
+                    self.flame_graph.open = cover == super::ActiveDrawer::FlameGraph;
+                    assert!(self.active_drawer() == Some(cover));
+                    // A programmatic uncheck must not close the underlying drawer.
+                    self.update(Message::SetTitleFiles(pane, false), context);
+                    assert!(self.active_drawer() == Some(cover));
+                    self.update(Message::SetTitleFiles(pane, true), context);
+                    assert!(self.active_drawer() == Some(super::ActiveDrawer::Files));
+                }
                 self.update(super::tab_menu_message("Open files here".into()), context);
                 6
             }

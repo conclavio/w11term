@@ -248,39 +248,31 @@ impl TerminalApp {
     /// Resolve again on activation. Cached title bars must never keep an
     /// action bound to an earlier pane, connection or diagnostic visit.
     pub(super) fn toolbar_back(&self) -> Option<Message> {
-        if self.picker.is_some()
-            || self.switcher.is_some()
-            || self.title_editor.is_some()
-            || self.disconnect_review.is_some()
-            || self.close_review.is_some()
-            || self.clipboard.is_open()
-        {
+        if self.picker.is_some() || self.switcher.is_some() || !self.can_open_window_dialog() {
             return None;
         }
-        // Match the order in which the app chooses its visible sidebar.
-        if self.packet_capture.open {
-            return Some(self.packet_capture.back_message(self.health_capture_back()));
-        }
-        if self.flame_graph.open {
-            let parent = self
-                .health_capture_back()
-                .or_else(|| self.triage_profile_back());
-            return Some(self.flame_graph.back_message(parent));
-        }
-        if self.triage.open {
-            if let Some(draft) = &self.triage.trace.draft {
-                return draft.back_message();
+        match self.active_drawer() {
+            Some(ActiveDrawer::PacketCapture) => {
+                return Some(self.packet_capture.back_message(self.health_capture_back()));
             }
-            return Some(self.triage.back_message());
-        }
-        if self.diagnostics_open {
-            return Some(Message::Diagnostics(diagnostics::Action::Close));
-        }
-        if self.command_reference.open {
-            return self.command_reference.back_message();
-        }
-        if self.health.open {
-            return self.health_back_message();
+            Some(ActiveDrawer::FlameGraph) => {
+                let parent = self
+                    .health_capture_back()
+                    .or_else(|| self.triage_profile_back());
+                return Some(self.flame_graph.back_message(parent));
+            }
+            Some(ActiveDrawer::Triage) => {
+                if let Some(draft) = &self.triage.trace.draft {
+                    return draft.back_message();
+                }
+                return Some(self.triage.back_message());
+            }
+            Some(ActiveDrawer::Diagnostics) => {
+                return Some(Message::Diagnostics(diagnostics::Action::Close));
+            }
+            Some(ActiveDrawer::CommandReference) => return self.command_reference.back_message(),
+            Some(ActiveDrawer::Health) => return self.health_back_message(),
+            Some(ActiveDrawer::Files) | None => {}
         }
         let tab = self.tabs.active_id()?;
         match &self.tabs.get(tab)?.page {
@@ -290,7 +282,9 @@ impl TerminalApp {
                 self.health_capture_back()
                     .or_else(|| self.triage_trace_back(tab)),
             ),
-            Page::CommandHistory(page) => page.back_message(),
+            Page::CommandHistory(page) => {
+                page.back_message(|pane| self.tab_for_pane(pane).is_some())
+            }
             Page::OpenRouter(page) => page
                 .back_source()
                 .filter(|&source| self.tabs.get(source).is_some())
@@ -317,7 +311,7 @@ impl TerminalApp {
             _ => None,
         });
         let ssh = live.filter(|live| matches!(live.source, Source::Ssh(_)));
-        let files_visible = !self.command_reference.open && ssh.is_some_and(|live| live.files.open);
+        let files_visible = self.active_drawer() == Some(ActiveDrawer::Files);
         let back = button("Go back in active view")
             .automation_id("w11term-title-back")
             .is_enabled(self.toolbar_back().is_some())

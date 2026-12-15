@@ -245,6 +245,12 @@ pub enum FindOption {
     WholeWord,
 }
 impl LiveTab {
+    fn dialog_open(&self) -> bool {
+        self.files.entry_dialog_open()
+            || self.session.frames.load().prompt.is_some()
+            || self.session.prompts.current().is_some()
+    }
+
     fn read_find_selection(
         &self,
         selection: w11term::interaction::FindSelection,
@@ -1623,10 +1629,22 @@ impl PaneArrangement {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ActiveDrawer {
+    PacketCapture,
+    FlameGraph,
+    Triage,
+    Diagnostics,
+    CommandReference,
+    Health,
+    Files,
+}
+
 #[derive(Clone)]
 struct CachedHeader {
     bar: View,
     back_enabled: bool,
+    drawer: Option<ActiveDrawer>,
     sidebar: Option<View>,
     connections: Rc<BTreeMap<TabId, String>>,
 }
@@ -2264,25 +2282,26 @@ impl TerminalApp {
     }
 
     fn can_open_window_dialog(&self) -> bool {
+        self.title_editor.is_none() && self.can_show_title_editor()
+    }
+
+    // A title edit can queue another rename until its own Closed callback.
+    // No other active dialog may be bypassed, even while a prompt is pending.
+    fn can_show_title_editor(&self) -> bool {
         !self.choosing_powershell_folder
             && !self.saving_profile_shortcut
             && self.offline_copies.is_none()
             && self.saved_file_comparison.is_none()
             && self.saved_folder_comparison.is_none()
-            && self.title_editor.is_none()
             && self.disconnect_review.is_none()
             && self.close_review.is_none()
             && !self.clipboard.is_open()
             && match self.tabs.active().map(|tab| &tab.page) {
-                Some(Page::Terminal(tab)) => {
-                    !tab.files.entry_dialog_open()
-                        && tab.session.frames.load().prompt.is_none()
-                        && tab.session.prompts.current().is_none()
-                }
+                Some(Page::Terminal(tab)) => !tab.dialog_open(),
                 Some(page) => !page
                     .connection_test()
                     .and_then(|state| state.running.as_ref())
-                    .is_some_and(|test| test.prompt.is_some()),
+                    .is_some_and(|test| test.prompt.is_some() || test.prompts.current().is_some()),
                 _ => true,
             }
     }
@@ -2360,17 +2379,6 @@ impl TerminalApp {
                 || self.saved_file_comparison.is_some()
                 || self.saved_folder_comparison.is_some(),
         );
-        self.keyboard.set_modal(
-            prompt_id.is_some()
-                || self.title_editor.is_some()
-                || self.disconnect_review.is_some()
-                || self.close_review.is_some()
-                || editing_files
-                || self.offline_copies.is_some()
-                || self.saved_file_comparison.is_some()
-                || self.saved_folder_comparison.is_some()
-                || self.clipboard.is_open(),
-        );
         let discovery = tab
             .discovery
             .as_ref()
@@ -2423,6 +2431,8 @@ impl TerminalApp {
         } else if tab.discovery.is_none() && !can_send_keys {
             self.keyboard.set_target(None);
         }
+        self.keyboard
+            .set_modal(editing_files || !self.can_open_window_dialog());
     }
     fn login_for(
         &mut self,
@@ -3781,6 +3791,39 @@ impl TerminalApp {
         }
     }
 
+    // Files may remain open beneath a temporary tool. Layout, focus and the
+    // title bar must all describe the same topmost drawer.
+    fn active_drawer(&self) -> Option<ActiveDrawer> {
+        if self.packet_capture.open {
+            Some(ActiveDrawer::PacketCapture)
+        } else if self.flame_graph.open {
+            Some(ActiveDrawer::FlameGraph)
+        } else if self.triage.open {
+            Some(ActiveDrawer::Triage)
+        } else if self.diagnostics_open {
+            Some(ActiveDrawer::Diagnostics)
+        } else if self.command_reference.open {
+            Some(ActiveDrawer::CommandReference)
+        } else if self.health.open {
+            Some(ActiveDrawer::Health)
+        } else if matches!(self.tabs.active().map(|tab| &tab.page),
+            Some(Page::Terminal(tab)) if tab.files.open && matches!(tab.source, Source::Ssh(_)))
+        {
+            Some(ActiveDrawer::Files)
+        } else {
+            None
+        }
+    }
+
+    fn sync_window_drawer(&self, drawer: Option<ActiveDrawer>) {
+        self.windows
+            .borrow_mut()
+            .set_drawer_visible(drawer.is_some(), &self.initial_grid);
+        if drawer.is_some() {
+            crate::input::clear_grid();
+        }
+    }
+
     fn sync_active_window_profile(&mut self, group_changed: bool) {
         let profile = self
             .tabs
@@ -3794,23 +3837,28 @@ impl TerminalApp {
                     || self.catalog.local.contains_key(*name))
             })
             .map(str::to_owned);
-        if profile != self.window_profile {
+        let profile_changed = profile != self.window_profile;
+        if profile_changed {
             if let Some(previous) = self.window_profile.take()
                 && let Err(error) = self.windows.borrow_mut().remember(&previous)
             {
                 log::warn!("Saving window placement during tab switch: {error:#}");
             }
             self.window_profile = profile;
-            if group_changed
-                && self
-                    .appearance
-                    .read()
-                    .unwrap()
-                    .interaction
-                    .restore_window_on_tab_switch
-            {
-                self.restore_window();
-            }
+        }
+        // Save the outgoing grid first. Restoration needs the incoming
+        // drawer state before the next view or canvas measurement.
+        self.sync_window_drawer(self.active_drawer());
+        if profile_changed
+            && group_changed
+            && self
+                .appearance
+                .read()
+                .unwrap()
+                .interaction
+                .restore_window_on_tab_switch
+        {
+            self.restore_window();
         }
         let windows = self.windows.clone();
         let profile = self.window_profile.clone();
@@ -3934,11 +3982,7 @@ impl TerminalApp {
             _ => None,
         };
         if target.is_none() {
-            self.keyboard.set_modal(
-                self.offline_copies.is_some()
-                    || self.saved_file_comparison.is_some()
-                    || self.saved_folder_comparison.is_some(),
-            );
+            self.keyboard.set_modal(!self.can_open_window_dialog());
             self.keyboard.watch_drawer(None);
             self.keyboard
                 .watch_search_field(if let Some(panel) = &self.saved_file_comparison {
@@ -5213,6 +5257,7 @@ impl TerminalApp {
             return CachedHeader {
                 bar,
                 back_enabled: self.toolbar_back().is_some(),
+                drawer: self.active_drawer(),
                 sidebar: None,
                 connections,
             };
@@ -5441,6 +5486,7 @@ impl TerminalApp {
             bar,
             sidebar,
             back_enabled: self.toolbar_back().is_some(),
+            drawer: self.active_drawer(),
             connections,
         }
     }
@@ -7181,21 +7227,9 @@ impl Component for TerminalApp {
             Message::SetTitleFiles(pane, open) => {
                 if let Some(Page::Terminal(live)) = self.tabs.active().map(|tab| &tab.page)
                     && live.session.pane_id == pane
+                    && (self.active_drawer() == Some(ActiveDrawer::Files)) != open
                 {
-                    if open {
-                        self.flame_graph.divider.cancel();
-                        self.flame_graph.open = false;
-                    }
-                    if (live.files.open
-                        && !self.command_reference.open
-                        && !self.diagnostics_open
-                        && !self.triage.open
-                        && !self.packet_capture.open
-                        && !self.flame_graph.open)
-                        != open
-                    {
-                        self.file_action(FileAction::Toggle, context);
-                    }
+                    self.file_action(FileAction::Toggle, context);
                 }
             }
             Message::PickerFocusAfterMenu(launch) => self.focus_picker_after_menu(&launch),
@@ -9513,7 +9547,11 @@ impl Component for TerminalApp {
                 epoch,
                 first,
             } => {
-                if self.initial_grid.epoch() == epoch && self.initial_grid.get().is_some() {
+                if self.initial_grid.epoch() == epoch
+                    && self
+                        .initial_grid
+                        .can_correct(self.active_drawer().is_some())
+                {
                     // WinUI can report a client extent different from the size
                     // requested through ResizeClient with a custom title bar.
                     // After the first resize, apply the remaining error to the
@@ -9637,8 +9675,8 @@ impl Component for TerminalApp {
                     && let Some(test) = &mut state.running
                 {
                     test.sync();
-                    if active && test.prompt.is_some() && self.close_review.take().is_some() {
-                        self.keyboard.set_modal(false);
+                    if active && test.prompt.is_some() {
+                        self.close_review = None;
                     }
                 }
                 self.refresh_open_commands();
@@ -9976,15 +10014,22 @@ impl Component for TerminalApp {
                 None
             });
         }
+        let drawer = self.active_drawer();
+        self.sync_window_drawer(drawer);
+        // Profile tests can prompt without an active terminal or a new frame.
+        self.keyboard.set_modal(
+            !self.can_open_window_dialog()
+                || matches!(self.tabs.active().map(|tab| &tab.page),
+                    Some(Page::Terminal(tab)) if !self.health.open && tab.files.filter_editing()),
+        );
         // Health samples and file navigation usually reuse the title bar.
-        // Refresh when those screens gain or lose their Back destination.
-        let cached_header = self
-            .header
-            .borrow()
-            .clone()
-            .filter(|header| header.back_enabled == self.toolbar_back().is_some());
+        // Refresh when the visible tool or its Back destination changes.
+        let cached_header = self.header.borrow().clone().filter(|header| {
+            header.drawer == drawer && header.back_enabled == self.toolbar_back().is_some()
+        });
         let CachedHeader {
             back_enabled: _,
+            drawer: _,
             bar: header,
             sidebar,
             connections,
@@ -10058,35 +10103,26 @@ impl Component for TerminalApp {
         } else {
             Border::new().into()
         };
-        let (content, drawer) = if self.packet_capture.open {
-            (
+        let (content, drawer) = match drawer {
+            Some(ActiveDrawer::PacketCapture) => (
                 self.with_packet_capture(content, context),
                 Some("packet-capture"),
-            )
-        } else if self.flame_graph.open {
-            (self.with_flame_graph(content, context), Some("flame-graph"))
-        } else if self.triage.open {
-            (self.with_triage(content, context), Some("triage"))
-        } else if self.diagnostics_open {
-            (self.with_diagnostics(content, context), Some("diagnostics"))
-        } else if self.command_reference.open {
-            (
+            ),
+            Some(ActiveDrawer::FlameGraph) => {
+                (self.with_flame_graph(content, context), Some("flame-graph"))
+            }
+            Some(ActiveDrawer::Triage) => (self.with_triage(content, context), Some("triage")),
+            Some(ActiveDrawer::Diagnostics) => {
+                (self.with_diagnostics(content, context), Some("diagnostics"))
+            }
+            Some(ActiveDrawer::CommandReference) => (
                 self.with_command_reference(content, context),
                 Some("reference"),
-            )
-        } else if self.health.open {
-            (self.with_health(content, context), Some("ssh-health"))
-        } else {
-            let files = matches!(self.tabs.active().map(|tab| &tab.page),
-                Some(Page::Terminal(tab)) if tab.files.open);
-            (
-                self.with_file_drawer(content, context),
-                files.then_some("sftp"),
-            )
+            ),
+            Some(ActiveDrawer::Health) => (self.with_health(content, context), Some("ssh-health")),
+            Some(ActiveDrawer::Files) => (self.with_file_drawer(content, context), Some("sftp")),
+            None => (content, None),
         };
-        self.windows
-            .borrow_mut()
-            .set_drawer_visible(drawer.is_some());
         // Install the focus watcher before WinUI mounts the actual visible
         // sidebar. A file drawer may remain open underneath another tool.
         self.keyboard
@@ -10833,6 +10869,15 @@ impl TerminalApp {
                 assert_eq!(tab.prompt_id, Some(prompt.id));
                 assert!(!self.keyboard.has_target());
                 let pane = tab.session.pane_id;
+                // An otherwise valid Back destination must stay put behind
+                // both the host-key dialog and the authentication dialog.
+                self.diagnostics_open = true;
+                assert!(self.toolbar_back().is_none());
+                self.update(Message::Shortcut(Shortcut::NavigateBack), context);
+                assert!(self.diagnostics_open);
+                self.diagnostics_open = false;
+                self.update(Message::TabTitle(tab_title::Action::ShowWindow), context);
+                assert!(self.title_editor.is_none());
                 self.update(Message::MoveTabToWindow, context);
                 assert!(
                     self.outgoing.is_none(),

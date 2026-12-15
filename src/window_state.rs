@@ -98,6 +98,11 @@ impl RequestedGrid {
     pub fn pane(&self) -> Option<w11term::tabs::TabId> {
         self.pane.get()
     }
+    // Only an explicit control request targets the current, partially
+    // covered viewport. Launch and profile dimensions are for a full pane.
+    pub fn can_correct(&self, with_drawer: bool) -> bool {
+        self.get().is_some() && (!with_drawer || self.pane().is_some())
+    }
     pub fn prepare_activation(&self, active: Option<w11term::tabs::TabId>, switched_tabs: bool) {
         // A completed control resize keeps its owner to guard against a late
         // startup restore. Drop that guard when leaving the pane. An unowned
@@ -215,12 +220,16 @@ impl Windows {
         self.focus_mode = !self.focus_mode;
         self.grid = None;
     }
-    pub fn set_drawer_visible(&mut self, visible: bool) {
+    pub fn set_drawer_visible(&mut self, visible: bool, request: &RequestedGrid) {
         self.drawer_visible = visible;
         // A resized window with a drawer has neither the previous full
         // grid nor the narrow grid for its next launch. Keep native bounds.
         if visible {
             self.grid = None;
+            if request.get().is_some() && request.pane().is_none() {
+                // Invalidate any Geometry message already queued by the full pane.
+                request.set(None);
+            }
         }
     }
     pub fn observe_grid(&mut self, grid: Option<(usize, usize)>) {
@@ -431,15 +440,51 @@ mod tests {
     #[test]
     fn temporary_drawers_discard_stale_grids_until_the_full_terminal_is_measured() {
         let mut window = Windows::default();
+        let request = RequestedGrid::new(Some((140, 40)));
+        let epoch = request.epoch();
+        assert!(request.can_correct(false));
+        assert!(!request.can_correct(true));
         window.observe_grid(Some((140, 40)));
-        window.set_drawer_visible(true);
+        window.set_drawer_visible(true, &request);
+        assert_ne!(request.epoch(), epoch);
+        assert_eq!(request.get(), None);
+        assert_eq!(
+            request.correction((88, 44), (880, 880, 96)),
+            GridCorrection::Publish
+        );
         assert_eq!(window.grid, None);
         window.observe_grid(Some((88, 44)));
         assert_eq!(window.grid, None);
-        window.set_drawer_visible(false);
+        window.set_drawer_visible(false, &request);
+        assert!(!request.can_correct(false));
         assert_eq!(window.grid, None);
         window.observe_grid(Some((160, 44)));
         assert_eq!(window.grid, Some((160, 44)));
+    }
+
+    #[test]
+    fn explicit_control_resize_still_targets_the_drawer_viewport() {
+        let mut window = Windows::default();
+        let request = RequestedGrid::default();
+        let epoch = request.set_for_pane(5, (90, 30));
+        window.set_drawer_visible(true, &request);
+        assert_eq!(request.epoch(), epoch);
+        assert!(request.can_correct(true));
+        assert_eq!(
+            request.correction((82, 30), (820, 600, 96)),
+            GridCorrection::Resize {
+                cols: 90,
+                rows: 30,
+                first: true
+            }
+        );
+        assert_eq!(
+            request.correction((90, 30), (900, 600, 96)),
+            GridCorrection::Publish
+        );
+        assert!(!request.can_correct(true));
+        assert_eq!(request.pane(), Some(5));
+        assert_eq!(window.grid, None);
     }
 
     #[test]
@@ -669,10 +714,12 @@ mod tests {
         windows.observe_grid(Some((92, 24)));
         assert_eq!(windows.restore_grid("ssh"), Some((86, 22)));
         assert_eq!(windows.grid, Some((86, 22)));
-        windows.set_drawer_visible(true);
+        let request = RequestedGrid::new(windows.grid);
+        windows.set_drawer_visible(true, &request);
         assert_eq!(windows.restore_grid("ssh"), None);
         assert_eq!(windows.grid, None);
-        windows.set_drawer_visible(false);
+        windows.set_drawer_visible(false, &request);
+        assert_eq!(windows.restore_grid("ssh"), Some((86, 22)));
         windows.toggle_focus_mode();
         assert_eq!(windows.restore_grid("ssh"), None);
         assert_eq!(windows.grid, None);

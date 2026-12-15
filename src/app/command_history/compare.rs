@@ -284,6 +284,9 @@ impl TerminalApp {
         let Page::CommandHistory(history) = &mut self.tabs.get_mut(page).unwrap().page else {
             return;
         };
+        // A pane action can reuse a history tab currently showing the shell
+        // script. Only dismiss that review once both captures are available.
+        history.setup_review = None;
         history.comparison = Some(panel);
         let ready = move |result| {
             Message::History(Action::ComparisonReady {
