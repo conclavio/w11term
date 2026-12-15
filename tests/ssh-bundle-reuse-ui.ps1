@@ -78,13 +78,17 @@ try {
     Click 'Approve tool sync'
     $null = Wait-Until 'West has a pinned draft tool approval' { Find-Element "Pinned manifest SHA-256 $toolPin" }
     if ([IO.File]::ReadAllText($profiles) -cne $original) { throw 'Approval persisted before explicit save' }
-    Click 'Save profile changes'
-    $null = Wait-Until 'both local bundle paths and pins are saved on West' {
-        $west = (Read-AtomicFixtureJson $profiles).profiles.West
-        $west.dotfiles.bundle_sha256 -ceq $promptPin -and $west.tool_bundle.manifest_sha256 -ceq $toolPin -and
-            [FixtureDialog]::SameFile($promptFile, $west.dotfiles.bundle) -and
-            [FixtureDialog]::SameFile($manifest, $west.tool_bundle.bundle)
+    # Invoke returns before the editor handles Save. Let it finish replacing
+    # the catalog before opening the file, then check each saved value once.
+    $null = Wait-ProfileControl 'Save profile changes' $button -Invoke
+    $null = Wait-Until 'West confirms saving both bundle approvals' { Find-Element 'Changes saved.' }
+    $west = Wait-Until 'the saved West profile is readable' {
+        (Read-AtomicFixtureJson $profiles).profiles.West
     }
+    if ($west.dotfiles.bundle_sha256 -cne $promptPin) { throw 'The saved Bash content pin changed' }
+    if ($west.tool_bundle.manifest_sha256 -cne $toolPin) { throw 'The saved tool manifest pin changed' }
+    if (![FixtureDialog]::SameFile($promptFile, $west.dotfiles.bundle)) { throw 'The saved dotfiles path changed' }
+    if (![FixtureDialog]::SameFile($manifest, $west.tool_bundle.bundle)) { throw 'The saved tool manifest path changed' }
 } finally {
     Close-FixtureApp $app
 }
