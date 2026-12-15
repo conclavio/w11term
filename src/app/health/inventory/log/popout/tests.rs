@@ -1,5 +1,7 @@
 use super::*;
 
+mod history;
+
 fn document(dropped: usize) -> Document {
     let text = (0..100)
         .map(|line| {
@@ -37,7 +39,7 @@ fn complete(reader: &mut Reader, read: Read) {
 fn jump(reader: &mut Reader, input: &str) {
     reader.set_destination(input.into());
     let target = reader.destination().unwrap();
-    let ticket = reader.begin(true);
+    let ticket = reader.begin(Some(Travel::Visit));
     let result = run(reader, Read::Jump(target));
     reader.loaded(ticket, result);
 }
@@ -101,7 +103,7 @@ fn jump_uses_the_earliest_qualifying_timestamp_and_commits_only_after_success() 
 fn editing_a_pending_time_jump_cancels_it_and_ignores_its_late_reply() {
     let mut reader = open(&Document::new(Snapshot::new("2026-07-01T00:01:00Z test")));
     reader.set_destination("2026-07-01T00:00:00Z".into());
-    let ticket = reader.begin(true);
+    let ticket = reader.begin(Some(Travel::Visit));
     let cancel = reader.pending.as_ref().unwrap().cancel.clone();
     let read = run(&reader, Read::Jump(reader.destination().unwrap()));
     assert!(read.is_ok());
@@ -109,7 +111,7 @@ fn editing_a_pending_time_jump_cancels_it_and_ignores_its_late_reply() {
     assert!(cancel.is_cancelled());
     reader.loaded(ticket, read);
     assert_eq!(reader.jump, "1");
-    assert!(!reader.jumping);
+    assert!(reader.travel.is_none());
     assert_eq!(reader.focus, None);
     assert_eq!(reader.revision, 0);
     assert!(reader.ready());
@@ -141,7 +143,7 @@ fn reader_keys_wrap_at_match_boundaries_and_back_out_one_step_at_a_time() {
     let back = reader.toggle_context().unwrap();
     complete(&mut reader, back);
     assert!(matches!(reader.shortcut(Escape), Some(Edit::Filter(v)) if v.is_empty()));
-    reader.begin(true);
+    reader.begin(Some(Travel::Visit));
     assert!(reader.shortcut(Jump).is_none());
     assert!(reader.shortcut(Next).is_none());
     assert!(matches!(reader.shortcut(Escape), Some(Edit::Destination(v)) if v.is_empty()));

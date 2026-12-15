@@ -7,6 +7,8 @@ use anyhow::{Context, Result, ensure};
 const STRIDE: usize = 1024;
 
 pub(super) struct Filtered {
+    // History only records a validated search, even if the current draft failed.
+    pub(super) query: Query,
     hits: MatchLines,
     anchors: Vec<usize>,
     pattern: regex::Regex,
@@ -47,6 +49,7 @@ impl Filtered {
         }
         ensure!(!cancel.is_cancelled(), "Log search cancelled");
         Ok(Self {
+            query: query.clone(),
             hits,
             anchors,
             pattern,

@@ -28,7 +28,10 @@ impl Reader {
     }
 
     fn range(&self) -> String {
-        if self.jumping {
+        if matches!(self.travel, Some(Travel::Back | Travel::Forward)) {
+            return "Restoring location…".into();
+        }
+        if matches!(self.travel, Some(Travel::Visit)) {
             return if self.time_input() {
                 "Finding timestamp…"
             } else {
@@ -155,7 +158,7 @@ impl Reader {
                     )
                 };
                 Button::new()
-                    .grid_column(1)
+                    .grid_column(2)
                     .vertical_alignment(VerticalAlignment::Center)
                     .automation_name(name)
                     .is_enabled(self.ready())
@@ -168,21 +171,54 @@ impl Reader {
             } else {
                 View::empty()
             };
+        let restore = |label: &'static str, glyph, travel, available| {
+            title_tools::button(label)
+                .is_enabled(self.pending.is_none() && available)
+                .on_click(ctx.callback(move |_| Edit::Restore(travel)))
+                .content(
+                    FontIcon::new()
+                        .glyph(glyph)
+                        .tooltip_with(title_tools::below(label)),
+                )
+        };
         let header = Grid::new()
-            .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
-            .column_spacing(12.0)
+            .columns([
+                GridLength::Auto,
+                GridLength::STAR,
+                GridLength::Auto,
+                GridLength::Auto,
+            ])
+            .column_spacing(8.0)
             .children((
-                StackPanel::new().spacing(2.0).children((
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .vertical_alignment(VerticalAlignment::Center)
+                    .children((
+                        restore(
+                            "Back to previous log location",
+                            "\u{e72b}",
+                            Travel::Back,
+                            self.history.can_back(),
+                        ),
+                        restore(
+                            "Forward to next log location",
+                            "\u{e72a}",
+                            Travel::Forward,
+                            self.history.can_forward(),
+                        ),
+                    )),
+                StackPanel::new().grid_column(1).spacing(2.0).children((
                     TextBlock::new()
                         .text(&self.source.title)
                         .font_size(18.0)
                         .font_weight(FontWeight::SEMI_BOLD)
-                        .text_trimming(TextTrimming::CharacterEllipsis),
+                        .text_trimming(TextTrimming::CharacterEllipsis)
+                        .tooltip_with(title_tools::below(self.source.title.clone())),
                     caption(&self.summary()),
                 )),
                 toggle,
                 Button::new()
-                    .grid_column(2)
+                    .grid_column(3)
                     .vertical_alignment(VerticalAlignment::Center)
                     .is_enabled(self.ready() && !self.page.rows.is_empty())
                     .automation_name("Copy displayed log page")

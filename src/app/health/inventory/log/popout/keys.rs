@@ -73,7 +73,9 @@ impl Reader {
                     (rank + 1) % count
                 }))
             }
-            Action::Escape if self.jumping => Some(Edit::Destination(String::new())),
+            Action::Escape if matches!(self.travel, Some(Travel::Visit)) => {
+                Some(Edit::Destination(String::new()))
+            }
             Action::Escape if self.page.context.is_some() && self.ready() => {
                 Some(Edit::ToggleContext)
             }

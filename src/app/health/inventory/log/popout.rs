@@ -2,8 +2,10 @@
 //! a terminal, SSH connection or follow stream.
 use super::*;
 use filtered::Filtered;
+use history::Location;
 
 mod filtered;
+mod history;
 mod keys;
 #[cfg(test)]
 mod tests;
@@ -110,6 +112,7 @@ struct MatchContext {
 }
 
 enum Read {
+    Restore(Location),
     Search(Query),
     Matches(Arc<Filtered>, usize),
     Context {
@@ -167,6 +170,7 @@ impl Read {
         cancel: &TransferCancel,
     ) -> anyhow::Result<Page> {
         let (first, filter, context) = match self {
+            Self::Restore(location) => return location.read(lines, timestamps, cancel),
             Self::Jump(jump) => return jump.page(lines, timestamps, cancel),
             Self::Search(query) => (
                 0,
@@ -230,7 +234,8 @@ struct Reader {
     query: Query,
     wrap: bool,
     jump: String,
-    jumping: bool,
+    history: History<Location>,
+    travel: Option<Travel>,
     pending: Option<Pending>,
     delay: Option<crate::ui_timer::RetryTimer>,
     error: Option<String>,
@@ -248,6 +253,7 @@ enum Edit {
     ToggleContext,
     Destination(String),
     Jump,
+    Restore(Travel),
     Copy,
     Search(Arc<()>),
     Loaded(Arc<()>, Result<Page, String>),
@@ -270,7 +276,8 @@ impl Reader {
             query: Query::default(),
             wrap: true,
             jump: String::new(),
-            jumping: false,
+            history: History::default(),
+            travel: None,
             pending: None,
             delay: None,
             error: None,
@@ -327,11 +334,11 @@ impl Reader {
     }
 
     fn prepare(&mut self) -> Arc<()> {
-        self.begin(false)
+        self.begin(None)
     }
 
-    fn begin(&mut self, jumping: bool) -> Arc<()> {
-        self.jumping = jumping;
+    fn begin(&mut self, travel: Option<Travel>) -> Arc<()> {
+        self.travel = travel;
         self.delay = None;
         let ticket = Arc::new(());
         self.pending = Some(Pending {
@@ -339,7 +346,7 @@ impl Reader {
             cancel: TransferCancel::default(),
         });
         self.notice = None;
-        if !jumping {
+        if travel.is_none() {
             self.error = None;
         }
         ticket
@@ -391,22 +398,21 @@ impl Reader {
             return;
         }
         self.pending = None;
-        let jumping = std::mem::take(&mut self.jumping);
+        let travel = self.travel.take();
         match result {
             Ok(page) => {
                 self.error = None;
-                if let Some(line) = page.destination {
-                    self.query.text.clear();
-                    self.focus = Some(line);
-                    self.jump.clear();
+                if let Some(travel) = travel {
+                    self.arrive(travel, page);
+                } else {
+                    if page.filter.is_none() {
+                        self.position = page.first;
+                    }
+                    self.page = page;
                 }
-                if page.filter.is_none() {
-                    self.position = page.first;
-                }
-                self.page = page;
                 self.revision = self.revision.wrapping_add(1);
             }
-            Err(error) if jumping => self.notice = Some(error),
+            Err(error) if travel.is_some() => self.notice = Some(error),
             Err(error) => self.error = Some(error),
         }
     }
@@ -415,10 +421,10 @@ impl Reader {
         if self.jump == value {
             return;
         }
-        if self.jumping {
+        if self.travel.is_some() {
             // Drop the cancel guard and reject a late reply for an edited time.
             self.pending = None;
-            self.jumping = false;
+            self.travel = None;
         }
         self.notice = None;
         self.jump = value;
@@ -493,10 +499,15 @@ impl Component for Reader {
             Edit::Jump if self.pending.is_none() => match self.destination() {
                 Err(error) => self.notice = Some(error),
                 Ok(target) => {
-                    self.begin(true);
+                    self.begin(Some(Travel::Visit));
                     self.load(Read::Jump(target), ctx);
                 }
             },
+            Edit::Restore(travel) => {
+                if let Some((_, read)) = self.begin_restore(travel) {
+                    self.load(read, ctx);
+                }
+            }
             Edit::Copy if self.ready() && !self.page.rows.is_empty() => {
                 let text = self
                     .page

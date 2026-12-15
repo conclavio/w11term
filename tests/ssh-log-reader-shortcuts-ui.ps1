@@ -40,6 +40,19 @@ function Press-ReaderKey([uint32]$Key) {
     }
 }
 
+function Invoke-ReaderAction([string]$Name) {
+    $null = Wait-Until "invoke '$Name' in the detached reader" {
+        try {
+            $action = Find-ReaderItem $Name
+            if (!$action -or !$action.Current.IsEnabled) { return }
+            Invoke-Button $action
+            $true
+        } catch {
+            if (!(Test-RetiredNativeProvider $_)) { throw }
+        }
+    }
+}
+
 function Wait-ReaderPage([string]$Footer, [string]$Rows, [string]$Query = 'needle') {
     Wait-Until "reader shows $Footer with original rows $Rows" {
         try {
@@ -75,6 +88,24 @@ try {
         $null = Wait-ReaderPage "Match 2 of 2${dot}Line 6" '4,5,6,7'
         Press-ReaderKey 0x72
         if ((Wait-ReaderPage "Match 1 of 2${dot}Line 3" '1,2,3,4,5,6,7') -cne $first) { throw 'F3 did not wrap to the first match' }
+
+        $jump = Find-ReaderItem 'Log line number or timestamp'
+        $jump.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('6')
+        Invoke-ReaderAction 'Go to line'
+        $lineSix = Wait-ReaderPage "Line 6${dot}Showing 4${dash}7 of 7" '4,5,6,7' ''
+        Invoke-ReaderAction 'Back to previous log location'
+        if ((Wait-ReaderPage "Match 1 of 2${dot}Line 3" '1,2,3,4,5,6,7') -cne $first) {
+            throw 'Back lost the filtered match context'
+        }
+        Assert-ReaderContrast $reader
+        Invoke-ReaderAction 'Forward to next log location'
+        if ((Wait-ReaderPage "Line 6${dot}Showing 4${dash}7 of 7" '4,5,6,7' '') -cne $lineSix) {
+            throw 'Forward lost the unfiltered jump destination'
+        }
+        Invoke-ReaderAction 'Back to previous log location'
+        if ((Wait-ReaderPage "Match 1 of 2${dot}Line 3" '1,2,3,4,5,6,7') -cne $first) {
+            throw 'Back did not return to the first match after Forward'
+        }
 
         Press-ReaderKey 0x1b # Esc
         if ((Wait-ReaderPage "Matches 1${dash}2 of 2" '3,6') -cne $results) { throw 'Esc did not restore the filtered results' }
