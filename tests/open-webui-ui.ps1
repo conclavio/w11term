@@ -379,7 +379,30 @@ try {
     Click $history
     Click 'Browse chats'
     Click 'Open chat Unrelated history'
-    $null = Wait-Until 'the second chat opens on its server-selected path' { Find-Element 'Unquoted active reply' }
+    Set-Field $find 'Unquoted active reply'
+    $position = 'Match 1 of 1' + $dot + 'Message 2 of 2'
+    $null = Wait-Until 'the server-selected reply offers independent code actions' {
+        (Find-Element $position) -and (Find-Element 'Copy code' $button) -and (Find-Element 'Quote this block' $button)
+    }
+    (Wait-CheckBox 'Include chat message 2' On).Toggle()
+    $null = Wait-CheckBox 'Include chat message 2' Off
+    Click 'Quote this block'
+    $null = Wait-Until 'only the code is offered, independent of checked chat messages' {
+        (Find-Element ('Quote block 1' + $dot + 'Message 2')) -and (Find-Element 'block-only-note') -and
+            (Find-Element 'Draft with this block' $button) -and (Find-Element 'Attach to follow-up' $button) -and
+            !(Find-Element 'private-other') -and !(Find-Element 'Unquoted active reply') -and
+            !(Find-Element 'Send reviewed request' $button)
+    }
+    Assert-Idle 7
+    Click 'Cancel'
+    $null = Wait-Until 'cancel restores the local match and code actions' {
+        (Find-Element $position) -and (Read-AnalysisField $find) -ceq 'Unquoted active reply' -and
+            (Find-Element 'Quote this block' $button) -and !(Find-Element 'Draft with this block' $button)
+    }
+    $null = Wait-CheckBox 'Include chat message 2' Off
+    Click 'Show in chat'
+    $null = Wait-CheckBox 'Include chat message 1' On
+    Assert-Idle 7
     Click 'Browse chat branches'
     Click 'Open chat branch 2'
     Assert-Idle 7

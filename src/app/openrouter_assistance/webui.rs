@@ -2,6 +2,7 @@ use super::*;
 use openrouter::webui::{self as api, Chat, Server, Title};
 
 mod branches;
+mod code;
 mod find;
 mod refresh;
 mod replies;
@@ -41,6 +42,7 @@ pub struct List {
 
 struct Reader {
     browser: Option<branches::Browser>,
+    code: Option<code::Prompt>,
     page: usize,
     find: find::Find,
     review_page: Option<usize>,
@@ -54,7 +56,7 @@ struct Quoted {
     user: bool,
     text: String,
     quote: Quote,
-    rendered: std::cell::OnceCell<View>,
+    rendered: std::cell::RefCell<Option<code::Rendered>>,
 }
 
 enum Quote {
@@ -104,6 +106,7 @@ impl Reader {
         }
         Self {
             browser: None,
+            code: None,
             page: 0,
             find: Default::default(),
             review_page: None,
@@ -194,6 +197,7 @@ pub enum Action {
     Reload(Arc<()>),
     DecideReload(Arc<()>, bool),
     Branch(Arc<()>, branches::Edit),
+    Code(code::Edit),
     Include(Arc<()>, usize, bool),
     Find(Arc<()>, find::Edit),
     Selection(Arc<()>, selection::Edit),
@@ -324,6 +328,18 @@ impl PageState {
                 cancel.store(true, Ordering::Release);
                 self.pending = None;
                 self.status = Some("Stopped waiting for Open WebUI.".into());
+            }
+            return;
+        }
+        if let Action::Code(edit) = action {
+            self.code_action(edit);
+            return;
+        }
+        if let Some(reader) = self.web.as_deref_mut().and_then(|web| web.reader.as_mut())
+            && reader.code.is_some()
+        {
+            if matches!(action, Action::Back | Action::Close) {
+                reader.cancel_code();
             }
             return;
         }

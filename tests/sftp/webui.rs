@@ -31,7 +31,6 @@ fn native_webui_initial_quote_keeps_only_reviewed_sources() {
     let root = dir.path().to_owned();
     let service = std::thread::spawn(move || {
         listener.set_nonblocking(true).unwrap();
-        let deadline = std::time::Instant::now() + Duration::from_secs(60);
         for (method, reply) in [
             (
                 "GET /local/api/v1/chats/?page=1 HTTP/1.1",
@@ -42,14 +41,14 @@ fn native_webui_initial_quote_keeps_only_reviewed_sources() {
                 multi_page_chat(),
             ),
         ] {
-            let mut client = next_request(&listener, deadline, method);
+            let mut client = next_request(&listener, method);
             let (request, headers, body) = receive(&mut client);
             assert_eq!(request, method);
             assert!(headers.contains("authorization: bearer webui-test-7\r\n") && body.is_empty());
             respond(client, reply);
         }
         let method = "POST /api/v1/chat/completions HTTP/1.1";
-        let mut client = next_request(&listener, deadline, method);
+        let mut client = next_request(&listener, method);
         assert!(root.join("approved").is_file());
         let (request, headers, body) = receive(&mut client);
         assert_eq!(request, method);
@@ -87,11 +86,7 @@ fn native_webui_initial_quote_keeps_only_reviewed_sources() {
             client,
             json!({"choices":[{"message":{"content":"Checked both sources\n\nPrevious text 203.0.113.19\nFirst nearby line\nSecond nearby line\nQueue detail\nThird nearby line\nFourth nearby line\nUnrelated postscript"}}]}),
         );
-        let mut client = next_request(
-            &listener,
-            std::time::Instant::now() + Duration::from_secs(60),
-            method,
-        );
+        let mut client = next_request(&listener, method);
         assert!(root.join("copy-approved").is_file());
         let (request, headers, body) = receive(&mut client);
         assert_eq!(request, method);
@@ -130,11 +125,7 @@ fn native_webui_initial_quote_keeps_only_reviewed_sources() {
                 "Second model ip-1 via 203.0.113.19",
             ),
         ] {
-            let mut client = next_request(
-                &listener,
-                std::time::Instant::now() + Duration::from_secs(60),
-                method,
-            );
+            let mut client = next_request(&listener, method);
             assert!(root.join(approval).is_file());
             let (request, headers, body) = receive(&mut client);
             assert_eq!(request, method);
@@ -159,11 +150,7 @@ fn native_webui_initial_quote_keeps_only_reviewed_sources() {
             );
         }
         let create = "POST /local/api/v1/chats/new HTTP/1.1";
-        let mut client = next_request(
-            &listener,
-            std::time::Instant::now() + Duration::from_secs(60),
-            create,
-        );
+        let mut client = next_request(&listener, create);
         assert!(root.join("export-approved").is_file());
         let (request, headers, body) = receive(&mut client);
         assert_eq!(request, create);
@@ -219,7 +206,9 @@ fn multi_page_chat() -> Value {
     json!({"id":"history-1","chat":{"history":{"currentId":"b","messages":messages}}})
 }
 
-fn next_request(listener: &TcpListener, deadline: std::time::Instant, expected: &str) -> TcpStream {
+fn next_request(listener: &TcpListener, expected: &str) -> TcpStream {
+    // Each request follows a separate set of native review steps.
+    let deadline = std::time::Instant::now() + Duration::from_secs(90);
     let client = loop {
         match listener.accept() {
             Ok((client, _)) => break client,
@@ -245,17 +234,12 @@ fn respond(mut client: TcpStream, body: Value) {
     write!(client,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",reply.len()).unwrap();
 }
 
-fn serve_updates(
-    listener: &TcpListener,
-    deadline: std::time::Instant,
-    root: &Path,
-    exported: &[u8],
-) {
+fn serve_updates(listener: &TcpListener, root: &Path, exported: &[u8]) {
     let mut chat: Value = serde_json::from_slice(exported).unwrap();
     chat["id"] = json!("fresh-chat");
     for step in 0..10 {
         let expected = "GET /local/api/v1/chats/fresh-chat HTTP/1.1";
-        let mut client = next_request(listener, deadline, expected);
+        let mut client = next_request(listener, expected);
         let (method, headers, body) = receive(&mut client);
         assert_eq!(method, expected);
         assert!(root.join(format!("check-replies-{step}")).is_file());
@@ -300,10 +284,10 @@ fn serve_updates(
     }
 }
 
-fn serve_refresh(listener: &TcpListener, deadline: std::time::Instant, root: &Path) {
+fn serve_refresh(listener: &TcpListener, root: &Path) {
     let expected = "GET /local/api/v1/chats/history-1 HTTP/1.1";
     for step in 0..4 {
-        let mut client = next_request(listener, deadline, expected);
+        let mut client = next_request(listener, expected);
         let (method, headers, body) = receive(&mut client);
         assert_eq!(method, expected);
         assert!(root.join(format!("refresh-history-{step}")).is_file());
@@ -324,7 +308,6 @@ fn serve_refresh(listener: &TcpListener, deadline: std::time::Instant, root: &Pa
 fn serve_history(listener: TcpListener, root: &Path) {
     listener.set_nonblocking(true).unwrap();
     let mut first_request = None;
-    let deadline = std::time::Instant::now() + Duration::from_secs(90);
     for (index, expected) in [
         "GET /local/api/v1/chats/?page=1 HTTP/1.1",
         "GET /local/api/v1/chats/search?text=cpu+%26+disk&page=1 HTTP/1.1",
@@ -341,7 +324,7 @@ fn serve_history(listener: TcpListener, root: &Path) {
     .iter()
     .enumerate()
     {
-        let mut client = next_request(&listener, deadline, expected);
+        let mut client = next_request(&listener, expected);
         let (method, headers, body) = receive(&mut client);
         for local in ["only-local-branch-filter", "QuEuE[1]", "DISCARDED-BRANCH"] {
             assert!(!String::from_utf8_lossy(&body).contains(local));
@@ -482,6 +465,7 @@ fn serve_history(listener: TcpListener, root: &Path) {
                 "discarded-branch",
                 "Different response",
                 "Unquoted active reply",
+                "block-only-note",
                 "unrelated-evidence",
             ] {
                 assert!(!request.to_string().contains(omitted));
@@ -496,7 +480,7 @@ fn serve_history(listener: TcpListener, root: &Path) {
             }
             6 => json!({"id":"untouched","chat":{"history":{"currentId":"active","messages":{
                 "u":{"id":"u","parentId":null,"role":"user","content":"private-other"},
-                "active":{"id":"active","parentId":"u","role":"assistant","content":"Unquoted active reply"},
+                "active":{"id":"active","parentId":"u","role":"assistant","content":"Unquoted active reply\n\n~~~text\nblock-only-note\n~~~"},
                 "reply":{"id":"reply","parentId":"u","role":"assistant","content":format!(
                     "omitted-start {}\nsample A\nsample B\nEarlier check private-host\nsample D\nsample E\nomitted-end", "z".repeat(17000)
                 )}
@@ -521,9 +505,9 @@ fn serve_history(listener: TcpListener, root: &Path) {
         };
         respond(client, reply);
         if index == 2 {
-            serve_refresh(&listener, deadline, root);
+            serve_refresh(&listener, root);
         } else if index == 4 {
-            serve_updates(&listener, deadline, root, &body);
+            serve_updates(&listener, root, &body);
         }
     }
 }

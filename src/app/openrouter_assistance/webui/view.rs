@@ -28,6 +28,9 @@ impl Panel {
         page: &PageState,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
+        if let Some(prompt) = self.reader.as_ref().and_then(|reader| reader.code.as_ref()) {
+            return prompt.view(id, ctx);
+        }
         let idle = page.pending.is_none();
         let button = |name: &str, action: fn() -> Action| {
             Button::new()
@@ -378,19 +381,7 @@ impl Reader {
         for index in visible {
             let item = &self.messages[index];
             let ticket = self.ticket.clone();
-            let view = item.rendered.get_or_init(|| {
-                if !item.user
-                    && let Some(view) =
-                        file_drawer::markdown::Document::response(&item.text, &mut |_, _| None)
-                {
-                    return view;
-                }
-                TextBlock::new()
-                    .text(&item.text)
-                    .is_text_selection_enabled(true)
-                    .text_wrapping(TextWrapping::Wrap)
-                    .into()
-            });
+            let view = self.render_message(index, idle, |block| block.buttons(id, idle, ctx));
             fields.push(KeyedView::new(
                 format!("msg-{index}"),
                 Border::new()
@@ -406,7 +397,7 @@ impl Reader {
                                     event(id, Action::Include(ticket.clone(), index, on))
                                 }))
                                 .content(item.caption(index)),
-                            view.clone(),
+                            view,
                         )),
                     ),
             ));

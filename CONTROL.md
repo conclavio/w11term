@@ -5042,6 +5042,8 @@ The star beside **Open WebUI model ID** saves that model for the next time you s
 
 ### Read Open WebUI chats
 
+For a fenced code block in an assistant reply, **Copy code** copies the block as plain text. **Quote this block** opens a preview of that block alone. Start a draft or attach the excerpt to an eligible question. **Cancel** returns to the search and checked messages you were looking at. Quoting code never inserts it in a shell or sends it to a model.
+
 In **Model settings** or **Saved analyses**, choose **Open WebUI history…**. Give the connection a name, enter the base server URL, then enter an Open WebUI API key that can read chats. Include any installation path before `/api/v1`. Use HTTPS, or an explicit loopback URL such as `http://127.0.0.1:3000` on this PC. A server redirect requires changing the URL and entering a fresh key.
 
 **Save Open WebUI connection** protects one connection in `%LOCALAPPDATA%\w11term\open-webui.dpapi` for the current Windows user. It makes no network request. **Browse chats** fetches titles. **Search chats** sends your search text to that server only when you click it. Choose a title to fetch the chat. The reader opens the active branch and displays user and assistant text. It skips tools, files and embedded media.
