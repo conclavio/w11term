@@ -1257,6 +1257,8 @@ Choose **Manage… → Save Windows shortcut…** to save a Windows shortcut on 
 
 Choose **Open in new window** beside a saved workspace to restore its layout in a separate window within the same running instance. The source window stays open, and the new copy is registered for **Switch workspace** and **Find window…**.
 
+To restore just one saved tab in this window, choose **Manage… → Open one tab…**. Select a tab and review its panes, SSH destinations and any startup commands. **Open selected tab** restores that split layout and its focused pane. Other tabs stay closed, so a missing SSH profile in a different tab does not block this one. If the saved layout or a selected profile changes during review, reopen the preview.
+
 Choose **Manage…** beside a saved workspace to rename or remove it. A renamed workspace still switches to its existing window. Removing the saved layout asks for confirmation and leaves any open windows and sessions running. If you save a new workspace under the old name, it has its own identity.
 
 Choose **Manage… → Pin workspace** to move a layout to the top of the unfiltered Workspaces list and the **Find workspace…** picker. Pins follow renames and are stored in the current profile catalog. Search results still rank by how well they match the query. Choose **Unpin workspace** to return the layout to alphabetical order.

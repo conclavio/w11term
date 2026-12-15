@@ -2,7 +2,10 @@
 [CmdletBinding()]
 param(
     [string]$GuiPath = (Join-Path $PSScriptRoot '..\target\debug\w11term.exe'),
-    [string]$CliPath
+    [string]$CliPath,
+    # The single-tab scenario also runs on an isolated Windows desktop. The
+    # multi-window scenarios below it check the interactive foreground HWND.
+    [switch]$SingleTabOnly
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'support/native-ui.ps1')
@@ -54,6 +57,75 @@ function Open-WorkspacePicker {
     # windows. Address the Workspaces action to the intended HWND each time.
     Press-Key 0x77 # F8 in this fixture
     Wait-Until 'workspace search box' { Find-Element 'Find workspace' }
+}
+
+function Test-OpenOneTab {
+    $demo = $null
+    try {
+        # Four choices: a missing profile, an SSH startup command, a valid
+        # two-pane tab, and an extra tab that must not be appended.
+        $document = $fixture | ConvertFrom-Json
+        $workspace = $document.workspaces.'missing-profile'
+        $remote = $workspace.tabs[1].layout
+        $remote.source = @{
+            kind = 'startup'
+            value = @{
+                connection = $remote.source
+                launch = @{ user='ops'; host='build.example.test'; port=2290; directory='/srv/test'; command='echo preview-only' }
+            }
+        }
+        $workspace.tabs += $document.workspaces.'two-tabs'.tabs
+        $before = $document | ConvertTo-Json -Depth 20
+        [IO.File]::WriteAllText($catalog, $before, $encoding)
+        $demo = Start-WorkspaceGui @('--demo') 'selected-tab.err'
+        $app = $demo
+        $window = Wait-InputWindow
+        $oldPane = Wait-Until 'the original lab pane' {
+            $reply = & $ctl --pid $demo.Id list 2>$null | ConvertFrom-Json
+            if ($reply.ok -and $reply.result.sessions.Count -eq 1) { $reply.result.sessions[0].id }
+        }
+        $null = Open-WorkspacePicker
+        Invoke-Button (Wait-Until 'manage a workspace with a missing profile' { Find-Element 'Manage workspace missing-profile' })
+        Invoke-Button (Wait-Until 'choose an individual tab' { Find-Element ('Open one tab' + [char]0x2026) })
+        $null = Wait-Until 'only the unresolved tab is unavailable' {
+            $open = Find-Element 'Open selected tab'
+            $open -and !$open.Current.IsEnabled -and (Find-Element 'Unknown workspace profile absent-profile')
+        }
+        $dot = ' ' + [char]0xb7 + ' '
+        Select-NativeComboItem 'Saved workspace tab' "Tab 2${dot}1 pane" -Close
+        $null = Wait-Until 'review the command and current SSH destination before opening' {
+            $labels = (Get-NativeTextLabels) -join ' '
+            $labels.Contains('Startup command echo preview-only') -and $labels.Contains('Directory /srv/test') -and
+                $labels.Contains('ops@build.example.test:2290')
+        }
+        Select-NativeComboItem 'Saved workspace tab' "Tab 3${dot}Build console${dot}2 panes" -Close
+        $open = Wait-Until 'the selected split replaced the previous command preview' {
+            $labels = (Get-NativeTextLabels) -join ' '
+            $open = Find-Element 'Open selected tab'
+            if ($open -and $open.Current.IsEnabled -and $labels.Contains('Log tail') -and
+                $labels.Contains('Focused pane') -and !$labels.Contains('echo preview-only')) { $open }
+        }
+        $reply = & $ctl --pid $demo.Id list | ConvertFrom-Json
+        if (!$reply.ok -or $reply.result.sessions.Count -ne 1 -or $reply.result.sessions[0].id -ne $oldPane) {
+            throw 'Previewing a saved tab started a session or replaced the original pane'
+        }
+        Invoke-Button $open
+        $null = Wait-Until 'append only the selected tab and preserve its focus and proportions' {
+            $reply = & $ctl --pid $demo.Id list | ConvertFrom-Json
+            $sessions = @($reply.result.sessions)
+            $active = @($sessions | Where-Object active)
+            $other = @($sessions | Where-Object { $_.visible -and !$_.active })
+            $reply.ok -and $sessions.Count -eq 3 -and $active.Count -eq 1 -and $other.Count -eq 1 -and
+                @($sessions | Where-Object { !$_.visible -and $_.id -eq $oldPane }).Count -eq 1 -and
+                $active[0].tab_id -eq $other[0].tab_id -and $other[0].cols -gt 0 -and
+                [Math]::Abs($active[0].cols - (2 * $other[0].cols)) -le 5
+        }
+        if ([IO.File]::ReadAllText($catalog) -cne $before) { throw 'Opening one tab changed the saved layout' }
+        Write-Output 'Selected workspace tab smoke passed'
+    } finally {
+        Stop-WorkspaceGui $demo
+        [IO.File]::WriteAllText($catalog, $fixture, $encoding)
+    }
 }
 
 function Test-StartupWorkspace {
@@ -171,6 +243,8 @@ try {
     [IO.File]::WriteAllText($catalog, $fixture, $encoding)
     Assert-FailedLaunch 'absent-workspace' 'Unknown workspace absent-workspace'
     Assert-FailedLaunch 'missing-profile' 'Unknown workspace profile absent-profile'
+    Test-OpenOneTab
+    if ($SingleTabOnly) { return }
     $terminal = Start-WorkspaceGui @('--workspace', 'two-tabs') 'startup.err'
     $manifest = Get-ControlManifestPath $terminal.Id
     $deadline = [DateTime]::UtcNow.AddSeconds(20)

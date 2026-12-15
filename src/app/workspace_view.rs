@@ -577,6 +577,9 @@ impl TerminalApp {
                         .map_or_else(String::new, |error| format!("{error:#}"));
                 }
             }
+            WorkspaceAction::Manage(id, manage::Action::OpenTab(token)) => {
+                self.open_saved_workspace_tab(id, &token, context)
+            }
             WorkspaceAction::Manage(id, action) => {
                 let profiles = self.store.path().to_owned();
                 if let Some(page) = self.workspace_page_mut(id) {

@@ -1,6 +1,7 @@
 use super::*;
 use w11term::workspace::{WorkspaceEntry, WorkspaceFile, WorkspaceIdentity};
 
+mod open_tab;
 mod repair;
 
 pub(super) struct Editor {
@@ -23,6 +24,7 @@ impl Editor {
 
 enum Mode {
     Manage,
+    OpenTab(open_tab::Draft),
     ConfirmRemoval,
     Duplicate(String),
     Repair(repair::Draft),
@@ -37,6 +39,9 @@ enum Change {
 #[derive(Clone)]
 pub enum Action {
     Open(String),
+    ReviewTab,
+    SelectTab(Arc<()>, Option<usize>),
+    OpenTab(Arc<()>),
     Name(String),
     Rename,
     ReviewDuplicate,
@@ -81,6 +86,21 @@ impl WorkspacePage {
                 let change = match action {
                     Action::Name(name) if matches!(editor.mode, Mode::Manage) => {
                         editor.name = name;
+                        return;
+                    }
+                    Action::ReviewTab if matches!(editor.mode, Mode::Manage) => {
+                        let layout = &editor.entry.layout;
+                        editor.mode = Mode::OpenTab(open_tab::Draft::new(
+                            layout,
+                            layout.active_tab,
+                            profiles,
+                        ));
+                        return;
+                    }
+                    Action::SelectTab(ticket, Some(index)) => {
+                        if let Mode::OpenTab(draft) = &mut editor.mode {
+                            draft.select(&ticket, &editor.entry.layout, index, profiles);
+                        }
                         return;
                     }
                     Action::ReviewDuplicate if matches!(editor.mode, Mode::Manage) => {
@@ -223,6 +243,7 @@ pub(super) fn view(
         .text(&page.status)
         .text_wrapping(TextWrapping::Wrap);
     let content = match &editor.mode {
+        Mode::OpenTab(draft) => return draft.view(id, editor, &page.status, context),
         Mode::Repair(draft) => return draft.view(id, &editor.original, &page.status, context),
         Mode::ConfirmRemoval => panel.children((
             heading.text(format!("Remove saved workspace {}?", editor.original)),
@@ -267,7 +288,17 @@ pub(super) fn view(
             let identity = editor.entry.identity.clone();
             let pinned = catalog.pinned_workspaces.contains(&identity);
             panel.children((
-                heading.text(format!("Manage workspace {}", editor.original)),
+                Grid::new()
+                    .columns([GridLength::STAR, GridLength::Auto])
+                    .column_spacing(8.0)
+                    .children((
+                        heading.text(format!("Manage workspace {}", editor.original)),
+                        HyperlinkButton::new()
+                            .grid_column(1)
+                            .is_enabled(!page.transfer.pending())
+                            .on_click(click(Action::ReviewTab))
+                            .content("Open one tab…"),
+                    )),
                 TextBox::new()
                     .width(340.0)
                     .horizontal_alignment(HorizontalAlignment::Left)
