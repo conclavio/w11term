@@ -1,6 +1,5 @@
 use super::*;
 use std::path::Path;
-use w11term::pane_layout::Layout;
 
 /// Only existing layouts have an identity. New layouts require the name
 /// to remain free all the way through the store's write lock.
@@ -94,12 +93,10 @@ impl Creation {
                 }
                 match event {
                     profile::Event::Cancel => Ok(Outcome::Cancel),
-                    profile::Event::Confirm(name, None) => {
-                        let Some(source) = picker.first_source(profiles, &name)? else {
+                    profile::Event::Confirm(Some(choice), None) => {
+                        let Some(initial) = picker.first_layout(profiles, &choice)? else {
                             return Ok(Outcome::Ignored);
                         };
-                        let initial =
-                            Workspace::capture([(&Layout::Leaf(1), 1)], 0, |_| Ok(source.clone()))?;
                         self.0 = Stage::Building {
                             name: String::new(),
                             draft: Draft::new(&initial),
@@ -204,6 +201,7 @@ impl WorkspacePage {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use w11term::pane_layout::Layout;
 
     #[test]
     fn new_layout_cannot_replace_a_concurrent_save_and_can_be_renamed() {

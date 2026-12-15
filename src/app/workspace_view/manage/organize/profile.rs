@@ -1,7 +1,15 @@
 use super::*;
 use command_palette::{CommandId, ProfileDestination};
 use std::path::Path;
-use w11term::pane_layout::Axis;
+use w11term::pane_layout::{Axis, Layout};
+
+mod groups;
+
+#[derive(Clone, PartialEq, Eq)]
+pub(super) enum Selection {
+    Profile(String),
+    Group(String),
+}
 
 #[derive(Clone)]
 pub(super) enum Target {
@@ -28,14 +36,14 @@ pub(super) struct Picker {
     catalog: Profiles,
     counts: BTreeMap<String, usize>,
     filter: String,
-    selected: Option<String>,
+    selected: Option<Selection>,
 }
 
 #[derive(Clone)]
 pub(super) enum Event {
     Search(String),
-    Choose(String),
-    Confirm(String, Option<Axis>),
+    Choose(Selection),
+    Confirm(Option<Selection>, Option<Axis>),
     Cancel,
 }
 
@@ -49,21 +57,28 @@ impl Draft {
             return Ok(Outcome::Ignored);
         };
         match event {
-            Event::Confirm(name, axis)
-                if picker.selected.as_ref() == Some(&name)
+            Event::Confirm(Some(choice), axis)
+                if picker.selected.as_ref() == Some(&choice)
                     && picker.target.valid(self.panes.as_deref()) =>
             {
-                let source = picker.reviewed(profiles, &name)?;
-                match (&picker.target, axis, &mut self.panes) {
-                    (Target::Tab, None, None) => {
-                        let index = self.layout.add_profile_tab(source)?;
+                match (&picker.target, axis, &mut self.panes, choice) {
+                    (Target::Tab, None, None, Selection::Group(name)) => {
+                        picker.check_group(profiles, &name)?;
+                        let index = self.layout.add_ssh_group(&picker.catalog, &name)?;
                         self.select(index);
                     }
-                    (Target::Replace(_), None, Some(model)) => {
-                        model.replace_source(source);
+                    (Target::Tab, None, None, Selection::Profile(name)) => {
+                        let index = self
+                            .layout
+                            .add_profile_tab(picker.reviewed(profiles, &name)?)?;
+                        self.select(index);
+                    }
+                    (Target::Replace(_), None, Some(model), Selection::Profile(name)) => {
+                        model.replace_source(picker.reviewed(profiles, &name)?);
                         self.ticket = Arc::new(());
                     }
-                    (Target::Split(_), Some(axis), Some(model)) => {
+                    (Target::Split(_), Some(axis), Some(model), Selection::Profile(name)) => {
+                        let source = picker.reviewed(profiles, &name)?;
                         let slot = model.current().slot;
                         let index = self.layout.split_profile_pane(
                             self.index,
@@ -96,23 +111,39 @@ impl Picker {
                 self.filter = filter;
                 self.selected = None;
             }
-            Event::Choose(name) if self.matches().any(|item| item == name) => {
-                self.selected = Some(name);
+            Event::Choose(choice) => {
+                let visible = match &choice {
+                    Selection::Group(name) => self.groups().contains(&name.as_str()),
+                    Selection::Profile(name) => self.matches().any(|item| item == *name),
+                };
+                if !visible {
+                    return Outcome::Ignored;
+                }
+                self.selected = Some(choice);
             }
             _ => return Outcome::Ignored,
         }
         Outcome::Changed
     }
 
-    pub(super) fn first_source(
+    pub(super) fn first_layout(
         &self,
         profiles: &Path,
-        name: &str,
-    ) -> anyhow::Result<Option<SavedSource>> {
-        if self.selected.as_deref() != Some(name) || !matches!(self.target, Target::First) {
+        choice: &Selection,
+    ) -> anyhow::Result<Option<Workspace>> {
+        if self.selected.as_ref() != Some(choice) || !matches!(self.target, Target::First) {
             return Ok(None);
         }
-        self.reviewed(profiles, name).map(Some)
+        match choice {
+            Selection::Profile(name) => {
+                let source = self.reviewed(profiles, name)?;
+                Workspace::capture([(&Layout::Leaf(1), 1)], 0, |_| Ok(source.clone())).map(Some)
+            }
+            Selection::Group(name) => {
+                self.check_group(profiles, name)?;
+                Workspace::from_ssh_group(&self.catalog, name).map(Some)
+            }
+        }
     }
 
     pub(super) fn load(
@@ -161,7 +192,7 @@ impl Picker {
     }
 
     fn preview(&self) -> String {
-        let Some(name) = &self.selected else {
+        let Some(Selection::Profile(name)) = &self.selected else {
             return "Choose a profile to review it. Nothing will launch now.".into();
         };
         if let Some(ssh) = self.catalog.profiles.get(name) {
@@ -225,6 +256,15 @@ impl Picker {
             context.callback(move |_| send(event.clone()))
         };
         let search = dispatch.clone();
+        let group = match &self.selected {
+            Some(Selection::Group(name)) => Some((
+                self.catalog.ssh_host_groups[name].len(),
+                self.group_preview(name),
+            )),
+            _ => None,
+        };
+        let ready =
+            self.has_selection() && group.as_ref().is_none_or(|(_, preview)| preview.is_ok());
         let confirm = |label: &str, axis: Option<Axis>| {
             Button::new()
                 .style(if axis.is_none() {
@@ -232,16 +272,13 @@ impl Picker {
                 } else {
                     ButtonStyle::Default
                 })
-                .is_enabled(self.has_selection())
-                .on_click(click(Event::Confirm(
-                    self.selected.clone().unwrap_or_default(),
-                    axis,
-                )))
+                .is_enabled(ready)
+                .on_click(click(Event::Confirm(self.selected.clone(), axis)))
                 .content(label)
         };
         let (heading, mut actions) = match self.target {
             Target::First => (
-                "Choose the first tab",
+                "Start a workspace",
                 vec![KeyedView::new("start", confirm("Start layout", None))],
             ),
             Target::Replace(_) => (
@@ -249,8 +286,17 @@ impl Picker {
                 vec![KeyedView::new("replace", confirm("Replace pane", None))],
             ),
             Target::Tab => (
-                "Add tab from profile",
-                vec![KeyedView::new("add", confirm("Add tab", None))],
+                "Add tabs from profiles",
+                vec![KeyedView::new(
+                    "add",
+                    confirm(
+                        &match &group {
+                            Some((count, _)) if *count > 1 => format!("Add {count} tabs"),
+                            _ => "Add tab".to_owned(),
+                        },
+                        None,
+                    ),
+                )],
             ),
             Target::Split(_) => (
                 "Split pane from profile",
@@ -287,7 +333,8 @@ impl Picker {
                     .get(&name)
                     .map(|ssh| review::visible_text(&review::address(ssh)))
                     .unwrap_or_else(|| "Local".into());
-                let selected = self.selected.as_ref() == Some(&name);
+                let choice = Selection::Profile(name.clone());
+                let selected = self.selected.as_ref() == Some(&choice);
                 KeyedView::new(
                     format!("profile-{name}"),
                     Button::new()
@@ -297,7 +344,7 @@ impl Picker {
                         } else {
                             ButtonStyle::Subtle
                         })
-                        .on_click(click(Event::Choose(name)))
+                        .on_click(click(Event::Choose(choice)))
                         .content(
                             TextBlock::new()
                                 .text(format!("{visible} · {destination}"))
@@ -306,6 +353,31 @@ impl Picker {
                 )
             })
             .collect::<Vec<_>>();
+        let groups = self.groups();
+        if !groups.is_empty() {
+            rows.push(KeyedView::new(
+                "groups",
+                TextBlock::new().text("SSH groups"),
+            ));
+            for name in groups {
+                let choice = Selection::Group(name.to_owned());
+                let label = review::visible_text(name);
+                let count = self.catalog.ssh_host_groups[name].len();
+                let noun = if count == 1 { "tab" } else { "tabs" };
+                rows.push(KeyedView::new(
+                    format!("group-{name}"),
+                    Button::new()
+                        .automation_name(format!("Choose SSH group {label}"))
+                        .style(if self.selected.as_ref() == Some(&choice) {
+                            ButtonStyle::Accent
+                        } else {
+                            ButtonStyle::Subtle
+                        })
+                        .on_click(click(Event::Choose(choice)))
+                        .content(format!("{label} · {count} {noun}")),
+                ));
+            }
+        }
         if rows.is_empty() {
             rows.push(KeyedView::new(
                 "empty",
@@ -323,7 +395,11 @@ impl Picker {
                     StackPanel::new().keyed_children(summary),
                     TextBox::new()
                         .automation_name("Find a profile")
-                        .placeholder_text("Find a profile by name or host")
+                        .placeholder_text(if self.allows_groups() {
+                            "Find a profile, SSH group or host"
+                        } else {
+                            "Find a profile by name or host"
+                        })
                         .text(&self.filter)
                         .on_text_changed(
                             context.callback(move |query| search(Event::Search(query))),
@@ -332,10 +408,12 @@ impl Picker {
                         .max_height(260.0)
                         .content(StackPanel::new().spacing(2.0).keyed_children(rows)),
                     TextBlock::new()
-                        .text(if status.is_empty() {
-                            self.preview()
-                        } else {
+                        .text(if !status.is_empty() {
                             review::visible_text(status)
+                        } else if let Some((_, preview)) = group {
+                            preview.unwrap_or_else(|error| review::visible_text(&error.to_string()))
+                        } else {
+                            self.preview()
                         })
                         .text_wrapping(TextWrapping::Wrap),
                     StackPanel::new()
@@ -372,8 +450,8 @@ mod tests {
         draft.picker = Some(Box::new(
             Picker::load(target, &path, BTreeMap::new()).unwrap(),
         ));
-        let choose = || Event::Choose("Shell".into());
-        let confirm = || Event::Confirm("Shell".into(), None);
+        let choose = || Event::Choose(Selection::Profile("Shell".into()));
+        let confirm = || Event::Confirm(Some(Selection::Profile("Shell".into())), None);
         draft.update_picker(choose(), &path).unwrap();
         draft
             .update_picker(Event::Search("sh".into()), &path)
