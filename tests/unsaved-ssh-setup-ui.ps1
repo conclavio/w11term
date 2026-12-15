@@ -3,6 +3,7 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
 . (Join-Path $PSScriptRoot 'support/analysis.ps1')
 . (Join-Path $PSScriptRoot 'support/profile-controls.ps1')
+Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
 
 # The catalog deliberately has a profile at exactly this address. Launch the
 # address directly so the draft must use the login without adopting that profile.
@@ -143,7 +144,8 @@ try {
         $path = Read-AnalysisField 'Dotfiles bundle'
         if ([IO.File]::Exists($path)) { $path }
     }
-    if (!([IO.File]::ReadAllText($bundle) | ConvertFrom-Json).bash.Contains(']133;C')) {
+    $starter = [IO.File]::ReadAllText($bundle)
+    if (!($starter | ConvertFrom-Json).bash.Contains(']133;C')) {
         throw 'The Bash starter lacks OSC 133 command markers'
     }
     $null = Wait-Until 'the same click opens SSH review and proposes both startup files' {
@@ -184,6 +186,45 @@ try {
     if ($version -ceq $previous -or [IO.Path]::GetFileNameWithoutExtension($bundle) -ceq "bash-$version") {
         throw 'Apply did not activate a merged version'
     }
+
+    # Save the installed fragments, including the account's previous prompt
+    # and environment. The local starter contains only the integration script.
+    $installed = Join-Path $store "bash-$version"
+    $environment = [IO.File]::ReadAllText((Join-Path $installed 'environment.sh'))
+    $prompt = [IO.File]::ReadAllText((Join-Path $installed 'prompt.sh'))
+    $saveInstalled = 'Save installed bundle' + [char]0x2026
+    $saveTitle = 'Save new dotfiles bundle'
+    $destination = Join-Path $State 'Installed Bash bundle.json'
+    Invoke-SetupButton $saveInstalled
+    $dialog = Wait-OwnedDialog $saveTitle
+    $null = Wait-Until 'enter an export filename before cancelling' {
+        [FixtureDialog]::SetCommonDialogFilename($dialog, $destination)
+    }
+    $null = Wait-Until 'cancel the installed bundle picker' { [FixtureDialog]::ClickButton($dialog, 2) }
+    $null = Wait-Until 'cancelling keeps the starter and fresh shell available' {
+        $open = Find-Element 'Open fresh SSH shell' $button
+        $open -and $open.Current.IsEnabled -and !(Find-OwnedDialog $saveTitle) -and
+            [FixtureDialog]::SameFile($bundle, (Read-AnalysisField 'Dotfiles bundle'))
+    }
+    if ([IO.File]::Exists($destination)) { throw 'Cancelling the picker wrote an installed bundle' }
+    Invoke-SetupButton $saveInstalled
+    Save-ComparisonDialog $saveTitle $destination
+    $null = Wait-Until 'setup selects the installed version and still offers a fresh shell' {
+        $open = Find-Element 'Open fresh SSH shell' $button
+        $open -and $open.Current.IsEnabled -and (Find-Element "Saved dotfile version $version" $text) -and
+            (Find-Element 'Saved the installed bundle and selected it in setup. Sync is still off.' $text) -and
+            [FixtureDialog]::SameFile($destination, (Read-AnalysisField 'Dotfiles bundle'))
+    }
+    $saved = [IO.File]::ReadAllText($destination) | ConvertFrom-Json
+    if ($saved.version -ne 1 -or $saved.environment -cne $environment -or $saved.bash -cne $prompt -or
+        $null -ne $saved.zsh -or $null -ne $saved.fish -or $null -ne $saved.fish_environment) {
+        throw 'The exported JSON did not match the installed Bash bundle'
+    }
+    if ([IO.File]::ReadAllText($bundle) -cne $starter -or [IO.File]::ReadAllText($selector) -cne "$version`n" -or
+        [IO.File]::ReadAllText($profiles) -cne $original) {
+        throw 'Export changed the starter, the remote selector, or the saved profiles'
+    }
+    Assert-FocusedSetup 'SSH dotfiles' 'SSH tools' -Resolved
 
     # Arm the fixture after the original shell started. Release each OSC 133
     # stage only after verifying the previous state, without sending PTY input.

@@ -4,7 +4,7 @@ use serde::Deserialize;
 use std::path::PathBuf;
 use w11term::events::DotfileSyncStatus;
 use w11term::options::DotfileSync;
-use w11term::sftp::{DotfileBundle, DotfileShell};
+use w11term::sftp::{DotfileBundle, DotfileShell, ExportedDotfileBundle};
 
 pub(in crate::app) mod comparison;
 mod history;
@@ -21,6 +21,8 @@ pub enum Action {
     Previewed(Arc<()>, Result<Box<Review>, String>),
     Apply(Arc<()>),
     Applied(Arc<()>, Result<Applied, String>),
+    SaveInstalled(Arc<()>),
+    SavedInstalled(Arc<()>, Result<Option<ExportedDotfileBundle>, String>),
     FreshShell(Arc<()>),
     History(history::Action),
     Close,
@@ -189,6 +191,26 @@ impl Review {
 #[derive(Deserialize)]
 pub struct Applied {
     changed_files: Vec<String>,
+    integration_sha256: Option<String>,
+    bundle_sha256: Option<String>,
+}
+
+// Keep the exact installed digest, never the remote scripts. The history
+// exporter re-reads and verifies that version only on an explicit Save.
+struct Installation {
+    ticket: Arc<()>,
+    check_shell: Option<DotfileShell>,
+    merged: Option<String>,
+}
+
+impl Applied {
+    fn merged_version(&self) -> Option<String> {
+        let starter = self.integration_sha256.as_ref()?;
+        self.bundle_sha256
+            .as_ref()
+            .filter(|id| *id != starter)
+            .cloned()
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -207,7 +229,7 @@ enum Work {
 pub(super) struct Installer {
     target: ToolPane,
     draft: Option<Box<ConnectedReview>>,
-    fresh_shell: Option<Arc<()>>,
+    installation: Option<Installation>,
     account: String,
     profile: Option<String>,
     bundle: Option<PathBuf>,
@@ -258,7 +280,7 @@ impl Installer {
             account,
             profile,
             draft: None,
-            fresh_shell: None,
+            installation: None,
             bundle: settings.map(|settings| settings.bundle.clone()),
             shell: settings.map_or(DotfileShell::Bash, |settings| settings.shell),
             zdotdir: settings.and_then(|s| s.zdotdir.clone()).unwrap_or_default(),
@@ -302,7 +324,9 @@ impl Installer {
 
     fn begin(&mut self, work: Work) -> Arc<()> {
         let ticket = Arc::new(());
-        self.fresh_shell = None;
+        if work != Work::SaveVersion {
+            self.installation = None;
+        }
         self.pending = Some((ticket.clone(), work));
         self.status = None;
         ticket
@@ -492,10 +516,8 @@ impl Installer {
                     Work::PreviewHooks => "Reviewing startup hooks…",
                     Work::Apply => "Applying reviewed dotfiles…",
                     Work::ApplyHooks => "Repairing reviewed startup hooks…",
-                    Work::ListVersions
-                    | Work::SaveVersion
-                    | Work::ReviewSwitch
-                    | Work::SwitchVersion => {
+                    Work::SaveVersion => "Saving the verified installed bundle…",
+                    Work::ListVersions | Work::ReviewSwitch | Work::SwitchVersion => {
                         unreachable!("the history view handles version operations")
                     }
                 }
@@ -504,7 +526,23 @@ impl Installer {
         }) {
             fields.push(detail("status", status));
         }
-        if let Some(ticket) = self.fresh_shell.clone().filter(|_| ready) {
+        if let Some(installed) = self.installation.as_ref().filter(|_| ready) {
+            if installed.merged.is_some() {
+                let ticket = installed.ticket.clone();
+                fields.push(detail(
+                    "save-installed-scope",
+                    "Keep this prompt for future sync? Save the managed environment and prompt as a new Windows JSON file. It may contain secrets in plain text. This selects the file without enabling sync.".into(),
+                ));
+                fields.push(KeyedView::new(
+                    "save-installed",
+                    Button::new()
+                        .on_click(
+                            ctx.callback(move |_| message(Action::SaveInstalled(ticket.clone()))),
+                        )
+                        .content("Save installed bundle…"),
+                ));
+            }
+            let ticket = installed.ticket.clone();
             fields.push(detail(
                 "fresh-shell-scope",
                 "Try the account’s default shell in a new tab on this SSH login. It skips profile sync and leaves your original pane open.".into(),
@@ -593,6 +631,8 @@ impl TerminalApp {
                     | Action::Previewed(..)
                     | Action::Apply(_)
                     | Action::Applied(..)
+                    | Action::SaveInstalled(_)
+                    | Action::SavedInstalled(..)
                     | Action::FreshShell(_)
                     | Action::Close
             )
@@ -835,8 +875,16 @@ impl TerminalApp {
             Action::Applied(ticket, result) => {
                 let repairing = installer.finish(&ticket, Work::ApplyHooks);
                 if repairing || installer.finish(&ticket, Work::Apply) {
-                    if !repairing && installer.draft.is_some() && result.is_ok() {
-                        installer.fresh_shell = Some(ticket);
+                    if !repairing && let (Some(draft), Ok(applied)) = (&installer.draft, &result) {
+                        installer.installation = Some(Installation {
+                            ticket,
+                            check_shell: draft.check_shell(),
+                            merged: if draft.integration {
+                                applied.merged_version()
+                            } else {
+                                None
+                            },
+                        });
                     }
                     installer.status = Some(match result {
                         Ok(applied) if repairing => match applied.changed_files.len() {
@@ -855,24 +903,88 @@ impl TerminalApp {
                     });
                 }
             }
-            Action::FreshShell(ticket) if idle => {
-                if installer
-                    .fresh_shell
-                    .take_if(|offer| Arc::ptr_eq(offer, &ticket))
-                    .is_none()
-                {
+            Action::SaveInstalled(ticket) if idle => {
+                let Some(installed) = installer
+                    .installation
+                    .as_ref()
+                    .filter(|offer| Arc::ptr_eq(&offer.ticket, &ticket))
+                else {
+                    return;
+                };
+                let (Some(id), Some(owner), Some((_, input)), Some(path)) = (
+                    installed.merged.clone(),
+                    owner,
+                    current,
+                    installer.bundle.clone(),
+                ) else {
+                    return;
+                };
+                installer.save_dotfile_version(owner, path, id, input, ctx);
+            }
+            Action::SavedInstalled(ticket, result) if installer.draft.is_some() => {
+                if !installer.finish(&ticket, Work::SaveVersion) {
                     return;
                 }
-                let verify = installer
-                    .draft
-                    .as_ref()
-                    .and_then(|draft| draft.check_shell());
-                match self.open_fresh_ssh_shell(target, verify, ctx) {
+                let Some(installed) = &mut installer.installation else {
+                    return;
+                };
+                // Retire queued clicks even if the file picker was cancelled.
+                installed.ticket = Arc::new(());
+                let saved = match result {
+                    Ok(Some(saved)) => saved,
+                    Ok(None) => return,
+                    Err(error) => {
+                        installer.status = Some(error);
+                        return;
+                    }
+                };
+                let Some(id) = installed.merged.as_deref() else {
+                    return;
+                };
+                let Some(review) = installer.draft.as_mut() else {
+                    return;
+                };
+                // reference_tool_target compared the live draft and the verified
+                // SSH generation again after the picker and SFTP job completed.
+                let next = if panel.open
+                    && connected
+                    && let Some(Page::NewProfile(draft)) =
+                        self.tabs.get_mut(review.id).map(|tab| &mut tab.page)
+                {
+                    let base = self
+                        .store
+                        .path()
+                        .parent()
+                        .unwrap_or(std::path::Path::new("."));
+                    review.stage_installed(draft, base, id, saved)
+                } else {
+                    Err("The setup or login changed.".into())
+                };
+                installer.status = Some(match next {
+                    Ok(next) => {
+                        installer.bundle = Some(next.settings.bundle.clone());
+                        **review = next;
+                        installed.merged = None;
+                        "Saved the installed bundle and selected it in setup. Sync is still off."
+                            .into()
+                    }
+                    Err(reason) => format!("Saved the bundle without selecting it. {reason}"),
+                });
+            }
+            Action::FreshShell(ticket) if idle => {
+                let Some(mut installed) = installer
+                    .installation
+                    .take_if(|offer| Arc::ptr_eq(&offer.ticket, &ticket))
+                else {
+                    return;
+                };
+                match self.open_fresh_ssh_shell(target, installed.check_shell, ctx) {
                     Ok(()) => self.command_reference.close(),
                     Err(error) => {
                         if let Some(installer) = &mut self.command_reference.dotfiles {
                             installer.status = Some(error);
-                            installer.fresh_shell = Some(Arc::new(()));
+                            installed.ticket = Arc::new(());
+                            installer.installation = Some(installed);
                         }
                     }
                 }
@@ -914,6 +1026,46 @@ fn decode<T: serde::de::DeserializeOwned>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_an_installation_that_kept_extra_content_needs_an_export() {
+        let mut applied: Applied = decode(Ok(serde_json::json!({
+            "changed_files": [], "bundle_sha256": "combined"
+        })))
+        .unwrap();
+        assert_eq!(applied.merged_version(), None);
+        applied.integration_sha256 = Some("script".into());
+        // An idempotent Apply still offers a copy of the combined version.
+        assert_eq!(applied.merged_version().as_deref(), Some("combined"));
+        applied.bundle_sha256 = Some("script".into());
+        assert_eq!(applied.merged_version(), None);
+        applied.bundle_sha256 = None;
+        assert_eq!(applied.merged_version(), None);
+    }
+
+    #[test]
+    fn saving_keeps_the_shell_check_until_another_review_starts() {
+        let target = ToolPane {
+            pane: 1,
+            generation: 3,
+        };
+        let mut installer = Installer::new(target, "alice@host".into(), None, None);
+        installer.installation = Some(Installation {
+            ticket: Arc::new(()),
+            check_shell: Some(DotfileShell::Zsh),
+            merged: Some("combined".into()),
+        });
+        let save = installer.begin(Work::SaveVersion);
+        assert!(installer.applying());
+        assert!(!installer.finish(&Arc::new(()), Work::SaveVersion));
+        assert!(installer.finish(&save, Work::SaveVersion));
+        assert_eq!(
+            installer.installation.as_ref().unwrap().check_shell,
+            Some(DotfileShell::Zsh)
+        );
+        installer.begin(Work::Preview);
+        assert!(installer.installation.is_none());
+    }
 
     #[test]
     fn integration_rechecks_the_whole_script_including_other_shells() {

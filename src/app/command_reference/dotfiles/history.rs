@@ -1,8 +1,5 @@
 use super::*;
-use w11term::sftp::{
-    DotfileTarget, DotfileVersionState, DotfileVersions, ExportedDotfileBundle,
-    RetainedDotfileVersion,
-};
+use w11term::sftp::{DotfileTarget, DotfileVersionState, DotfileVersions, RetainedDotfileVersion};
 
 pub enum Action {
     Open,
@@ -578,7 +575,7 @@ impl TerminalApp {
 }
 
 impl Installer {
-    fn save_dotfile_version(
+    pub(super) fn save_dotfile_version(
         &mut self,
         owner: usize,
         current: PathBuf,
@@ -594,10 +591,18 @@ impl Installer {
             suggestion: format!("dotfiles-{name}-{}.json", short_id(&bundle_sha256)),
         };
         let ticket = self.begin(Work::SaveVersion);
-        let rejected = send(Action::Saved(
+        let installed = self.draft.is_some();
+        let complete = move |ticket, result| {
+            if installed {
+                message(super::Action::SavedInstalled(ticket, result))
+            } else {
+                send(Action::Saved(ticket, result))
+            }
+        };
+        let rejected = complete(
             ticket.clone(),
             Err("Dotfile bundle save unavailable".into()),
-        ));
+        );
         ctx.spawn_background_with_rejection(
             move |scope| {
                 let result = (|| {
@@ -620,7 +625,7 @@ impl Installer {
                     ))
                     .map(Some)
                 })();
-                send(Action::Saved(ticket, result))
+                complete(ticket, result)
             },
             rejected,
         );

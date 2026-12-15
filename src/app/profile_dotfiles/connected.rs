@@ -46,6 +46,54 @@ impl ConnectedReview {
         self.starter.then_some(self.settings.shell)
     }
 
+    pub(in crate::app) fn stage_installed(
+        &self,
+        draft: &mut ProfileDraft,
+        base: &Path,
+        installed: &str,
+        saved: ExportedDotfileBundle,
+    ) -> Result<Self, String> {
+        if !self.integration
+            || draft.dotfiles.approved.is_some()
+            || !matches!(draft.setup_source, Some((account::Section::Dotfiles, _)))
+            || Self::from_draft(self.id, draft, base).as_ref() != Some(self)
+        {
+            return Err("SSH setup changed. Review the installed version again.".into());
+        }
+        let settings = &self.settings;
+        if saved.shell != settings.shell
+            || saved.home != settings.home
+            || saved.bundle_sha256 != installed
+            || self
+                .snapshot
+                .as_deref()
+                .is_none_or(|starter| starter == installed)
+        {
+            return Err("The saved bundle does not match the combined installation.".into());
+        }
+
+        // Rebuild the review before replacing the starter. A failed export
+        // handoff must leave both the original draft and its review usable.
+        let mut staged = draft.clone();
+        Editor::stage_snapshot(
+            &mut staged,
+            saved,
+            settings.zdotdir.clone(),
+            settings.fish_config_dir.clone(),
+            (
+                &settings.host,
+                &settings.user,
+                settings.port,
+                &settings.fingerprint,
+            ),
+        )
+        .map_err(|error| format!("{error:#}"))?;
+        let review = Self::from_draft(self.id, &staged, base)
+            .ok_or("Could not select the saved bundle in SSH setup.")?;
+        draft.dotfiles = staged.dotfiles;
+        Ok(review)
+    }
+
     pub(in crate::app) fn validate_plan(
         &self,
         home: &str,
@@ -240,8 +288,7 @@ mod tests {
         ConnectedReview::from_draft(17, draft, Path::new(".")).unwrap()
     }
 
-    #[test]
-    fn only_a_built_in_one_time_review_accepts_a_merged_version() {
+    fn one_time_starter() -> ProfileDraft {
         let mut draft = profile();
         draft.compact_setup = true;
         draft.setup_source = Some((
@@ -253,6 +300,13 @@ mod tests {
         ));
         draft.dotfiles.integration = true;
         draft.dotfiles.snapshot_version = Some("script".into());
+        draft.dotfiles.pin_version = true;
+        draft
+    }
+
+    #[test]
+    fn only_a_built_in_one_time_review_accepts_a_merged_version() {
+        let mut draft = one_time_starter();
         let review = snapshot(&draft);
         assert_eq!(review.check_shell(), Some(DotfileShell::Bash));
         let validate = |version, hook| review.validate_plan("/home/test", version, hook);
@@ -281,6 +335,111 @@ mod tests {
         draft.dotfiles.select_bundle("my-bundle.json".into());
         assert!(!snapshot(&draft).integration);
         assert_eq!(snapshot(&draft).check_shell(), None);
+    }
+
+    fn exported(shell: DotfileShell) -> ExportedDotfileBundle {
+        ExportedDotfileBundle {
+            shell,
+            home: "/home/test".into(),
+            bundle_sha256: "merged".into(),
+            local: r"C:\saved\combined.json".into(),
+        }
+    }
+
+    #[test]
+    fn staging_the_combined_install_keeps_the_startup_path_and_pins_without_approval() {
+        for shell in DotfileShell::ALL {
+            let mut draft = one_time_starter();
+            draft.dotfiles.shell = shell;
+            match shell {
+                DotfileShell::Bash => {}
+                DotfileShell::Zsh => draft.dotfiles.zdotdir = ".config/zsh".into(),
+                DotfileShell::Fish => draft.dotfiles.fish_config_dir = "xdg settings/fish".into(),
+            }
+            let original = snapshot(&draft);
+            let review = original
+                .stage_installed(&mut draft, Path::new("."), "merged", exported(shell))
+                .unwrap();
+            assert!(draft.one_time_setup());
+            assert!(draft.dotfiles.approval().is_none());
+            assert!(draft.dotfiles.pin_version);
+            assert_eq!(draft.dotfiles.bundle, r"C:\saved\combined.json");
+            assert_eq!(draft.dotfiles.fingerprint, draft.fingerprint);
+            assert_eq!(review.settings.zdotdir, original.settings.zdotdir);
+            assert_eq!(
+                review.settings.fish_config_dir,
+                original.settings.fish_config_dir
+            );
+            assert!(snapshot(&draft) == review);
+            assert!(!review.integration);
+            assert_eq!(review.check_shell(), None);
+            assert!(
+                review
+                    .validate_plan("/home/test", Some("merged"), None)
+                    .is_ok()
+            );
+            assert!(
+                review
+                    .validate_plan("/home/test", Some("script"), None)
+                    .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn a_stale_setup_or_mismatched_export_cannot_replace_the_starter() {
+        let mut draft = one_time_starter();
+        let original = snapshot(&draft);
+        let base = Path::new(".");
+        let saved = || exported(DotfileShell::Bash);
+        for (installed, export) in [
+            ("merged", exported(DotfileShell::Fish)),
+            (
+                "merged",
+                ExportedDotfileBundle {
+                    home: "/other".into(),
+                    ..saved()
+                },
+            ),
+            ("different", saved()),
+            (
+                "script",
+                ExportedDotfileBundle {
+                    bundle_sha256: "script".into(),
+                    ..saved()
+                },
+            ),
+            (
+                "merged",
+                ExportedDotfileBundle {
+                    local: PathBuf::new(),
+                    ..saved()
+                },
+            ),
+        ] {
+            assert!(
+                original
+                    .stage_installed(&mut draft, base, installed, export)
+                    .is_err()
+            );
+            assert!(snapshot(&draft) == original);
+            assert!(draft.dotfiles.fingerprint.is_empty());
+        }
+        draft.dotfiles.select_bundle("edited.json".into());
+        assert!(
+            original
+                .stage_installed(&mut draft, base, "merged", saved())
+                .is_err()
+        );
+        assert_eq!(draft.dotfiles.bundle, "edited.json");
+        draft = one_time_starter();
+        draft.compact_setup = false;
+        let full = snapshot(&draft);
+        assert!(
+            full.stage_installed(&mut draft, base, "merged", saved())
+                .is_err()
+        );
+        assert!(snapshot(&draft) == full);
     }
 
     #[test]
