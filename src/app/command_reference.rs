@@ -210,11 +210,7 @@ impl Panel {
                 )));
         }
         if let Some(installer) = &self.tool_install {
-            return installer
-                .can_return_to_profile()
-                .then_some(Message::CommandReference(Action::ToolInstall(
-                    tool_install::Action::Close,
-                )));
+            return installer.back_message();
         }
         if self.private_page.is_some() || self.tool_removal.is_some() || self.draft.is_some() {
             return None;

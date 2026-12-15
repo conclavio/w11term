@@ -10,6 +10,8 @@ $value = [System.Windows.Automation.ValuePattern]::Pattern
 $dot = ' ' + [char]0xb7 + ' '
 $manifest = Join-Path $State 'fleet.json'
 $peer = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
+$fishDirectory = 'xdg settings/fish'
+$fishStartup = Join-Path $peer "$fishDirectory/config.fish"
 $original = [IO.File]::ReadAllText($profiles)
 $account = ($original | ConvertFrom-Json).profiles.'palette-ssh'
 $env:W11TERM_TEST_COPY_FILE = Join-Path $State 'tool-review-copy.txt'
@@ -51,7 +53,7 @@ function Assert-ToolDraft([string]$ExpectedHome, [switch]$ReviewOpen) {
     if ([IO.File]::ReadAllText($profiles) -cne $original) { throw 'One-time install saved the profile' }
 }
 function Assert-NoToolWrites {
-    foreach ($path in '.local', '.bashrc', '.profile', '.config', 'home/keep-my-edit') {
+    foreach ($path in '.local', '.bashrc', '.profile', '.config', 'home/keep-my-edit', "$fishDirectory/config.fish") {
         if (Test-Path -LiteralPath (Join-Path $peer $path)) { throw "Review wrote $path before Install" }
     }
 }
@@ -82,6 +84,8 @@ try {
 
     Set-Field 'Tool bundle SFTP home' ''
     Set-Field 'Tool bundle host-key fingerprint' ''
+    Select-NativeComboItem 'Tool bundle shell PATH' 'Manage Fish PATH' -Close
+    Set-Field 'Tool PATH Fish configuration directory' $fishDirectory
     Invoke-ToolButton 'Review tools on connected SSH'
     $null = Wait-Until 'the verified account has an installable Linux launcher plan' {
         $install = Find-Element 'Install reviewed bundle' $button
@@ -101,8 +105,27 @@ try {
     Invoke-ToolButton 'Review tools on connected SSH'
     Invoke-ToolButton 'Install reviewed bundle'
     $null = Wait-Until 'one-time tool install completed' { Find-Element 'Installed tool bundle portable' }
+    if ([IO.File]::Exists($fishStartup)) { throw 'Install changed the Fish startup file before PATH review' }
+    Invoke-ToolButton 'Manage PATH for new shells'
+    if ((Read-AnalysisField 'PATH setup Fish configuration directory') -cne $fishDirectory) {
+        throw 'PATH setup did not inherit the draft Fish directory'
+    }
+    Invoke-ToolButton 'Review PATH setup'
+    $null = Wait-Until 'PATH review proposes the custom Fish startup file' {
+        (Find-Element "Create${dot}/$fishDirectory/config.fish") -and
+            (Find-Element 'Apply reviewed PATH setup' $button).Current.IsEnabled
+    }
+    if ([IO.File]::Exists($fishStartup)) { throw 'PATH review changed the Fish startup file before Apply' }
+    Invoke-ToolButton 'Apply reviewed PATH setup'
+    $null = Wait-Until 'the reviewed Fish PATH was added for new shells' {
+        (Find-Element 'Managed PATH added for new shells') -and [IO.File]::Exists($fishStartup)
+    }
+    Invoke-ToolButton 'Back to tool installer'
     Invoke-ToolButton 'Back to profile'
     Assert-ToolDraft '/'
+    if ((Read-AnalysisField 'Tool PATH Fish configuration directory') -cne $fishDirectory) {
+        throw 'PATH setup changed the draft Fish directory'
+    }
     $panes = @(Sessions)
     if ($panes.Count -ne 1 -or $panes[0].id -ne $remote.id -or $panes[0].tab_id -ne $remote.tab_id -or
         $panes[0].ssh_transport_id -ne $remote.ssh_transport_id) {

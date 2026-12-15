@@ -172,6 +172,7 @@ impl Installer {
 
     pub(super) fn can_refresh(&self, id: TabId, target: ToolPane) -> bool {
         self.pending.is_none()
+            && !self.path_setup.as_ref().is_some_and(|setup| setup.open)
             && self.target == target
             && self.draft.as_ref().is_some_and(|draft| draft.id == id)
     }
@@ -182,6 +183,16 @@ impl Installer {
                 .pending
                 .as_ref()
                 .is_some_and(|(_, work)| work.writing())
+    }
+
+    pub(super) fn back_message(&self) -> Option<Message> {
+        if self.path_setup.as_ref().is_some_and(|setup| setup.open) {
+            return self
+                .pending
+                .is_none()
+                .then(|| message(Action::Path(path_repair::Action::Back)));
+        }
+        self.can_return_to_profile().then(|| message(Action::Close))
     }
 
     fn begin(&mut self, work: Work) -> Arc<()> {
@@ -294,11 +305,7 @@ impl Installer {
             if review.ready {
                 fields.push(KeyedView::new(
                     "apply-path",
-                    button(
-                        "Apply reviewed PATH repair",
-                        available && review.review.is_some(),
-                        || Action::Path(path_repair::Action::Apply),
-                    ),
+                    review.apply_button("Apply reviewed PATH repair", available, ctx),
                 ));
             }
         }
@@ -652,6 +659,7 @@ impl TerminalApp {
                     | Action::Previewed(..)
                     | Action::Apply(_)
                     | Action::Applied(..)
+                    | Action::Path(_)
                     | Action::Close
             )
         {
@@ -784,6 +792,7 @@ impl TerminalApp {
                     Ok(Some(path)) => {
                         installer.source = BundleSource::Manifest(Some(path));
                         installer.review = None;
+                        installer.path_review = None;
                         installer.path_setup = None;
                     }
                     Ok(None) => (),
@@ -842,6 +851,7 @@ impl TerminalApp {
                 if work != Work::Download {
                     installer.review = None;
                 }
+                installer.path_review = None;
                 installer.path_setup = None;
                 let ticket = installer.begin(work);
                 let rejected = if apply {
@@ -935,6 +945,7 @@ impl TerminalApp {
                                 installer.path_setup = Some(path_repair::Setup::new(
                                     review.bundle.clone(),
                                     id.clone(),
+                                    None,
                                 ));
                             }
                             installer.review = Some(review);
@@ -948,12 +959,14 @@ impl TerminalApp {
                     installer.status = Some(match result {
                         Ok(installation) => {
                             panel.tools = None;
-                            if installer.draft.is_none() {
-                                installer.path_setup = Some(path_repair::Setup::new(
-                                    installation.bundle.clone(),
-                                    installation.bundle_sha256,
-                                ));
-                            }
+                            installer.path_setup = Some(path_repair::Setup::new(
+                                installation.bundle.clone(),
+                                installation.bundle_sha256,
+                                installer
+                                    .draft
+                                    .as_ref()
+                                    .and_then(|draft| draft.settings.add_to_path.as_ref()),
+                            ));
                             let changed =
                                 installation.changed || installation.launchers_created != 0;
                             if !installation.repaired_tools.is_empty() {

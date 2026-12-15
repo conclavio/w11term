@@ -5387,7 +5387,7 @@ async fn native_command_reference_applies_reviewed_ssh_dotfiles() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "rejects the wrong home and installs an unsaved SSH tool bundle on the original login"]
+#[ignore = "reviews an unsaved SSH tool bundle and a separate Fish PATH change on one login"]
 async fn native_profile_reviews_ssh_tools_on_the_connected_account() {
     let accepted = Arc::new(AtomicUsize::new(0));
     let (Source::Ssh(ssh), remote, _, server) =
@@ -5397,7 +5397,9 @@ async fn native_profile_reviews_ssh_tools_on_the_connected_account() {
     };
     let state = tempfile::tempdir().unwrap();
     let root = remote.path();
-    super::utilities::probe_response(root, "x86_64", "/", "/usr/bin:/.local/bin");
+    let fish = root.join("xdg settings/fish");
+    fs::create_dir_all(&fish).unwrap();
+    super::utilities::probe_response(root, "x86_64", "/", "/usr/bin");
     super::utilities::save_login_manifest(state.path(), 1);
     let original = fs::read(state.path().join("rg")).unwrap();
     fs::write(root.join("posix-rename-version"), "1").unwrap();
@@ -5421,6 +5423,9 @@ async fn native_profile_reviews_ssh_tools_on_the_connected_account() {
         fs::read_to_string(root.join(".local/bin/rg")).unwrap(),
         "fixture-tool-symlink\n/.local/share/w11term/tools/portable/current/rg\n"
     );
+    let startup = fs::read_to_string(fish.join("config.fish")).unwrap();
+    assert!(startup.contains("/.local/bin"));
+    assert_eq!(startup.matches("builtin set -gx PATH").count(), 1);
     for file in [".bashrc", ".profile", ".zshrc", ".config/fish/config.fish"] {
         assert!(!root.join(file).exists(), "installation changed {file}");
     }

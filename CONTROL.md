@@ -2575,6 +2575,8 @@ Open **Settings → Edit profile → SSH tools**. Choose the manifest. With this
 
 For a one-time install from this editor, choose **Review on SSH…** with the matching writable SSH tab open. This fills missing account fields from the verified login, probes Linux on a separate channel, and checks the SFTP home. Check the architecture, executable hashes, launcher paths and conflicts. **Install reviewed bundle** can replace the active release. It leaves the profile and startup files alone. An existing login sync policy can restore a different release later. **Back to profile** returns to your edits.
 
+After installation, **Manage PATH for new shells** starts with the draft’s shell and startup directory, or Bash if PATH setup was manual. Confirm that the shell actually uses that directory. Choose **Review PATH setup** to see the startup files for this installed release. Only **Apply reviewed PATH setup** writes those changes. You can also review removal of the managed blocks. Both actions leave profile sync settings unchanged. Changes take effect in new shells.
+
 If the manifest changes, review it again. Changing an approved name, launcher directory or pinned file requires local review and new approval. Switching SSH connections or editing the destination also requires a new SSH review.
 
 The review lists the commands and their available architectures. Expand a command to see each build's local path or download URL, executable SHA-256, and archive member and SHA-256 when applicable.
