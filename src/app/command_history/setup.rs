@@ -2,6 +2,9 @@
 use super::*;
 use crate::app::command_reference::ToolPane;
 use w11term::events::ShellMarkerStatus;
+mod script;
+pub use script::Request;
+pub(super) use script::Review;
 
 fn guidance(status: Option<ShellMarkerStatus>) -> (&'static str, &'static str) {
     use ShellMarkerStatus::*;
@@ -129,9 +132,23 @@ impl TerminalApp {
                             TextBlock::new()
                                 .text(advice)
                                 .text_wrapping(TextWrapping::Wrap),
-                            Button::new()
-                                .content("Copy shell integration")
-                                .menu(menu.clone()),
+                            StackPanel::new()
+                                .orientation(Orientation::Horizontal)
+                                .spacing(8.0)
+                                .children((
+                                    Button::new()
+                                        .content("Copy shell integration")
+                                        .menu(menu.clone()),
+                                    Button::new()
+                                        .automation_name("Review shell integration")
+                                        .on_click(ctx.callback(move |_| {
+                                            Message::History(Action::InPane(
+                                                pane,
+                                                HistoryAction::Script(Request::Open(generation)),
+                                            ))
+                                        }))
+                                        .content("Review script…"),
+                                )),
                         )),
                         persistent,
                         TextBlock::new()

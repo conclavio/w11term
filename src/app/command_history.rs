@@ -34,6 +34,7 @@ pub enum ReferenceFile {
 pub(super) struct HistoryPage {
     pane: u64,
     setup_menu: std::cell::OnceCell<Menu>,
+    setup_review: Option<setup::Review>,
     setup_return: Option<openrouter_assistance::ConversationTarget>,
     selected: Option<(u64, u64)>, // Connection generation and command id.
     search: HistorySearch,
@@ -56,7 +57,9 @@ impl HistoryPage {
         if self.save.is_some() {
             return None;
         }
-        let request = if let Some(panel) = &self.comparison {
+        let request = if let Some(review) = &self.setup_review {
+            review.back()
+        } else if let Some(panel) = &self.comparison {
             HistoryAction::Compare(CompareRequest::Back(panel.request.clone()))
         } else if self.window_search.is_some() {
             HistoryAction::ReturnToWindowSearch
@@ -218,6 +221,7 @@ pub enum Action {
 }
 
 pub enum HistoryAction {
+    Script(setup::Request),
     ReturnToAnalysis(openrouter_assistance::ConversationTarget),
     Setup(u64, String),
     Preview(CommandLink, navigation::Request),
@@ -1100,6 +1104,7 @@ impl TerminalApp {
         let page = Page::CommandHistory(HistoryPage {
             pane,
             setup_menu: Default::default(),
+            setup_review: None,
             setup_return: None,
             selected,
             search,
@@ -1312,6 +1317,10 @@ impl TerminalApp {
         if source != pane {
             return;
         }
+        if let HistoryAction::Script(request) = action {
+            self.history_script(id, pane, request, ctx);
+            return;
+        }
         if let HistoryAction::ReturnToAnalysis(target) = action {
             if history.setup_return == Some(target) {
                 if let Some(tab) = self.history_return_tab(target) {
@@ -1393,6 +1402,7 @@ impl TerminalApp {
         let previous_selection = page.selected;
         match action {
             HistoryAction::Setup(..)
+            | HistoryAction::Script(_)
             | HistoryAction::ReturnToAnalysis(_)
             | HistoryAction::Compare(_)
             | HistoryAction::Preview(..)
@@ -1649,6 +1659,9 @@ impl TerminalApp {
     }
 
     pub(super) fn history_view(&self, page: &HistoryPage, ctx: &ViewContext<Self>) -> View {
+        if let Some(review) = &page.setup_review {
+            return review.view(self, page.pane, ctx);
+        }
         if let Some(comparison) = &page.comparison {
             return self.history_comparison_view(page, comparison, ctx);
         }
@@ -2176,6 +2189,7 @@ mod tests {
         let mut page = HistoryPage {
             pane: 4,
             setup_menu: Default::default(),
+            setup_review: None,
             setup_return: None,
             selected: Some((7, 15)),
             search: HistorySearch::default(),

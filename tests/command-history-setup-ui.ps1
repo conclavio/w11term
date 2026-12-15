@@ -83,6 +83,7 @@ $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
 $listener.Start()
 try {
     $env:W11TERM_OPENROUTER_FIXTURE_PORT = "$($listener.LocalEndpoint.Port)"
+    $env:W11TERM_TEST_COPY_FILE = Join-Path $State 'history-setup-copy.txt'
     $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles', ('"' + $profiles + '"'), '--profile',
         'palette-ssh','--cols','144','--rows','36') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
     $window = Wait-InputWindow
@@ -108,7 +109,32 @@ try {
         (Find-Element $heading -Visible) -and (Find-Element 'Prompt markers received' -Visible)
     }
     $null = Wait-Until 'temporary setup remains available' { Find-Element 'Copy shell integration' $button -Visible }
-    Invoke-VisibleButton $setup
+    Invoke-VisibleButton 'Review shell integration'
+    $null = Wait-Until 'the integration review defaults to Bash' {
+        (Find-Element 'Bash shell integration' -Visible) -and (Find-Element 'Shell integration script')
+    }
+    Invoke-VisibleButton 'Back to setup' -Scroll
+    $null = Wait-Until 'cancel returns to the empty history setup' { Find-Element 'Review shell integration' $button -Visible }
+    if ([IO.File]::Exists($env:W11TERM_TEST_COPY_FILE)) { throw 'Cancelling setup copied a script' }
+
+    Invoke-VisibleButton 'Review shell integration'
+    Select-NativeComboItem 'Integration shell' 'Fish' -Close
+    $null = Wait-Until 'the integration preview switches to Fish' {
+        (Find-Element 'Fish shell integration' -Visible) -and (Find-Element 'Shell integration script')
+    }
+    if ([IO.File]::Exists($env:W11TERM_TEST_COPY_FILE)) { throw 'Selecting Fish copied a script before confirmation' }
+    Invoke-VisibleButton 'Copy and return to pane' -Scroll
+    Wait-Focus $remote.id
+    $parts = foreach ($file in 'fish-directory.fish','fish-integration.fish') {
+        [IO.File]::ReadAllText((Join-Path $PSScriptRoot "../src/app/$file"))
+    }
+    $fish = ($parts -join [char]10).TrimEnd()
+    $null = Wait-Until 'the clipboard contains exactly the reviewed Fish setup' {
+        [string]::Equals((Read-ClipboardFixture), $fish, [StringComparison]::Ordinal)
+    }
+    $history = 'History ' + [char]0xb7 + ' ' + $remote.label
+    Select-Tab $history
+    Invoke-VisibleButton $setup -Scroll
     $null = Wait-Until 'profile editor reveals shell setup without manual scrolling' {
         $section = Get-NativeExpander 'SSH dotfiles'
         $section -and $section.Current.ExpandCollapseState -eq 'Expanded' -and
@@ -138,7 +164,6 @@ try {
     $manual = '/home/keep-my-edit'
     (Find-Element 'Remote SFTP home' $edit).GetCurrentPattern($value).SetValue($manual)
     $null = Wait-Until 'the unsaved SFTP home edit' { (Get-DraftValue 'Remote SFTP home') -ceq $manual }
-    $history = 'History ' + [char]0xb7 + ' ' + $remote.label
     Select-Tab $history
     Invoke-VisibleButton $setup
     $null = Wait-Until 'history reports the unsaved changes without switching tabs' {

@@ -2,7 +2,11 @@ pub use w11term::shell_setup::Setup;
 use windows_reactor::MenuItem;
 
 pub(super) fn copy(setup: Setup) -> anyhow::Result<()> {
-    w11term::clipboard::write(setup.script().trim_end())
+    w11term::clipboard::write(clipboard_text(setup))
+}
+
+pub(super) fn clipboard_text(setup: Setup) -> &'static str {
+    setup.script().trim_end()
 }
 
 pub(super) fn copied_message(setup: Setup) -> String {
