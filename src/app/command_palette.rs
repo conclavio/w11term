@@ -445,6 +445,7 @@ pub enum CommandId {
     RotateSplit(PaneRotation),
     BalancePanes(PaneBalance),
     ArrangePanes(Arrangement, PaneBalance),
+    RestorePaneLayout(PaneRestore),
     OpenInDirectory(
         directory_split::Destination,
         Option<directory_split::Origin>,
@@ -1949,6 +1950,17 @@ impl TerminalApp {
                         row.enabled = false;
                     }
                 }
+                Shortcut::UndoPaneLayout | Shortcut::RedoPaneLayout => {
+                    let target = if shortcut == Shortcut::UndoPaneLayout {
+                        &arrangement.undo
+                    } else {
+                        &arrangement.redo
+                    };
+                    row.enabled = target.is_some();
+                    if let Some(target) = target {
+                        row.id = CommandId::RestorePaneLayout(target.clone());
+                    }
+                }
                 Shortcut::FocusPane(dir) => {
                     row.enabled = self
                         .tabs
@@ -2368,6 +2380,7 @@ impl TerminalApp {
             CommandId::RotateSplit(target) => Message::RotateSplit(target),
             CommandId::BalancePanes(target) => Message::BalancePanes(target, None),
             CommandId::ArrangePanes(preset, target) => Message::BalancePanes(target, Some(preset)),
+            CommandId::RestorePaneLayout(target) => Message::RestorePaneLayout(target),
             CommandId::SharedFolders(Some(pane)) => {
                 Message::FolderShare(folder_shares::Action::Open(pane))
             }

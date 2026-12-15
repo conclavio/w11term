@@ -172,6 +172,10 @@ impl Row {
             CommandId::ArrangePanes(Arrangement::Grid, _) => "arrange_panes_grid",
             CommandId::ArrangePanes(Arrangement::Columns, _) => "arrange_panes_columns",
             CommandId::ArrangePanes(Arrangement::Rows, _) => "arrange_panes_rows",
+            CommandId::RestorePaneLayout(target) => match target.direction() {
+                LayoutDirection::Undo => KeyAction::UndoPaneLayout.binding().id,
+                LayoutDirection::Redo => KeyAction::RedoPaneLayout.binding().id,
+            },
             CommandId::OpenInDirectory(directory_split::Destination::Tab, _) => {
                 "new_tab_in_current_directory"
             }
@@ -317,6 +321,32 @@ mod tests {
                 label: "Rename pane…".into(),
             }],
             error: None,
+        }
+    }
+
+    #[test]
+    fn pane_layout_pins_keep_their_direction_with_or_without_an_available_edit() {
+        let mut tabs = Tabs::default();
+        let left = tabs.insert(());
+        tabs.split(left, (), Axis::Columns).unwrap();
+        assert!(tabs.set_ratio(&[], 0.3));
+        let undo = tabs.pane_restore(LayoutDirection::Undo).unwrap();
+        assert!(tabs.balance_panes(undo.measure(6.0, |_, _| Some((160.0, 16.0))).unwrap()));
+        let redo = tabs.pane_restore(LayoutDirection::Redo).unwrap();
+        for (action, target, key) in [
+            (KeyAction::UndoPaneLayout, undo, "undo_pane_layout"),
+            (KeyAction::RedoPaneLayout, redo, "redo_pane_layout"),
+        ] {
+            let mut row = Row {
+                id: CommandId::Shortcut(Shortcut::from(action)),
+                label: action.binding().label.into(),
+                chord: String::new(),
+                enabled: false,
+            };
+            assert_eq!(row.pin_identity(), Some((Kind::Action, key)));
+            row.id = CommandId::RestorePaneLayout(target);
+            row.enabled = true;
+            assert_eq!(row.pin_identity(), Some((Kind::Action, key)));
         }
     }
 

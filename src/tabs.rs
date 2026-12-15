@@ -5,6 +5,10 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+mod layout_history;
+use layout_history::LayoutHistory;
+pub use layout_history::{DividerGesture, LayoutDirection, PaneRestore};
+
 pub type TabId = u64;
 
 /// A specific move offered by the position picker. Check both ends before
@@ -63,6 +67,7 @@ pub struct PaneBalance {
 pub struct BalancedPanes {
     expected: PaneBalance,
     layout: Layout,
+    restore: Option<LayoutDirection>,
 }
 
 impl PaneBalance {
@@ -85,6 +90,7 @@ impl PaneBalance {
         Some(BalancedPanes {
             layout,
             expected: self.clone(),
+            restore: None,
         })
     }
 
@@ -99,6 +105,7 @@ impl PaneBalance {
         Some(BalancedPanes {
             layout: self.layout.arranged(preset, divider_px, measure)?,
             expected: self.clone(),
+            restore: None,
         })
     }
 
@@ -111,6 +118,7 @@ impl PaneBalance {
         Some(BalancedPanes {
             layout: self.layout.balanced(divider_px, measure)?,
             expected: self.clone(),
+            restore: None,
         })
     }
 }
@@ -206,6 +214,7 @@ struct Group {
     pinned: bool,
     focused: TabId,
     layout: Layout,
+    history: LayoutHistory,
     zoomed: bool,
 }
 
@@ -505,7 +514,9 @@ impl<T> Tabs<T> {
             return None;
         }
         let index = self.active_index()?;
-        let Layout::Split { axis, .. } = self.groups[index].layout.node_mut(&expected.path)? else {
+        let group = &mut self.groups[index];
+        group.history.record(Arc::new(group.layout.clone()));
+        let Layout::Split { axis, .. } = group.layout.node_mut(&expected.path)? else {
             return None;
         };
         *axis = match *axis {
@@ -528,9 +539,19 @@ impl<T> Tabs<T> {
             return false;
         };
         let group = &mut self.groups[index];
-        if group.zoomed || group.id != plan.expected.group || group.layout != *plan.expected.layout
+        if group.zoomed
+            || group.id != plan.expected.group
+            || group.layout != *plan.expected.layout
+            || group.layout == plan.layout
         {
             return false;
+        }
+        if let Some(direction) = plan.restore {
+            if !group.history.step(direction, &plan) {
+                return false;
+            }
+        } else {
+            group.history.record(plan.expected.layout);
         }
         group.layout = plan.layout;
         true
@@ -541,7 +562,9 @@ impl<T> Tabs<T> {
             return false;
         }
         let index = self.active_index().expect("validated tab is active");
-        self.groups[index].layout.replace_leaves(&mut |id| {
+        let group = &mut self.groups[index];
+        group.history.record(Arc::new(group.layout.clone()));
+        group.layout.replace_leaves(&mut |id| {
             if id == target.source {
                 target.neighbor
             } else if id == target.neighbor {
@@ -572,7 +595,15 @@ impl<T> Tabs<T> {
             return false;
         };
         let group = &mut self.groups[index];
-        !group.zoomed && group.layout.set_ratio(path, ratio)
+        if group.zoomed || !(0.0 < ratio && ratio < 1.0) {
+            return false;
+        }
+        if let Some(Layout::Split { ratio: old, .. }) = group.layout.node_at(path)
+            && *old != ratio
+        {
+            group.history.record(Arc::new(group.layout.clone()));
+        }
+        group.layout.set_ratio(path, ratio)
     }
     pub fn get(&self, id: TabId) -> Option<&T> {
         self.entries.iter().find(|t| t.id == id).map(|t| &t.value)
@@ -611,7 +642,10 @@ impl<T> Tabs<T> {
             .collect::<Result<Vec<_>, _>>()?;
         Ok(Some(TabLayoutRecipe {
             index,
-            group: group.clone(),
+            group: Group {
+                history: LayoutHistory::default(),
+                ..group.clone()
+            },
             panes,
             strip: self.groups.iter().map(|group| group.id).collect(),
         }))
@@ -750,6 +784,7 @@ impl<T> Tabs<T> {
                 pinned: false,
                 focused: focused.expect("the focused entry belongs to this layout"),
                 layout,
+                history: LayoutHistory::default(),
                 zoomed: source_group.zoomed,
             },
         );
@@ -771,6 +806,7 @@ impl<T> Tabs<T> {
             pinned: false,
             focused: entry_id,
             layout: Layout::Leaf(entry_id),
+            history: LayoutHistory::default(),
             zoomed: false,
         });
         self.active_group = Some(id);
@@ -820,6 +856,7 @@ impl<T> Tabs<T> {
         if !destination.layout.insert_beside(target, source, side) {
             return false;
         }
+        destination.history = LayoutHistory::default();
         entry.group = target_group;
         if select {
             destination.focused = source;
@@ -880,6 +917,7 @@ impl<T> Tabs<T> {
         if !destination.layout.insert_beside(target, id, side) {
             return Err(moved);
         }
+        destination.history = LayoutHistory::default();
         moved.entry.group = group;
         if select {
             destination.focused = id;
@@ -904,6 +942,7 @@ impl<T> Tabs<T> {
                 && group.layout == expected
             {
                 group.layout = original.layout;
+                group.history = original.history;
                 if select {
                     group.focused = moved.entry.id;
                     group.zoomed = original.zoomed;
@@ -949,6 +988,7 @@ impl<T> Tabs<T> {
         if !group.layout.split(target, id, axis) {
             return None;
         }
+        group.history = LayoutHistory::default();
         self.entries.push(Tab {
             id,
             group: group_id,
@@ -1045,6 +1085,7 @@ impl<T> Tabs<T> {
                 first,
                 second,
             };
+            group.history = LayoutHistory::default();
             self.entries.push(Tab {
                 id,
                 group: location.group,
@@ -1089,6 +1130,7 @@ impl<T> Tabs<T> {
             group.focused = focus.unwrap_or_else(|| remaining.leaves()[0]);
             group.zoomed &= matches!(remaining, Layout::Split { .. });
             group.layout = remaining;
+            group.history = LayoutHistory::default();
         } else {
             self.remove_header(group_index);
         }

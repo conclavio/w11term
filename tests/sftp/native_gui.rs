@@ -5896,7 +5896,7 @@ async fn check_mixed_tab_layout(script: &str, expected_input: &[u8], ssh_logins:
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "balances three live SSH and PowerShell columns and verifies the actual terminal grids"]
+#[ignore = "balances, rearranges and restores live SSH and PowerShell panes and checks their grids"]
 async fn native_balance_panes_equalizes_live_columns_without_restarting_either_shell() {
     let accepted = Arc::new(AtomicUsize::new(0));
     let (Source::Ssh(ssh), remote, channels, server) =
@@ -5910,7 +5910,11 @@ async fn native_balance_panes_equalizes_live_columns_without_restarting_either_s
     drive_mixed_gui("balance-panes-ui.ps1", &ssh, state.path());
     assert_eq!(
         fs::read_to_string(trace).unwrap(),
-        "balance-ssh-live\r\nui-grid\r\nui-rows\r\nui-columns\r\ncli-grid\r\ncli-rows\r\ncli-columns\r\ncli-balance"
+        concat!(
+            "balance-ssh-live\r\nui-grid\r\nui-rows\r\nui-columns",
+            "\r\ncli-grid\r\ncli-rows\r\ncli-columns\r\ncli-balance",
+            "\r\nundo-resize\r\nnew-grid\r\nredo-grid"
+        )
     );
     assert_eq!(accepted.load(Ordering::Relaxed), 1);
     assert_eq!(

@@ -28,7 +28,10 @@ use w11term::{
     profiles::{ProfileSnapshot, ProfileStore},
     session::{Command, PanePreferences, Session},
     shortcuts::Action as KeyAction,
-    tabs::{BalancedPanes, PaneBalance, PaneRotation, PaneSwap, TabId, Tabs},
+    tabs::{
+        BalancedPanes, LayoutDirection, PaneBalance, PaneRestore, PaneRotation, PaneSwap, TabId,
+        Tabs,
+    },
 };
 use wezterm_term::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind, TerminalSize};
 use windows_canvas::{Canvas, Invalidator};
@@ -1428,6 +1431,8 @@ fn tab_menu_message(label: String) -> Message {
         "Zoom pane" | "Restore panes" => Message::ZoomPane,
         "Rotate split" => Message::Shortcut(Shortcut::RotateSplit),
         "Balance panes" => Message::Shortcut(Shortcut::BalancePanes),
+        "Undo pane layout" => Message::Shortcut(Shortcut::UndoPaneLayout),
+        "Redo pane layout" => Message::Shortcut(Shortcut::RedoPaneLayout),
         "Arrange panes in a grid" => Message::Shortcut(Shortcut::ArrangePanes(Arrangement::Grid)),
         "Arrange panes in columns" => {
             Message::Shortcut(Shortcut::ArrangePanes(Arrangement::Columns))
@@ -1582,6 +1587,8 @@ enum PaneMenu {
 #[derive(Clone, Default, PartialEq)]
 struct PaneArrangement {
     balance: Option<PaneBalance>,
+    undo: Option<PaneRestore>,
+    redo: Option<PaneRestore>,
     presets: Vec<(Arrangement, PaneBalance)>,
     rotation: Option<PaneRotation>,
     left: Option<PaneSwap>,
@@ -1607,6 +1614,8 @@ impl PaneArrangement {
         Self {
             balance: None,
             presets: Vec::new(),
+            undo: None,
+            redo: None,
             left: tabs.pane_swap(Direction::Left),
             rotation: tabs.pane_rotation(),
             right: tabs.pane_swap(Direction::Right),
@@ -1634,6 +1643,18 @@ impl PaneArrangement {
         self.balance.clone().map_or(Message::ControlIdle, |target| {
             Message::BalancePanes(target, None)
         })
+    }
+
+    fn undo(&self) -> Message {
+        self.undo
+            .clone()
+            .map_or(Message::ControlIdle, Message::RestorePaneLayout)
+    }
+
+    fn redo(&self) -> Message {
+        self.redo
+            .clone()
+            .map_or(Message::ControlIdle, Message::RestorePaneLayout)
     }
 
     fn preset(&self, preset: Arrangement) -> Option<&PaneBalance> {
@@ -1928,6 +1949,7 @@ pub enum Message {
     SwapPanes(PaneSwap),
     RotateSplit(PaneRotation),
     BalancePanes(PaneBalance, Option<Arrangement>),
+    RestorePaneLayout(PaneRestore),
     ZoomPane,
     ClosePane,
     MovePaneToTab,
@@ -4575,9 +4597,7 @@ impl TerminalApp {
             );
             edits.push((path, first_extent / available));
         }
-        for (path, ratio) in edits {
-            self.tabs.set_ratio(&path, ratio);
-        }
+        self.tabs.resize_dividers(&edits);
         Ok(())
     }
 
@@ -5131,6 +5151,8 @@ impl TerminalApp {
                 Message::Shortcut(Shortcut::SwapPane(direction)) => offered.message(direction),
                 Message::Shortcut(Shortcut::RotateSplit) => offered.rotate(),
                 Message::Shortcut(Shortcut::BalancePanes) => offered.balance(),
+                Message::Shortcut(Shortcut::UndoPaneLayout) => offered.undo(),
+                Message::Shortcut(Shortcut::RedoPaneLayout) => offered.redo(),
                 Message::Shortcut(Shortcut::ArrangePanes(preset)) => offered.arrange(preset),
                 Message::Shortcut(shortcut)
                     if let Some(destination) = directory_split::shared_destination(shortcut) =>
@@ -6008,7 +6030,13 @@ impl TerminalApp {
                 "arrange-panes",
                 "Arrange panes",
                 PaneArrangement::PRESETS
-                    .map(|(preset, action)| item(action, arrangement.preset(preset).is_some())),
+                    .map(|(preset, action)| item(action, arrangement.preset(preset).is_some()))
+                    .into_iter()
+                    .chain([
+                        MenuItem::separator("pane-layout-history"),
+                        item(KeyAction::UndoPaneLayout, arrangement.undo.is_some()),
+                        item(KeyAction::RedoPaneLayout, arrangement.redo.is_some()),
+                    ]),
             ),
         ]
     }
@@ -6408,6 +6436,14 @@ impl Component for TerminalApp {
                     .borrow()
                     .as_ref()
                     .map_or(Message::ControlIdle, |menu| menu.arrangement.balance()),
+                Shortcut::UndoPaneLayout => shortcut_menu
+                    .borrow()
+                    .as_ref()
+                    .map_or(Message::ControlIdle, |menu| menu.arrangement.undo()),
+                Shortcut::RedoPaneLayout => shortcut_menu
+                    .borrow()
+                    .as_ref()
+                    .map_or(Message::ControlIdle, |menu| menu.arrangement.redo()),
                 Shortcut::ArrangePanes(preset) => shortcut_menu
                     .borrow()
                     .as_ref()
@@ -8391,8 +8427,11 @@ impl Component for TerminalApp {
                 }
             }
             Message::PaneRatio(epoch, path, ratio) => {
-                if self.dividers.borrow().dragging(epoch, &path)
-                    && self.tabs.set_ratio(&path, ratio)
+                let changed =
+                    self.dividers
+                        .borrow_mut()
+                        .resize(&mut self.tabs, epoch, &path, ratio);
+                if changed
                     && self
                         .caret_menu_binding
                         .borrow()
@@ -8440,6 +8479,14 @@ impl Component for TerminalApp {
                 if self.incoming.is_none()
                     && self.outgoing.is_none()
                     && let Some(plan) = self.measure_balance(&target, preset)
+                {
+                    self.apply_pane_plan(plan);
+                }
+            }
+            Message::RestorePaneLayout(target) => {
+                if self.incoming.is_none()
+                    && self.outgoing.is_none()
+                    && let Some(plan) = self.measure_restore(&target)
                 {
                     self.apply_pane_plan(plan);
                 }
@@ -8786,6 +8833,8 @@ impl Component for TerminalApp {
                 Shortcut::SwapPane(_)
                 | Shortcut::RotateSplit
                 | Shortcut::BalancePanes
+                | Shortcut::UndoPaneLayout
+                | Shortcut::RedoPaneLayout
                 | Shortcut::ArrangePanes(_)
                 | Shortcut::SplitRightInCurrentDirectory
                 | Shortcut::SplitBelowInCurrentDirectory

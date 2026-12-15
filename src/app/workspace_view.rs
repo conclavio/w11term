@@ -1215,7 +1215,7 @@ fn restore_tabs<T>(
                 let sibling = tabs
                     .split(entry, create(first_leaf(second)), *axis)
                     .expect("restore parent exists");
-                let set = tabs.set_ratio(path, *ratio);
+                let set = tabs.initialize_ratio(path, *ratio);
                 debug_assert!(set, "validated workspace divider");
                 path.push(false);
                 restore_split(tabs, first, entry, path, ids, create);

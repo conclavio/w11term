@@ -5,15 +5,17 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'support/native-ui.ps1')
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
-[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"command_palette":"F7","zoom_pane":"F6","arrange_panes_rows":"F8"}}')
+[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"command_palette":"F7","zoom_pane":"F6","arrange_panes_rows":"F8","undo_pane_layout":"F9"}}')
 $profiles = Join-Path $State 'profiles.json'
 $balance = 'Balance panes'
 $grid = 'Arrange panes in a grid'
+$undo = 'Undo pane layout    F9'
+$redo = 'Redo pane layout'
 $button = [System.Windows.Automation.ControlType]::Button
 
-function Assert-LayoutCommandsDisabled {
-    $field = Open-Palette $balance
-    foreach ($command in @($balance, $grid)) {
+function Assert-LayoutCommandsDisabled([string[]]$Commands = @($balance, $grid, $undo, $redo)) {
+    $field = Open-Palette $Commands[0]
+    foreach ($command in $Commands) {
         $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($command)
         $null = Wait-Until "disabled '$command' command" {
             $item = Find-Element $command $button
@@ -57,6 +59,11 @@ function Wait-LiveGeometry([string]$Mode) {
         $widths = $p.cols | Measure-Object -Minimum -Maximum -Sum
         $heights = $p.rows | Measure-Object -Minimum -Maximum -Sum
         switch ($Mode) {
+            'custom' {
+                $heights.Minimum -eq $fullHeight -and $heights.Maximum -eq $fullHeight -and
+                    [Math]::Abs($widths.Sum - $splitWidth) -le 2 -and
+                    $p[0].cols -gt $p[1].cols + 10 -and [Math]::Abs($p[1].cols - $p[2].cols) -le 1
+            }
             'columns' {
                 $heights.Minimum -eq $fullHeight -and $heights.Maximum -eq $fullHeight -and
                     $widths.Maximum - $widths.Minimum -le 1 -and [Math]::Abs($widths.Sum - $splitWidth) -le 2
@@ -72,6 +79,14 @@ function Wait-LiveGeometry([string]$Mode) {
                     $heights.Maximum - $heights.Minimum -le 1 -and [Math]::Abs($heights.Sum + 2 * $cost.Rows - $fullHeight) -le 3
             }
         }
+    }
+}
+function Assert-CustomColumns {
+    Wait-LiveGeometry 'custom'
+    $tab = Control @('get-tab-layout','--pane',"$right")
+    if (!$tab.selected -or $tab.zoomed -or $tab.focused_pane -ne $right -or
+        ($tab.layout | ConvertTo-Json -Compress) -cne $customTree) {
+        throw 'Pane layout history lost the custom divider, pane order or selection'
     }
 }
 function Assert-LiveArrangement([string]$Mode, [string]$Probe) {
@@ -156,11 +171,11 @@ try {
     # A control client names a nonfocused pane, leaving the right shell active.
     foreach ($layout in @('grid', 'rows', 'columns', 'balance')) {
         if ($layout -eq 'balance') {
-            $null = Control @('resize-split','--pane',"$ssh",'--target-pane',"$mid",'--percent','50')
-            $null = Wait-Until 'uneven columns before balancing via the pipe' {
-                $p = @(Three-Panes)
-                $p.Count -eq 3 -and $p[0].cols -gt $p[1].cols + 10
-            }
+            $null = Control @('resize-split','--pane',"$ssh",'--target-pane',"$mid",'--percent','43.75')
+            Wait-LiveGeometry 'custom'
+            $custom = (Control @('get-tab-layout','--pane',"$right")).layout
+            if ($custom[0].ratio -ne 0.4375) { throw 'The custom divider was not applied' }
+            $customTree = $custom | ConvertTo-Json -Compress
         }
         $argsForLayout = @('arrange-panes','--pane',"$mid",'--layout',$layout)
         $result = Control $argsForLayout
@@ -178,6 +193,23 @@ try {
             throw "Repeating $layout changed the layout again. $prior -> $next $($measurements | ConvertTo-Json -Compress)"
         }
     }
+    # The repeated balance request must not add a history entry. Undo the
+    # balance, then the resize, and redo just the resize through the menu.
+    Run-Palette $undo
+    Assert-CustomColumns
+    Press-Key 0x78 # F9 in this fixture.
+    Assert-LiveArrangement 'columns' 'undo-resize'
+    Invoke-NativeMenuAction 'Pane layout' $redo -Submenu 'Arrange panes'
+    Assert-CustomColumns
+
+    # Branch away from the pending balance and exercise both axes of the grid.
+    Run-Palette $grid
+    Assert-LiveArrangement 'grid' 'new-grid'
+    Assert-LayoutCommandsDisabled @($redo)
+    Press-Key 0x78
+    Assert-CustomColumns
+    Run-Palette $redo
+    Assert-LiveArrangement 'grid' 'redo-grid'
     if ((Shell-Proof $mid midArranged) -cne $middlePid -or (Shell-Proof $right rightArranged) -cne $rightPid) {
         throw 'Arranging panes restarted a PowerShell process'
     }

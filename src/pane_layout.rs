@@ -215,6 +215,43 @@ impl Layout {
         Some((available * ratio).floor() >= a && (available * (1.0 - ratio)).floor() >= b)
     }
 
+    /// Check a saved split tree against today's measured tab size without
+    /// adjusting its weights. Pane order may change, but membership cannot.
+    pub(crate) fn replacement_fits(
+        &self,
+        next: &Layout,
+        divider: f64,
+        mut measure: impl FnMut(u64, Axis) -> Option<(f64, f64)>,
+    ) -> bool {
+        if !divider.is_finite() || divider < 0.0 {
+            return false;
+        }
+        for axis in [Axis::Columns, Axis::Rows] {
+            // Read each surface once. Consuming its measurement by ID also
+            // rejects a missing, additional or repeated pane in either tree.
+            let mut samples = std::collections::BTreeMap::new();
+            let Some((span, current_min)) = self.axis_extents(axis, divider, &mut |id, dim| {
+                let sample = measure(id, dim)?;
+                (sample.0 >= 1.0 && samples.insert(id, sample).is_none()).then_some(sample)
+            }) else {
+                return false;
+            };
+            let Some((_, required)) =
+                next.axis_extents(axis, divider, &mut |id, _| samples.remove(&id))
+            else {
+                return false;
+            };
+            if !samples.is_empty()
+                || !span.is_finite()
+                || !current_min.is_finite()
+                || required > span
+            {
+                return false;
+            }
+        }
+        true
+    }
+
     /// Check the proposed axis of the focused leaf's immediate split. Measurements are
     /// physical pixels: each leaf supplies its current outer extent and its one-cell minimum
     /// on that axis. The existing ratios are applied without adjusting any nested divider.
@@ -575,6 +612,66 @@ mod tests {
             Some(true)
         );
         assert_eq!(layout.split_ratio_fits(&[], 0.5, 6.0, |_, _| None), None);
+    }
+
+    #[test]
+    fn replacement_preserves_exact_weights_and_matches_mixed_cell_sizes_by_pane() {
+        let current = Arrangement::Columns.layout(&[3, 1, 2]);
+        let mut next = Layout::Leaf(1);
+        next.split(1, 2, Axis::Columns);
+        next.split(2, 3, Axis::Rows);
+        next.set_ratio(&[], 0.25);
+        next.set_ratio(&[true], 0.25);
+        let fits = |target: &Layout, width, height| {
+            let mut reads = 0;
+            let result = current.replacement_fits(target, 7.5, |id, axis| {
+                reads += 1;
+                Some(match (axis, id) {
+                    (Axis::Columns, 1) => (40.0, 29.5),
+                    (Axis::Columns, 2) => (width, 20.0),
+                    (Axis::Columns, 3) => (38.0, 35.0),
+                    (Axis::Rows, 1) => (height, 40.0),
+                    (Axis::Rows, 2) => (88.0, 19.5),
+                    (Axis::Rows, 3) => (88.0, 60.0),
+                    _ => unreachable!(),
+                })
+            });
+            if result {
+                assert_eq!(reads, 6);
+            }
+            result
+        };
+        // Count 7 px per existing divider and reserve 8 px for each
+        // restored one. Pane 1 needs 30 of 120 px and pane 2 needs 20 of 80.
+        assert!(fits(&next, 36.0, 88.0));
+        assert!(!fits(&next, 35.9, 88.0));
+        assert!(!fits(&next, 36.0, 87.9));
+        next.replace_leaves(&mut |id| 4 - id);
+        assert!(!fits(&next, 36.0, 88.0));
+        assert!(fits(&next, 56.0, 88.0));
+    }
+
+    #[test]
+    fn replacement_rejects_invalid_geometry_and_stale_or_duplicate_panes() {
+        let current = Arrangement::Columns.layout(&[1, 2]);
+        let measured = |_, _| Some((120.0, 10.0));
+        for panes in [&[1][..], &[1, 3], &[1, 1], &[1, 2, 3]] {
+            let other = Arrangement::Rows.layout(panes);
+            assert!(!current.replacement_fits(&other, 6.0, measured));
+            assert!(!other.replacement_fits(&current, 6.0, measured));
+        }
+        let mut next = Arrangement::Rows.layout(&[2, 1]);
+        assert!(!current.replacement_fits(&next, 6.0, |id, _| (id == 1).then_some((50.0, 5.0))));
+        for invalid in [-1.0, f64::INFINITY, f64::NAN] {
+            assert!(!current.replacement_fits(&next, invalid, measured));
+            assert!(!current.replacement_fits(&next, 6.0, |_, _| Some((invalid, 10.0))));
+            assert!(!current.replacement_fits(&next, 6.0, |_, _| Some((120.0, invalid))));
+        }
+        let Layout::Split { ratio, .. } = &mut next else {
+            unreachable!()
+        };
+        *ratio = 1.0;
+        assert!(!current.replacement_fits(&next, 6.0, measured));
     }
 
     #[test]

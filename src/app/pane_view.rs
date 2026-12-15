@@ -158,15 +158,22 @@ impl RotationHover {
 }
 
 struct DividerDrag {
+    gesture: w11term::tabs::DividerGesture,
     path: Vec<bool>,
-    origin: f64,
+    start_position: f64,
+    start_ratio: f64,
     extent: f64,
 }
 
 impl DividerDrag {
     fn ratio(&self, position: f64) -> f64 {
+        // Reversing a drag must restore the exact ratio, even when a saved
+        // split is narrower than the normal pointer clamp.
+        if position == self.start_position {
+            return self.start_ratio;
+        }
         let min = (40.0 / self.extent).min(0.5);
-        ((position - self.origin) / self.extent).clamp(min, 1.0 - min)
+        (self.start_ratio + (position - self.start_position) / self.extent).clamp(min, 1.0 - min)
     }
 }
 
@@ -197,6 +204,21 @@ impl DividerState {
 
     pub(super) fn dragging(&self, epoch: u64, path: &[bool]) -> bool {
         self.active(epoch, path).is_some()
+    }
+
+    pub(super) fn resize<T>(
+        &mut self,
+        tabs: &mut Tabs<T>,
+        epoch: u64,
+        path: &[bool],
+        ratio: f64,
+    ) -> bool {
+        if self.epoch != epoch {
+            return false;
+        }
+        self.drag.as_mut().is_some_and(|drag| {
+            drag.path == path && tabs.drag_divider(path, ratio, &mut drag.gesture)
+        })
     }
 
     pub(super) fn end(&mut self, epoch: u64, path: &[bool]) {
@@ -994,6 +1016,19 @@ impl TerminalApp {
         let Some(target) = self.tabs.pane_balance() else {
             return;
         };
+        if let Some(scale) = self.split_scale() {
+            let available = |direction| {
+                self.tabs
+                    .pane_restore_for(&target, direction)
+                    .filter(|target| {
+                        target.fits(DIVIDER * f64::from(scale), |id, axis| {
+                            self.measured_extent(id, axis, scale)
+                        })
+                    })
+            };
+            offers.undo = available(LayoutDirection::Undo);
+            offers.redo = available(LayoutDirection::Redo);
+        }
         if self.measure_balance(&target, None).is_some() {
             offers.balance = Some(target.clone());
         }
@@ -1021,6 +1056,13 @@ impl TerminalApp {
             Some(preset) => target.measure_arrangement(preset, divider, measure),
             None => target.measure(divider, measure),
         }
+    }
+
+    pub(super) fn measure_restore(&self, target: &PaneRestore) -> Option<BalancedPanes> {
+        let scale = self.split_scale()?;
+        target.measure(DIVIDER * f64::from(scale), |id, axis| {
+            self.measured_extent(id, axis, scale)
+        })
     }
 
     pub(super) fn rotation_fits(&self) -> bool {
@@ -1223,8 +1265,10 @@ impl TerminalApp {
             let (w, h) = self.layout_size(node)?;
             let extent = if *axis == Axis::Columns { w } else { h } - DIVIDER;
             (extent > 0.0).then(|| DividerDrag {
+                gesture: Default::default(),
                 path: path.to_vec(),
-                origin: position - extent * ratio,
+                start_position: position,
+                start_ratio: *ratio,
                 extent,
             })
         });
@@ -1354,10 +1398,27 @@ mod tests {
     }
 
     #[test]
+    fn dragging_back_restores_exact_saved_divider_weights() {
+        for start_ratio in [0.41, 0.03] {
+            let drag = DividerDrag {
+                gesture: Default::default(),
+                path: vec![],
+                start_position: 564.0,
+                start_ratio,
+                extent: 1278.0,
+            };
+            assert_ne!(drag.ratio(660.0), start_ratio);
+            assert_eq!(drag.ratio(564.0), start_ratio);
+        }
+    }
+
+    #[test]
     fn dragging_uses_window_coordinates_and_requires_same_view_and_divider() {
         let drag = DividerDrag {
+            gesture: Default::default(),
             path: vec![true],
-            origin: 200.0,
+            start_position: 400.0,
+            start_ratio: 0.5,
             extent: 400.0,
         };
         assert_eq!(drag.ratio(450.0), 0.625);
@@ -1378,8 +1439,10 @@ mod tests {
         let path = [false];
         let make_drag = || {
             Some(DividerDrag {
+                gesture: Default::default(),
                 path: path.to_vec(),
-                origin: 20.0,
+                start_position: 80.0,
+                start_ratio: 0.5,
                 extent: 120.0,
             })
         };

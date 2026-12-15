@@ -44,6 +44,8 @@ pub enum Action {
     ArrangePanesGrid,
     ArrangePanesColumns,
     ArrangePanesRows,
+    UndoPaneLayout,
+    RedoPaneLayout,
     ClosePane,
     MovePane,
     MovePaneToNewWindow,
@@ -313,6 +315,20 @@ pub const BINDINGS: &[Binding] = &[
         ArrangePanesRows,
         "arrange_panes_rows",
         "Arrange panes in rows",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
+        UndoPaneLayout,
+        "undo_pane_layout",
+        "Undo pane layout",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
+        RedoPaneLayout,
+        "redo_pane_layout",
+        "Redo pane layout",
         0,
         Mods::NONE,
     ),
@@ -807,6 +823,8 @@ impl Action {
                 | ArrangePanesGrid
                 | ArrangePanesColumns
                 | ArrangePanesRows
+                | UndoPaneLayout
+                | RedoPaneLayout
                 | ClosePane
                 | MovePane
                 | MovePaneToNewWindow
@@ -1368,6 +1386,8 @@ mod tests {
             ArrangePanesGrid,
             ArrangePanesColumns,
             ArrangePanesRows,
+            UndoPaneLayout,
+            RedoPaneLayout,
             ShowPaneAlerts,
             SplitRightInCurrentDirectory,
             SplitBelowInCurrentDirectory,
