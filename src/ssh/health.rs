@@ -17,6 +17,7 @@ pub mod group;
 mod journal_boots;
 mod log_range;
 pub mod log_snapshot;
+mod login_shell;
 pub mod memory_activity;
 mod network;
 mod oom;

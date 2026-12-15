@@ -30,6 +30,18 @@ function Assert-NoStartupChanges {
         throw 'Setup changed managed versions before Apply'
     }
 }
+function Assert-BeforeShellReview([int]$Checks) {
+    $trace = [IO.File]::ReadAllLines((Join-Path $peer 'session-channel-trace'))
+    if (@($trace -clike 'exec *').Count -ne $Checks -or @($trace -clike 'open *').Count -ne (1 + $Checks)) {
+        throw "Expected only the original shell and $Checks explicit login shell checks. Got $trace"
+    }
+    if ((Read-AnalysisField 'Dotfiles bundle') -or [IO.Directory]::Exists((Join-Path $State 'shell-integration')) -or
+        (Find-Element 'Back to profile' $button)) {
+        throw 'Choosing a shell prepared a bundle or began SSH review'
+    }
+    Assert-SetupAccount
+    Assert-NoStartupChanges
+}
 function Assert-SetupAccount([switch]$Resolved) {
     $homeLabel = if ($Resolved) { "SFTP home${dot}/" } else { 'Review on SSH will check the SFTP home on this login.' }
     $null = Wait-Until "verified SSH account with '$homeLabel'" {
@@ -103,10 +115,28 @@ try {
             $review -and $review.Current.IsEnabled
         }
     }
-    if ((Read-AnalysisField 'Dotfiles bundle') -or [IO.Directory]::Exists((Join-Path $State 'shell-integration'))) {
-        throw 'Opening setup or choosing a shell prepared a bundle before review'
+    Assert-BeforeShellReview 0
+    $suggestion = "Account default${dot}Fish"
+    $reviewFish = 'Review Fish integration' + [char]0x2026
+    Invoke-SetupButton 'Check login shell'
+    $null = Wait-Until 'the login shell check selects Fish and offers Fish review' {
+        try {
+            $picker = Find-Element 'Dotfiles shell' ([System.Windows.Automation.ControlType]::ComboBox)
+            $review = Find-Element $reviewFish $button
+            if (!$picker -or !$review -or !$review.Current.IsEnabled) { return }
+            $selected = $picker.GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection()
+            $selected.Count -eq 1 -and $selected[0].Current.Name -ceq 'Fish' -and (Find-Element $suggestion $text)
+        } catch {
+            if (!(Test-RetiredNativeProvider $_)) { throw }
+        }
     }
-    Assert-NoStartupChanges
+    Assert-BeforeShellReview 1
+    Select-NativeComboItem 'Dotfiles shell' 'Bash' -Close
+    $null = Wait-Until 'manually choosing Bash clears the Fish suggestion' {
+        $review = Find-Element $reviewBash $button
+        $review -and $review.Current.IsEnabled -and !(Find-Element $suggestion $text)
+    }
+    Assert-BeforeShellReview 1
 
     Invoke-SetupButton $reviewBash
     $bundle = Wait-Until 'Bash review prepares the local starter' {

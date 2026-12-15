@@ -222,6 +222,8 @@ jobs:
           fi
       - name: Exercise directory reporting in interactive shells
         run: python3 tests/shell-directory.py
+      - name: Check login shell detection against simulated Linux accounts
+        run: python3 tests/login-shell.py
       - name: Exercise SSH dotfiles and managed tool PATH in Fish
         run: python3 tests/fish-dotfiles.py
       - name: Exercise Fish 4 native and fallback prompt marking

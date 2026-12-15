@@ -16,6 +16,7 @@ pub(super) mod account;
 mod bundle;
 mod connected;
 pub(super) use connected::ConnectedReview;
+mod login_shell;
 mod review;
 mod rollout;
 mod starter;
@@ -90,6 +91,8 @@ pub enum Starter {
 #[derive(Clone)]
 pub enum Action {
     RevealSetup(ToolPane),
+    CheckShell(ToolPane),
+    ShellChecked(Arc<()>, ToolPane, Result<Option<DotfileShell>, ()>),
     Prepare(DotfileShell, Starter),
     Prepared(Arc<()>, Starter, Result<(String, String), String>),
     UseAccount(account::Account),
@@ -122,6 +125,7 @@ pub(super) struct Editor {
     fish_config_dir: String,
     shell: DotfileShell,
     approved: Option<Box<DotfileSync>>,
+    login_shell: login_shell::Hint,
     pin_version: bool,
     snapshot_version: Option<String>,
     // Only the built-in action asks for an additive installation. Browsing
@@ -232,6 +236,7 @@ impl Editor {
     }
 
     fn reset_bundle_review(&mut self) {
+        self.login_shell = Default::default();
         self.review_after_lookup = None;
         self.snapshot_version = None;
         self.integration = false;
@@ -310,6 +315,7 @@ impl Editor {
 
     fn can_compose(&self) -> bool {
         self.browsing.is_none()
+            && !self.login_shell.pending()
             && self.checking.is_none()
             && self.lookup.is_none()
             && !self.preview.loading()
@@ -410,6 +416,9 @@ impl Editor {
                                 .content(format!("Set up {} integration", self.shell.label()))
                         } else { View::empty() },
                     )),
+                    if starter && one_time {
+                        self.login_shell.view(id, review_target, can_compose, ctx)
+                    } else { View::empty() },
                     if starter {
                         TextBlock::new().text(if self.checking.is_some() {
                             "Preparing the local shell integration…"
@@ -811,6 +820,12 @@ impl TerminalApp {
         {
             return;
         }
+        if let Action::CheckShell(target) = action {
+            return self.check_login_shell(id, target, ctx);
+        }
+        if let Action::ShellChecked(ticket, target, result) = action {
+            return self.login_shell_checked(id, target, &ticket, result);
+        }
         if let Action::ReviewConnected(target) = action {
             return self.start_connected_review(id, target, ctx);
         }
@@ -867,6 +882,8 @@ impl TerminalApp {
                 }
             }
             Action::Rollout(_)
+            | Action::CheckShell(_)
+            | Action::ShellChecked(..)
             | Action::UseAccount(_)
             | Action::Resolved(..)
             | Action::ReviewConnected(_) => {
@@ -1108,6 +1125,7 @@ impl TerminalApp {
             Action::Expand(expanded) => {
                 draft.dotfiles.expanded = expanded;
                 if !expanded {
+                    draft.dotfiles.login_shell = Default::default();
                     draft.dotfiles.review_after_lookup = None;
                     if draft.one_time_setup() {
                         draft.dotfiles.checking = None;
@@ -1125,6 +1143,7 @@ impl TerminalApp {
                 };
                 if *target != text {
                     *target = text;
+                    editor.login_shell = Default::default();
                     editor.review_after_lookup = None;
                     if editor
                         .issue

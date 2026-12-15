@@ -2812,6 +2812,11 @@ async fn history_shell_setup(script: &str) {
     let mut expected = DotfileBundle::shell_integration(shell).unwrap();
     let starter = expected.content_version(shell).unwrap();
     if review_tools {
+        fs::write(
+            remote.path().join("login-shell-response"),
+            b"w11term-login-shell-v1\tfish\n",
+        )
+        .unwrap();
         super::utilities::probe_response(remote.path(), "aarch64", "/", "/usr/bin");
         // An active version exists but its startup hooks are missing. The
         // starter must keep both fragments and propose the missing hooks.
@@ -2856,11 +2861,11 @@ async fn history_shell_setup(script: &str) {
     }
     drive_mixed_gui(script, &ssh, state.path());
     assert_eq!(accepted.load(Ordering::Relaxed), 1, "unexpected SSH login");
-    let probes = usize::from(review_tools);
+    let probes = if review_tools { 2 } else { 0 };
     assert_eq!(
         opens.load(Ordering::Relaxed),
         3 + probes,
-        "two shells, one shared SFTP channel and only the requested tool probe"
+        "two shells, one shared SFTP channel and only the requested login shell and tool checks"
     );
     let trace = fs::read_to_string(channels).unwrap();
     assert_eq!(trace.matches("exec ").count(), probes);

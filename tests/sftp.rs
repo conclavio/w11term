@@ -3660,6 +3660,18 @@ impl server::Handler for Peer {
             s.close(c)?;
             return Ok(());
         }
+        #[cfg(feature = "ui-smoke")]
+        if command.starts_with(b"/bin/sh -c '# w11term-login-shell-v1\n")
+            && command.ends_with(b"' w11term-login-shell")
+            && let Ok(response) = fs::read(self.root.join("login-shell-response"))
+        {
+            s.channel_success(c)?;
+            s.data(c, response)?;
+            s.exit_status_request(c, 0)?;
+            s.eof(c)?;
+            s.close(c)?;
+            return Ok(());
+        }
         if command.starts_with(b"/bin/sh -c 'exec 9<")
             && self.root.join("utility-probe-response").is_file()
         {
