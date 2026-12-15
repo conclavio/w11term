@@ -3,6 +3,7 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
 . (Join-Path $PSScriptRoot 'support/ssh-log-follow.ps1')
+. (Join-Path $PSScriptRoot 'support/profile-controls.ps1')
 Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
 $env:W11TERM_HEALTH_PICKER_SMOKE_DIR = $State
 $env:W11TERM_EXPORT_SMOKE_DIR = $State
@@ -24,13 +25,17 @@ $range = "From $start${dot}Before $end"
 
 function Click-Comparison([string]$Name, [switch]$Link) {
     $kind = if ($Link) { [System.Windows.Automation.ControlType]::Hyperlink } else { $button }
-    $scroll = @{ scroll = $null }
-    Invoke-Button (Wait-Until "enabled '$Name'" {
+    try {
+        $null = Wait-ProfileControl $Name $kind -Invoke
+    } catch {
+        $failure = $_
         $item = Find-Element $Name $kind
-        if (!$item -or !$item.Current.IsEnabled) { return }
-        if ($item.Current.IsOffscreen) { Move-NativeControlIntoView $item $scroll }
-        else { $item }
-    })
+        if ($item) {
+            $scroll = Find-NativeVerticalScroll $item
+            throw "$failure. Button enabled=$($item.Current.IsEnabled) offscreen=$($item.Current.IsOffscreen) bounds=$($item.Current.BoundingRectangle) scroll=$($scroll.Current.VerticalScrollPercent), viewport=$($scroll.Current.VerticalViewSize)"
+        }
+        throw
+    }
 }
 
 function Wait-Comparison {

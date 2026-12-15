@@ -1462,6 +1462,12 @@ impl Engine {
         .context("SFTP subsystem request timed out")??;
         let mut raw = RawSftpSession::new(session.into_stream());
         let version = raw.init().await.context("initializing SFTP")?;
+        // The two-pane UI test deliberately withholds the first pane's READ
+        // reply while a second login and native folder picker complete.
+        #[cfg(feature = "ui-smoke")]
+        if std::env::var_os("W11TERM_TEST_HOLD_SFTP_READ").is_some() {
+            raw.set_timeout(90);
+        }
         ensure!(
             version.version == 3,
             "unsupported SFTP version {} (requires v3)",
