@@ -19,8 +19,10 @@ fn native_webui_models_use_only_the_selected_connection_and_reviewed_messages() 
 
 fn serve(listener: TcpListener, root: &Path) {
     listener.set_nonblocking(true).unwrap();
-    let deadline = std::time::Instant::now() + Duration::from_secs(90);
     for step in 0_usize..=5 {
+        // Bound inactivity between approvals. This includes several full
+        // WinUI form changes and should not charge later steps for startup.
+        let deadline = std::time::Instant::now() + Duration::from_secs(90);
         let index = step.saturating_sub(1);
         let mut client = loop {
             match listener.accept() {

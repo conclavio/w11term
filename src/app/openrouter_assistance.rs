@@ -19,6 +19,7 @@ mod command;
 mod context;
 mod cpu;
 pub(super) mod cpu_comparison;
+mod direct;
 mod find;
 mod health_interval;
 mod library;
@@ -152,6 +153,7 @@ pub enum Action {
     RemoveKey(TabId),
     Model(TabId, String),
     WebModel(TabId, openrouter::webui::Server, String),
+    Direct(TabId, direct::Action),
     UseRouter(TabId),
     Zdr(TabId, bool),
     SaveSettings(TabId),
@@ -177,6 +179,7 @@ pub enum Action {
 }
 
 pub enum Outcome {
+    Direct(direct::Outcome),
     Inserted(suggestion::Target, bool),
     WebUi(webui::Change),
     Library(library::Change),
@@ -535,6 +538,7 @@ pub(super) struct PageState {
     source_tab: Option<TabId>,
     prefs: Preferences,
     web_model: Option<Box<provider::WebModel>>,
+    direct: direct::State,
     model_picker: Option<ModelPicker>,
     key: Zeroizing<String>,
     saved_key: bool,
@@ -1627,6 +1631,7 @@ impl TerminalApp {
             | Action::Opinion(id, _)
             | Action::Library(id, _)
             | Action::WebUi(id, _)
+            | Action::Direct(id, _)
             | Action::Question(id, ..)
             | Action::CommandLine(id, ..)
             | Action::DismissReviewed(id, ..)
@@ -1673,6 +1678,7 @@ impl TerminalApp {
                 | Action::DismissReviewed(..)
                 | Action::Library(..)
                 | Action::WebUi(..)
+                | Action::Direct(..)
                 | Action::CopyCode(..)
                 | Action::Copy(_)
                 | Action::Recent(..)
@@ -1721,6 +1727,7 @@ impl TerminalApp {
             _ if page.suggestion.is_some() => (),
             Action::Catalog(_, owner, server, change)
                 if page.server() == server.as_ref()
+                    && !page.direct.editing()
                     && page.web_model.as_ref().is_none_or(|active| active.current)
                     && page.pending.is_none()
                     && page.picker.is_none()
@@ -1728,7 +1735,9 @@ impl TerminalApp {
                     && matches!(page.library, library::Panel::Closed) =>
             {
                 if let Some(preferred) = page.catalog_change(owner, change) {
-                    let status = if server.is_some() {
+                    let status = if server.as_ref().is_some_and(|s| s.is_openai()) {
+                        "Fetching the OpenAI model catalog…"
+                    } else if server.is_some() {
                         "Fetching the Open WebUI model catalog…"
                     } else {
                         "Fetching the OpenRouter model catalog…"
@@ -1774,12 +1783,13 @@ impl TerminalApp {
                 page.context_action(change)
             }
             _ if page.picker.is_some() => (),
-            Action::WebUi(_, action) => page.web_action(id, action, ctx),
+            Action::WebUi(_, action) if !page.direct.editing() => page.web_action(id, action, ctx),
             _ if page.web.is_some() => (),
             Action::Library(_, change) if page.pending.is_none() => {
                 page.library_action(id, change, ctx)
             }
             _ if !matches!(page.library, library::Panel::Closed) => (),
+            Action::Direct(_, action) => page.direct_action(id, action, ctx),
             Action::Expand(_, sequence, section, open) if sequence == page.sequence => {
                 if open {
                     page.expanded.insert(section);
@@ -1806,7 +1816,9 @@ impl TerminalApp {
                     cancel.store(true, Ordering::Release);
                     page.pending = None;
                     page.status = Some(
-                        if page.web_model.is_some() {
+                        if page.is_direct() {
+                            "Stopped waiting for the OpenAI endpoint."
+                        } else if page.web_model.is_some() {
                             "Stopped waiting for Open WebUI."
                         } else {
                             "Stopped waiting for OpenRouter."
@@ -2091,6 +2103,7 @@ impl PageState {
             }
             Ok(Outcome::Library(change)) => self.finish_library(change),
             Ok(Outcome::WebUi(change)) => self.finish_web(change),
+            Ok(Outcome::Direct(change)) => self.direct_outcome(change),
             Ok(Outcome::Prepared {
                 preferences,
                 saved_key,
@@ -2129,11 +2142,7 @@ impl PageState {
             Ok(Outcome::SettingsSaved) => self.status = Some("OpenRouter settings saved".into()),
             Ok(Outcome::Models(catalog)) => {
                 let count = catalog.models.len();
-                let provider = if self.web_model.is_some() {
-                    "Open WebUI"
-                } else {
-                    "OpenRouter"
-                };
+                let provider = self.server().map_or("OpenRouter", |s| s.provider());
                 self.status = Some(if catalog.shortened {
                     format!("Showing {count} {provider} models. Enter any other model ID manually.")
                 } else {
@@ -2202,16 +2211,19 @@ impl PageState {
     fn set_settings_visible(&mut self, visible: bool) {
         if !visible {
             self.key = Zeroizing::default();
+            self.direct = direct::State::default();
         }
         self.show_settings = visible;
     }
 
     fn apply(&mut self, id: TabId, action: Action, ctx: &ComponentContext<TerminalApp>) {
         match action {
-            Action::Key(_, value) if self.web_model.is_none() && self.show_settings => {
+            Action::Key(_, value)
+                if self.web_model.is_none() && self.show_settings && !self.direct.editing() =>
+            {
                 self.key = value
             }
-            Action::SaveKey(_) if self.web_model.is_none() => {
+            Action::SaveKey(_) if self.web_model.is_none() && !self.direct.editing() => {
                 let key = std::mem::take(&mut self.key);
                 self.review = None;
                 let (ticket, _) = self.begin("Protecting the OpenRouter key with Windows…", false);
@@ -2220,7 +2232,7 @@ impl PageState {
                     Ok(Outcome::Key(true))
                 });
             }
-            Action::RemoveKey(_) if self.web_model.is_none() => {
+            Action::RemoveKey(_) if self.web_model.is_none() && !self.direct.editing() => {
                 self.key = Zeroizing::default();
                 self.review = None;
                 let (ticket, _) = self.begin("Removing the saved OpenRouter key…", false);
@@ -2229,12 +2241,14 @@ impl PageState {
                     Ok(Outcome::Key(false))
                 });
             }
-            Action::UseRouter(_) if self.web_model.is_some() && self.show_settings => {
+            Action::UseRouter(_)
+                if self.web_model.is_some() && self.show_settings && !self.direct.editing() =>
+            {
                 self.web_model = None;
                 self.review = None;
                 self.status = None;
             }
-            Action::WebModel(_, server, model) => {
+            Action::WebModel(_, server, model) if !self.direct.editing() => {
                 if let Some(active) = &mut self.web_model
                     && active.server == server
                     && active.model != model
@@ -2244,14 +2258,18 @@ impl PageState {
                     self.review = None;
                 }
             }
-            Action::Model(_, model) if self.web_model.is_none() => self.set_model(model),
+            Action::Model(_, model) if self.web_model.is_none() && !self.direct.editing() => {
+                self.set_model(model)
+            }
             Action::Zdr(_, require)
-                if self.web_model.is_none() && self.prefs.require_zdr != require =>
+                if self.web_model.is_none()
+                    && !self.direct.editing()
+                    && self.prefs.require_zdr != require =>
             {
                 self.review = None;
                 self.prefs.require_zdr = require;
             }
-            Action::SaveSettings(_) if self.web_model.is_none() => {
+            Action::SaveSettings(_) if self.web_model.is_none() && !self.direct.editing() => {
                 let prefs = self.prefs.clone();
                 let (ticket, _) = self.begin("Saving OpenRouter settings…", false);
                 run(ctx, id, ticket, move |_| {
@@ -2314,7 +2332,9 @@ impl PageState {
             {
                 self.redact(edit)
             }
-            Action::Review(_) | Action::ReviewSuggested(..) if !self.redaction_pending() => {
+            Action::Review(_) | Action::ReviewSuggested(..)
+                if !self.redaction_pending() && !self.direct.editing() =>
+            {
                 if let Action::ReviewSuggested(_, sequence, turns, suggested) = action
                     && !self.draft_suggested(sequence, turns, suggested)
                 {
@@ -2406,6 +2426,18 @@ impl PageState {
         }
     }
 
+    fn is_direct(&self) -> bool {
+        self.server().is_some_and(|server| server.is_openai())
+    }
+
+    fn assistance_title(&self) -> &'static str {
+        match self.server() {
+            Some(s) if s.is_openai() => "OpenAI assistance",
+            Some(_) => "Open WebUI assistance",
+            None => LABEL,
+        }
+    }
+
     fn settings_fields(
         &self,
         id: TabId,
@@ -2414,6 +2446,9 @@ impl PageState {
         fields: &mut Vec<KeyedView>,
     ) {
         let button = panel_button(id, ctx);
+        if self.direct_fields(id, ctx, idle, fields) {
+            return;
+        }
         if self.web_model.is_some() {
             return self.web_model_fields(id, ctx, idle, fields);
         }
@@ -2425,7 +2460,7 @@ impl PageState {
                     if self.saved_key {
                         "OpenRouter API key is stored with Windows protection"
                     } else {
-                        "Save an OpenRouter key or choose Use Open WebUI for this tab."
+                        "Save an OpenRouter key or choose OpenAI or Open WebUI for this tab."
                     },
                 ),
                 KeyedView::new(
@@ -2518,6 +2553,11 @@ impl PageState {
             Some(active) if !active.current => {
                 "Choose a current connection before sharing quoted conversation text.".into()
             }
+            Some(active) if active.server.is_openai() => format!(
+                "Review quoted conversation text before sharing with {} · {}",
+                active.server.provider(),
+                active.server.address
+            ),
             Some(active) => format!(
                 "Review quoted conversation text before sharing with Open WebUI · {}",
                 approval_text_preview(&active.server.name, 64)
@@ -2766,7 +2806,9 @@ impl PageState {
             fields.push(KeyedView::new(
                 format!("evidence-{sequence}"),
                 TextBox::new()
-                    .automation_name(if self.web_model.is_some() {
+                    .automation_name(if self.is_direct() {
+                        "OpenAI request preview"
+                    } else if self.web_model.is_some() {
                         "Open WebUI request preview"
                     } else {
                         "OpenRouter request preview"
@@ -3029,6 +3071,7 @@ impl PageState {
                         .is_some_and(|text| !text.trim().is_empty())))
             && !pending
             && warning.is_none()
+            && !self.direct.editing()
             && self
                 .web_model
                 .as_ref()
@@ -3057,7 +3100,9 @@ impl PageState {
                             .content(question.label)
                     } else {
                         button(
-                            if self.turns.is_empty() && self.web_model.is_some() {
+                            if self.turns.is_empty() && self.is_direct() {
+                                "Review OpenAI request"
+                            } else if self.turns.is_empty() && self.web_model.is_some() {
                                 "Review Open WebUI request"
                             } else if self.turns.is_empty() {
                                 "Review OpenRouter request"
@@ -3101,7 +3146,9 @@ impl PageState {
                 line("review-model", format!("Model {}", review.model())),
                 line(
                     "review-privacy",
-                    if review.web_server().is_some() {
+                    if review.web_server().is_some_and(|s| s.is_openai()) {
+                        "Direct API request · The destination controls retention. OpenRouter routing and privacy settings do not apply."
+                    } else if review.web_server().is_some() {
                         "Open WebUI · The server controls routing, filters and retention. OpenRouter privacy settings do not apply."
                     } else if review.require_zdr() {
                         "Zero Data Retention required · Provider data collection denied"
@@ -3165,7 +3212,7 @@ impl PageState {
                 ));
             }
             fields.extend(self.addresses.view(id, ctx, review, idle));
-            let send_label = if review.web_server().is_some() {
+            let send_label = if review.web_server().is_some_and(|s| !s.is_openai()) {
                 "Send to Open WebUI"
             } else {
                 "Send reviewed request"
@@ -3187,11 +3234,7 @@ impl PageState {
 
     fn heading(&self, id: TabId, app: &TerminalApp, ctx: &ViewContext<TerminalApp>) -> View {
         let heading = TextBlock::new()
-            .text(if self.web_model.is_some() {
-                "Open WebUI assistance"
-            } else {
-                LABEL
-            })
+            .text(self.assistance_title())
             .font_size(22.0)
             .vertical_alignment(VerticalAlignment::Center);
         let with_source = |heading: TextBlock, source: View| {
@@ -3340,11 +3383,7 @@ impl PageState {
                     .spacing(12.0)
                     .children((
                         TextBlock::new()
-                            .text(if self.web_model.is_some() {
-                                "Open WebUI assistance"
-                            } else {
-                                LABEL
-                            })
+                            .text(self.assistance_title())
                             .font_size(22.0),
                         StackPanel::new()
                             .orientation(Orientation::Horizontal)

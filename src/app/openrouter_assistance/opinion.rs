@@ -213,7 +213,9 @@ impl Panel {
                     .automation_name("Second opinion model ID")
                     .is_enabled(idle)
                     .text(&self.model)
-                    .placeholder_text(if page.web_model.is_some() {
+                    .placeholder_text(if page.is_direct() {
+                        "OpenAI model ID"
+                    } else if page.web_model.is_some() {
                         "Open WebUI model ID"
                     } else {
                         "provider/model"
@@ -224,7 +226,10 @@ impl Panel {
             ),
         ];
         if let Some(server) = page.server() {
-            fields.push(line("provider", format!("Open WebUI · {}", server.address)));
+            fields.push(line(
+                "provider",
+                format!("{} · {}", server.provider(), server.address),
+            ));
         }
         page.catalog_fields(id, ctx, &mut fields);
         fields.push(KeyedView::new(

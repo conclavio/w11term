@@ -77,7 +77,14 @@ function Wait-AnalysisWindow {
         } catch [System.Windows.Automation.ElementNotAvailableException] {
             return $false
         }
-        [FixtureMessages]::HasForegroundInput($window)
+        if ([FixtureMessages]::HasForegroundInput($window)) { return $true }
+        # A private test desktop can have no system foreground window. The
+        # fixture posts to its own HWND, so verify this input queue directly.
+        if ([FixtureMessages]::GetForegroundWindow() -eq [IntPtr]::Zero) {
+            $focused = [FixtureMessages]::FocusedWindow($window, $app.Id)
+            return $focused -ne [IntPtr]::Zero -and [FixtureMessages]::WindowRoot($focused) -eq $window
+        }
+        $false
     }
     return $window
 }

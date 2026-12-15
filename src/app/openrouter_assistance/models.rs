@@ -66,6 +66,7 @@ impl PageState {
         let refresh_server = server.clone();
         let filter_server = server.clone();
         let web = server.is_some();
+        let direct = self.is_direct();
         fields.push(KeyedView::new(
             "catalog",
             Button::new()
@@ -78,7 +79,9 @@ impl PageState {
                         Change::Refresh,
                     ))
                 }))
-                .content(if web {
+                .content(if direct {
+                    "Refresh OpenAI models"
+                } else if web {
                     "Refresh Open WebUI models"
                 } else {
                     "Refresh model catalog"
@@ -93,7 +96,9 @@ impl PageState {
                 .columns([GridLength::STAR, GridLength::Auto])
                 .children((
                     TextBox::new()
-                        .automation_name(if web {
+                        .automation_name(if direct {
+                            "Filter OpenAI models"
+                        } else if web {
                             "Filter Open WebUI models"
                         } else {
                             "Filter OpenRouter models"
@@ -126,7 +131,9 @@ impl PageState {
             picker
                 .control
                 .clone()
-                .automation_name(if web {
+                .automation_name(if direct {
+                    "OpenAI model catalog"
+                } else if web {
                     "Open WebUI model catalog"
                 } else {
                     "OpenRouter model catalog"

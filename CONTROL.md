@@ -4698,7 +4698,7 @@ Exit `2` means at least one verified pair exceeded a limit. Otherwise, exit `1` 
 
 ### Review terminal text with OpenRouter
 
-OpenRouter is the default for a new analysis tab. You can also [choose an Open WebUI model](#ask-an-open-webui-model) without an OpenRouter key. Check the destination before sending any reviewed material.
+OpenRouter is the default for a new analysis tab. You can also [use OpenAI directly](#use-openai-directly) or [choose an Open WebUI model](#ask-an-open-webui-model) without an OpenRouter key. Check the destination before sending any reviewed material.
 
 Open **Settings → OpenRouter assistance** to save an API key protected by Windows and enter a model ID. **Refresh model catalog** fetches the public model list and offers up to 512 distinct text models. Filter the downloaded list locally by name or ID using the command palette’s fuzzy search syntax. For example, `^provider/ !small` excludes small variants. Filtering leaves the chosen model and current review unchanged until you select a different model. The picker keeps the configured model when it appears in the catalog, and you can enter any valid model ID in **Model ID**. **Save OpenRouter settings** remembers the model and routing preference. Zero Data Retention routing is required by default, and each request asks OpenRouter to exclude providers that collect data. [OpenRouter routing and data collection](https://openrouter.ai/docs/guides/routing/provider-selection) · [Zero Data Retention](https://openrouter.ai/docs/guides/features/zdr)
 
@@ -5013,6 +5013,14 @@ To compare with earlier work, open **Saved analyses** from a terminal draft or a
 For a long saved input, attachment or answer, enable **Search transcript text** and open the result with **Preview**. Choose **Quote matching lines** beside the matching passage. This attaches the match and up to two surrounding lines on each side, even if the phrase is beyond the first 16 KiB. Each side is limited to 1,536 bytes. The editable excerpt identifies its original lines and marks earlier or later omissions. The option appears only when it would shorten the item. A match in a question is for navigation only. Review and redact the excerpt before sending.
 
 w11term encrypts the names and transcripts together using Windows user protection (DPAPI). The file defaults to `%LOCALAPPDATA%\w11term\openrouter-analyses.dpapi`. Keep up to 32 copies within 8 MiB of serialized data. The trash button asks before deleting a saved copy. Deletion leaves open conversations and recent analyses in memory.
+
+### Use OpenAI directly
+
+Choose **Model settings → Use OpenAI**. Leave the API base at `https://api.openai.com/v1` for OpenAI or enter a trusted compatible server's API base, including its version path. A full URL ending in `/chat/completions` also works. HTTPS is required except for `http://127.0.0.1`. Enter the API key for that endpoint and choose **Save and use OpenAI**. You can enter a model ID here or choose **Refresh OpenAI models** after saving. Choose a text model that supports [Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create). The [models endpoint](https://developers.openai.com/api/reference/resources/models/methods/list) can also list models that serve other purposes.
+
+**Use OpenRouter** switches back for this analysis. **Use OpenAI** reloads your last direct connection. Each switch preserves the draft and clears its approval. Check the exact URL, model and messages before sending. Follow-ups can include replies from a different provider. Use **Choose replies…** to limit the history. The direct request uses `store: false` and a 4,096-token completion limit. The destination's retention rules apply. OpenRouter routing preferences stay with OpenRouter.
+
+**Edit OpenAI connection** lets you change the endpoint or replace the key. An unchanged URL can keep its saved key. Changing the URL clears the key field and requires a new entry. Windows protects this connection in its own `openai.dpapi` file. **Forget OpenAI connection** removes only that connection. An old conversation cannot silently send to a replacement endpoint.
 
 ### Ask an Open WebUI model
 

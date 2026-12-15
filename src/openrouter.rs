@@ -868,9 +868,14 @@ impl Review {
         let mut body = serde_json::json!({
             "model": self.preferences.model,
             "stream": true,
-            "max_tokens": 4096,
             "messages": messages
         });
+        if self.web_server().is_some_and(webui::Server::is_openai) {
+            body["max_completion_tokens"] = 4096.into();
+            body["store"] = false.into();
+        } else {
+            body["max_tokens"] = 4096.into();
+        }
         if self.web.is_none() {
             body["provider"] = serde_json::json!({ "data_collection": "deny", "zdr": self.preferences.require_zdr });
         }
@@ -890,7 +895,7 @@ impl Review {
         if let Some(web) = &self.web {
             let mut reply = web.submit(&self.body()?, cancelled, preview)?;
             // Record the chosen model without saving the private server address.
-            reply.model = Some(format!("Open WebUI · {}", self.model()));
+            reply.model = Some(format!("{} · {}", web.server.provider(), self.model()));
             return Ok(reply);
         }
         ensure!(!cancelled(), "OpenRouter request cancelled");

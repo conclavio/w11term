@@ -258,9 +258,9 @@ impl PageState {
                 self.sync_preference(&profile);
                 if self.server() == Some(&profile.server) {
                     self.status = Some(if let Some(model) = &profile.preferred {
-                        format!("Preferred Open WebUI model · {model}")
+                        format!("Preferred {} model · {model}", profile.server.provider())
                     } else {
-                        "Cleared the preferred Open WebUI model".into()
+                        format!("Cleared the preferred {} model", profile.server.provider())
                     });
                 }
             }
@@ -380,7 +380,7 @@ impl PageState {
             return;
         }
         let choose_provider = matches!(action, Action::ChooseProvider)
-            && self.web_model.is_none()
+            && self.server().is_none_or(|s| s.is_openai())
             && self.show_settings
             && matches!(self.library, library::Panel::Closed);
         if (choose_provider || matches!(action, Action::Start)) && self.web.is_none() && self.loaded

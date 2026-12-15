@@ -43,9 +43,14 @@ pub fn models(
     preferred: &str,
     cancelled: impl Fn() -> bool,
 ) -> Result<ModelCatalog> {
-    let (base, headers) = connection::credentials(server)?;
+    let (base, headers) = connection::model_credentials(server, false)?;
+    let path = if server.is_openai() {
+        "models"
+    } else {
+        "api/models"
+    };
     let (status, bytes) = crate::https::request(
-        &base.join("api/models")?,
+        &base.join(path)?,
         crate::https::Request::Json {
             headers: &headers,
             body: None,
@@ -53,8 +58,17 @@ pub fn models(
         4 * 1024 * 1024,
         cancelled,
     )?;
-    completions::check_status(status)?;
-    parse(&bytes, preferred)
+    completions::model_status(status, server.provider())?;
+    parse(&bytes, preferred).map_err(|error| {
+        if server.is_openai() {
+            anyhow::anyhow!(
+                "Could not read the {} model list. Enter the model ID manually.",
+                server.provider()
+            )
+        } else {
+            error
+        }
+    })
 }
 
 fn parse(bytes: &[u8], preferred: &str) -> Result<ModelCatalog> {

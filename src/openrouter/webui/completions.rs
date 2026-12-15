@@ -19,12 +19,21 @@ pub fn valid_model(id: &str) -> bool {
 }
 
 impl Target {
+    fn endpoint(server: &Server) -> &'static str {
+        if server.is_openai() {
+            "chat/completions"
+        } else {
+            "api/chat/completions"
+        }
+    }
+
     pub fn new(server: Server, model: &str) -> Result<Self> {
         ensure!(
             valid_model(model),
-            "Enter an Open WebUI model ID, for example llama3.2:latest"
+            "Enter a valid {} model ID",
+            server.provider()
         );
-        let url = Url::parse(&server.address)?.join("api/chat/completions")?;
+        let url = connection::base(&server.address)?.join(Self::endpoint(&server))?;
         Ok(Self { server, url })
     }
 
@@ -34,16 +43,21 @@ impl Target {
         cancelled: impl Fn() -> bool,
         mut preview: impl FnMut(&str),
     ) -> Result<Reply> {
-        ensure!(!cancelled(), "Open WebUI request cancelled");
-        let (base, mut headers) = connection::credentials_for(&self.server, true)?;
+        let provider = self.server.provider();
+        ensure!(!cancelled(), "{provider} request cancelled");
+        let (base, mut headers) = connection::model_credentials(&self.server, true)?;
         ensure!(
-            base.join("api/chat/completions")? == self.url,
-            "Review the Open WebUI destination again"
+            base.join(Self::endpoint(&self.server))? == self.url,
+            "Review the {provider} destination again"
         );
         headers.extend("Content-Type: application/json\r\n".encode_utf16());
-        let mut response = stream::Response::webui();
+        let mut response = if self.server.is_openai() {
+            stream::Response::default()
+        } else {
+            stream::Response::webui()
+        };
         let invalid =
-            |_| anyhow::anyhow!("Open WebUI returned an invalid or incomplete text reply");
+            |_| anyhow::anyhow!("{provider} returned an invalid or incomplete text reply");
         let (status, _) = crate::https::request_into(
             &self.url,
             crate::https::Request::EventStream {
@@ -55,18 +69,20 @@ impl Target {
             &cancelled,
             |bytes| response.push(bytes, &mut preview).map_err(invalid),
         )?;
-        check_status(status)?;
-        ensure!(!cancelled(), "Open WebUI request cancelled");
+        model_status(status, provider)?;
+        ensure!(!cancelled(), "{provider} request cancelled");
         response.finish().map_err(invalid)
     }
 }
 
-pub(crate) fn check_status(status: u32) -> Result<()> {
+pub(super) fn model_status(status: u32, provider: &str) -> Result<()> {
     match status {
         200 => Ok(()),
-        401 | 403 => bail!("Access denied. Check the Open WebUI API key and model permissions."),
-        300..=399 => bail!("Open WebUI redirected the request. Configure the final server URL."),
-        _ => bail!("Open WebUI returned HTTP {status}"),
+        401 | 403 => bail!("Access denied. Check the {provider} API key and model permissions."),
+        300..=399 => bail!("{provider} redirected the request. Configure the final server URL."),
+        404 => bail!("{provider} returned HTTP 404. Check the API URL and model ID."),
+        429 => bail!("{provider} returned HTTP 429. Check the rate limit or account quota."),
+        _ => bail!("{provider} returned HTTP {status}"),
     }
 }
 

@@ -35,7 +35,7 @@ impl Destination {
     pub(super) fn provider(&self) -> &'static str {
         match self {
             Self::Router(_) => "OpenRouter",
-            Self::Web(_) => "Open WebUI",
+            Self::Web(active) => active.server.provider(),
         }
     }
 
@@ -48,6 +48,8 @@ impl Destination {
 
     pub(super) fn restore(self, page: &mut PageState) {
         page.review = None;
+        page.direct = Default::default();
+        page.key = Zeroizing::default();
         match self {
             Self::Router(prefs) => {
                 page.web_model = None;
@@ -56,7 +58,6 @@ impl Destination {
                 page.prefs.require_zdr |= prefs.require_zdr;
             }
             Self::Web(mut saved) => {
-                page.key = Zeroizing::default();
                 if let Some(active) = &mut page.web_model
                     && active.server == saved.server
                 {
@@ -87,6 +88,7 @@ impl PageState {
         }
         self.review = None;
         self.key = Zeroizing::default();
+        self.direct = Default::default();
         self.web = None;
         self.library = library::Panel::Closed;
         self.show_settings = true;
@@ -111,15 +113,27 @@ impl PageState {
     }
 
     pub(super) fn check_server(&mut self, server: Option<&Server>) {
-        for link in std::iter::once(&mut self.created_chat)
-            .chain(self.recent.iter_mut().map(|entry| &mut entry.created_chat))
-        {
-            link.take_if(|chat| Some(chat.link.server()) != server);
+        self.check_connection(server.is_some_and(Server::is_openai), server);
+    }
+
+    pub(super) fn check_connection(&mut self, openai: bool, server: Option<&Server>) {
+        // Only Open WebUI has a chat history. Rotating the separate direct
+        // credential must leave those links and their approvals alone.
+        if !openai {
+            for link in std::iter::once(&mut self.created_chat)
+                .chain(self.recent.iter_mut().map(|entry| &mut entry.created_chat))
+            {
+                link.take_if(|chat| Some(chat.link.server()) != server);
+            }
         }
-        for active in self.web_selections() {
+        for active in self
+            .web_selections()
+            .filter(|m| m.server.is_openai() == openai)
+        {
             active.current = Some(&active.server) == server;
             if !active.current {
                 active.preferred = None;
+                active.picker = None;
             }
         }
         if self
@@ -142,9 +156,11 @@ impl PageState {
     }
 
     pub(super) fn can_submit(&self) -> bool {
-        self.web_model
-            .as_ref()
-            .map_or(self.saved_key, |active| active.current)
+        !self.direct.editing()
+            && self
+                .web_model
+                .as_ref()
+                .map_or(self.saved_key, |active| active.current)
     }
 
     pub(super) fn selected_model(&self) -> &str {
@@ -165,10 +181,10 @@ impl PageState {
     }
 
     pub(super) fn waiting_label(&self) -> &'static str {
-        if self.web_model.is_some() {
-            "Waiting for Open WebUI…"
-        } else {
-            "Waiting for OpenRouter…"
+        match self.server() {
+            Some(s) if s.is_openai() => "Waiting for the OpenAI endpoint…",
+            Some(_) => "Waiting for Open WebUI…",
+            None => "Waiting for OpenRouter…",
         }
     }
 
@@ -179,19 +195,24 @@ impl PageState {
         idle: bool,
     ) -> KeyedView {
         let button = panel_button(id, ctx);
-        let switch = if self.web_model.is_some() {
-            button("Use OpenRouter", idle, Action::UseRouter)
-        } else {
+        let router = || button("Use OpenRouter", idle, Action::UseRouter);
+        let web = || {
             button("Use Open WebUI", idle, |id| {
                 Action::WebUi(id, webui::Action::ChooseProvider)
             })
+        };
+        let api = || self.openai_button(id, ctx, idle);
+        let (first, second) = match self.server() {
+            Some(s) if s.is_openai() => (router(), web()),
+            Some(_) => (router(), api()),
+            None => (api(), web()),
         };
         KeyedView::new(
             "providers",
             StackPanel::new()
                 .orientation(Orientation::Horizontal)
                 .spacing(8.0)
-                .children((switch, webui::entry(id, idle, ctx))),
+                .children((first, second, webui::entry(id, idle, ctx))),
         )
     }
 
@@ -206,22 +227,32 @@ impl PageState {
             return;
         };
         let server = active.server.clone();
+        let direct = server.is_openai();
+        let provider = server.provider();
         fields.push(line(
             "web-target",
-            format!(
-                "Open WebUI · {} · {}",
-                approval_text_preview(&server.name, 64),
-                server.address
-            ),
+            if direct {
+                format!("{provider} · {}", server.address)
+            } else {
+                format!(
+                    "Open WebUI · {} · {}",
+                    approval_text_preview(&server.name, 64),
+                    server.address
+                )
+            },
         ));
         if !active.current {
-            fields.push(line("changed", "The connection changed. Choose a connection in Open WebUI history or switch to OpenRouter."));
+            fields.push(line("changed", if direct {
+                "This connection changed. Choose Use OpenAI to load the current connection."
+            } else {
+                "The connection changed. Choose a connection in Open WebUI history or switch to OpenRouter."
+            }));
         }
         if !self.show_settings {
             fields.push(line(
                 "web-model-label",
                 if active.model.is_empty() {
-                    "Enter an Open WebUI model ID in Model settings.".into()
+                    format!("Enter an {provider} model ID in Model settings.")
                 } else {
                     format!("Model {}", approval_text_preview(&active.model, 200))
                 },
@@ -229,19 +260,26 @@ impl PageState {
             return;
         }
         fields.push(self.provider_controls(id, ctx, idle));
+        if direct {
+            fields.push(self.openai_controls(id, ctx, idle, active));
+            if !active.current {
+                return;
+            }
+        }
         fields.push(line("route-info", "This tab uses the selected server until you switch back or close it. The server controls model routing, filters and retention. OpenRouter privacy settings do not apply."));
         let saved = active.preferred.as_ref() == Some(&active.model);
-        let name = if saved {
-            "Forget preferred Open WebUI model"
-        } else {
-            "Set as preferred Open WebUI model"
+        let name = match (direct, saved) {
+            (true, true) => "Forget preferred OpenAI model",
+            (true, false) => "Set as preferred OpenAI model",
+            (false, true) => "Forget preferred Open WebUI model",
+            (false, false) => "Set as preferred Open WebUI model",
         };
         let hint = if saved {
             name.to_owned()
         } else if let Some(previous) = &active.preferred {
             format!("Replace preferred model {previous} with this model")
         } else {
-            "Use this model when you choose this Open WebUI connection".into()
+            format!("Use this model when you choose this {provider} connection")
         };
         let expected = active.preferred.clone();
         let model = active.model.clone();
@@ -249,29 +287,38 @@ impl PageState {
         let restore = if let Some(preferred) = active.preferred.clone().filter(|_| !saved) {
             let target = server.clone();
             let hint = format!("Use {preferred}");
-            title_tools::button("Use preferred Open WebUI model")
-                .grid_column(2)
-                .is_enabled(idle && active.current)
-                .on_click(ctx.callback(move |_| {
-                    message(Action::WebModel(id, target.clone(), preferred.clone()))
-                }))
-                .content(
-                    FontIcon::new()
-                        .glyph("\u{e7a7}")
-                        .tooltip_with(title_tools::below(hint)),
-                )
+            title_tools::button(if direct {
+                "Use preferred OpenAI model"
+            } else {
+                "Use preferred Open WebUI model"
+            })
+            .grid_column(2)
+            .is_enabled(idle && active.current)
+            .on_click(ctx.callback(move |_| {
+                message(Action::WebModel(id, target.clone(), preferred.clone()))
+            }))
+            .content(
+                FontIcon::new()
+                    .glyph("\u{e7a7}")
+                    .tooltip_with(title_tools::below(hint)),
+            )
         } else {
             View::empty()
         };
+        let model_label = if direct {
+            "OpenAI model ID"
+        } else {
+            "Open WebUI model ID"
+        };
         fields.push(KeyedView::new(
-            "web-model",
+            if direct { "direct-model" } else { "web-model" },
             Grid::new()
                 .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
                 .column_spacing(4.0)
                 .children((
                     TextBox::new()
-                        .automation_name("Open WebUI model ID")
-                        .placeholder_text("Open WebUI model ID")
+                        .automation_name(model_label)
+                        .placeholder_text(model_label)
                         .text(&active.model)
                         .is_enabled(idle && active.current)
                         .on_text_changed(ctx.callback(move |model| {
