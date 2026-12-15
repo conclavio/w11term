@@ -22,6 +22,7 @@ pub enum Action {
     Apply,
     ApplyHooks,
     Applied(Arc<()>, Result<Applied, String>),
+    FreshShell(Arc<()>),
     History(history::Action),
     Close,
 }
@@ -196,6 +197,7 @@ enum Work {
 pub(super) struct Installer {
     target: ToolPane,
     draft: Option<Box<ConnectedReview>>,
+    fresh_shell: Option<Arc<()>>,
     account: String,
     profile: Option<String>,
     bundle: Option<PathBuf>,
@@ -246,6 +248,7 @@ impl Installer {
             account,
             profile,
             draft: None,
+            fresh_shell: None,
             bundle: settings.map(|settings| settings.bundle.clone()),
             shell: settings.map_or(DotfileShell::Bash, |settings| settings.shell),
             zdotdir: settings.and_then(|s| s.zdotdir.clone()).unwrap_or_default(),
@@ -269,6 +272,7 @@ impl Installer {
 
     fn begin(&mut self, work: Work) -> Arc<()> {
         let ticket = Arc::new(());
+        self.fresh_shell = None;
         self.pending = Some((ticket.clone(), work));
         self.status = None;
         ticket
@@ -467,6 +471,18 @@ impl Installer {
         }) {
             fields.push(detail("status", status));
         }
+        if let Some(ticket) = self.fresh_shell.clone().filter(|_| ready) {
+            fields.push(detail(
+                "fresh-shell-scope",
+                "Try the account’s default shell in a new tab on this SSH login. It skips profile sync and leaves your original pane open.".into(),
+            ));
+            footer.push(KeyedView::new(
+                "fresh-shell",
+                Button::new()
+                    .on_click(ctx.callback(move |_| message(Action::FreshShell(ticket.clone()))))
+                    .content("Open fresh SSH shell"),
+            ));
+        }
         footer.push(KeyedView::new(
             "back",
             button(
@@ -544,6 +560,7 @@ impl TerminalApp {
                     | Action::Previewed(..)
                     | Action::Apply
                     | Action::Applied(..)
+                    | Action::FreshShell(_)
                     | Action::Close
             )
         {
@@ -762,6 +779,9 @@ impl TerminalApp {
             Action::Applied(ticket, result) => {
                 let repairing = installer.finish(&ticket, Work::ApplyHooks);
                 if repairing || installer.finish(&ticket, Work::Apply) {
+                    if !repairing && installer.draft.is_some() && result.is_ok() {
+                        installer.fresh_shell = Some(ticket);
+                    }
                     installer.status = Some(match result {
                         Ok(applied) if repairing => match applied.changed_files.len() {
                             0 => "Startup hooks are already current".into(),
@@ -777,6 +797,24 @@ impl TerminalApp {
                         ),
                         Err(error) => error,
                     });
+                }
+            }
+            Action::FreshShell(ticket) if idle => {
+                if installer
+                    .fresh_shell
+                    .take_if(|offer| Arc::ptr_eq(offer, &ticket))
+                    .is_none()
+                {
+                    return;
+                }
+                match self.open_fresh_ssh_shell(target, ctx) {
+                    Ok(()) => self.command_reference.close(),
+                    Err(error) => {
+                        if let Some(installer) = &mut self.command_reference.dotfiles {
+                            installer.status = Some(error);
+                            installer.fresh_shell = Some(Arc::new(()));
+                        }
+                    }
                 }
             }
             Action::Close if !installer.applying() => {

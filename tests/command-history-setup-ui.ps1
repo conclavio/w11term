@@ -89,6 +89,7 @@ try {
     $window = Wait-InputWindow
     $remote = Wait-Until 'original SSH login' { Sessions | Where-Object ssh_transport_id -gt 0 }
     Wait-Text $remote.id 'history-ready'
+    Wait-Text $remote.id 'dotfiles-at-shell:absent'
     Run-Palette 'Explain visible pane with OpenRouter' -Enter
     $null = Wait-Until 'editable local analysis of the SSH viewport' {
         $field = Find-Element $preview $edit
@@ -199,7 +200,26 @@ try {
     $null = Wait-Until 'the explicit Apply updates the remote Bash hooks and managed bundle' {
         Find-Element "Dotfiles applied${dot}5 files changed"
     }
-    Invoke-VisibleButton 'Back to profile'
+    $version = [IO.File]::ReadAllText((Join-Path $peer '.config/w11term/dotfiles/bash-current')).Trim()
+    if ([IO.Path]::GetFileNameWithoutExtension($bundle) -cne "bash-$version") {
+        throw 'Apply did not activate the reviewed Bash version'
+    }
+    # The first shell reserved its deferred output before showing the prompt.
+    # Keep its gate closed and give the second shell independent, marker-free output.
+    [IO.File]::WriteAllText((Join-Path $peer 'copy-history.vt'), "fresh-shell-ready`r`n")
+    [IO.File]::WriteAllText((Join-Path $peer 'deferred-output.vt'), "fresh-shell-released`r`n")
+    Invoke-VisibleButton 'Open fresh SSH shell' -Scroll
+    $fresh = Wait-Until 'a new SSH tab is active and connected' {
+        $panes = @(Sessions)
+        $child = $panes | Where-Object active
+        if ($panes.Count -eq 2 -and $child.visible -and $child.id -ne $remote.id -and
+            $child.tab_id -ne $remote.tab_id -and $child.ssh_transport_id) { $child }
+    }
+    if ($fresh.ssh_transport_id -ne $remote.ssh_transport_id) { throw 'Fresh shell started another login' }
+    Wait-Text $fresh.id 'fresh-shell-ready'
+    Wait-Text $fresh.id "dotfiles-at-shell:$version"
+    Wait-Text $remote.id 'history-ready'
+    Select-Tab 'Edit palette-ssh'
     Wait-ShellDraft '/'
 
     Select-Tab $history
@@ -217,9 +237,12 @@ try {
     if ($listener.Pending()) { throw 'Local shell setup contacted the OpenRouter fixture' }
     if ([IO.File]::ReadAllText($profiles) -cne $original) { throw 'Shell setup wrote to the saved profiles' }
     $remaining = @(Sessions)
-    if ($remaining.Count -ne 1 -or $remaining[0].id -ne $remote.id -or
-        $remaining[0].ssh_transport_id -ne $remote.ssh_transport_id) {
-        throw 'Shell setup changed the original SSH session'
+    if ($remaining.Count -ne 2) { throw 'Expected the original and fresh SSH shells' }
+    foreach ($expected in $remote,$fresh) {
+        $pane = $remaining | Where-Object id -eq $expected.id
+        if (!$pane -or $pane.tab_id -ne $expected.tab_id -or $pane.ssh_transport_id -ne $remote.ssh_transport_id) {
+            throw "Shell setup changed SSH pane $($expected.id)"
+        }
     }
 } finally {
     try { if ($app) { Close-FixtureApp $app } } finally { $listener.Stop() }

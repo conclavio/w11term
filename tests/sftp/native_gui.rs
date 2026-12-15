@@ -2776,7 +2776,7 @@ async fn native_ssh_command_history_searches_and_copies_the_full_command() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "reviews and applies shell setup from empty SSH command history without saving the profile"]
+#[ignore = "reviews shell setup from command history and opens a fresh shell on the same SSH login"]
 async fn native_history_opens_shell_setup_for_the_connected_profile() {
     use w11term::sftp::{DotfileBundle, DotfileShell};
 
@@ -2789,6 +2789,9 @@ async fn native_history_opens_shell_setup_for_the_connected_profile() {
     let state = tempfile::tempdir().unwrap();
     let input = remote.path().join("keyboard-input.bin");
     fs::write(&input, []).unwrap();
+    fs::write(remote.path().join("dotfiles-shell-probe"), "bash").unwrap();
+    let channels = remote.path().join("session-channel-trace");
+    fs::write(&channels, []).unwrap();
     fs::write(
         state.path().join("fixture-root"),
         remote.path().to_str().unwrap(),
@@ -2809,9 +2812,10 @@ async fn native_history_opens_shell_setup_for_the_connected_profile() {
     assert_eq!(accepted.load(Ordering::Relaxed), 1, "unexpected SSH login");
     assert_eq!(
         opens.load(Ordering::Relaxed),
-        2,
-        "one shell and one SFTP channel for home lookup, reviews and apply"
+        3,
+        "two SSH shells and one SFTP channel for home lookup, reviews and apply"
     );
+    assert!(!fs::read_to_string(channels).unwrap().contains("exec "));
     assert!(fs::read(input).unwrap().is_empty());
     for path in [".bashrc", ".profile"] {
         let startup = fs::read_to_string(remote.path().join(path)).unwrap();

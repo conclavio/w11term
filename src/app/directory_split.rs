@@ -233,6 +233,47 @@ fn child_options(
     }
 }
 
+// A shell opened to try reviewed startup changes must not reinstall the
+// source profile's bundles. Copy the authenticated route and presentation
+// explicitly so new profile automation stays opt-in.
+fn fresh_shell_options(
+    connection: &SshOptions,
+    pane: &SshOptions,
+    color_scheme: ColorScheme,
+    player: &PlayerOptions,
+) -> SshOptions {
+    SshOptions {
+        host: connection.host.clone(),
+        user: connection.user.clone(),
+        port: connection.port,
+        connect_timeout_seconds: connection.connect_timeout_seconds,
+        keepalive: connection.keepalive,
+        authentication: connection.authentication.clone(),
+        agent_pipe: connection.agent_pipe.clone(),
+        host_key: connection.host_key.clone(),
+        host_key_alias: connection.host_key_alias.clone(),
+        proxy_jump: connection.proxy_jump.clone(),
+        terminal_type: pane.terminal_type.clone(),
+        scrollback_lines: pane.scrollback_lines,
+        color_scheme,
+        font_size: pane.font_size,
+        tab_color: pane.tab_color,
+        local_forwards: Vec::new(),
+        dotfiles: None,
+        tool_bundle: None,
+        group_prompt: None,
+        remote_starting_directory: String::new(),
+        durable: false,
+        player: PlayerOptions {
+            reconnect: false,
+            mute: player.mute,
+            bell: player.bell.clone(),
+            alternate_scroll: player.alternate_scroll,
+            ..Default::default()
+        },
+    }
+}
+
 fn local_directory(report: &str, computer: Option<&str>) -> Option<PathBuf> {
     // Reuse the SSH file-URI decoder for strict percent escapes and authority
     // matching. Build only a Windows drive-letter path, never a UNC/device path.
@@ -526,6 +567,57 @@ impl TerminalApp {
         };
         self.ssh_child(label, tab, connection, SshLaunch::OnConnection(directory))
             .context("Could not create the SSH shell.")
+    }
+
+    pub(super) fn open_fresh_ssh_shell(
+        &mut self,
+        target: command_reference::ToolPane,
+        ctx: &ComponentContext<Self>,
+    ) -> Result<(), String> {
+        if self.incoming.is_some()
+            || self.existing_destination_blocked()
+            || !self.can_open_window_dialog()
+        {
+            return Err("Finish the current window action before opening a fresh shell.".into());
+        }
+        // The active tab can be the profile editor. Only use the reviewed pane.
+        let changed = "The reviewed SSH connection changed. Review the startup files again.";
+        let id = self.tab_for_pane(target.pane).ok_or(changed)?;
+        let Page::Terminal(tab) = &self.tabs.get(id).ok_or(changed)?.page else {
+            return Err(changed.into());
+        };
+        let Source::Ssh(pane) = &tab.source else {
+            return Err(changed.into());
+        };
+        let (origin, connection) = tab.shared_ssh_login().ok_or(changed)?;
+        let frame = tab.session.frames.load();
+        if origin.pane != target.pane
+            || origin.generation != target.generation
+            || frame.connection_generation != target.generation
+            || frame.prompt.is_some()
+        {
+            return Err(changed.into());
+        }
+        if tab.read_only.get() || tab.device_busy || tab.files.awaiting_native_result() {
+            return Err("The reviewed SSH pane is read-only or busy.".into());
+        }
+        let options = fresh_shell_options(
+            connection.options(),
+            pane,
+            tab.color_scheme,
+            &tab.session.player.read().unwrap(),
+        );
+        let session = Session::start_ssh_on_connection(
+            options.clone(),
+            frame.size,
+            self.appearance.read().unwrap().pane_preferences(),
+            connection,
+        );
+        // Leave the tab unbound so it cannot acquire the profile's folder grants.
+        let source = Source::Ssh(options);
+        let child = live_tab_for_session(source_label(&source), source, session);
+        self.insert_tab(child, ctx);
+        Ok(())
     }
 
     pub(super) fn control_open_ssh_shell(
@@ -1223,6 +1315,43 @@ mod tests {
         assert_eq!(child.color_scheme, ColorScheme::OneHalfLight);
         assert_eq!(child.local_forwards, pane.local_forwards);
         assert_eq!(child.player, player);
+    }
+
+    #[test]
+    fn fresh_shell_keeps_the_login_and_terminal_without_profile_setup() {
+        let connection: SshOptions = serde_json::from_value(serde_json::json!({
+            "host":"example.test", "user":"login", "port":2222,
+            "auth":"identity", "identity":"active-key", "host_key_alias":"alias.test",
+            "remote_starting_directory":"/srv/old", "group_prompt":"old> ",
+            "local_forwards":[{"local_port":8080, "remote_port":8000, "start_on_connect":true}],
+            "dotfiles":{
+                "bundle":"old.json", "shell":"bash", "home":"/home/login",
+                "host":"example.test", "user":"login", "port":2222, "fingerprint":"old"
+            },
+            "tool_bundle":{
+                "bundle":"tools.json", "name":"tools", "bin_directory":".local/bin",
+                "home":"/home/login", "host":"example.test", "user":"login",
+                "port":2222, "fingerprint":"old"
+            },
+            "player":{"game_mode":true, "sync_assets":true, "device_key":"device"}
+        }))
+        .unwrap();
+        let mut pane = connection.clone();
+        pane.terminal_type = String::from("xterm-sixel").try_into().unwrap();
+        pane.player.mute = true;
+        let child =
+            fresh_shell_options(&connection, &pane, ColorScheme::OneHalfLight, &pane.player);
+        assert_eq!(child.authentication, connection.authentication);
+        assert_eq!(child.host_key_alias, connection.host_key_alias);
+        assert_eq!(child.port, connection.port);
+        assert_eq!(child.terminal_type, pane.terminal_type);
+        assert_eq!(child.color_scheme, ColorScheme::OneHalfLight);
+        assert!(child.player.mute);
+        assert!(child.profile_startup().unwrap().is_none());
+        assert!(child.dotfiles.is_none() && child.tool_bundle.is_none());
+        assert!(child.local_forwards.is_empty() && child.group_prompt.is_none());
+        assert!(!child.durable && !child.player.reconnect && !child.player.rustmush);
+        assert!(!child.player.sync_assets_enabled() && child.player.device_key.is_none());
     }
 
     #[test]
