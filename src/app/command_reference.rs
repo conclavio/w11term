@@ -46,6 +46,7 @@ pub enum Action {
     ListTools(ToolPane),
     ListedTools(Arc<()>, Result<InstalledTools, String>),
     ToolPage(Arc<()>, usize),
+    CopyShellLookup(Arc<()>, usize),
     Private(private_page::Action),
     SavedPage(saved_pages::Action),
     Related(related::Action),
@@ -100,6 +101,65 @@ struct ToolLookup {
     request: Arc<()>,
     cancel: TransferCancel,
     result: Option<Result<InstalledTools, String>>,
+}
+
+#[test]
+fn shell_lookup_copy_is_bound_to_the_visible_tool_and_ssh_login() {
+    let pane = ToolPane {
+        pane: 7,
+        generation: 2,
+    };
+    let request = Arc::new(());
+    let mut panel = Panel {
+        open: true,
+        query: "rg".into(),
+        mode: SearchMode::PreferredExact,
+        tools: Some(ToolLookup {
+            pane,
+            request: request.clone(),
+            cancel: TransferCancel::default(),
+            result: Some(Ok(InstalledTools {
+                tools: vec![w11term::sftp::InstalledTool {
+                    name: "rg".into(),
+                    bundle: "linux".into(),
+                    path: "/home/ops/.local/bin/rg".into(),
+                }],
+                skipped_bundles: 0,
+            })),
+        }),
+        ..Panel::default()
+    };
+    let lookup = |panel: &Panel| panel.current_shell_lookup(Some(pane), &request, 0, LINUX);
+    assert_eq!(lookup(&panel).as_deref(), Some("type -a 'rg'"));
+    assert!(
+        panel
+            .current_shell_lookup(Some(pane), &Arc::new(()), 0, LINUX)
+            .is_none()
+    );
+    assert!(
+        panel
+            .current_shell_lookup(Some(pane), &request, 0, WINDOWS)
+            .is_none()
+    );
+    for other in [
+        None,
+        Some(ToolPane { pane: 8, ..pane }),
+        Some(ToolPane {
+            generation: 3,
+            ..pane
+        }),
+    ] {
+        assert!(
+            panel
+                .current_shell_lookup(other, &request, 0, LINUX)
+                .is_none()
+        );
+    }
+    panel.setup_status = true;
+    assert!(lookup(&panel).is_none());
+    panel.setup_status = false;
+    panel.query = "mdd".into();
+    assert!(lookup(&panel).is_none());
 }
 
 struct Search {
@@ -322,6 +382,44 @@ impl Panel {
             .as_ref()
             .map(|draft| &draft.page)
             .or_else(|| results.get(self.selected).or_else(|| results.first()))
+    }
+
+    fn managed_command<'a>(
+        &'a self,
+        selected: Option<&'a Key>,
+        preferred: Platform,
+    ) -> Option<&'a str> {
+        match selected {
+            Some(key) if matches!(key.platform, LINUX | COMMON) => Some(key.name.as_str()),
+            None if self.mode == SearchMode::PreferredExact && preferred == LINUX => {
+                Some(self.query.as_str())
+            }
+            _ => None,
+        }
+    }
+
+    fn current_shell_lookup(
+        &self,
+        pane: Option<ToolPane>,
+        request: &Arc<()>,
+        index: usize,
+        auto: Platform,
+    ) -> Option<String> {
+        if !self.open || self.subpanel_open() {
+            return None;
+        }
+        let lookup = self.tools.as_ref()?;
+        if Some(lookup.pane) != pane || !Arc::ptr_eq(&lookup.request, request) {
+            return None;
+        }
+        let tool = lookup.result.as_ref()?.as_ref().ok()?.tools.get(index)?;
+        let preferred = self.platform.unwrap_or(auto);
+        let results = self.results(preferred);
+        let command = self.managed_command(self.displayed_page(&results), preferred)?;
+        if command != tool.name {
+            return None;
+        }
+        tool.shell_lookup()
     }
 
     fn set_query(&mut self, text: String) -> bool {
@@ -736,22 +834,29 @@ impl Panel {
                     .content(label),
             ));
         }
-        if let Some(Ok(installed)) = lookup.and_then(|lookup| lookup.result.as_ref()) {
-            let command = match selected {
-                Some(key) if matches!(key.platform, LINUX | COMMON) => Some(key.name.as_str()),
-                None if self.mode == SearchMode::PreferredExact && preferred == LINUX => {
-                    Some(self.query.as_str())
-                }
-                _ => None,
-            };
-            for tool in installed
+        if let Some(lookup) = lookup
+            && let Some(Ok(installed)) = &lookup.result
+        {
+            let command = self.managed_command(selected, preferred);
+            for (index, tool) in installed
                 .tools
                 .iter()
-                .filter(|tool| Some(tool.name.as_str()) == command)
+                .enumerate()
+                .filter(|(_, tool)| Some(tool.name.as_str()) == command)
             {
                 let bundle = tool.bundle.clone();
                 let name = tool.name.clone();
                 let label = format!("Review removing {name} from {bundle}");
+                let check = tool.shell_lookup().map_or_else(View::empty, |line| {
+                    let request = lookup.request.clone();
+                    HyperlinkButton::new()
+                        .automation_name(format!("Copy shell lookup for {}", tool.name))
+                        .on_click(ctx.callback(move |_| {
+                            Message::CommandReference(Action::CopyShellLookup(request.clone(), index))
+                        }))
+                        .content(format!("Copy {line}"))
+                        .tooltip_with(title_tools::below("Run this in Bash, Zsh or Fish. Compare the first result with the launcher above."))
+                });
                 pieces.push(KeyedView::new(
                     format!("managed-launcher-{}", tool.bundle),
                     StackPanel::new().spacing(4.0).children((
@@ -760,6 +865,7 @@ impl Panel {
                             .text(&tool.path)
                             .text_wrapping(TextWrapping::Wrap)
                             .is_text_selection_enabled(true),
+                        check,
                         Button::new()
                             .on_click(ctx.callback(move |_| {
                                 Message::CommandReference(Action::ToolRemoval(
@@ -1472,6 +1578,13 @@ impl TerminalApp {
                     && Arc::ptr_eq(&lookup.request, &request)
                 {
                     lookup.result = Some(result);
+                }
+            }
+            Action::CopyShellLookup(request, index) => {
+                if let Some(text) = panel.current_shell_lookup(tool_pane, &request, index, auto) {
+                    panel.error = w11term::clipboard::write(&text)
+                        .err()
+                        .map(|err| format!("Copying the shell lookup: {err:#}"));
                 }
             }
             Action::ToolPage(request, index) => {

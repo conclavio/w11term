@@ -121,14 +121,17 @@ function Test-SmokeLogin([int]$Pass) {
     $scope = @('--pane', $pane, '--connection-generation', $generation)
     $null = Invoke-SmokeControl (@('wait-for-text') + $scope + @('--timeout', '15', 'w11term command recording is enabled for this Bash session.'))
     # Only this literal command reaches the shell. No profile data is interpolated.
-    $probe = 'unset HISTFILE; (( EUID )) && [[ $(command -v rg) == "$HOME/.local/bin/rg" ]] && command -v rg && command rg --version'
+    $probe = 'unset HISTFILE; (( EUID )) && [[ $(command -v rg) == "$HOME/.local/bin/rg" ]] && type -a ''rg'' && command -v rg && command rg --version'
     $encoded = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("$probe`r"))
     $null = Invoke-SmokeControl (@('send-text') + $scope + @('--no-paste', '--base64', $encoded))
     $done = Invoke-SmokeControl (@('wait-command') + $scope + @('--after-id', '0', '--timeout', '20'))
     $path = "$($tools.home)/.local/bin/rg"
+    # Bash localizes the text before each path printed by type -a.
+    $lines = $done.output -split '\r?\n'
     if ($done.connection_generation -ne $generation -or $done.command -cne $probe -or
         $done.exit_code -ne 0 -or $done.output_error -or
-        ($done.output -split '\r?\n') -cnotcontains $path -or $done.output -cnotmatch '(?m)^ripgrep \d+\.\d+\.') {
+        $lines -cnotcontains $path -or !$lines[0].EndsWith(" $path", [StringComparison]::Ordinal) -or
+        $done.output -cnotmatch '(?m)^ripgrep \d+\.\d+\.') {
         throw "Login $Pass failed the completed OSC 133 command, launcher path or ripgrep version check."
     }
     $screen = Invoke-SmokeControl (@('wait-for-text') + $scope + @('--timeout', '10', 'ripgrep '))

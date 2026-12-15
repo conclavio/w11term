@@ -115,6 +115,42 @@ fn valid_command_name(name: &str) -> bool {
     safe_component(name) && !name.starts_with(['.', '-'])
 }
 
+impl InstalledTool {
+    /// A user can run this in their interactive Bash, Zsh or Fish shell.
+    /// Never include the remote path, bundle name or free-form manual query.
+    pub fn shell_lookup(&self) -> Option<String> {
+        valid_command_name(&self.name).then(|| format!("type -a '{}'", self.name))
+    }
+}
+
+#[test]
+fn shell_lookup_uses_only_an_option_safe_command_name() {
+    let lookup = |name: &str| {
+        InstalledTool {
+            name: name.into(),
+            path: "/srv/a 'path'/tool".into(),
+            bundle: "ignored".into(),
+        }
+        .shell_lookup()
+    };
+    assert_eq!(lookup("rg").as_deref(), Some("type -a 'rg'"));
+    assert_eq!(lookup("g++-12").as_deref(), Some("type -a 'g++-12'"));
+    for invalid in [
+        "",
+        "-p",
+        ".hidden",
+        "../tool",
+        "a'b",
+        "a b",
+        "a\n",
+        "a;b",
+        "$x",
+        &"a".repeat(65),
+    ] {
+        assert!(lookup(invalid).is_none(), "{invalid:?}");
+    }
+}
+
 impl ToolSync {
     pub(crate) fn validate_bundle_destination(&self) -> Result<()> {
         ensure!(

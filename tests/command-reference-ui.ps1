@@ -215,7 +215,8 @@ try {
     Wait-Focus $localPane
     Wait-Platform 'Auto (Windows)'
     $null = Wait-Until 'SSH launcher hidden on the PowerShell pane' {
-        (Find-Element 'rg') -and !(Find-Element '/.local/bin/rg')
+        (Find-Element 'rg') -and !(Find-Element '/.local/bin/rg') -and
+            !(Find-Element 'Copy shell lookup for rg')
     }
     $null = Control @('focus-pane','--pane',"$remotePane")
     Wait-Focus $remotePane
@@ -228,6 +229,19 @@ try {
             (Find-Element '/.local/bin/mdd') -and !(Find-Element '/.local/bin/rg')
     }
     $hyperlink = [System.Windows.Automation.ControlType]::Hyperlink
+    if ($verifyClipboard) {
+        $clipBefore = [FixtureClipboard]::GetClipboardSequenceNumber()
+    }
+    $null = Wait-ProfileControl 'Copy shell lookup for mdd' $hyperlink -Invoke
+    $null = Wait-Until 'copy just the selected command lookup with no newline' {
+        $copied = if ($verifyClipboard) {
+            [FixtureClipboard]::ReadNewText($clipBefore)
+        } else {
+            Read-ClipboardFixture
+        }
+        $copied -ceq "type -a 'mdd'"
+    }
+    if ([IO.File]::ReadAllText($wire)) { throw 'Copying a lookup sent input to SSH' }
     $null = Wait-ProfileControl 'SSH setup status' $hyperlink -Invoke
     $null = Wait-Until 'setup separates installed commands from PATH conflicts' {
         (Find-Element $loginSummary) -and (Find-Element 'Managed PATH skipped') -and
