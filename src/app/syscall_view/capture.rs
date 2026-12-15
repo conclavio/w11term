@@ -58,6 +58,7 @@ struct Review {
     plan: SyscallCapturePlan,
 }
 
+#[derive(PartialEq, Eq)]
 struct Inputs {
     attach: bool,
     pid: String,
@@ -213,6 +214,22 @@ impl ProcessDraft {
 
     pub(in crate::app) fn back_message(&self) -> Option<Message> {
         self.page.back_message(self.id, None)
+    }
+
+    pub(in crate::app) fn is_pristine(&self) -> bool {
+        let capture = &self.page.capture;
+        let Some((pid, _)) = capture.health_process else {
+            return false;
+        };
+        self.page.pending.is_none()
+            && capture.review.is_none()
+            && capture.settings_path.is_none()
+            && capture.inputs
+                == (Inputs {
+                    attach: true,
+                    pid: pid.to_string(),
+                    ..Default::default()
+                })
     }
 
     pub(in crate::app) fn view(&self, app: &TerminalApp, ctx: &ViewContext<TerminalApp>) -> View {
@@ -1250,12 +1267,18 @@ mod tests {
         let first = ProcessDraft::new(source, pid, 15);
         let mut second = ProcessDraft::new(source, pid, 16);
         assert_ne!(first.id, second.id);
+        assert!(first.is_pristine());
+        second.page.capture.inputs.seconds.push('0');
+        assert!(!second.is_pristine());
+        second.page.capture.inputs.seconds.pop();
+        assert!(second.is_pristine());
         assert_eq!(second.page.capture.health_process, Some((pid, 16)));
         assert!(second.page.capture.review.is_none());
         assert!(
             matches!(second.back_message(), Some(Message::SyscallView(super::super::Action::Capture(Action::Back(id)))) if id == second.id)
         );
         second.page.pending = Some(Arc::new(()));
+        assert!(!second.is_pristine());
         assert!(second.back_message().is_none());
     }
 

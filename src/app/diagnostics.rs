@@ -696,6 +696,10 @@ impl TerminalApp {
             ));
             return;
         }
+        if let Some(reason) = self.triage.saved_open_blocker(kind) {
+            let _ = reply.send(Err(reason.into()));
+            return;
+        }
         self.launch_diagnostic(launch, ctx);
         let Some(ticket) = self.diagnostic_ticket(kind) else {
             let _ = reply.send(Err("The diagnostic viewer did not start loading".into()));
@@ -1165,6 +1169,18 @@ impl TerminalApp {
         );
     }
 
+    fn prepare_saved_triage(&mut self, kind: Kind) -> bool {
+        if let Some(reason) = self.triage.saved_open_blocker(kind) {
+            self.export.status = Some(reason.into());
+            return false;
+        }
+        // Retire any pending PID lookup as well as an untouched inline form
+        // before dispatching the saved open through the triage action guard.
+        self.triage.trace = Default::default();
+        self.set_diagnostics_drawer(Some(Drawer::Triage));
+        true
+    }
+
     pub(super) fn open_diagnostic_artifact(
         &mut self,
         artifact: &Artifact,
@@ -1261,16 +1277,13 @@ impl TerminalApp {
             (Kind::HealthComparison, [path]) => {
                 self.open_archived_health_comparison(path.clone(), ctx)
             }
-            (Kind::TriageReport, [path]) => {
-                self.set_diagnostics_drawer(Some(Drawer::Triage));
+            (Kind::TriageReport, [path]) if self.prepare_saved_triage(artifact.kind) => {
                 self.triage_action(triage::Action::OpenReport(Some(path.clone())), ctx);
             }
-            (Kind::TriageBatch, [path]) => {
-                self.set_diagnostics_drawer(Some(Drawer::Triage));
+            (Kind::TriageBatch, [path]) if self.prepare_saved_triage(artifact.kind) => {
                 self.triage_action(triage::Action::OpenBatch(path.clone()), ctx);
             }
-            (Kind::TriageComparisonBundle, [path]) => {
-                self.set_diagnostics_drawer(Some(Drawer::Triage));
+            (Kind::TriageComparisonBundle, [path]) if self.prepare_saved_triage(artifact.kind) => {
                 self.triage_action(triage::Action::OpenBundle(path.clone()), ctx);
             }
             (Kind::CpuProfile, [path]) => {
@@ -1337,7 +1350,9 @@ impl TerminalApp {
                 DeploymentComparisonInput::Pair([before.clone(), after.clone()]),
                 ctx,
             ),
-            (Kind::TriageReport, [before], [after]) => {
+            (Kind::TriageReport, [before], [after])
+                if self.prepare_saved_triage(Kind::TriageReport) =>
+            {
                 self.compare_saved_triage_reports(before.clone(), after.clone(), ctx)
             }
             (Kind::HealthSnapshot, [before], [after]) => {

@@ -158,6 +158,12 @@ fn endpoint(plan: &TriagePlan) -> String {
 }
 
 impl Panel {
+    pub(super) fn saved_open_blocker(&self, kind: ArtifactKind) -> Option<&'static str> {
+        (matches!(kind, ArtifactKind::TriageReport | ArtifactKind::TriageBatch | ArtifactKind::TriageComparisonBundle)
+            && self.trace.draft.as_ref().is_some_and(|draft| !draft.is_pristine()))
+            .then_some("Finish or dismiss the syscall trace draft in Linux performance triage before opening a saved report.")
+    }
+
     pub(super) fn back_message(&self) -> Message {
         if self.pending.is_none() {
             if self.report_selection().is_some_and(
