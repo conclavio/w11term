@@ -8,6 +8,8 @@ use w11term::{
 pub(in super::super) struct Model {
     pub(in super::super) tab: WorkspaceTab,
     pub(in super::super) index: usize,
+    // By default edit the closest divider containing this pane.
+    pub(super) divider: Option<usize>,
     pub(in super::super) ticket: Arc<()>,
     pub(in super::super) name: String,
     name_error: Option<&'static str>,
@@ -24,6 +26,7 @@ impl Model {
         Self {
             tab: tab.clone(),
             index,
+            divider: None,
             ticket: Arc::new(()),
             name: saved_name(pane),
             name_error: None,
@@ -47,6 +50,7 @@ impl Model {
 
     fn selected(&mut self, index: usize) {
         self.index = index;
+        self.divider = None;
         self.name = saved_name(self.current());
         self.ticket = Arc::new(());
     }

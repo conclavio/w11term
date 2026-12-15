@@ -62,9 +62,14 @@ fn branch(layout: &SavedLayout, leaf: &mut impl FnMut(&SavedPane) -> View) -> Vi
 
 pub(super) fn view(model: &Model, select: impl Fn(usize) -> Callback<()>) -> View {
     let layout = &model.tab.layout;
-    let Some((width, height)) = bounds(layout) else {
-        // The picker remains available for single panes and dense layouts.
+    if matches!(layout, SavedLayout::Leaf(_)) {
         return View::empty();
+    }
+    let Some((width, height)) = bounds(layout) else {
+        return TextBlock::new()
+            .text("Too little room to preview every pane. Small panes may be hard to see on restore. Use the pane list or try 50/50 on a divider.")
+            .text_wrapping(TextWrapping::Wrap)
+            .into();
     };
     let enabled = model.error().is_none();
     let mut next = 0;

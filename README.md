@@ -1272,6 +1272,8 @@ Choose **Manage… → Organize tabs…** to edit the saved layout without openi
 
 Inside **Organize tabs**, choose **Edit panes…** to name a pane, change its position or choose **Focus on open**. Click a number in the layout preview or choose a pane from the list. The highlighted pane is the one being edited. When a layout is too dense for readable buttons, use the list and the position shown beside **Focus on open**. The arrows swap neighboring panes in layout order and preserve the divider proportions. Removing a pane expands its sibling to fill the space. A tab always retains at least one pane. **Cancel** discards edits to the current split. **Apply pane changes** returns to the tab editor, where **Save tab changes** writes all staged edits together.
 
+Use the slider to set the width of the left side or the height of the top side as a percentage. Choose **50/50** to balance a split or **Rotate split** to switch between columns and rows. For nested splits, **Divider to edit** starts with the divider closest to the selected pane. Choose an outer divider to resize a whole group of panes.
+
 Choose **Manage…** beside a saved workspace to rename or remove it. A renamed workspace still switches to its existing window. Removing the saved layout asks for confirmation and leaves any open windows and sessions running. If you save a new workspace under the old name, it has its own identity.
 
 Choose **Manage… → Pin workspace** to move a layout to the top of the unfiltered Workspaces list and the **Find workspace…** picker. Pins follow renames and are stored in the current profile catalog. Search results still rank by how well they match the query. Choose **Unpin workspace** to return the layout to alphabetical order.

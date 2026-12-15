@@ -2,6 +2,7 @@ use super::*;
 use w11term::{pane_layout::Axis, workspace::WorkspaceTab};
 
 mod diagram;
+mod divider;
 mod model;
 pub(super) use model::Model;
 
@@ -16,6 +17,8 @@ enum Operation {
     Later,
     Remove,
     Focus,
+    ChooseDivider(Option<usize>),
+    Resize(usize, divider::Change),
     Apply,
     Cancel,
 }
@@ -36,6 +39,22 @@ impl Draft {
             Operation::Later => model.move_down(),
             Operation::Remove => model.remove(),
             Operation::Focus => model.make_focused(),
+            Operation::ChooseDivider(Some(depth)) if model.error().is_none() => {
+                let path = divider::path(&model.tab.layout, model.index);
+                if depth >= path.len() || depth == model.divider.unwrap_or(path.len() - 1) {
+                    return Outcome::Ignored;
+                }
+                model.divider = Some(depth);
+                model.ticket = Arc::new(());
+            }
+            Operation::ChooseDivider(_) => return Outcome::Ignored,
+            Operation::Resize(depth, change) => {
+                if model.error().is_some()
+                    || !divider::update(&mut model.tab.layout, model.index, depth, change)
+                {
+                    return Outcome::Ignored;
+                }
+            }
             Operation::Apply if model.error().is_some() => return Outcome::Ignored,
             Operation::Apply | Operation::Cancel => {
                 let model = self.panes.take().expect("editing this tab");
@@ -64,32 +83,21 @@ fn label(index: usize, pane: &SavedPane) -> String {
 }
 
 /// Position along the selected branch, with the pane's share of each split.
-fn position(tab: &WorkspaceTab, mut index: usize) -> String {
-    let mut layout = &tab.layout;
+fn position(tab: &WorkspaceTab, index: usize) -> String {
     let mut path = vec![];
-    while let SavedLayout::Split {
-        axis,
-        ratio,
-        first,
-        second,
-    } = layout
-    {
-        let n = first.pane_count();
-        let left = index < n;
-        let name = match (*axis, left) {
-            (Axis::Columns, true) => "Left",
-            (Axis::Columns, false) => "Right",
-            (Axis::Rows, true) => "Top",
-            (Axis::Rows, false) => "Bottom",
+    for step in divider::path(&tab.layout, index) {
+        let name = match (step.axis, step.second) {
+            (Axis::Columns, false) => "Left",
+            (Axis::Columns, true) => "Right",
+            (Axis::Rows, false) => "Top",
+            (Axis::Rows, true) => "Bottom",
         };
-        let share = if left { *ratio } else { 1.0 - ratio };
-        path.push(format!("{name} {:.0}%", share * 100.0));
-        layout = if left {
-            first
+        let share = if step.second {
+            1.0 - step.ratio
         } else {
-            index -= n;
-            second
+            step.ratio
         };
+        path.push(format!("{name} {:.0}%", share * 100.0));
     }
     if path.is_empty() {
         "Only pane".into()
@@ -210,6 +218,7 @@ impl Model {
                                     ),
                                 )),
                         )),
+                    divider::controls(self, context, dispatch.clone()),
                     diagram::view(self, |index| click(Operation::Select(Some(index)))),
                     Grid::new()
                         .columns([GridLength::STAR, GridLength::Auto])
