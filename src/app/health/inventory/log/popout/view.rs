@@ -28,6 +28,14 @@ impl Reader {
     }
 
     fn range(&self) -> String {
+        if self.jumping {
+            return if self.time_input() {
+                "Finding timestamp…"
+            } else {
+                "Finding line…"
+            }
+            .into();
+        }
         if self.pending.is_some() {
             return if self.query.text.is_empty()
                 || self.page.filter.is_some() && self.delay.is_none()
@@ -47,6 +55,16 @@ impl Reader {
             return format!("Match {} of {total} · Line {number}", start + 1);
         }
         let end = start + self.page.rows.len();
+        if let Some(line) = self.page.destination {
+            let dropped = self.source.snapshot.first;
+            return format!(
+                "Line {} · Showing {}–{} of {}",
+                dropped + line + 1,
+                dropped + start + 1,
+                dropped + end,
+                dropped + total
+            );
+        }
         if self.page.filter.is_some() && end == start + 1 {
             format!("Match {end} of {total}")
         } else if self.page.filter.is_some() {
@@ -253,6 +271,7 @@ impl Reader {
         };
         let footer = Grid::new()
             .grid_row(3)
+            .rows([GridLength::Auto, GridLength::Auto])
             .columns([GridLength::Auto, GridLength::STAR, GridLength::Auto])
             .column_spacing(12.0)
             .children((
@@ -267,7 +286,7 @@ impl Reader {
                 TextBlock::new()
                     .grid_column(1)
                     .vertical_alignment(VerticalAlignment::Center)
-                    .text(self.notice.clone().unwrap_or_else(|| self.range()))
+                    .text(self.range())
                     .font_size(13.0)
                     .foreground(Color::rgb(189, 201, 215))
                     .text_wrapping(TextWrapping::Wrap),
@@ -277,17 +296,30 @@ impl Reader {
                     .spacing(6.0)
                     .children((
                         TextBox::new()
-                            .automation_name("Log line number")
-                            .placeholder_text("Line")
+                            .automation_name("Log line number or timestamp")
+                            .placeholder_text("Line or timestamp")
                             .min_width(0.0)
-                            .width(88.0)
+                            .width(192.0)
                             .text(&self.jump)
-                            .on_text_changed(ctx.callback(Edit::Line)),
+                            .on_text_changed(ctx.callback(Edit::Destination))
+                            .tooltip_with(title_tools::below("Enter a line number, Windows local time (YYYY-MM-DD HH:MM), or a timestamp with an offset")),
                         Button::new()
-                            .is_enabled(!self.jump.trim().is_empty())
+                            .is_enabled(self.pending.is_none() && !self.jump.trim().is_empty())
                             .on_click(ctx.callback(|_| Edit::Jump))
-                            .content("Go to line"),
+                            .content(if self.time_input() { "Go to time" } else { "Go to line" }),
                     )),
+                if let Some(notice) = &self.notice {
+                    TextBlock::new()
+                        .grid_row(1)
+                        .grid_column_span(3)
+                        .text(notice)
+                        .font_size(13.0)
+                        .foreground(Color::rgb(189, 201, 215))
+                        .text_wrapping(TextWrapping::Wrap)
+                        .into()
+                } else {
+                    View::empty()
+                },
             ));
         // WindowTheme colors the WinUI controls. The detached HWND has a
         // white client surface, so paint the full root including its gutters.

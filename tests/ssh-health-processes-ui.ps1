@@ -40,6 +40,45 @@ function Filter-Processes([string]$Query) {
     }
 }
 
+function Invoke-ServiceTimeJump([string]$Timestamp) {
+    $null = Wait-Until "jump to $Timestamp in the detached service journal" {
+        try {
+            $inputBox = Find-ReaderItem 'Log line number or timestamp'
+            if (!$inputBox) { return }
+            $entry = $inputBox.GetCurrentPattern($value)
+            if ($entry.Current.Value -cne $Timestamp) {
+                $entry.SetValue($Timestamp)
+                return
+            }
+            $go = Find-ReaderItem 'Go to time'
+            if ($go -and $go.Current.IsEnabled) {
+                Invoke-Button $go
+                $true
+            }
+        } catch {
+            if (!(Test-RetiredNativeProvider $_)) { throw }
+        }
+    }
+}
+
+function Wait-ServiceTimeDestination([int]$Line, [int]$Last, [string]$Message) {
+    $expected = (($Line - 2)..$Last) -join ','
+    $null = Wait-Until "line $Line with two earlier lines and cleared jump and filter fields" {
+        try {
+            $visible = Read-DisplayedHealthLog $readerWindow
+            if (!$visible) { return }
+            $rows = [regex]::Matches($visible, '(\d+)\s+\d{4}-\d\d-\d\dT') | ForEach-Object { $_.Groups[1].Value }
+            $filterBox = Find-ReaderItem 'Filter log snapshot'
+            $jumpBox = Find-ReaderItem 'Log line number or timestamp'
+            ($rows -join ',') -ceq $expected -and $visible -match "\b$Line\s+\S+ worker\[42\] $Message\b" -and
+                $filterBox -and $filterBox.GetCurrentPattern($value).Current.Value -ceq '' -and
+                $jumpBox -and $jumpBox.GetCurrentPattern($value).Current.Value -ceq ''
+        } catch {
+            if (!(Test-RetiredNativeProvider $_)) { throw }
+        }
+    }
+}
+
 function Save-HandleReport([string]$Kind, [string]$Name = "$Kind.json", [switch]$FromPair) {
     if ($FromPair) {
         Click-ProcessView ('Save reopenable SSH process handle comparison' + [char]0x2026)
@@ -773,6 +812,39 @@ try {
         $null = Wait-Until 'clearing service search restores the same tail' {
             (Read-DisplayedHealthLog $readerWindow) -ceq $tailPage
         }
+        Set-ReaderFilter 'Queue depth above threshold'
+        $filtered = Wait-Until 'the service warning is isolated on its original line 14' {
+            $visible = Read-DisplayedHealthLog $readerWindow
+            if ($visible -match '^\s*14\s+' -and $visible -like '*Queue depth above threshold*' -and
+                $visible -notlike '*Retry budget exceeded*') { $visible }
+        }
+        $pastEnd = '2026-07-01T00:00:40Z'
+        Invoke-ServiceTimeJump $pastEnd
+        $null = Wait-Until 'no later timestamp preserves the filtered text and both fields' {
+            try {
+                $kind = [System.Windows.Automation.PropertyCondition]::new(
+                    [System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Text)
+                $notices = $reader.FindAll([System.Windows.Automation.TreeScope]::Descendants, $kind) |
+                    Where-Object { $_.Current.Name -like '*No timestamped entry at or after*Latest captured timestamp*' }
+                $filterBox = Find-ReaderItem 'Filter log snapshot'
+                $jumpBox = Find-ReaderItem 'Log line number or timestamp'
+                $notices -and (Read-DisplayedHealthLog $readerWindow) -ceq $filtered -and
+                    $filterBox -and $filterBox.GetCurrentPattern($value).Current.Value -ceq 'Queue depth above threshold' -and
+                    $jumpBox -and $jumpBox.GetCurrentPattern($value).Current.Value -ceq $pastEnd
+            } catch {
+                if (!(Test-RetiredNativeProvider $_)) { throw }
+            }
+        }
+        # Exercise wall-clock input without assuming this Windows machine's UTC offset.
+        $invariant = [Globalization.CultureInfo]::InvariantCulture
+        $localTarget = [DateTimeOffset]::Parse('2026-07-01T00:00:15Z', $invariant).ToLocalTime()
+        Invoke-ServiceTimeJump ($localTarget.ToString('yyyy-MM-dd HH:mm:ss', $invariant))
+        Wait-ServiceTimeDestination 16 40 'ERROR Retry budget exceeded'
+
+        # 03.250 seconds UTC falls between rows 4 and 5. Row 5 is outside
+        # the original tail and the first entry at or after the requested time.
+        Invoke-ServiceTimeJump '2026-07-01T05:30:03.250+05:30'
+        Wait-ServiceTimeDestination 5 34 'INFO Completed job 4'
     } finally {
         $reader.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
     }

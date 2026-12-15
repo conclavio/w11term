@@ -97,6 +97,9 @@ struct Page {
     rows: Rows,
     filter: Option<Arc<Filtered>>,
     context: Option<MatchContext>,
+    // Set only for an explicit jump. Commit focus and clear the filter
+    // together with the new page, never when the request starts.
+    destination: Option<usize>,
 }
 
 struct MatchContext {
@@ -114,6 +117,45 @@ enum Read {
         return_to: usize,
     },
     Lines(usize),
+    Jump(Jump),
+}
+
+enum Jump {
+    Line(usize),
+    Time(DateTime<Utc>),
+}
+
+impl Jump {
+    fn page(
+        self,
+        lines: &Lines,
+        timestamps: TimestampFormat,
+        cancel: &TransferCancel,
+    ) -> anyhow::Result<Page> {
+        let (line, page) = match self {
+            Self::Line(line) => (line, None),
+            Self::Time(time) => lines.page_at_time(time, cancel)?,
+        };
+        let first = line.saturating_sub(log_text::LINE_CONTEXT);
+        let rows = match lines {
+            Lines::InMemory(lines) => displayed(first, lines.iter().skip(first), timestamps, None),
+            Lines::Indexed(index) => {
+                // The timestamp lookup already fetched the page while it held the index.
+                let page = match page {
+                    Some(page) => page,
+                    None => index.page(first, cancel)?,
+                };
+                displayed(page.first, page.lines.iter(), timestamps, None)
+            }
+        };
+        Ok(Page {
+            first,
+            rows,
+            filter: None,
+            context: None,
+            destination: Some(line),
+        })
+    }
 }
 
 impl Read {
@@ -124,6 +166,7 @@ impl Read {
         cancel: &TransferCancel,
     ) -> anyhow::Result<Page> {
         let (first, filter, context) = match self {
+            Self::Jump(jump) => return jump.page(lines, timestamps, cancel),
             Self::Search(query) => (
                 0,
                 Some(Arc::new(Filtered::search(
@@ -171,6 +214,7 @@ impl Read {
             rows,
             filter,
             context,
+            destination: None,
         })
     }
 }
@@ -184,6 +228,7 @@ struct Reader {
     query: Query,
     wrap: bool,
     jump: String,
+    jumping: bool,
     pending: Option<Pending>,
     delay: Option<crate::ui_timer::RetryTimer>,
     error: Option<String>,
@@ -198,7 +243,7 @@ enum Edit {
     Wrap(bool),
     Page(usize),
     ToggleContext,
-    Line(String),
+    Destination(String),
     Jump,
     Copy,
     Search(Arc<()>),
@@ -213,6 +258,7 @@ impl Reader {
                 rows: source.rows.clone(),
                 filter: None,
                 context: None,
+                destination: None,
             },
             position: source.first,
             focus: source.focus,
@@ -220,6 +266,7 @@ impl Reader {
             query: Query::default(),
             wrap: true,
             jump: String::new(),
+            jumping: false,
             pending: None,
             delay: None,
             error: None,
@@ -276,6 +323,11 @@ impl Reader {
     }
 
     fn prepare(&mut self) -> Arc<()> {
+        self.begin(false)
+    }
+
+    fn begin(&mut self, jumping: bool) -> Arc<()> {
+        self.jumping = jumping;
         self.delay = None;
         let ticket = Arc::new(());
         self.pending = Some(Pending {
@@ -283,7 +335,9 @@ impl Reader {
             cancel: TransferCancel::default(),
         });
         self.notice = None;
-        self.error = None;
+        if !jumping {
+            self.error = None;
+        }
         ticket
     }
 
@@ -333,25 +387,54 @@ impl Reader {
             return;
         }
         self.pending = None;
+        let jumping = std::mem::take(&mut self.jumping);
         match result {
             Ok(page) => {
+                self.error = None;
+                if let Some(line) = page.destination {
+                    self.query.text.clear();
+                    self.focus = Some(line);
+                    self.jump.clear();
+                }
                 if page.filter.is_none() {
                     self.position = page.first;
                 }
                 self.page = page;
                 self.revision = self.revision.wrapping_add(1);
             }
+            Err(error) if jumping => self.notice = Some(error),
             Err(error) => self.error = Some(error),
+        }
+    }
+
+    fn set_destination(&mut self, value: String) {
+        if self.jump == value {
+            return;
+        }
+        if self.jumping {
+            // Drop the cancel guard and reject a late reply for an edited time.
+            self.pending = None;
+            self.jumping = false;
+        }
+        self.notice = None;
+        self.jump = value;
+    }
+
+    fn time_input(&self) -> bool {
+        self.jump.trim().contains(['-', ':', '['])
+    }
+
+    fn destination(&self) -> Result<Jump, String> {
+        if self.time_input() {
+            log_text::parse_time(&self.jump).map(Jump::Time)
+        } else {
+            self.jump_line().map(Jump::Line)
         }
     }
 
     fn jump_line(&self) -> Result<usize, String> {
         let snapshot = &self.source.snapshot;
-        log_text::original_line_index(
-            self.jump.trim().parse().ok(),
-            snapshot.first,
-            snapshot.len(),
-        )
+        log_text::line_index(&self.jump, snapshot.first, snapshot.len())
     }
 }
 
@@ -394,23 +477,12 @@ impl Component for Reader {
                 self.prepare();
                 self.load(read, ctx);
             }
-            Edit::Line(value) => {
-                if self.jump != value {
-                    self.notice = None;
-                }
-                self.jump = value;
-            }
-            Edit::Jump => match self.jump_line() {
+            Edit::Destination(value) => self.set_destination(value),
+            Edit::Jump if self.pending.is_none() => match self.destination() {
                 Err(error) => self.notice = Some(error),
-                Ok(line) => {
-                    self.query.text.clear();
-                    self.focus = Some(line);
-                    self.jump.clear();
-                    self.prepare();
-                    self.load(
-                        Read::Lines(line.saturating_sub(log_text::LINE_CONTEXT)),
-                        ctx,
-                    );
+                Ok(target) => {
+                    self.begin(true);
+                    self.load(Read::Jump(target), ctx);
                 }
             },
             Edit::Copy if self.ready() && !self.page.rows.is_empty() => {

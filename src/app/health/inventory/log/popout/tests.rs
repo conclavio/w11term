@@ -34,6 +34,89 @@ fn complete(reader: &mut Reader, read: Read) {
     reader.loaded(ticket, result);
 }
 
+fn jump(reader: &mut Reader, input: &str) {
+    reader.set_destination(input.into());
+    let target = reader.destination().unwrap();
+    let ticket = reader.begin(true);
+    let result = run(reader, Read::Jump(target));
+    reader.loaded(ticket, result);
+}
+
+#[test]
+fn jump_uses_the_earliest_qualifying_timestamp_and_commits_only_after_success() {
+    use std::io::Write as _;
+    let mut text = String::from("2026-07-01T00:00:09Z later\n");
+    text.push_str(&"untimed\n".repeat(255));
+    text.push_str("[2026-06-30T17:00:03.123-0700] first\n2026-07-01T00:00:03.123Z duplicate\n2026-07-01T00:00:12Z last");
+    let mut file = tempfile::tempfile().unwrap();
+    file.write_all(text.as_bytes()).unwrap();
+    let (_tx, mut rx) = tokio::sync::oneshot::channel();
+    for snapshot in [
+        Snapshot::from_recent(RecentLogSnapshot {
+            text,
+            dropped: 50,
+            shortened: true,
+        }),
+        Snapshot::from_file(file, &mut rx).unwrap(),
+    ] {
+        let dropped = snapshot.first;
+        let mut reader = open(&Document::new(snapshot));
+        reader.query.text = "duplicate".into();
+        let search = Read::Search(reader.query.clone());
+        complete(&mut reader, search);
+        let rows = reader.page.rows.clone();
+        let before = reader.position;
+        let late = "2026-07-01T00:00:13Z";
+        jump(&mut reader, late);
+        assert!(reader.ready());
+        assert!(
+            reader
+                .notice
+                .as_ref()
+                .unwrap()
+                .contains("Latest captured timestamp")
+        );
+        assert_eq!(reader.jump, late);
+        assert_eq!(reader.query.text, "duplicate");
+        assert_eq!(reader.page.rows, rows);
+        assert_eq!(reader.position, before);
+
+        jump(&mut reader, "2026-07-01T05:30:03.122+0530");
+        assert!(reader.query.text.is_empty() && reader.jump.is_empty());
+        assert!(reader.page.filter.is_none() && reader.notice.is_none());
+        assert_eq!(reader.position, 254);
+        assert_eq!(reader.focus, Some(256));
+        assert_eq!(reader.page.destination, Some(256));
+        assert!(reader.page.rows[2].1.ends_with("first"));
+        jump(&mut reader, "2026-07-01T00:00:12Z");
+        assert_eq!(reader.focus, Some(258));
+        assert_eq!(reader.page.rows.len(), 3);
+        jump(&mut reader, &(dropped + 1).to_string());
+        assert_eq!(reader.focus, Some(0));
+        assert_eq!(reader.position, 0);
+    }
+}
+
+#[test]
+fn editing_a_pending_time_jump_cancels_it_and_ignores_its_late_reply() {
+    let mut reader = open(&Document::new(Snapshot::new("2026-07-01T00:01:00Z test")));
+    reader.set_destination("2026-07-01T00:00:00Z".into());
+    let ticket = reader.begin(true);
+    let cancel = reader.pending.as_ref().unwrap().cancel.clone();
+    let read = run(&reader, Read::Jump(reader.destination().unwrap()));
+    assert!(read.is_ok());
+    reader.set_destination("1".into());
+    assert!(cancel.is_cancelled());
+    reader.loaded(ticket, read);
+    assert_eq!(reader.jump, "1");
+    assert!(!reader.jumping);
+    assert_eq!(reader.focus, None);
+    assert_eq!(reader.revision, 0);
+    assert!(reader.ready());
+    reader.set_destination("2026-07-01 not a time".into());
+    assert!(reader.destination().is_err());
+}
+
 #[test]
 fn context_keeps_the_original_result_page_and_the_unfiltered_position() {
     let mut reader = open(&document(400));

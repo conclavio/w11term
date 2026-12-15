@@ -1769,9 +1769,11 @@ In **Services**, combine search with **Running** to exclude stopped units and co
 
 Choose **Pop out log snapshot** in a service log, the kernel journal or another Health log to open a resizable dark reader. The title identifies the service or container, including the PID when you opened the journal from a process. The reader opens at the exact lines you were reading. The snapshot stays fixed while the sidebar follows new events. Turn **Wrap lines** on or off, select text, or choose **Copy page** for the displayed text without line numbers. Very long rows are previewed.
 
-**Filter all lines** searches the retained snapshot, including indexed files, using the timestamps shown. **Match case** and **Regex** are optional. Search skips indexed rows longer than 64 KiB and reports how many were skipped. The four navigation buttons page through the log or the matches. Clearing the filter returns to your previous position. Enter an original line number and choose **Go to line** to clear the filter and see that entry in context.
+**Filter all lines** searches the retained snapshot, including indexed files, using the timestamps shown. **Match case** and **Regex** are optional. Search skips indexed rows longer than 64 KiB and reports how many were skipped. The four navigation buttons page through the log or the matches. Clearing the filter returns to your previous position.
 
 Choose **Show context** on a page of matches to read the surrounding log without clearing your search. The reader highlights the first match on that page and shows up to two preceding lines. The arrows now step between individual matching lines, and the footer shows the match count and original line number. **Back to matches** restores the exact filtered page you started from.
+
+In **Line or timestamp**, enter an original line number and choose **Go to line**, or paste a timestamp and choose **Go to time**. A time such as `2026-06-30 17:05` uses the Windows time zone. Include the offset for a repeated hour, for example `2026-11-01T01:30:00-07:00`. You can also paste a timestamp with brackets or a journal offset such as `+0000`. The reader finds the earliest timestamp at or after that instant across the retained log. A successful jump clears the filter and highlights the entry in context. If the jump fails, the current page and filter stay in place.
 
 ## Resize SSH Health
 

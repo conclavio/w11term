@@ -185,7 +185,7 @@ try {
     }
     (Find-ReaderItem 'Match case').GetCurrentPattern($toggle).Toggle()
     $null = Wait-Until 'case-sensitive regex excludes the capital K' { Find-ReaderItem 'No matching lines' }
-    (Find-ReaderItem 'Log line number').GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('5')
+    (Find-ReaderItem 'Log line number or timestamp').GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('5')
     Invoke-Button (Wait-Until 'the reader accepts a line number' {
         $go = Find-ReaderItem 'Go to line'
         if ($go.Current.IsEnabled) { $go }

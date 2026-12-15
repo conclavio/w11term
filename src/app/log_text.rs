@@ -187,6 +187,9 @@ pub(super) fn line_navigation(
 }
 
 pub(super) fn parse_time(text: &str) -> Result<DateTime<Utc>, String> {
+    if let Some(stamp) = w11term::ssh::health::log_snapshot::text::exact_timestamp(text) {
+        return Ok(stamp.to_utc());
+    }
     w11term::ssh::health::parse_log_time(text, &Local).map_err(|error| format!("{error:#}"))
 }
 
@@ -366,6 +369,58 @@ fn run(text: &str, is_bold: bool) -> RichTextRun {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn jump_accepts_server_and_windows_timestamps_without_losing_precision() {
+        let expected = DateTime::parse_from_rfc3339("2026-07-01T00:05:00.012345678Z")
+            .unwrap()
+            .to_utc();
+        for stamp in [
+            "[2026-07-01T00:05:00.012345678Z]",
+            "2026-06-30 17:05:00.012345678-0700",
+            "[2026-07-01 00:05:00.012345678+0000]",
+            "2026-07-01T05:35:00.012345678+0530",
+            "[2026-06-30 17:05:00.012345678-07:00]",
+        ] {
+            for format in [TimestampFormat::Server, TimestampFormat::Windows] {
+                let displayed = format.for_line(stamp);
+                assert_eq!(
+                    parse_time(&format!(" \t{displayed} ")),
+                    Ok(expected),
+                    "{displayed}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn jump_keeps_local_and_explicit_offset_inputs_but_rejects_partial_stamps() {
+        let local = chrono::NaiveDateTime::parse_from_str("2026-07-01 12:34", "%Y-%m-%d %H:%M")
+            .unwrap()
+            .and_local_timezone(Local)
+            .single()
+            .unwrap();
+        assert_eq!(parse_time("2026-07-01 12:34"), Ok(local.to_utc()));
+        assert_eq!(parse_time("2026-07-01 12:34:00"), Ok(local.to_utc()));
+        let earlier = DateTime::parse_from_rfc3339("2026-11-01T08:30:00Z")
+            .unwrap()
+            .to_utc();
+        assert_eq!(parse_time("2026-11-01 01:30:00 -07:00"), Ok(earlier));
+        assert_eq!(parse_time("[2026-11-01T08:30:00Z]"), Ok(earlier));
+        for text in [
+            "[2026-07-01T00:05:00Z",
+            "2026-07-01T00:05:00Z]",
+            "[[2026-07-01T00:05:00Z]]",
+            "[2026-07-01 00:05:00+0000] message",
+            "2026-07-01T00:05:00Z\tmessage",
+            "2026-07-01T00:05:00Zsuffix",
+            "2026-07-01 12:34:00 -07:00 message",
+            "2026-07-01 12:34 other",
+            "[2026-02-31T00:05:00+0000]",
+        ] {
+            assert!(parse_time(text).is_err(), "{text}");
+        }
+    }
 
     #[test]
     fn copies_source_path_and_original_line_as_literal_text() {

@@ -61,6 +61,12 @@ pub fn leading_timestamp(bytes: &[u8]) -> Option<DateTime<FixedOffset>> {
     timestamp_prefix(&prefix).map(|(_, instant)| instant)
 }
 
+/// Accept a timestamp copied from a displayed log row, without its message.
+pub fn exact_timestamp(text: &str) -> Option<DateTime<FixedOffset>> {
+    let (message, stamp) = split_timestamp(text.trim());
+    stamp.filter(|_| message.is_empty())
+}
+
 pub(super) fn split_timestamp(line: &str) -> (&str, Option<DateTime<FixedOffset>>) {
     let Some((parts, instant)) = timestamp_prefix(line) else {
         return (line, None);
