@@ -22,6 +22,12 @@ $dot = ' ' + [char]0xb7 + ' '
 $pickTitle = 'Choose SSH private key'
 $browseLabel = 'Browse for private key'
 
+function Read-SavedFixtureProfile {
+    # A save may still be replacing the catalog while UI automation polls it.
+    # Always obtain the profile before checking for a removed approval.
+    Wait-Until 'readable saved fixture profile' { (Read-AtomicFixtureJson $profiles).profiles.fixture }
+}
+
 function Click([string]$Name, $Type = $button) {
     Invoke-Button (Wait-Until "enabled '$Name' control" {
         $control = Find-Element $Name $Type
@@ -123,19 +129,37 @@ function Pick-LinuxExecutable([string]$Action, [string]$Name) {
     $null = Wait-Until "accept '$Name' in the native picker" { [FixtureDialog]::ClickButton($dialog, 1) }
 }
 function Wait-ProfileControl([string]$Name, [System.Windows.Automation.ControlType]$Type) {
-    $search = @{ scroll = $null }
+    $search = @{ scroll = $null; position = 0.0 }
     Wait-Until "visible profile control '$Name'" {
-        $control = Find-Element $Name $Type
-        if ($control -and $control.Current.IsEnabled) {
+        try {
+            $control = Find-Element $Name $Type
+            if (!$control -or !$control.Current.IsEnabled) { return }
             if (!$control.Current.IsOffscreen) { return $control }
-            Move-NativeControlIntoView $control $search
+            if (!$search.scroll) {
+                $search.scroll = Find-NativeVerticalScroll $control
+                $search.position = 0.0
+            }
+            if ($search.scroll) {
+                # Search in overlapping half pages, including the final viewport.
+                $search.scroll.SetScrollPercent(-1, $search.position)
+                $view = $search.scroll.Current.VerticalViewSize
+                if ($view -gt 0 -and $view -lt 100) {
+                    $step = 50.0 * $view / (100.0 - $view)
+                    $search.position = [Math]::Min(100.0, $search.position + $step)
+                }
+            }
+        } catch {
+            if (!(Test-RetiredNativeProvider $_) -and
+                $_.Exception.GetBaseException() -isnot [System.InvalidOperationException]) { throw }
+            $search.scroll = $null
         }
     }
 }
 function Assert-ToolBundleRows {
-    # Use the editor's actual bounds at this DPI. The manifest can scroll out
-    # of view while the second row is being revealed in a short window.
-    $field = (Wait-ProfileControl 'Tool bundle manifest' $edit).Current.BoundingRectangle
+    # Focus an edit just below the rows. WinUI then scrolls the owning form
+    # directly without stepping through every control above the bundle.
+    $homeField = Wait-Until 'the SFTP home after the two tool rows' { Find-Element 'Tool bundle SFTP home' $edit }
+    $homeField.SetFocus()
     $rows = @(
         [ordered]@{
             'Browse for tool bundle' = $button
@@ -147,23 +171,26 @@ function Assert-ToolBundleRows {
             'Use Linux essentials' = $button
         }
     )
-    $search = @{ scroll = $null }
-    $null = Wait-Until 'two non-overlapping tool rows fit within the manifest field width' {
+    $observed = @{ last = 'Waiting for SSH tools' }
+    $probe = {
         try {
+            $section = Get-NativeExpanderElement 'SSH tools'
+            if (!$section) { $observed.last = 'Missing SSH tools section'; return }
+            $bounds = $section.Current.BoundingRectangle
             $above = [double]::NegativeInfinity
             foreach ($row in $rows) {
                 $previous = $null
                 $bottom = $above
                 foreach ($name in $row.Keys) {
+                    $observed.last = "Missing $name"
                     $item = Find-Element $name $row[$name]
-                    if (!$item -or !$item.Current.IsEnabled) { return }
-                    if ($item.Current.IsOffscreen) {
-                        Move-NativeControlIntoView $item $search
-                        return
-                    }
-                    $box = $item.Current.BoundingRectangle
+                    if (!$item) { return }
+                    $info = $item.Current
+                    $box = $info.BoundingRectangle
+                    $observed.last = "$name bounds $box, enabled $($info.IsEnabled), offscreen $($info.IsOffscreen), section $bounds, previous $previous, row above ends at $above"
+                    if (!$info.IsEnabled -or $info.IsOffscreen) { return }
                     if ($box.Width -le 0 -or $box.Height -le 0 -or $box.Top -lt $above -or
-                        $box.Left -lt ($field.Left - 2) -or $box.Right -gt ($field.Right + 2)) { return }
+                        $box.Left -lt ($bounds.Left - 2) -or $box.Right -gt ($bounds.Right + 2)) { return }
                     if ($previous -and ($box.Left -lt $previous.Right -or
                         $box.Top -ge $previous.Bottom -or $box.Bottom -le $previous.Top)) { return }
                     $previous = $box
@@ -174,8 +201,13 @@ function Assert-ToolBundleRows {
             return $true
         } catch {
             if (!(Test-RetiredNativeProvider $_)) { throw }
-            $search.scroll = $null
+            $observed.last = "UIA provider changed while reading $($observed.last)"
         }
+    }
+    try {
+        $null = Wait-Until 'two tool rows within the SSH tools section' $probe
+    } catch {
+        throw "$_ ($($observed.last))"
     }
 }
 function Assert-DotfileIssue([string]$Name, [string]$Hint) {
@@ -303,7 +335,7 @@ try {
     if (![FixtureDialog]::SameFile($homeKey, (Key-Field).Current.Value)) { throw 'The profile editor did not use the selected path' }
     Click 'Save profile changes'
     $null = Wait-Until 'profile changes saved' { Find-Element 'Changes saved.' }
-    $saved = ([IO.File]::ReadAllText($profiles) | ConvertFrom-Json).profiles.fixture
+    $saved = (Read-SavedFixtureProfile)
     if ($saved.auth -cne 'identity' -or ![FixtureDialog]::SameFile($homeKey, $saved.identity)) {
         throw 'The profile did not save the selected identity path'
     }
@@ -339,7 +371,7 @@ try {
     $null = Wait-Until 'approval for account and home' { Find-Element $approval }
     Click 'Save profile changes'
     $null = Wait-Until 'dotfiles approval saved' {
-        $dotfiles = ([IO.File]::ReadAllText($profiles) | ConvertFrom-Json).profiles.fixture.dotfiles
+        $dotfiles = (Read-SavedFixtureProfile).dotfiles
         $dotfiles.shell -ceq 'bash' -and $dotfiles.host -ceq 'example.test' -and
             $dotfiles.user -ceq 'test' -and $dotfiles.port -eq 22 -and
             $dotfiles.home -ceq '/home/test' -and $dotfiles.fingerprint -ceq $fingerprint -and
@@ -412,7 +444,7 @@ try {
     $revision = Join-Path $State 'Revised dotfiles.json'
     Save-DotfilesBundle 'Save dotfiles revision' $revision
     $updated = [IO.File]::ReadAllText($revision) | ConvertFrom-Json
-    $approved = ([IO.File]::ReadAllText($profiles) | ConvertFrom-Json).profiles.fixture.dotfiles.bundle
+    $approved = (Read-SavedFixtureProfile).dotfiles.bundle
     if ($updated.environment -cne $shared -or $updated.bash -cne $revisedBash -or
         $updated.zsh -cne $zsh -or $updated.fish -cne $fishIntegration -or (File-Sha256 $created) -cne $originalHash -or
         (File-Sha256 $bashSource) -cne $importHash -or
@@ -423,14 +455,14 @@ try {
     $null = Wait-Until 'the revision has been approved' { Find-Element $approval }
     Click 'Save profile changes'
     $null = Wait-Until 'the saved profile uses the approved revision' {
-        $path = ([IO.File]::ReadAllText($profiles) | ConvertFrom-Json).profiles.fixture.dotfiles.bundle
+        $path = (Read-SavedFixtureProfile).dotfiles.bundle
         [FixtureDialog]::SameFile($revision, $path)
     }
     Click 'Disable dotfiles sync'
     $null = Wait-Until 'dotfiles sync disabled in the editor' { Find-Element 'Sync off' }
     Click 'Save profile changes'
     $null = Wait-Until 'dotfiles approval removed' {
-        !(([IO.File]::ReadAllText($profiles) | ConvertFrom-Json).profiles.fixture.dotfiles)
+        !((Read-SavedFixtureProfile).dotfiles)
     }
 
     Set-NativeExpansion 'SSH dotfiles' $false
@@ -500,7 +532,7 @@ try {
     }
     Click 'Save profile changes'
     $null = Wait-Until 'tool approvals persisted' {
-        $tools = ([IO.File]::ReadAllText($profiles) | ConvertFrom-Json).profiles.fixture.tool_bundle
+        $tools = (Read-SavedFixtureProfile).tool_bundle
         $tools.name -ceq 'portable' -and $tools.bin_directory -ceq '.local/bin' -and
             $tools.manifest_sha256 -ceq $manifestHash -and
             $tools.host -ceq 'example.test' -and $tools.home -ceq '/home/test' -and
@@ -519,7 +551,7 @@ try {
     $null = Wait-Until 'Fish PATH approved for the tool bundle' { Find-Element 'Approved tool bundle: portable' }
     Click 'Save profile changes'
     $null = Wait-Until 'Fish PATH approval persisted' {
-        $tools = ([IO.File]::ReadAllText($profiles) | ConvertFrom-Json).profiles.fixture.tool_bundle
+        $tools = (Read-SavedFixtureProfile).tool_bundle
         $tools.add_to_path.shell -ceq 'fish' -and $tools.add_to_path.fish_config_dir -ceq 'xdg settings/fish' -and
             $tools.bin_directory -ceq '.local/bin'
     }
@@ -527,7 +559,7 @@ try {
     $null = Wait-Until 'tool sync disabled' { Find-Element 'Tool sync off' }
     Click 'Save profile changes'
     $null = Wait-Until 'tool approvals removed' {
-        !(([IO.File]::ReadAllText($profiles) | ConvertFrom-Json).profiles.fixture.tool_bundle)
+        !((Read-SavedFixtureProfile).tool_bundle)
     }
 
     Select-ToolPreset 'Linux admin tools'
@@ -576,7 +608,7 @@ try {
                 throw "Starter cache did not contain the pinned $($build.architecture) build"
             }
         }
-        if (([IO.File]::ReadAllText($profiles) | ConvertFrom-Json).profiles.fixture.tool_bundle) {
+        if ((Read-SavedFixtureProfile).tool_bundle) {
             throw 'Selecting the starter authorized deployment before review'
         }
         $cacheDirectory = Join-Path $env:W11TERM_DATA_DIR 'tools/cache/v1'
@@ -587,7 +619,7 @@ try {
         Click 'Approve tool sync'
         Click 'Save profile changes'
         $null = Wait-Until 'starter approval saved' {
-            $tools = ([IO.File]::ReadAllText($profiles) | ConvertFrom-Json).profiles.fixture.tool_bundle
+            $tools = (Read-SavedFixtureProfile).tool_bundle
             $tools.name -ceq 'linux-essentials' -and $tools.add_to_path.shell -ceq 'bash' -and
                 [FixtureDialog]::SameFile($selectedManifest, $tools.bundle)
         }
@@ -639,7 +671,7 @@ try {
     Click 'Approve tool sync'
     Click 'Save profile changes'
     $null = Wait-Until 'local bundle approval saved to the profile' {
-        $tools = ([IO.File]::ReadAllText($profiles) | ConvertFrom-Json).profiles.fixture.tool_bundle
+        $tools = (Read-SavedFixtureProfile).tool_bundle
         $tools.name -ceq 'team-tools' -and [FixtureDialog]::SameFile($created, $tools.bundle)
     }
     $originalPin = File-Sha256 $created
@@ -658,7 +690,7 @@ try {
         $field -and $approve -and !$approve.Current.IsEnabled -and
             [FixtureDialog]::SameFile($revision, $field.GetCurrentPattern($value).Current.Value)
     }
-    $tools = ([IO.File]::ReadAllText($profiles) | ConvertFrom-Json).profiles.fixture.tool_bundle
+    $tools = (Read-SavedFixtureProfile).tool_bundle
     if (![FixtureDialog]::SameFile($created, $tools.bundle) -or (File-Sha256 $created) -cne $originalPin) {
         throw 'Saving a revision changed the previously approved manifest or profile'
     }
@@ -678,7 +710,7 @@ try {
     Click 'Approve tool sync'
     Click 'Save profile changes'
     $null = Wait-Until 'revision approval saved' {
-        $tools = ([IO.File]::ReadAllText($profiles) | ConvertFrom-Json).profiles.fixture.tool_bundle
+        $tools = (Read-SavedFixtureProfile).tool_bundle
         [FixtureDialog]::SameFile($revision, $tools.bundle) -and $tools.manifest_sha256 -ceq (File-Sha256 $revision)
     }
     $checked = [System.Windows.Automation.ToggleState]::On
@@ -692,7 +724,7 @@ try {
     }
     Click 'Save profile changes'
     $null = Wait-Until 'follow-manifest approval is saved without a pin' {
-        $tools = ([IO.File]::ReadAllText($profiles) | ConvertFrom-Json).profiles.fixture.tool_bundle
+        $tools = (Read-SavedFixtureProfile).tool_bundle
         [FixtureDialog]::SameFile($revision, $tools.bundle) -and !$tools.manifest_sha256
     }
 } finally {
