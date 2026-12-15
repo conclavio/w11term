@@ -165,7 +165,7 @@ impl Draft {
         context: &ViewContext<TerminalApp>,
     ) -> View {
         if let Some(picker) = &self.picker {
-            return picker.view(id, self.ticket.clone(), status, context);
+            return picker.view(id, self, status, context);
         }
         if let Some(panes) = &self.panes {
             return panes.view(id, self, status, context);

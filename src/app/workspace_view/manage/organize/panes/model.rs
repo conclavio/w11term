@@ -83,6 +83,16 @@ impl Model {
         self.name_error.is_some() || self.tab != *original
     }
 
+    /// Keep the pane's identity and geometry. Never transfer a startup command
+    /// or a durable session binding to a different destination.
+    pub(in super::super) fn replace_source(&mut self, source: SavedSource) {
+        let selected = panes_mut(&mut self.tab.layout)
+            .nth(self.index)
+            .expect("selected saved pane");
+        selected.source = source;
+        self.ticket = Arc::new(());
+    }
+
     pub(in super::super) fn make_focused(&mut self) {
         if self.name_error.is_none() {
             self.tab.focused = self.current().slot;
@@ -202,6 +212,24 @@ mod tests {
         .unwrap()
         .tabs
         .remove(0)
+    }
+
+    #[test]
+    fn replacement_preserves_the_named_pane_and_does_not_retarget_siblings() {
+        let mut tab = split_tab();
+        let name = "old".to_owned();
+        for pane in panes_mut(&mut tab.layout) {
+            pane.source = SavedSource::HerdrDiscovery(name.clone());
+        }
+        let mut edit = Model::new(&tab);
+        let ticket = edit.ticket.clone();
+        edit.replace_source(SavedSource::SavedProfile(name.clone()));
+        assert!(!Arc::ptr_eq(&ticket, &edit.ticket));
+        assert_eq!(edit.index, 1);
+        assert_eq!(edit.name, "Pane 2");
+        panes_mut(&mut tab.layout).nth(1).unwrap().source = SavedSource::SavedProfile(name);
+        assert_eq!(edit.tab, tab);
+        assert!(!edit.dirty(&tab));
     }
 
     #[test]

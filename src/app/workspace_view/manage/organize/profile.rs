@@ -7,13 +7,14 @@ use w11term::pane_layout::Axis;
 pub(super) enum Target {
     Tab,
     Split(Arc<()>),
+    Replace(Arc<()>),
 }
 
 impl Target {
     pub(super) fn valid(&self, panes: Option<&panes::Model>) -> bool {
         match (self, panes) {
             (Self::Tab, None) => true,
-            (Self::Split(ticket), Some(model)) => {
+            (Self::Split(ticket) | Self::Replace(ticket), Some(model)) => {
                 Arc::ptr_eq(ticket, &model.ticket) && model.error().is_none()
             }
             _ => false,
@@ -63,6 +64,10 @@ impl Draft {
                     (Target::Tab, None, None) => {
                         let index = self.layout.add_profile_tab(source)?;
                         self.select(index);
+                    }
+                    (Target::Replace(_), None, Some(model)) => {
+                        model.replace_source(source);
+                        self.ticket = Arc::new(());
                     }
                     (Target::Split(_), Some(axis), Some(model)) => {
                         let slot = model.current().slot;
@@ -159,13 +164,37 @@ impl Picker {
             .unwrap_or_else(|error| review::visible_text(&format!("{error:#}")))
     }
 
+    fn replacement_summary(source: &SavedSource) -> String {
+        let current = review::visible_text(&review::describe(source));
+        let impact = match source {
+            SavedSource::Startup { .. } => {
+                "Replacing this pane removes the saved SSH startup settings. No command will transfer to the new profile."
+            }
+            SavedSource::Durable { .. } => {
+                "Replacing this pane removes its reattach settings. The remote session keeps running."
+            }
+            SavedSource::Discovery(_) | SavedSource::HerdrDiscovery(_) => {
+                "The new profile replaces the session browser in this pane."
+            }
+            SavedSource::Replay(_)
+            | SavedSource::ViewRecording(_)
+            | SavedSource::TimedReplay(_)
+            | SavedSource::PausedReplay(_) => {
+                "The recording stays on disk. This pane will open the new profile instead."
+            }
+            _ => "Only this pane will change. Its name, size and position stay the same.",
+        };
+        format!("Current · {current}\n{impact}")
+    }
+
     pub(super) fn view(
         &self,
         id: TabId,
-        ticket: Arc<()>,
+        draft: &Draft,
         status: &str,
         context: &ViewContext<TerminalApp>,
     ) -> View {
+        let ticket = draft.ticket.clone();
         let dispatch = move |event| {
             Message::Workspace(WorkspaceAction::Manage(
                 id,
@@ -192,6 +221,10 @@ impl Picker {
                 .content(label)
         };
         let (heading, mut actions) = match self.target {
+            Target::Replace(_) => (
+                "Replace pane from profile",
+                vec![KeyedView::new("replace", confirm("Replace pane", None))],
+            ),
             Target::Tab => (
                 "Add tab from profile",
                 vec![KeyedView::new("add", confirm("Add tab", None))],
@@ -210,6 +243,17 @@ impl Picker {
                 .on_click(click(Event::Cancel))
                 .content("Cancel"),
         ));
+        let mut summary = Vec::new();
+        if let Target::Replace(_) = self.target
+            && let Some(model) = &draft.panes
+        {
+            summary.push(KeyedView::new(
+                "current",
+                TextBlock::new()
+                    .text(Self::replacement_summary(&model.current().source))
+                    .text_wrapping(TextWrapping::Wrap),
+            ));
+        }
         let mut rows = self
             .matches()
             .map(|name| {
@@ -253,6 +297,7 @@ impl Picker {
                 .horizontal_alignment(HorizontalAlignment::Left)
                 .children((
                     TextBlock::new().font_size(24.0).text(heading),
+                    StackPanel::new().keyed_children(summary),
                     TextBox::new()
                         .automation_name("Find a profile")
                         .placeholder_text("Find a profile by name or host")
@@ -276,5 +321,57 @@ impl Picker {
                         .keyed_children(actions),
                 )),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use w11term::pane_layout::Layout;
+
+    #[test]
+    fn replacement_is_bound_to_the_current_pane_and_reviewed_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("profiles.json");
+        let profiles =
+            r#"{"profiles":{"Shell":{"backend":"local","executable":"cmd.exe","args":["/q"]}}}"#;
+        std::fs::write(&path, profiles).unwrap();
+        let mut tree = Layout::Leaf(1);
+        assert!(tree.split(1, 2, Axis::Rows));
+        let layout = Workspace::capture([(&tree, 1)], 0, |_| Ok(SavedSource::Demo)).unwrap();
+        let mut draft = Draft::new(&layout);
+        let mut model = panes::Model::new(&layout.tabs[0]);
+        let target = Target::Replace(model.ticket.clone());
+        model.select(1);
+        assert!(!target.valid(Some(&model)));
+        let target = Target::Replace(model.ticket.clone());
+        draft.panes = Some(Box::new(model));
+        draft.picker = Some(Box::new(
+            Picker::load(target, &path, BTreeMap::new()).unwrap(),
+        ));
+        let choose = || Event::Choose("Shell".into());
+        let confirm = || Event::Confirm("Shell".into(), None);
+        draft.update_picker(choose(), &path).unwrap();
+        draft
+            .update_picker(Event::Search("sh".into()), &path)
+            .unwrap();
+        assert!(matches!(
+            draft.update_picker(confirm(), &path).unwrap(),
+            Outcome::Ignored
+        ));
+        draft.update_picker(choose(), &path).unwrap();
+        std::fs::write(&path, profiles.replace("/q", "/d")).unwrap();
+        assert!(draft.update_picker(confirm(), &path).is_err());
+        assert_eq!(draft.panes.as_ref().unwrap().tab, layout.tabs[0]);
+        std::fs::write(&path, profiles).unwrap();
+        draft.update_picker(confirm(), &path).unwrap();
+        assert!(draft.picker.is_none());
+        let model = draft.panes.unwrap();
+        assert_eq!(model.tab.focused, 1);
+        assert_eq!(model.current().slot, 2);
+        assert!(
+            matches!(&model.current().source, SavedSource::Local {shell, ..} if shell.args == ["/q"])
+        );
+        assert_eq!(draft.layout, layout);
     }
 }

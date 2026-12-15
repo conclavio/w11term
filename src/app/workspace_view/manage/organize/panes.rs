@@ -130,10 +130,19 @@ impl Model {
             context.callback(move |_| send(op.clone()))
         };
         let valid = self.error().is_none();
-        let split = Command(
-            draft.ticket.clone(),
-            Edit::Pick(profile::Target::Split(self.ticket.clone())),
-        );
+        let profile_action = |name: &str, glyph: &str, target| {
+            let command = Command(draft.ticket.clone(), Edit::Pick(target));
+            title_tools::button(name)
+                .is_enabled(valid)
+                .on_click(context.callback(move |_| {
+                    Message::Workspace(WorkspaceAction::Manage(
+                        id,
+                        Action::EditTabs(command.clone()),
+                    ))
+                }))
+                .content(FontIcon::new().glyph(glyph))
+                .tooltip_with(title_tools::below(name))
+        };
         let icon = |name: &str, glyph: &str, enabled: bool, op| {
             title_tools::button(name)
                 .is_enabled(enabled && valid)
@@ -214,18 +223,16 @@ impl Model {
                                         self.index + 1 < count,
                                         Operation::Later,
                                     ),
-                                    title_tools::button("Split pane from profile")
-                                        .is_enabled(valid)
-                                        .on_click(context.callback(move |_| {
-                                            Message::Workspace(WorkspaceAction::Manage(
-                                                id,
-                                                Action::EditTabs(split.clone()),
-                                            ))
-                                        }))
-                                        .content(FontIcon::new().glyph("\u{e710}"))
-                                        .tooltip_with(title_tools::below(
-                                            "Split pane from profile",
-                                        )),
+                                    profile_action(
+                                        "Split pane from profile",
+                                        "\u{e710}",
+                                        profile::Target::Split(self.ticket.clone()),
+                                    ),
+                                    profile_action(
+                                        "Replace pane from profile",
+                                        "\u{e8ab}",
+                                        profile::Target::Replace(self.ticket.clone()),
+                                    ),
                                     icon(
                                         "Remove pane from layout",
                                         "\u{e74d}",
@@ -234,6 +241,9 @@ impl Model {
                                     ),
                                 )),
                         )),
+                    TextBlock::new()
+                        .text(review::visible_text(&review::describe(&pane.source)))
+                        .text_wrapping(TextWrapping::Wrap),
                     divider::controls(self, context, dispatch.clone()),
                     diagram::view(self, |index| click(Operation::Select(Some(index)))),
                     Grid::new()
