@@ -6,7 +6,7 @@ param(
     # The single-tab scenario also runs on an isolated Windows desktop. The
     # multi-window scenarios below it check the interactive foreground HWND.
     [switch]$SingleTabOnly,
-    [ValidateSet('Tabs', 'Split', 'Replace', 'Create', 'Startup', 'Local', 'Command', 'Group', 'Set')]
+    [ValidateSet('Tabs', 'Split', 'Replace', 'Create', 'Startup', 'Local', 'Command', 'Group', 'Set', 'Arrange')]
     [string]$ComposeOnly
 )
 $ErrorActionPreference = 'Stop'
@@ -21,6 +21,7 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'support/workspace-saved-startup.ps1')
 . (Join-Path $PSScriptRoot 'support/workspace-group-tabs.ps1')
 . (Join-Path $PSScriptRoot 'support/workspace-recipient-tabs.ps1')
+. (Join-Path $PSScriptRoot 'support/workspace-pane-arrangement.ps1')
 Add-Type @'
 using System;
 using System.Runtime.InteropServices;
@@ -506,6 +507,7 @@ try {
     if ($ComposeOnly -eq 'Command') { Test-WorkspaceSavedStartup; return }
     if ($ComposeOnly -eq 'Group') { Test-WorkspaceGroupTabs; return }
     if ($ComposeOnly -eq 'Set') { Test-WorkspaceRecipientTabs; return }
+    if ($ComposeOnly -eq 'Arrange') { Test-WorkspacePaneArrangement; return }
     Assert-FailedLaunch 'absent-workspace' 'Unknown workspace absent-workspace'
     Assert-FailedLaunch 'missing-profile' 'Unknown workspace profile absent-profile'
     Test-OpenOneTab
@@ -520,6 +522,7 @@ try {
     Test-WorkspaceSavedStartup
     Test-WorkspaceGroupTabs
     Test-WorkspaceRecipientTabs
+    Test-WorkspacePaneArrangement
     if ($SingleTabOnly) { return }
     $terminal = Start-WorkspaceGui @('--workspace', 'two-tabs') 'startup.err'
     $manifest = Get-ControlManifestPath $terminal.Id

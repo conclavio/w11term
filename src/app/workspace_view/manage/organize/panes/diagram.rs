@@ -2,7 +2,19 @@ use super::*;
 
 const GAP: f64 = 4.0;
 const MAX_WIDTH: f64 = 460.0;
-const MAX_HEIGHT: f64 = 130.0;
+// Four stacked pane targets and three gutters.
+const MAX_HEIGHT: f64 = 148.0;
+
+pub(super) fn icon(preset: Arrangement) -> PathIcon {
+    let path = match preset {
+        Arrangement::Grid => {
+            "M0,0 H8 V7 H0 Z M10,0 H18 V7 H10 Z M0,9 H8 V16 H0 Z M10,9 H18 V16 H10 Z"
+        }
+        Arrangement::Columns => "M0,0 H5 V16 H0 Z M7,0 H11 V16 H7 Z M13,0 H18 V16 H13 Z",
+        Arrangement::Rows => "M0,0 H18 V4 H0 Z M0,6 H18 V10 H0 Z M0,12 H18 V16 H0 Z",
+    };
+    PathIcon::new().data(path).width(18.0).height(16.0)
+}
 
 /// Reserve a usable button for every leaf without distorting divider positions.
 /// Each child must fit in its fraction of the space left after the gutter.
@@ -126,7 +138,14 @@ mod tests {
         let nested = split(Axis::Columns, 0.25, pair.clone(), pane(3));
         assert_eq!(bounds(&nested), Some((196.0, 72.0)));
         assert!(bounds(&pane(1)).is_none());
-        assert!(bounds(&split(Axis::Rows, 0.5, pair, pane(3))).is_none());
+        let four = split(
+            Axis::Rows,
+            0.5,
+            pair,
+            split(Axis::Rows, 0.5, pane(3), pane(4)),
+        );
+        assert_eq!(bounds(&four), Some((48.0, 148.0)));
+        assert!(bounds(&split(Axis::Rows, 0.8, four, pane(5))).is_none());
         assert!(bounds(&split(Axis::Columns, 0.9, pane(1), pane(2))).is_none());
         assert!(bounds(&split(Axis::Rows, 0.2, pane(1), pane(2))).is_none());
     }

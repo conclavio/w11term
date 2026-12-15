@@ -1,5 +1,6 @@
 use super::*;
 
+mod arrangement;
 mod group;
 mod local;
 mod split;

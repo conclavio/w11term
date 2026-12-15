@@ -1,5 +1,8 @@
 use super::*;
-use w11term::{pane_layout::Axis, workspace::WorkspaceTab};
+use w11term::{
+    pane_layout::{Arrangement, Axis},
+    workspace::WorkspaceTab,
+};
 
 mod diagram;
 mod divider;
@@ -17,6 +20,7 @@ enum Operation {
     Later,
     Remove,
     Focus,
+    Arrange(Arrangement),
     ChooseDivider(Option<usize>),
     Resize(usize, divider::Change),
     Apply,
@@ -39,6 +43,15 @@ impl Draft {
             Operation::Later => model.move_down(),
             Operation::Remove => model.remove(),
             Operation::Focus => model.make_focused(),
+            Operation::Arrange(preset) => {
+                if model.error().is_some() || !model.tab.layout.arrange(preset) {
+                    return Outcome::Ignored;
+                }
+                // The selected leaf and startup focus keep their identities.
+                // Divider paths and pending slider callbacks belong to the old tree.
+                model.divider = None;
+                model.ticket = Arc::new(());
+            }
             Operation::ChooseDivider(Some(depth)) if model.error().is_none() => {
                 let path = divider::path(&model.tab.layout, model.index);
                 if depth >= path.len() || depth == model.divider.unwrap_or(path.len() - 1) {
@@ -160,6 +173,29 @@ impl Model {
         let pane = self.current();
         let count = tab.layout.pane_count();
         let focused = pane.slot == tab.focused;
+        let presets = [
+            (Arrangement::Grid, "Arrange panes in a grid"),
+            (Arrangement::Columns, "Arrange panes in columns"),
+            (Arrangement::Rows, "Arrange panes in rows"),
+        ];
+        let arrangements = StackPanel::new()
+            .grid_column(1)
+            .orientation(Orientation::Horizontal)
+            .keyed_children(
+                presets
+                    .into_iter()
+                    .filter(|(preset, _)| count > 1 && (count > 2 || *preset != Arrangement::Grid))
+                    .map(|(preset, name)| {
+                        KeyedView::new(
+                            name,
+                            title_tools::button(name)
+                                .is_enabled(valid)
+                                .on_click(click(Operation::Arrange(preset)))
+                                .content(diagram::icon(preset))
+                                .tooltip_with(title_tools::below(name)),
+                        )
+                    }),
+            );
         let mut location = position(tab, self.index);
         if focused {
             location.push_str(" · Focused on open");
@@ -201,10 +237,17 @@ impl Model {
                 .max_width(610.0)
                 .horizontal_alignment(HorizontalAlignment::Left)
                 .children((
-                    TextBlock::new()
-                        .font_size(24.0)
-                        .text(format!("Edit panes · Tab {}", draft.index + 1))
-                        .text_wrapping(TextWrapping::Wrap),
+                    Grid::new()
+                        .columns([GridLength::STAR, GridLength::Auto])
+                        .column_spacing(8.0)
+                        .children((
+                            TextBlock::new()
+                                .vertical_alignment(VerticalAlignment::Center)
+                                .font_size(24.0)
+                                .text(format!("Edit panes · Tab {}", draft.index + 1))
+                                .text_wrapping(TextWrapping::Wrap),
+                            arrangements,
+                        )),
                     Grid::new()
                         .columns([GridLength::STAR, GridLength::Auto])
                         .column_spacing(8.0)
@@ -289,5 +332,48 @@ impl Model {
                         )),
                 )),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use w11term::pane_layout::Layout;
+
+    #[test]
+    fn arranging_retires_old_dividers_without_changing_selection_or_initial_focus() {
+        let mut tree = Layout::Leaf(1);
+        assert!(tree.split(1, 2, Axis::Rows));
+        assert!(tree.split(2, 3, Axis::Rows));
+        let layout = Workspace::capture([(&tree, 1)], 0, |_| Ok(SavedSource::Demo)).unwrap();
+        let mut draft = Draft::new(&layout);
+        let mut model = Model::new(&layout.tabs[0]);
+        model.select(2);
+        model.divider = Some(1);
+        model.set_name("bad\tname".into());
+        let old = model.ticket.clone();
+        draft.panes = Some(Box::new(model));
+        let arrange = || Change(old.clone(), Operation::Arrange(Arrangement::Grid));
+        assert!(matches!(draft.update_panes(arrange()), Outcome::Ignored));
+        draft.panes.as_mut().unwrap().set_name("Worker".into());
+        assert!(matches!(draft.update_panes(arrange()), Outcome::Changed));
+        let model = draft.panes.as_ref().unwrap();
+        let current = model.ticket.clone();
+        assert!(!Arc::ptr_eq(&old, &current));
+        assert_eq!(model.divider, None);
+        assert_eq!(model.current().slot, 3);
+        assert_eq!(model.tab.focused, 1);
+        assert_eq!(model.name, "Worker");
+        assert_eq!(position(&model.tab, model.index), "Bottom 50%");
+        assert!(matches!(
+            draft.update_panes(Change(old, Operation::Resize(0, divider::Change::Rotate))),
+            Outcome::Ignored
+        ));
+        assert_eq!(draft.layout, layout);
+        assert!(matches!(
+            draft.update_panes(Change(current, Operation::Apply)),
+            Outcome::Changed
+        ));
+        assert_eq!(position(&draft.layout.tabs[0], 0), "Top 50% → Left 50%");
     }
 }

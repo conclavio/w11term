@@ -1,6 +1,8 @@
 //! Geometry of the terminal panes in one tab. All coordinates are relative to the tab.
 
+mod arrangement;
 mod balance;
+pub use arrangement::Arrangement;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
