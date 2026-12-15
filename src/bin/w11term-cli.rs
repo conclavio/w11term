@@ -164,6 +164,7 @@ fn parse_invocation(args: impl IntoIterator<Item = String>) -> Result<Invocation
             | "focus-pane"
             | "zoom-pane"
             | "get-tab-layout"
+            | "arrange-panes"
             | "resize-split"
             | "list-commands"
             | "find-command-output"
@@ -212,6 +213,9 @@ fn parse_invocation(args: impl IntoIterator<Item = String>) -> Result<Invocation
                     payload.is_none() && path.is_none() && !no_paste,
                     "invalid options before automation command"
                 );
+                if arg == "arrange-panes" {
+                    ensure!(!repeated_pid, "specify --pid only once");
+                }
                 return automation::parse(&arg, args, pid, pane);
             }
             compare_command_output::VERB if verb.is_none() => {
@@ -1691,6 +1695,45 @@ mod tests {
             "resize-split --pane 1 --target-pane 2 --percent 100",
             "resize-split --pane 1 --target-pane 2 --percent NaN",
             "resize-split --pane 1 --target-pane 2 --percent inf",
+        ] {
+            assert!(parse_line(invalid).is_err(), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn arrange_panes_requires_one_positive_pane_and_an_explicit_layout() {
+        let parse_line = |command: &str| parse(command.split_whitespace().map(str::to_owned));
+        for layout in ["grid", "columns", "rows", "balance"] {
+            let (pid, request) = parse_line(&format!(
+                "--pid 3 arrange-panes --pane 42 --layout {layout}"
+            ))
+            .unwrap();
+            assert_eq!(pid, Some(3));
+            assert_eq!(
+                serde_json::to_value(request).unwrap(),
+                serde_json::json!({"verb":"arrange-panes","pane":42,"layout":layout})
+            );
+        }
+        assert!(parse_line("--pane 42 arrange-panes --layout rows").is_ok());
+        for invalid in [
+            "arrange-panes",
+            "arrange-panes --layout grid",
+            "arrange-panes --pane 42",
+            "arrange-panes --pane 42 --layout",
+            "arrange-panes --pane 0 --layout rows",
+            "arrange-panes --pane -1 --layout columns",
+            "arrange-panes --pane 42 --layout diagonal",
+            "arrange-panes --pane 42 --layout grid --layout balance",
+            "arrange-panes --pane 42 --pane 43 --layout rows",
+            "--pane 42 arrange-panes --pane 43 --layout rows",
+            "--pid 3 --pid 4 arrange-panes --pane 42 --layout grid",
+            "--pid 3 arrange-panes --pane 42 --layout grid --pid 4",
+            "arrange-panes --pid 0 --pane 42 --layout grid",
+            "arrange-panes --pane 42 --layout rows --activate",
+            "arrange-panes --pane 42 --layout grid --target-pane 43",
+            "arrange-panes --pane 42 --layout grid trailing",
+            "arrange-panes --pane 42 --axis columns",
+            "get-tab-layout --pane 42 --layout rows",
         ] {
             assert!(parse_line(invalid).is_err(), "{invalid}");
         }

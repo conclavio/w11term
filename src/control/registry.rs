@@ -1817,6 +1817,77 @@ mod tests {
         assert_eq!(rename.await.unwrap().unwrap(), 2);
     }
 
+    #[test]
+    fn arrange_panes_requires_a_known_layout_and_forbids_activation() {
+        for layout in ["grid", "columns", "rows", "balance"] {
+            let value = json!({"verb":"arrange-panes","pane":5,"layout":layout});
+            let request: Request = serde_json::from_value(value.clone()).unwrap();
+            assert_eq!(serde_json::to_value(request).unwrap(), value);
+        }
+        for bad in [
+            json!({"verb":"arrange-panes","pane":5}),
+            json!({"verb":"arrange-panes","layout":"grid"}),
+            json!({"verb":"arrange-panes","pane":5,"layout":"diagonal"}),
+            json!({"verb":"arrange-panes","pane":5,"layout":"grid","activate":true}),
+        ] {
+            assert!(serde_json::from_value::<Request>(bad).is_err());
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn arrange_panes_follows_the_owner_and_drops_timed_out_edits() {
+        let source = Registry::default();
+        let target = source.register_window(2, None).unwrap();
+        let (tx, mut source_ui) = mpsc::unbounded_channel();
+        source.set_ui(move |request| tx.send(request).unwrap());
+        let (tx, mut target_ui) = mpsc::unbounded_channel();
+        target.set_ui(move |request| tx.send(request).unwrap());
+        let arrange = |pane| Request::ArrangePanes {
+            pane,
+            layout: PaneArrangement::Balance,
+        };
+        for (id, message) in [(0, "pane ID must be positive"), (5, "unknown pane 5")] {
+            let error = source.execute(arrange(id), capture()).await.unwrap_err();
+            assert_eq!(error.to_string(), message);
+        }
+
+        let pane = pane(5);
+        source.replace([pane.clone()]);
+        let (reply, response) = oneshot::channel();
+        source.post_pane_request(
+            5,
+            UiRequest::ArrangePanes {
+                pane: 5,
+                layout: PaneArrangement::Grid,
+                reply,
+            },
+        );
+        let queued = source_ui.try_recv().unwrap();
+        let moving = source.begin_transfer(&[5]).unwrap();
+        assert!(source.for_this_window(queued).is_none());
+        let error = target.execute(arrange(5), capture()).await.unwrap_err();
+        assert!(error.to_string().contains("arrange-panes timed out"));
+        target.replace([pane]);
+        source.replace([]);
+        drop(moving);
+
+        let request = target
+            .for_this_window(target_ui.try_recv().unwrap())
+            .unwrap();
+        let UiRequest::ArrangePanes {
+            pane: 5,
+            layout: PaneArrangement::Grid,
+            reply,
+        } = request
+        else {
+            panic!("expected the original grid request");
+        };
+        reply.send(Ok(json!(2))).unwrap();
+        assert_eq!(response.await.unwrap().unwrap(), 2);
+        assert!(target_ui.try_recv().is_err());
+        assert!(source_ui.try_recv().is_err());
+    }
+
     #[tokio::test]
     async fn sftp_cancellation_follows_the_pane_and_ignores_abandoned_replies() {
         let source = Registry::default();

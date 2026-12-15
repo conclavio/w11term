@@ -8035,6 +8035,16 @@ impl Component for TerminalApp {
                     let _ = reply.send(result.map_err(|error| format!("{error:#}")));
                 }
             }
+            Message::Control(w11term::control::UiRequest::ArrangePanes {
+                pane,
+                layout,
+                reply,
+            }) => {
+                if !reply.is_closed() {
+                    let result = self.control_arrange_panes(pane, layout);
+                    let _ = reply.send(result.map_err(|error| format!("{error:#}")));
+                }
+            }
             Message::Control(w11term::control::UiRequest::ResizeSplit {
                 pane,
                 target_pane,
@@ -8430,14 +8440,8 @@ impl Component for TerminalApp {
                 if self.incoming.is_none()
                     && self.outgoing.is_none()
                     && let Some(plan) = self.measure_balance(&target, preset)
-                    && self.tabs.balance_panes(plan)
                 {
-                    let panes = target.layout().leaves();
-                    self.rotation_hover = self.reset_balance_measurements(&panes);
-                    for &id in &panes {
-                        self.keyboard.leave_pane(id);
-                    }
-                    self.panes_rearranged(panes);
+                    self.apply_pane_plan(plan);
                 }
             }
             Message::ZoomPane => {

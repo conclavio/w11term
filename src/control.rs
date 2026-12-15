@@ -241,6 +241,16 @@ impl From<SshShellDirectory> for String {
     }
 }
 
+/// Whole-tab layouts for arrange-panes. Balance keeps the existing split tree.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PaneArrangement {
+    Grid,
+    Columns,
+    Rows,
+    Balance,
+}
+
 /// Existing window destinations accept either the original numeric ID or
 /// an explicit name. IDs in replies and requests to the UI remain numeric.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -724,6 +734,10 @@ pub enum Request {
     },
     GetTabLayout {
         pane: u64,
+    },
+    ArrangePanes {
+        pane: u64,
+        layout: PaneArrangement,
     },
     RenameWindow {
         window_id: WindowTarget,
@@ -1451,6 +1465,11 @@ pub enum UiRequest {
         pane: u64,
         reply: oneshot::Sender<Result<Value, String>>,
     },
+    ArrangePanes {
+        pane: u64,
+        layout: PaneArrangement,
+        reply: oneshot::Sender<Result<Value, String>>,
+    },
     RenameWindow {
         name: Option<TabTitle>,
         reply: oneshot::Sender<Result<Value, String>>,
@@ -1488,6 +1507,7 @@ impl UiRequest {
             | Self::MovePane { reply, .. }
             | Self::MoveTab { reply, .. }
             | Self::SelectPaneView { reply, .. }
+            | Self::ArrangePanes { reply, .. }
             | Self::GetTabLayout { reply, .. }
             | Self::RenameWindow { reply, .. }
             | Self::RenameTab { reply, .. }
@@ -1573,6 +1593,7 @@ impl UiRequest {
             | Self::MovePane { pane, .. }
             | Self::MoveTab { pane, .. }
             | Self::SelectPaneView { pane, .. }
+            | Self::ArrangePanes { pane, .. }
             | Self::GetTabLayout { pane, .. }
             | Self::LocalForward { pane, .. }
             | Self::SshHealthHistory { pane, .. }
@@ -1599,6 +1620,7 @@ impl UiRequest {
             | Self::MovePane { reply, .. }
             | Self::MoveTab { reply, .. }
             | Self::SelectPaneView { reply, .. }
+            | Self::ArrangePanes { reply, .. }
             | Self::GetTabLayout { reply, .. }
             | Self::SshHealthHistory { reply, .. }
             | Self::RenamePane { reply, .. }
@@ -2009,6 +2031,23 @@ impl Registry {
                 tokio::time::timeout(TIMEOUT, response)
                     .await
                     .context("reading the tab layout timed out")?
+                    .context("GUI is closed")?
+                    .map_err(anyhow::Error::msg)
+            }
+            Request::ArrangePanes { pane, layout } => {
+                ensure!(pane > 0, "pane ID must be positive");
+                let (reply, response) = oneshot::channel();
+                self.post_pane_request(
+                    pane,
+                    UiRequest::ArrangePanes {
+                        pane,
+                        layout,
+                        reply,
+                    },
+                );
+                tokio::time::timeout(TIMEOUT, response)
+                    .await
+                    .context("arrange-panes timed out. Use get-tab-layout to check the result")?
                     .context("GUI is closed")?
                     .map_err(anyhow::Error::msg)
             }

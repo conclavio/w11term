@@ -318,6 +318,17 @@ The `layout` array starts at index 0. A node of kind `pane` contains a live pane
 
 Direct pipe clients can send `{"verb":"get-tab-layout","pane":42}`.
 
+`arrange-panes --pane ID --layout grid|columns|rows|balance` arranges the selected split tab in the window that owns the pane. Any pane in that tab can be the target. The window can stay in the background and the command preserves the focused pane. The tab must be unzoomed, with every pane measured and enough space for at least one cell in each pane.
+
+Use `grid` to fill rows from left to right in pane order, `columns` for a single row, or `rows` for a vertical stack. With two panes, `grid` gives the same result as `columns`. Use `balance` to even out divider positions while preserving the split tree.
+
+```powershell
+& $ctl --pid 12345 arrange-panes --pane 42 --layout grid
+& $ctl --pid 12345 get-tab-layout --pane 42
+```
+
+Direct pipe clients can send `{"verb":"arrange-panes","pane":42,"layout":"grid"}`. The reply includes `pane`, `window_id`, `tab_id`, `layout` and `changed`. An already-applied layout returns `changed: false`. A successful edit updates the split tree immediately. Use `list` to read the terminal dimensions once the panes have been measured again.
+
 `resize-split --pane ID --target-pane ID --percent N` sets the divider where the two panes' paths first diverge. The branch containing `--pane` gets `N` percent of that split's usable width or height and the opposite branch gets the rest. Decimal percentages between 0 and 100 are accepted when both branches have room for at least one cell per pane. Child divider weights stay in place.
 
 The two panes must share a measured, unzoomed split in their window's selected tab. The command also works in a background window and keeps desktop focus and pane selection in place. The reply includes both pane IDs, `window_id`, `tab_id`, `axis`, the requested `percent`, the first child's resulting `ratio`, and `changed`. An identical weight returns `changed: false`. The reply confirms the layout edit. Use `list` to read subsequent measured cell sizes.

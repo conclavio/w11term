@@ -70,6 +70,24 @@ impl PaneBalance {
         &self.layout
     }
 
+    /// Return the measured plan even when it already matches, so control
+    /// callers can distinguish an idempotent retry from a split that cannot fit.
+    pub fn fit(
+        &self,
+        preset: Option<Arrangement>,
+        divider_px: f64,
+        measure: impl FnMut(TabId, Axis) -> Option<(f64, f64)>,
+    ) -> Option<BalancedPanes> {
+        let layout = match preset {
+            Some(preset) => self.layout.arranged_if_fits(preset, divider_px, measure)?,
+            None => self.layout.balanced_if_fits(divider_px, measure)?,
+        };
+        Some(BalancedPanes {
+            layout,
+            expected: self.clone(),
+        })
+    }
+
     /// Fit a whole-tab preset to the same measured surfaces and bind it to
     /// the original group and split tree, just like a balance operation.
     pub fn measure_arrangement(
@@ -1404,6 +1422,28 @@ mod tests {
         assert_eq!(tabs.previous_pane(pane), Some(c));
         tabs.remove(c);
         assert_eq!(tabs.previous_pane(pane), Some(b));
+    }
+
+    #[test]
+    fn fitting_distinguishes_an_unchanged_plan_from_missing_or_insufficient_space() {
+        let mut tabs = Tabs::default();
+        let left = tabs.insert(());
+        tabs.split(left, (), Axis::Columns).unwrap();
+        let offered = tabs.pane_balance().unwrap();
+        for preset in [None, Some(Arrangement::Columns), Some(Arrangement::Grid)] {
+            let plan = offered.fit(preset, 6.0, |_, _| Some((60.0, 20.0))).unwrap();
+            assert_eq!(plan.layout(), offered.layout());
+            assert!(offered.fit(preset, 6.0, |_, _| None).is_none());
+            assert!(
+                offered
+                    .fit(preset, 6.0, |_, _| Some((19.0, 20.0)))
+                    .is_none()
+            );
+        }
+        let rows = Some(Arrangement::Rows);
+        let plan = offered.fit(rows, 6.0, |_, _| Some((60.0, 20.0))).unwrap();
+        assert_ne!(plan.layout(), offered.layout());
+        assert!(offered.fit(rows, 6.0, |_, _| Some((40.0, 20.0))).is_none());
     }
 
     #[test]

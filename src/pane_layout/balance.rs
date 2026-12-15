@@ -110,7 +110,14 @@ impl Measured {
         }
     }
 
-    fn arrange(&self, layout: &mut Layout, width: f64, height: f64, divider: f64) -> Option<bool> {
+    fn arrange(
+        &self,
+        layout: &mut Layout,
+        width: f64,
+        height: f64,
+        divider: f64,
+        new_tree: bool,
+    ) -> Option<()> {
         if width < self.width.minimum || height < self.height.minimum {
             return None;
         }
@@ -121,7 +128,7 @@ impl Measured {
             second,
         } = layout
         else {
-            return Some(false);
+            return Some(());
         };
         let (_, a, b) = self.children.as_ref()?;
         let outer = if *axis == Axis::Columns {
@@ -153,17 +160,23 @@ impl Measured {
         if min_first > max_first {
             return None;
         }
-        let first_px = a
-            .required(*axis, unit, divider)
-            .round()
-            .clamp(min_first, max_first);
+        let ideal = a.required(*axis, unit, divider).clamp(min_first, max_first);
+        let first_px = ideal.round();
         let second_px = available - first_px;
         let old_px = *ratio * available;
-        let changed = old_px.round() != first_px
+        // A new tree starts with provisional weights based on lane counts.
+        // Only preserve pixel-equivalent weights on an existing split. At
+        // half-pixel ties the two calculations can differ by a few ULPs.
+        if new_tree
+            || (old_px.round() != first_px && (old_px - ideal).abs() > 1e-9)
             || *ratio < min_first / available
-            || *ratio > max_first / available;
-        if changed {
-            let new_ratio = first_px / available;
+            || *ratio > max_first / available
+        {
+            // Carry the fractional share into the star weight. Only round
+            // for child measurements. At fractional DPI the conservative
+            // border allowance can change by a few pixels when axes change.
+            // Baking in the old rounding error can move a divider on retry.
+            let new_ratio = ideal / available;
             if !(new_ratio > 0.0 && new_ratio < 1.0) {
                 return None;
             }
@@ -173,9 +186,8 @@ impl Measured {
             Axis::Columns => (first_px, height, second_px, height),
             Axis::Rows => (width, first_px, width, second_px),
         };
-        let first_changed = a.arrange(first, aw, ah, divider)?;
-        let second_changed = b.arrange(second, bw, bh, divider)?;
-        Some(changed || first_changed || second_changed)
+        a.arrange(first, aw, ah, divider, new_tree)?;
+        b.arrange(second, bw, bh, divider, new_tree)
     }
 }
 
@@ -184,6 +196,16 @@ impl Layout {
     /// changes which panes share an axis. Sizes within the new tree do not
     /// describe the window until WinUI has measured it again.
     pub(crate) fn arranged(
+        &self,
+        preset: Arrangement,
+        divider: f64,
+        measure: impl FnMut(u64, Axis) -> Option<(f64, f64)>,
+    ) -> Option<Self> {
+        self.arranged_if_fits(preset, divider, measure)
+            .filter(|layout| layout != self)
+    }
+
+    pub(crate) fn arranged_if_fits(
         &self,
         preset: Arrangement,
         divider: f64,
@@ -196,7 +218,7 @@ impl Layout {
         let mut proposed = preset.layout(&panes);
         if self.same_splits(&proposed) {
             // Keep existing weights when they already give the right pixels.
-            return self.balanced(divider, measure);
+            return self.balanced_if_fits(divider, measure);
         }
 
         // Read each live surface once per axis for both trees.
@@ -216,6 +238,7 @@ impl Layout {
             current.width.current,
             current.height.current,
             divider.ceil(),
+            true,
         )?;
         Some(proposed)
     }
@@ -247,6 +270,15 @@ impl Layout {
     pub(crate) fn balanced(
         &self,
         divider: f64,
+        measure: impl FnMut(u64, Axis) -> Option<(f64, f64)>,
+    ) -> Option<Self> {
+        self.balanced_if_fits(divider, measure)
+            .filter(|layout| layout != self)
+    }
+
+    pub(crate) fn balanced_if_fits(
+        &self,
+        divider: f64,
         mut measure: impl FnMut(u64, Axis) -> Option<(f64, f64)>,
     ) -> Option<Self> {
         if matches!(self, Self::Leaf(_)) || !divider.is_finite() || divider < 0.0 {
@@ -259,8 +291,9 @@ impl Layout {
             tree.width.current,
             tree.height.current,
             divider.ceil(),
-        )?
-        .then_some(layout)
+            false,
+        )?;
+        Some(layout)
     }
 }
 
@@ -484,6 +517,26 @@ mod tests {
             assert!(tree.balanced(divider, |_, _| Some((40.0, 4.0))).is_none());
         }
         assert!(tree.balanced(7.5, |_, _| Some((41.0, 41.0))).is_none());
+    }
+
+    #[test]
+    fn changing_axes_does_not_bake_border_rounding_into_the_next_balance() {
+        // At 150% each pair of 1 DIP borders can use four physical pixels.
+        // We count two to avoid promising space we can't guarantee. Three
+        // columns therefore report four fewer pixels than one full row.
+        for count in 2..=16 {
+            let rows = Arrangement::Rows.layout(&(1..=count).collect::<Vec<_>>());
+            for width in (1000..1050).chain(2680..2710) {
+                let arrange = |layout: &Layout| {
+                    let actual = sizes(layout, f64::from(width), 1080.0, 9.0);
+                    layout.arranged(Arrangement::Columns, 9.0, |id, axis| {
+                        Some((actual[&id][usize::from(axis == Axis::Rows)] - 2.0, 48.0))
+                    })
+                };
+                let columns = arrange(&rows).unwrap();
+                assert!(arrange(&columns).is_none(), "width {width}, {count} panes");
+            }
+        }
     }
 
     #[test]

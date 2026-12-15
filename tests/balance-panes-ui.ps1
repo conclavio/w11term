@@ -74,7 +74,7 @@ function Wait-LiveGeometry([string]$Mode) {
         }
     }
 }
-function Assert-LiveArrangement([string]$Mode) {
+function Assert-LiveArrangement([string]$Mode, [string]$Probe) {
     Wait-LiveGeometry $Mode
     $tab = Control @('get-tab-layout','--pane',"$right")
     $nodes = $tab.layout
@@ -90,7 +90,10 @@ function Assert-LiveArrangement([string]$Mode) {
     }
     if (!$tab.selected -or $tab.zoomed -or $tab.focused_pane -ne $right -or !$axes -or
         ($order -join ',') -ne "$ssh,$mid,$right") { throw "Wrong layout, order or focus after arranging in $Mode" }
-    $null = Control @('wait-for-text','--pane',"$ssh",'--timeout','15','balance-ssh-live')
+    # A previous echo can move into scrollback as the SSH pane shrinks.
+    # Require a fresh round trip on the original channel after every change.
+    Send-Bytes $ssh "`r`n$Probe"
+    $null = Control @('wait-for-text','--pane',"$ssh",'--timeout','15',$Probe)
 }
 function New-ShellSplit([int[]]$Existing) {
     Run-Palette 'Split right with Palette PowerShell'
@@ -144,11 +147,37 @@ try {
     Wait-Focus $right
 
     Run-Palette $grid
-    Assert-LiveArrangement 'grid'
+    Assert-LiveArrangement 'grid' 'ui-grid'
     Press-Key 0x77 # F8 in this fixture.
-    Assert-LiveArrangement 'rows'
+    Assert-LiveArrangement 'rows' 'ui-rows'
     Invoke-NativeMenuAction 'Pane layout' 'Arrange panes in columns' -Submenu 'Arrange panes'
-    Assert-LiveArrangement 'columns'
+    Assert-LiveArrangement 'columns' 'ui-columns'
+
+    # A control client names a nonfocused pane, leaving the right shell active.
+    foreach ($layout in @('grid', 'rows', 'columns', 'balance')) {
+        if ($layout -eq 'balance') {
+            $null = Control @('resize-split','--pane',"$ssh",'--target-pane',"$mid",'--percent','50')
+            $null = Wait-Until 'uneven columns before balancing via the pipe' {
+                $p = @(Three-Panes)
+                $p.Count -eq 3 -and $p[0].cols -gt $p[1].cols + 10
+            }
+        }
+        $argsForLayout = @('arrange-panes','--pane',"$mid",'--layout',$layout)
+        $result = Control $argsForLayout
+        if (!$result.changed -or $result.layout -cne $layout -or $result.pane -ne $mid -or
+            $result.window_id -ne $before[0].window_id -or $result.tab_id -ne $before[0].tab_id) {
+            throw "Unexpected layout edit reply for $layout"
+        }
+        $mode = if ($layout -eq 'balance') { 'columns' } else { $layout }
+        Assert-LiveArrangement $mode "cli-$layout"
+        $check = @('get-tab-layout','--pane',"$mid")
+        $prior = (Control $check).layout | ConvertTo-Json -Compress
+        if ((Control $argsForLayout).changed -ne $false) {
+            $next = (Control $check).layout | ConvertTo-Json -Compress
+            $measurements = foreach ($id in $ssh,$mid,$right) { Control @('inspect','--pane',"$id") | Select-Object dpi,pixel_width,pixel_height }
+            throw "Repeating $layout changed the layout again. $prior -> $next $($measurements | ConvertTo-Json -Compress)"
+        }
+    }
     if ((Shell-Proof $mid midArranged) -cne $middlePid -or (Shell-Proof $right rightArranged) -cne $rightPid) {
         throw 'Arranging panes restarted a PowerShell process'
     }

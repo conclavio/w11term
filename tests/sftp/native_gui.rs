@@ -5908,7 +5908,10 @@ async fn native_balance_panes_equalizes_live_columns_without_restarting_either_s
     let trace = remote.path().join("keyboard-input.bin");
     fs::write(&trace, []).unwrap();
     drive_mixed_gui("balance-panes-ui.ps1", &ssh, state.path());
-    assert_eq!(fs::read(trace).unwrap(), b"balance-ssh-live");
+    assert_eq!(
+        fs::read_to_string(trace).unwrap(),
+        "balance-ssh-live\r\nui-grid\r\nui-rows\r\nui-columns\r\ncli-grid\r\ncli-rows\r\ncli-columns\r\ncli-balance"
+    );
     assert_eq!(accepted.load(Ordering::Relaxed), 1);
     assert_eq!(
         channels.load(Ordering::Relaxed),

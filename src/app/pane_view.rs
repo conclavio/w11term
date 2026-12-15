@@ -1038,6 +1038,74 @@ impl TerminalApp {
         })
     }
 
+    pub(super) fn apply_pane_plan(&mut self, plan: BalancedPanes) -> bool {
+        let panes = plan.layout().leaves();
+        if !self.tabs.balance_panes(plan) {
+            return false;
+        }
+        self.rotation_hover = self.reset_balance_measurements(&panes);
+        for &id in &panes {
+            self.keyboard.leave_pane(id);
+        }
+        self.panes_rearranged(panes);
+        self.header.borrow_mut().take();
+        self.refresh_open_commands();
+        true
+    }
+
+    pub(super) fn control_arrange_panes(
+        &mut self,
+        pane: u64,
+        layout: w11term::control::PaneArrangement,
+    ) -> anyhow::Result<serde_json::Value> {
+        use w11term::control::PaneArrangement as Requested;
+        let id = self
+            .tab_for_pane(pane)
+            .with_context(|| format!("unknown pane {pane}"))?;
+        let tab_id = self.tabs.group_id(id).context("The pane has no tab")?;
+        anyhow::ensure!(
+            self.tabs.active_group_id() == Some(tab_id) && !self.tabs.zoomed(),
+            "Select and unzoom the split tab before arranging its panes"
+        );
+        anyhow::ensure!(
+            self.incoming.is_none() && self.outgoing.is_none(),
+            "This window is busy moving a tab or pane"
+        );
+        let target = self
+            .tabs
+            .pane_balance()
+            .context("The tab needs at least two panes")?;
+        let preset = match layout {
+            Requested::Balance => None,
+            Requested::Grid => Some(Arrangement::Grid),
+            Requested::Columns => Some(Arrangement::Columns),
+            Requested::Rows => Some(Arrangement::Rows),
+        };
+        let scale = self
+            .split_scale()
+            .context("The split is still being measured")?;
+        let mut measured = true;
+        let plan = target.fit(preset, DIVIDER * f64::from(scale), |id, axis| {
+            let extent = self.measured_extent(id, axis, scale);
+            measured &= extent.is_some();
+            extent
+        });
+        anyhow::ensure!(measured, "The split is still being measured");
+        let plan =
+            plan.context("The requested layout does not leave room for a cell in every pane")?;
+        let changed = plan.layout() != target.layout();
+        if changed {
+            anyhow::ensure!(
+                self.apply_pane_plan(plan),
+                "The split is no longer available"
+            );
+        }
+        Ok(serde_json::json!({
+            "window_id": self.registry.window_id(), "tab_id": tab_id,
+            "pane": pane, "layout": layout, "changed": changed,
+        }))
+    }
+
     pub(super) fn control_resize_split(
         &mut self,
         pane: u64,

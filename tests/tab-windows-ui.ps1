@@ -1141,6 +1141,20 @@ function Test-ExplicitControlWindow {
 }
 
 function Test-ControlResizeSplit {
+    function Assert-ArrangementRejected([string]$Reason) {
+        $failed = & $Cli --pid $app.Id arrange-panes --pane "$($ssh.id)" --layout grid | ConvertFrom-Json
+        if ($LASTEXITCODE -eq 0 -or $failed.ok -or $failed.error -notlike '*Select and unzoom*') {
+            throw "Unexpected arrangement response for a $Reason tab: $($failed | ConvertTo-Json -Compress)"
+        }
+    }
+    function Invoke-Arrangement([long]$PaneId, [string]$Mode, $Owner, [bool]$Changed) {
+        $reply = Control @('arrange-panes','--pane',"$PaneId",'--layout',$Mode)
+        if ($reply.pane -ne $PaneId -or $reply.window_id -ne $Owner.window_id -or $reply.tab_id -ne $Owner.tab_id -or
+            $reply.layout -cne $Mode -or $reply.changed -isnot [bool] -or $reply.changed -ne $Changed) {
+            throw "Unexpected arrange-panes reply: $($reply | ConvertTo-Json -Compress)"
+        }
+    }
+
     Expect-Focus $origin $ssh.id 'SSH is focused before resizing its split' -PrepareWindow
     $originalRows = ((Control @('list')).sessions | Where-Object id -eq $ssh.id).rows
     $below = Control @('split-pane','--pane',"$($ssh.id)",'--profile','Destination PowerShell','--axis','rows')
@@ -1182,13 +1196,15 @@ function Test-ControlResizeSplit {
     $null = Control @('zoom-pane','--pane',"$($ssh.id)",'--on')
     $failed = & $Cli --pid $app.Id @columns | ConvertFrom-Json
     if ($LASTEXITCODE -eq 0 -or $failed.ok -or $failed.error -notlike '*unzoom*') { throw 'The command tried to resize a zoomed split' }
+    Assert-ArrangementRejected 'zoomed'
     $null = Control @('zoom-pane','--pane',"$($ssh.id)",'--off')
     $null = Control @('focus-pane','--pane',"$($anchor.id)")
     $failed = & $Cli --pid $app.Id @columns | ConvertFrom-Json
     if ($LASTEXITCODE -eq 0 -or $failed.ok -or $failed.error -notlike '*Select and unzoom*') { throw 'The command tried to resize a hidden tab' }
+    Assert-ArrangementRejected 'hidden'
     $layout = Control @('get-tab-layout','--pane',"$($ssh.id)")
-    if ($layout.layout[0].ratio -ne 0.6 -or $layout.layout[$layout.layout[0].first].ratio -ne 0.375) {
-        throw 'A rejected resize changed a divider'
+    if ($layout.selected -or $layout.zoomed -or $layout.layout[0].ratio -ne 0.6 -or $layout.layout[$layout.layout[0].first].ratio -ne 0.375) {
+        throw 'A rejected operation changed the selection or a divider'
     }
     $null = Control @('focus-pane','--pane',"$($ssh.id)")
 
@@ -1212,11 +1228,77 @@ function Test-ControlResizeSplit {
         $left.cols -gt $right.cols -and !$left.active -and !$right.active
     }
     Expect-Focus $origin $ssh.id 'Resizing both windows keeps the original keyboard focus'
+
+    # The sibling window owns its selected tab even while the original window has keyboard focus.
+    $owner = Control @('get-tab-layout','--pane',"$($child.pane)")
+    Invoke-Arrangement $sibling.pane 'balance' $owner $true
+    $null = Wait-Until 'both background PTYs are balanced without activation' {
+        $sessions = (Control @('list')).sessions
+        $left = $sessions | Where-Object id -eq $child.pane
+        $right = $sessions | Where-Object id -eq $sibling.pane
+        $left.visible -and $right.visible -and !$left.active -and !$right.active -and [Math]::Abs($left.cols - $right.cols) -le 1
+    }
+    Invoke-Arrangement $sibling.pane 'balance' $owner $false
+    $balanced = Control @('get-tab-layout','--pane',"$($sibling.pane)")
+    if (!$balanced.selected -or $balanced.focused_pane -ne $owner.focused_pane -or
+        $balanced.layout[0].axis -cne 'columns' -or [Math]::Abs($balanced.layout[0].ratio - 0.5) -gt 0.01) {
+        throw 'Balancing the sibling split changed its owner focus or layout'
+    }
+    Expect-Focus $origin $ssh.id 'Balancing an inactive window preserves keyboard focus'
+
     # The full PID and nonce can wrap on the now-narrower PowerShell pane.
     Send-Line $moved.id ('"same-shell=" + (("$PID/" + $global:WindowNonce) -ceq "' + $localIdentity + '")')
     Expect-Text $moved.id 'same-shell=True'
     Type-In $origin 'resized-layout/'
     Expect-Text $ssh.id 'resized-layout/'
+
+    # Address an unfocused leaf. A retry after the PTYs settle must report no change.
+    $cost = Wait-Until 'cell dimensions for the active split' { Get-PaneSplitCost $ssh.id }
+    foreach ($mode in @('grid','rows','columns')) {
+        Invoke-Arrangement $moved.id $mode $ssh $true
+        $null = Wait-Until "measured live grids after arrange-panes $mode" {
+            $sessions = (Control @('list')).sessions
+            $a = $sessions | Where-Object id -eq $ssh.id
+            $b = $sessions | Where-Object id -eq $below.pane
+            $c = $sessions | Where-Object id -eq $moved.id
+            if (!$a.active -or !$a.visible -or !$b.visible -or !$c.visible) { return $false }
+            $width = @($a.cols,$b.cols,$c.cols) | Measure-Object -Minimum -Maximum
+            $height = @($a.rows,$b.rows,$c.rows) | Measure-Object -Minimum -Maximum
+            switch ($mode) {
+                'grid' {
+                    $height.Maximum - $height.Minimum -le 1 -and [Math]::Abs($a.rows + $c.rows + $cost.Rows - $originalRows) -le 2 -and
+                        [Math]::Abs($a.cols - $b.cols) -le 1 -and
+                        [Math]::Abs($a.cols + $b.cols + $cost.Columns - $c.cols) -le 2
+                }
+                'rows' {
+                    $width.Maximum -eq $width.Minimum -and $height.Maximum - $height.Minimum -le 1 -and
+                        [Math]::Abs($a.rows + $b.rows + $c.rows + 2 * $cost.Rows - $originalRows) -le 3
+                }
+                'columns' {
+                    $height.Maximum -eq $originalRows -and $height.Minimum -eq $originalRows -and
+                        $width.Maximum - $width.Minimum -le 1
+                }
+            }
+        }
+        Invoke-Arrangement $moved.id $mode $ssh $false
+        $current = Control @('get-tab-layout','--pane',"$($moved.id)")
+        $nodes = $current.layout
+        $root = $nodes[0]
+        if ($mode -eq 'grid') {
+            $pair = $nodes[$root.first]
+            $axes = $root.axis -ceq 'rows' -and $pair.axis -ceq 'columns'
+            $order = @($nodes[$pair.first].pane, $nodes[$pair.second].pane, $nodes[$root.second].pane)
+        } else {
+            $pair = $nodes[$root.second]
+            $axes = $root.axis -ceq $mode -and $pair.axis -ceq $mode
+            $order = @($nodes[$root.first].pane, $nodes[$pair.first].pane, $nodes[$pair.second].pane)
+        }
+        if (!$current.selected -or $current.zoomed -or $current.focused_pane -ne $ssh.id -or !$axes -or
+            ($order -join ',') -ne "$($ssh.id),$($below.pane),$($moved.id)") {
+            throw "The $mode arrangement changed pane order, split axes or the focused SSH pane"
+        }
+        Expect-Focus $origin $ssh.id "Arranging in $mode preserves the foreground SSH session"
+    }
     Close-FixtureWindow $childHwnd
     Close-FixtureWindow $origin
 }
