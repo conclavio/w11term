@@ -649,6 +649,45 @@ pub(super) fn current_scope() -> Result<(String, u32, u32)> {
     Ok((user.sid, user.integrity, session))
 }
 
+/// Create the empty staging file with its final protected DACL. Never
+/// reopen a pathname to grant access after writing private data.
+pub(crate) fn private_tempfile(directory: &std::path::Path) -> Result<tempfile::NamedTempFile> {
+    use std::os::windows::{ffi::OsStrExt, io::FromRawHandle};
+    use windows::Win32::{
+        Foundation::{GENERIC_READ, GENERIC_WRITE},
+        Storage::FileSystem::{
+            CREATE_NEW, CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_FLAG_OPEN_REPARSE_POINT,
+            FILE_SHARE_DELETE,
+        },
+    };
+    let sid = current_user_sid()?;
+    let descriptor = parse_security_descriptor(&format!("O:{sid}D:P(A;;FA;;;SY)(A;;FA;;;{sid})"))?;
+    let attributes = SECURITY_ATTRIBUTES {
+        nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: descriptor.0,
+        bInheritHandle: false.into(),
+    };
+    Ok(tempfile::Builder::new().make_in(directory, |path| {
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        if wide[..wide.len() - 1].contains(&0) {
+            return Err(std::io::ErrorKind::InvalidInput.into());
+        }
+        let handle = unsafe {
+            CreateFileW(
+                PCWSTR(wide.as_ptr()),
+                GENERIC_READ.0 | GENERIC_WRITE.0,
+                FILE_SHARE_DELETE,
+                Some(&attributes),
+                CREATE_NEW,
+                FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
+                None,
+            )
+        }
+        .map_err(|_| std::io::Error::last_os_error())?;
+        Ok(unsafe { std::fs::File::from_raw_handle(handle.0) })
+    })?)
+}
+
 pub(crate) fn current_user_sid() -> Result<String> {
     Ok(Identity::current()?.sid)
 }

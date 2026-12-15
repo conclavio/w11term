@@ -85,18 +85,17 @@ fn key_in(directory: &Path, create: bool) -> Result<Zeroizing<[u8; 32]>> {
     fs::create_dir_all(directory).context("Creating the local rollout receipt key directory")?;
     let key = random_key();
     let protected = crate::keys::crypt(&*key, true)?;
-    let mut staged = tempfile::NamedTempFile::new_in(directory)?;
+    let mut staged = crate::control::security::private_tempfile(directory)?;
     staged.write_all(KEY_MAGIC)?;
     staged.write_all(&protected)?;
     staged.as_file().sync_all()?;
-    crate::keys::current_user_acl(staged.path())?;
     match staged.persist_noclobber(&path) {
         Ok(_) => Ok(key),
         // A second rollout may create the key while this one stages it.
         Err(error) if error.error.kind() == ErrorKind::AlreadyExists => {
             read_key(&path)?.context("The newly created rollout receipt key is unavailable")
         }
-        Err(error) => Err(error).context("Saving the local rollout receipt key"),
+        Err(error) => Err(error.error).context("Saving the local rollout receipt key"),
     }
 }
 

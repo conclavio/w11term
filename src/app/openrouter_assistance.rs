@@ -147,7 +147,7 @@ pub enum Action {
     Branch(TabId, u64, usize),
     Expand(TabId, u64, Section, bool),
     Settings(TabId),
-    Key(TabId, String),
+    Key(TabId, Zeroizing<String>),
     SaveKey(TabId),
     RemoveKey(TabId),
     Model(TabId, String),
@@ -1992,7 +1992,7 @@ impl PageState {
         self.web = None;
         self.library = library::Panel::Closed;
         self.switch_away();
-        self.show_settings = !self.can_submit() || self.selected_model().is_empty();
+        self.set_settings_visible(!self.can_submit() || self.selected_model().is_empty());
         self.pane = None;
         self.source_tab = None;
         self.task = Some(Task::WebChat);
@@ -2010,7 +2010,7 @@ impl PageState {
         self.web = None;
         self.library = library::Panel::Closed;
         self.recent_panel = None;
-        self.show_settings = false;
+        self.set_settings_visible(false);
         if self.turns.is_empty() && excerpt.is_analysis_quote() {
             self.sequence += 1;
             self.review = None;
@@ -2108,7 +2108,7 @@ impl PageState {
                     match saved_key {
                         Ok(saved) => {
                             self.saved_key = saved;
-                            self.show_settings = !saved || self.prefs.model.is_empty();
+                            self.set_settings_visible(!saved || self.prefs.model.is_empty());
                         }
                         Err(error) => self.status = Some(error),
                     }
@@ -2182,7 +2182,7 @@ impl PageState {
                     self.reviewed_prompt = None;
                 }
                 self.input_edited = false;
-                self.show_settings = false;
+                self.set_settings_visible(false);
                 self.expanded.remove(&Section::SyscallAliases);
                 let output = self.commit_output();
                 self.turns.push(Turn {
@@ -2199,9 +2199,18 @@ impl PageState {
         }
     }
 
+    fn set_settings_visible(&mut self, visible: bool) {
+        if !visible {
+            self.key = Zeroizing::default();
+        }
+        self.show_settings = visible;
+    }
+
     fn apply(&mut self, id: TabId, action: Action, ctx: &ComponentContext<TerminalApp>) {
         match action {
-            Action::Key(_, value) if self.web_model.is_none() => self.key = Zeroizing::new(value),
+            Action::Key(_, value) if self.web_model.is_none() && self.show_settings => {
+                self.key = value
+            }
             Action::SaveKey(_) if self.web_model.is_none() => {
                 let key = std::mem::take(&mut self.key);
                 self.review = None;
@@ -2212,6 +2221,7 @@ impl PageState {
                 });
             }
             Action::RemoveKey(_) if self.web_model.is_none() => {
+                self.key = Zeroizing::default();
                 self.review = None;
                 let (ticket, _) = self.begin("Removing the saved OpenRouter key…", false);
                 run(ctx, id, ticket, |_| {
@@ -2250,7 +2260,7 @@ impl PageState {
                 });
             }
             Action::Settings(_) => {
-                self.show_settings = !self.show_settings;
+                self.set_settings_visible(!self.show_settings);
                 self.review = None;
             }
             Action::History(_) if !self.recent.is_empty() => {
@@ -2425,9 +2435,9 @@ impl PageState {
                         .password(self.key.as_str())
                         .is_enabled(idle)
                         .password_reveal_mode(PasswordRevealMode::Hidden)
-                        .on_password_changed(
-                            ctx.callback(move |value| message(Action::Key(id, value))),
-                        ),
+                        .on_password_changed(ctx.callback(move |value| {
+                            message(Action::Key(id, Zeroizing::new(value)))
+                        })),
                 ),
                 KeyedView::new(
                     "key-controls",
@@ -3569,6 +3579,16 @@ pub(super) fn display_safe(text: &str) -> String {
 #[cfg(test)]
 mod conversation_tests {
     use super::*;
+
+    #[test]
+    fn closing_settings_forgets_an_unsaved_key() {
+        let mut page = PageState::default();
+        page.set_settings_visible(true);
+        page.key.push_str("test-value");
+        page.set_settings_visible(false);
+        page.set_settings_visible(true);
+        assert!(page.key.is_empty());
+    }
 
     #[test]
     fn model_text_and_copies_reveal_invisible_characters_without_reescaping() {

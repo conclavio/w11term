@@ -258,7 +258,7 @@ impl PageState {
     pub(super) fn open_detached(&mut self, transcript: Transcript) {
         self.switch_away();
         self.library = Panel::Closed;
-        self.show_settings = false;
+        self.set_settings_visible(false);
         self.source_tab = None;
         self.pane = None;
         self.question.clear();

@@ -158,13 +158,17 @@ fn store(
 fn persist(path: &Path, directory: &Path, data: Record<'_>) -> Result<Server> {
     let plaintext = Zeroizing::new(serde_json::to_vec(&data)?);
     let encrypted = crate::keys::crypt(&plaintext, true)?;
-    let mut file = tempfile::NamedTempFile::new_in(directory)?;
-    crate::keys::current_user_acl(file.path())?;
+    let mut file = crate::control::security::private_tempfile(directory)?;
     file.write_all(MAGIC)?;
     file.write_all(&encrypted)?;
     file.as_file().sync_all()?;
-    file.persist(path)
-        .context("Saving the Open WebUI connection")?;
+    crate::stored_json::persist_with_retry(
+        file,
+        path,
+        "the Open WebUI connection",
+        || Ok(()),
+        std::thread::sleep,
+    )?;
     Ok(data.server)
 }
 

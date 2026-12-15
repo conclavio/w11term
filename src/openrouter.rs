@@ -442,26 +442,29 @@ pub fn has_key() -> Result<bool> {
 pub fn save_key(key: &str) -> Result<()> {
     validate_key(key)?;
     let path = key_path()?;
-    let directory = path.parent().unwrap();
-    fs::create_dir_all(directory)?;
     let encrypted = crate::keys::crypt(key.as_bytes(), true)?;
-    let mut staged = tempfile::NamedTempFile::new_in(directory)?;
-    crate::keys::current_user_acl(staged.path())?;
-    staged.write_all(KEY_MAGIC)?;
-    staged.write_all(&encrypted)?;
-    staged.as_file().sync_all()?;
-    staged
-        .persist(path)
-        .context("Saving the Windows-protected OpenRouter key")?;
-    Ok(())
+    crate::stored_json::locked(&path, "OpenRouter key", |directory| {
+        let mut staged = crate::control::security::private_tempfile(directory)?;
+        staged.write_all(KEY_MAGIC)?;
+        staged.write_all(&encrypted)?;
+        staged.as_file().sync_all()?;
+        crate::stored_json::persist_with_retry(
+            staged,
+            &path,
+            "the Windows-protected OpenRouter key",
+            || Ok(()),
+            std::thread::sleep,
+        )
+    })
 }
 
 pub fn remove_key() -> Result<()> {
-    match fs::remove_file(key_path()?) {
+    let path = key_path()?;
+    crate::stored_json::locked(&path, "OpenRouter key", |_| match fs::remove_file(&path) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error).context("Removing the saved OpenRouter key"),
-    }
+    })
 }
 
 fn read_key(path: &Path) -> Result<Option<Zeroizing<String>>> {
