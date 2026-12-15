@@ -55,8 +55,7 @@ function Saved-Scheme([string]$Name) {
     try { ($reader.ReadToEnd() | ConvertFrom-Json).profiles.$Name.color_scheme } finally { $reader.Dispose() }
 }
 function Edit-Scheme([string]$Name, [string]$EditLabel, [string]$Scheme, [string]$Save) {
-    Click 'Tab menu'
-    Invoke-Button (Wait-Until 'Settings menu item' { Find-Element 'Settings' ([System.Windows.Automation.ControlType]::MenuItem) })
+    Invoke-TabMenuAction 'Settings'
     Click "$EditLabel $Name"
     Set-NativeExpansion 'Terminal and appearance' $true
     $field = Wait-Until "scheme editor for saved profile '$Name'" {

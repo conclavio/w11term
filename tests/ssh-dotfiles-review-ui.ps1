@@ -154,8 +154,10 @@ try {
     Wait-Focus $pane
     $null = Control @('wait-ssh-connected','--pane',"$pane",'--timeout','15')
     Click 'Apply SSH dotfiles'
-    Click 'Browse for dotfiles bundle'
-    $dialog = Wait-OwnedDialog 'Choose dotfiles bundle'
+    $null = Wait-ProfileControl 'Browse for dotfiles bundle' $button
+    $dialog = Open-VerifiedPicker 'Browse for dotfiles bundle' 'Choose dotfiles bundle' -Visible -Ready {
+        Find-Element $target
+    }
     Select-DialogItem $dialog ([IO.Path]::GetFileName($bundle))
     $null = Wait-Until 'select the local bundle' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'the native picker returns the selected bundle' {
