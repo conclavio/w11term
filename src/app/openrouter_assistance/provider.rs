@@ -207,12 +207,17 @@ impl PageState {
             Some(_) => (router(), api()),
             None => (api(), web()),
         };
+        let sequence = self.sequence;
+        let terminal = Button::new()
+            .is_enabled(idle && !self.redaction_pending())
+            .on_click(ctx.callback(move |_| message(Action::ShowTerminalOutput(id, sequence))))
+            .content("Open Terminal output");
         KeyedView::new(
             "providers",
             StackPanel::new()
                 .orientation(Orientation::Horizontal)
                 .spacing(8.0)
-                .children((first, second, webui::entry(id, idle, ctx))),
+                .children((first, second, webui::entry(id, idle, ctx), terminal)),
         )
     }
 

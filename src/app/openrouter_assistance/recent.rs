@@ -188,6 +188,8 @@ impl Analysis {
 
 impl PageState {
     pub(super) fn switch_away(&mut self) {
+        self.direct = direct::State::default();
+        self.terminal_output = None;
         let alternates = self.take_edited_alternates();
         // Untouched captures can contain secrets. Only retain an initial
         // request when the user has worked on it.

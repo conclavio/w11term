@@ -1,0 +1,219 @@
+use super::*;
+
+impl Panel {
+    pub(in crate::app::openrouter_assistance) fn view(
+        &self,
+        id: TabId,
+        page: &PageState,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> View {
+        let idle = page.pending.is_none();
+        let button = |label: &str, enabled: bool, edit: fn() -> Edit| {
+            let ticket = self.ticket.clone();
+            Button::new()
+                .is_enabled(enabled)
+                .on_click(ctx.callback(move |_| event(id, ticket.clone(), edit())))
+                .content(label)
+        };
+        let back = if self.connection.is_some() {
+            button("Back", idle, || Edit::Back)
+        } else {
+            View::empty()
+        };
+        let refresh = if self.connection.is_some() && self.preview.is_none() {
+            button("Refresh", idle, || Edit::List)
+        } else {
+            View::empty()
+        };
+        let mut header = vec![KeyedView::new(
+            "navigation",
+            Grid::new()
+                .columns([GridLength::STAR, GridLength::Auto])
+                .column_spacing(8.0)
+                .children((
+                    TextBlock::new()
+                        .font_size(22.0)
+                        .text("Open Terminal output")
+                        .text_wrapping(TextWrapping::Wrap),
+                    StackPanel::new()
+                        .grid_column(1)
+                        .orientation(Orientation::Horizontal)
+                        .spacing(8.0)
+                        .children((refresh, back, button("Close", true, || Edit::Close))),
+                )),
+        )];
+        if let Some(connection) = &self.connection {
+            header.push(line(
+                "server",
+                format!("Read only · {}", connection.address()),
+            ));
+        }
+        if let Some(status) = &page.status {
+            header.push(line("status", status));
+        }
+
+        let mut fields = Vec::new();
+        if self.connection.is_none() {
+            let address = self.ticket.clone();
+            let session = self.ticket.clone();
+            let key = self.ticket.clone();
+            let owner = self.key_ticket.clone();
+            fields.extend([
+                line("intro", "Browse existing commands and read their output. This connection cannot run commands. Nothing goes to a model until you review and send a request."),
+                line("url-label", "Open Terminal URL · Use HTTPS or HTTP on 127.0.0.1."),
+                KeyedView::new(
+                    "address",
+                    TextBox::new()
+                        .automation_name("Open Terminal URL")
+                        .placeholder_text("https://terminal.example.org")
+                        .text(&self.address)
+                        .is_enabled(idle)
+                        .on_text_changed(ctx.callback(move |s| event(id, address.clone(), Edit::Address(s)))),
+                ),
+                KeyedView::new(
+                    "session",
+                    TextBox::new()
+                        .automation_name("Open Terminal session ID")
+                        .placeholder_text("Session ID (optional)")
+                        .text(&self.session)
+                        .is_enabled(idle)
+                        .on_text_changed(ctx.callback(move |s| event(id, session.clone(), Edit::Session(s)))),
+                ),
+                line("key-label", "Open Terminal API key (optional) · Used only for this connection and never saved."),
+                KeyedView::new(
+                    "key",
+                    PasswordBox::new()
+                        .automation_name("Open Terminal API key")
+                        .password_reveal_mode(PasswordRevealMode::Hidden)
+                        .password(self.key.as_str())
+                        .is_enabled(idle)
+                        .on_password_changed(ctx.callback(move |s| {
+                            event(id, key.clone(), Edit::Key(owner.clone(), Zeroizing::new(s)))
+                        })),
+                ),
+                KeyedView::new(
+                    "list",
+                    button("List commands", idle && !self.address.trim().is_empty(), || Edit::List),
+                ),
+            ]);
+        } else if let Some(preview) = &self.preview {
+            if let Some(row) = self.rows.get(preview.index) {
+                let include = self.ticket.clone();
+                let text = self.ticket.clone();
+                let reason = preview.as_evidence(&row.command).err();
+                let hint = if let Some(target) = page.quote_target() {
+                    format!(
+                        "Attach the edited output to your {target}. Check it for secrets before sending."
+                    )
+                } else {
+                    "Start a new analysis with this output. Your previous edits stay in Recent analyses.".into()
+                };
+                fields.push(line("destination", hint));
+                fields.push(line(
+                    "result",
+                    if preview.truncated {
+                        format!("{} · Partial output, earlier text omitted", preview.status)
+                    } else {
+                        preview.status.clone()
+                    },
+                ));
+                fields.push(KeyedView::new(
+                    "output",
+                    TextBox::new()
+                        .automation_name("Open Terminal output preview")
+                        .height(200.0)
+                        .accepts_return(true)
+                        .text_wrapping(TextWrapping::Wrap)
+                        .text(&preview.text)
+                        .is_enabled(idle)
+                        .on_text_changed(
+                            ctx.callback(move |s| event(id, text.clone(), Edit::Text(s))),
+                        ),
+                ));
+                fields.push(KeyedView::new(
+                    "include",
+                    CheckBox::new()
+                        .is_checked(preview.include_command)
+                        .is_enabled(idle)
+                        .on_is_checked_changed(ctx.callback(move |checked| {
+                            event(id, include.clone(), Edit::Include(checked))
+                        }))
+                        .content("Include the command"),
+                ));
+                let limit = if preview.include_command {
+                    usize::MAX
+                } else {
+                    160
+                };
+                fields.push(KeyedView::new(
+                    "command",
+                    ScrollViewer::new().max_height(100.0).content(
+                        TextBlock::new()
+                            .text(approval_text_preview(&row.command, limit))
+                            .text_wrapping(TextWrapping::Wrap),
+                    ),
+                ));
+                fields.push(KeyedView::new(
+                    "use",
+                    button("Use as evidence", idle && reason.is_none(), || Edit::Use),
+                ));
+                if let Some(reason) = reason {
+                    fields.push(line("reason", reason));
+                }
+            } else {
+                fields.push(line(
+                    "missing",
+                    "This command is no longer available. Go back to the list.",
+                ));
+            }
+        } else {
+            fields.push(line(
+                "instructions",
+                if self.rows.is_empty() {
+                    "No commands found. Go back to check the server and session ID."
+                } else {
+                    "Choose a command to read its latest output. This does not run it again."
+                },
+            ));
+            for (index, row) in self.rows.iter().enumerate() {
+                let ticket = self.ticket.clone();
+                let status = match row.exit_code {
+                    Some(code) => format!("{} · exit {code}", row.status),
+                    None => row.status.clone(),
+                };
+                fields.push(KeyedView::new(
+                    format!("process-{index}"),
+                    Button::new()
+                        .automation_name(format!("Read output for command {}", index + 1))
+                        .style(ButtonStyle::Subtle)
+                        .horizontal_alignment(HorizontalAlignment::Stretch)
+                        .horizontal_content_alignment(HorizontalAlignment::Left)
+                        .is_enabled(idle)
+                        .on_click(
+                            ctx.callback(move |_| event(id, ticket.clone(), Edit::Read(index))),
+                        )
+                        .content(
+                            StackPanel::new().spacing(3.0).children((
+                                TextBlock::new()
+                                    .text(approval_text_preview(&row.command, 160))
+                                    .font_weight(FontWeight::SEMI_BOLD)
+                                    .text_wrapping(TextWrapping::Wrap),
+                                TextBlock::new().font_size(12.0).text(status),
+                            )),
+                        ),
+                ));
+            }
+        }
+        Grid::new()
+            .margin(16.0)
+            .max_width(760.0)
+            .row_spacing(12.0)
+            .rows([GridLength::Auto, GridLength::STAR])
+            .children((
+                StackPanel::new().spacing(8.0).keyed_children(header),
+                ScrollViewer::new()
+                    .grid_row(1)
+                    .content(StackPanel::new().spacing(10.0).keyed_children(fields)),
+            ))
+    }
+}

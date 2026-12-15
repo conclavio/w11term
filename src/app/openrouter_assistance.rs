@@ -39,6 +39,7 @@ mod recent;
 mod redaction;
 mod source;
 mod suggestion;
+mod terminal_output;
 pub(crate) use suggestion::ExampleReview;
 pub(super) mod syscalls;
 pub(super) mod triage_changes;
@@ -154,6 +155,8 @@ pub enum Action {
     Model(TabId, String),
     WebModel(TabId, openrouter::webui::Server, String),
     Direct(TabId, direct::Action),
+    ShowTerminalOutput(TabId, u64),
+    TerminalOutput(TabId, Arc<()>, terminal_output::Edit),
     UseRouter(TabId),
     Zdr(TabId, bool),
     SaveSettings(TabId),
@@ -180,6 +183,7 @@ pub enum Action {
 
 pub enum Outcome {
     Direct(direct::Outcome),
+    TerminalOutput(terminal_output::Change),
     Inserted(suggestion::Target, bool),
     WebUi(webui::Change),
     Library(library::Change),
@@ -539,6 +543,7 @@ pub(super) struct PageState {
     prefs: Preferences,
     web_model: Option<Box<provider::WebModel>>,
     direct: direct::State,
+    terminal_output: Option<Box<terminal_output::Panel>>,
     model_picker: Option<ModelPicker>,
     key: Zeroizing<String>,
     saved_key: bool,
@@ -1632,6 +1637,8 @@ impl TerminalApp {
             | Action::Library(id, _)
             | Action::WebUi(id, _)
             | Action::Direct(id, _)
+            | Action::ShowTerminalOutput(id, _)
+            | Action::TerminalOutput(id, ..)
             | Action::Question(id, ..)
             | Action::CommandLine(id, ..)
             | Action::DismissReviewed(id, ..)
@@ -1679,6 +1686,8 @@ impl TerminalApp {
                 | Action::Library(..)
                 | Action::WebUi(..)
                 | Action::Direct(..)
+                | Action::ShowTerminalOutput(..)
+                | Action::TerminalOutput(..)
                 | Action::CopyCode(..)
                 | Action::Copy(_)
                 | Action::Recent(..)
@@ -1721,6 +1730,13 @@ impl TerminalApp {
                 if let Some(target) = inserted {
                     self.show_inserted_command(id, target, ctx);
                 }
+            }
+            Action::TerminalOutput(_, owner, edit) => {
+                page.terminal_output_action(id, owner, edit, ctx)
+            }
+            _ if page.terminal_output.is_some() => (),
+            Action::ShowTerminalOutput(_, sequence) if sequence == page.sequence => {
+                page.open_terminal_output()
             }
             Action::Recent(_, ticket, change) => page.recent_action(ticket, change),
             _ if page.recent_panel.is_some() => (),
@@ -1859,6 +1875,7 @@ impl PageState {
 
     fn conversation_visible(&self) -> bool {
         self.pending.is_none()
+            && self.terminal_output.is_none()
             && self.find.is_none()
             && self.link_picker.is_none()
             && matches!(self.library, library::Panel::Closed)
@@ -2104,6 +2121,7 @@ impl PageState {
             Ok(Outcome::Library(change)) => self.finish_library(change),
             Ok(Outcome::WebUi(change)) => self.finish_web(change),
             Ok(Outcome::Direct(change)) => self.direct_outcome(change),
+            Ok(Outcome::TerminalOutput(change)) => self.finish_terminal_output(change),
             Ok(Outcome::Prepared {
                 preferences,
                 saved_key,
@@ -2576,6 +2594,7 @@ impl PageState {
                     "Terminal selection · Review the selected text for secrets before sending."
                 }
                 Attachment::WebChat { .. } => return self.quoted_chat_label(),
+                Attachment::TerminalOutput { .. } => "Review Open Terminal output",
                 Attachment::Saved { .. }
                 | Attachment::SyscallPair { .. }
                 | Attachment::LogChange { .. }
@@ -3361,6 +3380,9 @@ impl PageState {
         }
         if let Some(draft) = &self.suggestion {
             return draft.view(id, ctx, app);
+        }
+        if let Some(panel) = &self.terminal_output {
+            return panel.view(id, self, ctx);
         }
         if let Some(web) = &self.web {
             return web.view(id, self, ctx);

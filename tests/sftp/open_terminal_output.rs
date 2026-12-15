@@ -1,0 +1,78 @@
+use super::*;
+
+#[test]
+#[ignore = "imports a selected Open Terminal command's output into a native analysis draft"]
+fn native_open_terminal_output_imports_only_edited_evidence_without_sending() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_owned();
+    fs::write(root.join("profiles.json"), br#"{"profiles":{}}"#).unwrap();
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    fs::write(
+        root.join("port"),
+        listener.local_addr().unwrap().port().to_string(),
+    )
+    .unwrap();
+    let service = std::thread::spawn(move || serve(listener, &root));
+    super::super::drive_gui("open-terminal-output-ui.ps1", dir.path());
+    // OpenRouter also points at this fixture. Even a late submission or
+    // another status poll would leave a connection queued after GUI exit.
+    let listener = service.join().unwrap();
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+}
+
+fn serve(listener: TcpListener, root: &Path) -> TcpListener {
+    listener.set_nonblocking(true).unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(120);
+    let command = json!({
+        "id":"process-1", "command":"private-command", "status":"completed",
+        "exit_code":0, "log_path":"/private/log-file"
+    });
+    let mut result = command.clone();
+    result["output"] = json!([
+        {"type":"stdout","data":"original "},
+        {"type":"stderr","data":"sample"}
+    ]);
+    result["next_offset"] = json!(2);
+    result["truncated"] = json!(false);
+    for (action, path, reply) in [
+        ("list", "/lab/execute", json!([command])),
+        (
+            "read",
+            "/lab/execute/process-1/status?wait=0&tail=100",
+            result,
+        ),
+    ] {
+        let mut client = loop {
+            match listener.accept() {
+                Ok((client, _)) => break client,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    assert!(std::time::Instant::now() < deadline, "missing {action}");
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+                Err(e) => panic!("{e}"),
+            }
+        };
+        assert!(root.join(action).is_file(), "unexpected {action} request");
+        client.set_nonblocking(false).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let (method, headers, body) = receive(&mut client);
+        assert_eq!(method, format!("GET {path} HTTP/1.1"));
+        assert!(body.is_empty());
+        assert!(headers.contains("authorization: bearer terminal-only-key\r\n"));
+        assert!(headers.contains("x-session-id: session-123\r\n"));
+        assert!(!headers.contains("router-only-key") && !headers.contains("w11term-fixture-key"));
+        let reply = reply.to_string();
+        write!(
+            client,
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+            reply.len()
+        )
+        .unwrap();
+    }
+    listener
+}

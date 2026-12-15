@@ -5,6 +5,7 @@ pub use catalog::models;
 pub(crate) mod completions;
 pub use branches::{Branches, Summary, Version};
 mod connection;
+pub mod terminal;
 mod updates;
 mod upload;
 use anyhow::{Context, Result, bail, ensure};

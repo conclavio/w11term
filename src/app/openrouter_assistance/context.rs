@@ -26,6 +26,10 @@ impl PageState {
             Some(text) => text,
         };
         let (label, text) = match attachment {
+            Attachment::TerminalOutput { .. } => (
+                "Review Open Terminal output",
+                "What can we learn from this Open Terminal output? Compare it with the previous evidence without assuming the same environment.",
+            ),
             Attachment::Command(_) => (
                 "Review command result",
                 "What does this command result confirm or rule out? Update your diagnosis and suggest the next read-only check if needed.",

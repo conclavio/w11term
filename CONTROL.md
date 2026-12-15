@@ -5022,6 +5022,16 @@ Choose **Model settings → Use OpenAI**. Leave the API base at `https://api.ope
 
 **Edit OpenAI connection** lets you change the endpoint or replace the key. An unchanged URL can keep its saved key. Changing the URL clears the key field and requires a new entry. Windows protects this connection in its own `openai.dpapi` file. **Forget OpenAI connection** removes only that connection. An old conversation cannot silently send to a replacement endpoint.
 
+### Read Open Terminal output
+
+Under **Model settings → Open Terminal output**, enter the base URL of the [Open Terminal service](https://docs.openwebui.com/features/open-terminal/). Include any path prefix. Use HTTPS or local HTTP on `127.0.0.1`. The optional key belongs to this service alone and stays in memory while the panel is open. Enter the session ID if the commands are scoped to a session. Leave it empty for the default session. This client does not impersonate another user or send an Open WebUI user ID.
+
+Choose **List commands** and select one to read the latest output from that run. These are [read-only requests](https://github.com/open-webui/open-terminal/blob/main/open_terminal/main.py) to `GET /execute` and `GET /execute/{id}/status?wait=0&tail=100`. There is no background polling. **Back** returns to the list. **Refresh** fetches a new list. Closing the panel discards the connection. The model cannot start commands, send input or open an SSH connection through this panel.
+
+The preview keeps the most recent output, identifies partial results and shows the status and exit code when available. Edit out sensitive text. The command is optional and initially excluded. **Use as evidence** attaches the edited text to an eligible first question or follow-up. Otherwise it starts a new draft and keeps your previous edits in **Recent analyses**. Review the evidence and model destination before sending. Connection details, log paths and process IDs are never added as metadata. They can still appear in the command or output itself.
+
+The client accepts up to 256 commands, 1 MiB per response, 100 output chunks and 256 KiB of decoded output. Evidence including the optional command and source label must fit in 16 KiB. An incompatible or oversized response stops the import.
+
 ### Ask an Open WebUI model
 
 Choose **Model settings → Use Open WebUI** to select your saved server for this tab. On first use, give the connection a name and enter its base URL and a separate Open WebUI key. **Save and use Open WebUI** protects the connection for this Windows user and returns to the draft. **Back to analysis** cancels setup. If you already have **Open WebUI history…** open, choose **Use for analysis** beside the connection instead. None of these actions sends a request to the server.
