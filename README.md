@@ -1763,7 +1763,7 @@ Switch between Overview, Processes, Services and Containers using the tabs above
 
 In **Services**, combine search with **Running** to exclude stopped units and completed one-shot services. **Active** includes running and exited active units. **Recent starts** sorts by the most recent main process start in the current boot, including restarts. It falls back to the time the unit became active. Units without timestamps sort last by name.
 
-Choose **Pop out log snapshot** in a service log, the kernel journal or another Health log to open a resizable dark reader. It opens at the exact lines you were reading. The snapshot stays fixed while the sidebar follows new events. Turn **Wrap lines** on or off, select text, or choose **Copy page** for the displayed text without line numbers. Very long rows are previewed.
+Choose **Pop out log snapshot** in a service log, the kernel journal or another Health log to open a resizable dark reader. The title identifies the service or container, including the PID when you opened the journal from a process. The reader opens at the exact lines you were reading. The snapshot stays fixed while the sidebar follows new events. Turn **Wrap lines** on or off, select text, or choose **Copy page** for the displayed text without line numbers. Very long rows are previewed.
 
 **Filter all lines** searches the retained snapshot, including indexed files, using the timestamps shown. **Match case** and **Regex** are optional. Search skips indexed rows longer than 64 KiB and reports how many were skipped. The four navigation buttons page through the log or the matches. Clearing the filter returns to your previous position. Enter an original line number and choose **Go to line** to clear the filter and see that entry in context.
 

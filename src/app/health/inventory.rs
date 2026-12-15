@@ -3782,7 +3782,22 @@ impl TerminalApp {
                     browser.error = None;
                 }
             }
-            Action::Document(visit, action) => {
+            Action::Document(visit, mut action) => {
+                if let log::Action::PopOut(title) = &mut action
+                    && let Some((source, name)) = &browser.selected
+                    && !matches!(source, LogSource::Host(..))
+                {
+                    // The detached window should remain identifiable after the
+                    // Health drawer moves to a different service or container.
+                    let name = w11term::diagnostic_text::approval_text_preview(name, 160);
+                    if !name.is_empty() {
+                        title.push_str(" · ");
+                        title.push_str(&name);
+                    }
+                    if let Some((pid, _)) = browser.process {
+                        title.push_str(&format!(" · PID {pid}"));
+                    }
+                }
                 if let Some(log) = browser.log.as_mut() {
                     log.update(&visit, action, ctx);
                 }

@@ -34,7 +34,7 @@ function Assert-ReaderContrast($Reader) {
     try {
         $null = Wait-Until 'snapshot contrast after compositor paint' {
             $caption = $Reader.FindAll($descendants, $text) |
-                Where-Object { $_.Current.Name -like '*retained lines*' } | Select-Object -First 1
+                Where-Object { $_.Current.Name -like '*retained line*' } | Select-Object -First 1
             $body = $Reader.FindFirst($descendants, $log)
             if (!$caption -or !$body) { return }
             $last.reason = [LogSnapshotPixels]::Inspect($handle, (Get-ReaderBounds $caption),

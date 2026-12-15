@@ -3,8 +3,14 @@ use super::*;
 impl Reader {
     fn summary(&self) -> String {
         let log = &self.source.snapshot;
-        let mut summary = format!("{} retained lines", log.len());
-        if log.first > 0 {
+        let mut summary = if log.len() == 1 {
+            "1 retained line".to_owned()
+        } else {
+            format!("{} retained lines", log.len())
+        };
+        if log.first == 1 {
+            summary.push_str("  ·  1 earlier line omitted");
+        } else if log.first > 1 {
             summary.push_str(&format!("  ·  {} earlier lines omitted", log.first));
         }
         if log.shortened {
@@ -37,8 +43,13 @@ impl Reader {
         }
         let start = self.page.first;
         let end = start + self.page.rows.len();
-        if self.page.filter.is_some() {
+        if self.page.filter.is_some() && end == start + 1 {
+            format!("Match {end} of {total}")
+        } else if self.page.filter.is_some() {
             format!("Matches {}–{end} of {total}", start + 1)
+        } else if end == start + 1 {
+            let dropped = self.source.snapshot.first;
+            format!("Line {} of {}", dropped + end, dropped + total)
         } else {
             let dropped = self.source.snapshot.first;
             format!(
@@ -248,5 +259,28 @@ impl Reader {
                     .row_spacing(10.0)
                     .children((header, filter, body, footer)),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn single_retained_entry_keeps_its_original_line_number() {
+        let reader = Reader::new(
+            Document::new(Snapshot::from_recent(RecentLogSnapshot {
+                text: "Started the worker".to_owned(),
+                dropped: 1,
+                shortened: false,
+            }))
+            .popout_source("Service journal".into())
+            .unwrap(),
+        );
+        assert_eq!(
+            reader.summary(),
+            "1 retained line  ·  1 earlier line omitted"
+        );
+        assert_eq!(reader.range(), "Line 2 of 2");
     }
 }

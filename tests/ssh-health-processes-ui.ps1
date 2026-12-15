@@ -735,6 +735,17 @@ try {
     }
     Filter-Processes '42'
     Select-NativeComboItem 'Process order' 'Resident memory' -Close
+    # The first match is outside the 32-line tail. Search must use the
+    # entire snapshot, and clearing must restore the exact original range.
+    $journalRows = @('2026-07-01T00:00:00Z worker[42] INFO Starting service')
+    $journalRows += 1..38 | ForEach-Object {
+        $severity = if ($_ -eq 13) { 'WARNING Queue depth above threshold' }
+                    elseif ($_ -eq 15) { 'ERROR Retry budget exceeded' }
+                    else { "INFO Completed job $_" }
+        '2026-07-01T00:00:{0:00}Z worker[42] {1}' -f $_, $severity
+    }
+    $journalRows += '2026-07-01T00:00:39Z worker[42] INFO Confirmed worker service log'
+    [IO.File]::WriteAllText((Join-Path $fixture 'journal-output'), ($journalRows -join "`n") + "`n")
     Click-ProcessView 'Service journal for PID 42'
     $null = Wait-Until 'process lookup opens the exact service journal' {
         $log = Find-Element 'Service journal'
@@ -745,9 +756,23 @@ try {
         }
     }
     Click-ProcessView 'Pop out log snapshot'
-    $reader = Wait-LogSnapshot 'Service journal' 'Confirmed worker service log'
+    $reader = Wait-LogSnapshot 'Service journal*worker@demo.service*PID 42' 'Confirmed worker service log'
     try {
         Assert-ReaderContrast $reader
+        $readerWindow = [IntPtr]$reader.Current.NativeWindowHandle
+        $tailPage = Read-DisplayedHealthLog $readerWindow
+        if ($tailPage -like '*Starting service*' -or $tailPage -notlike '*Completed job 8*') {
+            throw 'The service reader lost the exact tail of the drawer'
+        }
+        Set-ReaderFilter 'Starting service'
+        $null = Wait-Until 'service search includes lines outside the displayed tail' {
+            $found = Read-DisplayedHealthLog $readerWindow
+            $found -like '*Starting service*' -and $found -notlike '*Confirmed worker service log*'
+        }
+        Set-ReaderFilter ''
+        $null = Wait-Until 'clearing service search restores the same tail' {
+            (Read-DisplayedHealthLog $readerWindow) -ceq $tailPage
+        }
     } finally {
         $reader.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
     }

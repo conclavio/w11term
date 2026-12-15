@@ -346,6 +346,7 @@ impl Component for Reader {
                     .collect::<Vec<_>>()
                     .join("\r\n");
                 self.notice = Some(match w11term::clipboard::write(&text) {
+                    Ok(()) if self.page.rows.len() == 1 => "Copied the displayed line".into(),
                     Ok(()) => format!("Copied {} displayed lines", self.page.rows.len()),
                     Err(error) => format!("Could not copy this page. {error:#}"),
                 });
