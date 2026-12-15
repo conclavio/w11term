@@ -11,8 +11,15 @@ fn prepare(directory: &Path, shell: DotfileShell) -> anyhow::Result<(String, Str
         .to_str()
         .context("The local setup path cannot be represented as text")?;
     std::fs::create_dir_all(&directory)?;
-    if !path.try_exists()? {
-        bundle.save_new(&path)?;
+    // Another window can publish the same starter between lookup and
+    // persist_noclobber. Still compare the entire winning file below.
+    if !path.try_exists()?
+        && let Err(error) = bundle.save_new(&path)
+        && !error
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|e| e.kind() == std::io::ErrorKind::AlreadyExists)
+    {
+        return Err(error);
     }
     // Never adopt a modified file, even if only a different shell was edited.
     ensure!(
@@ -44,11 +51,16 @@ impl TerminalApp {
     }
 
     pub(super) fn can_use_starter_login(&self, id: TabId, target: ToolPane) -> bool {
-        let Some(Page::NewProfile(draft)) = self.tabs.active().map(|tab| &tab.page) else {
+        self.tabs.active_id() == Some(id) && self.matches_starter_login(id, target)
+    }
+
+    // A read-only probe can complete in the background, but its result
+    // still belongs exclusively to the initiating draft and SSH generation.
+    pub(super) fn matches_starter_login(&self, id: TabId, target: ToolPane) -> bool {
+        let Some(Page::NewProfile(draft)) = self.tabs.get(id).map(|tab| &tab.page) else {
             return false;
         };
-        self.tabs.active_id() == Some(id)
-            && draft.dotfiles.expanded
+        draft.dotfiles.expanded
             && draft.dotfiles.can_open_setup()
             && self.starter_login(id, draft, self.dotfile_account(draft).as_ref()) == Some(target)
     }
@@ -158,6 +170,25 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn simultaneous_first_time_setup_reuses_the_same_verified_starter() {
+        let state = tempfile::tempdir().unwrap();
+        let ready = std::sync::Barrier::new(4);
+        std::thread::scope(|scope| {
+            let workers = (0..4)
+                .map(|_| {
+                    scope.spawn(|| {
+                        ready.wait();
+                        prepare(state.path(), DotfileShell::Bash).unwrap()
+                    })
+                })
+                .collect::<Vec<_>>();
+            let mut setups = workers.into_iter().map(|worker| worker.join().unwrap());
+            let first = setups.next().unwrap();
+            assert!(setups.all(|setup| setup == first));
+        });
+    }
 
     #[test]
     fn starter_reuses_only_the_exact_built_in_setup_for_each_shell() {

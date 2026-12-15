@@ -119,7 +119,34 @@ try {
     Assert-BeforeShellReview 0
     $suggestion = "Account default${dot}Fish"
     $reviewFish = 'Review Fish integration' + [char]0x2026
-    Invoke-SetupButton 'Check login shell'
+    $shellGate = Join-Path $peer 'hold-login-shell'
+    [IO.File]::WriteAllText($shellGate, '')
+    try {
+        Invoke-SetupButton 'Check login shell'
+        $null = Wait-Until 'explicit login shell probe on a separate channel' {
+            [IO.File]::Exists((Join-Path $peer 'login-shell-held'))
+        }
+        $null = Control @('focus-pane', '--pane', "$($remote.id)")
+        Wait-Focus $remote.id
+    } finally {
+        [IO.File]::Delete($shellGate)
+    }
+    $null = Wait-Until 'login shell response while setup is in the background' {
+        [IO.File]::Exists((Join-Path $peer 'login-shell-replied'))
+    }
+    Wait-Focus $remote.id
+    $setupTab = "New${dot}$($account.host):$($account.port)"
+    $null = Wait-Until 'return to the existing setup tab after the shell probe' {
+        try {
+            $item = Find-Element $setupTab ([System.Windows.Automation.ControlType]::TabItem)
+            if (!$item) { return }
+            $selection = $item.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
+            if ($selection.Current.IsSelected) { return $true }
+            $selection.Select()
+        } catch {
+            if (!(Test-RetiredNativeProvider $_)) { throw }
+        }
+    }
     $null = Wait-Until 'the login shell check selects Fish and offers Fish review' {
         try {
             $picker = Find-Element 'Dotfiles shell' ([System.Windows.Automation.ControlType]::ComboBox)

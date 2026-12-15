@@ -125,7 +125,7 @@ impl TerminalApp {
         };
         if !draft.dotfiles.login_shell.finish(ticket)
             || !draft.dotfiles.can_prepare()
-            || !self.can_use_starter_login(id, target)
+            || !self.matches_starter_login(id, target)
         {
             return;
         }

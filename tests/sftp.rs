@@ -3666,10 +3666,25 @@ impl server::Handler for Peer {
             && let Ok(response) = fs::read(self.root.join("login-shell-response"))
         {
             s.channel_success(c)?;
+            let gate = self.root.join("hold-login-shell");
+            let held = gate.is_file();
+            if held {
+                fs::write(self.root.join("login-shell-held"), [])?;
+                // Keep this below the shell check's four-second deadline.
+                tokio::time::timeout(Duration::from_secs(3), async {
+                    while gate.is_file() {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                })
+                .await?;
+            }
             s.data(c, response)?;
             s.exit_status_request(c, 0)?;
             s.eof(c)?;
             s.close(c)?;
+            if held {
+                fs::write(self.root.join("login-shell-replied"), [])?;
+            }
             return Ok(());
         }
         if command.starts_with(b"/bin/sh -c 'exec 9<")
