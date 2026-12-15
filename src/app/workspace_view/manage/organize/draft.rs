@@ -7,6 +7,7 @@ use w11term::{
 /// Edit the saved layout without resolving profiles or starting any panes.
 pub(in crate::app::workspace_view::manage) struct Draft {
     pub(super) layout: Workspace,
+    pub(super) panes: Option<Box<super::panes::Model>>,
     pub(super) index: usize,
     pub(super) ticket: Arc<()>,
     pub(super) title: String,
@@ -18,6 +19,7 @@ impl Draft {
         let index = layout.active_tab;
         Self {
             layout: layout.clone(),
+            panes: None,
             index,
             ticket: Arc::new(()),
             title: saved_title(layout, index),

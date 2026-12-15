@@ -9,6 +9,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'support/native-ui.ps1')
+. (Join-Path $PSScriptRoot 'support/organize-panes.ps1')
 Add-Type @'
 using System;
 using System.Runtime.InteropServices;
@@ -253,25 +254,26 @@ function Test-OpenOneTabFromCli {
     Write-Output 'Selected workspace tab CLI smoke passed'
 }
 
-function Test-OrganizeWorkspaceTabs {
-    function Invoke-OrganizerButton([string]$Name) {
-        Invoke-Button (Wait-Until "enabled '$Name'" {
-            $control = Find-Element $Name ([System.Windows.Automation.ControlType]::Button)
-            if ($control -and $control.Current.IsEnabled) { $control }
-        })
-    }
-    function Wait-EditableTab([string]$Label) {
-        $null = Wait-Until "editing '$Label'" {
-            try {
-                $combo = Find-Element 'Tab to edit' ([System.Windows.Automation.ControlType]::ComboBox)
-                if (!$combo) { return }
-                $items = @($combo.GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection())
-                $items.Count -eq 1 -and $items[0].Current.Name -ceq $Label
-            } catch {
-                if (!(Test-RetiredNativeProvider $_)) { throw }
-            }
+function Invoke-OrganizerButton([string]$Name) {
+    Invoke-Button (Wait-Until "enabled '$Name'" {
+        $control = Find-Element $Name ([System.Windows.Automation.ControlType]::Button)
+        if ($control -and $control.Current.IsEnabled) { $control }
+    })
+}
+function Wait-EditableTab([string]$Label) {
+    $null = Wait-Until "editing '$Label'" {
+        try {
+            $combo = Find-Element 'Tab to edit' ([System.Windows.Automation.ControlType]::ComboBox)
+            if (!$combo) { return }
+            $items = @($combo.GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection())
+            $items.Count -eq 1 -and $items[0].Current.Name -ceq $Label
+        } catch {
+            if (!(Test-RetiredNativeProvider $_)) { throw }
         }
     }
+}
+
+function Test-OrganizeWorkspaceTabs {
     $app = $null
     $Cli = $ctl
     $dot = ' ' + [char]0xb7 + ' '
@@ -457,6 +459,7 @@ try {
     Assert-FailedLaunch 'missing-profile' 'Unknown workspace profile absent-profile'
     Test-OpenOneTab
     Test-OrganizeWorkspaceTabs
+    Test-OrganizeWorkspacePanes
     if ($SingleTabOnly) { return }
     $terminal = Start-WorkspaceGui @('--workspace', 'two-tabs') 'startup.err'
     $manifest = Get-ControlManifestPath $terminal.Id

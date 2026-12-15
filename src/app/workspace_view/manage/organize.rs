@@ -1,6 +1,7 @@
 use super::*;
 
 mod draft;
+mod panes;
 pub(super) use draft::Draft;
 
 /// Callbacks belong to the tab that was selected when the controls were rendered.
@@ -9,6 +10,8 @@ pub struct Command(Arc<()>, Edit);
 
 #[derive(Clone)]
 enum Edit {
+    OpenPanes,
+    Pane(panes::Change),
     Select(Option<usize>),
     Title(String),
     Earlier,
@@ -31,6 +34,10 @@ pub(super) enum Outcome {
 impl Draft {
     pub(super) fn changed(&self, entry: &WorkspaceEntry) -> bool {
         self.dirty(&entry.layout)
+            || self
+                .panes
+                .as_ref()
+                .is_some_and(|model| model.dirty(&self.layout.tabs[self.index]))
     }
 
     pub(super) fn update(
@@ -42,7 +49,18 @@ impl Draft {
         if !Arc::ptr_eq(&self.ticket, &ticket) {
             return Ok(Outcome::Ignored);
         }
+        if self.panes.is_some() {
+            return Ok(match edit {
+                Edit::Pane(change) => self.update_panes(change),
+                _ => Outcome::Ignored,
+            });
+        }
         match edit {
+            Edit::OpenPanes if self.error().is_none() => {
+                self.panes = Some(Box::new(panes::Model::new(&self.layout.tabs[self.index])));
+                self.ticket = Arc::new(());
+            }
+            Edit::OpenPanes | Edit::Pane(_) => return Ok(Outcome::Ignored),
             Edit::Select(Some(index)) if index != self.index => self.select(index),
             Edit::Title(text) if text != self.title => self.set_title(text),
             Edit::Select(_) | Edit::Title(_) => return Ok(Outcome::Ignored),
@@ -87,6 +105,9 @@ impl Draft {
         status: &str,
         context: &ViewContext<TerminalApp>,
     ) -> View {
+        if let Some(panes) = &self.panes {
+            return panes.view(id, self, status, context);
+        }
         let ticket = self.ticket.clone();
         let dispatch = move |edit| {
             Message::Workspace(WorkspaceAction::Manage(
@@ -150,13 +171,23 @@ impl Draft {
                 .max_width(610.0)
                 .horizontal_alignment(HorizontalAlignment::Left)
                 .children((
-                    TextBlock::new()
-                        .font_size(24.0)
-                        .text(format!(
-                            "Organize tabs · {}",
-                            review::visible_text(&editor.original)
-                        ))
-                        .text_wrapping(TextWrapping::Wrap),
+                    Grid::new()
+                        .columns([GridLength::STAR, GridLength::Auto])
+                        .column_spacing(8.0)
+                        .children((
+                            TextBlock::new()
+                                .font_size(24.0)
+                                .text(format!(
+                                    "Organize tabs · {}",
+                                    review::visible_text(&editor.original)
+                                ))
+                                .text_wrapping(TextWrapping::Wrap),
+                            HyperlinkButton::new()
+                                .grid_column(1)
+                                .is_enabled(valid)
+                                .on_click(click(Edit::OpenPanes))
+                                .content("Edit panes…"),
+                        )),
                     Grid::new()
                         .columns([GridLength::STAR, GridLength::Auto])
                         .column_spacing(8.0)

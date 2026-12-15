@@ -1270,6 +1270,8 @@ For automation, preview the second tab with `w11term-cli get-workspace --name Op
 
 Choose **Manage… → Organize tabs…** to edit the saved layout without opening sessions. Pick a tab, edit its title or clear it for automatic naming, then use the arrow, pin and remove controls to arrange the layout. Pinned tabs open first. The arrows move tabs within their pin group. **Select on open** chooses the tab that will have focus when the workspace opens. The last tab must stay. **Save tab changes** checks for changes from other windows and leaves live sessions untouched. **Reset tab changes** discards the draft and keeps the editor open.
 
+Inside **Organize tabs**, choose **Edit panes…** to name a pane, change its position or choose **Focus on open**. The arrows swap neighboring panes in layout order and preserve the divider proportions. Removing a pane expands its sibling to fill the space. A tab always retains at least one pane. **Cancel** discards edits to the current split. **Apply pane changes** returns to the tab editor, where **Save tab changes** writes all staged edits together.
+
 Choose **Manage…** beside a saved workspace to rename or remove it. A renamed workspace still switches to its existing window. Removing the saved layout asks for confirmation and leaves any open windows and sessions running. If you save a new workspace under the old name, it has its own identity.
 
 Choose **Manage… → Pin workspace** to move a layout to the top of the unfiltered Workspaces list and the **Find workspace…** picker. Pins follow renames and are stored in the current profile catalog. Search results still rank by how well they match the query. Choose **Unpin workspace** to return the layout to alphabetical order.
