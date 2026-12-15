@@ -1,4 +1,5 @@
 //! Curated terminal font choices and per-user appearance preferences.
+use crate::stored_json::wait_before_retry;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -162,7 +163,7 @@ impl Appearance {
     pub fn save_changes(&self, path: &Path, updated: &Self) -> Result<()> {
         let before = self.editable_fields()?;
         let after = updated.editable_fields()?;
-        let _lock = lock_settings(path, std::thread::sleep)?;
+        let _lock = lock_settings(path, wait_before_retry)?;
         let original = read_settings(path)?;
         let mut document = match original.as_deref() {
             Some(bytes) => {
@@ -185,7 +186,7 @@ impl Appearance {
         serde_json::to_writer_pretty(&mut file, &merged)?;
         file.write_all(b"\n")?;
         file.as_file().sync_all()?;
-        persist_settings(file, path, original.as_deref(), std::thread::sleep)
+        persist_settings(file, path, original.as_deref(), wait_before_retry)
     }
 
     fn editable_fields(&self) -> Result<Map<String, Value>> {

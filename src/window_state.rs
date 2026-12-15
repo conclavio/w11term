@@ -364,6 +364,7 @@ impl Windows {
         let mut f = tempfile::NamedTempFile::new_in(dir)?;
         serde_json::to_writer_pretty(&mut f, &latest)?;
         f.write_all(b"\n")?;
+        f.as_file().sync_all()?;
         w11term::persist_stored_json(f, &path, "window placement", || Ok(()), wait)?;
         self.saved_profiles = latest.clone();
         self.profiles = latest;
