@@ -8,7 +8,7 @@ mod groups;
 #[derive(Clone, PartialEq, Eq)]
 pub(super) enum Selection {
     Profile(String),
-    Group(String),
+    Group(String, Option<String>),
 }
 
 #[derive(Clone)]
@@ -62,9 +62,11 @@ impl Draft {
                     && picker.target.valid(self.panes.as_deref()) =>
             {
                 match (&picker.target, axis, &mut self.panes, choice) {
-                    (Target::Tab, None, None, Selection::Group(name)) => {
-                        picker.check_group(profiles, &name)?;
-                        let index = self.layout.add_ssh_group(&picker.catalog, &name)?;
+                    (Target::Tab, None, None, Selection::Group(name, set)) => {
+                        picker.check_group(profiles, &name, set.as_deref())?;
+                        let index =
+                            self.layout
+                                .add_ssh_group(&picker.catalog, &name, set.as_deref())?;
                         self.select(index);
                     }
                     (Target::Tab, None, None, Selection::Profile(name)) => {
@@ -113,7 +115,9 @@ impl Picker {
             }
             Event::Choose(choice) => {
                 let visible = match &choice {
-                    Selection::Group(name) => self.groups().contains(&name.as_str()),
+                    Selection::Group(name, set) => {
+                        self.groups().contains(&(name.as_str(), set.as_deref()))
+                    }
                     Selection::Profile(name) => self.matches().any(|item| item == *name),
                 };
                 if !visible {
@@ -139,9 +143,9 @@ impl Picker {
                 let source = self.reviewed(profiles, name)?;
                 Workspace::capture([(&Layout::Leaf(1), 1)], 0, |_| Ok(source.clone())).map(Some)
             }
-            Selection::Group(name) => {
-                self.check_group(profiles, name)?;
-                Workspace::from_ssh_group(&self.catalog, name).map(Some)
+            Selection::Group(name, set) => {
+                self.check_group(profiles, name, set.as_deref())?;
+                Workspace::from_ssh_group(&self.catalog, name, set.as_deref()).map(Some)
             }
         }
     }
@@ -257,9 +261,9 @@ impl Picker {
         };
         let search = dispatch.clone();
         let group = match &self.selected {
-            Some(Selection::Group(name)) => Some((
-                self.catalog.ssh_host_groups[name].len(),
-                self.group_preview(name),
+            Some(Selection::Group(name, set)) => Some((
+                self.group_count(name, set.as_deref()),
+                self.group_preview(name, set.as_deref()),
             )),
             _ => None,
         };
@@ -357,24 +361,29 @@ impl Picker {
         if !groups.is_empty() {
             rows.push(KeyedView::new(
                 "groups",
-                TextBlock::new().text("SSH groups"),
+                TextBlock::new().text("SSH groups and recipient sets"),
             ));
-            for name in groups {
-                let choice = Selection::Group(name.to_owned());
-                let label = review::visible_text(name);
-                let count = self.catalog.ssh_host_groups[name].len();
+            for (name, set) in groups {
+                let choice = Selection::Group(name.to_owned(), set.map(str::to_owned));
+                let label = Self::group_label(name, set);
+                let (kind, prefix) = if set.is_some() {
+                    ("set", "Set")
+                } else {
+                    ("group", "Group")
+                };
+                let count = self.group_count(name, set);
                 let noun = if count == 1 { "tab" } else { "tabs" };
                 rows.push(KeyedView::new(
-                    format!("group-{name}"),
+                    format!("group-{name:?}-{set:?}"),
                     Button::new()
-                        .automation_name(format!("Choose SSH group {label}"))
+                        .automation_name(format!("Choose SSH {kind} {label}"))
                         .style(if self.selected.as_ref() == Some(&choice) {
                             ButtonStyle::Accent
                         } else {
                             ButtonStyle::Subtle
                         })
                         .on_click(click(Event::Choose(choice)))
-                        .content(format!("{label} · {count} {noun}")),
+                        .content(format!("{prefix} · {label} · {count} {noun}")),
                 ));
             }
         }
@@ -396,7 +405,7 @@ impl Picker {
                     TextBox::new()
                         .automation_name("Find a profile")
                         .placeholder_text(if self.allows_groups() {
-                            "Find a profile, SSH group or host"
+                            "Find a profile, group, set or host"
                         } else {
                             "Find a profile by name or host"
                         })
