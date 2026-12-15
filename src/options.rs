@@ -1590,6 +1590,7 @@ pub struct Options {
     pub source: Source,
     pub diagnostic: Option<DiagnosticLaunch>,
     pub workspace: Option<String>,
+    pub workspace_selection: crate::workspace::WorkspaceSelection,
     pub workspace_import: Option<PathBuf>,
     pub switch_workspace: bool,
     pub workspace_shortcut: Option<crate::workspace::WorkspaceIdentity>,
@@ -1629,6 +1630,7 @@ impl Options {
         let mut directory = None;
         let mut primary_sources = 0;
         let mut workspace_name = None;
+        let mut workspace_selection = crate::workspace::WorkspaceSelection::default();
         let mut workspace_import = None;
         let mut switch_workspace = false;
         let mut workspace_shortcut = None;
@@ -1724,7 +1726,7 @@ impl Options {
             match arg.as_str() {
                 "--help" | "-h" => {
                     println!(
-                        "w11term — Rust / Reactor SSH terminal prototype\n\n  w11term [--demo]\n  w11term --directory PATH   (Windows PowerShell)\n  w11term --profile NAME --directory PATH [--tab NAME]\n  w11term ssh user@host --directory /absolute/path\n  w11term --profile root|play-6789|play-6792 [--cols 170 --rows 48]\n  w11term --profile root --tab play-6789 --tab play-6792\n  w11term --list-profiles [--profiles profiles.json]\n  w11term --workspace NAME [--profiles profiles.json]\n  w11term --profile NAME [--window-name TITLE] [--summon-key Ctrl+Alt+F8]\n      [--focus-mode] [--always-on-top] [--fullscreen | --drop-down[=PERCENT] [--drop-down-auto-hide]]\n      (drop-down 25 to 90, default 50. Omit --cols and --rows for fullscreen and drop-down.)\n  w11term --switch-workspace NAME [--profiles profiles.json]\n  w11term --import-workspace PATH [--profiles profiles.json]\n  w11term --replay capture.vt\n  w11term --replay-timed capture.vt [--paused]\n  w11term --open-cpu-profile PATH [--compare-with PATH]\n      [--before-report PATH] [--after-report PATH]\n  w11term --open-triage-report PATH [--compare-with PATH]\n  w11term --open-triage-comparison PATH\n  w11term --open-health-snapshot PATH [--compare-with PATH]\n  w11term --open-group-health-report PATH [--compare-with PATH]\n  w11term --open-group-health-rollout-setup PATH\n  w11term --open-group-health-check PATH [--compare-with PATH]\n  w11term --open-group-health-watch PATH [--compare-with PATH]\n  w11term --open-group-health-watch-comparison PATH\n  w11term --open-health-comparison PATH\n  w11term --open-health-history PATH [--compare-with PATH]\n  w11term --open-health-history-comparison PATH\n  w11term --open-health-oom-evidence PATH [--compare-with PATH]\n  w11term --open-health-handles PATH [--compare-with PATH]\n  w11term --open-health-process-memory PATH [--compare-with PATH]\n  w11term --open-health-process-memory-history PATH [--compare-with PATH]\n  w11term --open-health-process-memory-history-comparison PATH\n  w11term --open-health-process-memory-comparison PATH\n  w11term --open-health-process-storage-history PATH [--compare-with PATH]\n  w11term --open-health-process-storage-comparison PATH\n  w11term --open-health-log PATH [--compare-with PATH | --line N | --at-time TIME]\n  w11term --open-health-log-comparison PATH [--side before|after [--line N | --at-time TIME]]\n  w11term --open-health-log-timeline PATH\n  w11term --open-file-comparison PATH\n  w11term --open-packet-capture PATH [--compare-with PATH]\n      [--before-report PATH] [--after-report PATH]\n  w11term --open-packet-excerpts FOLDER\n  w11term --open-syscall-trace PATH [--open-syscall-trace PATH ...] [--compare-with PATH ...]\n      [--working-report PATH] [--failing-report PATH]\n  w11term ssh user@host[:port] [--port 22] [--identity KEY | --agent-key SHA256:... | --auth none|agent|password|keyboard-interactive] [--certificate FILE]\n      [--host-key SHA256:...] [--host-key-alias NAME] [--agent-pipe PIPE]\n  w11term --benchmark\n  w11term --smoke-seconds 5\n\nAutomation: w11term-cli --help (named pipe, JSON replies, no focus changes).\nProfiles load from %LOCALAPPDATA%\\w11term\\profiles.json, or --profiles PATH.\nRelative identity and certificate paths in profiles resolve beside that file.\nSSH verifies OpenSSH known_hosts, or an explicitly supplied fingerprint.\nSSH destinations also accept ssh://user@host[:port] and bracketed IPv6.\nAuthentication defaults to the Windows OpenSSH agent; --auth none sends no key.\nCtrl+Shift+V: paste; Shift+PageUp/PageDown: scrollback; F5: reload demo."
+                        "w11term — Rust / Reactor SSH terminal prototype\n\n  w11term [--demo]\n  w11term --directory PATH   (Windows PowerShell)\n  w11term --profile NAME --directory PATH [--tab NAME]\n  w11term ssh user@host --directory /absolute/path\n  w11term --profile root|play-6789|play-6792 [--cols 170 --rows 48]\n  w11term --profile root --tab play-6789 --tab play-6792\n  w11term --list-profiles [--profiles profiles.json]\n  w11term --workspace NAME [--tab-index N] [--skip-ssh-commands] [--profiles profiles.json]\n    Choose one saved tab by zero-based index or skip saved SSH commands for this launch.\n  w11term --profile NAME [--window-name TITLE] [--summon-key Ctrl+Alt+F8]\n      [--focus-mode] [--always-on-top] [--fullscreen | --drop-down[=PERCENT] [--drop-down-auto-hide]]\n      (drop-down 25 to 90, default 50. Omit --cols and --rows for fullscreen and drop-down.)\n  w11term --switch-workspace NAME [--profiles profiles.json]\n  w11term --import-workspace PATH [--profiles profiles.json]\n  w11term --replay capture.vt\n  w11term --replay-timed capture.vt [--paused]\n  w11term --open-cpu-profile PATH [--compare-with PATH]\n      [--before-report PATH] [--after-report PATH]\n  w11term --open-triage-report PATH [--compare-with PATH]\n  w11term --open-triage-comparison PATH\n  w11term --open-health-snapshot PATH [--compare-with PATH]\n  w11term --open-group-health-report PATH [--compare-with PATH]\n  w11term --open-group-health-rollout-setup PATH\n  w11term --open-group-health-check PATH [--compare-with PATH]\n  w11term --open-group-health-watch PATH [--compare-with PATH]\n  w11term --open-group-health-watch-comparison PATH\n  w11term --open-health-comparison PATH\n  w11term --open-health-history PATH [--compare-with PATH]\n  w11term --open-health-history-comparison PATH\n  w11term --open-health-oom-evidence PATH [--compare-with PATH]\n  w11term --open-health-handles PATH [--compare-with PATH]\n  w11term --open-health-process-memory PATH [--compare-with PATH]\n  w11term --open-health-process-memory-history PATH [--compare-with PATH]\n  w11term --open-health-process-memory-history-comparison PATH\n  w11term --open-health-process-memory-comparison PATH\n  w11term --open-health-process-storage-history PATH [--compare-with PATH]\n  w11term --open-health-process-storage-comparison PATH\n  w11term --open-health-log PATH [--compare-with PATH | --line N | --at-time TIME]\n  w11term --open-health-log-comparison PATH [--side before|after [--line N | --at-time TIME]]\n  w11term --open-health-log-timeline PATH\n  w11term --open-file-comparison PATH\n  w11term --open-packet-capture PATH [--compare-with PATH]\n      [--before-report PATH] [--after-report PATH]\n  w11term --open-packet-excerpts FOLDER\n  w11term --open-syscall-trace PATH [--open-syscall-trace PATH ...] [--compare-with PATH ...]\n      [--working-report PATH] [--failing-report PATH]\n  w11term ssh user@host[:port] [--port 22] [--identity KEY | --agent-key SHA256:... | --auth none|agent|password|keyboard-interactive] [--certificate FILE]\n      [--host-key SHA256:...] [--host-key-alias NAME] [--agent-pipe PIPE]\n  w11term --benchmark\n  w11term --smoke-seconds 5\n\nAutomation: w11term-cli --help (named pipe, JSON replies, no focus changes).\nProfiles load from %LOCALAPPDATA%\\w11term\\profiles.json, or --profiles PATH.\nRelative identity and certificate paths in profiles resolve beside that file.\nSSH verifies OpenSSH known_hosts, or an explicitly supplied fingerprint.\nSSH destinations also accept ssh://user@host[:port] and bracketed IPv6.\nAuthentication defaults to the Windows OpenSSH agent; --auth none sends no key.\nCtrl+Shift+V: paste; Shift+PageUp/PageDown: scrollback; F5: reload demo."
                     );
                     return Ok(None);
                 }
@@ -1796,8 +1798,32 @@ impl Options {
                         workspace_name.is_none() && workspace_shortcut.is_none(),
                         "Choose one workspace"
                     );
-                    workspace_name = Some(value(&mut args, &arg)?);
+                    let name = value(&mut args, &arg)?;
+                    crate::workspace::validate_name(&name)?;
+                    workspace_name = Some(name);
                     switch_workspace = arg == "--switch-workspace";
+                }
+                "--tab-index" => {
+                    ensure!(
+                        workspace_selection.tab_index.is_none(),
+                        "Specify {arg} only once"
+                    );
+                    let index = value(&mut args, &arg)?
+                        .parse::<usize>()
+                        .context("--tab-index requires a zero-based saved tab index")?;
+                    ensure!(
+                        index < crate::workspace::MAX_WORKSPACE_TABS,
+                        "--tab-index must be between 0 and {}",
+                        crate::workspace::MAX_WORKSPACE_TABS - 1
+                    );
+                    workspace_selection.tab_index = Some(index);
+                }
+                "--skip-ssh-commands" => {
+                    ensure!(
+                        !workspace_selection.skip_ssh_commands,
+                        "Specify {arg} only once"
+                    );
+                    workspace_selection.skip_ssh_commands = true;
                 }
                 "--switch-workspace-id" => {
                     ensure!(
@@ -1962,6 +1988,10 @@ impl Options {
             .transpose()?
             .or_else(|| packet_excerpt_folder.map(DiagnosticLaunch::PacketExcerptFolder));
         let workspace_launch = workspace_name.is_some() || workspace_shortcut.is_some();
+        ensure!(
+            workspace_selection.is_full() || (workspace_name.is_some() && !switch_workspace),
+            "--tab-index and --skip-ssh-commands require an explicit --workspace NAME"
+        );
         if drop_down_auto_hide {
             drop_down.get_or_insert_with(DropDownHeight::default);
         }
@@ -2209,6 +2239,7 @@ impl Options {
             source,
             diagnostic,
             workspace: workspace_name,
+            workspace_selection,
             workspace_import,
             switch_workspace,
             workspace_shortcut,
@@ -2238,6 +2269,8 @@ fn launch_file_path(args: &mut impl Iterator<Item = String>, option: &str) -> Re
 
 fn value(args: &mut impl Iterator<Item = String>, option: &str) -> Result<String> {
     args.next()
+        // A missing argument must never turn a restore restriction into a name or path.
+        .filter(|value| !matches!(value.as_str(), "--tab-index" | "--skip-ssh-commands"))
         .ok_or_else(|| anyhow::anyhow!("{option} requires a value"))
 }
 
@@ -3661,6 +3694,95 @@ mod tests {
         let mut oversized = vec![open, "work.42"];
         oversized.extend([compare, "fail.78"].repeat(DiagnosticKind::SyscallTrace.max_paths() + 1));
         assert!(parse(&oversized).is_err());
+    }
+
+    #[test]
+    fn direct_workspace_launch_selects_saved_tabs_and_skips_commands_independently() {
+        let parse = |args: &[&str]| {
+            Options::parse_from(
+                ["--profiles", "profiles.json"]
+                    .into_iter()
+                    .chain(args.iter().copied())
+                    .map(str::to_owned),
+            )
+            .unwrap()
+            .unwrap()
+        };
+        let plain = parse(&["--workspace", "Fleet Ops"]);
+        assert!(plain.workspace_selection.is_full());
+        let first = parse(&["--workspace", "Fleet Ops", "--tab-index", "0"]);
+        assert_eq!(first.workspace_selection.tab_index, Some(0));
+        assert!(!first.workspace_selection.skip_ssh_commands);
+        let shells = parse(&["--workspace", "Fleet Ops", "--skip-ssh-commands"]);
+        assert_eq!(shells.workspace_selection.tab_index, None);
+        assert!(shells.workspace_selection.skip_ssh_commands);
+        let last = parse(&[
+            "--skip-ssh-commands",
+            "--tab-index",
+            "63",
+            "--workspace",
+            "Fleet Ops",
+        ]);
+        assert_eq!(last.workspace.as_deref(), Some("Fleet Ops"));
+        assert_eq!(last.workspace_selection.tab_index, Some(63));
+        assert!(last.workspace_selection.skip_ssh_commands);
+        assert!(!last.switch_workspace);
+        assert!(last.startup_workspace.is_none());
+    }
+
+    #[test]
+    fn workspace_restore_flags_require_an_explicit_workspace_and_unambiguous_values() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("profiles.json");
+        std::fs::write(
+            &path,
+            br#"{"profiles":{},"startup_workspace":{"legacy":"Desk"}}"#,
+        )
+        .unwrap();
+        let parse = |line: &str| {
+            Options::parse_from(
+                ["--profiles", path.to_str().unwrap()]
+                    .into_iter()
+                    .chain(line.split_whitespace())
+                    .map(str::to_owned),
+            )
+        };
+        assert!(parse("").unwrap().unwrap().startup_workspace.is_some());
+        for mode in [
+            "",
+            "--switch-workspace Desk",
+            "--switch-workspace-id legacy:Desk",
+            "--import-workspace desk.json",
+            "--profile Desk",
+            "--demo",
+            "--open-cpu-profile saved.json",
+            "--list-profiles",
+            "--benchmark",
+        ] {
+            for flag in ["--tab-index 0", "--skip-ssh-commands"] {
+                let args = format!("{mode} {flag}");
+                let error = parse(&args).unwrap_err().to_string();
+                assert!(error.contains("explicit --workspace"), "{args}: {error}");
+            }
+        }
+        for args in [
+            "--workspace Desk --tab-index",
+            "--workspace Desk --tab-index -1",
+            "--workspace Desk --tab-index 64",
+            "--workspace Desk --tab-index first",
+            "--workspace Desk --tab-index 1 --tab-index 1",
+            "--workspace Desk --skip-ssh-commands --skip-ssh-commands",
+            "--workspace Desk --skip-ssh-commands false",
+            "--workspace Desk --tab-index 0 --tab Prod",
+            "--workspace Desk --skip-ssh-commands --import-workspace desk.json",
+            "--workspace Desk --skip-ssh-commands --switch-workspace Desk",
+            "--workspace --skip-ssh-commands",
+            "--workspace --tab-index",
+            "--workspace Desk --profiles --skip-ssh-commands",
+            "--import-workspace --skip-ssh-commands",
+        ] {
+            assert!(parse(args).is_err(), "{args}");
+        }
     }
 
     #[test]

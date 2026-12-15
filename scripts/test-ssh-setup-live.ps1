@@ -10,8 +10,8 @@ Use the pinned built-in Bash starter and a Linux essentials or admin manifest
 from this checkout. Pre-download the builds into the Windows cache first.
 Use -ExpectFreshInstall on a new test account to require the first login to
 install both bundles and the PATH hook. The script never resets the home.
-Use -CheckWorkspace to open three additional SSH shells in /tmp. Skip
-a saved printf command through the UI and CLI, then run it normally.
+Use -CheckWorkspace to open four additional SSH shells in /tmp. Skip
+a saved printf command through the UI, CLI and direct launch, then run it normally.
 .EXAMPLE
 ./scripts/test-ssh-setup-live.ps1 -BinaryDirectory target/release -Profiles C:\fixtures\ssh\profiles.json -Profile smoke
 #>
@@ -179,9 +179,13 @@ function Test-SmokeWorkspace {
     $saved = $layout | ConvertTo-Json -Depth 16
     [IO.File]::WriteAllText($file, $saved)
     [IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"workspaces":"F8"}}')
-    foreach ($mode in 'ui', 'cli', 'normal') {
+    foreach ($mode in 'ui', 'cli', 'launch', 'normal') {
         $skip = $mode -ne 'normal'
-        $launch = if ($skip) { @('--demo') } else { @('--workspace', 'probe') }
+        $launch = switch ($mode) {
+            'launch' { @('--workspace', 'probe', '--skip-ssh-commands') }
+            'normal' { @('--workspace', 'probe') }
+            default { @('--demo') }
+        }
         $arguments = @('--profiles', ('"' + $catalog + '"'), '--cols', '150', '--rows', '38') + $launch
         $gui = Start-Process -FilePath $guiPath -WorkingDirectory $state -WindowStyle Hidden -PassThru -ArgumentList $arguments
         $app = $gui

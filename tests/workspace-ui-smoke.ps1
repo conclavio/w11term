@@ -139,12 +139,33 @@ function Test-OpenOneTab {
                 [Math]::Abs($active[0].cols - (2 * $other[0].cols)) -le 5
         }
         Test-OpenOneTabFromCli
+        Test-OpenOneTabOnLaunch
         if ([IO.File]::ReadAllText($catalog) -cne $before) { throw 'Opening one tab changed the saved layout' }
         Write-Output 'Selected workspace tab smoke passed'
     } finally {
         Stop-WorkspaceGui $demo
         [IO.File]::WriteAllText($catalog, $fixture, $encoding)
     }
+}
+
+function Test-OpenOneTabOnLaunch {
+    $app = Start-WorkspaceGui @('--workspace', 'missing-profile', '--tab-index', '2', '--skip-ssh-commands') 'partial-launch.err'
+    try {
+        $window = Wait-InputWindow
+        $null = Wait-Until 'direct launch opened only the selected split with its focused pane' {
+            $reply = & $ctl --pid $app.Id list 2>$null | ConvertFrom-Json
+            $sessions = @($reply.result.sessions)
+            $focused = @($sessions | Where-Object active)
+            $other = @($sessions | Where-Object { !$_.active })
+            $reply.ok -and $sessions.Count -eq 2 -and $focused.Count -eq 1 -and $other.Count -eq 1 -and
+                $focused[0].tab_id -eq $other[0].tab_id -and $other[0].cols -gt 0 -and
+                [Math]::Abs($focused[0].cols - (2 * $other[0].cols)) -le 5
+        }
+        $instance = Get-Content -Raw -LiteralPath (Get-ControlManifestPath $app.Id) | ConvertFrom-Json
+        if ($instance.pid -ne $app.Id -or $instance.workspace_windows) {
+            throw 'A partial launch registered a full workspace'
+        }
+    } finally { Stop-WorkspaceGui $app }
 }
 
 function Test-OpenOneTabFromCli {

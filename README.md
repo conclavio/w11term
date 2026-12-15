@@ -40,6 +40,7 @@ cargo run -- --profile play-6792
 cargo run -- --profile root --tab play-6789 --tab play-6792
 cargo run -- --workspace "Admin console"
 cargo run -- --workspace "Admin console" --window-name "Operations" --summon-key Ctrl+Alt+F8
+cargo run -- --workspace "Admin console" --tab-index 1 --skip-ssh-commands
 cargo run -- --profile root --window-name "Logs" --drop-down=60 --summon-key Ctrl+Alt+F9
 cargo run -- --profile "Windows PowerShell"
 cargo run -- --directory .
@@ -1254,6 +1255,8 @@ Choose **Manage… → Start with this workspace** to use a saved layout on ordi
 For an existing name, **Update saved workspace** shows which tab positions changed and which tab will open selected. Expand **Saved layout details** and **Replacement layout details** to compare split proportions, pane focus, SSH profiles, startup commands, and local launch settings. Choose **Replace saved workspace** to save the reviewed layout. If another window changes that workspace while the review is open, review the current layout before replacing it.
 
 Use `w11term --switch-workspace "Admin console"` for the same behavior from a launcher. Workspaces match within the same Windows user, session, elevation level, workspace catalog and profile file. **Append in this window** adds a fresh copy of the layout to the current window. `w11term --workspace "Admin console"` always opens a new window. When multiple windows have the same workspace open, switching from one of those windows keeps its sessions selected. Switching from elsewhere lists the matching process IDs so you can choose the window yourself.
+
+Use `w11term --workspace "Admin console" --tab-index 1` to launch only the second saved tab. Add `--skip-ssh-commands` to open SSH shells without running workspace commands. Either option works by itself. These launches leave the saved workspace and its switch target alone. `--switch-workspace` always uses the full workspace.
 
 Choose **Manage… → Save Windows shortcut…** to save a Windows shortcut on your desktop or in another folder. Double-click it to focus the workspace if it is open or restore its saved layout. The shortcut follows workspace renames and uses the profile catalog you selected when saving it. Create a new shortcut if you move the app or profile catalog.
 
@@ -2746,4 +2749,4 @@ Use a dedicated, unprivileged Linux test account with OpenSSH, SFTP, Bash 5.1 or
 
 For a clean account, add `-ExpectFreshInstall` to require all three changes on login one. Login two must report all three current. Both logins check the resolved ripgrep launcher, run it, and verify the command, output and exit code through OSC 133. The script uses the existing Windows download cache and does not require any live SSH credentials in CI.
 
-Add `-CheckWorkspace` to test three more SSH logins. The first two open a single tab through the Windows UI and CLI with its startup command skipped. The third restores the same workspace normally. The script checks that a fixed `printf` marker appears only on the normal restore and verifies that all three shells start in `/tmp`.
+Add `-CheckWorkspace` to test four more SSH logins. The first two open a single tab through the Windows UI and CLI with its startup command skipped. The third skips all workspace commands on direct launch. The fourth restores the same workspace normally. The script checks that a fixed `printf` marker appears only on the normal restore and verifies that all four shells start in `/tmp`.

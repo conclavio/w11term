@@ -104,6 +104,14 @@ pub fn prepare(mut options: Options) -> Result<Option<Launch>> {
 }
 
 fn prepare_workspace(options: &Options) -> Result<Option<Rc<Opening>>> {
+    if !options.workspace_selection.is_full() {
+        let name = options
+            .workspace
+            .as_deref()
+            .context("Missing workspace name")?;
+        return prepare_selected_copy(name, &options.profiles_path, options.workspace_selection)
+            .map(Some);
+    }
     let store = WorkspaceStore::open()?;
     let target = options
         .workspace_shortcut
