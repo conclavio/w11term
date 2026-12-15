@@ -1,11 +1,11 @@
 use anyhow::{Context, Result, ensure};
 use std::{
-    ffi::{OsStr, OsString},
+    ffi::OsString,
     fs::{File, OpenOptions},
     io,
     mem::{align_of, offset_of, size_of},
     os::windows::{
-        ffi::{OsStrExt, OsStringExt},
+        ffi::OsStringExt,
         fs::{MetadataExt, OpenOptionsExt},
         io::{AsRawHandle, FromRawHandle},
     },
@@ -15,7 +15,9 @@ use windows::{
     Wdk::{
         Foundation::OBJECT_ATTRIBUTES,
         Storage::FileSystem::{
-            FILE_OPEN, FILE_OPEN_REPARSE_POINT, FILE_SYNCHRONOUS_IO_NONALERT, NtCreateFile,
+            FILE_OPEN, FILE_OPEN_REPARSE_POINT, FILE_RENAME_INFORMATION,
+            FILE_SYNCHRONOUS_IO_NONALERT, FileRenameInformation, NtCreateFile,
+            NtSetInformationFile,
         },
     },
     Win32::{
@@ -43,40 +45,49 @@ pub(crate) fn publish_new_directory(
     }
 }
 
-/// Rename exactly the supplied file handle to an absolute Windows destination.
-/// The handle must have DELETE access.
-pub(crate) fn rename_by_handle(file: &File, target: &OsStr, overwrite: bool) -> Result<()> {
-    ensure!(
-        Path::new(target).is_absolute(),
-        "Rename destination must be absolute"
-    );
-    let wide: Vec<_> = target.encode_wide().collect();
+/// Rename the open object (DELETE access) within a pinned destination directory.
+/// Only the leaf is resolved, without converting the parent back to a path.
+pub(crate) fn rename_by_handle(
+    file: &File,
+    parent: &File,
+    name: &str,
+    overwrite: bool,
+) -> Result<()> {
+    validate_component(name, false)?;
+    crate::windows_dirs::require_synchronous_io(file)?;
+    let wide: Vec<_> = name.encode_utf16().collect();
     let name_bytes = size_of_val(wide.as_slice());
-    let length = u32::try_from(name_bytes).context("Rename destination is too long")?;
-    let bytes = offset_of!(FILE_RENAME_INFO, FileName) + name_bytes + size_of::<u16>();
-    const { assert!(align_of::<u64>() >= align_of::<FILE_RENAME_INFO>()) };
-    // Keep the variable-length Windows structure aligned and zero-terminated.
+    let bytes = offset_of!(FILE_RENAME_INFORMATION, FileName) + name_bytes;
+    const { assert!(align_of::<u64>() >= align_of::<FILE_RENAME_INFORMATION>()) };
+    // The validated name has at most 255 UTF-16 units. Align the native record
+    // and keep both handles, the record and the IOSB live through the rename.
     let words = bytes
-        .max(size_of::<FILE_RENAME_INFO>())
+        .max(size_of::<FILE_RENAME_INFORMATION>())
         .div_ceil(size_of::<u64>());
-    let buffer_size =
-        u32::try_from(words * size_of::<u64>()).context("Rename destination is too long")?;
     let mut buffer = vec![0u64; words];
-    let info = buffer.as_mut_ptr().cast::<FILE_RENAME_INFO>();
-    unsafe {
+    let info = buffer.as_mut_ptr().cast::<FILE_RENAME_INFORMATION>();
+    let mut ios = IO_STATUS_BLOCK::default();
+    let status = unsafe {
         (*info).Anonymous.ReplaceIfExists = overwrite;
-        (*info).FileNameLength = length;
+        (*info).RootDirectory = HANDLE(parent.as_raw_handle());
+        (*info).FileNameLength = name_bytes as u32;
         std::ptr::copy_nonoverlapping(
             wide.as_ptr(),
             (&raw mut (*info).FileName).cast::<u16>(),
             wide.len(),
         );
-        SetFileInformationByHandle(
+        NtSetInformationFile(
             HANDLE(file.as_raw_handle()),
-            FileRenameInfo,
+            &mut ios,
             info.cast(),
-            buffer_size,
-        )?;
+            size_of_val(buffer.as_slice()) as u32,
+            FileRenameInformation,
+        )
+    };
+    if status != STATUS_SUCCESS {
+        return Err(
+            io::Error::from_raw_os_error(unsafe { RtlNtStatusToDosError(status) } as i32).into(),
+        );
     }
     Ok(())
 }
