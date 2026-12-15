@@ -3752,6 +3752,9 @@ impl Registry {
                 if let Some(connection) = inspection.ssh_connection {
                     report["ssh_connection"] = connection.as_json();
                 }
+                if let Some(setup) = inspection.ssh_setup {
+                    report["ssh_setup"] = serde_json::to_value(setup)?;
+                }
                 if let Some(gap) = inspection.ssh_interruption {
                     report["ssh_interruption"] = json!({
                         "count":gap.count,

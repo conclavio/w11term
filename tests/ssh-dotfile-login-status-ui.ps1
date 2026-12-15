@@ -8,6 +8,15 @@ $updatedLabel = "Dotfiles at login${dot}Bash${dot}Updated"
 $skippedLabel = "Dotfiles at login${dot}Bash${dot}Skipped"
 $bundle = (Get-Content -Raw -LiteralPath $profiles | ConvertFrom-Json).profiles.'palette-ssh'.dotfiles.bundle
 
+function Assert-DotfileSetup([uint64]$PaneId, [uint64]$Generation, [string]$Expected) {
+    $status = (Control @('inspect','--pane',"$PaneId")).ssh_setup
+    if ($status.connection_generation -ne $Generation -or $status.dotfiles.status -cne $Expected -or
+        $status.PSObject.Properties['tools'] -or $status.dotfiles.PSObject.Properties['detail'] -or
+        !$status.shell_markers) {
+        throw 'Expected only the current SSH login dotfiles status and shell marker state in inspect.'
+    }
+}
+
 function Click([string]$Name) {
     $search = @{ scroll = $null }
     Invoke-Button (Wait-Until "visible and enabled '$Name'" {
@@ -24,9 +33,13 @@ try {
     $window = Wait-InputWindow
     $localPane = (Sessions | Where-Object label -eq 'Palette PowerShell').id
     Wait-Text $localPane 'PS '
+    if ((Control @('inspect','--pane',"$localPane")).PSObject.Properties['ssh_setup']) {
+        throw 'Local PowerShell unexpectedly returned SSH setup details'
+    }
     $pane = (Control @('open','--profile','palette-ssh','--activate')).pane
     Wait-Focus $pane
     $generation = (Control @('wait-ssh-connected','--pane',"$pane",'--timeout','15')).connection_generation
+    Assert-DotfileSetup $pane $generation 'updated'
     Run-Palette 'Command reference'
     $null = Wait-Until 'updated login result in command reference' { Find-Element $updatedLabel }
     Click 'Apply SSH dotfiles'
@@ -35,6 +48,7 @@ try {
     [IO.File]::WriteAllText($bundle, '{')
     $null = Control @('send-text','--pane',"$pane",'--connection-generation',"$generation",'--no-paste','--base64','BA==')
     $connected = Control @('wait-ssh-connected','--pane',"$pane",'--after-generation',"$generation",'--timeout','15')
+    Assert-DotfileSetup $pane $connected.connection_generation 'skipped'
     $null = Wait-Until 'installer opened on the prior connection no longer shows a login result' {
         (Find-Element 'Return to the original SSH connection, or reopen this panel after reconnecting') -and
             !(Find-Element $updatedLabel) -and !(Find-Element $skippedLabel)

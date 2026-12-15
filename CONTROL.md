@@ -667,6 +667,17 @@ Each peer's `authentication` reports the completed user authentication. The `met
 
 While the pane has an active SSH transport, `inspect` reports `ssh_transport` with its numeric `id` and a sorted `pane_ids` list, including the inspected pane. Match it to `ssh_transport_id` in `list` to find other panes on the same authenticated connection across the process's windows. Independent logins have different IDs, even for the same profile. A fresh transport gets a new ID. These fields are omitted when the pane has no active SSH transport.
 
+For a connected SSH pane, `inspect` also reports `ssh_setup` for this pane’s current login. The snapshot uses local observations and sends nothing to the host. For example, this login updated the dotfiles, found the tool bundle current and skipped the managed PATH change.
+
+```json
+{"connection_generation":7,"dotfiles":{"status":"updated"},"tools":{"status":"current","path":"skipped"},"shell_markers":"command"}
+```
+
+- `connection_generation` matches the enclosing inspection. A reconnect starts a new set of results. Disconnected, local and replay panes omit `ssh_setup`.
+- `dotfiles.status` and `tools.status` describe login sync. Each can be `updated`, `current`, `held` (paused by a manual change), `skipped`, `unconfirmed` or `not-run` (an alternate startup path). An absent section means this login recorded no result for that bundle. Later manual installations do not change these outcomes.
+- `tools.path` reports `updated`, `current` or `skipped` when a managed PATH outcome was recorded. Inspect omits bundle names, file paths and diagnostic text from `ssh_setup`. For failure details, check the matching generation of the `dotfiles-sync` or `tool-bundle-sync` event.
+- `shell_markers` reports the strongest evidence since the shell’s last reset. Values are `absent`, `reset`, `regex-only`, `partial`, `prompt` and `command`. A prompt regex alone does not enable command history. `command` means the shell marked the start of command output. Use `wait-command` to verify completion. Panes without shell tracking omit this field.
+
 `mouse` contains the booleans `click`, `drag` and `motion`, and an `encoding` of `x10`, `utf8`, `sgr` or `sgr-pixels`. `keyboard.encoding` is `xterm`, `csi-u`, `win32` or `kitty`. `keyboard.flags` is the numeric kitty keyboard protocol bitmask, or zero for other encodings.
 
 When xterm modified-key reporting or its alternate format is enabled, `keyboard.modify_other_keys` is the active level from 0 through 3 and `keyboard.format_other_keys` is `xterm-27` or `csi-u`.

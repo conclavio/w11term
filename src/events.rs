@@ -23,6 +23,7 @@ mod kitty_notification;
 mod output_watch;
 mod running_output;
 mod ssh_attempt;
+pub mod ssh_setup;
 mod tool_bundle;
 pub use dotfile_sync::{DotfileSyncReport, DotfileSyncStatus};
 use group_command::GroupRun;
@@ -339,7 +340,8 @@ pub enum ShellPrompt {
 
 /// Strongest command-history evidence observed on a shell since its last reset.
 /// Independent of input readiness. A marker doesn't guarantee retained output.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum ShellMarkerStatus {
     /// No semantic marker or matching prompt has been observed.
     Absent,
@@ -638,9 +640,19 @@ impl Events {
         self.state.lock().unwrap().ssh_connection_phase.clone()
     }
 
-    pub(crate) fn ssh_inspection(&self) -> (Option<SshConnectionPhase>, Option<SshInterruption>) {
+    pub(crate) fn ssh_inspection(
+        &self,
+    ) -> (
+        Option<SshConnectionPhase>,
+        Option<SshInterruption>,
+        Option<ssh_setup::SshSetup>,
+    ) {
         let state = self.state.lock().unwrap();
-        (state.ssh_connection_phase.clone(), state.ssh_interruption)
+        (
+            state.ssh_connection_phase.clone(),
+            state.ssh_interruption,
+            state.ssh_setup(),
+        )
     }
 
     pub fn ssh_disconnect_notifications(&self) -> bool {

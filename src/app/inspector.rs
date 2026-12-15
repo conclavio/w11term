@@ -644,6 +644,7 @@ mod tests {
             ssh_transport: None,
             ssh_connection: None,
             ssh_interruption: None,
+            ssh_setup: None,
             ssh_progress: None,
         };
         inspector.refresh(Some(observation.clone()));

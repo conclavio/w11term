@@ -133,6 +133,12 @@ function Test-SmokeLogin([int]$Pass) {
     }
     $screen = Invoke-SmokeControl (@('wait-for-text') + $scope + @('--timeout', '10', 'ripgrep '))
     if (!$screen.matched -or !$screen.text.Contains($path)) { throw 'The pane did not display the expected launcher path.' }
+    $setup = (Invoke-SmokeControl @('inspect', '--pane', $pane)).ssh_setup
+    if ($setup.connection_generation -ne $generation -or $setup.shell_markers -cne 'command' -or
+        $setup.dotfiles.status -cne $outcomes[0] -or $setup.tools.status -cne $outcomes[1] -or
+        $setup.tools.path -cne $outcomes[2]) {
+        throw "Login $Pass inspection disagreed with the login sync events or OSC 133 command."
+    }
     Write-Output "Login $Pass passed in $([math]::Round($startup.Elapsed.TotalSeconds, 1)) s. Dotfiles $($outcomes[0]), tools $($outcomes[1]), PATH $($outcomes[2]). Verified OSC 133 and ripgrep."
 }
 
