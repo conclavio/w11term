@@ -58,6 +58,24 @@ impl Filtered {
         self.hits.len()
     }
 
+    /// Resolve a zero-based match rank in the retained snapshot. Even for the
+    /// last result, walk fewer than one stride from its nearest anchor.
+    pub(super) fn line_at(&self, rank: usize) -> Option<usize> {
+        if rank >= self.len() {
+            return None;
+        }
+        let mut line = self.anchors[rank / STRIDE];
+        for _ in 0..rank % STRIDE {
+            line = self.hits.adjacent(line, true)?;
+        }
+        Some(line)
+    }
+
+    /// Byte offset in the full, formatted line before preview clipping.
+    pub(super) fn match_offset(&self, displayed: &str) -> Option<usize> {
+        self.pattern.find(displayed).map(|hit| hit.start())
+    }
+
     /// The caller pages by match rank. Each returned line number remains
     /// relative to the retained snapshot, before the dropped prefix is added.
     pub(super) fn page(
@@ -71,25 +89,22 @@ impl Filtered {
             return Ok(Vec::new());
         }
         let count = PAGE.min(self.len() - first);
-        let anchor = self.anchors[first / STRIDE];
-        let cursors = std::iter::successors(Some(anchor), |&line| self.hits.adjacent(line, true))
-            .skip(first % STRIDE)
-            .take(count)
-            .enumerate()
-            .map(|(i, line)| results::Cursor {
-                index: first + i,
-                line,
-                byte: 0,
-            });
+        let cursors =
+            std::iter::successors(self.line_at(first), |&line| self.hits.adjacent(line, true))
+                .take(count)
+                .enumerate()
+                .map(|(i, line)| results::Cursor {
+                    index: first + i,
+                    line,
+                    byte: 0,
+                });
         let mut rows = Vec::with_capacity(count);
         let mut show = |cursor: results::Cursor, line: &str| -> Result<()> {
             ensure!(!cancel.is_cancelled(), "Log search cancelled");
             let text = self.timestamps.for_line(line);
             let hit = self
-                .pattern
-                .find(&text)
-                .context("The matching log line is unavailable")?
-                .start();
+                .match_offset(&text)
+                .context("The matching log line is unavailable")?;
             rows.push((cursor.line, log_text::preview(text, Some(hit)).into_owned()));
             Ok(())
         };
@@ -125,6 +140,32 @@ mod tests {
             Snapshot::new(text).lines,
             Snapshot::from_file(file, &mut rx)?.lines,
         ])
+    }
+
+    #[test]
+    fn rank_lookup_uses_retained_line_numbers_across_anchors() -> Result<()> {
+        let count = 2 * STRIDE + 3;
+        let text = "skip\n雪 needle needle\nskip\n".repeat(count);
+        let query = Query {
+            text: "needle".into(),
+            ..Query::default()
+        };
+        for lines in sources(&text)? {
+            let hits = Filtered::search(
+                &lines,
+                &query,
+                TimestampFormat::Server,
+                &TransferCancel::default(),
+            )?;
+            for rank in [0, STRIDE - 1, STRIDE, STRIDE + 1, 2 * STRIDE, count - 1] {
+                assert_eq!(hits.line_at(rank), Some(rank * 3 + 1));
+            }
+            assert_eq!(hits.line_at(count), None);
+            assert_eq!(hits.line_at(usize::MAX), None);
+            assert_eq!(hits.match_offset("雪 needle needle"), Some("雪 ".len()));
+            assert_eq!(hits.match_offset("skip"), None);
+        }
+        Ok(())
     }
 
     #[test]
@@ -198,6 +239,7 @@ mod tests {
             let search = || Filtered::search(&lines, &query, TimestampFormat::Server, &cancel);
             let empty = search()?;
             assert_eq!(empty.len(), 0);
+            assert_eq!(empty.line_at(0), None);
             assert!(empty.page(&lines, 0, &cancel)?.is_empty());
             cancel.cancel();
             assert!(search().is_err());

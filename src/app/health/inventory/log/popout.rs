@@ -33,14 +33,16 @@ fn displayed(
     first: usize,
     lines: impl Iterator<Item = impl AsRef<str>>,
     timestamps: TimestampFormat,
+    selected: Option<(usize, &Filtered)>,
 ) -> Rows {
     (first..)
         .zip(lines.take(PAGE))
         .map(|(i, line)| {
-            (
-                i,
-                log_text::preview(timestamps.for_line(line.as_ref()), None).into_owned(),
-            )
+            let text = timestamps.for_line(line.as_ref());
+            let offset = selected
+                .filter(|(row, _)| *row == i)
+                .and_then(|(_, filter)| filter.match_offset(&text));
+            (i, log_text::preview(text, offset).into_owned())
         })
         .collect()
 }
@@ -59,13 +61,18 @@ impl Document {
         let (first, rows) = match &self.snapshot.lines {
             Lines::InMemory(lines) => (
                 self.first,
-                displayed(self.first, lines.iter().skip(self.first), self.timestamps),
+                displayed(
+                    self.first,
+                    lines.iter().skip(self.first),
+                    self.timestamps,
+                    None,
+                ),
             ),
             Lines::Indexed(_) => {
                 let page = self.disk_page.as_ref()?;
                 (
                     page.first,
-                    displayed(page.first, page.lines.iter(), self.timestamps),
+                    displayed(page.first, page.lines.iter(), self.timestamps, None),
                 )
             }
         };
@@ -84,15 +91,28 @@ impl Document {
 }
 
 struct Page {
-    // Offset within matching rows when filtering, otherwise within retained lines.
+    // In context mode this is the match rank, not the first neighboring line.
+    // Otherwise it is the offset among results or retained lines.
     first: usize,
     rows: Rows,
     filter: Option<Arc<Filtered>>,
+    context: Option<MatchContext>,
+}
+
+struct MatchContext {
+    line: usize,
+    // Remember the exact result page, including a non-aligned tail page.
+    return_to: usize,
 }
 
 enum Read {
     Search(Query),
     Matches(Arc<Filtered>, usize),
+    Context {
+        filter: Arc<Filtered>,
+        rank: usize,
+        return_to: usize,
+    },
     Lines(usize),
 }
 
@@ -103,30 +123,54 @@ impl Read {
         timestamps: TimestampFormat,
         cancel: &TransferCancel,
     ) -> anyhow::Result<Page> {
-        let (first, filter) = match self {
+        let (first, filter, context) = match self {
             Self::Search(query) => (
                 0,
                 Some(Arc::new(Filtered::search(
                     lines, &query, timestamps, cancel,
                 )?)),
+                None,
             ),
-            Self::Matches(filter, rank) => (rank, Some(filter)),
-            Self::Lines(first) => (first, None),
+            Self::Matches(filter, rank) => (rank, Some(filter), None),
+            Self::Context {
+                filter,
+                rank,
+                return_to,
+            } => {
+                let line = filter
+                    .line_at(rank)
+                    .ok_or_else(|| anyhow::anyhow!("No such log match"))?;
+                (rank, Some(filter), Some(MatchContext { line, return_to }))
+            }
+            Self::Lines(first) => (first, None, None),
         };
-        let rows = if let Some(hits) = &filter {
+        let rows = if let (Some(hits), None) = (&filter, &context) {
             hits.page(lines, first, cancel)?
         } else {
+            let selected = context
+                .as_ref()
+                .zip(filter.as_deref())
+                .map(|(ctx, hits)| (ctx.line, hits));
+            let start = selected.map_or(first, |(line, _)| {
+                line.saturating_sub(log_text::LINE_CONTEXT)
+            });
             match lines {
-                Lines::InMemory(lines) => displayed(first, lines.iter().skip(first), timestamps),
-                Lines::Indexed(index) => {
-                    displayed(first, index.page(first, cancel)?.lines.iter(), timestamps)
+                Lines::InMemory(lines) => {
+                    displayed(start, lines.iter().skip(start), timestamps, selected)
                 }
+                Lines::Indexed(index) => displayed(
+                    start,
+                    index.page(start, cancel)?.lines.iter(),
+                    timestamps,
+                    selected,
+                ),
             }
         };
         Ok(Page {
             first,
             rows,
             filter,
+            context,
         })
     }
 }
@@ -153,6 +197,7 @@ enum Edit {
     MatchCase(bool),
     Wrap(bool),
     Page(usize),
+    ToggleContext,
     Line(String),
     Jump,
     Copy,
@@ -167,6 +212,7 @@ impl Reader {
                 first: source.first,
                 rows: source.rows.clone(),
                 filter: None,
+                context: None,
             },
             position: source.first,
             focus: source.focus,
@@ -191,6 +237,36 @@ impl Reader {
 
     fn ready(&self) -> bool {
         self.pending.is_none() && self.error.is_none()
+    }
+
+    fn toggle_context(&self) -> Option<Read> {
+        let filter = self.page.filter.as_ref()?;
+        if !self.ready() || self.page.rows.is_empty() {
+            return None;
+        }
+        Some(match &self.page.context {
+            Some(context) => Read::Matches(filter.clone(), context.return_to),
+            None => Read::Context {
+                filter: filter.clone(),
+                rank: self.page.first,
+                return_to: self.page.first,
+            },
+        })
+    }
+
+    fn navigate(&self, first: usize) -> Option<Read> {
+        if !self.ready() || first >= self.total() || first == self.page.first {
+            return None;
+        }
+        Some(match (&self.page.filter, &self.page.context) {
+            (Some(filter), Some(context)) => Read::Context {
+                filter: filter.clone(),
+                rank: first,
+                return_to: context.return_to,
+            },
+            (Some(filter), None) => Read::Matches(filter.clone(), first),
+            (None, _) => Read::Lines(first),
+        })
     }
 
     fn current(&self, ticket: &Arc<()>) -> bool {
@@ -308,13 +384,13 @@ impl Component for Reader {
                 self.load(Read::Search(self.query.clone()), ctx)
             }
             Edit::Loaded(ticket, result) => self.loaded(ticket, result),
-            Edit::Page(first)
-                if self.ready() && first < self.total() && first != self.page.first =>
-            {
-                let read = match &self.page.filter {
-                    Some(filter) => Read::Matches(filter.clone(), first),
-                    None => Read::Lines(first),
-                };
+            Edit::Page(first) => {
+                if let Some(read) = self.navigate(first) {
+                    self.prepare();
+                    self.load(read, ctx);
+                }
+            }
+            Edit::ToggleContext if let Some(read) = self.toggle_context() => {
                 self.prepare();
                 self.load(read, ctx);
             }

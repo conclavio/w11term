@@ -42,6 +42,10 @@ impl Reader {
             return String::new();
         }
         let start = self.page.first;
+        if let Some(context) = &self.page.context {
+            let number = self.source.snapshot.first + context.line + 1;
+            return format!("Match {} of {total} · Line {number}", start + 1);
+        }
         let end = start + self.page.rows.len();
         if self.page.filter.is_some() && end == start + 1 {
             format!("Match {end} of {total}")
@@ -81,7 +85,12 @@ impl Reader {
             &self.source.title,
             "ssh-inventory-log",
             rows,
-            self.focus.map(|line| dropped + line),
+            self.page
+                .context
+                .as_ref()
+                .map(|c| c.line)
+                .or(self.focus)
+                .map(|line| dropped + line),
         )
         .font_size(14.0)
         .text_wrapping(if self.wrap {
@@ -111,8 +120,38 @@ impl Reader {
                     ..Default::default()
                 }),
         );
+        let context = self.page.context.is_some();
+        let toggle =
+            if self.page.filter.is_some() && !self.page.rows.is_empty() && self.error.is_none() {
+                let (name, label, tip) = if context {
+                    (
+                        "Back to matches",
+                        "Back to matches",
+                        "Return to the filtered page",
+                    )
+                } else {
+                    (
+                        "Show match context",
+                        "Show context",
+                        "Read around the first match on this page",
+                    )
+                };
+                Button::new()
+                    .grid_column(1)
+                    .vertical_alignment(VerticalAlignment::Center)
+                    .automation_name(name)
+                    .is_enabled(self.ready())
+                    .on_click(ctx.callback(|_| Edit::ToggleContext))
+                    .content(
+                        TextBlock::new()
+                            .text(label)
+                            .tooltip_with(title_tools::below(tip)),
+                    )
+            } else {
+                View::empty()
+            };
         let header = Grid::new()
-            .columns([GridLength::STAR, GridLength::Auto])
+            .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
             .column_spacing(12.0)
             .children((
                 StackPanel::new().spacing(2.0).children((
@@ -123,8 +162,9 @@ impl Reader {
                         .text_trimming(TextTrimming::CharacterEllipsis),
                     caption(&self.summary()),
                 )),
+                toggle,
                 Button::new()
-                    .grid_column(1)
+                    .grid_column(2)
                     .vertical_alignment(VerticalAlignment::Center)
                     .is_enabled(self.ready() && !self.page.rows.is_empty())
                     .automation_name("Copy displayed log page")
@@ -188,8 +228,19 @@ impl Reader {
             )]));
         let first = self.page.first;
         let total = self.total();
+        let (step_size, names) = if context {
+            (
+                1,
+                ["First match", "Previous match", "Next match", "Last match"],
+            )
+        } else {
+            (
+                PAGE,
+                ["First page", "Previous page", "Next page", "Last page"],
+            )
+        };
         let prev = self.ready() && first > 0;
-        let next = self.ready() && first + self.page.rows.len() < total;
+        let next = self.ready() && first + step_size < total;
         let step = |label: &'static str, glyph, target, enabled| {
             title_tools::button(label)
                 .is_enabled(enabled)
@@ -208,15 +259,10 @@ impl Reader {
                 StackPanel::new()
                     .orientation(Orientation::Horizontal)
                     .children((
-                        step("First page", "\u{e892}", 0, prev),
-                        step(
-                            "Previous page",
-                            "\u{e76b}",
-                            first.saturating_sub(PAGE),
-                            prev,
-                        ),
-                        step("Next page", "\u{e76c}", first + PAGE, next),
-                        step("Last page", "\u{e893}", total.saturating_sub(PAGE), next),
+                        step(names[0], "\u{e892}", 0, prev),
+                        step(names[1], "\u{e76b}", first.saturating_sub(step_size), prev),
+                        step(names[2], "\u{e76c}", first + step_size, next),
+                        step(names[3], "\u{e893}", total.saturating_sub(step_size), next),
                     )),
                 TextBlock::new()
                     .grid_column(1)

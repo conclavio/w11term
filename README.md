@@ -1771,6 +1771,8 @@ Choose **Pop out log snapshot** in a service log, the kernel journal or another 
 
 **Filter all lines** searches the retained snapshot, including indexed files, using the timestamps shown. **Match case** and **Regex** are optional. Search skips indexed rows longer than 64 KiB and reports how many were skipped. The four navigation buttons page through the log or the matches. Clearing the filter returns to your previous position. Enter an original line number and choose **Go to line** to clear the filter and see that entry in context.
 
+Choose **Show context** on a page of matches to read the surrounding log without clearing your search. The reader highlights the first match on that page and shows up to two preceding lines. The arrows now step between individual matching lines, and the footer shows the match count and original line number. **Back to matches** restores the exact filtered page you started from.
+
 ## Resize SSH Health
 
 Open **SSH Health** from the tab menu. Drag the divider along the sidebar’s left edge, or use **SSH Health sidebar width** in its header to narrow, widen, or reset it with the keyboard. w11term remembers the width between launches and fits it to smaller windows so the terminal stays visible.

@@ -35,6 +35,88 @@ fn complete(reader: &mut Reader, read: Read) {
 }
 
 #[test]
+fn context_keeps_the_original_result_page_and_the_unfiltered_position() {
+    let mut reader = open(&document(400));
+    assert!(reader.toggle_context().is_none());
+    let before = reader.page.rows.clone();
+    let search = Read::Search(Query {
+        text: "hit".into(),
+        ..Default::default()
+    });
+    complete(&mut reader, search);
+    let results = reader.navigate(reader.total() - PAGE).unwrap();
+    complete(&mut reader, results);
+    let saved = reader.page.rows.clone();
+    let hits = reader.page.filter.clone().unwrap();
+    let open = reader.toggle_context().unwrap();
+    complete(&mut reader, open);
+    assert_eq!(reader.page.first, 18);
+    assert_eq!(reader.page.context.as_ref().unwrap().line, 36);
+    assert_eq!(reader.page.rows[0].0, 34);
+    assert_eq!(reader.page.rows[1].1, "skip 35");
+    assert_eq!(reader.page.rows[2].1, "hit 36");
+    assert_eq!(reader.position, 68);
+    assert_eq!(reader.total(), 50);
+    assert!(reader.navigate(50).is_none());
+    for rank in [19, 49, 0, 1] {
+        let next = reader.navigate(rank).unwrap();
+        complete(&mut reader, next);
+        assert!(Arc::ptr_eq(&hits, reader.page.filter.as_ref().unwrap()));
+        assert_eq!(reader.page.context.as_ref().unwrap().line, 2 * rank);
+        assert_eq!(reader.page.rows[0].0, (2 * rank).saturating_sub(2));
+    }
+    let back = reader.toggle_context().unwrap();
+    complete(&mut reader, back);
+    assert_eq!(reader.page.first, 18);
+    assert!(reader.page.context.is_none());
+    assert_eq!(reader.page.rows, saved);
+    assert_eq!(reader.position, 68);
+    let first = reader.position;
+    complete(&mut reader, Read::Lines(first));
+    assert_eq!(reader.page.rows, before);
+}
+
+#[test]
+fn context_centers_late_matches_in_memory_and_on_disk_and_ignores_stale_navigation() {
+    use std::io::Write as _;
+    let text = format!(
+        "before\n{}needle 雪\nafter",
+        "界".repeat(log_text::DISPLAY_COLUMNS + 80)
+    );
+    let mut file = tempfile::tempfile().unwrap();
+    file.write_all(text.as_bytes()).unwrap();
+    let (_tx, mut rx) = tokio::sync::oneshot::channel();
+    for snapshot in [
+        Snapshot::new(&text),
+        Snapshot::from_file(file, &mut rx).unwrap(),
+    ] {
+        let mut reader = open(&Document::new(snapshot));
+        let search = |query: &str| {
+            Read::Search(Query {
+                text: query.into(),
+                ..Default::default()
+            })
+        };
+        complete(&mut reader, search("needle 雪"));
+        let read = reader.toggle_context().unwrap();
+        complete(&mut reader, read);
+        assert_eq!(reader.page.rows.len(), 3);
+        assert!(reader.page.rows[1].1.starts_with('…'));
+        assert!(reader.page.rows[1].1.ends_with("needle 雪"));
+        assert_eq!(reader.page.context.as_ref().unwrap().line, 1);
+        let back = reader.toggle_context().unwrap();
+        let ticket = reader.prepare();
+        let late = run(&reader, back);
+        assert!(reader.toggle_context().is_none());
+        complete(&mut reader, search("absent"));
+        reader.loaded(ticket, late);
+        assert!(reader.page.rows.is_empty());
+        assert!(reader.page.context.is_none());
+        assert!(reader.toggle_context().is_none());
+    }
+}
+
+#[test]
 fn opens_the_exact_tail_without_inventing_a_selection() {
     let mut doc = document(0);
     let reader = open(&doc);

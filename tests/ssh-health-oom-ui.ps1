@@ -55,6 +55,36 @@ function Click-OomControl([string]$Name) {
     $null = Wait-ProfileControl $Name $button -Invoke
 }
 
+function Wait-VictimRows([string]$Rows, [int]$Index = 0, [int]$Line = 0) {
+    Wait-Until "snapshot match $Index with original rows $Rows and filter 891" {
+        try {
+            $field = Find-ReaderItem 'Filter log snapshot'
+            if (!$field -or $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -cne '891') { return }
+            $visible = Read-DisplayedHealthLog $readerWindow
+            # Each page replaces the scroll viewport and its text provider.
+            if (!$visible) { return }
+            $numbers = [regex]::Matches([string]$visible, '(\d+)\s+kernel:') | ForEach-Object { $_.Groups[1].Value }
+            if (($numbers -join ',') -cne $Rows -or $visible -notlike '*pid=891*' -or
+                $visible -notlike '*Killed process 891*') { return }
+            if ($Index -eq 0) {
+                if ((Find-ReaderItem 'Show match context').Current.IsEnabled -and !(Find-ReaderItem 'Back to matches')) {
+                    return $visible
+                }
+                return
+            }
+            $prev = Find-ReaderItem 'Previous match'
+            $next = Find-ReaderItem 'Next match'
+            if ($prev -and $next -and $prev.Current.IsEnabled -eq ($Index -gt 1) -and
+                $next.Current.IsEnabled -eq ($Index -lt 2) -and (Find-ReaderItem 'Back to matches').Current.IsEnabled -and
+                !(Find-ReaderItem 'Show match context') -and (Find-ReaderItem "Match $Index of 2${dot}Line $Line")) {
+                return $visible
+            }
+        } catch {
+            if (!(Test-RetiredNativeProvider $_)) { throw }
+        }
+    }
+}
+
 function Save-OomEvidence([string]$Name) {
     $path = Join-Path $State $Name
     Click-OomControl ('Save OOM evidence bundle' + [char]0x2026)
@@ -120,6 +150,18 @@ try {
     $reader = Wait-LogSnapshot 'Kernel journal' 'Killed process 891'
     Assert-ReaderContrast $reader
     $readerWindow = [IntPtr]$reader.Current.NativeWindowHandle
+    # The oom-kill metadata and the victim log are lines 4 and 5. Each
+    # context view starts two original lines before the selected match.
+    Set-ReaderFilter '891'
+    $victims = Wait-VictimRows '4,5'
+    Invoke-Button (Find-ReaderItem 'Show match context')
+    $firstContext = Wait-VictimRows '2,3,4,5' 1 4
+    Invoke-Button (Find-ReaderItem 'Next match')
+    $null = Wait-VictimRows '3,4,5' 2 5
+    Invoke-Button (Find-ReaderItem 'Previous match')
+    if ((Wait-VictimRows '2,3,4,5' 1 4) -cne $firstContext) { throw 'Previous match lost the first context' }
+    Invoke-Button (Find-ReaderItem 'Back to matches')
+    if ((Wait-VictimRows '4,5') -cne $victims) { throw 'Back to matches changed the filtered log' }
     Set-ReaderFilter 'Killed process 891'
     $null = Wait-Until 'snapshot shows only the matching victim' {
         $visible = Read-DisplayedHealthLog $readerWindow
