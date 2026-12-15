@@ -299,7 +299,7 @@ impl Layout {
             f64::INFINITY
         }
     }
-    fn axis_extents(
+    pub(crate) fn axis_extents(
         &self,
         across: Axis,
         divider: f64,

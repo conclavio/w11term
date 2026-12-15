@@ -736,7 +736,7 @@ fn menu_rows(items: Vec<MenuItem>, profiles: bool, rows: &mut Vec<Row>) {
     }
 }
 
-pub(super) fn filter_commands(rows: Vec<Row>, query: &str) -> Vec<Row> {
+fn filter_commands(rows: Vec<Row>, query: &str) -> Vec<Row> {
     let pattern = query::Query::new(query);
     let query = query.trim().to_lowercase();
     let mut matches: Vec<_> = rows

@@ -9,7 +9,7 @@ mod layout_history;
 mod template;
 use layout_history::LayoutHistory;
 pub use layout_history::{DividerGesture, LayoutDirection, PaneRestore};
-pub use template::{PaneTemplate, SavedDividers};
+pub use template::{PaneTemplate, SavedDividers, TemplateMeasurements};
 
 pub type TabId = u64;
 

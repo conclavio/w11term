@@ -180,6 +180,103 @@ fn reject_wrong_counts_bad_weights_and_excessive_depth() {
 }
 
 #[test]
+fn picker_samples_each_axis_once_and_agrees_with_exact_fit_for_mixed_cells() {
+    let mut tabs = Tabs::default();
+    let a = tabs.insert(());
+    let b = tabs.split(a, (), Axis::Columns).unwrap();
+    let c = tabs.split(a, (), Axis::Rows).unwrap();
+    let live = tabs.pane_balance().unwrap();
+    for divider in [6.0, 7.5, 9.0] {
+        let sample = |id, axis| {
+            Some(match axis {
+                Axis::Columns if id == b => (218.0, 47.0),
+                Axis::Columns => (156.5, 23.5),
+                Axis::Rows if id == c => (64.5, 38.2),
+                Axis::Rows if id == a => (120.0, 30.0),
+                Axis::Rows => (200.0, 50.0),
+            })
+        };
+        let mut calls = Vec::new();
+        let measured = live
+            .template_measurements(divider, |id, axis| {
+                calls.push((id, axis));
+                sample(id, axis)
+            })
+            .unwrap();
+        assert_eq!(
+            calls,
+            [Axis::Columns, Axis::Rows]
+                .into_iter()
+                .flat_map(|axis| [a, c, b].map(|id| (id, axis)))
+                .collect::<Vec<_>>()
+        );
+        for ratio in [0.05, 0.25, 0.5, 0.75, 0.95] {
+            for axis in [Axis::Rows, Axis::Columns] {
+                let tree = split(
+                    axis,
+                    ratio,
+                    split(Axis::Columns, 0.3, leaf(1), leaf(2)),
+                    leaf(3),
+                );
+                let candidate = live.saved_template(&tree).unwrap();
+                let exact = candidate.fits(divider, sample);
+                assert_eq!(measured.fits(&candidate), exact);
+                assert_eq!(measured.fits(&candidate), exact);
+                if ratio == 0.5 {
+                    assert!(exact);
+                }
+                if ratio == 0.95 {
+                    assert!(!exact);
+                }
+            }
+        }
+        assert_eq!(calls.len(), 6);
+    }
+}
+
+#[test]
+fn picker_snapshot_tracks_exact_measurements_dividers_and_live_ownership() {
+    let mut tabs = Tabs::default();
+    let a = tabs.insert(());
+    let b = tabs.split(a, (), Axis::Columns).unwrap();
+    let live = tabs.pane_balance().unwrap();
+    let tree = split(Axis::Rows, 0.25, leaf(8), leaf(3));
+    let candidate = live.saved_template(&tree).unwrap();
+    let capture =
+        |divider, span, minimum| live.template_measurements(divider, |_, _| Some((span, minimum)));
+    let snapshot = capture(7.5, 136.0, 32.0).unwrap();
+    assert!(snapshot.fits(&candidate));
+    assert_eq!(snapshot, capture(7.5, 136.0, 32.0).unwrap());
+    for changed in [
+        capture(7.5, 135.99, 32.0),
+        capture(7.5, 136.0, 32.1),
+        capture(9.0, 136.0, 32.0),
+    ] {
+        let changed = changed.unwrap();
+        assert_ne!(snapshot, changed);
+        assert!(!changed.fits(&candidate));
+    }
+    assert!(capture(f64::NAN, 136.0, 32.0).is_none());
+    assert!(capture(7.5, 0.99, 32.0).is_none());
+    assert!(capture(7.5, 136.0, 0.0).is_none());
+    assert!(
+        live.template_measurements(7.5, |id, axis| {
+            (id != b || axis != Axis::Rows).then_some((136.0, 32.0))
+        })
+        .is_none()
+    );
+    let mut wrong = candidate.clone();
+    wrong.expected.group = b;
+    assert!(!snapshot.fits(&wrong));
+    let mut reordered = candidate.clone();
+    Arc::make_mut(&mut reordered.target).replace_leaves(&mut |id| if id == a { b } else { a });
+    assert!(!snapshot.fits(&reordered));
+    tabs.set_ratio(&[], 0.6);
+    let changed = tabs.pane_balance().unwrap().saved_template(&tree).unwrap();
+    assert!(!snapshot.fits(&changed));
+}
+
+#[test]
 fn recheck_tab_zoom_and_dividers_and_never_clamp_an_infeasible_template() {
     let mut tabs = Tabs::default();
     let a = tabs.insert(());

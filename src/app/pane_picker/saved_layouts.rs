@@ -4,7 +4,7 @@ use crate::app::command_palette::{CommandId, Row};
 use w11term::{
     diagnostic_text::approval_text,
     pane_layout::Layout,
-    tabs::PaneTemplate,
+    tabs::{PaneTemplate, TemplateMeasurements},
     workspace::{Workspace, WorkspaceStore},
 };
 
@@ -13,6 +13,7 @@ const MODE: Mode = Mode::Commands(Search::PaneLayouts);
 #[derive(Clone, Debug, PartialEq)]
 pub struct PaneLayoutChoice {
     label: String,
+    folded: String,
     summary: String,
     template: PaneTemplate,
 }
@@ -90,6 +91,7 @@ fn choices(target: &PaneBalance, workspaces: BTreeMap<String, Workspace>) -> Cho
                 label.push_str(&approval_text(title.as_str()));
             }
             entries.push(Arc::new(PaneLayoutChoice {
+                folded: label.to_lowercase(),
                 label,
                 summary: format!("{count} panes · {:.1}% {side}", ratio * 100.0),
                 template,
@@ -104,6 +106,75 @@ pub(super) struct State {
     target: Option<PaneBalance>,
     choices: Option<Choices>,
     error: Option<String>,
+    fits: RefCell<FitCache>,
+}
+
+/// The catalog is immutable for one picker launch. Only the measurements
+/// can invalidate its fit results. The final edit always measures afresh.
+#[derive(Default)]
+struct FitCache {
+    samples: Option<TemplateMeasurements>,
+    results: Vec<Option<bool>>,
+}
+
+impl FitCache {
+    fn rows(
+        &mut self,
+        choices: &[Arc<PaneLayoutChoice>],
+        query: &str,
+        blocked: Option<&'static str>,
+        samples: Option<TemplateMeasurements>,
+    ) -> Vec<Row> {
+        if self.samples != samples || self.results.len() != choices.len() {
+            self.samples = samples;
+            self.results = vec![None; choices.len()];
+        }
+        let pattern = command_palette::query::Query::new(query);
+        let prefix = query.trim().to_lowercase();
+        let mut matching = Vec::new();
+        for (index, choice) in choices.iter().enumerate() {
+            // Search the geometry even when a status occupies its column.
+            let Some(rank) = pattern.rank(&choice.label, &choice.folded, &choice.summary) else {
+                continue;
+            };
+            let reason = blocked.or_else(|| {
+                if choice.template.unchanged() {
+                    return Some("Already applied");
+                }
+                let Some(samples) = &self.samples else {
+                    return Some("Waiting for panes");
+                };
+                let fits =
+                    self.results[index].get_or_insert_with(|| samples.fits(&choice.template));
+                (!*fits).then_some("Needs more space")
+            });
+            // Keep a disabled literal match ahead of a fuzzier alternative.
+            // Ties retain the saved tab order, including double-digit tab numbers.
+            let key = (
+                rank.0 != 0,
+                reason.is_some(),
+                choice.folded != prefix,
+                !choice.folded.starts_with(&prefix),
+                rank,
+                if rank.0 == 0 {
+                    0
+                } else {
+                    choice.label.chars().count()
+                },
+            );
+            matching.push((
+                key,
+                Row {
+                    id: CommandId::UsePaneLayout(choice.clone()),
+                    label: choice.label.clone(),
+                    chord: reason.unwrap_or(&choice.summary).to_owned(),
+                    enabled: reason.is_none(),
+                },
+            ));
+        }
+        matching.sort_by_key(|(key, _)| *key);
+        matching.into_iter().map(|(_, row)| row).collect()
+    }
 }
 
 pub struct LoadedLayouts {
@@ -168,6 +239,7 @@ impl TerminalApp {
         else {
             return;
         };
+        picker.saved_layouts.fits = RefCell::default();
         match loaded.result {
             Ok(entries) => picker.saved_layouts.choices = Some(entries),
             Err(error) => picker.saved_layouts.error = Some(error),
@@ -176,45 +248,29 @@ impl TerminalApp {
     }
 
     pub(super) fn saved_layout_rows(&self, query: &str) -> Vec<Row> {
-        let Some((choices, target)) =
-            self.picker
-                .as_ref()
-                .filter(|p| p.mode == MODE)
-                .and_then(|p| {
-                    p.saved_layouts
-                        .choices
-                        .as_ref()
-                        .zip(p.saved_layouts.target.as_ref())
-                })
-        else {
+        let Some(picker) = self.picker.as_ref().filter(|p| p.mode == MODE) else {
             return Vec::new();
         };
-        let stale = self.tabs.pane_balance().as_ref() != Some(target);
-        let rows = choices
-            .iter()
-            .map(|choice| {
-                let disabled = if stale {
-                    Some("Split changed · reopen")
-                } else if choice.template.unchanged() {
-                    Some("Already applied")
-                } else if self.incoming.is_some() || self.outgoing.is_some() {
-                    Some("Move in progress")
-                } else if !self.template_fits(&choice.template) {
-                    Some("Needs more space")
-                } else {
-                    None
-                };
-                Row {
-                    id: CommandId::UsePaneLayout(choice.clone()),
-                    label: choice.label.clone(),
-                    chord: disabled
-                        .map(str::to_owned)
-                        .unwrap_or_else(|| choice.summary.clone()),
-                    enabled: disabled.is_none(),
-                }
-            })
-            .collect();
-        command_palette::filter_commands(rows, query)
+        let state = &picker.saved_layouts;
+        let (Some(choices), Some(target)) = (&state.choices, &state.target) else {
+            return Vec::new();
+        };
+        let blocked = if self.tabs.pane_balance().as_ref() != Some(target) {
+            Some("Split changed · reopen")
+        } else if self.incoming.is_some() || self.outgoing.is_some() {
+            Some("Move in progress")
+        } else {
+            None
+        };
+        let samples = if blocked.is_none() {
+            self.template_measurements(target)
+        } else {
+            None
+        };
+        state
+            .fits
+            .borrow_mut()
+            .rows(choices, query, blocked, samples)
     }
 
     pub(in crate::app) fn use_saved_layout(
@@ -248,6 +304,50 @@ impl TerminalApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn large_catalog_checks_only_matches_and_invalidates_on_resize() {
+        let mut tabs = Tabs::default();
+        let left = tabs.insert(());
+        tabs.split(left, (), Axis::Rows).unwrap();
+        let current = tabs.pane_balance().unwrap();
+        let mut tree = Layout::Leaf(1);
+        tree.split(1, 2, Axis::Columns);
+        tree.set_ratio(&[], 0.375);
+        let workspace = Workspace::capture([(&tree, 1)], 0, |_| {
+            Ok(w11term::workspace::SavedSource::Demo)
+        })
+        .unwrap();
+        let catalog = (0..1024)
+            .map(|n| (format!("Desk{n:04}"), workspace.clone()))
+            .collect();
+        let choices = choices(&current, catalog);
+        let mut cache = FitCache::default();
+        let samples = |extent| current.template_measurements(9.0, |_, _| Some((extent, 40.0)));
+        let query = "^desk0173 left";
+        let rows = cache.rows(&choices, query, None, samples(400.0));
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].enabled);
+        assert_eq!(cache.results.iter().flatten().count(), 1);
+        // A second filter computes just one new result and keeps the first.
+        let rows = cache.rows(&choices, "^desk0174", None, samples(400.0));
+        assert_eq!(rows.len(), 1);
+        assert_eq!(cache.results.iter().flatten().count(), 2);
+        let rows = cache.rows(&choices, query, None, samples(80.0));
+        assert_eq!(cache.results.iter().flatten().count(), 1);
+        assert!(!rows[0].enabled);
+        assert_eq!(rows[0].chord, "Needs more space");
+        assert_eq!(
+            cache.rows(&choices, query, None, None)[0].chord,
+            "Waiting for panes"
+        );
+        assert!(cache.rows(&choices, query, None, samples(400.0))[0].enabled);
+        assert!(
+            cache
+                .rows(&choices, "^missing", None, samples(400.0))
+                .is_empty()
+        );
+    }
 
     #[test]
     fn shows_only_same_count_tabs_and_draws_the_saved_split_without_launch_details() {

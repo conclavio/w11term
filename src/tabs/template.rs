@@ -52,7 +52,72 @@ pub struct PaneTemplate {
     target: Arc<Layout>,
 }
 
+/// One live measurement pass shared by all candidates in a layout picker.
+/// A committed edit still measures its own surfaces immediately before use.
+#[derive(Debug, PartialEq)]
+pub struct TemplateMeasurements {
+    expected: PaneBalance,
+    divider: f64,
+    axes: [AxisSamples; 2],
+}
+
+#[derive(Debug, PartialEq)]
+struct AxisSamples {
+    axis: Axis,
+    span: f64,
+    panes: Vec<(TabId, (f64, f64))>,
+}
+
+impl TemplateMeasurements {
+    pub fn fits(&self, template: &PaneTemplate) -> bool {
+        self.expected == template.expected
+            && self.axes.iter().all(|samples| {
+                // Template binding preserves traversal order. Match the IDs as we
+                // walk rather than building a per-candidate map as for a swap.
+                let mut panes = samples.panes.iter();
+                let extents =
+                    template
+                        .target
+                        .axis_extents(samples.axis, self.divider, &mut |id, _| {
+                            let &(live, sample) = panes.next()?;
+                            (live == id).then_some(sample)
+                        });
+                extents.is_some_and(|(_, required)| required <= samples.span)
+                    && panes.next().is_none()
+            })
+    }
+}
+
 impl PaneBalance {
+    pub fn template_measurements(
+        &self,
+        divider: f64,
+        mut measure: impl FnMut(TabId, Axis) -> Option<(f64, f64)>,
+    ) -> Option<TemplateMeasurements> {
+        if !divider.is_finite() || divider < 0.0 {
+            return None;
+        }
+        let mut seen = std::collections::HashSet::new();
+        let mut capture = |axis| {
+            let mut panes = Vec::new();
+            let (span, minimum) = self.layout.axis_extents(axis, divider, &mut |id, dim| {
+                if panes.len() >= MAX_WORKSPACE_PANES || (dim == Axis::Columns && !seen.insert(id))
+                {
+                    return None;
+                }
+                let sample = measure(id, dim)?;
+                panes.push((id, sample));
+                (sample.0 >= 1.0).then_some(sample)
+            })?;
+            (span.is_finite() && minimum.is_finite()).then_some(AxisSamples { axis, span, panes })
+        };
+        Some(TemplateMeasurements {
+            expected: self.clone(),
+            divider,
+            axes: [capture(Axis::Columns)?, capture(Axis::Rows)?],
+        })
+    }
+
     /// Bind saved splits to the live tab in traversal order. Stored slots,
     /// profiles, startup commands and all other leaf data stay in the workspace.
     pub fn saved_template(&self, saved: &SavedLayout) -> Option<PaneTemplate> {

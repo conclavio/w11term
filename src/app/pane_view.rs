@@ -1073,11 +1073,13 @@ impl TerminalApp {
         })
     }
 
-    pub(super) fn template_fits(&self, template: &w11term::tabs::PaneTemplate) -> bool {
-        self.split_scale().is_some_and(|scale| {
-            template.fits(DIVIDER * f64::from(scale), |id, axis| {
-                self.measured_extent(id, axis, scale)
-            })
+    pub(super) fn template_measurements(
+        &self,
+        target: &PaneBalance,
+    ) -> Option<w11term::tabs::TemplateMeasurements> {
+        let scale = self.split_scale()?;
+        target.template_measurements(DIVIDER * f64::from(scale), |id, axis| {
+            self.measured_extent(id, axis, scale)
         })
     }
 
