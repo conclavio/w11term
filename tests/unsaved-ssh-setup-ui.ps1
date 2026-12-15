@@ -67,6 +67,14 @@ function Assert-UnboundHistory([int]$Pane) {
         throw 'The one-off SSH pane acquired a saved profile'
     }
 }
+function Wait-ShellCheck([string]$Status) {
+    $null = Wait-Until "fresh SSH shell status '$Status'" {
+        (Find-Element $Status $text -Visible) -and (Find-Element 'Dismiss shell check' $button -Visible)
+    }
+    if ($Status -cne 'Command history is working' -and (Find-Element 'Command history is working' $text -Visible)) {
+        throw 'Shell integration was confirmed before the first completed command'
+    }
+}
 
 $app = Start-Process -FilePath $Gui -ArgumentList @('ssh', $endpoint, '--auth', 'none',
     '--host-key', $account.host_key, '--profiles', ('"' + $profiles + '"'), '--cols', '144', '--rows', '36') `
@@ -147,14 +155,58 @@ try {
         throw 'Apply did not activate a merged version'
     }
 
-    Invoke-SetupButton 'Open fresh SSH shell'
-    $fresh = Wait-Until 'another shell opens on the original transport' {
-        $panes = @(Sessions)
-        $child = $panes | Where-Object active
-        if ($panes.Count -eq 2 -and $child.visible -and $child.id -ne $remote.id -and
-            $child.tab_id -ne $remote.tab_id -and $child.ssh_transport_id -eq $remote.ssh_transport_id) { $child }
+    # Arm the fixture after the original shell started. Release each OSC 133
+    # stage only after verifying the previous state, without sending PTY input.
+    $promptGate = Join-Path $peer 'hold-shell-output'
+    $startGate = "$promptGate-start"
+    $finishGate = "$promptGate-finish"
+    try {
+        foreach ($gate in $promptGate,$startGate,$finishGate) { [IO.File]::WriteAllText($gate, '') }
+        Invoke-SetupButton 'Open fresh SSH shell'
+        $fresh = Wait-Until 'another shell opens on the original transport' {
+            $panes = @(Sessions)
+            $child = $panes | Where-Object active
+            if ($panes.Count -eq 2 -and $child.visible -and $child.id -ne $remote.id -and
+                $child.tab_id -ne $remote.tab_id -and $child.ssh_transport_id -eq $remote.ssh_transport_id) { $child }
+        }
+        Wait-Text $fresh.id "dotfiles-at-shell:$version"
+        Wait-ShellCheck 'Waiting for Bash prompt markers'
+        [IO.File]::Delete($promptGate)
+        Wait-ShellCheck 'Prompt markers received'
+        [IO.File]::Delete($startGate)
+        Wait-ShellCheck 'Command start received'
+        $null = Control @('focus-pane', '--pane', "$($remote.id)")
+        Wait-Focus $remote.id
+        $null = Wait-Until 'the original pane does not show the fresh shell check' {
+            !(Find-Element 'Dismiss shell check' $button -Visible) -and !(Find-Element 'Command start received' $text -Visible)
+        }
+        $null = Control @('focus-pane', '--pane', "$($fresh.id)")
+        Wait-Focus $fresh.id
+        Wait-ShellCheck 'Command start received'
+        [IO.File]::Delete($finishGate)
+        Wait-ShellCheck 'Command history is working'
+    } finally {
+        foreach ($gate in $promptGate,$startGate,$finishGate) { [IO.File]::Delete($gate) }
     }
-    Wait-Text $fresh.id "dotfiles-at-shell:$version"
+    $history = Control @('list-commands','--pane',"$($fresh.id)")
+    if ($history.commands.Count -ne 1 -or $history.commands[0].command -cne 'echo marker-test' -or
+        $history.commands[0].exit_code -ne 0 -or !$history.commands[0].output_available) {
+        throw 'Fresh shell verification did not match the captured command'
+    }
+    Invoke-SetupButton 'View history'
+    $null = Wait-Until 'the shell check opens the fresh pane history' {
+        (Find-Element "Command history${dot}Pane $($fresh.id)" -Visible) -and
+            (Find-Element 'Search command history' $edit -Visible) -and
+            !(Find-Element 'Dismiss shell check' $button)
+    }
+    Invoke-SetupButton 'Return to pane'
+    Wait-Focus $fresh.id
+    Wait-ShellCheck 'Command history is working'
+    Invoke-SetupButton 'Dismiss shell check'
+    $null = Wait-Until 'the confirmed check can be dismissed' {
+        !(Find-Element 'Dismiss shell check' $button) -and !(Find-Element 'Command history is working' $text)
+    }
+    Wait-Focus $fresh.id
     Wait-Text $remote.id 'dotfiles-at-shell:absent'
     $null = Control @('focus-pane', '--pane', "$($remote.id)")
     Wait-Focus $remote.id

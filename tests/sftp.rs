@@ -3804,9 +3804,14 @@ impl server::Handler for Peer {
             s.data(c, fs::read(self.root.join("copy-history.vt"))?)?;
         }
         #[cfg(feature = "ui-smoke")]
-        if self.root.join("hold-shell-output").is_file() {
-            let gate = self.root.join("hold-shell-output");
-            let output = self.root.join("deferred-output.vt");
+        // The setup fixture can step through prompt, command start and
+        // completion independently. Other fixtures only arm the first gate.
+        for suffix in ["", "-start", "-finish"] {
+            let gate = self.root.join(format!("hold-shell-output{suffix}"));
+            if !gate.is_file() {
+                break;
+            }
+            let output = self.root.join(format!("deferred-output{suffix}.vt"));
             // Reserve prewritten output for this shell. A fixture that needs
             // the measured PTY can instead write the data before releasing it.
             let prepared = match fs::read(&output) {

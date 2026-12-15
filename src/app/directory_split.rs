@@ -572,6 +572,7 @@ impl TerminalApp {
     pub(super) fn open_fresh_ssh_shell(
         &mut self,
         target: command_reference::ToolPane,
+        verify: Option<w11term::sftp::DotfileShell>,
         ctx: &ComponentContext<Self>,
     ) -> Result<(), String> {
         if self.incoming.is_some()
@@ -607,6 +608,8 @@ impl TerminalApp {
             tab.color_scheme,
             &tab.session.player.read().unwrap(),
         );
+        let check =
+            verify.map(|shell| shell_check::Watch::new(shell, connection.forwarding_identity().1));
         let session = Session::start_ssh_on_connection(
             options.clone(),
             frame.size,
@@ -615,7 +618,10 @@ impl TerminalApp {
         );
         // Leave the tab unbound so it cannot acquire the profile's folder grants.
         let source = Source::Ssh(options);
-        let child = live_tab_for_session(source_label(&source), source, session);
+        let mut child = live_tab_for_session(source_label(&source), source, session);
+        if let Page::Terminal(live) = &mut child.page {
+            live.shell_check = check;
+        }
         self.insert_tab(child, ctx);
         Ok(())
     }

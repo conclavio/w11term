@@ -820,6 +820,14 @@ impl TerminalApp {
                 ));
             }
         }
+        if active
+            && show_scrollbar
+            && !tab.find.open
+            && let Some(check) = tab.shell_check
+            && let Some(status) = check.view(tab, context)
+        {
+            layers.push(KeyedView::new("shell-check", status));
+        }
         let content = Grid::new().keyed_children(layers);
         if decorate {
             let color = if self.tabs.active_id() == Some(id) {

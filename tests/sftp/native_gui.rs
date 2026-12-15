@@ -2828,6 +2828,19 @@ async fn history_shell_setup(script: &str) {
         fs::write(old.join("prompt.sh"), &prompt).unwrap();
         fs::write(store.join("bash-current"), format!("{id}\n")).unwrap();
         expected.bash = Some(format!("{prompt}{hook}"));
+        // Only the fresh shell will have the output gates armed by the UI test.
+        let live_prompt = "\x1b]133;A\x07keep> \x1b]133;B\x07";
+        fs::write(remote.path().join("deferred-output.vt"), live_prompt).unwrap();
+        fs::write(
+            remote.path().join("deferred-output-start.vt"),
+            "echo marker-test\r\n\x1b]133;C\x07marker-test\r\n",
+        )
+        .unwrap();
+        fs::write(
+            remote.path().join("deferred-output-finish.vt"),
+            format!("\x1b]133;D;0\x07{live_prompt}"),
+        )
+        .unwrap();
     } else if script == "command-history-setup-ui.ps1" {
         fs::write(remote.path().join("hold-shell-output"), []).unwrap();
         fs::write(

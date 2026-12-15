@@ -8,6 +8,7 @@ pub(in crate::app) struct ConnectedReview {
     pub(in crate::app) id: TabId,
     pub(in crate::app) settings: DotfileSync,
     pub(in crate::app) integration: bool,
+    starter: bool,
     snapshot: Option<String>,
     preview: Option<String>,
 }
@@ -35,9 +36,14 @@ impl ConnectedReview {
             id,
             settings,
             integration: draft.one_time_setup() && editor.integration,
+            starter: editor.integration,
             snapshot: editor.snapshot_digest(base).map(str::to_owned),
             preview: editor.preview.digest(),
         })
+    }
+
+    pub(in crate::app) fn check_shell(&self) -> Option<DotfileShell> {
+        self.starter.then_some(self.settings.shell)
     }
 
     pub(in crate::app) fn validate_plan(
@@ -248,6 +254,7 @@ mod tests {
         draft.dotfiles.integration = true;
         draft.dotfiles.snapshot_version = Some("script".into());
         let review = snapshot(&draft);
+        assert_eq!(review.check_shell(), Some(DotfileShell::Bash));
         let validate = |version, hook| review.validate_plan("/home/test", version, hook);
         assert!(validate(Some("merged"), Some("script")).is_ok());
         assert!(validate(Some("merged"), Some("other")).is_err());
@@ -261,6 +268,7 @@ mod tests {
         draft.compact_setup = false;
         let full = snapshot(&draft);
         assert!(!full.integration);
+        assert_eq!(full.check_shell(), Some(DotfileShell::Bash));
         assert!(
             full.validate_plan("/home/test", Some("merged"), Some("script"))
                 .is_err()
@@ -272,6 +280,7 @@ mod tests {
         draft.compact_setup = true;
         draft.dotfiles.select_bundle("my-bundle.json".into());
         assert!(!snapshot(&draft).integration);
+        assert_eq!(snapshot(&draft).check_shell(), None);
     }
 
     #[test]

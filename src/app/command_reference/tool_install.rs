@@ -791,7 +791,7 @@ impl TerminalApp {
                 {
                     return;
                 }
-                match self.open_fresh_ssh_shell(target, ctx) {
+                match self.open_fresh_ssh_shell(target, None, ctx) {
                     Ok(()) => self.command_reference.close(),
                     Err(error) => {
                         if let Some(installer) = &mut self.command_reference.tool_install {

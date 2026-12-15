@@ -86,6 +86,7 @@ mod profile_test;
 mod profile_tools;
 mod saved_commands;
 mod settings_search;
+mod shell_check;
 mod shell_setup;
 mod tool_download;
 mod tool_profile_audit;
@@ -186,6 +187,7 @@ struct LiveTab {
     read_only: Rc<Cell<bool>>,
     startup: Option<Box<w11term::workspace::SshStartup>>,
     observed_frame: u64,
+    shell_check: Option<shell_check::Watch>,
     files: Box<FileDrawer>,
     discovery: Option<session_browser::Browser>,
     copy_output_unavailable: Option<&'static str>,
@@ -1911,6 +1913,7 @@ pub enum Message {
     FocusWindowResult(u64, tab_windows::SearchTarget),
     WindowFocusFailed(&'static str),
     DismissWindowError,
+    ShellCheck(u64, shell_check::Action),
     ProfileShortcutFinished(Result<(), String>),
     PowerShellFolderPicked(Result<Option<Box<LocalOptions>>, String>),
     TransferRequest(u64, u64),
@@ -2120,6 +2123,7 @@ fn live_tab_for_session(label: String, source: Source, session: Session) -> AppT
             folder_sharing: None,
             startup: None,
             observed_frame: 0,
+            shell_check: None,
             files: Box::default(),
             discovery: None,
             copy_output_unavailable: Some("waiting for shell markers"),
@@ -6969,6 +6973,7 @@ impl Component for TerminalApp {
                 }
             }
             Message::DismissWindowError => self.window_error = None,
+            Message::ShellCheck(pane, action) => self.shell_check_action(pane, action, context),
             Message::PowerShellFolderPicked(result) => self.open_powershell_folder(result, context),
             Message::ProfileShortcutFinished(result) => {
                 self.saving_profile_shortcut = false;

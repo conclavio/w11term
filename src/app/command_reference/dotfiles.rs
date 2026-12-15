@@ -863,7 +863,11 @@ impl TerminalApp {
                 {
                     return;
                 }
-                match self.open_fresh_ssh_shell(target, ctx) {
+                let verify = installer
+                    .draft
+                    .as_ref()
+                    .and_then(|draft| draft.check_shell());
+                match self.open_fresh_ssh_shell(target, verify, ctx) {
                     Ok(()) => self.command_reference.close(),
                     Err(error) => {
                         if let Some(installer) = &mut self.command_reference.dotfiles {
