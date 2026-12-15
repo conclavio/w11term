@@ -1953,6 +1953,65 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn copy_tab_layout_requires_both_snapshots_and_expires_without_an_edit() {
+        let source = Registry::default();
+        let (tx, mut queue) = mpsc::unbounded_channel();
+        source.set_ui(move |request| tx.send(request).unwrap());
+        source.replace([pane(5), pane(9)]);
+        let wire = json!({
+            "verb":"copy-tab-layout", "pane":5, "layout_revision":12,
+            "source_pane":9, "source_layout_revision":31
+        });
+        let parse = |value| serde_json::from_value::<Request>(value);
+        let request = parse(wire.clone()).unwrap();
+        assert_eq!(serde_json::to_value(request).unwrap(), wire);
+        for field in [
+            "pane",
+            "layout_revision",
+            "source_pane",
+            "source_layout_revision",
+        ] {
+            let mut invalid = wire.clone();
+            invalid.as_object_mut().unwrap().remove(field);
+            assert!(parse(invalid.clone()).is_err());
+            invalid[field] = json!(0);
+            let error = source
+                .execute(parse(invalid).unwrap(), capture())
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains("positive"), "{error:#}");
+        }
+        let mut invalid = wire.clone();
+        invalid["activate"] = json!(true);
+        assert!(parse(invalid).is_err());
+        let mut same = wire.clone();
+        same["source_pane"] = json!(5);
+        let error = source
+            .execute(parse(same).unwrap(), capture())
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("different tabs"));
+        assert!(queue.try_recv().is_err());
+        let error = source
+            .execute(parse(wire).unwrap(), capture())
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("copy-tab-layout timed out"));
+        let queued = queue.try_recv().unwrap();
+        assert!(matches!(
+            &queued,
+            UiRequest::CopyTabLayout {
+                pane: 5,
+                layout_revision: 12,
+                source_pane: 9,
+                source_layout_revision: 31,
+                ..
+            }
+        ));
+        assert!(source.for_this_window(queued).is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn layout_history_validates_then_follows_the_pane_without_replaying_expired_edits() {
         for (verb, expected) in [
             ("undo-pane-layout", LayoutDirection::Undo),

@@ -1147,6 +1147,39 @@ impl TerminalApp {
         Ok(tab_id)
     }
 
+    pub(super) fn control_copy_tab_layout(
+        &mut self,
+        pane: u64,
+        revision: u64,
+        source_pane: u64,
+        source_layout_revision: u64,
+    ) -> anyhow::Result<serde_json::Value> {
+        // Resolve both panes and check both revisions in one dispatch. The
+        // source can be hidden or zoomed. It never needs focus or measurement.
+        let tab_id = self.reviewed_layout_tab(pane, revision)?;
+        let source_tab_id = self
+            .tab_for_pane(source_pane)
+            .and_then(|id| self.tabs.group_id(id))
+            .context("Choose a source pane in the same window")?;
+        anyhow::ensure!(tab_id != source_tab_id, "Choose panes in different tabs");
+        anyhow::ensure!(
+            self.tabs.layout_revision(source_tab_id) == Some(source_layout_revision),
+            "The source layout revision has changed. Read get-tab-layout again"
+        );
+        let dividers = self
+            .tabs
+            .group_layout(source_tab_id)
+            .and_then(w11term::tabs::SavedDividers::from_live)
+            .context("Choose a source tab with a supported split layout")?;
+        let changed = self.apply_control_dividers(&dividers)?;
+        Ok(serde_json::json!({
+            "window_id": self.registry.window_id(), "tab_id": tab_id,
+            "pane": pane, "changed": changed, "layout_revision": self.tabs.layout_revision(tab_id),
+            "source_pane": source_pane, "source_tab_id": source_tab_id,
+            "source_layout_revision": source_layout_revision,
+        }))
+    }
+
     pub(super) fn control_apply_workspace_layout(
         &mut self,
         pane: u64,
@@ -1156,14 +1189,26 @@ impl TerminalApp {
         dividers: &w11term::tabs::SavedDividers,
     ) -> anyhow::Result<serde_json::Value> {
         let tab_id = self.reviewed_layout_tab(pane, revision)?;
+        let changed = self.apply_control_dividers(dividers)?;
+        Ok(serde_json::json!({
+            "window_id": self.registry.window_id(), "tab_id": tab_id,
+            "pane": pane, "name": name, "tab_index": tab_index, "changed": changed,
+            "layout_revision": self.tabs.layout_revision(tab_id),
+        }))
+    }
+
+    fn apply_control_dividers(
+        &mut self,
+        dividers: &w11term::tabs::SavedDividers,
+    ) -> anyhow::Result<bool> {
         let template = self
             .tabs
             .pane_balance()
             .and_then(|target| target.bind_dividers(dividers))
-            .context("The live and saved split tabs must have the same number of panes")?;
-        let plan = self.measure_template(&template).context(
-            "Wait for the panes to be measured or enlarge the window to fit the saved layout",
-        )?;
+            .context("The split tabs must have the same number of panes")?;
+        let plan = self
+            .measure_template(&template)
+            .context("Wait for the panes to be measured or enlarge the window to fit the layout")?;
         let changed = !template.unchanged();
         if changed {
             anyhow::ensure!(
@@ -1171,11 +1216,7 @@ impl TerminalApp {
                 "The split is no longer available"
             );
         }
-        Ok(serde_json::json!({
-            "window_id": self.registry.window_id(), "tab_id": tab_id,
-            "pane": pane, "name": name, "tab_index": tab_index, "changed": changed,
-            "layout_revision": self.tabs.layout_revision(tab_id),
-        }))
+        Ok(changed)
     }
 
     pub(super) fn control_restore_pane_layout(

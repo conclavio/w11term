@@ -67,6 +67,24 @@ function Invoke-SavedLayout($Prior, [bool]$Changed) {
     }
     $reply.layout_revision
 }
+function Copy-Dividers($Destination, $From, [long]$SourcePane, [string]$ExpectedFailure) {
+    $reply = & $Cli --pid $app.Id copy-tab-layout --pane $mid --layout-revision $Destination.layout_revision --source-pane $SourcePane --source-layout-revision $From.layout_revision | ConvertFrom-Json
+    if ($ExpectedFailure) {
+        if ($LASTEXITCODE -eq 0 -or $reply.ok -or $reply.error -notlike "*$ExpectedFailure*") {
+            throw "Expected copy rejection for $ExpectedFailure, got $($reply | ConvertTo-Json -Compress)"
+        }
+        return
+    }
+    if ($LASTEXITCODE -ne 0 -or !$reply.ok) { throw "Could not copy layout: $($reply.error)" }
+    $reply = $reply.result
+    if ($reply.pane -ne $mid -or $reply.source_pane -ne $SourcePane -or
+        $reply.tab_id -ne $Destination.tab_id -or $reply.source_tab_id -ne $From.tab_id -or
+        $reply.window_id -ne $Destination.window_id -or $reply.source_layout_revision -ne $From.layout_revision -or
+        $reply.changed -isnot [bool] -or $reply.layout_revision -le 0) {
+        throw "Unexpected copied layout reply: $($reply | ConvertTo-Json -Compress)"
+    }
+    $reply
+}
 function Get-LivePanes {
     $p = @((Control @('list')).sessions | Where-Object { $_.tab_id -ne $sourceTab } | Sort-Object id)
     if ($p.Count -eq 3 -and ($p.id -join ',') -eq "$ssh,$mid,$right" -and $p[2].active -and
@@ -234,6 +252,32 @@ try {
         throw 'Copy or undo changed the hidden source tab'
     }
 
+    # The CLI checks both revisions even when copying the same tree again.
+    Copy-Dividers $reverted $reverted $right 'different tabs'
+    Assert-SameSplit $reverted 'Copying a layout from the same tab'
+    $copy = Copy-Dividers $reverted $hidden $source
+    Assert-LivePanes -Top 0.59 -Left 0.5
+    $applied = Get-Split
+    if (!$copy.changed -or $copy.layout_revision -ne $applied.layout_revision -or
+        $copy.layout_revision -eq $reverted.layout_revision -or !$applied.can_undo -or $applied.can_redo -or
+        ($applied.layout | ConvertTo-Json -Compress) -cne ($copied.layout | ConvertTo-Json -Compress)) {
+        throw 'CLI did not copy the same split as the picker'
+    }
+    Copy-Dividers $reverted $hidden $source 'revision'
+    $again = Copy-Dividers $applied $hidden $upper
+    if ($again.changed -or $again.layout_revision -ne $applied.layout_revision) { throw 'Copy was not idempotent' }
+    Assert-SameSplit $applied 'Reapplying the same split'
+    $null = Control @('undo-pane-layout','--pane',"$mid",'--layout-revision',"$($copy.layout_revision)")
+    Assert-LivePanes -Original
+    $reverted = Get-Split
+    if (!$reverted.can_redo -or ($reverted.layout | ConvertTo-Json -Compress) -cne $tree) {
+        throw 'Copying via CLI did not undo exactly once'
+    }
+    $after = Control @('get-tab-layout','--pane',"$source")
+    if (($hidden | ConvertTo-Json -Depth 5 -Compress) -cne ($after | ConvertTo-Json -Depth 5 -Compress)) {
+        throw 'CLI changed the hidden source tab'
+    }
+
     # Invalidate the selected result while the picker owns keyboard focus.
     Run-Palette $command
     Find-Template '^open Canary' $pattern
@@ -243,6 +287,12 @@ try {
     Press-Key 27
     $null = Wait-Until 'Esc closes the stale picker' { !(Find-Element $editor) }
     Assert-SameSplit $reverted 'Enter on a stale open layout'
+    Copy-Dividers $reverted $hidden $source 'source layout revision'
+    $smaller = Control @('get-tab-layout','--pane',"$source")
+    Copy-Dividers $reverted $smaller $source 'same number of panes'
+    Assert-SameSplit $reverted 'Copying a stale or smaller source'
+    if ((Shell-Identity $mid midCopy) -cne $firstPid -or (Shell-Identity $right rightCopy) -cne $secondPid -or
+        (Shell-Identity $upper sourceCopy) -cne $sourcePid) { throw 'CLI replaced a shell' }
     Send-Bytes $ssh ([Environment]::NewLine + 'layout-undone')
     $null = Control @('wait-for-text','--pane',"$ssh",'--timeout','15','layout-undone')
     Wait-Focus $right

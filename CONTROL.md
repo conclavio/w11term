@@ -321,6 +321,18 @@ The `layout` array starts at index 0. A node of kind `pane` contains a live pane
 
 Direct pipe clients can send `{"verb":"get-tab-layout","pane":42}`.
 
+Use `copy-tab-layout` to apply the proportions of another open split tab in the same window. Choose one pane in each tab. Both tabs need the same pane count. The destination must be selected, unzoomed and large enough to fit the split. The source can be hidden or zoomed. The window can remain in the background.
+
+```powershell
+$destination = (& $ctl --pid 12345 get-tab-layout --pane 42 | ConvertFrom-Json).result
+$source = (& $ctl --pid 12345 get-tab-layout --pane 51 | ConvertFrom-Json).result
+& $ctl --pid 12345 copy-tab-layout --pane 42 --layout-revision $destination.layout_revision --source-pane 51 --source-layout-revision $source.layout_revision
+```
+
+Direct pipe clients can send `{"verb":"copy-tab-layout","pane":42,"layout_revision":18,"source_pane":51,"source_layout_revision":23}`. The reply includes `window_id`, `pane`, `tab_id`, `layout_revision`, `changed`, `source_pane`, `source_tab_id` and `source_layout_revision`.
+
+The window checks both revisions together before copying the divider directions and ratios. If either changed, inspect both tabs again before retrying. The destination retains its own pane order and focus. The source keeps its layout and history. An identical split returns `changed: false` without an undo entry. Otherwise, one `undo-pane-layout` restores the destination.
+
 Use `apply-workspace-layout --pane ID --layout-revision N --name NAME --tab-index INDEX` to arrange the running panes like a saved tab. The saved tab index is required and starts at 0, just as in `get-workspace`. The live and saved tabs must both be splits with the same number of panes. The live tab must be selected, unzoomed and large enough to fit the saved divider proportions. Its window can stay in the background.
 
 ```powershell

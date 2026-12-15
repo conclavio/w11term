@@ -168,6 +168,7 @@ fn parse_invocation(args: impl IntoIterator<Item = String>) -> Result<Invocation
             | "undo-pane-layout"
             | "redo-pane-layout"
             | "apply-workspace-layout"
+            | "copy-tab-layout"
             | "resize-split"
             | "list-commands"
             | "find-command-output"
@@ -222,6 +223,7 @@ fn parse_invocation(args: impl IntoIterator<Item = String>) -> Result<Invocation
                         | "undo-pane-layout"
                         | "redo-pane-layout"
                         | "apply-workspace-layout"
+                        | "copy-tab-layout"
                 ) {
                     ensure!(!repeated_pid, "specify --pid only once");
                 }
@@ -1812,6 +1814,64 @@ mod tests {
             format!("{full} --skip-ssh-commands"),
             format!("{full} --window 2"),
             format!("{full} trailing"),
+        ] {
+            assert!(parse_line(&invalid).is_err(), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn copy_tab_layout_targets_distinct_panes_at_two_reviewed_revisions() {
+        let usage = "w11term-cli [--pid PID] copy-tab-layout --pane ID --layout-revision N --source-pane ID --source-layout-revision N";
+        assert!(automation::HELP.lines().any(|line| line == usage));
+        let parse_line = |command: &str| parse(command.split_whitespace().map(str::to_owned));
+        let verb = "copy-tab-layout";
+        let dest = "--pane 42 --layout-revision 17";
+        let source = "--source-pane 51 --source-layout-revision 99";
+        let full = format!("{verb} {dest} {source}");
+        for valid in [
+            format!("--pid 3 {full}"),
+            format!("{verb} {source} {dest} --pid 3"),
+            format!("--pane 42 {verb} {source} --pid 3 --layout-revision 17"),
+        ] {
+            let (pid, request) = parse_line(&valid).unwrap();
+            assert_eq!(pid, Some(3));
+            assert_eq!(
+                serde_json::to_value(request).unwrap(),
+                serde_json::json!({
+                    "verb":verb,"pane":42,"layout_revision":17,
+                    "source_pane":51,"source_layout_revision":99
+                })
+            );
+        }
+        assert!(parse_line(&full.replace("99", &u64::MAX.to_string())).is_ok());
+        for option in [
+            "--pane 42",
+            "--layout-revision 17",
+            "--source-pane 51",
+            "--source-layout-revision 99",
+        ] {
+            let flag = option.split_once(' ').unwrap().0;
+            for value in ["", "0", "-1", "latest", "18446744073709551616"] {
+                let invalid = full.replace(option, &format!("{flag} {value}"));
+                assert!(parse_line(&invalid).is_err(), "{invalid}");
+            }
+            assert!(parse_line(&full.replace(option, "")).is_err(), "{option}");
+            assert!(parse_line(&format!("{full} {option}")).is_err(), "{option}");
+        }
+        for invalid in [
+            full.replace("--source-pane 51", "--source-pane 42"),
+            format!("--pid 0 {full}"),
+            format!("--pid 3 --pid 4 {full}"),
+            format!("--pid 3 {full} --pid 4"),
+            format!("--pane 42 {full}"),
+            format!("--source-pane 51 {verb} {dest} --source-layout-revision 99"),
+            format!("{full} --activate"),
+            format!("{full} --name Desk"),
+            format!("{full} --tab-index 0"),
+            format!("{full} --target-pane 8"),
+            format!("{full} trailing"),
+            format!("undo-pane-layout {dest} --source-pane 51"),
+            format!("redo-pane-layout {dest} --source-layout-revision 99"),
         ] {
             assert!(parse_line(&invalid).is_err(), "{invalid}");
         }

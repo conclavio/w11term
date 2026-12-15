@@ -745,6 +745,12 @@ pub enum Request {
         name: String,
         tab_index: usize,
     },
+    CopyTabLayout {
+        pane: u64,
+        layout_revision: u64,
+        source_pane: u64,
+        source_layout_revision: u64,
+    },
     UndoPaneLayout {
         pane: u64,
         layout_revision: u64,
@@ -1492,6 +1498,13 @@ pub enum UiRequest {
         dividers: crate::tabs::SavedDividers,
         reply: oneshot::Sender<Result<Value, String>>,
     },
+    CopyTabLayout {
+        pane: u64,
+        layout_revision: u64,
+        source_pane: u64,
+        source_layout_revision: u64,
+        reply: oneshot::Sender<Result<Value, String>>,
+    },
     RestorePaneLayout {
         pane: u64,
         layout_revision: u64,
@@ -1537,6 +1550,7 @@ impl UiRequest {
             | Self::SelectPaneView { reply, .. }
             | Self::ArrangePanes { reply, .. }
             | Self::ApplyWorkspaceLayout { reply, .. }
+            | Self::CopyTabLayout { reply, .. }
             | Self::RestorePaneLayout { reply, .. }
             | Self::GetTabLayout { reply, .. }
             | Self::RenameWindow { reply, .. }
@@ -1625,6 +1639,7 @@ impl UiRequest {
             | Self::SelectPaneView { pane, .. }
             | Self::ArrangePanes { pane, .. }
             | Self::ApplyWorkspaceLayout { pane, .. }
+            | Self::CopyTabLayout { pane, .. }
             | Self::RestorePaneLayout { pane, .. }
             | Self::GetTabLayout { pane, .. }
             | Self::LocalForward { pane, .. }
@@ -1654,6 +1669,7 @@ impl UiRequest {
             | Self::SelectPaneView { reply, .. }
             | Self::ArrangePanes { reply, .. }
             | Self::ApplyWorkspaceLayout { reply, .. }
+            | Self::CopyTabLayout { reply, .. }
             | Self::RestorePaneLayout { reply, .. }
             | Self::GetTabLayout { reply, .. }
             | Self::SshHealthHistory { reply, .. }
@@ -2144,6 +2160,38 @@ impl Registry {
                 tokio::time::timeout(TIMEOUT, response)
                     .await
                     .context("reading the tab layout timed out")?
+                    .context("GUI is closed")?
+                    .map_err(anyhow::Error::msg)
+            }
+            Request::CopyTabLayout {
+                pane,
+                layout_revision,
+                source_pane,
+                source_layout_revision,
+            } => {
+                ensure!(
+                    pane > 0 && source_pane > 0,
+                    "Both pane IDs must be positive"
+                );
+                ensure!(pane != source_pane, "Choose panes in different tabs");
+                ensure!(
+                    layout_revision > 0 && source_layout_revision > 0,
+                    "Both layout revisions must be positive"
+                );
+                let (reply, response) = oneshot::channel();
+                self.post_pane_request(
+                    pane,
+                    UiRequest::CopyTabLayout {
+                        pane,
+                        layout_revision,
+                        source_pane,
+                        source_layout_revision,
+                        reply,
+                    },
+                );
+                tokio::time::timeout(TIMEOUT, response)
+                    .await
+                    .context("copy-tab-layout timed out. Use get-tab-layout to check the result")?
                     .context("GUI is closed")?
                     .map_err(anyhow::Error::msg)
             }

@@ -8104,6 +8104,23 @@ impl Component for TerminalApp {
                     let _ = reply.send(result.map_err(|error| format!("{error:#}")));
                 }
             }
+            Message::Control(w11term::control::UiRequest::CopyTabLayout {
+                pane,
+                layout_revision,
+                source_pane,
+                source_layout_revision,
+                reply,
+            }) => {
+                if !reply.is_closed() {
+                    let result = self.control_copy_tab_layout(
+                        pane,
+                        layout_revision,
+                        source_pane,
+                        source_layout_revision,
+                    );
+                    let _ = reply.send(result.map_err(|error| format!("{error:#}")));
+                }
+            }
             Message::Control(w11term::control::UiRequest::ApplyWorkspaceLayout {
                 pane,
                 layout_revision,
