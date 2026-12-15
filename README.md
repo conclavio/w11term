@@ -1280,6 +1280,10 @@ To add a neighboring pane, select the pane to divide in **Edit panes** and use *
 
 **Replace pane from profile** changes just the selected pane. Review the current source and the replacement, then choose **Replace pane**. The pane keeps its name, text size, position and focus. The old startup command, directory or session binding is removed from this pane. A running session stays connected. Use **Apply pane changes** and **Save tab changes** to keep the replacement.
 
+For an ordinary SSH pane, choose **Startup…** next to the destination in **Edit panes**. Enter an absolute remote directory, a command, or both. A command with no directory uses the remote login directory. **Clear both** restores the profile defaults, including its starting directory. Review the destination and choose **Apply startup**, then **Apply pane changes** and save the layout. Editing never connects to the server. Commands run on restore and are stored in plain text in the workspace, so keep credentials out of them.
+
+Startup settings stay bound to the SSH host, port, user and host-key alias. If the profile is missing or points to a different account, you can remove its old startup settings. Review the replacement destination before configuring a new command.
+
 Use the slider to set the width of the left side or the height of the top side as a percentage. Choose **50/50** to balance a split or **Rotate split** to switch between columns and rows. For nested splits, **Divider to edit** starts with the divider closest to the selected pane. Choose an outer divider to resize a whole group of panes.
 
 Choose **Manage…** beside a saved workspace to rename or remove it. A renamed workspace still switches to its existing window. Removing the saved layout asks for confirmation and leaves any open windows and sessions running. If you save a new workspace under the old name, it has its own identity.

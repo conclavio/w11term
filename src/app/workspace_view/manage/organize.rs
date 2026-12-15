@@ -2,6 +2,7 @@ use super::*;
 
 mod create;
 mod draft;
+mod launch;
 mod panes;
 mod profile;
 pub(super) use create::Base;
@@ -43,6 +44,8 @@ impl Command {
 
 #[derive(Clone)]
 enum Edit {
+    OpenLaunch(Arc<()>),
+    Launch(launch::Event),
     NewName(String),
     Pick(profile::Target),
     Profile(profile::Event),
@@ -96,6 +99,19 @@ impl Draft {
                 _ => Ok(Outcome::Ignored),
             };
         }
+        if self
+            .panes
+            .as_ref()
+            .is_some_and(|model| model.launch.is_some())
+        {
+            return match edit {
+                Edit::Launch(event) => self.update_launch(event, profiles),
+                _ => Ok(Outcome::Ignored),
+            };
+        }
+        if let Edit::OpenLaunch(pane) = &edit {
+            return self.open_launch(pane, profiles);
+        }
         if let Edit::Pick(target) = edit {
             if self.error().is_some() || !target.valid(self.panes.as_deref()) {
                 return Ok(Outcome::Ignored);
@@ -115,7 +131,9 @@ impl Draft {
                 self.panes = Some(Box::new(panes::Model::new(&self.layout.tabs[self.index])));
                 self.ticket = Arc::new(());
             }
-            Edit::NewName(_)
+            Edit::OpenLaunch(_)
+            | Edit::Launch(_)
+            | Edit::NewName(_)
             | Edit::Pick(_)
             | Edit::Profile(_)
             | Edit::OpenPanes

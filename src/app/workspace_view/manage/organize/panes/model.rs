@@ -12,6 +12,7 @@ pub(in super::super) struct Model {
     pub(super) divider: Option<usize>,
     pub(in super::super) ticket: Arc<()>,
     pub(in super::super) name: String,
+    pub(in super::super) launch: Option<Box<super::super::launch::Form>>,
     name_error: Option<&'static str>,
 }
 
@@ -29,6 +30,7 @@ impl Model {
             divider: None,
             ticket: Arc::new(()),
             name: saved_name(pane),
+            launch: None,
             name_error: None,
         }
     }
@@ -80,7 +82,9 @@ impl Model {
     }
 
     pub(in super::super) fn dirty(&self, original: &WorkspaceTab) -> bool {
-        self.name_error.is_some() || self.tab != *original
+        self.name_error.is_some()
+            || self.tab != *original
+            || self.launch.as_ref().is_some_and(|form| form.changed())
     }
 
     /// Keep the pane's identity and geometry. Never transfer a startup command

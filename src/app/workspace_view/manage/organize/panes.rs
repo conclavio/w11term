@@ -114,6 +114,9 @@ impl Model {
         status: &str,
         context: &ViewContext<TerminalApp>,
     ) -> View {
+        if let Some(form) = &self.launch {
+            return form.view(id, draft.ticket.clone(), status, context);
+        }
         let tab_ticket = draft.ticket.clone();
         let pane_ticket = self.ticket.clone();
         let dispatch = move |op| {
@@ -241,9 +244,7 @@ impl Model {
                                     ),
                                 )),
                         )),
-                    TextBlock::new()
-                        .text(review::visible_text(&review::describe(&pane.source)))
-                        .text_wrapping(TextWrapping::Wrap),
+                    launch::source_row(id, draft, self, context),
                     divider::controls(self, context, dispatch.clone()),
                     diagram::view(self, |index| click(Operation::Select(Some(index)))),
                     Grid::new()
