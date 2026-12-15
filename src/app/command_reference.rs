@@ -209,11 +209,14 @@ impl Panel {
                     dotfiles::Action::Close,
                 )));
         }
-        if self.private_page.is_some()
-            || self.tool_install.is_some()
-            || self.tool_removal.is_some()
-            || self.draft.is_some()
-        {
+        if let Some(installer) = &self.tool_install {
+            return installer
+                .can_return_to_profile()
+                .then_some(Message::CommandReference(Action::ToolInstall(
+                    tool_install::Action::Close,
+                )));
+        }
+        if self.private_page.is_some() || self.tool_removal.is_some() || self.draft.is_some() {
             return None;
         }
         Some(Message::CommandReference(
@@ -233,6 +236,13 @@ impl Panel {
             .is_some_and(dotfiles::Installer::can_return_to_profile)
         {
             self.dotfiles = None;
+        }
+        if self
+            .tool_install
+            .as_ref()
+            .is_some_and(tool_install::Installer::can_return_to_profile)
+        {
+            self.tool_install = None;
         }
         let was_open = std::mem::take(&mut self.open);
         if let Some(draft) = &mut self.draft {
@@ -269,6 +279,16 @@ impl Panel {
                 && self.draft.is_none()
                 && self
                     .dotfiles
+                    .as_ref()
+                    .is_some_and(|installer| installer.can_refresh(id, target)))
+    }
+
+    pub(super) fn can_review_tools(&self, id: TabId, target: ToolPane) -> bool {
+        !self.has_work()
+            || (self.open
+                && self.draft.is_none()
+                && self
+                    .tool_install
                     .as_ref()
                     .is_some_and(|installer| installer.can_refresh(id, target)))
     }
@@ -1090,6 +1110,12 @@ impl TerminalApp {
     }
 
     fn reference_tool_target(&self) -> Option<(ToolPane, &Session)> {
+        if let Some(installer) = &self.command_reference.tool_install
+            && let Some((target, draft)) = installer.draft_target()
+        {
+            let (current, session) = self.connected_tool_draft(draft.id, target)?;
+            return (current == *draft).then_some((target, session));
+        }
         if let Some(installer) = &self.command_reference.dotfiles
             && let Some((target, draft)) = installer.draft_target()
         {

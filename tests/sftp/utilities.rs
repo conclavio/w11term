@@ -21,7 +21,7 @@ impl Files {
     }
 }
 
-fn probe_response(root: &std::path::Path, arch: &str, home: &str, path: &str) {
+pub(super) fn probe_response(root: &std::path::Path, arch: &str, home: &str, path: &str) {
     fs::write(
         root.join("utility-probe-response"),
         format!("SSH banner\nw11term-tools-v1\nLinux\n{arch}\n{home}\n{path}\nglibc 2.36\n"),
@@ -1694,7 +1694,7 @@ async fn utility_install_preserves_racing_user_command_and_checks_remote_lock() 
     server.abort();
 }
 
-fn save_login_manifest(directory: &std::path::Path, variant: u8) {
+pub(super) fn save_login_manifest(directory: &std::path::Path, variant: u8) {
     save_login_tools(directory, "fleet.json", variant, &["rg"]);
 }
 

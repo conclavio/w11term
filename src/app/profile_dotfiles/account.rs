@@ -86,6 +86,10 @@ impl Account {
         self.pane.is_some()
     }
 
+    pub(in crate::app) fn matching_pane(&self, key: &str) -> Option<ToolPane> {
+        self.pane.filter(|_| self.accepts(key))
+    }
+
     pub(super) fn matches(&self, editor: &Editor) -> bool {
         self.accepts(&editor.fingerprint)
     }

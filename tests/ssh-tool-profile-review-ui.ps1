@@ -1,0 +1,115 @@
+param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
+      [Parameter(Mandatory)][string]$State)
+. (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+. (Join-Path $PSScriptRoot 'support/analysis.ps1')
+
+$edit = [System.Windows.Automation.ControlType]::Edit
+$tab = [System.Windows.Automation.ControlType]::TabItem
+$selection = [System.Windows.Automation.SelectionItemPattern]::Pattern
+$value = [System.Windows.Automation.ValuePattern]::Pattern
+$dot = ' ' + [char]0xb7 + ' '
+$manifest = Join-Path $State 'fleet.json'
+$peer = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
+$original = [IO.File]::ReadAllText($profiles)
+$account = ($original | ConvertFrom-Json).profiles.'palette-ssh'
+$env:W11TERM_TEST_COPY_FILE = Join-Path $State 'tool-review-copy.txt'
+
+function Invoke-ToolButton([string]$Name) {
+    $search = @{ scroll = $null }
+    $null = Wait-Until "visible and enabled '$Name'" {
+        try {
+            $item = Find-Element $Name $button
+            if (!$item -or !$item.Current.IsEnabled) { return }
+            if ($item.Current.IsOffscreen) {
+                Move-NativeControlIntoView $item $search
+                return
+            }
+            Invoke-Button $item
+            return $true
+        } catch {
+            if (!(Test-RetiredNativeProvider $_)) { throw }
+        }
+    }
+}
+function Assert-ToolDraft([string]$ExpectedHome, [switch]$ReviewOpen) {
+    $null = Wait-Until "unsaved tools draft with review open=$ReviewOpen" {
+        try {
+            $item = Find-Element 'Edit palette-ssh' $tab
+            $disable = Find-Element 'Disable tool sync' $button
+            $reviewing = [bool](Find-Element 'Back to profile' $button)
+            $item -and $item.GetCurrentPattern($selection).Current.IsSelected -and
+                $disable -and !$disable.Current.IsEnabled -and $reviewing -eq $ReviewOpen.IsPresent
+        } catch {
+            if (!(Test-RetiredNativeProvider $_)) { throw }
+        }
+    }
+    if ((Read-AnalysisField 'Tool bundle manifest') -cne $manifest -or
+        (Read-AnalysisField 'Tool bundle SFTP home') -cne $ExpectedHome -or
+        (Read-AnalysisField 'Tool bundle host-key fingerprint') -cne $account.host_key) {
+        throw 'The SSH tool draft lost its manifest, home or verified host key'
+    }
+    if ([IO.File]::ReadAllText($profiles) -cne $original) { throw 'One-time install saved the profile' }
+}
+function Assert-NoToolWrites {
+    foreach ($path in '.local', '.bashrc', '.profile', '.config', 'home/keep-my-edit') {
+        if (Test-Path -LiteralPath (Join-Path $peer $path)) { throw "Review wrote $path before Install" }
+    }
+}
+
+$app = Start-Process -FilePath $Gui -ArgumentList @('--profiles', ('"' + $profiles + '"'), '--profile',
+    'palette-ssh','--cols','144','--rows','36') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
+try {
+    $window = Wait-InputWindow
+    $null = Wait-Until 'control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
+    $remote = Wait-Until 'original SSH login' { Sessions | Where-Object ssh_transport_id -gt 0 }
+    Wait-Text $remote.id 'ready'
+    Run-Palette 'Settings'
+    Invoke-ToolButton 'Edit profile palette-ssh'
+    Set-NativeExpansion 'SSH tools' $true
+    Set-Field 'Tool bundle manifest' $manifest
+    $wrong = '/home/keep-my-edit'
+    Set-Field 'Tool bundle SFTP home' $wrong
+    Invoke-ToolButton 'Review tools on connected SSH'
+    $null = Wait-Until 'the server review rejects a different SFTP home' {
+        Get-NativeTextLabels | Where-Object { $_ -clike 'SFTP home does not match*' }
+    }
+    Assert-ToolDraft $wrong -ReviewOpen
+    $install = Find-Element 'Install reviewed bundle' $button
+    if ($install -and $install.Current.IsEnabled) { throw 'Wrong SFTP home allowed Install' }
+    Assert-NoToolWrites
+    Invoke-ToolButton 'Back to profile'
+    Assert-ToolDraft $wrong
+
+    Set-Field 'Tool bundle SFTP home' ''
+    Set-Field 'Tool bundle host-key fingerprint' ''
+    Invoke-ToolButton 'Review tools on connected SSH'
+    $null = Wait-Until 'the verified account has an installable Linux launcher plan' {
+        $install = Find-Element 'Install reviewed bundle' $button
+        $install -and $install.Current.IsEnabled -and
+            (Find-Element "rg${dot}Create /.local/bin/rg") -and
+            (Get-NativeTextLabels | Where-Object { $_ -clike "portable${dot}Linux x86_64${dot}Home /*" })
+    }
+    Assert-ToolDraft '/' -ReviewOpen
+    Assert-NoToolWrites
+    # The parsed tools and Linux release have not changed. The exact bytes have.
+    [IO.File]::AppendAllText($manifest, " ")
+    Invoke-ToolButton 'Install reviewed bundle'
+    $null = Wait-Until 'an edited manifest needs a fresh review' {
+        Get-NativeTextLabels | Where-Object { $_ -clike 'The tool manifest changed since review*' }
+    }
+    Assert-NoToolWrites
+    Invoke-ToolButton 'Review tools on connected SSH'
+    Invoke-ToolButton 'Install reviewed bundle'
+    $null = Wait-Until 'one-time tool install completed' { Find-Element 'Installed tool bundle portable' }
+    Invoke-ToolButton 'Back to profile'
+    Assert-ToolDraft '/'
+    $panes = @(Sessions)
+    if ($panes.Count -ne 1 -or $panes[0].id -ne $remote.id -or $panes[0].tab_id -ne $remote.tab_id -or
+        $panes[0].ssh_transport_id -ne $remote.ssh_transport_id) {
+        throw 'Installing the draft changed the connected SSH pane'
+    }
+    Wait-Text $remote.id 'ready'
+    if ([IO.File]::Exists($env:W11TERM_TEST_COPY_FILE)) { throw 'Tool review wrote to the clipboard' }
+} finally {
+    Close-FixtureApp $app
+}

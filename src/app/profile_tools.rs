@@ -1,3 +1,4 @@
+use super::command_reference::ToolPane;
 use super::profile_dotfiles::account::{self, Account, Section};
 pub use super::profile_field::Field;
 use super::profile_field::{Issue, Problem};
@@ -11,6 +12,8 @@ use w11term::{
     },
 };
 
+mod connected;
+pub(super) use connected::ConnectedReview;
 mod local_bundle;
 mod review;
 
@@ -45,6 +48,7 @@ pub enum Action {
     StarterFinished(Arc<()>, Result<String, String>),
     Local(local_bundle::Action),
     Review,
+    ReviewConnected(ToolPane),
     Reviewed(Arc<()>, Result<Arc<ReviewedBundle>, String>),
     Approve,
     Disable,
@@ -52,6 +56,7 @@ pub enum Action {
 
 pub struct ReviewedBundle {
     approval: Box<ToolSync>,
+    manifest_sha256: String,
     tools: Vec<UtilityTool>,
 }
 
@@ -74,6 +79,7 @@ pub(super) struct Editor {
     feedback: Option<String>,
     issue: Option<Issue>,
     lookup: Option<Arc<()>>,
+    review_after_lookup: Option<Arc<()>>,
 }
 
 impl Editor {
@@ -229,6 +235,7 @@ impl Editor {
         self.invalidate_review();
         self.work = None;
         self.lookup = None;
+        self.review_after_lookup = None;
         self.issue = None;
         self.feedback = None;
     }
@@ -447,7 +454,7 @@ impl Editor {
         }) {
             fields.push(control);
         }
-        if !account.is_some_and(|offer| offer.connected())
+        if !account.as_ref().is_some_and(|offer| offer.connected())
             && let Some(control) = Section::Tools.check_button(draft, id, ctx)
         {
             fields.push(control);
@@ -488,7 +495,38 @@ impl Editor {
                 ),
             ));
         }
+        let mut previews = vec![KeyedView::new(
+            "local",
+            Button::new()
+                .automation_name("Review tool bundle")
+                .is_enabled(idle)
+                .on_click(send(Action::Review))
+                .content("Review locally"),
+        )];
+        if let Some(target) = account.as_ref().and_then(|offer| self.review_pane(offer)) {
+            previews.push(KeyedView::new(
+                "connected",
+                Button::new()
+                    .automation_name("Review tools on connected SSH")
+                    .is_enabled(idle && draft.save_blocker().is_none())
+                    .on_click(send(Action::ReviewConnected(target)))
+                    .content("Review on SSH…"),
+            ));
+            fields.push(KeyedView::new(
+                "connected-help",
+                TextBlock::new()
+                    .text("Review on SSH uses this login’s server key and home to check a one-time install. Sync is separate.")
+                    .text_wrapping(TextWrapping::Wrap),
+            ));
+        }
         fields.extend([
+            KeyedView::new(
+                "review",
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(8.0)
+                    .keyed_children(previews),
+            ),
             KeyedView::new(
                 "follow-manifest",
                 CheckBox::new()
@@ -506,10 +544,6 @@ impl Editor {
                     .orientation(Orientation::Horizontal)
                     .spacing(8.0)
                     .children((
-                        Button::new()
-                            .is_enabled(idle)
-                            .on_click(send(Action::Review))
-                            .content("Review tool bundle"),
                         Button::new()
                             .is_enabled(idle && reviewed.is_some())
                             .on_click(send(Action::Approve))
@@ -588,7 +622,10 @@ impl TerminalApp {
             return self.use_profile_account(id, Section::Tools, offered, ctx);
         }
         if let Action::Resolved(ticket, offered, result) = action {
-            return self.finish_profile_account(id, Section::Tools, &ticket, &offered, result);
+            return self.finish_tool_lookup(id, &ticket, &offered, result, ctx);
+        }
+        if let Action::ReviewConnected(target) = action {
+            return self.review_connected_tools(id, target, ctx);
         }
         let active = self.tabs.active_id() == Some(id);
         let owner = self.keyboard.hwnd().map(|handle| handle.0 as usize);
@@ -614,7 +651,10 @@ impl TerminalApp {
             return;
         }
         match action {
-            Action::Local(_) | Action::UseAccount(_) | Action::Resolved(..) => {
+            Action::Local(_)
+            | Action::UseAccount(_)
+            | Action::Resolved(..)
+            | Action::ReviewConnected(_) => {
                 unreachable!("handled above")
             }
             Action::Expanded(expanded) => draft.tool_bundle.expanded = expanded,
@@ -817,11 +857,13 @@ impl TerminalApp {
                     move |_| {
                         let result = UtilityBundle::load_with_manifest_sha256(&settings.bundle)
                             .map(move |(bundle, digest)| {
-                                settings.manifest_sha256 = (!follow_manifest).then_some(digest);
+                                settings.manifest_sha256 =
+                                    (!follow_manifest).then(|| digest.clone());
                                 settings.name = bundle.name;
                                 settings.bin_directory = bundle.bin_directory;
                                 Arc::new(ReviewedBundle {
                                     approval: settings,
+                                    manifest_sha256: digest,
                                     tools: bundle.tools,
                                 })
                             })

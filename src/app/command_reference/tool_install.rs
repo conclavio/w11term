@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::profile_tools::ConnectedReview;
 use serde::Deserialize;
 use std::path::PathBuf;
 use w11term::sftp::{
@@ -16,7 +17,7 @@ pub enum Action {
     Preview,
     Download,
     Previewed(Arc<()>, Result<Box<Review>, String>),
-    Apply,
+    Apply(Arc<()>),
     Applied(Arc<()>, Result<Installation, String>),
     History(history::Action),
     Path(path_repair::Action),
@@ -25,6 +26,10 @@ pub enum Action {
 
 #[derive(Deserialize)]
 pub struct Review {
+    #[serde(skip)]
+    ticket: Arc<()>,
+    #[serde(skip)]
+    manifest_sha256: Option<String>,
     bundle: String,
     bundle_sha256: Option<String>,
     host: Host,
@@ -144,6 +149,7 @@ impl BundleSource {
 
 pub(super) struct Installer {
     target: ToolPane,
+    draft: Option<Arc<ConnectedReview>>,
     account: String,
     profile: Option<String>,
     source: BundleSource,
@@ -160,6 +166,24 @@ fn message(action: Action) -> Message {
 }
 
 impl Installer {
+    pub(super) fn draft_target(&self) -> Option<(ToolPane, &ConnectedReview)> {
+        Some((self.target, self.draft.as_deref()?))
+    }
+
+    pub(super) fn can_refresh(&self, id: TabId, target: ToolPane) -> bool {
+        self.pending.is_none()
+            && self.target == target
+            && self.draft.as_ref().is_some_and(|draft| draft.id == id)
+    }
+
+    pub(super) fn can_return_to_profile(&self) -> bool {
+        self.draft.is_some()
+            && !self
+                .pending
+                .as_ref()
+                .is_some_and(|(_, work)| work.writing())
+    }
+
     fn begin(&mut self, work: Work) -> Arc<()> {
         let ticket = Arc::new(());
         self.pending = Some((ticket.clone(), work));
@@ -171,11 +195,6 @@ impl Installer {
         self.pending
             .take_if(|(pending, kind)| *kind == work && Arc::ptr_eq(pending, ticket))
             .is_some()
-    }
-
-    fn token(&self) -> Option<&str> {
-        let review = self.review.as_ref().filter(|review| review.ready)?;
-        review.review.as_deref()
     }
 
     pub(super) fn view(
@@ -224,7 +243,14 @@ impl Installer {
                     .text_wrapping(TextWrapping::Wrap),
             ),
         ];
-        if active == Some(self.target)
+        if self.draft.is_some() {
+            fields.push(KeyedView::new(
+                "one-time",
+                TextBlock::new()
+                    .text("Install once on this account. This can replace the active release. Your profile, login sync settings and shell startup files stay unchanged.")
+                    .text_wrapping(TextWrapping::Wrap),
+            ));
+        } else if active == Some(self.target)
             && let Some(report) = tool_sync
         {
             fields.push(KeyedView::new(
@@ -276,25 +302,27 @@ impl Installer {
                 ));
             }
         }
-        fields.push(KeyedView::new(
-            "history",
-            button("Bundle versions", available, || {
-                Action::History(history::Action::Open)
-            }),
-        ));
+        if self.draft.is_none() {
+            fields.push(KeyedView::new(
+                "history",
+                button("Bundle versions", available, || {
+                    Action::History(history::Action::Open)
+                }),
+            ));
+        }
         if let BundleSource::Manifest(manifest) = &self.source {
-            fields.extend([
-                KeyedView::new(
-                    "manifest",
-                    TextBlock::new()
-                        .automation_id("ssh-tool-install-manifest")
-                        .text(manifest.as_deref().map_or_else(
-                            || "Choose a bundle manifest".into(),
-                            |path| path.display().to_string(),
-                        ))
-                        .text_wrapping(TextWrapping::Wrap),
-                ),
-                KeyedView::new(
+            fields.push(KeyedView::new(
+                "manifest",
+                TextBlock::new()
+                    .automation_id("ssh-tool-install-manifest")
+                    .text(manifest.as_deref().map_or_else(
+                        || "Choose a bundle manifest".into(),
+                        |path| path.display().to_string(),
+                    ))
+                    .text_wrapping(TextWrapping::Wrap),
+            ));
+            if self.draft.is_none() {
+                fields.push(KeyedView::new(
                     "choose-and-review",
                     StackPanel::new().spacing(8.0).children((
                         button("Browse for tool bundle", available, || Action::Browse),
@@ -302,8 +330,8 @@ impl Installer {
                             Action::Preview
                         }),
                     )),
-                ),
-            ]);
+                ));
+            }
         } else {
             fields.push(KeyedView::new(
                 "review-command",
@@ -319,6 +347,8 @@ impl Installer {
                 Work::PathReview => "Reviewing tool PATH…",
                 Work::PathApply => "Updating shell startup files…",
             })
+        } else if active != Some(self.target) && self.draft.is_some() {
+            Some("Return to the profile and review again if the draft or connection changed.")
         } else if active != Some(self.target) {
             Some("Return to the original SSH pane or open a new review")
         } else {
@@ -364,14 +394,24 @@ impl Installer {
                 |name| format!("Install reviewed {name}"),
             )
         };
+        if let Some(review) = &self.review {
+            let ticket = review.ticket.clone();
+            fields.push(KeyedView::new(
+                "install",
+                Button::new()
+                    .is_enabled(available && review.ready && review.review.is_some())
+                    .on_click(ctx.callback(move |_| message(Action::Apply(ticket.clone()))))
+                    .content(install),
+            ));
+        }
+        let back = if self.draft.is_some() {
+            "Back to profile"
+        } else {
+            "Back to command reference"
+        };
         fields.push(KeyedView::new(
-            "install-actions",
-            StackPanel::new().spacing(8.0).children((
-                button(&install, available && self.token().is_some(), || {
-                    Action::Apply
-                }),
-                button("Back to command reference", !applying, || Action::Close),
-            )),
+            "back",
+            button(back, !applying, || Action::Close),
         ));
         Border::new().padding(12.0).content(
             ScrollViewer::new().content(StackPanel::new().spacing(8.0).keyed_children(fields)),
@@ -380,6 +420,13 @@ impl Installer {
 }
 
 impl Review {
+    fn approved_token(&self, ticket: &Arc<()>) -> Option<&str> {
+        if !self.ready || !Arc::ptr_eq(&self.ticket, ticket) {
+            return None;
+        }
+        self.review.as_deref()
+    }
+
     fn downloadable(&self, name: &str) -> Option<&Build> {
         if self.ready
             || self.current.conflict
@@ -521,7 +568,14 @@ impl Review {
                 ));
             } else if let Some(build) = tool.selected_build.and_then(|index| tool.builds.get(index))
             {
-                if command == Some(tool.name.as_str()) {
+                if command.is_none() {
+                    fields.push(detail(&format!("tool-{}", tool.name), text));
+                    fields.push(detail(
+                        &format!("build-{}", tool.name),
+                        format!("SHA-256 {}", build.sha256),
+                    ));
+                    continue;
+                } else if command == Some(tool.name.as_str()) {
                     if let Some(release) = &build.release {
                         text.push_str(&format!("\n{release}"));
                     }
@@ -540,8 +594,69 @@ impl Review {
     }
 }
 
+// The SFTP review token protects the host-specific install plan. Keep a
+// separate hash for the exact file, including builds for other architectures.
+fn read_manifest(
+    path: &Path,
+    draft: Option<&ConnectedReview>,
+    expected: Option<&str>,
+) -> Result<(UtilityBundle, String), String> {
+    let (bundle, digest) = UtilityBundle::load_with_manifest_sha256(path)
+        .map_err(|error| format!("Reading the tool bundle: {error:#}"))?;
+    if expected.is_some_and(|pin| pin != digest) {
+        return Err("The tool manifest changed since review. Review the bundle again.".into());
+    }
+    if let Some(draft) = draft {
+        draft.check_manifest(&bundle, &digest)?;
+    }
+    Ok((bundle, digest))
+}
+
 impl TerminalApp {
+    pub(in crate::app) fn open_profile_tools_review(
+        &mut self,
+        target: ToolPane,
+        draft: ConnectedReview,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let settings = &draft.settings;
+        let installer = Installer {
+            target,
+            account: format!("{}@{}:{}", settings.user, settings.host, settings.port),
+            profile: None,
+            source: BundleSource::Manifest(Some(settings.bundle.clone())),
+            draft: Some(Arc::new(draft)),
+            review: None,
+            pending: None,
+            status: None,
+            history: None,
+            path_review: None,
+            path_setup: None,
+        };
+        self.set_diagnostics_drawer(None);
+        self.command_reference.cancel_control_lookup();
+        self.command_reference.open = true;
+        self.command_reference.tool_install = Some(installer);
+        self.tool_install_action(Action::Preview, ctx);
+    }
+
     pub(super) fn tool_install_action(&mut self, action: Action, ctx: &ComponentContext<Self>) {
+        if self
+            .command_reference
+            .tool_install
+            .as_ref()
+            .is_some_and(|i| i.draft.is_some())
+            && !matches!(
+                action,
+                Action::Preview
+                    | Action::Previewed(..)
+                    | Action::Apply(_)
+                    | Action::Applied(..)
+                    | Action::Close
+            )
+        {
+            return;
+        }
         if let Action::History(action) = action {
             self.tool_bundle_history(action, ctx);
             return;
@@ -582,6 +697,7 @@ impl TerminalApp {
                 self.command_reference.draft = None;
                 self.command_reference.tool_install = Some(Installer {
                     target,
+                    draft: None,
                     account: format!("{}@{}:{}", ssh.user, ssh.host, ssh.port),
                     profile: live.profile_name.clone(),
                     source,
@@ -620,8 +736,17 @@ impl TerminalApp {
                     .as_ref()
                     .is_some_and(|(_, work)| work.writing())
                 {
+                    let origin = installer.draft.as_ref().map(|draft| draft.id);
                     panel.tool_install = None;
-                    panel.request_focus();
+                    if let Some(id) = origin {
+                        panel.close();
+                        if self.tabs.active_id() != Some(id) && self.tabs.select(id) {
+                            self.sync_selection(ctx);
+                            self.activate(ctx);
+                        }
+                    } else {
+                        panel.request_focus();
+                    }
                 }
             }
             Action::Browse => {
@@ -665,11 +790,17 @@ impl TerminalApp {
                     Err(error) => installer.status = Some(error),
                 }
             }
-            Action::Preview | Action::Download | Action::Apply => {
+            Action::Preview | Action::Download | Action::Apply(_) => {
                 let Some((_, input)) = current.filter(|(pane, _)| *pane == target) else {
                     return;
                 };
-                if installer.pending.is_some() {
+                if installer.pending.is_some()
+                    || !panel.open
+                    || installer
+                        .path_setup
+                        .as_ref()
+                        .is_some_and(|setup| setup.open)
+                {
                     return;
                 }
                 let source = installer.source.clone();
@@ -677,7 +808,7 @@ impl TerminalApp {
                     return;
                 }
                 let work = match action {
-                    Action::Apply => Work::Apply,
+                    Action::Apply(_) => Work::Apply,
                     Action::Download => Work::Download,
                     _ => Work::Preview,
                 };
@@ -693,13 +824,20 @@ impl TerminalApp {
                 };
                 let apply = work == Work::Apply;
                 let manual_review = matches!(&source, BundleSource::Manifest(_));
-                let token = if apply {
-                    let Some(token) = installer.token() else {
+                let draft = installer.draft.clone();
+                let (token, expected) = if let Action::Apply(ticket) = action {
+                    let Some(review) = installer.review.as_ref() else {
                         return;
                     };
-                    Some(token.to_owned())
+                    let Some(token) = review.approved_token(&ticket) else {
+                        return;
+                    };
+                    if manual_review && review.manifest_sha256.is_none() {
+                        return;
+                    }
+                    (Some(token.to_owned()), review.manifest_sha256.clone())
                 } else {
-                    None
+                    (None, None)
                 };
                 if work != Work::Download {
                     installer.review = None;
@@ -719,12 +857,12 @@ impl TerminalApp {
                 };
                 ctx.spawn_background_with_rejection(
                     move |scope| {
+                        let mut manifest_sha256 = None;
                         let result = (|| -> Result<serde_json::Value, String> {
                             let operation = match source {
                                 BundleSource::Manifest(Some(path)) => {
-                                    let bundle = UtilityBundle::load(&path).map_err(|error| {
-                                        format!("Reading the tool bundle: {error:#}")
-                                    })?;
+                                    let (bundle, digest) = read_manifest(&path, draft.as_deref(), expected.as_deref())?;
+                                    manifest_sha256 = Some(digest);
                                     match token {
                                         Some(review) => {
                                             Operation::ApplyToolBundle { bundle, review }
@@ -767,7 +905,14 @@ impl TerminalApp {
                         if apply {
                             message(Action::Applied(ticket, decode(result)))
                         } else {
-                            message(Action::Previewed(ticket, decode(result)))
+                            let review = decode::<Box<Review>>(result).and_then(|mut review| {
+                                if let Some(draft) = draft && review.host.home != draft.settings.home {
+                                    return Err(format!("SFTP home does not match the profile. The server reports {}. Check the home and review again.", review.host.home));
+                                }
+                                review.manifest_sha256 = manifest_sha256;
+                                Ok(review)
+                            });
+                            message(Action::Previewed(ticket, review))
                         }
                     },
                     rejected,
@@ -803,10 +948,12 @@ impl TerminalApp {
                     installer.status = Some(match result {
                         Ok(installation) => {
                             panel.tools = None;
-                            installer.path_setup = Some(path_repair::Setup::new(
-                                installation.bundle.clone(),
-                                installation.bundle_sha256,
-                            ));
+                            if installer.draft.is_none() {
+                                installer.path_setup = Some(path_repair::Setup::new(
+                                    installation.bundle.clone(),
+                                    installation.bundle_sha256,
+                                ));
+                            }
                             let changed =
                                 installation.changed || installation.launchers_created != 0;
                             if !installation.repaired_tools.is_empty() {
@@ -848,4 +995,43 @@ fn decode<T: serde::de::DeserializeOwned>(
 ) -> Result<T, String> {
     serde_json::from_value(value?)
         .map_err(|error| format!("Reading the tool bundle report: {error}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stale_install_click_cannot_apply_a_new_plan() {
+        let review = || {
+            serde_json::from_value::<Review>(serde_json::json!({
+                "bundle": "portable", "host": {"architecture": "x86_64", "home": "/"},
+                "bin_directory": "/.local/bin", "path_status": "present",
+                "ready": true, "review": "plan", "tools": [], "current": {"conflict": false},
+                "bin_directory_plan": {}, "managed_directory_plan": {},
+                "bin_matches_active": true, "supports_atomic_replace": true
+            }))
+            .unwrap()
+        };
+        let mut first = review();
+        let ticket = first.ticket.clone();
+        assert_eq!(first.approved_token(&ticket), Some("plan"));
+        assert_eq!(review().approved_token(&ticket), None);
+        first.ready = false;
+        assert_eq!(first.approved_token(&ticket), None);
+    }
+
+    #[test]
+    fn same_parsed_manifest_with_new_bytes_requires_another_review() {
+        let dir = tempfile::tempdir().unwrap();
+        let manifest = dir.path().join("tools.json");
+        let bundle = builtin_tool_bundle("rg").unwrap();
+        let mut bytes = serde_json::to_vec(&bundle).unwrap();
+        std::fs::write(&manifest, &bytes).unwrap();
+        let (_, pin) = read_manifest(&manifest, None, None).unwrap();
+        assert!(read_manifest(&manifest, None, Some(&pin)).is_ok());
+        bytes.push(b' ');
+        std::fs::write(&manifest, bytes).unwrap();
+        assert!(read_manifest(&manifest, None, Some(&pin)).is_err());
+    }
 }

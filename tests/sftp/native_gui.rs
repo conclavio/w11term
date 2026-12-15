@@ -5386,6 +5386,47 @@ async fn native_command_reference_applies_reviewed_ssh_dotfiles() {
     server.abort();
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "rejects the wrong home and installs an unsaved SSH tool bundle on the original login"]
+async fn native_profile_reviews_ssh_tools_on_the_connected_account() {
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (Source::Ssh(ssh), remote, _, server) =
+        fixture_counting_accepts(false, 2, accepted.clone()).await
+    else {
+        unreachable!()
+    };
+    let state = tempfile::tempdir().unwrap();
+    let root = remote.path();
+    super::utilities::probe_response(root, "x86_64", "/", "/usr/bin:/.local/bin");
+    super::utilities::save_login_manifest(state.path(), 1);
+    let original = fs::read(state.path().join("rg")).unwrap();
+    fs::write(root.join("posix-rename-version"), "1").unwrap();
+    fs::write(root.join("keyboard-input.bin"), []).unwrap();
+    fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
+    drive_mixed_gui("ssh-tool-profile-review-ui.ps1", &ssh, state.path());
+
+    assert_eq!(accepted.load(Ordering::Relaxed), 1, "unexpected SSH login");
+    assert!(
+        fs::read(root.join("keyboard-input.bin"))
+            .unwrap()
+            .is_empty()
+    );
+    let store = root.join(".local/share/w11term/tools/portable");
+    let selector = fs::read_to_string(store.join("current")).unwrap();
+    let version = selector.lines().nth(1).unwrap();
+    let id = version.strip_prefix("versions/").unwrap();
+    assert!(id.len() == 64 && id.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    assert_eq!(fs::read(store.join(version).join("rg")).unwrap(), original);
+    assert_eq!(
+        fs::read_to_string(root.join(".local/bin/rg")).unwrap(),
+        "fixture-tool-symlink\n/.local/share/w11term/tools/portable/current/rg\n"
+    );
+    for file in [".bashrc", ".profile", ".zshrc", ".config/fish/config.fish"] {
+        assert!(!root.join(file).exists(), "installation changed {file}");
+    }
+    server.abort();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "reviews a pinned command on the active SSH pane and repairs its missing launcher"]
 async fn native_command_reference_installs_a_selected_catalog_tool() {
