@@ -152,8 +152,9 @@ fn native_triage_sample_follows_the_reviewed_report() {
     );
     let mut workers = String::from("09:00:00 UID PID %usr %system %guest %wait %CPU CPU Command\n");
     for cpu in 0..160 {
+        let (user, idle) = if cpu == 142 { (98, 0) } else { (1, 97) };
         cores.push_str(&format!(
-            "09:00:01 {cpu} 1.00 0.00 2.00 0.00 0.00 0.00 0.00 0.00 0.00 97.00\n"
+            "09:00:01 {cpu} {user}.00 0.00 2.00 0.00 0.00 0.00 0.00 0.00 0.00 {idle}.00\n"
         ));
         workers.push_str(&format!(
             "09:00:01 1000 {} 0.00 0.00 0.00 0.00 0.00 {cpu} worker-{cpu}\n",
@@ -209,6 +210,7 @@ fn native_triage_sample_follows_the_reviewed_report() {
             );
             assert!(evidence.contains("vmstat stderr excerpt\n1: missing counter"));
             assert!(evidence.contains("152: 09:00:01 150 1.00 0.00 2.00"));
+            assert!(evidence.contains("mpstat line 144: Peak busy time · 100.0% on CPU 142"));
             assert!(evidence.contains("161: 09:00:01 1000 4159"));
             assert!(!evidence.contains("[Some rows omitted]"));
             assert!(

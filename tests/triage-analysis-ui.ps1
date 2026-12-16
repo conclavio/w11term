@@ -106,6 +106,8 @@ try {
         $text.Length -lt $original.Length -and $text.Contains('[Some rows omitted]') -and
             (Find-Element 'Draft shortened to fit 16 KiB. Choose 64 KiB to include every captured nonblank row.') -and
             !$text.Contains('Choose 64 KiB') -and
+            $text.Contains("mpstat line 144: Peak busy time${dot}100.0% on CPU 142") -and
+            $text.Contains('144: 09:00:01 142 98.00') -and
             !$text.Contains($lateRow) -and $text.Contains('1: missing counter') -and
             (Read-AnalysisField $promptLabel) -ceq $promptText
     }

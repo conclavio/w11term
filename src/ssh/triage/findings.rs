@@ -201,7 +201,10 @@ impl Finding {
             return self.value.clone();
         };
         match m.metric {
-            Metric::DeviceBusy => format!("{:.1}%", m.amount),
+            Metric::DeviceBusy
+            | Metric::LogicalCpuBusy
+            | Metric::LogicalCpuIoWait
+            | Metric::LogicalCpuSteal => format!("{:.1}%", m.amount),
             Metric::DiskQueue => format!("{:.2}", m.amount),
             Metric::IoLatency => format!("{:.2} ms", m.amount),
             Metric::InterfaceTraffic => format!("{:.1} KiB/s RX + TX", m.amount),
@@ -277,6 +280,7 @@ pub(super) fn summarize(collection: &Collection) -> Vec<Finding> {
         }
         match sample.id.as_str() {
             "vmstat" => vmstat(sample, &mut summary),
+            "mpstat" => logical_cpus(sample, &mut summary),
             "free" => memory(sample, &mut summary),
             "iostat" => disk(sample, &mut summary),
             "sar-dev" => interfaces(sample, &mut summary),
@@ -443,7 +447,7 @@ fn rows(sample: &Sample, table: Table) -> Vec<Row<'_>> {
 
 fn peak<'a, 'text>(
     rows: &'a [Row<'text>],
-    metric: impl Fn(&Row<'text>) -> Option<f64>,
+    mut metric: impl FnMut(&Row<'text>) -> Option<f64>,
 ) -> Option<(&'a Row<'text>, f64)> {
     rows.iter()
         .filter_map(|row| Some((row, metric(row)?)))
@@ -736,6 +740,12 @@ impl<'a> InterfaceRows<'a> {
     }
 }
 
+const CPU_METRICS: [Metric; 3] = [
+    Metric::LogicalCpuBusy,
+    Metric::LogicalCpuIoWait,
+    Metric::LogicalCpuSteal,
+];
+
 pub(crate) struct CpuRows<'a>(Vec<Row<'a>>);
 
 impl<'a> CpuRows<'a> {
@@ -766,15 +776,51 @@ impl<'a> CpuRows<'a> {
     }
 
     pub fn peaks_by_cpu(&self) -> NamedPeaks<'a> {
-        named_peaks(
-            &self.0,
-            &[
-                Metric::LogicalCpuBusy,
-                Metric::LogicalCpuIoWait,
-                Metric::LogicalCpuSteal,
-            ],
-            cpu_value,
-        )
+        named_peaks(&self.0, &CPU_METRICS, cpu_value)
+    }
+}
+
+fn logical_cpus(sample: &Sample, summary: &mut Vec<Finding>) {
+    let rows = CpuRows::new(sample);
+    // Keep the summary independent of core count. Each peak may come from
+    // a different CPU and interval, so keep its own identity and evidence.
+    let mut incomplete = false;
+    for metric in CPU_METRICS {
+        let reading = peak(&rows.0, |row| {
+            let value = cpu_value(row, metric);
+            incomplete |= value.is_none();
+            value
+        });
+        if let Some((row, value)) = reading {
+            let cpu = row.cells[0];
+            add_measurement(
+                summary,
+                Resource::Cpu,
+                sample,
+                row.line,
+                format!("{value:.1}% on CPU {cpu}"),
+                Measurement::new(value, metric).on(cpu),
+            );
+        }
+    }
+    let mut coverage = Vec::new();
+    if sample.stdout.at_byte_limit || sample.status == SampleStatus::OutputLimit {
+        coverage.push("Output limit reached");
+    }
+    if rows.0.is_empty() {
+        coverage.push("No recognized logical CPU interval rows");
+    } else if incomplete {
+        coverage.push("Some logical CPU readings unavailable");
+    }
+    if !coverage.is_empty() {
+        add(
+            summary,
+            Resource::Cpu,
+            sample,
+            None,
+            "mpstat coverage",
+            coverage.join(" · "),
+        );
     }
 }
 
@@ -930,6 +976,80 @@ mod tests {
                 .iter()
                 .all(|finding| finding.value.contains("private-"))
         );
+    }
+
+    #[test]
+    fn mpstat_reports_independent_interval_peaks_with_exact_evidence() {
+        let findings = collect(vec![sample(
+            "mpstat",
+            concat!(
+                "11:11:12 AM CPU %usr %iowait %steal %idle\n",
+                "11:11:13 AM all 100 0 0 0\n",
+                "11:11:13 AM 002 90 2 1 7\n",
+                "11:11:13 AM 3 15 65 0 20\n",
+                "11:11:14 AM CPU %idle %steal %iowait\n",
+                "11:11:15 AM 2 40 20 1\n",
+                "Average: 3 0 95 0\n",
+            ),
+        )]);
+        assert_eq!(findings.len(), 3);
+        for (label, value, line, anonymous) in [
+            ("Peak busy time", "90.0% on CPU 2", 3, "90.0%"),
+            ("Peak I/O wait", "65.0% on CPU 3", 4, "65.0%"),
+            ("Peak steal time", "20.0% on CPU 2", 6, "20.0%"),
+        ] {
+            let result = finding(&findings, label);
+            assert!(result.resource == Resource::Cpu);
+            assert_eq!(result.sample_id, "mpstat");
+            assert_eq!(result.value, value);
+            assert_eq!(result.stdout_line, Some(line));
+            assert_eq!(result.anonymous_value(), anonymous);
+        }
+    }
+
+    #[test]
+    fn mpstat_distinguishes_missing_rows_partial_metrics_and_capped_output() {
+        let empty = collect(vec![sample(
+            "mpstat",
+            "12:00:00 CPU %idle %iowait %steal\n12:00:01 all 10 80 0\n",
+        )]);
+        assert_eq!(empty.len(), 1);
+        assert_eq!(
+            finding(&empty, "mpstat coverage").value,
+            "No recognized logical CPU interval rows"
+        );
+        let mut partial = sample(
+            "mpstat",
+            "12:00:00 CPU %idle %iowait\n12:00:01 0 80 5\n12:00:02 1 0 99",
+        );
+        partial.stdout.at_byte_limit = true;
+        partial.status = SampleStatus::OutputLimit;
+        let findings = collect(vec![partial]);
+        assert_eq!(findings.len(), 2);
+        assert_eq!(finding(&findings, "Peak I/O wait").value, "5.0% on CPU 0");
+        assert_eq!(
+            finding(&findings, "mpstat coverage").value,
+            "Output limit reached · Some logical CPU readings unavailable"
+        );
+    }
+
+    #[test]
+    fn mpstat_summary_deltas_require_the_same_cpu_and_host() {
+        let peaks = |id, idle| {
+            collect(vec![sample(
+                "mpstat",
+                &format!("12:00:00 CPU %idle %iowait %steal\n12:00:01 {id} {idle} 0 0\n"),
+            )])
+        };
+        let first = peaks("02", 60);
+        let after = peaks("2", 30);
+        let other = peaks("3", 20);
+        let first = finding(&first, "Peak busy time");
+        let after = finding(&after, "Peak busy time");
+        let other = finding(&other, "Peak busy time");
+        assert_eq!(after.change_from(first, true).as_deref(), Some("+30.0 pp"));
+        assert_eq!(after.change_from(first, false), None);
+        assert_eq!(other.change_from(first, true), None);
     }
 
     #[test]
