@@ -4912,6 +4912,10 @@ While a check runs, switch to another tab in the same window and open **Diagnost
 
 **Collect overlapping measurements.** For example, to compare CPU and process activity during the same slowdown, open **Run in scratchpad** on the first suggested check, then use the same icon on another shell block. You can also choose **Add check** and type a command. A selected block fills an empty row first. Remove any unwanted rows with the × beside each command.
 
+Use **Collect shell output** beside **New SSH scratchpad check** to gather commands you already ran in the source SSH shell. The picker shows the last 64 completed commands recorded through OSC 133, newest first. Select the readings you want and choose **Add to scratchpad**. They appear in shell order with numbered output and exit status. You can edit them, search them and compare any two. Adding them runs nothing and sends nothing.
+
+**Include command lines** is off each time the picker opens. Turn it on to include recorded arguments when available. The working directory metadata stays out of the copy. Check the output itself for sensitive values. A command already in the scratchpad cannot be imported twice. Removing its result makes the command available again while it remains in history. Imported text never becomes a runnable check.
+
 Use the library icon beside a check to **Choose a saved command**. Search by name or command text, then select a line to copy into that check. If the saved command changed in another window, review the updated list and choose again. **Back** keeps the draft as it was. **Undo replacement** restores the previous line until you edit the replacement.
 
 From an empty check with room for several results, tick up to three distinct saved commands. Search keeps your selections, even when it hides a row. Choose **Review** to fill the blank and add any remaining checks in selection order. If any selected name or command changed on disk, the whole selection resets and the draft stays intact.

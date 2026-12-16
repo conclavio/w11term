@@ -10,7 +10,9 @@ impl State {
         body: View,
         page: &PageState,
     ) -> View {
-        let bar = if let Some(review) = &self.draft {
+        let bar = if let Some(history) = &self.history {
+            history.view(id, ctx, &self.results)
+        } else if let Some(review) = &self.draft {
             review.view(id, ctx, page)
         } else if let Some(running) = &self.running {
             running.view(id, ctx)
@@ -55,7 +57,11 @@ impl State {
                         .background(Color::rgb(38, 42, 47))
                         .content(
                             ScrollViewer::new()
-                                .max_height(if self.draft.is_some() { 290.0 } else { 250.0 })
+                                .max_height(if self.draft.is_some() || self.history.is_some() {
+                                    290.0
+                                } else {
+                                    250.0
+                                })
                                 .content(StackPanel::new().max_width(900.0).children([bar])),
                         )
                 } else {
@@ -75,6 +81,7 @@ impl PageState {
     ) -> View {
         let turns = self.turns.len();
         let sequence = self.sequence;
+        let revision = self.scratchpad.revision.clone();
         let Some(source) = self.check_source().filter(|&s| {
             app.suggestion_source(Some(s))
                 .is_some_and(|(_, live)| !live.read_only.get())
@@ -87,6 +94,23 @@ impl PageState {
             .spacing(4.0)
             .children((
                 self.choices_button(id, ctx, source, idle),
+                title_tools::button("Collect shell output")
+                    .is_enabled(idle && !self.redaction_pending())
+                    .on_click(ctx.callback(move |_| {
+                        event(
+                            id,
+                            Edit::History(history::Action::Open(
+                                source,
+                                sequence,
+                                turns,
+                                revision.clone(),
+                            )),
+                        )
+                    }))
+                    .content(FontIcon::new().glyph("\u{e896}"))
+                    .tooltip_with(title_tools::below(
+                        "Collect completed commands from shell history into the scratchpad",
+                    )),
                 title_tools::button("New SSH scratchpad check")
                     .is_enabled(idle && !self.redaction_pending())
                     .on_click(ctx.callback(move |_| {

@@ -21,6 +21,7 @@ pub(super) struct Entry {
     // while a separate, editable copy is attached to a follow-up.
     staged: Staged,
     status: String,
+    capture_id: Option<u64>,
     pub(super) truncated: bool,
     // The exact bytes in the rendered header that came from the approved
     // command. Never parse commands from output or keep a second cleartext copy.
@@ -38,6 +39,43 @@ enum Staged {
 }
 
 impl Entry {
+    pub(super) fn capture(
+        entry: &wezterm_term::CompletedCommand,
+        include_lines: bool,
+        limit: usize,
+    ) -> Result<Self, &'static str> {
+        let prefix = if include_lines
+            && let Some(line) = entry.command.as_deref().filter(|s| !s.trim().is_empty())
+        {
+            format!("Command line (quoted)\n{}\n", visible(line))
+        } else {
+            String::new()
+        };
+        let small = "This output could not fit. Raise the input limit or omit command lines.";
+        let excerpt = command_history::analysis_excerpt_with_budget(
+            entry,
+            None,
+            limit.checked_sub(prefix.len()).ok_or(small)?,
+        )
+        .ok_or(small)?;
+        let status = command_history::command_status(entry);
+        let truncated = excerpt.has_gap();
+        let mut text = prefix;
+        text.push_str(&excerpt.text);
+        Ok(Self {
+            ticket: Arc::new(()),
+            label: format!("Shell output {} · {status}", entry.id),
+            text: text.replace('\n', "\r"),
+            included: true,
+            staged: Staged::No,
+            capture_id: Some(entry.id),
+            status,
+            truncated,
+            // A terminal can report arbitrary text as a command.
+            original: None,
+        })
+    }
+
     pub(super) fn can_append(&self) -> bool {
         self.staged == Staged::No
     }
@@ -131,6 +169,12 @@ fn bookends(text: &str, budget: usize) -> String {
 }
 
 impl Results {
+    pub(super) fn contains_capture(&self, id: u64) -> bool {
+        self.entries
+            .iter()
+            .any(|entry| entry.capture_id == Some(id))
+    }
+
     pub(super) fn is_full(&self) -> bool {
         self.entries.len() >= MAX_CHECKS
     }
@@ -166,6 +210,7 @@ impl Results {
             text,
             included: !check.partial,
             staged: Staged::No,
+            capture_id: None,
             status,
             truncated: check.stdout_truncated || check.stderr_truncated,
             original,
@@ -192,7 +237,9 @@ impl Results {
                 entry.original = None;
             }
         }
-        entry.label = Entry::label(&text, &entry.status);
+        if entry.capture_id.is_none() {
+            entry.label = Entry::label(&text, &entry.status);
+        }
         entry.text = text;
         true
     }

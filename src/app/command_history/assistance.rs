@@ -21,6 +21,14 @@ pub(in crate::app) struct Excerpt {
     pub(in crate::app) focus: Option<usize>,
 }
 
+impl Excerpt {
+    pub(in crate::app) fn has_gap(&self) -> bool {
+        // Every actual output row has a number, including one that happens
+        // to contain the literal omission notice.
+        self.text.contains(GAP)
+    }
+}
+
 // Number hard breaks like the matching-line browser. Skip omitted content
 // without allocating a line index proportional to the size of the capture.
 fn rows_from(output: &str, start: usize) -> impl Iterator<Item = (usize, usize, &str)> {

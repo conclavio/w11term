@@ -143,3 +143,62 @@ async fn native_command_budget_stays_on_the_reviewed_capture() {
     assert!(fs::read(input).unwrap().is_empty());
     server.abort();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "collects two completed shell commands for one reviewed question over loopback SSH"]
+async fn native_collect_shell_history_for_a_first_question() {
+    let (Source::Ssh(ssh), remote, _, server) = fixture_connections(false, 1).await else {
+        unreachable!()
+    };
+    let root = remote.path();
+    fs::write(
+        root.join("copy-history.vt"),
+        concat!(
+            "\x1b[H\x1b[2J\x1b[3J\x1b]7;file:///srv/private-folder\x07",
+            "\x1b]133;C;cmdline_url=check-before%20--private-alpha\x07",
+            "baseline reading 412\x1b]133;D;7\x07\r\n",
+            "\x1b]133;C;cmdline_url=check-after%20--private-beta\x07",
+            "retry reading 208\x1b]133;D;0\x07\r\n",
+            "shell-history-ready\r\n",
+        ),
+    )
+    .unwrap();
+    let input = root.join("keyboard-input.bin");
+    fs::write(&input, []).unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let dir = state.path();
+    fs::write(
+        dir.join("profiles.json"),
+        json!({"profiles":{"palette-ssh":ssh}}).to_string(),
+    )
+    .unwrap();
+    drive_approved_reviews(
+        dir,
+        "collect-shell-history-ui.ps1",
+        ["Readings compared"],
+        |_, request| {
+            let messages = request["messages"].as_array().unwrap();
+            assert_eq!(messages.len(), 4);
+            assert_eq!(messages[1]["content"], "Reviewed pane excerpt");
+            assert_eq!(messages[2]["role"], "user");
+            let evidence = messages[2]["content"].as_str().unwrap();
+            assert!(evidence.contains("interactive shell history"));
+            let (before, after) = evidence.split_once("baseline reading [masked]").unwrap();
+            assert!(before.contains("exit 7"));
+            assert!(after.contains("exit 0") && after.contains("retry reading 208"));
+            assert_eq!(messages[3]["content"], "What changed on retry?");
+            let payload = request.to_string();
+            for omitted in [
+                "check-before",
+                "check-after",
+                "private-",
+                "reading 412",
+                "shell-history-ready",
+            ] {
+                assert!(!payload.contains(omitted), "{omitted}");
+            }
+        },
+    );
+    assert!(fs::read(input).unwrap().is_empty());
+    server.abort();
+}

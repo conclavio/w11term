@@ -1,0 +1,68 @@
+param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
+      [Parameter(Mandatory)][string]$State)
+. (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+. (Join-Path $PSScriptRoot 'support/analysis.ps1')
+$edit = [System.Windows.Automation.ControlType]::Edit
+$value = [System.Windows.Automation.ValuePattern]::Pattern
+$env:W11TERM_OPENROUTER_FIXTURE_PORT = [IO.File]::ReadAllText((Join-Path $State 'port'))
+$providerKey = 'sk-or-v1-w11term-fixture'
+$preview = 'OpenRouter request preview'
+$send = 'Send reviewed request'
+$app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh','--cols','120','--rows','30') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
+try {
+    $window = Wait-AnalysisWindow
+    $null = Wait-Until 'control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
+    $pane = (Sessions | Where-Object label -eq 'palette-ssh').id
+    Wait-Focus $pane
+    Wait-Text $pane 'shell-history-ready'
+    Run-Palette 'Explain visible pane with OpenRouter' -Enter
+    $null = Wait-Until 'the pane preview includes the unedited reading' {
+        (Read-AnalysisField $preview).Contains('baseline reading 412')
+    }
+    Set-Field $preview 'Reviewed pane excerpt'
+    Set-Field 'Question or context (optional)' 'What changed on retry?'
+    Set-MaskedKey
+    Click 'Save OpenRouter key'
+    $null = Wait-Until 'saved fixture key' { Find-Element 'OpenRouter API key saved' }
+    Set-Field 'OpenRouter model ID' 'fixture/model'
+
+    Click 'Collect shell output'
+    $null = Wait-Until 'empty selection cannot be added' {
+        $add = Find-Element 'Add to scratchpad' $button
+        $add -and !$add.Current.IsEnabled -and (Find-Element 'Cancel' $button)
+    }
+    foreach ($n in 1..2) {
+        (Wait-CheckBox "Collect shell command $n" Off).Toggle()
+        $null = Wait-CheckBox "Collect shell command $n" On
+    }
+    $null = Wait-CheckBox 'Include command lines' Off
+    Click 'Add to scratchpad'
+    $null = Wait-Until 'both results are local and no evidence is attached' {
+        (Find-Element 'View result' $button) -and (Find-Element '2 results') -and
+            !(Find-Element 'Scratchpad results' $edit) -and !(Find-Element $send $button)
+    }
+    foreach ($n in 1..2) {
+        $null = Wait-CheckBox "Include scratchpad result $n" On
+        Click "Edit scratchpad result $n"
+        $row = Read-AnalysisField "Scratchpad result $n"
+        $reading = if ($n -eq 1) { 'baseline reading 412' } else { 'retry reading 208' }
+        $status = if ($n -eq 1) { 'exit 7' } else { 'exit 0' }
+        if (!$row.Contains($reading) -or !$row.Contains($status) -or
+            $row -match 'private-|check-before|check-after|shell-history-ready' -or
+            (Find-Element "Review scratchpad check $n again" $button)) {
+            throw "Unexpected shell output or replay action for result $n"
+        }
+    }
+    Click 'Include scratchpad results'
+    $copy = Read-AnalysisField 'Scratchpad results'
+    Set-Field 'Scratchpad results' $copy.Replace('baseline reading 412', 'baseline reading [masked]')
+    Click 'Review OpenRouter request'
+    $null = Wait-Until 'review contains both readings with the edit applied' {
+        $labels = (Get-NativeTextLabels) -join ' '
+        $labels.Contains('baseline reading [masked]') -and $labels.Contains('retry reading 208') -and
+            (Find-Element $send $button)
+    }
+    [IO.File]::WriteAllText((Join-Path $State 'approved-0'), 'yes')
+    Click $send
+    $null = Wait-Until 'the provider received just the reviewed question' { Find-Element 'Readings compared' }
+} finally { Close-FixtureApp $app }

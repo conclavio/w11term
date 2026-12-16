@@ -1,0 +1,102 @@
+use super::*;
+
+fn origin() -> clipboard_paste::Origin {
+    clipboard_paste::Origin {
+        pane: 5,
+        group: 2,
+        connection: 7,
+    }
+}
+
+fn command(id: u64, text: &str) -> Arc<CompletedCommand> {
+    Arc::new(CompletedCommand {
+        id,
+        start_token: None,
+        finished_at: std::time::Instant::now(),
+        timing: Default::default(),
+        command: Some("df --private-option".into()),
+        reported_directory: Some("/private/folder".into()),
+        exit_code: Some(7),
+        output: Ok(text.into()),
+    })
+}
+
+#[test]
+fn collect_in_shell_order_without_importing_arguments_or_runnable_commands() {
+    let mut pad = State::default();
+    let mut history = Captures::from([command(1, "first"), command(2, "second")]);
+    let mut picker = Picker::new(origin(), &pad, &history);
+    for i in [0, 1, 0] {
+        picker.select(&pad.results, i, true);
+    }
+    history.push_back(command(3, "later"));
+    let items = picker.collect(&pad, origin(), &history, 16384).unwrap();
+    assert_eq!(items.len(), 2);
+    assert!(items[0].text.contains("1: first"));
+    assert!(items[1].text.contains("1: second"));
+    for item in &items {
+        assert!(!item.text.contains("private") && item.text.contains("exit 7"));
+        assert!(item.command().is_none() && !item.can_recheck());
+    }
+    pad.results.entries.extend(items);
+    let edited = pad.results.entries[0].ticket.clone();
+    pad.results
+        .edit(&edited, "Command · df\rexit 0\rstdout\rrewritten".into());
+    assert!(pad.results.entries[0].command().is_none());
+    assert!(!pad.results.entries[0].label.contains("df"));
+    assert!(picker.collect(&pad, origin(), &history, 16384).is_err());
+    let mut again = Picker::new(origin(), &pad, &history);
+    again.select(&pad.results, 1, true);
+    assert!(again.selected.is_empty());
+}
+
+#[test]
+fn reject_the_whole_group_if_a_command_or_a_connection_was_replaced() {
+    let mut pad = State::default();
+    let mut history = Captures::from([command(1, "first"), command(2, "second")]);
+    let mut picker = Picker::new(origin(), &pad, &history);
+    picker.select(&pad.results, 0, true);
+    picker.select(&pad.results, 1, true);
+    for stale in [
+        clipboard_paste::Origin {
+            group: 9,
+            ..origin()
+        },
+        clipboard_paste::Origin {
+            pane: 9,
+            ..origin()
+        },
+        clipboard_paste::Origin {
+            connection: 9,
+            ..origin()
+        },
+    ] {
+        assert!(picker.collect(&pad, stale, &history, 16384).is_err());
+    }
+    let old = std::mem::replace(&mut history[1], command(2, "replaced"));
+    assert!(picker.collect(&pad, origin(), &history, 16384).is_err());
+    history[1] = old;
+    pad.changed_limit();
+    assert!(picker.collect(&pad, origin(), &history, 16384).is_err());
+    assert!(pad.results.entries.is_empty());
+}
+
+#[test]
+fn opt_in_includes_a_quoted_command_and_honors_the_same_capture_budget() {
+    let pad = State::default();
+    let history = Captures::from([command(1, ""), command(2, &"value\n".repeat(9000))]);
+    let mut picker = Picker::new(origin(), &pad, &history);
+    picker.select(&pad.results, 0, true);
+    picker.select(&pad.results, 1, true);
+    picker.include_lines = true;
+    let items = picker.collect(&pad, origin(), &history, 16384).unwrap();
+    assert!(items[0].text.contains("No visible output") && !items[0].truncated);
+    assert!(items[1].text.contains("output omitted") && items[1].truncated);
+    for item in items {
+        assert!(
+            item.text.contains("df --private-option") && !item.text.contains("/private/folder")
+        );
+        assert!(item.text.len() <= 16384);
+        assert!(item.command().is_none());
+    }
+}

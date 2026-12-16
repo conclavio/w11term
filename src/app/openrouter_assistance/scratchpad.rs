@@ -11,6 +11,7 @@ mod alternative;
 mod choices;
 mod comparison;
 mod finder;
+mod history;
 #[cfg(test)]
 mod initial;
 mod progress;
@@ -31,6 +32,7 @@ pub(super) struct State {
     origin: Option<Source>,
     results: results::Results,
     draft: Option<Draft>,
+    history: Option<history::Picker>,
     running: Option<progress::Running>,
     activity: Option<activity::Batch>,
     notice: Option<Notice>,
@@ -84,6 +86,7 @@ pub struct Completed {
 }
 
 pub enum Edit {
+    History(history::Action),
     Review(Arc<str>),
     Choose(Source, Arc<str>),
     ToggleChoice(Arc<()>, usize, bool),
@@ -180,7 +183,7 @@ impl State {
     }
 
     pub(super) fn busy(&self) -> bool {
-        self.running.is_some() || self.draft.is_some()
+        self.running.is_some() || self.draft.is_some() || self.history.is_some()
     }
 
     pub(super) fn finish_attachment(&mut self, sent: bool) {
@@ -195,6 +198,7 @@ impl State {
     }
 
     pub(super) fn dismiss(&mut self) {
+        self.history = None;
         self.draft = None;
         self.notice = None;
         self.activity = None;
@@ -333,6 +337,9 @@ impl TerminalApp {
         }
         if page.pending.is_some() || page.needs_provider || page.direct.editing() {
             return;
+        }
+        if let Edit::History(action) = edit {
+            return self.history_action(id, action);
         }
         let source = page.check_source();
         if let Some(draft) = &page.scratchpad.draft {
