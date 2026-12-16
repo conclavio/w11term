@@ -289,7 +289,7 @@ impl ModelPicker {
         results.sort_by_key(|(rank, _)| *rank);
         let mut labels = Vec::with_capacity(results.len());
         let mut ids = Vec::with_capacity(results.len());
-        for (_, Model { id, name }) in results {
+        for (_, Model { id, name, .. }) in results {
             labels.push(if name.is_empty() {
                 id.clone()
             } else {
@@ -3576,6 +3576,11 @@ impl PageState {
                     ),
                 ),
             ]);
+            if review.web_server().is_none()
+                && let Some(description) = self.catalog_description(review.model())
+            {
+                fields.push(line("review-catalog", description));
+            }
             if let Some(preview) = billing::output_preview(review) {
                 fields.push(line("review-output-cost", preview));
             }
@@ -4326,6 +4331,7 @@ mod model_picker_tests {
         Model {
             id: id.into(),
             name: "Fixture".into(),
+            facts: Default::default(),
         }
     }
 
@@ -4336,10 +4342,12 @@ mod model_picker_tests {
             Model {
                 id: "beta/large".into(),
                 name: "Nightly Build".into(),
+                facts: Default::default(),
             },
             Model {
                 id: "beta/small".into(),
                 name: "Nightly Build".into(),
+                facts: Default::default(),
             },
         ]);
         let unfiltered = picker.ids.clone();

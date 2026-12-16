@@ -10,7 +10,7 @@ mod dates;
 mod reminder;
 pub use reminder::Notice;
 
-fn usd(nanos: u64) -> String {
+pub(super) fn usd(nanos: u64) -> String {
     usd_total(nanos.into())
 }
 

@@ -289,7 +289,7 @@ pub(super) fn finalize(
         // https://openrouter.ai/docs/guides/guides/usage-accounting
         // Account charge, not the upstream vendor's inference cost.
         Provider::OpenRouter => {
-            result.cost_usd_nanos = raw.cost.as_deref().and_then(|cost| nanos(cost.get()))
+            result.cost_usd_nanos = raw.cost.as_deref().and_then(|cost| nanos(cost, 0))
         }
         Provider::OpenAI => {
             let parts = if nonstandard {
@@ -319,9 +319,11 @@ pub(super) fn finalize(
 }
 
 // Input is already a validated JSON value. Accept only nonnegative numbers,
-// including exponential notation. Round once at the nanodollar boundary and
+// including exponential notation. Apply the decimal scale before rounding
+// (six places for a per-million price). Round once at the nanodollar boundary and
 // never turn a positive amount below our precision into a reported free call.
-fn nanos(raw: &str) -> Option<u64> {
+pub(super) fn nanos(value: &RawValue, scale: u8) -> Option<u64> {
+    let raw = value.get();
     if raw.len() > 64 || !raw.as_bytes().first()?.is_ascii_digit() {
         return None;
     }
@@ -335,7 +337,7 @@ fn nanos(raw: &str) -> Option<u64> {
     if digits.is_empty() {
         return Some(0);
     }
-    let shift = exponent.checked_add(9 - fraction.len() as i32)?;
+    let shift = exponent.checked_add(9 + i32::from(scale) - fraction.len() as i32)?;
     if shift >= 0 {
         return digits
             .parse::<u64>()

@@ -8,7 +8,53 @@ pub enum Change {
     Pick(Arc<[String]>, usize),
 }
 
+fn description(facts: openrouter::ModelFacts) -> Option<String> {
+    use billing::usd;
+    let mut items = Vec::new();
+    if let Some(tokens) = facts.context_tokens {
+        let mut digits = tokens.to_string();
+        for pos in (1..digits.len()).rev().skip(2).step_by(3) {
+            digits.insert(pos, ',');
+        }
+        items.push(format!("{digits} context tokens"));
+    }
+    let mut rates = Vec::new();
+    if let Some(input) = facts.input_per_million_nanos {
+        rates.push(format!("{} input", usd(input)));
+    }
+    if let Some(output) = facts.output_per_million_nanos {
+        rates.push(format!("{} output", usd(output)));
+    }
+    if !rates.is_empty() {
+        items.push(format!("{} per 1M tokens", rates.join(" / ")));
+    }
+    if let Some(request) = facts.request_nanos.filter(|&amount| amount > 0) {
+        items.push(format!("{} per request", usd(request)));
+    }
+    if items.is_empty() {
+        return None;
+    }
+    if facts.conditional && (!rates.is_empty() || facts.request_nanos.is_some_and(|n| n > 0)) {
+        items.push("Rates vary by condition".into());
+    }
+    Some(format!("OpenRouter catalog · {}", items.join(" · ")))
+}
+
 impl PageState {
+    pub(super) fn catalog_description(&self, id: &str) -> Option<String> {
+        if self.web_model.is_some() {
+            return None;
+        }
+        // Each editor owns its own catalog snapshot. A filtered list or
+        // manually typed ID must never show another model's rates.
+        let picker = match &self.opinion {
+            Some(panel) => panel.picker.as_ref()?,
+            None => self.model_picker.as_ref()?,
+        };
+        let model = picker.catalog.iter().find(|m| m.id == id.trim())?;
+        description(model.facts)
+    }
+
     /// Only a refresh for the active editor returns a model to fetch around.
     pub(super) fn catalog_change(
         &mut self,
@@ -151,12 +197,39 @@ impl PageState {
                     })
                 })),
         ));
+        if self.review.is_none()
+            && let Some(description) = self.catalog_description(model)
+        {
+            fields.push(line("model-facts", description));
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn model_facts_show_exact_context_and_distinguish_missing_rates_from_zero() {
+        let mut facts = openrouter::ModelFacts::default();
+        assert!(description(facts).is_none());
+        facts.context_tokens = Some(1_048_576);
+        facts.input_per_million_nanos = Some(0);
+        facts.request_nanos = Some(0);
+        assert_eq!(
+            description(facts).as_deref(),
+            Some("OpenRouter catalog · 1,048,576 context tokens · $0.00 input per 1M tokens")
+        );
+        facts.output_per_million_nanos = Some(120_000_000);
+        facts.request_nanos = Some(1);
+        facts.conditional = true;
+        assert_eq!(
+            description(facts).as_deref(),
+            Some(
+                "OpenRouter catalog · 1,048,576 context tokens · $0.00 input / $0.12 output per 1M tokens · $0.000000001 per request · Rates vary by condition"
+            )
+        );
+    }
 
     #[test]
     fn comparison_uses_the_cached_catalog_with_its_own_filter_and_approval() {
@@ -179,9 +252,19 @@ mod tests {
         let models = ["first/name", "other/name"].map(|id| Model {
             id: id.into(),
             name: "Demo".into(),
+            facts: openrouter::ModelFacts {
+                context_tokens: Some(if id == "first/name" { 8192 } else { 262144 }),
+                ..Default::default()
+            },
         });
         page.model_picker = Some(ModelPicker::new(models.to_vec()));
         page.catalog_change(None, Change::Filter("first".into()));
+        assert!(page.catalog_description("first").is_none());
+        assert!(
+            page.catalog_description(" first/name ")
+                .unwrap()
+                .contains("8,192 context tokens")
+        );
         page.opinion_action(opinion::Action::Open(0, 1));
         let panel = page.opinion.as_ref().unwrap();
         let owner = Some(panel.ticket.clone());
@@ -211,6 +294,11 @@ mod tests {
             Some("other/name")
         );
         assert_eq!(page.prefs.model, "first/name");
+        assert!(
+            page.catalog_description("other/name")
+                .unwrap()
+                .contains("262,144 context tokens")
+        );
         assert_eq!(page.model_picker.as_ref().unwrap().filter, "first");
         let close = page.opinion.as_ref().unwrap().ticket.clone();
         page.opinion_action(opinion::Action::Close(close));

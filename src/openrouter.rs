@@ -11,6 +11,8 @@ use std::{
 };
 use zeroize::Zeroizing;
 
+mod catalog;
+pub use catalog::ModelFacts;
 mod cost;
 pub use cost::{Estimate, EstimateIssue, Usage};
 pub mod ledger;
@@ -634,6 +636,9 @@ fn validate_model(model: &str) -> Result<()> {
 pub struct Model {
     pub id: String,
     pub name: String,
+    // Only parse catalog metadata for the OpenRouter endpoint.
+    #[serde(default, skip_deserializing)]
+    pub facts: ModelFacts,
 }
 
 pub struct ModelCatalog {
@@ -642,10 +647,14 @@ pub struct ModelCatalog {
 }
 
 #[derive(Deserialize)]
-struct CatalogModel {
+struct CatalogModel<'a> {
     id: String,
     name: String,
     architecture: Option<Architecture>,
+    #[serde(borrow)]
+    context_length: Option<&'a RawValue>,
+    #[serde(borrow)]
+    pricing: Option<&'a RawValue>,
 }
 
 #[derive(Deserialize)]
@@ -654,7 +663,7 @@ struct Architecture {
     output_modalities: Vec<String>,
 }
 
-impl CatalogModel {
+impl CatalogModel<'_> {
     fn supports_text(&self) -> bool {
         self.architecture.as_ref().is_none_or(|architecture| {
             architecture
@@ -721,7 +730,7 @@ impl<'de> Visitor<'de> for CatalogRows<'_> {
     }
 
     fn visit_seq<A: SeqAccess<'de>>(self, mut rows: A) -> Result<Self::Value, A::Error> {
-        let mut retained = BTreeMap::<String, String>::new();
+        let mut retained = BTreeMap::<String, (String, ModelFacts)>::new();
         let mut shortened = false;
         // Deserialize one row at a time and keep only the models the picker can display.
         while let Some(raw) = rows.next_element::<&'de RawValue>()? {
@@ -731,7 +740,7 @@ impl<'de> Visitor<'de> for CatalogRows<'_> {
                 };
                 model
             } else {
-                let row: CatalogModel =
+                let row: CatalogModel<'_> =
                     serde_json::from_str(raw.get()).map_err(serde::de::Error::custom)?;
                 if validate_model(&row.id).is_err() || !row.supports_text() {
                     continue;
@@ -739,6 +748,7 @@ impl<'de> Visitor<'de> for CatalogRows<'_> {
                 Model {
                     id: row.id,
                     name: row.name,
+                    facts: ModelFacts::parse(row.context_length, row.pricing),
                 }
             };
             if retained.contains_key(&model.id) {
@@ -757,11 +767,14 @@ impl<'de> Visitor<'de> for CatalogRows<'_> {
                 let evicted = largest.clone();
                 retained.remove(&evicted);
             }
-            retained.insert(model.id, model.name.chars().take(120).collect());
+            retained.insert(
+                model.id,
+                (model.name.chars().take(120).collect(), model.facts),
+            );
         }
         let models = retained
             .into_iter()
-            .map(|(id, name)| Model { id, name })
+            .map(|(id, (name, facts))| Model { id, name, facts })
             .collect();
         Ok(ModelCatalog { models, shortened })
     }

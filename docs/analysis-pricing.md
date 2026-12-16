@@ -30,6 +30,14 @@ If a metered direct OpenAI reply reports a different model ID, the heading ident
 
 If the provider supplies usage without visible answer text, check the message in the review. It identifies when the returned model determined the estimate or had no local rate, even if the reply stopped at the output limit.
 
+## Check a model before sending
+
+In OpenRouter settings, choose **Refresh model catalog**. Select a model or enter its exact ID. The same details follow that ID into the request review and the second opinion picker. A model outside the current filter can still show its details if its ID is in the loaded catalog.
+
+The [OpenRouter model catalog](https://openrouter.ai/docs/guides/overview/models) supplies the context window in tokens and base token prices. w11term displays rates in USD per million tokens, any nonzero request fee and a notice for conditional pricing. For instance, a longer prompt can change the rate. Unavailable values are omitted. An explicit zero rate applies only to that component.
+
+The catalog is a snapshot from your last refresh. A context window counts tokens, while the local input limit counts UTF-8 bytes. Neither the catalog rates nor the text size determine the recorded charge. Usage totals use the charge OpenRouter reports after the request.
+
 ## How much did caching change the estimate?
 
 For a priced direct OpenAI reply with cache reads or writes, look below the reply total. w11term compares the estimated input cost with the cost of the same prompt at the ordinary input rate for that request. Both sides use the same context tier.

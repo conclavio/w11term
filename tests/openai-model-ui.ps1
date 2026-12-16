@@ -33,6 +33,7 @@ function Review-DirectDraft {
     $null = Wait-Until 'review identifies the exact custom destination and model' {
         (Find-Element "Destination $base/chat/completions") -and (Find-Element 'Model gpt-4.1') -and
             ((Get-NativeTextLabels) -like 'OpenAI compatible*') -and (Find-Element $send $button) -and
+            !((Get-NativeTextLabels) -like 'OpenRouter catalog*') -and
             !((Get-NativeTextLabels) -like 'Estimated output at the reply limit*')
     }
 }
@@ -47,6 +48,14 @@ try {
     Set-MaskedKey 'OpenRouter API key' 'router-only-key'
     Click 'Save OpenRouter key'
     $null = Wait-Until 'router credential saved' { Find-Element 'OpenRouter API key saved' }
+    [IO.File]::WriteAllText((Join-Path $State 'catalog'), '')
+    Click 'Refresh model catalog'
+    $null = Wait-Until 'catalog loaded' { Find-Element 'Loaded 2 OpenRouter models' }
+    $facts = 'OpenRouter catalog*1,048,576 context tokens*$2.50 input / $10.00 output per 1M tokens*Rates vary by condition'
+    Set-Field 'OpenRouter model ID' 'fixture/router'
+    $null = Wait-Until 'catalog context and base pricing match the exact ID' { (Get-NativeTextLabels) -like $facts }
+    Set-Field 'OpenRouter model ID' 'fixture/other'
+    $null = Wait-Until 'missing rates do not inherit a previous price' { !((Get-NativeTextLabels) -like 'OpenRouter catalog*') }
     Set-Field 'OpenRouter model ID' 'fixture/router'
     Click 'Save OpenRouter settings'
     $null = Wait-Until 'router model saved' { Find-Element 'OpenRouter settings saved' }
@@ -56,7 +65,8 @@ try {
     Click 'Review OpenRouter request'
     $null = Wait-Until 'router review targets the loopback fixture' {
         (Find-Element "Destination http://127.0.0.1:$env:W11TERM_OPENROUTER_FIXTURE_PORT/api/v1/chat/completions") -and
-            (Find-Element 'Model fixture/router') -and (Find-Element $send $button)
+            (Find-Element 'Model fixture/router') -and (Find-Element $send $button) -and
+            @((Get-NativeTextLabels) -like $facts).Count -eq 1
     }
 
     Click 'Use OpenAI'

@@ -35,7 +35,11 @@ pub(crate) fn visible(raw: &RawValue) -> Option<Model> {
         return None;
     }
     let name = row.name.filter(|name| name != &row.id).unwrap_or_default();
-    Some(Model { id: row.id, name })
+    Some(Model {
+        id: row.id,
+        name,
+        facts: Default::default(),
+    })
 }
 
 pub fn models(
@@ -123,6 +127,20 @@ mod tests {
         );
         assert!(parse(br#"{"data":[]}"#, "").is_err());
         assert!(parse(br#"{"messages":[]}"#, "").is_err());
+    }
+
+    #[test]
+    fn account_catalogs_cannot_claim_openrouter_pricing_or_limits() {
+        let rows = parse(
+            br#"{"data":[{
+            "id":"vendor/model","context_length":1000000,
+            "pricing":{"prompt":"0","completion":"0"},
+            "facts":{"context_tokens":999999}
+        }]}"#,
+            "",
+        )
+        .unwrap();
+        assert_eq!(rows.models[0].facts, Default::default());
     }
 
     #[test]

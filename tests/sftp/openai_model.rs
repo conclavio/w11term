@@ -12,7 +12,7 @@ fn native_openai_model_requires_its_own_credential_and_review() {
         listener.local_addr().unwrap().port().to_string(),
     )
     .unwrap();
-    let service = std::thread::spawn(move || serve_once(listener, &root));
+    let service = std::thread::spawn(move || serve_catalog_and_request(listener, &root));
     super::super::drive_gui("openai-model-ui.ps1", dir.path());
     // Both providers point at this listener. Count pending connections after
     // the GUI exits, including any fallback after forgetting the direct key.
@@ -23,27 +23,47 @@ fn native_openai_model_requires_its_own_credential_and_review() {
     );
 }
 
-fn serve_once(listener: TcpListener, root: &Path) -> TcpListener {
-    listener.set_nonblocking(true).unwrap();
+fn accept_request(listener: &TcpListener) -> TcpStream {
     let deadline = std::time::Instant::now() + Duration::from_secs(90);
-    let mut client = loop {
+    let client = loop {
         match listener.accept() {
             Ok((client, _)) => break client,
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                 assert!(
                     std::time::Instant::now() < deadline,
-                    "missing direct request"
+                    "missing model fixture request"
                 );
                 std::thread::sleep(Duration::from_millis(25));
             }
             Err(e) => panic!("{e}"),
         }
     };
-    assert!(root.join("approved").is_file(), "contact before review");
     client.set_nonblocking(false).unwrap();
     client
         .set_read_timeout(Some(Duration::from_secs(5)))
         .unwrap();
+    client
+}
+
+fn serve_catalog_and_request(listener: TcpListener, root: &Path) -> TcpListener {
+    listener.set_nonblocking(true).unwrap();
+    let mut catalog = accept_request(&listener);
+    assert!(
+        root.join("catalog").is_file(),
+        "catalog fetched before refresh"
+    );
+    let (method, headers, body) = receive(&mut catalog);
+    assert_eq!(method, "GET /api/v1/models HTTP/1.1");
+    assert!(!headers.contains("authorization:") && body.is_empty());
+    let data = json!({"data":[
+        {"id":"fixture/router","name":"Lab","context_length":1048576,
+         "pricing":{"prompt":"2.5e-6","completion":"0.00001","overrides":[{"min_prompt_tokens":200000}]}},
+        {"id":"fixture/other","name":"Other"}
+    ]}).to_string();
+    write!(catalog, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{data}", data.len()).unwrap();
+    drop(catalog);
+    let mut client = accept_request(&listener);
+    assert!(root.join("approved").is_file(), "contact before review");
     let (method, headers, body) = receive(&mut client);
     assert_eq!(method, "POST /v1/chat/completions HTTP/1.1");
     assert!(headers.contains("authorization: bearer direct-only-key\r\n"));
