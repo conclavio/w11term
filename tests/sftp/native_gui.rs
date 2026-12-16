@@ -11602,9 +11602,14 @@ async fn native_ssh_log_cli_captures_without_opening_the_sidebar() {
             "pinned-service-output",
             "2026-11-01T08:55:00+0000 recent boot-scoped service event\n",
         ),
+        ("journal-services-trace", ""),
+        (
+            "journal-services-output",
+            "{\"_SYSTEMD_UNIT\":\"worker@demo.service\"}\n",
+        ),
         (
             "services-output",
-            "w11term-systemd-services-v1\nloaded\nworker@demo.service loaded active running Demo worker\ninstalled\nworker@demo.service enabled enabled\nend\n",
+            "w11term-systemd-services-v1\nloaded\nworker@next.service loaded active running Replacement worker\ninstalled\nworker@next.service enabled enabled\nend\n",
         ),
         ("pty-trace", ""),
         ("system-journal-mode", "ok"),
@@ -11632,9 +11637,11 @@ async fn native_ssh_log_cli_captures_without_opening_the_sidebar() {
     assert!(invocations.lines().all(|channel| channel != shell.trim()));
     let journal = fs::read_to_string(root.join("system-journal-trace")).unwrap();
     let ranges = fs::read_to_string(root.join("log-history-trace")).unwrap();
+    let scans = fs::read_to_string(root.join("journal-services-trace")).unwrap();
     assert_eq!(journal.lines().count(), 1);
     assert_eq!(ranges.lines().count(), 10);
-    for line in journal.lines().chain(ranges.lines()) {
+    assert_eq!(scans.lines().count(), 2);
+    for line in journal.lines().chain(ranges.lines()).chain(scans.lines()) {
         let (channel, _) = line.split_once(' ').unwrap();
         assert_ne!(channel, shell.trim());
     }
