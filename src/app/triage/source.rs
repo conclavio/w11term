@@ -48,6 +48,12 @@ pub(super) struct Selection {
 }
 
 #[derive(Clone)]
+pub(crate) struct VisibleLines {
+    owner: Weak<[usize]>,
+    focus: Focus,
+}
+
+#[derive(Clone)]
 pub struct Step {
     owner: Weak<[usize]>,
     from: Focus,
@@ -96,6 +102,35 @@ impl Selection {
         pages[stream].reveal(self.starts[self.focus.number() - 1]);
     }
 
+    fn numbered<'a>(&'a self, text: &'a str) -> impl Iterator<Item = (usize, String, bool)> + 'a {
+        self.rows(text).map(|(line, preview)| {
+            let shortened = matches!(preview, Cow::Owned(_));
+            let row = display_output(&preview).replace('\r', "\\r");
+            (line, format!("{line}: {row}"), shortened)
+        })
+    }
+
+    fn visible_lines(&self) -> Option<VisibleLines> {
+        self.search.as_ref()?;
+        Some(VisibleLines {
+            owner: Arc::downgrade(&self.starts),
+            focus: self.focus,
+        })
+    }
+
+    fn quote(&self, target: &VisibleLines, text: &str) -> Option<String> {
+        let current = self.visible_lines()?;
+        if target.focus != current.focus || !target.owner.ptr_eq(&current.owner) {
+            return None;
+        }
+        let mut rows = String::new();
+        for (_, label, _) in self.numbered(text) {
+            rows.push_str(&label);
+            rows.push('\n');
+        }
+        Some(rows)
+    }
+
     fn step(&self, next: bool) -> Step {
         Step {
             owner: Arc::downgrade(&self.starts),
@@ -123,6 +158,34 @@ impl Selection {
 }
 
 impl Panel {
+    pub(in crate::app) fn visible_lines(&self) -> Option<VisibleLines> {
+        self.report_selection()?;
+        self.source.as_ref()?.visible_lines()
+    }
+
+    pub(in crate::app) fn quote_visible_lines(&self, target: &VisibleLines) -> Option<String> {
+        let (report, index, _) = self.report_selection()?;
+        let sample = report.collection.samples.get(index)?;
+        let (stream, output) = match target.focus {
+            Focus::Stdout(_) => ("stdout", &sample.stdout),
+            Focus::Stderr(_) => ("stderr", &sample.stderr),
+            Focus::Finding(_) => return None,
+        };
+        let rows = self.source.as_ref()?.quote(target, &output.text)?;
+        let warning = if output.at_byte_limit {
+            "[Capture byte limit reached]\n"
+        } else {
+            ""
+        };
+        Some(format!(
+            "Linux performance sample · {} · {}\nVisible rows around {} · An ellipsis can indicate omitted text\n\n{} {stream} excerpt\n{warning}{rows}",
+            sample.id,
+            status_label(sample.status),
+            target.focus.label(),
+            sample.id
+        ))
+    }
+
     pub(super) fn focus_line(&mut self, focus: Option<Focus>) {
         self.source = focus.and_then(|focus| {
             let Content::Report { report, .. } = self.content.as_ref()? else {
@@ -206,12 +269,10 @@ pub(super) fn view(
     };
     let mut shortened = false;
     let rows: Vec<_> = selection
-        .rows(text)
-        .map(|(line, preview)| {
+        .numbered(text)
+        .map(|(line, label, clipped)| {
             let active = line == number;
-            shortened |= matches!(preview, Cow::Owned(_));
-            let row = display_output(&preview).replace('\r', "\\r");
-            let label = format!("{line}: {row}");
+            shortened |= clipped;
             let content = TextBlock::new()
                 .text(label)
                 .text_wrapping(TextWrapping::Wrap)
@@ -294,6 +355,27 @@ mod tests {
             assert!(part.contains("aβc") && part.chars().count() <= log_text::DISPLAY_COLUMNS + 2);
         }
         assert_eq!(preview("short", Some(3)), "short");
+    }
+
+    #[test]
+    fn quote_freezes_visible_lines_and_rejects_other_positions_and_reopened_sources() {
+        let text = format!(
+            "outside\r\none\r\n\n界\r\u{1b}\u{202e}\nfour\n{}\nsecret\n",
+            "α".repeat(5000)
+        );
+        let mut source = Selection::new(&text, Focus::Stderr(4)).unwrap();
+        assert!(source.visible_lines().is_none());
+        source.search = Some(Box::default());
+        let target = source.visible_lines().unwrap();
+        let quote = source.quote(&target, &text).unwrap();
+        assert!(quote.starts_with("2: one\n3: \n4: 界\\r\\u{1b}\\u{202e}\n5: four\n6: α"));
+        assert!(quote.ends_with("…\n") && quote.lines().count() == 5);
+        assert!(!quote.contains("outside") && !quote.contains("secret"));
+        assert!(source.apply(&source.step(true)));
+        assert!(source.quote(&target, &text).is_none());
+        let mut reopened = Selection::new(&text, Focus::Stderr(4)).unwrap();
+        reopened.search = Some(Box::default());
+        assert!(reopened.quote(&target, &text).is_none());
     }
 
     #[test]

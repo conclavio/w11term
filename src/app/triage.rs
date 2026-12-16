@@ -25,6 +25,7 @@ mod source;
 mod trace;
 use flame_graph::Connection;
 pub(super) use source::Focus;
+pub(crate) use source::VisibleLines;
 
 pub enum Action {
     Open,

@@ -173,6 +173,43 @@ try {
     $null = Wait-Until 'removing the excerpt restores both attachment actions' {
         (Find-Element $quote $button) -and (Find-Element $attach $button)
     }
+    Click 'Review follow-up'
+    $null = Wait-Until 'follow-up ready before adding source lines' { Find-Element 'Send reviewed request' $button }
+    Set-Field $search 'WORKER-155'
+    $hit = "1 of 1${dot}pidstat${dot}stdout line 157"
+    $null = Wait-Until 'middle of the process list selected' { Find-Element $hit }
+    Click 'Inspect triage match'
+    $visible = 'Attach visible triage lines to follow-up'
+    $null = Wait-Until 'source view offers the visible lines instead of the entire sample' {
+        (Find-Element "pidstat${dot}stdout line 157") -and (Find-Element $visible $button) -and
+            !(Find-Element $attach $button)
+    }
+    Click $visible
+    $expected = 153..157 | ForEach-Object {
+        "$($_ + 2): 09:00:01 1000 $(4000 + $_) 0.00 0.00 0.00 0.00 0.00 $_ worker-$_"
+    }
+    $null = Wait-Until 'only the five original numbered lines are staged and approval is cleared' {
+        $text = Get-Draft
+        $lines = $text -split '[\r\n]+' | Where-Object { $_ -match '^\d+: ' }
+        $text -and $text.Contains('pidstat stdout excerpt') -and ($lines -join '|') -ceq ($expected -join '|') -and
+            !$text.Contains('WORKER-155') -and $text -notmatch 'worker-152|worker-158|stderr excerpt|missing counter|vmstat|mpstat' -and
+            !(Find-Element 'Send reviewed request' $button) -and !(Find-Element $visible $button) -and
+            (Read-AnalysisField 'Ask a follow-up') -ceq 'What changed?'
+    }
+    $staged = Get-Draft
+    Click 'Next source line'
+    $null = Wait-Until 'stepping to the next source line leaves the staged lines frozen' {
+        (Find-Element "pidstat${dot}stdout line 158") -and (Get-Draft) -ceq $staged
+    }
+    Click 'Back to triage search'
+    $null = Wait-Until 'returning restores the original match and preserves the staged lines' {
+        (Find-Element $hit) -and (Get-Draft) -ceq $staged
+    }
+    if ((Read-AnalysisField $search) -cne 'WORKER-155') { throw 'Lost the original process query' }
+    Click 'Remove triage sample'
+    $null = Wait-Until 'removing the visible lines restores both attachment actions' {
+        (Find-Element $quote $button) -and (Find-Element $attach $button)
+    }
     Click 'Close triage search'
     Click 'Review follow-up'
     $null = Wait-Until 'follow-up without an attachment ready' { Find-Element 'Send reviewed request' $button }

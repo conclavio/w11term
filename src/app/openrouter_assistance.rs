@@ -101,7 +101,7 @@ pub enum Section {
 pub enum Action {
     ShowReport(TabId, u64, usize),
     InspectCitation(citations::Target),
-    AttachSample(performance::SampleTarget),
+    AttachSample(performance::SampleTarget, Option<triage::VisibleLines>),
     AttachTriageMatch(performance::MatchTarget),
     AttachInterval(health_interval::Target),
     RestoreInterval(health_interval::Target),
@@ -1577,8 +1577,8 @@ impl TerminalApp {
                 self.attach_health_interval(*target);
                 return;
             }
-            Action::AttachSample(target) => {
-                self.attach_triage_sample(*target);
+            Action::AttachSample(target, lines) => {
+                self.attach_triage_sample(*target, lines.as_ref());
                 return;
             }
             Action::AttachTriageMatch(target) => {

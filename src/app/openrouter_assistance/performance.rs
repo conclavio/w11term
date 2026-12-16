@@ -246,9 +246,16 @@ impl TerminalApp {
         // Before the first send the report itself is already in the draft.
         // Only a fresh reading can add evidence at this point.
         let attach = if target.turns > 0 {
-            let label = "Attach triage sample to follow-up";
+            let lines = self.triage.visible_lines();
+            let label = if lines.is_some() {
+                "Attach visible triage lines to follow-up"
+            } else {
+                "Attach triage sample to follow-up"
+            };
             title_tools::button(label)
-                .on_click(ctx.callback(move |_| message(Action::AttachSample(target))))
+                .on_click(
+                    ctx.callback(move |_| message(Action::AttachSample(target, lines.clone()))),
+                )
                 .content(FontIcon::new().glyph("\u{e723}"))
                 .tooltip_with(title_tools::below(label))
         } else {
@@ -290,14 +297,27 @@ impl TerminalApp {
         Some((report, source, command))
     }
 
-    pub(super) fn attach_triage_sample(&mut self, target: SampleTarget) {
+    pub(super) fn attach_triage_sample(
+        &mut self,
+        target: SampleTarget,
+        lines: Option<&triage::VisibleLines>,
+    ) {
         let Some((_, report)) = self
             .selected_triage_sample()
             .filter(|(current, _)| current.turns > 0 && *current == target)
         else {
             return;
         };
-        let Some(triage_sample) = excerpt(report, target.sample, target.line, target.limit) else {
+        // An old click must never substitute a whole sample for a small quote.
+        // Leave an oversized quote intact for the normal input limit review.
+        let quote = match lines {
+            Some(lines) => self.triage.quote_visible_lines(lines),
+            None if self.triage.visible_lines().is_none() => {
+                excerpt(report, target.sample, target.line, target.limit)
+            }
+            None => None,
+        };
+        let Some(triage_sample) = quote else {
             return;
         };
         if let Some(page) = self.openrouter_page(target.tab) {
