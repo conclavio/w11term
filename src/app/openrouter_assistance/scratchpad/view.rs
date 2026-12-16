@@ -295,10 +295,44 @@ impl PageState {
                 anchor.children((StackPanel::new().spacing(6.0).keyed_children(row),)),
             ));
         }
-        if self.can_attach() {
+        if let Some(preview) = &pad.comparison {
+            parts.push(KeyedView::new(
+                "comparison",
+                preview.view(self, id, ctx, idle),
+            ));
+        } else if self.can_attach() {
             let version = pad.revision.clone();
             let (caption, excerpt) = pad.summary(self.input_limit.bytes());
-            parts.push(line("size", caption));
+            let compare = pad.revision.clone();
+            parts.push(KeyedView::new(
+                "size",
+                Grid::new()
+                    .columns([GridLength::STAR, GridLength::Auto])
+                    .column_spacing(8.0)
+                    .children((
+                        TextBlock::new()
+                            .text(caption)
+                            .text_wrapping(TextWrapping::Wrap)
+                            .vertical_alignment(VerticalAlignment::Center),
+                        if pad.results.pair().is_some() {
+                            Button::new()
+                                .grid_column(1)
+                                .automation_name("Compare selected results")
+                                .is_enabled(idle)
+                                .on_click(
+                                    ctx.callback(move |_| {
+                                        event(id, Edit::Compare(compare.clone()))
+                                    }),
+                                )
+                                .content("Compare")
+                                .tooltip_with(title_tools::below(
+                                    "Compare the two selected results locally",
+                                ))
+                        } else {
+                            View::empty()
+                        },
+                    )),
+            ));
             if let Some(excerpt) = excerpt {
                 let label = if excerpt {
                     "Include excerpts"

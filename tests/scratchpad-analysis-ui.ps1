@@ -28,11 +28,11 @@ function Open-RunReview([int]$Index, [string]$Expected) {
     }
 }
 
-function Read-ScratchpadMatch {
+function Read-ScratchpadPreview([string]$AutomationId = 'scratchpad-match-preview') {
     try {
         $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
         $id = [System.Windows.Automation.PropertyCondition]::new(
-            [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'scratchpad-match-preview')
+            [System.Windows.Automation.AutomationElement]::AutomationIdProperty, $AutomationId)
         $item = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $id)
         if ($item) { return ($item.Current.Name -replace '\r\n?', "`n").TrimEnd() }
     } catch {
@@ -260,11 +260,11 @@ try {
     Click 'Find in scratchpad result 2'
     Set-Field 'Find in scratchpad output' 'needle'
     $null = Wait-Until 'the first match is selected' {
-        (Read-ScratchpadMatch).Contains('6: needle-first')
+        (Read-ScratchpadPreview).Contains('6: needle-first')
     }
     Click 'Next scratchpad match'
     $second = Wait-Until 'the second match keeps exactly two rows on both sides' {
-        $text = Read-ScratchpadMatch
+        $text = Read-ScratchpadPreview
         if ($text.Contains('[Earlier text omitted]') -and $text.Contains('[Later text omitted]') -and
             $text.Contains('11: second-before-two') -and $text.Contains('12: second-before-one') -and
             $text.Contains('13: NEEDLE-second') -and $text.Contains('14: second-after-one') -and
@@ -272,11 +272,11 @@ try {
     }
     Click 'Previous scratchpad match'
     $null = Wait-Until 'the previous match restores the first preview' {
-        (Read-ScratchpadMatch).Contains('6: needle-first')
+        (Read-ScratchpadPreview).Contains('6: needle-first')
     }
     Click 'Next scratchpad match'
     $null = Wait-Until 'the second preview is ready to attach' {
-        (Read-ScratchpadMatch) -ceq $second -and !(Find-Element 'Scratchpad results' $edit)
+        (Read-ScratchpadPreview) -ceq $second -and !(Find-Element 'Scratchpad results' $edit)
     }
     Click 'Attach match'
     $null = Wait-Until 'only the preview is staged and the question and full result survive' {
@@ -341,6 +341,46 @@ try {
             (Read-AnalysisField 'Scratchpad result 4') -ceq $result
     }
     if (Find-Element $fourth $button) { throw 'Restoring edited text resurrected the repeat shortcut' }
+
+    # Compare two edited disk checks, omitting shared rows and the original output.
+    $compare = 'Compare selected results'
+    foreach ($n in 1,2,4) { $null = Wait-CheckBox "Include scratchpad result $n" On }
+    if (Find-Element $compare $button) { throw 'Three checked results are ambiguous' }
+    (Wait-CheckBox 'Include scratchpad result 1' On).Toggle()
+    $null = Wait-CheckBox 'Include scratchpad result 1' Off
+    $before = @(
+        ('Command ' + [char]0xb7 + ' df -h'), 'exit 7', 'stdout', 'Filesystem Size Used Avail Use% Mounted on',
+        '/dev/vda1 100G 41G 59G 41% /', 'tmpfs 8G 0 8G 0% /run', 'stderr', 'private-shared-warning'
+    ) -join "`r"
+    $after = $before.Replace('41G 59G 41%', '87G 13G 87%')
+    Set-Field 'Scratchpad result 4' $after
+    Click 'Edit scratchpad result 2'
+    Set-Field 'Scratchpad result 2' ($before.Replace('41G 59G 41%', '31G 69G 31%'))
+    Click $compare
+    $null = Wait-Until 'an initial comparison is available' {
+        (Read-ScratchpadPreview 'scratchpad-differences').Contains('31G 69G 31%') -and
+            (Find-Element 'Attach differences' $button)
+    }
+    Set-Field 'Scratchpad result 2' $before
+    $null = Wait-Until 'editing a selected result retires the old comparison and attachment action' {
+        !(Find-Element 'Attach differences' $button) -and !(Read-ScratchpadPreview 'scratchpad-differences')
+    }
+    Click $compare
+    $diff = Wait-Until 'the review contains only the changed disk row from each edited result' {
+        $text = Read-ScratchpadPreview 'scratchpad-differences'
+        if ($text.Contains('- result 2') -and $text.Contains('+ result 4') -and
+            $text.Contains('- 5: /dev/vda1 100G 41G 59G 41% /') -and
+            $text.Contains('+ 5: /dev/vda1 100G 87G 13G 87% /') -and
+            $text -notmatch 'tmpfs|Filesystem Size|private|disk-warning|uptime|needle|31G 69G' -and
+            !(Find-Element 'Scratchpad results' $edit) -and !(Find-Element $send $button)) { $text }
+    }
+    Click 'Attach differences'
+    $null = Wait-Until 'only the reviewed differences are staged, preserving the follow-up' {
+        ((Read-AnalysisField 'Scratchpad results') -replace '\r\n?', "`n") -ceq $diff -and
+            (Read-AnalysisField 'Ask a follow-up') -ceq 'Keep this question' -and !(Find-Element $send $button)
+    }
+    foreach ($n in 2,4) { $null = Wait-CheckBox "Include scratchpad result $n" On }
+    foreach ($n in 1,3) { $null = Wait-CheckBox "Include scratchpad result $n" Off }
 } catch {
     throw "$_ $script:diagnostic"
 } finally {

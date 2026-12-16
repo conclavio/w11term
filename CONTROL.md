@@ -4904,6 +4904,10 @@ To sample again, choose **View and edit** and the circular arrow on the result. 
 
 You can edit the captured output and keep the repeat action. Removing or changing the command in the result permanently removes that action, even if you paste the text back. Use **New SSH scratchpad check** to start a fresh review instead.
 
+To compare two runs, check just those two results and choose **Compare**. For example, run `df -h` before and after freeing disk space. The preview compares your edited copies in scratchpad order. A minus sign marks a line from the earlier result, a plus sign marks a line from the later one, and each line number refers to that result. Editing or changing the selection closes the comparison. Choose **Attach differences** to add exactly the displayed comparison to your follow-up. Review the attachment and question before sending.
+
+Comparison accepts up to 3 MiB and 200,000 line breaks per edited result. The preview marks partial captures, omitted lines and shortened lines. It shows up to 256 changed lines and 2,048 bytes of each line. When changed sections are too large to align individually, the preview warns that they can contain unchanged lines. Check the visible contents before sharing them.
+
 After a reply, w11term unchecks the results you included. New checks stay selected. You can check an earlier result again to reuse it. Edits and redactions made in the attachment apply only to that copy, so check the original before reusing it. Removing the attachment or canceling a request keeps your selection for another try.
 
 For a warning in the middle of a long sample, choose **View and edit** and the magnifying glass beside that result. Search matches literal text without regard to case. Use the arrows to move between occurrences. The preview numbers the lines in the current edit, shows up to two nearby lines on either side and marks omitted text. **Attach match** copies only that preview into the follow-up, even if other results are checked. The original result stays in the scratchpad. Review the excerpt and question before sending.

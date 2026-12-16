@@ -21,6 +21,7 @@ pub(super) struct Entry {
     // while a separate, editable copy is attached to a follow-up.
     staged: bool,
     status: String,
+    pub(super) truncated: bool,
     // The exact bytes in the rendered header that came from the approved
     // command. Never parse commands from output or keep a second cleartext copy.
     original: Option<std::ops::Range<usize>>,
@@ -138,6 +139,7 @@ impl Results {
             included: !check.partial,
             staged: false,
             status,
+            truncated: check.stdout_truncated || check.stderr_truncated,
             original,
         });
         Ok(())

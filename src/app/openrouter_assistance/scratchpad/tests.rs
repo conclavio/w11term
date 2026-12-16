@@ -258,6 +258,86 @@ fn run_requires_the_current_confirmation_command_and_capture_limit() {
 }
 
 #[test]
+fn compare_selected_stages_only_the_current_edited_changes_and_never_a_stale_preview() {
+    let mut page = page();
+    let first = capture(&mut page, SOURCE, "hidden original");
+    let ignored = capture(&mut page, SOURCE, "never selected");
+    let last = capture(&mut page, SOURCE, "later original");
+    let compare =
+        |p: &mut PageState| p.edit_scratchpad(Edit::Compare(p.scratchpad.revision.clone()));
+    compare(&mut page);
+    assert!(page.scratchpad.comparison.is_none());
+    page.edit_scratchpad(Edit::Select(ignored.clone(), false));
+    page.edit_scratchpad(Edit::Expand(first.clone()));
+    type_text(&mut page, &first, "common\rused 41%\rtmpfs");
+    page.edit_scratchpad(Edit::Expand(last.clone()));
+    type_text(&mut page, &last, "common\rused 87%\rtmpfs");
+    compare(&mut page);
+    let stale = page.scratchpad.revision.clone();
+    assert!(page.scratchpad.comparison.is_some());
+    type_text(&mut page, &last, "common\rused 95%\rtmpfs");
+    assert!(page.scratchpad.comparison.is_none());
+    compare(&mut page);
+    page.edit_scratchpad(Edit::AttachChanges(stale));
+    assert!(page.attachment.is_none());
+    page.question = "Which line changed?".into();
+    page.edit_scratchpad(Edit::AttachChanges(page.scratchpad.revision.clone()));
+    assert_eq!(page.question, "Which line changed?");
+    let staged = page.attachment.as_deref().unwrap();
+    for label in ["- result 1", "+ result 3", "- 2: used 41%", "+ 2: used 95%"] {
+        assert!(staged.contains(label), "{staged}");
+    }
+    for omitted in [
+        "original",
+        "uptime",
+        "87%",
+        "tmpfs",
+        "common",
+        "never selected",
+    ] {
+        assert!(!staged.contains(omitted));
+    }
+    assert!(page.scratchpad.comparison.is_none());
+    page.edit_scratchpad(Edit::Select(ignored, true));
+    page.scratchpad.finish_attachment(true);
+    assert_eq!(
+        page.scratchpad
+            .results
+            .entries
+            .iter()
+            .map(|e| e.included)
+            .collect::<Vec<_>>(),
+        [false, true, false]
+    );
+}
+
+#[test]
+fn comparison_uses_the_input_limit_and_marks_large_or_clipped_changes() {
+    let mut page = page();
+    let a = capture(&mut page, SOURCE, &("旧".repeat(900) + "\n").repeat(1100));
+    let b = capture(&mut page, SOURCE, &"small\n".repeat(1100));
+    page.input_limit = InputLimit::CHOICES[0];
+    page.edit_scratchpad(Edit::Compare(page.scratchpad.revision.clone()));
+    let first = page.scratchpad.revision.clone();
+    page.edit_scratchpad(Edit::AttachChanges(first.clone()));
+    assert!(page.attachment.is_none());
+    page.change_input_limit(InputLimit::CHOICES[4]);
+    page.edit_scratchpad(Edit::AttachChanges(first));
+    assert!(page.attachment.is_none());
+    page.edit_scratchpad(Edit::AttachChanges(page.scratchpad.revision.clone()));
+    let staged = page.attachment.as_deref().unwrap();
+    assert!(staged.contains("unmatched sections"));
+    assert!(staged.contains("changed lines were omitted"));
+    assert!(staged.contains("bytes omitted"));
+    page.detach();
+    page.edit_scratchpad(Edit::Compare(page.scratchpad.revision.clone()));
+    page.edit_scratchpad(Edit::Select(b, false));
+    assert!(page.scratchpad.comparison.is_none());
+    page.edit_scratchpad(Edit::Remove(a));
+    assert!(page.scratchpad.results.pair().is_none());
+}
+
+#[test]
 fn repeat_is_bound_to_the_open_result_revision_and_original_connection() {
     let mut page = page();
     let ticket = capture(&mut page, SOURCE, "Command · never run this");

@@ -6,6 +6,7 @@ use w11term::{
     ssh::{ReviewedCheck, TriageTarget},
 };
 
+mod comparison;
 mod finder;
 mod progress;
 mod results;
@@ -30,6 +31,7 @@ pub(super) struct State {
     editing: Option<Arc<()>>,
     editor_number: u64,
     finder: Option<finder::Panel>,
+    comparison: Option<comparison::Preview>,
 }
 
 struct Notice {
@@ -91,6 +93,9 @@ pub enum Edit {
     Step(Arc<()>, bool),
     CloseFind(Arc<()>),
     AttachMatch(Arc<()>, Arc<()>),
+    Compare(Arc<()>),
+    CloseComparison(Arc<()>),
+    AttachChanges(Arc<()>),
     Text(Arc<()>, u64, String),
     Select(Arc<()>, bool),
     Remove(Arc<()>),
@@ -154,8 +159,13 @@ impl State {
 
     pub(super) fn finish_attachment(&mut self, sent: bool) {
         if self.results.finish_selection(sent) {
-            self.revision = Arc::new(());
+            self.invalidate_results();
         }
+    }
+
+    fn invalidate_results(&mut self) {
+        self.comparison = None;
+        self.revision = Arc::new(());
     }
 
     pub(super) fn dismiss(&mut self) {
@@ -164,7 +174,7 @@ impl State {
         self.finder = None;
         // A restored analysis can reopen the same entry in a new native editor.
         self.editor_number += 1;
-        self.revision = Arc::new(());
+        self.invalidate_results();
     }
 
     pub(super) fn branch(&self) -> Self {
@@ -196,7 +206,7 @@ impl State {
             return self.fail(problem);
         }
         self.origin = Some(done.source);
-        self.revision = Arc::new(());
+        self.invalidate_results();
         let n = self.results.entries.len();
         let detail = if partial {
             "Unchecked · The command may still be running."
@@ -530,6 +540,30 @@ impl PageState {
             Edit::Select(ticket, checked) => pad.results.include(&ticket, checked),
             Edit::Remove(ticket) => pad.results.remove(&ticket),
             Edit::Clear(version) if Arc::ptr_eq(&version, &pad.revision) => pad.results.clear(),
+            Edit::Compare(version) if Arc::ptr_eq(&version, &pad.revision) && can_attach => {
+                if let Some(pair) = pad.results.pair() {
+                    pad.comparison = Some(comparison::Preview::build(pair));
+                    pad.revision = Arc::new(());
+                }
+                return;
+            }
+            Edit::CloseComparison(version) if Arc::ptr_eq(&version, &pad.revision) => {
+                pad.invalidate_results();
+                return;
+            }
+            Edit::AttachChanges(version) if Arc::ptr_eq(&version, &pad.revision) && can_attach => {
+                if pad
+                    .comparison
+                    .as_ref()
+                    .is_some_and(|preview| preview.fits(self.input_limit.bytes()))
+                {
+                    let scratchpad = pad.comparison.take().unwrap().into_text();
+                    pad.dismiss();
+                    self.stage_excerpt(Attachment::Scratchpad { scratchpad });
+                    self.scratchpad.results.stage_selection();
+                }
+                return;
+            }
             Edit::Include(version, excerpt)
                 if Arc::ptr_eq(&version, &pad.revision) && can_attach =>
             {
@@ -549,7 +583,7 @@ impl PageState {
         };
         if changed {
             pad.notice = None;
-            pad.revision = Arc::new(());
+            pad.invalidate_results();
             if pad.editing.is_some() && pad.open_result().is_none() {
                 pad.editing = None;
                 pad.finder = None;
