@@ -165,11 +165,32 @@ pub(super) fn conversation(turns: &[Turn]) -> Option<String> {
         return None;
     }
     let totals = Totals::conversation(turns.iter().map(|t| &t.reply)).ok()?;
-    (totals.token_replies > 0 || totals.priced_replies + totals.estimated_replies > 0)
-        .then(|| caption("Current conversation", totals))
+    if totals.token_replies == 0 && totals.priced_replies + totals.estimated_replies == 0 {
+        return None;
+    }
+    // Check each reply. Discrepancies in older saved turns can cancel out
+    // across a conversation, making the aggregate alone look complete.
+    let split = totals.total_tokens > 0
+        && turns.iter().all(|turn| {
+            let Some(usage) = &turn.reply.usage else {
+                return false;
+            };
+            let (Some(input), Some(output)) = (usage.prompt_tokens, usage.completion_tokens) else {
+                return false;
+            };
+            input
+                .checked_add(output)
+                .is_some_and(|n| usage.tokens() == Some(n))
+        });
+    Some(usage_caption("Current conversation", totals, split))
 }
 
 fn caption(label: &str, totals: Totals) -> String {
+    // Device counters do not retain the coverage of each token component.
+    usage_caption(label, totals, false)
+}
+
+fn usage_caption(label: &str, totals: Totals, split: bool) -> String {
     let count = totals.replies;
     let mut pieces = vec![
         label.into(),
@@ -181,6 +202,11 @@ fn caption(label: &str, totals: Totals) -> String {
         // Only show a subset when the two counters cover the same replies.
         if missing > 0 {
             pieces.push(format!("{} known tokens", totals.total_tokens));
+        } else if split {
+            pieces.push(format!(
+                "{} tokens ({} input, {} output)",
+                totals.total_tokens, totals.prompt_tokens, totals.completion_tokens
+            ));
         } else {
             pieces.push(format!("{} tokens", totals.total_tokens));
         }
@@ -688,7 +714,7 @@ mod tests {
                 }),
             },
         };
-        let turns = [
+        let mut turns = [
             turn(Some(Provider::OpenRouter), Some(20_000_000)),
             turn(None, None),
             turn(Some(Provider::OpenAI), Some(150_000)),
@@ -702,6 +728,33 @@ mod tests {
         assert!(!shortened.contains("Charged"));
         assert!(shortened.contains("80 tokens"));
         assert!(conversation(&turns[2..]).is_none());
+
+        for t in &mut turns {
+            let usage = t.reply.usage.as_mut().unwrap();
+            usage.prompt_tokens = Some(30);
+            usage.completion_tokens = Some(10);
+            usage.cached_tokens = Some(12);
+            usage.reasoning_tokens = Some(2);
+        }
+        turns[0].reply.usage.as_mut().unwrap().total_tokens = None;
+        assert_eq!(
+            conversation(&turns).as_deref(),
+            Some(
+                "Current conversation · 3 replies · 120 tokens (90 input, 30 output) · 36 cached · Charged $0.02 · Estimated $0.00015 · 1 unpriced"
+            )
+        );
+        assert!(
+            conversation(&turns[1..])
+                .unwrap()
+                .contains("80 tokens (60 input, 20 output)")
+        );
+        turns[0].reply.usage.as_mut().unwrap().total_tokens = Some(35);
+        turns[1].reply.usage.as_mut().unwrap().total_tokens = Some(45);
+        assert!(!conversation(&turns).unwrap().contains("input"));
+        turns[0].reply.usage.as_mut().unwrap().total_tokens = Some(40);
+        turns[1].reply.usage.as_mut().unwrap().total_tokens = Some(40);
+        turns[1].reply.usage.as_mut().unwrap().completion_tokens = None;
+        assert!(!conversation(&turns).unwrap().contains("input"));
 
         let mut unpriced = [turn(Some(Provider::WebUI), None), turn(None, None)];
         unpriced[1].reply.usage = None;

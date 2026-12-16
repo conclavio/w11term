@@ -211,7 +211,8 @@ try {
     }
     [IO.File]::WriteAllText((Join-Path $State 'received'), '')
     $null = Wait-Until 'preview becomes Markdown with final usage' {
-        if (!(Find-Element 'Tokens 78 total') -or !(Find-Element 'Copy response' $button)) { return $false }
+        $separator = [char]0xb7
+        if (!(Find-Element "Tokens 60 input $separator 18 output $separator 78 total") -or !(Find-Element 'Copy response' $button)) { return $false }
         if (!(Find-Element 'Charged $0.012345')) { return $false }
         # The native Markdown renderer includes paragraph breaks in accessible names.
         $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
@@ -241,7 +242,7 @@ try {
         $null = Wait-Until "reply $index received" { Find-Element "answer $index" }
         if ($index -eq 2) {
             $null = Wait-Until 'conversation cost includes both completed replies' {
-                (Get-NativeTextLabels) -like 'Current conversation*2 replies*100 tokens*Charged $0.022345'
+                (Get-NativeTextLabels) -like 'Current conversation*2 replies*100 tokens (80 input, 20 output)*Charged $0.022345'
             }
             Click 'Model settings'
             Assert-DeviceUsage 2
@@ -251,6 +252,9 @@ try {
             Click 'Hide model settings'
         } elseif ($index -eq 3) {
             $null = Wait-Until 'an explicitly free reply shows zero cost' { Find-Element 'Charged $0.00' }
+            $null = Wait-Until 'a total-only reply hides the incomplete input and output breakdown' {
+                (Get-NativeTextLabels) -like "Current conversation*3 replies*130 tokens $sep Charged*"
+            }
         } elseif ($index -eq 4) {
             $null = Wait-Until 'a reply without usage explains why there is no price' {
                 Find-Element ('Cost unavailable ' + [char]0xb7 + ' No usage data')

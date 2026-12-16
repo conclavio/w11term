@@ -143,7 +143,7 @@ fn native_stream_preview_is_ephemeral_until_the_reply_finishes() {
             }
             let last = json!({"choices":[{"delta":{"content":"\n\nComplete text"},"finish_reason":"stop"}]});
             // Repeated cumulative usage frames still belong to a single reply.
-            let usage = json!({"choices":[{"delta":{"content":""},"finish_reason":"stop"}],"usage":{"total_tokens":78,"cost":0.012345}});
+            let usage = json!({"choices":[{"delta":{"content":""},"finish_reason":"stop"}],"usage":{"prompt_tokens":60,"completion_tokens":18,"total_tokens":78,"cost":0.012345}});
             let delivered = write!(
                 client,
                 "data: {last}\n\ndata: {usage}\n\ndata: {usage}\n\ndata: [DONE]\n\n"
@@ -178,7 +178,8 @@ fn native_stream_preview_is_ephemeral_until_the_reply_finishes() {
             }
             let mut reply = json!({"choices":[{"message":{"content":format!("answer {index}")},"finish_reason":"stop"}]});
             if index == 2 {
-                reply["usage"] = json!({"total_tokens":22,"cost":0.01});
+                reply["usage"] =
+                    json!({"prompt_tokens":20,"completion_tokens":2,"total_tokens":22,"cost":0.01});
             } else if index == 3 {
                 reply["usage"] = json!({"total_tokens":30,"cost":0});
             }
