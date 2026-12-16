@@ -1963,6 +1963,11 @@ impl PageState {
     }
 
     fn change_input_limit(&mut self, limit: openrouter::InputLimit) {
+        // A selection event can arrive after the redaction editor disables
+        // the combo. Keep the limit and its preview in sync.
+        if self.redaction_pending() {
+            return;
+        }
         self.input_limit = limit;
         self.scratchpad.changed_limit();
         if let Some(panel) = &mut self.terminal_output {

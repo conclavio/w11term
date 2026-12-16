@@ -70,8 +70,16 @@ try {
     }
     Click ('Redact text' + [char]0x2026)
     Set-Field 'Text to redact' 'private-row'
+    $null = Wait-Until 'the input limit cannot change the preview during a pending redaction' {
+        $box = Find-Element $limit ([System.Windows.Automation.ControlType]::ComboBox)
+        $box -and !$box.Current.IsEnabled -and
+            ((Get-NativeTextLabels) -like '*before changing the input limit*')
+    }
     Click 'Replace all'
-    $null = Wait-Until 'the private row was redacted' { (Read-AnalysisField $preview).Contains('362: capture-end [redacted]') }
+    $null = Wait-Until 'the private row was redacted and the input limit is available again' {
+        $box = Find-Element $limit ([System.Windows.Automation.ControlType]::ComboBox)
+        $box -and $box.Current.IsEnabled -and (Read-AnalysisField $preview).Contains('362: capture-end [redacted]')
+    }
     Click 'Done redacting'
     $redacted = Read-AnalysisField $preview
     Click $review

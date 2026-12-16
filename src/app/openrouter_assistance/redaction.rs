@@ -290,6 +290,9 @@ impl Editor {
             }
             Err(reason) => reason.into(),
         };
+        if self.pending() {
+            hint.push_str(" Apply or cancel the redaction before changing the input limit.");
+        }
         if self.scope == Scope::All {
             hint.push_str(if page.turns.is_empty() {
                 " This includes the question and both previews when an excerpt is attached."
@@ -388,6 +391,29 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_queued_limit_change_waits_for_redaction_to_be_applied_or_discarded() {
+        let mut page = PageState::default();
+        page.evidence = "private".into();
+        let small = openrouter::InputLimit::CHOICES[0];
+        let original = page.input_limit;
+        page.redact(Edit::Toggle);
+        page.redact(Edit::Replacement("edited".into()));
+        page.change_input_limit(small);
+        assert_eq!(page.input_limit, original);
+        page.redact(Edit::Toggle);
+        page.change_input_limit(small);
+        assert_eq!(page.input_limit, small);
+        page.redact(Edit::Toggle);
+        page.redact(Edit::Find("private".into()));
+        page.change_input_limit(original);
+        assert_eq!(page.input_limit, small);
+        page.redact(Edit::Apply);
+        page.change_input_limit(original);
+        assert_eq!(page.input_limit, original);
+        assert_eq!(page.evidence, "[redacted]");
+    }
 
     #[test]
     fn exact_edits_and_ip_masking_use_the_same_crlf_budget_as_review_and_preserve_undo() {

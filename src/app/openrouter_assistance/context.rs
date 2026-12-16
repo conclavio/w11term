@@ -169,7 +169,7 @@ impl PageState {
             ComboBox::new().automation_name("Input limit for this analysis")
                 .items_source(choices.map(|choice| choice.label()))
                 .selected_index(choices.iter().position(|&choice| choice == self.input_limit))
-                .is_enabled(enabled)
+                .is_enabled(enabled && !self.redaction_pending())
                 .on_selection_changed(ctx.callback(move |index: Option<usize>| {
                     message(super::Action::InputLimit(id, sequence, index))
                 })).tooltip_with(title_tools::below("Per input, question or attachment, measured in UTF-8 bytes. The model may have a smaller token limit.")),
