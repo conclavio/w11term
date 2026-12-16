@@ -689,7 +689,23 @@ function Test-InitialScratchpad {
         $preview.Contains('uptime-result') -and $preview.Contains('[Earlier text omitted]') -and
             $preview -notmatch 'stdout|uptime -p' -and (Find-Element 'Match 2 of 2')
     }
+    Click 'Attach match'
+    $null = Wait-Until 'the output line is attached in isolation' {
+        (Read-AnalysisField 'Scratchpad results').Contains('uptime-result')
+    }
+    Set-Field 'Scratchpad results' '[masked output]'
     $null = Select-NativeComboItem 'Scratchpad excerpt' 'Matching lines' -Close
+    $remaining = Wait-Until 'matching lines omits the masked output and still offers the command' {
+        $text = Read-ScratchpadPreview
+        if ($text -like '*Matching lines*uptime -p*' -and $text -notmatch 'uptime-result|stdout' -and
+            (Find-Element 'Add lines' $button)) { $text }
+    }
+    Click 'Add lines'
+    $null = Wait-Until 'adding the remaining match cannot restore masked output' {
+        ((Read-AnalysisField 'Scratchpad results') -replace '\r\n?', "`n") -ceq ("[masked output]`n`n" + $remaining) -and
+            !(Find-Element 'Add lines' $button) -and !(Find-Element $send $button)
+    }
+    Click 'Remove scratchpad results'
     $lines = Wait-Until 'the matching lines preview contains both hits without adjacent output' {
         $text = Read-ScratchpadPreview
         if ($text -like '*Matching lines*uptime -p*uptime-result*' -and $text -notmatch 'stdout' -and

@@ -613,6 +613,70 @@ fn adding_a_match_keeps_edits_and_retires_only_the_contributing_checks_after_sen
 }
 
 #[test]
+fn neighboring_matches_cannot_restore_deleted_or_masked_rows_even_after_renumbering() {
+    let mut p = page();
+    let earlier = capture(&mut p, SOURCE, "unrelated");
+    let current = capture(&mut p, SOURCE, "hit secret\nremoved\nhit masked\nhit safe");
+    find_in(&mut p, &current, "hit");
+    p.edit_scratchpad(attach_match(&p));
+    assert!(p.draft_text().contains("removed"));
+    *p.attachment.as_mut().unwrap().text_mut() = "[masked]".into();
+    p.edit_scratchpad(Edit::Remove(earlier));
+    p.edit_scratchpad(Edit::Select(current.clone(), false));
+    p.edit_scratchpad(Edit::Select(current.clone(), true));
+    let next = |p: &mut PageState| {
+        let revision = p.scratchpad.finder.as_ref().unwrap().revision.clone();
+        p.edit_scratchpad(Edit::Step(revision, false));
+    };
+    next(&mut p);
+    p.edit_scratchpad(attach_match(&p));
+    assert_eq!(p.draft_text(), "[masked]");
+    next(&mut p);
+    let quote = p
+        .scratchpad
+        .finder
+        .as_ref()
+        .unwrap()
+        .quote(0, &p.scratchpad.results.entries[0])
+        .unwrap();
+    assert!(quote.skipped && quote.text.contains("hit safe"));
+    assert!(!quote.text.contains("removed") && !quote.text.contains("hit masked"));
+    p.edit_scratchpad(attach_match(&p));
+    assert_eq!(
+        p.draft_text().replace('\r', "\n"),
+        format!("[masked]\n\n{}", quote.text)
+    );
+    type_text(&mut p, &current, "moved\nhit secret\nhit safe");
+    let edited = p.draft_text().to_owned();
+    p.edit_scratchpad(attach_match(&p));
+    assert_eq!(p.draft_text(), edited);
+    p.detach();
+    p.edit_scratchpad(attach_match(&p));
+    assert!(p.draft_text().contains("hit secret"));
+}
+
+#[test]
+fn switching_to_all_matches_skips_a_line_already_attached_in_isolation() {
+    let mut p = page();
+    let current = capture(&mut p, SOURCE, "hit private\r\nother\r\nhit public");
+    find_in(&mut p, &current, "hit");
+    let mode = |p: &mut PageState, index| {
+        let version = p.scratchpad.finder.as_ref().unwrap().revision.clone();
+        p.edit_scratchpad(Edit::ExcerptMode(version, Some(index)));
+    };
+    mode(&mut p, 1);
+    p.edit_scratchpad(attach_match(&p));
+    *p.attachment.as_mut().unwrap().text_mut() = "[masked]".into();
+    mode(&mut p, 2);
+    p.edit_scratchpad(attach_match(&p));
+    let text = p.draft_text().to_owned();
+    assert!(text.starts_with("[masked]") && text.contains("hit public"));
+    assert!(!text.contains("private") && !text.contains("other"));
+    p.edit_scratchpad(attach_match(&p));
+    assert_eq!(p.draft_text(), text);
+}
+
+#[test]
 fn matching_windows_obey_the_exact_combined_utf8_limit_and_block_duplicates_and_pending_edits() {
     let mut page = page();
     let one = capture(&mut page, SOURCE, "hit first\n\n\n\n\n\nhit second");
@@ -621,6 +685,19 @@ fn matching_windows_obey_the_exact_combined_utf8_limit_and_block_duplicates_and_
     let quote = page.draft_text().to_owned();
     page.edit_scratchpad(attach_match(&page));
     assert_eq!(page.draft_text(), quote);
+    // A removed excerpt stays protected. Exercise the byte boundary with
+    // a different hit instead of restoring the original one.
+    let revision = page.scratchpad.finder.as_ref().unwrap().revision.clone();
+    page.edit_scratchpad(Edit::Step(revision, false));
+    let quote = page
+        .scratchpad
+        .finder
+        .as_ref()
+        .unwrap()
+        .quote(0, &page.scratchpad.results.entries[0])
+        .unwrap()
+        .text
+        .replace('\n', "\r");
     let limit = page.input_limit.bytes();
     let exact = format!("雪\r\n{}", "x".repeat(limit - quote.len() - 2 - 4));
     *page.attachment.as_mut().unwrap().text_mut() = format!("{exact}x");

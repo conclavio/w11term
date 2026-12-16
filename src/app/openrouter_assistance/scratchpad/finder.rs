@@ -148,15 +148,16 @@ impl PageState {
         if !Arc::ptr_eq(&revision, &panel.revision) || !Arc::ptr_eq(&results, &pad.revision) {
             return;
         }
-        let Some(quote) = panel.quote(index, entry) else {
+        let Ok(quote) = panel.quote(index, entry) else {
             return;
         };
-        if self.addition_target(&quote) != Ok(target) {
+        if self.addition_target(&quote.text) != Ok(target) {
             return;
         }
         let ticket = entry.ticket.clone();
         let more = panel.has_more();
-        self.stage_addition([ticket], quote, more);
+        self.stage_addition([ticket.clone()], quote.text, more);
+        self.scratchpad.results.cover_lines(&ticket, quote.rows);
     }
 
     pub(super) fn result_addition(&self) -> Result<(String, [u8; 32]), &'static str> {
@@ -362,8 +363,21 @@ impl Panel {
         }
     }
 
-    fn quote(&self, index: usize, entry: &results::Entry) -> Option<String> {
-        let body = self.search.excerpt(&entry.text)?;
+    pub(super) fn quote(
+        &self,
+        index: usize,
+        entry: &results::Entry,
+    ) -> Result<search::Quote, &'static str> {
+        let covered = entry
+            .shared_lines()
+            .ok_or("This result is already in the draft. Remove the attachment to start over.")?;
+        let mut quote = self
+            .search
+            .quote(&entry.text, covered)
+            .ok_or("Matching line too long. Choose Line only for a shorter excerpt.")?;
+        if quote.rows.is_empty() {
+            return Err("Already covered by this draft. Earlier edits are preserved.");
+        }
         let kind = if self.search.mode == search::Excerpt::Matches {
             "Matching lines"
         } else {
@@ -377,7 +391,8 @@ impl Panel {
         if entry.truncated {
             heading.push_str("\nCapture truncated");
         }
-        Some(format!("{heading}\n{body}"))
+        quote.text = format!("{heading}\n{}", quote.text);
+        Ok(quote)
     }
 
     pub(super) fn view(
@@ -394,7 +409,6 @@ impl Panel {
         let revision = self.revision.clone();
         let results = pad.revision.clone();
         let current = self.current(pad);
-        let quote = current.and_then(|(i, entry)| self.quote(i, entry));
         let position = self.search.position();
         let mut status = match position {
             Some((at, count)) => format!("Match {at} of {count}"),
@@ -416,11 +430,21 @@ impl Panel {
                 status = "Search all local results, including unchecked ones.".into();
             }
         }
-        if position.is_some() && quote.is_none() && self.search.mode == search::Excerpt::Matches {
-            status.push_str(
-                " · First matching line too long. Choose Line only for a shorter excerpt.",
-            );
-        }
+        let quote = current
+            .filter(|_| position.is_some())
+            .and_then(|(i, entry)| match self.quote(i, entry) {
+                Ok(quote) => {
+                    if quote.skipped {
+                        status.push_str(" · Previously included lines skipped");
+                    }
+                    Some(quote.text)
+                }
+                Err(reason) => {
+                    status.push_str(" · ");
+                    status.push_str(reason);
+                    None
+                }
+            });
         let action = quote
             .as_deref()
             .and_then(|text| match page.addition_target(text) {

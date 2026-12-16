@@ -1,6 +1,6 @@
 //! Search the current local edit. Never keep an old result or rendered excerpt.
 use super::super::{clip, display_safe, literal_search, passage};
-use std::{fmt::Write, ops::Range};
+use std::{collections::BTreeSet, fmt::Write, ops::Range};
 
 const INTERVAL: usize = 256;
 const MAX_QUOTE: usize = 8 * 1024;
@@ -47,11 +47,18 @@ fn breaks(text: &str) -> usize {
     text.matches(['\r', '\n']).count() - text.matches("\r\n").count()
 }
 
+#[derive(Default)]
+pub(super) struct Quote {
+    pub(super) text: String,
+    pub(super) rows: Vec<usize>,
+    pub(super) skipped: bool,
+}
+
 /// Include each matching physical line once. Jump past the whole line even
 /// for dense matches, and stop before copying an oversized or partial line.
-fn matching_lines(text: &str, pattern: &regex::Regex) -> Option<String> {
+fn matching_lines(text: &str, pattern: &regex::Regex, covered: &BTreeSet<usize>) -> Option<Quote> {
     const MORE: &str = "[More matching lines omitted]";
-    let mut body = String::new();
+    let mut quote = Quote::default();
     let mut offset = 0;
     let mut number = 1;
     while let Some(hit) = pattern.find_at(text, offset) {
@@ -64,27 +71,32 @@ fn matching_lines(text: &str, pattern: &regex::Regex) -> Option<String> {
         let end = text[hit.end()..]
             .find(['\r', '\n'])
             .map_or(text.len(), |p| hit.end() + p);
+        offset = end;
+        if covered.contains(&number) {
+            quote.skipped = true;
+            continue;
+        }
         let row = &text[start..end];
-        let remaining = MAX_QUOTE - body.len() - MORE.len();
+        let remaining = MAX_QUOTE - quote.text.len() - MORE.len();
         if row.len() <= remaining {
             let safe = display_safe(row);
             let line = format!("{number}: {safe}\n");
             if line.len() <= remaining {
-                body.push_str(&line);
-                offset = end;
+                quote.text.push_str(&line);
+                quote.rows.push(number);
                 continue;
             }
         }
         // Do not make a marker-only attachment. The single-hit modes
         // can still extract a small window on an oversized line.
-        if body.is_empty() {
+        if quote.text.is_empty() {
             return None;
         }
-        body.push_str(MORE);
-        return Some(body);
+        quote.text.push_str(MORE);
+        return Some(quote);
     }
-    body.pop();
-    (!body.is_empty()).then_some(body)
+    quote.text.pop();
+    Some(quote)
 }
 
 impl Search {
@@ -217,14 +229,26 @@ impl Search {
         hits.span = new..start + found.end();
     }
 
-    pub(super) fn excerpt(&self, text: &str) -> Option<String> {
+    #[cfg(test)]
+    fn excerpt(&self, text: &str) -> Option<String> {
+        self.quote(text, &BTreeSet::new()).map(|q| q.text)
+    }
+
+    pub(super) fn quote(&self, text: &str, covered: &BTreeSet<usize>) -> Option<Quote> {
         let hits = self.matches.as_ref()?;
         let matched = text.get(hits.span.clone())?;
         if hits.pattern.find(matched)?.as_str() != matched {
             return None;
         }
         if self.mode == Excerpt::Matches {
-            return matching_lines(text, &hits.pattern);
+            return matching_lines(text, &hits.pattern, covered);
+        }
+        // Never offer a context-only addition if the actual hit is covered.
+        if covered.contains(&hits.line) {
+            return Some(Quote {
+                skipped: true,
+                ..Default::default()
+            });
         }
         // Apply display escaping after slicing. If controls expand the quote
         // beyond its limit, narrow both sides without cutting an escape or hit.
@@ -243,22 +267,28 @@ impl Search {
             let first = hits
                 .line
                 .checked_sub(window[range.start..hit.start].matches('\n').count())?;
-            let mut quote = String::new();
+            let mut quote = Quote::default();
             if left > 0 || range.start > 0 {
-                quote.push_str("[Earlier text omitted]\n");
+                quote.text.push_str("[Earlier text omitted]\n");
             }
             let after = right < text.len() || !matches!(&window[range.end..], "" | "\n");
             for (index, row) in window[range].lines().enumerate() {
-                let _ = writeln!(quote, "{}: {row}", first + index);
+                let number = first + index;
+                if covered.contains(&number) {
+                    quote.skipped = true;
+                    continue;
+                }
+                quote.rows.push(number);
+                let _ = writeln!(quote.text, "{number}: {row}");
             }
             if after {
-                quote.push_str("[Later text omitted]");
+                quote.text.push_str("[Later text omitted]");
             } else {
-                quote.pop();
+                quote.text.pop();
             }
-            let safe = display_safe(&quote);
-            if safe.len() <= MAX_QUOTE {
-                return Some(safe);
+            quote.text = display_safe(&quote.text);
+            if quote.text.len() <= MAX_QUOTE {
+                return Some(quote);
             }
         }
         None

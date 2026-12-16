@@ -5115,7 +5115,11 @@ Use **Scratchpad excerpt** to choose what to include from the current edited res
 
 **Attach match** or **Attach lines** copies only the numbered preview into the draft, even if other results are checked. With an existing scratchpad attachment, use **Add match** or **Add lines** to keep earlier edits. Changing the preview leaves earlier attachments and the original readings untouched. Check the lines for sensitive information and review the question before sending.
 
-To compare several passages in one request, move to another match or search a different result. **Add match** appends the displayed preview to the current scratchpad attachment, keeping your edits and question. An identical preview already in the attachment cannot be added twice. Partial and truncated captures carry a warning. Overlapping passages can include the same lines, so check newly added text for anything you masked earlier. If the combined attachment exceeds the selected input limit, shorten it or raise the limit. Adding a match clears any previous request approval.
+To compare several passages in one request, move to another match or search a different result. **Add match** appends the displayed preview to the current scratchpad attachment, keeping your edits and question. Partial and truncated captures carry a warning. If the combined attachment exceeds the selected input limit, shorten it or raise the limit. Adding a match clears any previous request approval.
+
+While this attachment is open, search skips lines already included from the same result. Masking or deleting a line in the draft keeps it out of subsequent overlapping excerpts, even when switching search modes. This applies to the whole line, including shortened lines. The scratchpad tracks line numbers locally, so the same text elsewhere can still appear. Check each new preview before sending.
+
+If you edit the source result after attaching an excerpt, its original line numbers may no longer apply. Full results, comparisons and condensed copies also have no reliable line mapping. To start over with one of those results, remove the attachment first. This clears the draft copy and its line history while keeping your scratchpad readings.
 
 #### Set the analysis limit and check costs
 

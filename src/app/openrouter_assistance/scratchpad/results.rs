@@ -23,6 +23,9 @@ pub(super) struct Entry {
     // Belongs to this local result even if another row is removed or added
     // while a separate, editable copy is attached to a follow-up.
     staged: Staged,
+    // Local line numbers only. Attachment text is editable and cannot
+    // establish whether a line was deliberately masked or deleted.
+    shared_lines: std::collections::BTreeSet<usize>,
     status: String,
     failed: bool,
     source: Origin,
@@ -121,6 +124,7 @@ impl Entry {
             text: text.replace('\n', "\r"),
             included: true,
             staged: Staged::No,
+            shared_lines: Default::default(),
             source: Origin::Shell(entry.id),
             failed: entry.exit_code.is_some_and(|code| code != 0),
             status,
@@ -140,6 +144,7 @@ impl Entry {
             text: text.replace('\n', "\r"),
             included: true,
             staged: Staged::No,
+            shared_lines: Default::default(),
             source: Origin::Health,
             failed: false,
             status: "SSH Health".into(),
@@ -174,6 +179,12 @@ impl Entry {
 
     pub(super) fn can_append(&self) -> bool {
         self.staged == Staged::No
+    }
+
+    pub(super) fn shared_lines(&self) -> Option<&std::collections::BTreeSet<usize>> {
+        // A full result, condensed attachment or changed source has no
+        // reliable mapping back to the original rows.
+        (self.can_append() || !self.shared_lines.is_empty()).then_some(&self.shared_lines)
     }
 
     pub(super) fn full_text(&self) -> String {
@@ -330,6 +341,7 @@ impl Results {
             text,
             included: !check.partial,
             staged: Staged::No,
+            shared_lines: Default::default(),
             source: Origin::Check,
             failed: check.exit_status.is_some_and(|code| code != 0),
             status,
@@ -371,6 +383,7 @@ impl Results {
         // A change to the source or summary can invalidate the original
         // measurement. Only the user's edited result can be staged now.
         entry.interval = None;
+        entry.shared_lines.clear();
         entry.text = text;
         true
     }
@@ -505,9 +518,16 @@ impl Results {
         }
     }
 
+    pub(super) fn cover_lines(&mut self, ticket: &Arc<()>, rows: Vec<usize>) {
+        if let Some(entry) = self.entry_mut(ticket) {
+            entry.shared_lines.extend(rows);
+        }
+    }
+
     pub(super) fn finish_selection(&mut self, sent: bool) -> bool {
         let mut changed = false;
         for entry in &mut self.entries {
+            entry.shared_lines.clear();
             if std::mem::take(&mut entry.staged) == Staged::Yes && sent && entry.included {
                 entry.included = false;
                 changed = true;
