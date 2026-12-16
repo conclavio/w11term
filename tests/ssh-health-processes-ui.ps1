@@ -1185,9 +1185,12 @@ try {
         (Find-Element '/work area') -and (Find-Element 'This path is unavailable in SSH Files') -and
             !(Find-Element 'Open working directory in Files' $button)
     }
-    Click-ProcessView 'Back to processes'
     [IO.File]::WriteAllText($detailsMode, 'same-directory')
-    Click-ProcessView 'Inspect PID 42'
+    Click-ProcessView 'Refresh process details'
+    $null = Wait-Until 'refresh rechecks the inspected PID and enables its newly accessible directory' {
+        (Find-Element 'Open working directory in Files' $button) -and
+            (Find-Element 'Back to processes' $button) -and !(Find-Element 'This path is unavailable in SSH Files')
+    }
     Click-ProcessView 'Open working directory in Files'
     $null = Wait-Until 'Files opens the literal working directory on the same SSH pane' {
         (Find-Element 'working-note.txt') -and !(Find-Element 'Back to processes' $button)

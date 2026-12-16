@@ -2822,6 +2822,8 @@ You can also select a service instance such as `worker@blue.service` or a 12- or
 
 Select any row under **Top CPU processes** or **Top memory processes** to see that live process’s executable, owner, working directory and arguments. The row stays bound to the SSH pane, connection, PID and process start time. A refresh can change the order without changing the target. **Back to Health** restores the expanded charts. Opening the same inspector from **Processes** still returns to the filtered list.
 
+Use **Refresh process details** in the Health toolbar to take a new reading or retry a failed lookup. Health checks the original connection, PID and process start time on each read. If that PID now belongs to another process, return to the list to inspect it. Refresh keeps the same Back destination.
+
 From process details, **Open process service journal** checks the process start time while resolving its owning systemd system service and opens that unit’s journal. **Back to process details** restores the inspector, including after a failed lookup. If you arrived through **Inspect main process** in a service, return to that service to see its journal.
 
 Health refreshes every five seconds on a separate channel of the pane's existing SSH connection. **Refresh SSH Health** requests another sample. If a probe fails, the last good values remain marked stale. Closing Health or changing panes retires the previous probe and its readings.

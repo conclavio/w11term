@@ -1681,8 +1681,10 @@ impl TerminalApp {
                         },
                         if let Some(tool) = process_tool {
                             tool.refresh_button(ctx)
-                        } else if inspection.is_some() && handles.is_none() {
-                            View::empty()
+                        } else if let Some(details) =
+                            inspection.filter(|_| inventory.is_none() && handles.is_none())
+                        {
+                            details.refresh_button(ctx)
                         } else {
                             title_tools::button(refresh)
                                 .grid_column(2)
