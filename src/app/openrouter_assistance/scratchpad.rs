@@ -105,7 +105,7 @@ pub enum Edit {
     Query(Arc<()>, String),
     Step(Arc<()>, bool),
     CloseFind(Arc<()>),
-    AttachMatch(Arc<()>, Arc<()>),
+    AttachMatch(Arc<()>, Arc<()>, Option<[u8; 32]>),
     Compare(Arc<()>),
     CloseComparison(Arc<()>),
     AttachChanges(Arc<()>),

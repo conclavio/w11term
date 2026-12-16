@@ -72,10 +72,17 @@ fn find_in(page: &mut PageState, ticket: &Arc<()>, phrase: &str) {
 }
 
 fn attach_match(page: &PageState) -> Edit {
+    use sha2::{Digest, Sha256};
     let pad = &page.scratchpad;
     Edit::AttachMatch(
         pad.finder.as_ref().unwrap().revision.clone(),
         pad.revision.clone(),
+        match &page.attachment {
+            Some(Attachment::Scratchpad { scratchpad }) => {
+                Some(Sha256::digest(scratchpad.as_bytes()).into())
+            }
+            _ => None,
+        },
     )
 }
 
@@ -107,6 +114,62 @@ fn match_attachments_are_scoped_to_the_current_edit_and_never_the_checked_set() 
     page.finish(ticket, Ok(Outcome::Reply(turn().reply)));
     assert!(!page.scratchpad.results.entries[0].included);
     assert!(page.scratchpad.results.entries[1].included);
+}
+
+#[test]
+fn adding_a_match_keeps_edits_and_retires_only_the_contributing_checks_after_send() {
+    let mut page = page();
+    page.question = "Compare these warnings".into();
+    let one = capture(&mut page, SOURCE, "warning secret");
+    let two = capture(&mut page, SOURCE, "warning 2");
+    capture(&mut page, SOURCE, "unselected");
+    find_in(&mut page, &one, "warning");
+    page.edit_scratchpad(attach_match(&page));
+    find_in(&mut page, &two, "warning");
+    let stale = attach_match(&page);
+    *page.attachment.as_mut().unwrap().text_mut() = "edited\r\n[redacted]".into();
+    page.edit_scratchpad(stale);
+    assert_eq!(page.draft_text(), "edited\r\n[redacted]");
+    page.prefs.model = "test/model".into();
+    page.review = Some(Review::prepare(Task::Draft, page.prefs.clone(), "example".into()).unwrap());
+    let before = page.sequence;
+    page.edit_scratchpad(attach_match(&page));
+    assert!(page.sequence > before && page.review.is_none());
+    assert_eq!(page.question, "Compare these warnings");
+    let text = page.draft_text().to_string();
+    assert!(text.starts_with("edited\r[redacted]\r\rScratchpad result 2"));
+    assert!(text.contains("warning 2") && !text.contains("secret") && !text.contains("unselected"));
+    let (ticket, _) = page.begin("waiting", true);
+    page.finish(ticket, Ok(Outcome::Reply(turn().reply)));
+    let entries = &page.scratchpad.results.entries;
+    assert!(!entries[0].included && !entries[1].included && entries[2].included);
+}
+
+#[test]
+fn matching_windows_obey_the_exact_combined_utf8_limit_and_block_duplicates_and_pending_edits() {
+    let mut page = page();
+    let one = capture(&mut page, SOURCE, "hit first\n\n\n\n\n\nhit second");
+    find_in(&mut page, &one, "hit");
+    page.edit_scratchpad(attach_match(&page));
+    let quote = page.draft_text().to_owned();
+    page.edit_scratchpad(attach_match(&page));
+    assert_eq!(page.draft_text(), quote);
+    let limit = page.input_limit.bytes();
+    let exact = format!("雪\r\n{}", "x".repeat(limit - quote.len() - 2 - 4));
+    *page.attachment.as_mut().unwrap().text_mut() = format!("{exact}x");
+    page.edit_scratchpad(attach_match(&page));
+    assert_eq!(page.draft_text(), format!("{exact}x"));
+    *page.attachment.as_mut().unwrap().text_mut() = exact.clone();
+    page.redact(redaction::Edit::Toggle);
+    page.redact(redaction::Edit::Find("x".into()));
+    page.edit_scratchpad(attach_match(&page));
+    assert_eq!(page.draft_text(), exact);
+    page.redact(redaction::Edit::Toggle);
+    page.edit_scratchpad(attach_match(&page));
+    assert_eq!(page.draft_text().len(), limit);
+    assert!(page.draft_text().ends_with(&quote));
+    page.detach();
+    assert!(page.scratchpad.results.entries[0].included);
 }
 
 #[test]
@@ -145,7 +208,7 @@ fn a_match_keeps_the_partial_warning_and_cannot_replace_a_different_attachment()
             ReviewedCheck {
                 stdout: "one\n\n\n\nneedle".into(),
                 stderr: String::new(),
-                stdout_truncated: false,
+                stdout_truncated: true,
                 stderr_truncated: false,
                 partial: true,
                 exit_status: None,
@@ -160,6 +223,7 @@ fn a_match_keeps_the_partial_warning_and_cannot_replace_a_different_attachment()
     page.detach();
     page.edit_scratchpad(attach_match(&page));
     assert!(page.draft_text().contains(progress::PARTIAL));
+    assert!(page.draft_text().contains("Capture truncated"));
     assert!(!page.draft_text().contains("Command · check"));
     assert!(!page.scratchpad.results.entries[0].included);
 }

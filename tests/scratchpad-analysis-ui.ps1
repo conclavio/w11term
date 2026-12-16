@@ -575,6 +575,22 @@ try {
             (Read-AnalysisField 'Ask a follow-up') -ceq 'Keep this question' -and
             (Read-AnalysisField 'Scratchpad result 2') -ceq $disk -and !(Find-Element $send $button)
     }
+    # Appending another match must keep the edited attachment, including its redaction.
+    $editedSecond = $second.Replace('second-before-one', '[masked]')
+    Set-Field 'Scratchpad results' ($editedSecond.Replace("`n", "`r"))
+    Click 'Previous scratchpad match'
+    $first = Wait-Until 'the first match is available to add to the edited attachment' {
+        $text = Read-ScratchpadPreview
+        if ($text.Contains('6: needle-first') -and !$text.Contains('NEEDLE-second') -and
+            (Find-Element 'Add match' $button)) { $text }
+    }
+    Click 'Add match'
+    $null = Wait-Until 'the first match is appended once without restoring masked text or sending' {
+        $text = (Read-AnalysisField 'Scratchpad results') -replace '\r\n?', "`n"
+        $text -ceq ($editedSecond + "`n`n" + $first) -and
+            (Read-AnalysisField 'Ask a follow-up') -ceq 'Keep this question' -and
+            !(Find-Element 'Add match' $button) -and !(Find-Element $send $button)
+    }
 
     # Reuse the edited command that actually ran, even after its model reply
     # is no longer current. No more provider requests are permitted.

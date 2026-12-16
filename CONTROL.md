@@ -4934,6 +4934,8 @@ After a reply, w11term unchecks the results you included. New checks stay select
 
 For a warning in the middle of a long sample, choose **View and edit** and the magnifying glass beside that result. Search matches literal text without regard to case. Use the arrows to move between occurrences. The preview numbers the lines in the current edit, shows up to two nearby lines on either side and marks omitted text. **Attach match** copies only that preview into the follow-up, even if other results are checked. The original result stays in the scratchpad. Review the excerpt and question before sending.
 
+To compare several passages in one request, move to another match or search a different result. **Add match** appends the displayed preview to the current scratchpad attachment, keeping your edits and question. An identical preview already in the attachment cannot be added twice. Partial and truncated captures carry a warning. Overlapping passages can include the same lines, so check newly added text for anything you masked earlier. If the combined attachment exceeds the selected input limit, shorten it or raise the limit. Adding a match clears any previous request approval.
+
 #### Set the analysis limit and check costs
 
 **Input limit for this analysis** offers 16, 64, 256, 512 or 1,024 KiB. The default is 256 KiB per original input, question or attachment. Total context is four times the selected limit, or 1 MiB by default. Changing the limit requires a new review. If a draft exceeds the limit, you can edit it or raise the limit without discarding your work. Source-specific capture and import limits still apply.

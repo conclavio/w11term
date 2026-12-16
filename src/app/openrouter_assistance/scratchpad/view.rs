@@ -352,10 +352,12 @@ impl PageState {
                 "Apply or clear the pending redaction before including scratchpad results.",
             ));
         } else {
-            parts.push(line(
-                "staged",
-                "A separate attachment is already staged. Changes here only affect the next copy.",
-            ));
+            let hint = if matches!(self.attachment, Some(Attachment::Scratchpad { .. })) {
+                "Find another excerpt and choose Add match to append it. Editing a result here leaves the attachment unchanged."
+            } else {
+                "A separate attachment is already staged. Changes here only affect the next copy."
+            };
+            parts.push(line("staged", hint));
         }
         fields.push(KeyedView::new(
             "scratchpad",

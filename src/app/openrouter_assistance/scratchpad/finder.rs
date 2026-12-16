@@ -1,6 +1,18 @@
 //! A local search belongs to one expanded result. The attachment is a copy
 //! of the visible match window, independent of the multi-check selection.
 use super::*;
+use sha2::{Digest, Sha256};
+use std::borrow::Cow;
+
+// Match the native editor's CR convention. One byte per line break also
+// matches the LF-normalized evidence used for the provider request.
+fn editor_text(text: &str) -> Cow<'_, str> {
+    if text.contains('\n') {
+        Cow::Owned(text.replace("\r\n", "\r").replace('\n', "\r"))
+    } else {
+        Cow::Borrowed(text)
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Panel {
@@ -53,8 +65,80 @@ impl State {
 }
 
 impl PageState {
+    // Bind the button to the editable attachment without retaining another
+    // copy of sensitive text. Source revisions alone cannot detect redactions.
+    fn match_target(&self, quote: &str) -> Result<Option<[u8; 32]>, &'static str> {
+        if self.redaction_pending() {
+            return Err("Finish the pending redaction first.");
+        }
+        let limit = self.input_limit.bytes();
+        match &self.attachment {
+            None if self.can_attach() && quote.len() <= limit => Ok(None),
+            Some(Attachment::Scratchpad { scratchpad })
+                if !self.turns.is_empty() && !self.edit_primary =>
+            {
+                let current = editor_text(scratchpad);
+                if current.contains(editor_text(quote).as_ref()) {
+                    return Err("Already attached");
+                }
+                let separator = if current.is_empty() { 0 } else { 2 };
+                if current.len() + separator + quote.len() > limit {
+                    return Err("Trim the attachment or raise the input limit to add this match.");
+                }
+                Ok(Some(Sha256::digest(scratchpad.as_bytes()).into()))
+            }
+            _ => Err("Finish the current attachment first."),
+        }
+    }
+
+    fn attach_match(&mut self, revision: Arc<()>, results: Arc<()>, target: Option<[u8; 32]>) {
+        let pad = &self.scratchpad;
+        let Some(panel) = &pad.finder else { return };
+        let Some((index, entry)) = pad.open_result() else {
+            return;
+        };
+        if !Arc::ptr_eq(&revision, &panel.revision) || !Arc::ptr_eq(&results, &pad.revision) {
+            return;
+        }
+        let Some(quote) = panel.quote(index, entry) else {
+            return;
+        };
+        if self.match_target(&quote) != Ok(target) {
+            return;
+        }
+        let ticket = entry.ticket.clone();
+        let more = panel.search.position().is_some_and(|(_, count)| count > 1);
+        if let Some(Attachment::Scratchpad { scratchpad }) = &mut self.attachment {
+            // Append to the user's current draft. Never rebuild a previous
+            // excerpt from the original result after it has been edited.
+            if let Cow::Owned(normalized) = editor_text(scratchpad) {
+                *scratchpad = normalized;
+            }
+            if !scratchpad.is_empty() {
+                scratchpad.push_str("\r\r");
+            }
+            scratchpad.push_str(&editor_text(&quote));
+            self.sequence += 1;
+            self.review = None;
+            self.redaction = None;
+            self.status = None;
+        } else {
+            self.stage_excerpt(Attachment::Scratchpad { scratchpad: quote });
+        }
+        self.addresses = Default::default();
+        self.scratchpad.results.stage_match(&ticket);
+        if more {
+            self.scratchpad.invalidate_results();
+        } else {
+            self.scratchpad.dismiss();
+        }
+    }
+
     pub(super) fn find_scratchpad(&mut self, edit: Edit) {
-        let can_attach = self.can_attach();
+        if let Edit::AttachMatch(revision, results, target) = edit {
+            self.attach_match(revision, results, target);
+            return;
+        }
         let pad = &mut self.scratchpad;
         let Some((_, entry)) = pad.open_result() else {
             return;
@@ -71,7 +155,7 @@ impl PageState {
         let Some(mut panel) = pad.finder.take() else {
             return;
         };
-        let Some((index, entry)) = pad.open_result() else {
+        let Some((_, entry)) = pad.open_result() else {
             return;
         };
         match edit {
@@ -83,19 +167,6 @@ impl PageState {
             Edit::Step(revision, backwards) if Arc::ptr_eq(&revision, &panel.revision) => {
                 panel.search.next(&entry.text, backwards);
                 panel.revision = Arc::new(());
-            }
-            Edit::AttachMatch(revision, results)
-                if can_attach
-                    && Arc::ptr_eq(&revision, &panel.revision)
-                    && Arc::ptr_eq(&results, &pad.revision)
-                    && let Some(scratchpad) = panel.quote(index, entry)
-                    && scratchpad.len() <= self.input_limit.bytes() =>
-            {
-                let ticket = entry.ticket.clone();
-                pad.dismiss();
-                self.stage_excerpt(Attachment::Scratchpad { scratchpad });
-                self.scratchpad.results.stage_match(&ticket);
-                return;
             }
             _ => {}
         }
@@ -110,6 +181,9 @@ impl Panel {
         if entry.partial() {
             heading.push('\n');
             heading.push_str(progress::PARTIAL);
+        }
+        if entry.truncated {
+            heading.push_str("\nCapture truncated");
         }
         Some(format!("{heading}\n{body}"))
     }
@@ -130,13 +204,23 @@ impl Panel {
             .open_result()
             .and_then(|(i, entry)| self.quote(i, entry));
         let position = self.search.position();
-        let status = match position {
+        let mut status = match position {
             Some((at, count)) => format!("Match {at} of {count}"),
             None if self.search.query().is_empty() => {
                 "Find a line to attach with nearby context.".into()
             }
             None => self.search.error().unwrap_or("No matches").into(),
         };
+        let action = quote
+            .as_deref()
+            .and_then(|text| match page.match_target(text) {
+                Ok(target) => Some(target),
+                Err(reason) => {
+                    status.push_str(" · ");
+                    status.push_str(reason);
+                    None
+                }
+            });
         let step = |name: &str, glyph: &str, backwards: bool| {
             let current = self.revision.clone();
             title_tools::button(name)
@@ -184,16 +268,23 @@ impl Panel {
                         .text(status)
                         .text_wrapping(TextWrapping::Wrap)
                         .vertical_alignment(VerticalAlignment::Center),
-                    if quote.is_some() && page.can_attach() {
+                    if let Some(target) = action {
                         Button::new()
                             .grid_column(1)
                             .is_enabled(idle)
                             .on_click(ctx.callback(move |_| {
-                                event(id, Edit::AttachMatch(revision.clone(), results.clone()))
+                                event(
+                                    id,
+                                    Edit::AttachMatch(revision.clone(), results.clone(), target),
+                                )
                             }))
-                            .content("Attach match")
+                            .content(if target.is_some() {
+                                "Add match"
+                            } else {
+                                "Attach match"
+                            })
                             .tooltip_with(title_tools::below(
-                                "Attach only the preview below, regardless of checked results",
+                                "Add only this preview to the follow-up. Keep existing edits.",
                             ))
                     } else {
                         View::empty()

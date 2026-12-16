@@ -196,8 +196,9 @@ impl Results {
     }
 
     pub(super) fn stage_match(&mut self, ticket: &Arc<()>) {
-        for entry in &mut self.entries {
-            entry.staged = Arc::ptr_eq(&entry.ticket, ticket);
+        // An attachment can contain excerpts from several different checks.
+        if let Some(entry) = self.entry_mut(ticket) {
+            entry.staged = true;
         }
     }
 
