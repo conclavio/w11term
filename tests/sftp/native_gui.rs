@@ -7837,6 +7837,9 @@ async fn native_previous_pane_reuses_live_shells_across_tabs_and_skips_closed_pa
     };
     let keyboard = remote.path().join("keyboard-input.bin");
     fs::write(&keyboard, []).unwrap();
+    // Closing the split can deliver a late resize between the characters of
+    // the final echo. Keep the SSH byte and shell identity assertions below.
+    fs::write(remote.path().join("quiet-resize"), []).unwrap();
     let state = tempfile::tempdir().unwrap();
     drive_mixed_gui("focus-previous-pane-ui.ps1", &ssh, state.path());
     assert_eq!(fs::read(keyboard).unwrap(), b"ssh-split;ssh-restored");
