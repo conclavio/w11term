@@ -73,6 +73,17 @@ impl PageState {
             && self.conversation_visible()
             && self.report.ptr_eq(&Arc::downgrade(report))
     }
+
+    fn can_recheck_first_sample(&self) -> bool {
+        self.turns.is_empty()
+            && self.task == Some(Task::Triage)
+            && self.scratchpad.triage.is_some()
+            && self.attachment.is_none()
+            && !self.evidence.trim().is_empty()
+            && !self.redaction_pending()
+            && !self.needs_provider
+            && !self.direct.editing()
+    }
 }
 
 impl TerminalApp {
@@ -103,7 +114,7 @@ impl TerminalApp {
             return None;
         };
         let (report, sample, line) = self.triage.report_selection()?;
-        if !page.linked_report(report) || !page.can_attach() {
+        if !(page.linked_report(report) && (page.can_attach() || page.can_recheck_first_sample())) {
             return None;
         }
         Some((
@@ -148,17 +159,21 @@ impl TerminalApp {
         } else {
             View::empty()
         };
-        let label = "Attach triage sample to follow-up";
+        // Before the first send the report itself is already in the draft.
+        // Only a fresh reading can add evidence at this point.
+        let attach = if target.turns > 0 {
+            let label = "Attach triage sample to follow-up";
+            title_tools::button(label)
+                .on_click(ctx.callback(move |_| message(Action::AttachSample(target))))
+                .content(FontIcon::new().glyph("\u{e723}"))
+                .tooltip_with(title_tools::below(label))
+        } else {
+            View::empty()
+        };
         StackPanel::new()
             .grid_column(1)
             .orientation(Orientation::Horizontal)
-            .children((
-                recheck,
-                title_tools::button(label)
-                    .on_click(ctx.callback(move |_| message(Action::AttachSample(target))))
-                    .content(FontIcon::new().glyph("\u{e723}"))
-                    .tooltip_with(title_tools::below(label)),
-            ))
+            .children((recheck, attach))
     }
 
     pub(super) fn triage_recheck(
@@ -174,7 +189,7 @@ impl TerminalApp {
     pub(super) fn attach_triage_sample(&mut self, target: SampleTarget) {
         let Some((_, report)) = self
             .selected_triage_sample()
-            .filter(|(current, _)| *current == target)
+            .filter(|(current, _)| current.turns > 0 && *current == target)
         else {
             return;
         };
@@ -354,6 +369,28 @@ pub(super) mod tests {
                 "host_key_fingerprint": "private key", "deadline_seconds": 60, "max_bytes_per_stream": 16384, "probes": probes },
             "collection": {"started_unix_ms":1,"finished_unix_ms":2,"supervisor_status":0,"samples":samples}
         })).unwrap())
+    }
+
+    #[test]
+    fn first_sample_recheck_requires_an_unattached_live_triage_draft() {
+        let mut page = PageState::default();
+        page.task = Some(Task::Triage);
+        page.evidence = "report".into();
+        assert!(!page.can_recheck_first_sample());
+        page.scratchpad.triage = Some((12, 3));
+        assert!(page.can_recheck_first_sample());
+        assert!(!page.can_attach());
+        page.attachment = Some(Attachment::Scratchpad {
+            scratchpad: "existing".into(),
+        });
+        assert!(!page.can_recheck_first_sample());
+        page.attachment = None;
+        page.redact(redaction::Edit::Toggle);
+        page.redact(redaction::Edit::Find("report".into()));
+        assert!(!page.can_recheck_first_sample());
+        page.redact(redaction::Edit::Toggle);
+        page.evidence.clear();
+        assert!(!page.can_recheck_first_sample());
     }
 
     #[test]

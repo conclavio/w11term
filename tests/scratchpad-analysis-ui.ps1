@@ -516,6 +516,21 @@ function Test-InitialScratchpad {
     $question = 'Question or context (optional)'
     Set-Field $question 'Compare the two readings'
     Click 'New SSH scratchpad check'
+    $null = Wait-Until 'blank scratchpad draft' { Find-Element 'Scratchpad command' $edit }
+    Click 'Cancel'
+    $null = Wait-Until 'report or its link returns after cancelling' {
+        (Find-Element 'Triage samples') -or (Find-Element 'Show source report' $button)
+    }
+    if (!(Find-Element 'Triage samples')) { Click 'Show source report' }
+    $null = Select-NativeComboItem 'Triage samples' ('top ' + [char]0xb7 + ' Output limit') -Close
+    if (Find-Element 'Attach triage sample to follow-up' $button) {
+        throw 'A new analysis cannot attach a follow-up sample yet'
+    }
+    Click 'Recheck in scratchpad'
+    $null = Wait-Until 'the clipped check is editable before provider setup' {
+        (Read-AnalysisField 'Scratchpad command').EndsWith("-c 'top -b -n 1 -w 120'") -and
+            !(Find-Element 'Triage samples') -and !(Find-Element $send $button)
+    }
     Set-Field 'Scratchpad command' 'uptime -p'
     if ([IO.File]::ReadAllText($trace)) { throw 'The draft executed without approval' }
     [IO.File]::WriteAllText((Join-Path $peer 'first-run'), '')

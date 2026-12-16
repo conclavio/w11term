@@ -57,8 +57,10 @@ async fn exercise(scenario: Scenario) {
         unreachable!()
     };
     let peer = remote.path();
-    let report = if recheck {
+    if recheck {
         fs::write(peer.join("scratchpad-recheck"), []).unwrap();
+    }
+    let report = if recheck || initial {
         let clipped = STANDARD.encode("truncated row 1\n".repeat(1024));
         TRIAGE_RESPONSE.replace(
             "top\t1000\t1010\t0\t\t",
