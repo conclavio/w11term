@@ -100,6 +100,7 @@ pub(super) struct Analysis {
     pub(super) created_chat: Option<webui::Snapshot>,
     report: std::sync::Weak<TriageReport>,
     report_selection: Option<usize>,
+    report_bytes: Option<usize>,
     health_history: std::sync::Weak<()>,
     interval_source: Option<health_interval::Source>,
     memory_source: Option<memory::Source>,
@@ -231,6 +232,7 @@ impl PageState {
         self.saved_origin = None;
         self.report = Default::default();
         self.report_selection = None;
+        self.report_bytes = None;
         self.health_history = Default::default();
         self.interval_source = None;
         self.memory_source = None;
@@ -289,6 +291,7 @@ impl PageState {
                 created_chat,
                 report: self.report.clone(),
                 report_selection: self.report_selection,
+                report_bytes: self.report_bytes,
                 health_history: self.health_history.clone(),
                 interval_source: self.interval_source.clone(),
                 memory_source: self.memory_source.clone(),
@@ -336,6 +339,7 @@ impl PageState {
         self.linked = saved.linked;
         self.report = saved.report;
         self.report_selection = saved.report_selection;
+        self.report_bytes = saved.report_bytes;
         self.health_history = saved.health_history;
         self.interval_source = saved.interval_source;
         self.memory_source = saved.memory_source;

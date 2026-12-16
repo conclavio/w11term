@@ -81,6 +81,42 @@ impl SampleTarget {
 }
 
 impl PageState {
+    pub(super) fn triage_input_notice(&self) -> Option<String> {
+        if self.task != Some(Task::Triage) || !self.turns.is_empty() || self.editing_quote() {
+            return None;
+        }
+        let full = self.report_bytes?;
+        let source = self.report.upgrade()?;
+        let mut hints = Vec::new();
+        let mut limited = Vec::new();
+        for sample in &source.collection.samples {
+            for (name, output) in [("stdout", &sample.stdout), ("stderr", &sample.stderr)] {
+                if output.at_byte_limit {
+                    limited.push(format!("{} {name}", sample.id));
+                }
+            }
+        }
+        if !limited.is_empty() {
+            hints.push(format!(
+                "SSH capture reached {} KiB on {}. Missing output requires a fresh reading.",
+                source.target.max_bytes_per_stream / 1024,
+                limited.join(", ")
+            ));
+        }
+        if full > self.input_limit.bytes() && !self.input_edited && !self.redaction_pending() {
+            hints.push(match openrouter::InputLimit::CHOICES.into_iter().find(|limit| limit.bytes() >= full) {
+                Some(limit) => format!(
+                    "Draft shortened to fit {}. Choose {} to include every captured nonblank row.",
+                    self.input_limit.label(), limit.label()
+                ),
+                None if self.input_limit.bytes() < openrouter::HARD_INPUT =>
+                    "Draft shortened. A higher input limit can include more rows. The full set exceeds 1024 KiB.".into(),
+                None => "Draft shortened. The full set exceeds 1024 KiB. Inspect individual checks in the source report.".into()
+            });
+        }
+        (!hints.is_empty()).then(|| hints.join("\n"))
+    }
+
     pub(super) fn resize_report_preview(&mut self) {
         if self.task != Some(Task::Triage)
             || !self.turns.is_empty()
@@ -99,7 +135,8 @@ impl PageState {
                 Some("The source report is closed. The current preview is unchanged.".into());
             return;
         };
-        let text = report::preview(&source, self.report_selection, self.input_limit);
+        let (text, bytes) = report::build(&source, self.report_selection, self.input_limit);
+        self.report_bytes = Some(bytes);
         let updated = self.prepare_text(&text);
         if self.evidence != updated {
             // Reject delayed TextChanged events from the previous preview.
@@ -647,6 +684,43 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn preview_guidance_separates_capture_caps_from_formatted_input_size() {
+        let mut original = report();
+        let samples = &mut Arc::get_mut(&mut original).unwrap().collection.samples;
+        for sample in samples.iter_mut() {
+            sample.stdout.at_byte_limit = false;
+        }
+        samples[2].stderr.at_byte_limit = true;
+        let mut page = PageState::default();
+        page.task = Some(Task::Triage);
+        page.report = Arc::downgrade(&original);
+        page.change_input_limit(openrouter::InputLimit::CHOICES[0]);
+        let hint = page.triage_input_notice().unwrap();
+        assert!(hint.contains("16 KiB on vmstat stderr"));
+        assert!(hint.contains("Choose 64 KiB"));
+        assert!(!hint.contains("private"));
+        assert!(!page.evidence.contains("Choose 64 KiB"));
+        page.change_input_limit(openrouter::InputLimit::CHOICES[1]);
+        let hint = page.triage_input_notice().unwrap();
+        assert!(hint.contains("vmstat stderr") && !hint.contains("Draft shortened"));
+        page.report_bytes = Some(openrouter::HARD_INPUT + 1);
+        assert!(
+            page.triage_input_notice()
+                .unwrap()
+                .contains("exceeds 1024 KiB")
+        );
+        page.input_edited = true;
+        assert!(
+            !page
+                .triage_input_notice()
+                .unwrap()
+                .contains("Draft shortened")
+        );
+        drop(original);
+        assert!(page.triage_input_notice().is_none());
+    }
+
+    #[test]
     fn changed_limit_rebuilds_only_the_untouched_active_capture() {
         let original = report();
         let mut page = PageState::default();
@@ -659,8 +733,14 @@ pub(super) mod tests {
         assert!(small.contains("[Some rows omitted]") && small.len() <= 16384);
         page.switch_away();
         assert_eq!(page.report_selection, None);
+        assert!(page.report_bytes.is_none());
         page.resume(page.sequence);
         assert_eq!(page.report_selection, Some(2));
+        assert!(
+            page.triage_input_notice()
+                .unwrap()
+                .contains("Choose 64 KiB")
+        );
         let ticket = page.sequence;
         page.change_input_limit(openrouter::InputLimit::CHOICES[3]);
         assert!(page.sequence > ticket && page.evidence.len() > small.len());

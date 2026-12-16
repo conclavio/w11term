@@ -104,13 +104,17 @@ try {
     $null = Wait-Until 'a smaller analysis budget shortens the untouched report and keeps the question' {
         $text = Read-AnalysisField $preview
         $text.Length -lt $original.Length -and $text.Contains('[Some rows omitted]') -and
+            (Find-Element 'Draft shortened to fit 16 KiB. Choose 64 KiB to include every captured nonblank row.') -and
+            !$text.Contains('Choose 64 KiB') -and
             !$text.Contains($lateRow) -and $text.Contains('1: missing counter') -and
             (Read-AnalysisField $promptLabel) -ceq $promptText
     }
-    $null = Select-NativeComboItem $limit '512 KiB' -Close
+    $null = Select-NativeComboItem $limit '64 KiB' -Close
     $null = Wait-Until 'raising the budget restores every numbered row without replacing the question' {
-        (Read-AnalysisField $preview) -ceq $original -and (Read-AnalysisField $promptLabel) -ceq $promptText
+        (Read-AnalysisField $preview) -ceq $original -and (Read-AnalysisField $promptLabel) -ceq $promptText -and
+            !((Get-NativeTextLabels) -like '*Draft shortened*')
     }
+    $null = Select-NativeComboItem $limit '512 KiB' -Close
     Click ('Redact text' + [char]0x2026)
     Set-Field 'Text to redact' 'private-row'
     Click 'Replace all'

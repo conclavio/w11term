@@ -4652,6 +4652,8 @@ Use the same `--stream-kib` value on both commands. A preview makes no change to
 
 In the app, each new single-host review, including **Repeat and compare**, starts at **256 KiB** so a large process list has room to finish. Choose **16 KiB** or **64 KiB** before running to reduce the allowance for this capture. Each check has separate limits for standard output and standard error. Across all ten checks the maximum is 5 MiB at the default, 320 KiB at 16 KiB, or 1,280 KiB at 64 KiB. Fleet runs use 16 KiB per stream.
 
+When the initial draft needs shorter excerpts, a local hint gives the smallest **Input limit for this analysis** that can fit all captured nonblank rows, including line numbers and escaped text. If even 1024 KiB would be too small, the hint says so. A separate notice lists streams that reached the SSH capture limit. These hints stay outside the editable text and the provider request.
+
 The analysis input limit controls how much captured text fits in the draft. Raising it can include more of the recorded output. If a check reached its capture limit, only a fresh reading can supply missing data.
 
 Long samples have previous and next arrows above each stream. Each page displays up to 150 lines or 16 KiB of captured text. Switching samples starts at the first page. Saving a report, comparing captures and preparing an analysis all use the underlying sample, independent of the page on screen.

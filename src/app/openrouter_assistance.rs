@@ -218,7 +218,7 @@ pub enum Outcome {
         startup: Option<Box<startup::Loaded>>,
         preferences: Option<Result<Preferences, String>>,
         saved_key: Option<Result<bool, String>>,
-        evidence: Result<String, &'static str>,
+        evidence: Result<(String, Option<usize>), &'static str>,
     },
     Key(bool),
     SettingsSaved,
@@ -363,15 +363,24 @@ enum Evidence {
 
 impl Evidence {
     fn read(self) -> Result<String, &'static str> {
-        match self {
+        self.prepare().map(|(text, _)| text)
+    }
+
+    // Save the full formatted size while building the draft. Never infer
+    // omissions by looking for marker strings in untrusted command output.
+    fn prepare(self) -> Result<(String, Option<usize>), &'static str> {
+        let text = match self {
             Self::Saved => Ok(String::new()),
             Self::Report {
                 report, selected, ..
-            } => Ok(performance::report::preview(
-                &report,
-                selected,
-                openrouter::InputLimit::default(),
-            )),
+            } => {
+                let (text, bytes) = performance::report::build(
+                    &report,
+                    selected,
+                    openrouter::InputLimit::default(),
+                );
+                return Ok((text, Some(bytes)));
+            }
             Self::CpuProfile(profile, zoom) => profile
                 .review_excerpt(zoom)
                 .ok_or("That CPU profile frame is unavailable."),
@@ -401,7 +410,8 @@ impl Evidence {
                 }
                 Ok(text)
             }
-        }
+        }?;
+        Ok((text, None))
     }
 }
 
@@ -580,6 +590,7 @@ pub(super) struct PageState {
     saved_origin: Option<openrouter::saved::Origin>,
     report: std::sync::Weak<TriageReport>,
     report_selection: Option<usize>,
+    report_bytes: Option<usize>,
     health_history: std::sync::Weak<()>,
     interval_source: Option<health_interval::Source>,
     memory_source: Option<memory::Source>,
@@ -1297,14 +1308,19 @@ impl TerminalApp {
         page.redaction = None;
         let capture = matches!(
             evidence,
-            Evidence::Viewport(_) | Evidence::Selection(_) | Evidence::CpuProfile(..)
+            Evidence::Viewport(_)
+                | Evidence::Selection(_)
+                | Evidence::CpuProfile(..)
+                | Evidence::Report { .. }
         );
         let load_settings = !page.loaded;
         if !capture && !load_settings {
             page.set_evidence(evidence.read());
             return;
         }
-        let status = if task == Task::CpuProfile {
+        let status = if task == Task::Triage {
+            "Preparing Linux performance readings…"
+        } else if task == Task::CpuProfile {
             "Preparing the selected CPU call path…"
         } else if capture {
             "Preparing visible terminal text…"
@@ -1319,7 +1335,7 @@ impl TerminalApp {
                     .then(|| Preferences::load().map_err(|error| format!("{error:#}"))),
                 saved_key: load_settings
                     .then(|| openrouter::has_key().map_err(|error| format!("{error:#}"))),
-                evidence: evidence.read(),
+                evidence: evidence.prepare(),
             })
         });
     }
@@ -2366,6 +2382,10 @@ impl PageState {
                 saved_key,
                 evidence,
             }) => {
+                let evidence = evidence.map(|(text, bytes)| {
+                    self.report_bytes = bytes;
+                    text
+                });
                 self.set_evidence(evidence);
                 if let Some(preferences) = preferences {
                     match preferences {
@@ -3095,6 +3115,9 @@ impl PageState {
             }
             if let Some(toggle) = self.command_toggle(id, ctx, idle) {
                 fields.push(toggle);
+            }
+            if let Some(note) = self.triage_input_notice() {
+                fields.push(line("triage-input-notice", note));
             }
             fields.push(KeyedView::new(
                 format!("evidence-{sequence}"),

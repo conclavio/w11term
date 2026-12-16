@@ -11,11 +11,11 @@ struct Stream<'a> {
     bytes: usize,
 }
 
-pub(in crate::app::openrouter_assistance) fn preview(
+pub(in crate::app::openrouter_assistance) fn build(
     report: &TriageReport,
     selected: Option<usize>,
     limit: openrouter::InputLimit,
-) -> String {
+) -> (String, usize) {
     let mut text = String::from(
         "Linux performance report\nNumbered excerpts from all checks with output. Gaps indicate omitted rows.\nTimes are command windows in milliseconds from collection start. Overlap does not establish simultaneous peaks.\n",
     );
@@ -102,6 +102,7 @@ pub(in crate::app::openrouter_assistance) fn preview(
     // Reserve all headings, then finish the cheapest streams per unit of
     // weight first. Exact ratios ensure no clipping if all numbered rows fit.
     let headings: usize = excerpts.iter().map(String::len).sum();
+    let full_bytes = text.len() + headings + streams.iter().map(|s| s.bytes).sum::<usize>();
     // A validated report has ten known probes, at most 20 headings and
     // about 3.2 KiB of findings. Even 16 KiB leaves room for every stream.
     let mut remaining = limit.bytes().saturating_sub(text.len() + headings);
@@ -147,7 +148,7 @@ pub(in crate::app::openrouter_assistance) fn preview(
     for excerpt in excerpts {
         text.push_str(&excerpt);
     }
-    text
+    (text, full_bytes)
 }
 
 // Metadata comes from saved reports too. It must not create extra sections.
@@ -254,6 +255,14 @@ fn append_rows(text: &mut String, id: &str, source: &str, priority: &[usize], bu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn preview(
+        report: &TriageReport,
+        selected: Option<usize>,
+        limit: openrouter::InputLimit,
+    ) -> String {
+        build(report, selected, limit).0
+    }
 
     #[test]
     fn time_windows_are_relative_to_the_same_capture_and_never_guess_a_finish() {
@@ -411,7 +420,8 @@ mod tests {
             .stdout
             .text
             .push_str(&fill);
-        let exact = preview(&report, None, small);
+        let (exact, size) = build(&report, None, small);
+        assert_eq!(size, small.bytes());
         assert_eq!(exact.len(), small.bytes());
         assert_eq!(
             exact,
@@ -428,10 +438,11 @@ mod tests {
         let samples = &mut Arc::get_mut(&mut report).unwrap().collection.samples;
         samples[2].stdout.text = "雪".repeat(8000);
         let small = openrouter::InputLimit::CHOICES[0];
-        let text = preview(&report, None, small);
+        let (text, size) = build(&report, None, small);
         assert!(text.len() <= small.bytes() && text.len() + 3 > small.bytes());
         assert!(text.contains("雪 […]\n") && !text.contains("[Some rows omitted]"));
         let full = preview(&report, None, openrouter::InputLimit::default());
+        assert_eq!(size, full.len());
         assert!(full.contains(&format!("1: {}\n", "雪".repeat(8000))));
         assert!(!full.contains(" […]"));
     }
