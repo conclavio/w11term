@@ -5032,6 +5032,8 @@ Choose **List commands**. The filter searches the complete command line, status 
 
 These are [read-only requests](https://github.com/open-webui/open-terminal/blob/main/open_terminal/main.py) to `GET /execute` and `GET /execute/{id}/status?wait=0&tail=100`. There is no background polling. Closing the panel discards the connection. The model cannot start commands, send input or open an SSH connection through this panel.
 
+While viewing a run, **Refresh command output** reads another snapshot of that same command. If only its exit status changes, your edits stay in place. If the output changed after you edited it, choose **Keep edits** to retain the earlier snapshot and its status, or **Use latest output** to discard those edits. The latter can reveal text you removed. Check the refreshed output before attaching it. A failed refresh leaves the existing preview intact.
+
 The preview keeps the most recent output, identifies partial results and shows the status and exit code when available. Edit out sensitive text. The command is optional and initially excluded. **Use as evidence** attaches the edited text to an eligible first question or follow-up. Otherwise it starts a new draft and keeps your previous edits in **Recent analyses**. Review the evidence and model destination before sending. Connection details, log paths and process IDs are never added as metadata. They can still appear in the command or output itself.
 
 The client accepts up to 256 commands, 1 MiB per response, 100 output chunks and 256 KiB of decoded output. Evidence including the optional command and source label must fit in 16 KiB. An incompatible or oversized response stops the import.

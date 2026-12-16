@@ -7,7 +7,7 @@ impl Panel {
         page: &PageState,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
-        let idle = page.pending.is_none();
+        let idle = page.pending.is_none() && self.latest.is_none();
         let button = |label: &str, enabled: bool, edit: fn(Arc<()>) -> Edit| {
             let ticket = self.ticket.clone();
             let destination = self.destination.clone();
@@ -25,6 +25,14 @@ impl Panel {
         };
         let refresh = if self.connection.is_some() && self.preview.is_none() {
             button("Refresh", idle, Edit::List)
+        } else if self.preview.is_some() {
+            let label = "Refresh command output";
+            let ticket = self.ticket.clone();
+            title_tools::button(label)
+                .is_enabled(idle)
+                .on_click(ctx.callback(move |_| event(id, ticket.clone(), Edit::Refresh)))
+                .content(FontIcon::new().glyph("\u{e72c}"))
+                .tooltip_with(title_tools::below(label))
         } else {
             View::empty()
         };
@@ -114,17 +122,34 @@ impl Panel {
                 } else {
                     "Start a new analysis with this output. Your previous edits stay in Recent analyses.".into()
                 };
-                fields.push(line("destination", hint));
-                fields.push(line(
-                    "result",
-                    if preview.truncated {
-                        format!("{} · Partial output, earlier text omitted", preview.status)
-                    } else {
-                        preview.status.clone()
-                    },
-                ));
+                if let Some(latest) = &self.latest {
+                    fields.push(line("changed", format!(
+                        "New output available · {}. Using it will replace your edits and may reveal text you removed.",
+                        latest.status,
+                    )));
+                    fields.push(KeyedView::new(
+                        "choose-snapshot",
+                        StackPanel::new()
+                            .orientation(Orientation::Horizontal)
+                            .spacing(8.0)
+                            .children((
+                                button("Keep edits", true, |_| Edit::Keep),
+                                button("Use latest output", true, |_| Edit::Replace),
+                            )),
+                    ));
+                } else {
+                    fields.push(line("destination", hint));
+                }
+                let mut status = preview.status.clone();
+                if preview.earlier {
+                    status.push_str(" · Earlier snapshot");
+                }
+                if preview.truncated {
+                    status.push_str(" · Partial output, earlier text omitted");
+                }
+                fields.push(line("result", status));
                 fields.push(KeyedView::new(
-                    "output",
+                    format!("output-{}", self.editor_revision),
                     TextBox::new()
                         .automation_name("Open Terminal output preview")
                         .height(200.0)

@@ -9,6 +9,26 @@ $base = "http://127.0.0.1:$env:W11TERM_OPENROUTER_FIXTURE_PORT/lab/"
 $preview = 'Open Terminal output preview'
 $draft = 'OpenRouter request preview'
 
+function Invoke-OutputRefresh([string]$Phase) {
+    $refresh = Wait-Until "an enabled refresh button for $Phase" {
+        $element = Find-Element 'Refresh command output' $button
+        if ($element -and $element.Current.IsEnabled) { $element }
+    }
+    # The server rejects a status request before its corresponding user action.
+    [IO.File]::WriteAllText((Join-Path $State $Phase), '')
+    Invoke-Button $refresh
+}
+
+function Wait-OutputChoice {
+    $null = Wait-Until 'changed output blocks staging until the user chooses a version' {
+        $keep = Find-Element 'Keep edits' $button
+        $replace = Find-Element 'Use latest output' $button
+        $use = Find-Element 'Use as evidence' $button
+        $keep -and $keep.Current.IsEnabled -and $replace -and $replace.Current.IsEnabled -and
+            (!$use -or !$use.Current.IsEnabled)
+    }
+}
+
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles', ('"' + $profiles + '"'), '--demo', '--cols', '120', '--rows', '32') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
     $window = Wait-AnalysisWindow
@@ -78,21 +98,46 @@ try {
     }
     [IO.File]::WriteAllText((Join-Path $State 'read'), '')
     Click $row
-    $null = Wait-Until 'only stdout and stderr appear in wire order' {
-        (Read-AnalysisField $preview) -ceq 'original sample'
+    $null = Wait-Until 'the running snapshot has stdout and stderr in wire order' {
+        (Read-AnalysisField $preview) -ceq 'original sample' -and (Find-Element 'running') -and
+            (Find-Element 'private-command')
     }
     Set-Field $preview 'edited evidence'
+    Invoke-OutputRefresh 'refresh-same'
+    $null = Wait-Until 'completion updates the exit status without replacing edits' {
+        (Find-Element 'Output unchanged. Your edits are intact.') -and
+            (Find-Element ('completed ' + [char]0xb7 + ' exit 0')) -and
+            (Read-AnalysisField $preview) -ceq 'edited evidence' -and
+            !(Find-Element 'Keep edits' $button)
+    }
+    Invoke-OutputRefresh 'refresh-keep'
+    Wait-OutputChoice
+    Click 'Keep edits'
+    $null = Wait-Until 'keeping edits restores the edited snapshot and allows staging' {
+        $use = Find-Element 'Use as evidence' $button
+        $use -and $use.Current.IsEnabled -and !(Find-Element 'Keep edits' $button) -and
+            (Read-AnalysisField $preview) -ceq 'edited evidence'
+    }
+    Invoke-OutputRefresh 'refresh-replace'
+    Wait-OutputChoice
+    Click 'Use latest output'
+    $null = Wait-Until 'replacement uses the latest snapshot for the same command' {
+        !(Find-Element 'Use latest output' $button) -and (Find-Element 'private-command') -and
+            (Read-AnalysisField $preview) -ceq 'latest sample'
+    }
+    Set-Field $preview 'final revision'
     Click 'Use as evidence'
     $capture = Wait-Until 'a labeled, editable draft awaits review' {
         $text = Read-AnalysisField $draft
         $review = Find-Element 'Review OpenRouter request' $button
-        if ($text -clike 'Open Terminal*exit 0*' -and $text.Contains('edited evidence') -and
+        if ($text -clike 'Open Terminal*exit 0*' -and $text.Contains('final revision') -and
             $review -and $review.Current.IsEnabled -and !(Find-Element $preview $edit) -and
             !(Find-Element 'Reviewed input') -and !(Find-Element 'Send reviewed request' $button)) {
             $text
         }
     }
-    foreach ($omitted in 'original sample','private-command','process-1','/private/log-file','fixture-check','PRVTCMD',
+    foreach ($omitted in 'original sample','edited evidence','changed sample','latest sample',
+             'private-command','process-1','/private/log-file','fixture-check','PRVTCMD',
              'router-only-key','terminal-only-key','session-123','127.0.0.1','/lab/') {
         if ($capture.Contains($omitted)) { throw 'Unselected command, metadata or unedited output leaked into the draft' }
     }

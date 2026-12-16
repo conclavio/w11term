@@ -25,7 +25,6 @@ fn native_open_terminal_output_imports_only_edited_evidence_without_sending() {
 
 fn serve(listener: TcpListener, root: &Path) -> TcpListener {
     listener.set_nonblocking(true).unwrap();
-    let deadline = std::time::Instant::now() + Duration::from_secs(120);
     let command = json!({
         "id":"process-1", "command":"private-command", "status":"completed",
         "exit_code":0, "log_path":"/private/log-file"
@@ -45,21 +44,29 @@ fn serve(listener: TcpListener, root: &Path) -> TcpListener {
         json!({"id":"old", "command":"private-command-old", "status":"completed", "exit_code":7}),
         command.clone(),
     ]);
-    let mut result = command;
-    result["output"] = json!([
-        {"type":"stdout","data":"original "},
-        {"type":"stderr","data":"sample"}
-    ]);
-    result["next_offset"] = json!(2);
-    result["truncated"] = json!(false);
+    let output = |prefix: &str| {
+        let mut result = command.clone();
+        result["output"] = json!([
+            {"type":"stdout","data":prefix},
+            {"type":"stderr","data":"sample"}
+        ]);
+        result["next_offset"] = json!(2);
+        result["truncated"] = json!(false);
+        result
+    };
+    let original = output("original ");
+    let mut running = original.clone();
+    running["status"] = json!("running");
+    running["exit_code"] = json!(null);
+    let status = "/lab/execute/process-1/status?wait=0&tail=100";
     for (action, path, reply) in [
         ("list", "/lab/execute", json!(commands)),
-        (
-            "read",
-            "/lab/execute/process-1/status?wait=0&tail=100",
-            result,
-        ),
+        ("read", status, running),
+        ("refresh-same", status, original),
+        ("refresh-keep", status, output("changed ")),
+        ("refresh-replace", status, output("latest ")),
     ] {
+        let deadline = std::time::Instant::now() + Duration::from_secs(120);
         let mut client = loop {
             match listener.accept() {
                 Ok((client, _)) => break client,

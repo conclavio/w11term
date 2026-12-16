@@ -4,6 +4,7 @@ use super::*;
 use openrouter::webui::terminal::{Connection, Output, Process};
 
 mod browser;
+mod refresh;
 mod view;
 
 #[derive(Default)]
@@ -17,6 +18,8 @@ pub(super) struct Panel {
     rows: Vec<Process>,
     browser: browser::Browser,
     preview: Option<Preview>,
+    latest: Option<Preview>,
+    editor_revision: u64,
 }
 
 struct Preview {
@@ -24,6 +27,8 @@ struct Preview {
     status: String,
     truncated: bool,
     text: String,
+    original: [u8; 32],
+    earlier: bool,
     include_command: bool,
 }
 
@@ -37,6 +42,9 @@ pub enum Edit {
     Filter(String),
     Page(u64, usize),
     Read(u64, usize),
+    Refresh,
+    Keep,
+    Replace,
     Text(String),
     Include(bool),
     Use,
@@ -67,6 +75,8 @@ impl Preview {
             index,
             status,
             truncated: output.truncated || start != 0,
+            original: refresh::fingerprint(&text[start..]),
+            earlier: false,
             text: text[start..].into(),
             include_command: false,
         }
@@ -81,6 +91,9 @@ impl Preview {
             return Err(TOO_LONG.into());
         }
         let mut result = format!("Open Terminal · {} · untrusted output", self.status);
+        if self.earlier {
+            result.push_str(" · earlier snapshot");
+        }
         if self.truncated {
             result.push_str(" · earlier output omitted");
         }
@@ -163,8 +176,21 @@ impl PageState {
                 panel.preview = None;
                 panel.clear_key();
             }
-            Change::Loaded(index, output) if index < panel.rows.len() => {
-                panel.preview = Some(Preview::new(index, output));
+            Change::Loaded(index, output)
+                if index < panel.rows.len()
+                    && panel.preview.as_ref().is_none_or(|p| p.index == index)
+                    && panel.latest.is_none() =>
+            {
+                // The list may still say running when the selected job exited.
+                let row = &mut panel.rows[index];
+                if row.status != output.status || row.exit_code != output.exit_code {
+                    row.status.clone_from(&output.status);
+                    row.exit_code = output.exit_code;
+                    panel.refresh_matches();
+                }
+                self.status = panel
+                    .received(Preview::new(index, output))
+                    .map(str::to_owned);
             }
             _ => {}
         }
@@ -193,6 +219,12 @@ impl PageState {
             return;
         }
         if self.pending.is_some() {
+            return;
+        }
+        if panel.latest.is_some() {
+            if let Some(status) = panel.resolve_refresh(edit) {
+                self.status = Some(status.into());
+            }
             return;
         }
         let setup = panel.connection.is_none();
@@ -235,20 +267,37 @@ impl PageState {
             Edit::Page(revision, page) if panel.preview.is_none() => {
                 panel.browser.go_to(revision, page);
             }
-            Edit::Read(revision, index)
-                if panel.preview.is_none() && panel.browser.can_read(revision, index) =>
-            {
+            Edit::Read(..) | Edit::Refresh => {
+                let Some(index) = panel.requested_index(edit) else {
+                    return;
+                };
                 let Some(connection) = panel.connection.clone() else {
                     return;
                 };
                 let Some(row) = panel.rows.get(index).cloned() else {
                     return;
                 };
-                let (ticket, cancel) = self.begin("Reading command output…", true);
+                let refreshing = panel.preview.is_some();
+                let (ticket, cancel) = self.begin(
+                    if refreshing {
+                        "Checking for new output…"
+                    } else {
+                        "Reading command output…"
+                    },
+                    true,
+                );
                 run(ctx, id, ticket, move |stopped| {
                     let cancel = cancel.unwrap();
-                    let output =
-                        connection.output(&row, || stopped() || cancel.load(Ordering::Acquire))?;
+                    let output = connection
+                        .output(&row, || stopped() || cancel.load(Ordering::Acquire))
+                        .map_err(|error| {
+                            if refreshing {
+                                error
+                                    .context("Refresh failed. The previous snapshot is still open.")
+                            } else {
+                                error
+                            }
+                        })?;
                     Ok(Outcome::TerminalOutput(Change::Loaded(index, output)))
                 });
             }
@@ -339,6 +388,8 @@ mod tests {
             index: 0,
             status: "done".into(),
             truncated: false,
+            original: [0; 32],
+            earlier: false,
             text: format!("{}final error", "\u{200b}".repeat(4_000)),
             include_command: false,
         };
