@@ -22,6 +22,24 @@ function Assert-DeviceUsage([int]$Replies) {
     }
 }
 
+function Wait-UsagePeriod([string]$Expected) {
+    $null = Wait-Until "14 replies under $Expected with reset available only for the full ledger" {
+        try {
+            $combo = Find-Element 'Usage period' ([System.Windows.Automation.ControlType]::ComboBox)
+            if (!$combo -or !$combo.Current.IsEnabled) { return }
+            $selected = $combo.GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection()
+            if ($selected.Count -ne 1 -or $selected[0].Current.Name -cne $Expected) { return }
+            $reset = Find-Element ('Reset usage' + [char]0x2026) $button
+            if ([bool]$reset -ne ($Expected -ceq 'Since reset')) { return }
+            $labels = Get-NativeTextLabels
+            ($labels -like 'All providers*14 replies*130 tokens*Charged $0.022345*11 unpriced') -and
+                ($labels -like 'OpenRouter*14 replies*130 tokens*Charged $0.022345*11 unpriced')
+        } catch {
+            if (!(Test-RetiredNativeProvider $_)) { throw }
+        }
+    }
+}
+
 function Assert-UsageRow($Row, [int]$Replies, [int]$Tokens, [int]$CostNanos, [int]$Unpriced = 0) {
     $charged = if ($Replies -gt $Unpriced) { '0.022345000' }
     if ($Row.replies -ne $Replies -or $Row.priced_replies -ne ($Replies - $Unpriced) -or
@@ -32,14 +50,18 @@ function Assert-UsageRow($Row, [int]$Replies, [int]$Tokens, [int]$CostNanos, [in
     }
 }
 
-function Assert-CliUsage([int]$Replies, [int]$Tokens, [int]$CostNanos, [int]$Unpriced = 0) {
+function Assert-CliUsage([int]$Replies, [int]$Tokens, [int]$CostNanos, [int]$Unpriced = 0, [switch]$LastSevenDays) {
     if ($env:LOCALAPPDATA -ne (Join-Path $State 'LocalAppData') -or
         $env:W11TERM_DATA_DIR -ne (Join-Path $State 'LocalAppData\w11term') -or
         ($Replies -gt 0 -and ![IO.File]::Exists((Join-Path $env:W11TERM_DATA_DIR 'analysis-usage.dpapi')))) {
         throw 'Expected a private fixture ledger before checking offline usage'
     }
     # This command reads the same device ledger directly, without a GUI PID.
-    $json = (& $Cli analysis-usage) -join [Environment]::NewLine
+    $options = @()
+    if ($LastSevenDays) { $options = @('--period', 'last-7-days') }
+    $before = [DateTime]::Today
+    $json = (& $Cli analysis-usage @options) -join [Environment]::NewLine
+    $after = [DateTime]::Today
     if ($LASTEXITCODE -ne 0) { throw 'Offline analysis-usage failed' }
     $response = $json | ConvertFrom-Json
     $report = $response.result
@@ -47,6 +69,16 @@ function Assert-CliUsage([int]$Replies, [int]$Tokens, [int]$CostNanos, [int]$Unp
         @($report.providers.provider | Sort-Object -Unique).Count -ne 4 -or
         $report.providers.provider -cnotcontains 'OpenRouter') {
         throw 'Expected a versioned usage report with four distinct providers'
+    }
+    if ($LastSevenDays) {
+        # The command can straddle local midnight or a month boundary.
+        $culture = [Globalization.CultureInfo]::InvariantCulture
+        $through = [DateTime]::ParseExact($report.through, 'yyyy-MM-dd', $culture)
+        if ($report.period -cne 'last-7-days' -or $report.undated_replies -ne 0 -or
+            $through -lt $before -or $through -gt $after -or
+            $report.from -cne $through.AddDays(-6).ToString('yyyy-MM-dd', $culture)) {
+            throw 'Expected seven inclusive local calendar dates and no undated replies'
+        }
     }
     $output = $response | ConvertTo-Json -Depth 6 -Compress
     foreach ($marker in @($providerKey, 'fixture/model', 'show the uptime', 'check 2', 'New answer', 'Complete text')) {
@@ -161,10 +193,19 @@ try {
     Set-Field 'Search commands' $command
     Invoke-PaletteResult $command
     Assert-DeviceUsage 14
+    Wait-UsagePeriod 'Since reset'
+    Select-NativeComboItem 'Usage period' 'Last 7 days' -Close
+    Wait-UsagePeriod 'Last 7 days'
+    Click 'Refresh usage'
+    Wait-UsagePeriod 'Last 7 days'
+    Assert-CliUsage -Replies 14 -Tokens 130 -CostNanos 22345000 -Unpriced 11 -LastSevenDays
+    Select-NativeComboItem 'Usage period' 'Since reset' -Close
+    Wait-UsagePeriod 'Since reset'
     Click ('Reset usage' + [char]0x2026)
     Click 'Clear all totals'
     $null = Wait-Until 'the device usage panel shows no replies after reset' {
         Find-Element "All providers $([char]0xb7) 0 replies"
     }
     Assert-CliUsage -Replies 0 -Tokens 0 -CostNanos 0
+    Assert-CliUsage -Replies 0 -Tokens 0 -CostNanos 0 -LastSevenDays
 } finally { Close-FixtureApp $app }

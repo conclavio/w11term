@@ -1,0 +1,200 @@
+//! Bucket on the Windows client's local calendar at completion. Reopening the
+//! app in a different time zone never moves a reply to another day.
+use super::*;
+use chrono::{Datelike, Days};
+
+const RETAIN_DAYS: usize = 90;
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Period {
+    #[default]
+    SinceReset,
+    Today,
+    Last7Days,
+    Last30Days,
+    ThisMonth,
+    LastMonth,
+}
+
+impl Period {
+    pub const ALL: [Self; 6] = [
+        Self::SinceReset,
+        Self::Today,
+        Self::Last7Days,
+        Self::Last30Days,
+        Self::ThisMonth,
+        Self::LastMonth,
+    ];
+
+    pub fn slug(self) -> &'static str {
+        match self {
+            Self::SinceReset => "since-reset",
+            Self::Today => "today",
+            Self::Last7Days => "last-7-days",
+            Self::Last30Days => "last-30-days",
+            Self::ThisMonth => "this-month",
+            Self::LastMonth => "last-month",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::SinceReset => "Since reset",
+            Self::Today => "Today",
+            Self::Last7Days => "Last 7 days",
+            Self::Last30Days => "Last 30 days",
+            Self::ThisMonth => "This month",
+            Self::LastMonth => "Last month",
+        }
+    }
+
+    fn dates(self, today: NaiveDate) -> Option<(NaiveDate, NaiveDate)> {
+        let first = today.with_day(1).unwrap();
+        Some(match self {
+            Self::SinceReset => return None,
+            Self::Today => (today, today),
+            Self::Last7Days => (today - Days::new(6), today),
+            Self::Last30Days => (today - Days::new(29), today),
+            Self::ThisMonth => (first, today),
+            Self::LastMonth => {
+                let last = first - Days::new(1);
+                (last.with_day(1).unwrap(), last)
+            }
+        })
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Day {
+    // Calendar date as a signed count of days from 1970-01-01.
+    date: i32,
+    totals: Totals,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Calendar {
+    undated_replies: u64,
+    days: Vec<Day>,
+}
+
+impl Row {
+    pub(super) fn record_day(&mut self, date: NaiveDate, one: Totals) -> Result<()> {
+        let calendar = self.calendar.get_or_insert_with(|| Calendar {
+            undated_replies: self.totals.replies,
+            days: Vec::new(),
+        });
+        let date = date.to_epoch_days();
+        let days = &mut calendar.days;
+        match days.binary_search_by_key(&date, |day| day.date) {
+            Ok(i) => days[i].totals = days[i].totals.add(one)?,
+            Err(i) => days.insert(i, Day { date, totals: one }),
+        }
+        Ok(())
+    }
+}
+
+impl Calendar {
+    pub(super) fn prune(&mut self, today: NaiveDate) {
+        let cutoff = today.to_epoch_days() - (RETAIN_DAYS as i32 - 1);
+        self.days.retain(|day| day.date >= cutoff);
+        // Allow out-of-order completions or a clock correction. If future
+        // dates fill the window, favor the days we can actually display.
+        self.days.truncate(RETAIN_DAYS);
+    }
+
+    pub(super) fn validate(&self, row: &Row) -> Result<()> {
+        ensure!(
+            self.days.len() <= RETAIN_DAYS,
+            "Too many analysis usage days"
+        );
+        let mut previous = None;
+        let mut dated = Totals::default();
+        for day in &self.days {
+            ensure!(
+                NaiveDate::from_epoch_days(day.date).is_some()
+                    && previous.is_none_or(|old| old < day.date),
+                "Invalid analysis usage date"
+            );
+            previous = Some(day.date);
+            validate_totals(day.totals, row.provider)?;
+            dated = dated.add(day.totals)?;
+        }
+        // Any subset of these days must also fit the checked device totals.
+        let all = row.totals;
+        ensure!(
+            dated.replies <= all.replies
+                && self.undated_replies <= all.replies - dated.replies
+                && dated.priced_replies <= all.priced_replies
+                && dated.estimated_replies <= all.estimated_replies
+                && dated.token_replies <= all.token_replies
+                && dated.cost_usd_nanos <= all.cost_usd_nanos
+                && dated.estimated_usd_nanos <= all.estimated_usd_nanos
+                && dated.total_tokens <= all.total_tokens
+                && dated.prompt_tokens <= all.prompt_tokens
+                && dated.completion_tokens <= all.completion_tokens
+                && dated.cached_tokens <= all.cached_tokens,
+            "Analysis usage by date exceeds provider totals"
+        );
+        Ok(())
+    }
+}
+
+/// Inclusive local dates. The unfiltered view includes undated usage and
+/// usage older than the retained daily summaries.
+pub struct Report {
+    pub from: Option<NaiveDate>,
+    pub through: Option<NaiveDate>,
+    pub undated_replies: u64,
+    pub totals: Totals,
+    providers: [Totals; Provider::ALL.len()],
+}
+
+impl Report {
+    pub fn provider(&self, provider: Provider) -> Totals {
+        self.providers[provider as usize]
+    }
+}
+
+impl Ledger {
+    pub fn report(&self, period: Period) -> Report {
+        self.report_on(period, Local::now().date_naive())
+    }
+
+    fn report_on(&self, period: Period, today: NaiveDate) -> Report {
+        let dates = period.dates(today);
+        let mut result = Report {
+            from: dates.map(|d| d.0),
+            through: dates.map(|d| d.1),
+            undated_replies: 0,
+            totals: Totals::default(),
+            providers: [Totals::default(); Provider::ALL.len()],
+        };
+        for row in &self.0 {
+            let calendar = row.calendar.as_ref();
+            result.undated_replies += calendar.map_or(row.totals.replies, |c| c.undated_replies);
+            let selected = match dates {
+                None => row.totals,
+                Some((start, end)) => {
+                    let range = start.to_epoch_days()..=end.to_epoch_days();
+                    calendar
+                        .into_iter()
+                        .flat_map(|c| &c.days)
+                        .filter(|day| range.contains(&day.date))
+                        .try_fold(Totals::default(), |t, day| t.add(day.totals))
+                        .expect("day counters bounded by checked provider totals")
+                }
+            };
+            result.totals = result
+                .totals
+                .add(selected)
+                .expect("provider sum validated on load");
+            result.providers[row.provider as usize] = selected;
+        }
+        result
+    }
+}
+
+#[cfg(test)]
+mod tests;

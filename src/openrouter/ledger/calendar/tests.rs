@@ -1,0 +1,197 @@
+use super::*;
+
+fn date(s: &str) -> NaiveDate {
+    s.parse().unwrap()
+}
+
+fn provider_row(provider: Provider) -> Row {
+    Row {
+        provider,
+        totals: Totals::default(),
+        revision: 1,
+        calendar: None,
+    }
+}
+
+fn add(row: &mut Row, day: NaiveDate, one: Totals) {
+    row.record_day(day, one).unwrap();
+    row.totals = row.totals.add(one).unwrap();
+    row.calendar.as_mut().unwrap().prune(day);
+}
+
+#[test]
+fn ranges_use_inclusive_calendar_days_across_dst_leap_days_and_new_year() {
+    let today = date("2024-03-11");
+    for (period, first, last) in [
+        (Period::Today, "2024-03-11", "2024-03-11"),
+        (Period::ThisMonth, "2024-03-01", "2024-03-11"),
+        (Period::LastMonth, "2024-02-01", "2024-02-29"),
+        (Period::Last7Days, "2024-03-05", "2024-03-11"),
+        (Period::Last30Days, "2024-02-11", "2024-03-11"),
+    ] {
+        assert_eq!(period.dates(today), Some((date(first), date(last))));
+    }
+    assert_eq!(Period::SinceReset.dates(today), None);
+    assert_eq!(
+        Period::LastMonth.dates(date("2026-01-01")),
+        Some((date("2025-12-01"), date("2025-12-31")))
+    );
+}
+
+#[test]
+fn migration_keeps_the_original_ledger_without_guessing_when_replies_arrived() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("usage.dpapi");
+    let provider = Provider::OpenRouter;
+    let old = Totals {
+        replies: 3,
+        priced_replies: 2,
+        cost_usd_nanos: 123,
+        ..Default::default()
+    };
+    let legacy = serde_json::json!({"provider":"OpenRouter", "revision":5, "totals":old});
+    STORE.update(&path, |rows| {
+        rows.push(serde_json::from_value(legacy)?);
+        Ok(())
+    })?;
+    let before = std::fs::read(&path)?;
+    let today = date("2026-10-02");
+    let snapshot = Ledger(STORE.load(&path)?);
+    assert_eq!(
+        snapshot.report_on(Period::Today, today).totals,
+        Totals::default()
+    );
+    assert_eq!(
+        snapshot
+            .report_on(Period::SinceReset, today)
+            .undated_replies,
+        3
+    );
+    assert_eq!(std::fs::read(&path)?, before);
+    let charge = Usage {
+        provider: Some(provider),
+        cost_usd_nanos: Some(42),
+        ..Default::default()
+    };
+    record_on(&path, provider, Some(&charge), today)?;
+    let new = Ledger(STORE.load(&path)?);
+    let month = new.report_on(Period::ThisMonth, today);
+    assert_eq!(month.undated_replies, 3);
+    assert_eq!(month.totals.cost_usd_nanos, 42);
+    assert_eq!(month.totals.replies, 1);
+    assert_eq!(new.totals().cost_usd_nanos, 165);
+    assert!(snapshot.clear_at(&path).is_err());
+    let empty = new.clear_at(&path)?;
+    assert_eq!(empty.report_on(Period::Today, today).undated_replies, 0);
+    assert!(STORE.load(&path)?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn midnight_reversal_merges_per_provider_and_keeps_later_days_out_of_today() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("usage.dpapi");
+    let router = Provider::OpenRouter;
+    let openai = Provider::OpenAI;
+    let actual = Usage {
+        provider: Some(router),
+        cost_usd_nanos: Some(0),
+        total_tokens: Some(8),
+        ..Default::default()
+    };
+    let estimate = Usage {
+        provider: Some(openai),
+        cost_usd_nanos: Some(70),
+        total_tokens: Some(12),
+        ..Default::default()
+    };
+    let first = date("2026-08-01");
+    let next = date("2026-09-01");
+    record_on(&path, router, Some(&actual), first)?;
+    record_on(&path, openai, Some(&estimate), next)?;
+    record_on(&path, router, Some(&actual), next)?;
+    record_on(&path, Provider::WebUI, None, date("2026-08-31"))?;
+    let snapshot = record_on(&path, router, Some(&actual), first)?;
+    let month = snapshot.report_on(Period::LastMonth, date("2026-09-30"));
+    assert_eq!(month.totals.replies, 3);
+    assert_eq!(month.totals.total_tokens, 16);
+    assert_eq!(month.totals.priced_replies, 2);
+    assert_eq!(month.totals.unpriced_replies(), 1);
+    assert_eq!(month.provider(Provider::WebUI).unmetered_replies(), 1);
+    assert_eq!(month.provider(openai), Totals::default());
+    let week = snapshot.report_on(Period::Last7Days, next);
+    assert_eq!(week.totals.replies, 3);
+    assert_eq!(week.totals.total_tokens, 20);
+    assert_eq!(week.totals.estimated_usd_nanos, 70);
+    assert_eq!(
+        snapshot.report_on(Period::ThisMonth, first).totals.replies,
+        2
+    );
+    assert_eq!(
+        snapshot.report_on(Period::SinceReset, next).totals,
+        snapshot.totals()
+    );
+    Ok(())
+}
+
+#[test]
+fn bounded_retention_preserves_lifetime_totals_across_all_providers() {
+    let mut rows = Vec::new();
+    let first = date("2025-01-01");
+    let n = RETAIN_DAYS as u64 + 100;
+    let high = u64::MAX / (n * Provider::ALL.len() as u64);
+    for provider in Provider::ALL {
+        let mut row = provider_row(provider);
+        let usage = Usage {
+            provider: Some(provider),
+            cost_usd_nanos: Some(high),
+            total_tokens: Some(high),
+            prompt_tokens: Some(high),
+            completion_tokens: Some(0),
+            cached_tokens: Some(high),
+        };
+        for offset in 0..n {
+            add(
+                &mut row,
+                first + Days::new(offset),
+                Totals::one(provider, Some(&usage)),
+            );
+        }
+        let calendar = row.calendar.as_ref().unwrap();
+        assert_eq!(calendar.days.len(), RETAIN_DAYS);
+        assert_eq!(
+            calendar.days[0].date,
+            (first + Days::new(100)).to_epoch_days()
+        );
+        assert_eq!(calendar.undated_replies, 0);
+        rows.push(row);
+    }
+    validate(&rows).unwrap();
+    assert!(serde_json::to_vec(&rows).unwrap().len() < STORE.max_bytes);
+    let snapshot = Ledger(rows);
+    assert_eq!(snapshot.totals().replies, n * 4);
+    let report = snapshot.report_on(Period::Last30Days, first + Days::new(n - 1));
+    assert_eq!(report.totals.replies, 120);
+    assert_eq!(report.totals.estimated_usd_nanos, 30 * high);
+    assert_eq!(report.totals.cost_usd_nanos, 30 * high);
+}
+
+#[test]
+fn reject_duplicate_invalid_and_oversized_day_rows() {
+    let mut row = provider_row(Provider::OpenRouter);
+    add(
+        &mut row,
+        date("2026-01-01"),
+        Totals::one(Provider::OpenRouter, None),
+    );
+    let mut calendar = row.calendar.clone().unwrap();
+    calendar.days.push(calendar.days[0].clone());
+    row.totals.replies = 2;
+    assert!(calendar.validate(&row).is_err());
+    calendar.days.pop();
+    calendar.days[0].date = i32::MAX;
+    assert!(calendar.validate(&row).is_err());
+    calendar.days[0].date = 0;
+    calendar.days[0].totals.prompt_tokens = 9;
+    assert!(calendar.validate(&row).is_err());
+}

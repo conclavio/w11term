@@ -20,6 +20,12 @@ The latest reply shows input and output tokens when available. If the provider o
 
 **Current conversation** sums the replies on the current branch. You can also check individual reply prices in Earlier replies, the second-opinion comparison, Recent analyses and Saved analyses. Choosing fewer replies changes the conversation subtotal. The device totals still include every recorded completion, including the unchosen second opinion. Resetting device totals leaves saved replies intact.
 
+## Local calendar periods
+
+**Model settings → Usage on this device** and [`w11term-cli analysis-usage --period`](../CONTROL.md#set-the-analysis-limit-and-check-costs) use the same daily totals. w11term assigns the local Windows date at completion, so a request that crosses midnight counts on the following day. Traveling or changing the Windows time zone leaves the dates of earlier replies intact. A provider’s billing period can use a different time zone.
+
+The Windows user’s DPAPI-protected usage file holds provider totals since reset and up to 90 local days of provider summaries. Each completion prunes older daily summaries while keeping their contributions to **Since reset**. The file omits individual request times, models, hosts, keys and conversation content. Existing totals from builds that recorded no dates stay under **Since reset**. The date filters show only replies recorded with a date.
+
 ## OpenAI estimates
 
 The [local rate table](../src/openrouter/cost.rs) uses [standard text prices](https://developers.openai.com/api/docs/pricing.md) and individual model pages such as [GPT-5 mini](https://developers.openai.com/api/docs/models/gpt-5-mini). A missing or null service tier assumes standard rates. Any explicit tier other than `default`, an unlisted model or snapshot, missing input or output counts, or inconsistent cache counts leaves the price unknown.

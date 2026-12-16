@@ -1,7 +1,10 @@
 //! Completed requests on this Windows account, aggregated by provider family.
-//! No prompts, model IDs, endpoints, credentials, timestamps or per-call log.
+//! Date-only summaries, no prompts, models, endpoints, credentials or per-call log.
+mod calendar;
 use super::{Usage, protected::Store};
 use anyhow::{Context, Result, ensure};
+pub use calendar::{Period, Report};
+use chrono::{Local, NaiveDate};
 use serde::{Deserialize, Serialize};
 use std::{
     fs::TryLockError,
@@ -135,12 +138,15 @@ struct Row {
     // Distinguish a cleared and rebuilt ledger even when its counters match.
     revision: u64,
     totals: Totals,
+    // A missing calendar means the entire row predates dated summaries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    calendar: Option<calendar::Calendar>,
 }
 
 const STORE: Store<Row> = Store {
     label: "analysis usage",
     magic: b"W11TERM-ANALYSIS-USAGE-1\n",
-    max_bytes: 16 * 1024,
+    max_bytes: 256 * 1024,
     validate,
 };
 
@@ -153,22 +159,32 @@ fn sum(rows: &[Row]) -> Result<Totals> {
         .try_fold(Totals::default(), |total, row| total.add(row.totals))
 }
 
+fn validate_totals(t: Totals, provider: Provider) -> Result<()> {
+    ensure!(
+        t.replies > 0
+            && t.token_replies <= t.replies
+            && (t.token_replies > 0 || t.total_tokens == 0)
+            && t.priced_replies <= t.replies
+            && t.estimated_replies <= t.replies - t.priced_replies
+            && (t.priced_replies == 0 || provider == Provider::OpenRouter)
+            && (t.estimated_replies == 0 || provider == Provider::OpenAI)
+            && (t.priced_replies > 0 || t.cost_usd_nanos == 0)
+            && (t.estimated_replies > 0 || t.estimated_usd_nanos == 0),
+        "Invalid analysis usage totals"
+    );
+    Ok(())
+}
+
 fn validate(rows: &[Row]) -> Result<()> {
     for (i, row) in rows.iter().enumerate() {
-        let t = row.totals;
         ensure!(
-            !rows[..i].iter().any(|other| other.provider == row.provider)
-                && t.replies > 0
-                && t.token_replies <= t.replies
-                && (t.token_replies > 0 || t.total_tokens == 0)
-                && t.priced_replies <= t.replies
-                && t.estimated_replies <= t.replies - t.priced_replies
-                && (t.priced_replies == 0 || row.provider == Provider::OpenRouter)
-                && (t.estimated_replies == 0 || row.provider == Provider::OpenAI)
-                && (t.priced_replies > 0 || t.cost_usd_nanos == 0)
-                && (t.estimated_replies > 0 || t.estimated_usd_nanos == 0),
-            "Invalid analysis usage totals"
+            !rows[..i].iter().any(|other| other.provider == row.provider),
+            "Duplicate analysis usage provider"
         );
+        validate_totals(row.totals, row.provider)?;
+        if let Some(calendar) = &row.calendar {
+            calendar.validate(row)?;
+        }
     }
     sum(rows)?;
     Ok(())
@@ -220,20 +236,36 @@ pub fn record(provider: Provider, usage: Option<&Usage>) -> Result<Ledger> {
 }
 
 fn record_at(path: &Path, provider: Provider, usage: Option<&Usage>) -> Result<Ledger> {
+    record_on(path, provider, usage, Local::now().date_naive())
+}
+
+fn record_on(
+    path: &Path,
+    provider: Provider,
+    usage: Option<&Usage>,
+    date: NaiveDate,
+) -> Result<Ledger> {
     let one = Totals::one(provider, usage);
     let deadline = Instant::now() + Duration::from_secs(2);
     loop {
         let result = STORE.update(path, |rows| {
-            let revision = rand::random();
-            if let Some(row) = rows.iter_mut().find(|row| row.provider == provider) {
-                row.totals = row.totals.add(one)?;
-                row.revision = revision;
-            } else {
+            if !rows.iter().any(|row| row.provider == provider) {
                 rows.push(Row {
                     provider,
-                    revision,
-                    totals: one,
+                    revision: 0,
+                    totals: Totals::default(),
+                    calendar: None,
                 });
+            }
+            for row in rows {
+                if row.provider == provider {
+                    row.record_day(date, one)?;
+                    row.totals = row.totals.add(one)?;
+                    row.revision = rand::random();
+                }
+                if let Some(calendar) = &mut row.calendar {
+                    calendar.prune(date);
+                }
             }
             Ok(())
         });

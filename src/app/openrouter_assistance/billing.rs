@@ -1,6 +1,6 @@
 //! On-demand, device-local usage totals. Re-rendering a reply never writes data.
 use super::*;
-use openrouter::ledger::{self, Ledger, Provider, Totals};
+use openrouter::ledger::{self, Ledger, Period, Provider, Totals};
 
 fn usd(nanos: u64) -> String {
     let digits = format!("{:09}", nanos % 1_000_000_000);
@@ -80,14 +80,25 @@ fn caption(label: &str, totals: Totals) -> String {
 #[derive(Default)]
 pub(super) struct Panel {
     snapshot: Option<Arc<Ledger>>,
+    period: Period,
     confirm: bool,
+    ticket: Arc<()>,
 }
 
-pub enum Action {
+pub struct Action(Arc<()>, Edit);
+
+#[derive(Clone, Copy)]
+enum Edit {
     Load,
     Close,
-    Confirm(Arc<Ledger>),
+    Period(Option<usize>),
+    Confirm,
     Cancel,
+    Clear,
+}
+
+enum Request {
+    Load,
     Clear(Arc<Ledger>),
 }
 
@@ -95,6 +106,44 @@ impl Panel {
     pub(super) fn loaded(&mut self, ledger: Ledger) {
         self.snapshot = Some(Arc::new(ledger));
         self.confirm = false;
+        self.ticket = Arc::new(());
+    }
+
+    fn can_reset(&self) -> bool {
+        self.period == Period::SinceReset
+            && self
+                .snapshot
+                .as_ref()
+                .is_some_and(|s| s.totals().replies > 0)
+    }
+
+    fn apply(&mut self, Action(ticket, edit): Action) -> Option<Request> {
+        if !Arc::ptr_eq(&ticket, &self.ticket) {
+            return None;
+        }
+        let mut request = None;
+        match edit {
+            Edit::Load if !self.confirm => request = Some(Request::Load),
+            Edit::Close if !self.confirm => *self = Self::default(),
+            Edit::Period(Some(index)) if !self.confirm && self.snapshot.is_some() => {
+                let period = *Period::ALL.get(index)?;
+                if period == self.period {
+                    return None;
+                }
+                self.period = period;
+            }
+            Edit::Confirm if !self.confirm && self.can_reset() => self.confirm = true,
+            Edit::Cancel if self.confirm => self.confirm = false,
+            Edit::Clear if self.confirm && self.can_reset() => {
+                self.confirm = false;
+                request = Some(Request::Clear(self.snapshot.clone()?));
+            }
+            _ => return None,
+        }
+        // A queued reset or period change must still belong to the view
+        // that generated it, even after cancelling and confirming again.
+        self.ticket = Arc::new(());
+        request
     }
 
     pub(super) fn fields(
@@ -104,23 +153,61 @@ impl Panel {
         idle: bool,
         fields: &mut Vec<KeyedView>,
     ) {
-        let button = |label: &'static str, action: fn() -> Action| {
+        let button = |label: &'static str, edit: Edit| {
+            let ticket = self.ticket.clone();
             Button::new()
                 .is_enabled(idle)
-                .on_click(ctx.callback(move |_| message(super::Action::Billing(id, action()))))
+                .on_click(ctx.callback(move |_| {
+                    message(super::Action::Billing(id, Action(ticket.clone(), edit)))
+                }))
                 .content(label)
         };
         let Some(current) = &self.snapshot else {
             fields.push(KeyedView::new(
                 "billing",
-                button("Usage on this device", || Action::Load),
+                button("Usage on this device", Edit::Load),
             ));
             return;
         };
-        let totals = current.totals();
-        fields.push(line("usage-local", caption("All providers", totals)));
+        let report = current.report(self.period);
+        let range = match (report.from, report.through) {
+            (Some(from), Some(through)) if from == through => format!("{from} · Local date"),
+            (Some(from), Some(through)) => format!("{from} to {through} · Local dates"),
+            _ => "All recorded replies".to_owned(),
+        };
+        let ticket = self.ticket.clone();
+        let label = "Usage period";
+        fields.push(KeyedView::new(
+            "usage-period",
+            Grid::new()
+                .columns([GridLength::Auto, GridLength::Auto, GridLength::STAR])
+                .column_spacing(8.0)
+                .children((
+                    TextBlock::new()
+                        .text(label)
+                        .vertical_alignment(VerticalAlignment::Center),
+                    ComboBox::new()
+                        .grid_column(1)
+                        .automation_name(label)
+                        .items_source(Period::ALL.map(|p| p.label()))
+                        .selected_index(Period::ALL.iter().position(|&p| p == self.period))
+                        .is_enabled(idle && !self.confirm)
+                        .on_selection_changed(ctx.callback(move |index: Option<usize>| {
+                            message(super::Action::Billing(
+                                id,
+                                Action(ticket.clone(), Edit::Period(index)),
+                            ))
+                        })),
+                    TextBlock::new()
+                        .grid_column(2)
+                        .text(range)
+                        .text_wrapping(TextWrapping::Wrap)
+                        .vertical_alignment(VerticalAlignment::Center),
+                )),
+        ));
+        fields.push(line("usage-local", caption("All providers", report.totals)));
         for provider in Provider::ALL {
-            let used = current.provider(provider);
+            let used = report.provider(provider);
             if used.replies > 0 {
                 fields.push(line(
                     &format!("cost-{}", provider.label()),
@@ -128,11 +215,21 @@ impl Panel {
                 ));
             }
         }
-        fields.push(line("usage-scope", "Completed replies for this Windows user since the last reset. OpenRouter reports charges. OpenAI estimates use standard text rates. Missing usage, interrupted requests and other clients can make totals differ from your bill."));
-        let snapshot = current.clone();
-        let confirm = self.confirm;
-        if confirm {
-            fields.push(line("confirm-reset","Clear usage totals for all providers on this device? Saved replies keep their cost details."));
+        if report.undated_replies > 0 {
+            let count = report.undated_replies;
+            let noun = if count == 1 {
+                "reply appears"
+            } else {
+                "replies appear"
+            };
+            fields.push(line(
+                "usage-undated",
+                format!("{count} undated {noun} only in “Since reset”."),
+            ));
+        }
+        fields.push(line("usage-scope", "Completed replies for this Windows user. OpenRouter reports charges. OpenAI estimates use standard text rates. Missing usage, interrupted requests and other clients can make totals differ from your bill."));
+        if self.confirm {
+            fields.push(line("confirm-reset", "Clear usage for all providers and all periods on this device? Saved replies keep their cost details."));
         }
         fields.push(KeyedView::new(
             "billing",
@@ -140,34 +237,20 @@ impl Panel {
                 .orientation(Orientation::Horizontal)
                 .spacing(8.0)
                 .children((
-                    if confirm {
-                        button("Keep totals", || Action::Cancel)
+                    if self.confirm {
+                        button("Keep totals", Edit::Cancel)
                     } else {
-                        button("Hide usage", || Action::Close)
+                        button("Hide usage", Edit::Close)
                     },
-                    if !confirm {
-                        button("Refresh usage", || Action::Load)
+                    if !self.confirm {
+                        button("Refresh usage", Edit::Load)
                     } else {
                         View::empty()
                     },
-                    if totals.replies > 0 {
-                        Button::new()
-                            .is_enabled(idle)
-                            .on_click(ctx.callback(move |_| {
-                                message(super::Action::Billing(
-                                    id,
-                                    if confirm {
-                                        Action::Clear(snapshot.clone())
-                                    } else {
-                                        Action::Confirm(snapshot.clone())
-                                    },
-                                ))
-                            }))
-                            .content(if confirm {
-                                "Clear all totals"
-                            } else {
-                                "Reset usage…"
-                            })
+                    if self.confirm {
+                        button("Clear all totals", Edit::Clear)
+                    } else if self.can_reset() {
+                        button("Reset usage…", Edit::Confirm)
                     } else {
                         View::empty()
                     },
@@ -183,30 +266,20 @@ impl PageState {
         action: Action,
         ctx: &ComponentContext<TerminalApp>,
     ) {
-        let matches = |s: &Arc<Ledger>| {
-            self.billing
-                .snapshot
-                .as_ref()
-                .is_some_and(|l| Arc::ptr_eq(l, s))
-        };
-        match action {
-            Action::Close => self.billing = Panel::default(),
-            Action::Confirm(snapshot) if matches(&snapshot) => self.billing.confirm = true,
-            Action::Cancel => self.billing.confirm = false,
-            Action::Clear(snapshot) if self.billing.confirm && matches(&snapshot) => {
-                self.billing.confirm = false;
+        match self.billing.apply(action) {
+            Some(Request::Clear(snapshot)) => {
                 let (ticket, _) = self.begin("Clearing local usage…", false);
                 run(ctx, id, ticket, move |_| {
                     Ok(Outcome::Usage(snapshot.clear()?))
                 });
             }
-            Action::Load => {
+            Some(Request::Load) => {
                 let (ticket, _) = self.begin("Reading local usage…", false);
                 run(ctx, id, ticket, move |_| {
                     Ok(Outcome::Usage(ledger::load()?))
                 });
             }
-            _ => {}
+            None => {}
         }
     }
 }
@@ -214,6 +287,57 @@ impl PageState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn usage_period_changes_locally_and_survives_refresh() {
+        let mut panel = Panel::default();
+        panel.loaded(Ledger::default());
+        let first = panel.ticket.clone();
+        let today = Period::ALL.iter().position(|&p| p == Period::Today);
+        assert!(
+            panel
+                .apply(Action(first.clone(), Edit::Period(today)))
+                .is_none()
+        );
+        assert_eq!(panel.period, Period::Today);
+        assert!(panel.apply(Action(first, Edit::Load)).is_none());
+        assert!(!panel.can_reset());
+
+        let pending = panel.ticket.clone();
+        assert!(matches!(
+            panel.apply(Action(pending.clone(), Edit::Load)),
+            Some(Request::Load)
+        ));
+        panel.loaded(Ledger::default());
+        assert!(panel.apply(Action(pending, Edit::Close)).is_none());
+        assert!(panel.snapshot.is_some());
+        assert_eq!(panel.period, Period::Today);
+        assert!(
+            panel
+                .apply(Action(panel.ticket.clone(), Edit::Close))
+                .is_none()
+        );
+        assert_eq!(panel.period, Period::SinceReset);
+        assert!(panel.snapshot.is_none());
+    }
+
+    #[test]
+    fn reset_confirmation_locks_period_and_retires_queued_actions_on_cancel() {
+        let mut panel = Panel::default();
+        panel.loaded(Ledger::default());
+        panel.confirm = true;
+        let prior = panel.ticket.clone();
+        let filtered = Period::ALL.iter().position(|&p| p != Period::SinceReset);
+        for edit in [Edit::Period(filtered), Edit::Load, Edit::Close] {
+            assert!(panel.apply(Action(prior.clone(), edit)).is_none());
+            assert_eq!(panel.period, Period::SinceReset);
+            assert!(panel.confirm);
+        }
+        assert!(panel.apply(Action(prior.clone(), Edit::Cancel)).is_none());
+        assert!(!panel.confirm);
+        assert!(panel.apply(Action(prior, Edit::Period(filtered))).is_none());
+        assert_eq!(panel.period, Period::SinceReset);
+    }
 
     #[test]
     fn token_labels_derive_missing_totals_without_counting_cached_input_twice() {

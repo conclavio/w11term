@@ -43,6 +43,7 @@ fn analysis_usage_is_offline_read_only_and_fails_closed_on_invalid_data() {
     assert_eq!(reply["ok"], true);
     let report = &reply["result"];
     assert_eq!(report["version"], 1);
+    assert_eq!(report.as_object().unwrap().len(), 3);
     let totals = &report["totals"];
     assert_eq!(totals["replies"], 0);
     assert_eq!(totals["total_tokens"], 0);
@@ -60,16 +61,69 @@ fn analysis_usage_is_offline_read_only_and_fails_closed_on_invalid_data() {
         expected["provider"] = json!(provider);
         assert_eq!(row, &expected);
     }
+    for period in [
+        "since-reset",
+        "today",
+        "last-7-days",
+        "last-30-days",
+        "this-month",
+        "last-month",
+    ] {
+        let before = chrono::Local::now().date_naive();
+        let output = invoke(&["--period", period]);
+        let after = chrono::Local::now().date_naive();
+        assert!(
+            output.status.success() && output.stderr.is_empty(),
+            "{output:?}"
+        );
+        let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(reply["ok"], true);
+        let filtered = &reply["result"];
+        assert_eq!(filtered["version"], 1);
+        assert_eq!(filtered["period"], period);
+        assert_eq!(filtered["undated_replies"], 0);
+        assert_eq!(filtered["totals"], *totals);
+        assert_eq!(filtered["providers"], report["providers"]);
+        if period == "since-reset" {
+            assert_eq!(filtered.get("from"), Some(&Value::Null));
+            assert_eq!(filtered.get("through"), Some(&Value::Null));
+        } else {
+            let date = |field: &str| {
+                filtered[field]
+                    .as_str()
+                    .unwrap()
+                    .parse::<chrono::NaiveDate>()
+                    .unwrap()
+            };
+            let (start, end) = (date("from"), date("through"));
+            assert!(start <= end && end <= after);
+            if period == "today" {
+                assert!(before <= start && start == end);
+            }
+        }
+    }
     assert_eq!(fs::read_dir(data.path()).unwrap().count(), 0);
     let path = data.path().join("analysis-usage.dpapi");
     fs::write(&path, b"private-invalid-data").unwrap();
     let help = invoke(&["--help"]);
-    assert!(
-        help.status.success() && String::from_utf8_lossy(&help.stdout).contains("analysis-usage")
-    );
-    for args in [&["--reset"][..], &["--pid", "42"], &["--unknown"]] {
-        assert_failure(invoke(args), "takes no arguments");
+    let help_text = String::from_utf8_lossy(&help.stdout);
+    assert!(help.status.success() && help_text.contains("analysis-usage [--period PERIOD]"));
+    assert!(help_text.contains("last-month"));
+    for args in [
+        &["--reset"][..],
+        &["--pid", "42"],
+        &["--unknown"],
+        &["--period"],
+        &["--period", "today", "--period", "last-month"],
+        &["--period", "today", "extra"],
+    ] {
+        assert_failure(invoke(args), "Expected analysis-usage");
     }
+    assert_failure(invoke(&["--period", "tomorrow"]), "Choose --period");
+    assert_failure(
+        invoke(&["--period", "today"]),
+        "Unrecognized analysis usage file",
+    );
     let failure = invoke(&[]);
     assert!(!String::from_utf8_lossy(&failure.stderr).contains("private-invalid-data"));
     assert_failure(failure, "Unrecognized analysis usage file");

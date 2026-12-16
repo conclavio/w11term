@@ -4912,13 +4912,21 @@ The limits count UTF-8 bytes after line ending conversion, excluding system inst
 
 Open **Model settings → Usage on this device** for totals across providers and a breakdown by provider for this Windows user. OpenRouter reports charges. Direct OpenAI requests show estimates when model and usage information match the [local pricing rules](docs/analysis-pricing.md). Missing prices are listed as unpriced. Other compatible servers and Open WebUI can report tokens without a price. **Reset usage…** clears local totals after confirmation and leaves saved replies intact. Interrupted requests can still incur charges. Check your provider’s billing records for actual spend.
 
-Use `w11term-cli analysis-usage` to read the same totals with the GUI open or closed. This offline command takes no arguments. It reads only the current Windows user's usage ledger. It does not contact a provider, load conversation content or reset counters.
+Choose a **Usage period** to check **Today**, **Last 7 days**, **Last 30 days**, **This month** or **Last month**. The last 7 and 30 days include today. This month runs through today, and Last month covers the entire previous calendar month. Each reply keeps the local date on the Windows machine when it finished. **Refresh usage** keeps the selected period. Switch to **Since reset** to see every recorded reply, including entries from older builds without dates. This is the only view with a reset button, which clears all periods.
+
+Use `w11term-cli analysis-usage` to read the same totals with the GUI open or closed. This offline command reads only the current Windows user's usage ledger. It does not contact a provider, load conversation content or reset counters.
 
 ```powershell
 $usage = (& $ctl analysis-usage | ConvertFrom-Json).result
 $usage.totals
 $usage.providers | Format-Table provider, replies, total_tokens, charged_usd, estimated_usd, unpriced_replies
+
+$month = (& $ctl analysis-usage --period this-month | ConvertFrom-Json).result
+$month | Select-Object period, from, through, undated_replies
+$month.providers | Format-Table provider, replies, charged_usd, estimated_usd
 ```
+
+The optional `--period` accepts `since-reset`, `today`, `last-7-days`, `last-30-days`, `this-month` or `last-month`. When specified, the response also includes `period`, inclusive local dates `from` and `through` (`YYYY-MM-DD`, both null for `since-reset`), and the number of legacy `undated_replies` across all providers. The default command keeps its original JSON fields.
 
 Version 1 includes `totals` and a `providers` row for each of `OpenRouter`, `OpenAI`, `Compatible` and `WebUI`. The decimal strings `charged_usd` and `estimated_usd` are separate. A missing price is `null`, while a reported free reply counts as priced at zero. For integer arithmetic use `cost_usd_nanos` and `estimated_usd_nanos` in billionths of a US dollar. Check `unpriced_replies` and `unmetered_replies` for missing prices and token counts. A missing ledger returns zero counters. An unreadable ledger returns a JSON error on stderr and exit code 1.
 
