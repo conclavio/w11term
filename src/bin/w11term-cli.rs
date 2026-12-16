@@ -8,6 +8,8 @@ use std::{
     process::ExitCode,
 };
 use w11term::control::{self, Reply, Request};
+#[path = "w11term-cli/analysis_usage.rs"]
+mod analysis_usage;
 #[path = "w11term-cli/automation.rs"]
 mod automation;
 #[path = "w11term-cli/command_reference.rs"]
@@ -772,6 +774,7 @@ async fn main() -> ExitCode {
             syscall_capture::VERIFY_REPORT_HELP,
         );
         println!("\n{}\n{}", diagnostics::HELP, diagnostics::LIST_HELP);
+        println!("{}", analysis_usage::HELP);
         println!("\n{}", command_reference::HELP);
         println!(
             "\n{}\n{}\n{}",

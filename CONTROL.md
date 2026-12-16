@@ -4910,6 +4910,16 @@ The limits count UTF-8 bytes after line ending conversion, excluding system inst
 
 Open **Model settings → Usage on this device** for totals across providers and a breakdown by provider for this Windows user. OpenRouter reports charges. Direct OpenAI requests show estimates when model and usage information match the [local pricing rules](docs/analysis-pricing.md). Missing prices are listed as unpriced. Other compatible servers and Open WebUI can report tokens without a price. **Reset usage…** clears local totals after confirmation and leaves saved replies intact. Interrupted requests can still incur charges. Check your provider’s billing records for actual spend.
 
+Use `w11term-cli analysis-usage` to read the same totals with the GUI open or closed. This offline command takes no arguments. It reads only the current Windows user's usage ledger. It does not contact a provider, load conversation content or reset counters.
+
+```powershell
+$usage = (& $ctl analysis-usage | ConvertFrom-Json).result
+$usage.totals
+$usage.providers | Format-Table provider, replies, total_tokens, charged_usd, estimated_usd, unpriced_replies
+```
+
+Version 1 includes `totals` and a `providers` row for each of `OpenRouter`, `OpenAI`, `Compatible` and `WebUI`. The decimal strings `charged_usd` and `estimated_usd` are separate. A missing price is `null`, while a reported free reply counts as priced at zero. For integer arithmetic use `cost_usd_nanos` and `estimated_usd_nanos` in billionths of a US dollar. Check `unpriced_replies` and `unmetered_replies` for missing prices and token counts. A missing ledger returns zero counters. An unreadable ledger returns a JSON error on stderr and exit code 1.
+
 #### Ask a follow-up
 
 Use **Ask a follow-up** and **Review follow-up** to continue. The live context count includes the original input, up to 12 prior replies with their questions and attachments, and your current draft, including attachment labels. The editor explains what to shorten when you reach a limit. **Edit evidence and start over** creates a new draft from the same evidence.

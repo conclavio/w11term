@@ -22,6 +22,46 @@ function Assert-DeviceUsage([int]$Replies) {
     }
 }
 
+function Assert-UsageRow($Row, [int]$Replies, [int]$Tokens, [int]$CostNanos, [int]$Unpriced = 0) {
+    $charged = if ($Replies -gt $Unpriced) { '0.022345000' }
+    if ($Row.replies -ne $Replies -or $Row.priced_replies -ne ($Replies - $Unpriced) -or
+        $Row.total_tokens -ne $Tokens -or $Row.cost_usd_nanos -ne $CostNanos -or
+        $Row.charged_usd -cne $charged -or $null -ne $Row.estimated_usd -or
+        $Row.estimated_replies -ne 0 -or $Row.estimated_usd_nanos -ne 0 -or $Row.unpriced_replies -ne $Unpriced) {
+        throw 'CLI usage totals disagree with the device usage panel'
+    }
+}
+
+function Assert-CliUsage([int]$Replies, [int]$Tokens, [int]$CostNanos, [int]$Unpriced = 0) {
+    if ($env:LOCALAPPDATA -ne (Join-Path $State 'LocalAppData') -or
+        $env:W11TERM_DATA_DIR -ne (Join-Path $State 'LocalAppData\w11term') -or
+        ($Replies -gt 0 -and ![IO.File]::Exists((Join-Path $env:W11TERM_DATA_DIR 'analysis-usage.dpapi')))) {
+        throw 'Expected a private fixture ledger before checking offline usage'
+    }
+    # This command reads the same device ledger directly, without a GUI PID.
+    $json = (& $Cli analysis-usage) -join [Environment]::NewLine
+    if ($LASTEXITCODE -ne 0) { throw 'Offline analysis-usage failed' }
+    $response = $json | ConvertFrom-Json
+    $report = $response.result
+    if ($response.ok -ne $true -or $report.version -ne 1 -or $report.providers.Count -ne 4 -or
+        @($report.providers.provider | Sort-Object -Unique).Count -ne 4 -or
+        $report.providers.provider -cnotcontains 'OpenRouter') {
+        throw 'Expected a versioned usage report with four distinct providers'
+    }
+    $output = $response | ConvertTo-Json -Depth 6 -Compress
+    foreach ($marker in @($providerKey, 'fixture/model', 'show the uptime', 'check 2', 'New answer', 'Complete text')) {
+        if ($output.Contains($marker)) { throw 'Usage output included private analysis content' }
+    }
+    Assert-UsageRow $report.totals $Replies $Tokens $CostNanos $Unpriced
+    foreach ($row in $report.providers) {
+        if ($row.provider -ceq 'OpenRouter') {
+            Assert-UsageRow $row $Replies $Tokens $CostNanos $Unpriced
+        } else {
+            Assert-UsageRow $row 0 0 0
+        }
+    }
+}
+
 $app = Start-Process -FilePath $Gui -ArgumentList $launch -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
     $window = Wait-AnalysisWindow
@@ -82,6 +122,7 @@ try {
             }
             Click 'Model settings'
             Assert-DeviceUsage 2
+            Assert-CliUsage -Replies 2 -Tokens 100 -CostNanos 22345000
             Click 'Hide model settings'
         } elseif ($index -eq 3) {
             $null = Wait-Until 'an explicitly free reply shows zero cost' { Find-Element 'Charged $0.00' }
@@ -112,6 +153,7 @@ try {
 } finally { Close-FixtureApp $app }
 
 # Dropping the first reply from the context must leave its charge on disk.
+Assert-CliUsage -Replies 14 -Tokens 130 -CostNanos 22345000 -Unpriced 11
 $app = Start-Process -FilePath $Gui -ArgumentList $launch -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'reopen.log')
 try {
     $window = Wait-AnalysisWindow
@@ -119,4 +161,10 @@ try {
     Set-Field 'Search commands' $command
     Invoke-PaletteResult $command
     Assert-DeviceUsage 14
+    Click ('Reset usage' + [char]0x2026)
+    Click 'Clear all totals'
+    $null = Wait-Until 'the device usage panel shows no replies after reset' {
+        Find-Element "All providers $([char]0xb7) 0 replies"
+    }
+    Assert-CliUsage -Replies 0 -Tokens 0 -CostNanos 0
 } finally { Close-FixtureApp $app }

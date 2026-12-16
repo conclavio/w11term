@@ -24,6 +24,59 @@ fn result(directory: &Path, args: &[&str]) -> Value {
 }
 
 #[test]
+fn analysis_usage_is_offline_read_only_and_fails_closed_on_invalid_data() {
+    let data = tempfile::tempdir().unwrap();
+    let invoke = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_w11term-cli"))
+            .env("W11TERM_DATA_DIR", data.path())
+            .arg("analysis-usage")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let output = invoke(&[]);
+    assert!(
+        output.status.success() && output.stderr.is_empty(),
+        "{output:?}"
+    );
+    let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(reply["ok"], true);
+    let report = &reply["result"];
+    assert_eq!(report["version"], 1);
+    let totals = &report["totals"];
+    assert_eq!(totals["replies"], 0);
+    assert_eq!(totals["total_tokens"], 0);
+    assert_eq!(totals["unpriced_replies"], 0);
+    assert_eq!(totals["unmetered_replies"], 0);
+    assert_eq!(totals.get("charged_usd"), Some(&Value::Null));
+    assert_eq!(totals.get("estimated_usd"), Some(&Value::Null));
+    let rows = report["providers"].as_array().unwrap();
+    assert_eq!(rows.len(), 4);
+    for (row, provider) in rows
+        .iter()
+        .zip(["OpenRouter", "OpenAI", "Compatible", "WebUI"])
+    {
+        let mut expected = totals.clone();
+        expected["provider"] = json!(provider);
+        assert_eq!(row, &expected);
+    }
+    assert_eq!(fs::read_dir(data.path()).unwrap().count(), 0);
+    let path = data.path().join("analysis-usage.dpapi");
+    fs::write(&path, b"private-invalid-data").unwrap();
+    let help = invoke(&["--help"]);
+    assert!(
+        help.status.success() && String::from_utf8_lossy(&help.stdout).contains("analysis-usage")
+    );
+    for args in [&["--reset"][..], &["--pid", "42"], &["--unknown"]] {
+        assert_failure(invoke(args), "takes no arguments");
+    }
+    let failure = invoke(&[]);
+    assert!(!String::from_utf8_lossy(&failure.stderr).contains("private-invalid-data"));
+    assert_failure(failure, "Unrecognized analysis usage file");
+    assert_eq!(fs::read(path).unwrap(), b"private-invalid-data");
+}
+
+#[test]
 fn lists_and_filters_catalog_files_and_ordered_comparisons_without_a_gui() {
     let data = tempfile::tempdir().unwrap();
     let path = data.path();
