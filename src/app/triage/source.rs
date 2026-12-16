@@ -43,6 +43,7 @@ impl Focus {
 // click to this particular opening of the report, check and stream.
 pub(super) struct Selection {
     pub(super) focus: Focus,
+    pub(super) search: Option<Box<find::Search>>,
     starts: Arc<[usize]>,
 }
 
@@ -66,7 +67,28 @@ impl Selection {
             .collect();
         (1..=starts.len())
             .contains(&focus.number())
-            .then_some(Self { focus, starts })
+            .then_some(Self {
+                focus,
+                starts,
+                search: None,
+            })
+    }
+
+    fn rows<'a>(&'a self, text: &'a str) -> impl Iterator<Item = (usize, Cow<'a, str>)> + 'a {
+        let number = self.focus.number();
+        let start = number.saturating_sub(3);
+        let hit = self.search.as_ref().and_then(|search| search.hit());
+        text[self.starts[start]..]
+            .lines()
+            .take(number + 2 - start)
+            .enumerate()
+            .map(move |(i, row)| {
+                let i = start + i;
+                let offset = hit
+                    .filter(|h| h.line() == i + 1)
+                    .and_then(|h| h.offset().checked_sub(self.starts[i]));
+                (i + 1, preview(row, offset))
+            })
     }
 
     fn reveal(&self, pages: &mut [pages::Pages; 2]) {
@@ -130,6 +152,27 @@ impl Panel {
     }
 }
 
+// A match can start just before the usual cut. Leave room for the entire
+// literal (at most QUERY_BYTES Unicode characters), even after case folding.
+fn preview(row: &str, offset: Option<usize>) -> Cow<'_, str> {
+    let Some(prefix) = offset.and_then(|at| row.get(..at)) else {
+        return log_text::preview(row.into(), None);
+    };
+    let Some((end, _)) = row.char_indices().nth(log_text::DISPLAY_COLUMNS) else {
+        return row.into();
+    };
+    let start = prefix
+        .char_indices()
+        .rev()
+        .nth(log_text::DISPLAY_COLUMNS - w11term::triage_search::QUERY_BYTES - 1)
+        .map_or(0, |(index, _)| index);
+    if start == 0 {
+        return format!("{}…", &row[..end]).into();
+    }
+    let suffix = &row[start..];
+    format!("…{}", log_text::preview(suffix.into(), None)).into()
+}
+
 pub(super) fn view(
     report: &TriageReport,
     index: usize,
@@ -156,26 +199,26 @@ pub(super) fn view(
     };
     let back = ctx.callback(|_| message(Action::BackToSample));
     let title = format!("{} · {}", sample.id, focus.label());
-    let start = number.saturating_sub(3);
+    let back_label = if selection.search.is_some() {
+        "Back to triage search"
+    } else {
+        "Back to triage report"
+    };
     let mut shortened = false;
-    let rows: Vec<_> = text[selection.starts[start]..]
-        .lines()
-        .take(number + 2 - start)
-        .enumerate()
-        .map(|(i, row)| {
-            let i = start + i;
-            let active = i + 1 == number;
-            let preview = log_text::preview(row.into(), None);
+    let rows: Vec<_> = selection
+        .rows(text)
+        .map(|(line, preview)| {
+            let active = line == number;
             shortened |= matches!(preview, Cow::Owned(_));
             let row = display_output(&preview).replace('\r', "\\r");
-            let label = format!("{}: {row}", i + 1);
+            let label = format!("{line}: {row}");
             let content = TextBlock::new()
                 .text(label)
                 .text_wrapping(TextWrapping::Wrap)
                 .is_text_selection_enabled(true);
             let frame = Border::new().padding(Thickness::uniform(8.0));
             KeyedView::new(
-                i,
+                line,
                 if active {
                     frame
                         .background(Color::rgb(36, 66, 89))
@@ -201,7 +244,7 @@ pub(super) fn view(
                     "Close performance triage",
                     ctx.callback(|_| message(Action::Close)),
                     None,
-                    Some(("Back to triage report", back)),
+                    Some((back_label, back)),
                     ctx,
                 )),
             Border::new().grid_row(1).padding(12.0).content(
@@ -241,6 +284,17 @@ pub(super) fn view(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_keeps_even_a_match_crossing_the_cut_in_view() {
+        for count in [0, 2047, 2048, 50_000] {
+            let prefix = "界".repeat(count);
+            let row = format!("{prefix}aβc{}", "雪".repeat(5000));
+            let part = preview(&row, Some(prefix.len()));
+            assert!(part.contains("aβc") && part.chars().count() <= log_text::DISPLAY_COLUMNS + 2);
+        }
+        assert_eq!(preview("short", Some(3)), "short");
+    }
 
     #[test]
     fn stepping_follows_physical_lines_in_one_stream_and_rejects_stale_clicks() {

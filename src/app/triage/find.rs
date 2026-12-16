@@ -9,6 +9,7 @@ pub enum Event {
     Start(Arc<()>),
     Ready(Arc<()>, Result<Vec<Hit>, String>),
     Step(Arc<()>, bool),
+    Inspect(Arc<()>, Hit),
     Close(Arc<()>),
 }
 
@@ -31,6 +32,10 @@ pub(super) struct Search {
 }
 
 impl Search {
+    pub(super) fn hit(&self) -> Option<Hit> {
+        self.hits.get(self.current).copied()
+    }
+
     pub(super) fn close(&self) -> Message {
         send(Event::Close(self.field.clone()))
     }
@@ -120,8 +125,10 @@ impl Search {
                         )),
                 )),
         ));
-        if let Some(&hit) = self.hits.get(self.current) {
+        if let Some(hit) = self.hit() {
             let sample = &report.collection.samples[hit.sample()];
+            let revision = self.revision.clone();
+            let inspect = "Inspect triage match";
             fields.push(KeyedView::new(
                 "find-position",
                 Grid::new()
@@ -141,7 +148,18 @@ impl Search {
                             )),
                         StackPanel::new()
                             .grid_column(1)
-                            .children((attach.unwrap_or_else(View::empty),)),
+                            .orientation(Orientation::Horizontal)
+                            .children((
+                                title_tools::button(inspect)
+                                    .on_click(ctx.callback(move |_| {
+                                        send(Event::Inspect(revision.clone(), hit))
+                                    }))
+                                    .content(FontIcon::new().glyph("\u{e8a5}"))
+                                    .tooltip_with(title_tools::below(
+                                        "Inspect this match with nearby lines",
+                                    )),
+                                attach.unwrap_or_else(View::empty),
+                            )),
                     )),
             ));
             fields.push(KeyedView::new(
@@ -198,8 +216,37 @@ impl Panel {
             return None;
         };
         let state = self.search.as_ref()?;
-        let hit = *state.hits.get(state.current)?;
+        let hit = state.hit()?;
         (sample == hit.sample()).then(|| (Arc::downgrade(&state.revision), hit))
+    }
+
+    fn inspect_match(&mut self, revision: &Arc<()>, hit: Hit) {
+        let Some((owner, current)) = self.search_match() else {
+            return;
+        };
+        if !owner.ptr_eq(&Arc::downgrade(revision)) || hit != current {
+            return;
+        }
+        let focus = if hit.stream() == "stderr" {
+            Focus::Stderr(hit.line())
+        } else {
+            Focus::Stdout(hit.line())
+        };
+        self.focus_line(Some(focus));
+        if let Some(source) = &mut self.source {
+            source.search = self.search.take().map(Box::new);
+        }
+    }
+
+    pub(super) fn back_to_sample(&mut self) {
+        if let Some(mut search) = self.source.take().and_then(|source| source.search) {
+            // Retire the field, button and keyboard callbacks from before inspection.
+            search.id = log_text::next_view_id();
+            search.field = Arc::new(());
+            search.revision = Arc::new(());
+            self.search = Some(*search);
+            self.reveal_match();
+        }
     }
 
     pub(super) fn find_event(&mut self, event: Event, ctx: &ComponentContext<TerminalApp>) {
@@ -214,6 +261,10 @@ impl Panel {
                     ..Search::default()
                 });
             }
+            return;
+        }
+        if let Event::Inspect(revision, hit) = event {
+            self.inspect_match(&revision, hit);
             return;
         }
         let Some(state) = self.search.as_mut() else {

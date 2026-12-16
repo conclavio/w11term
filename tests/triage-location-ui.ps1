@@ -2,8 +2,11 @@
 param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+. (Join-Path $PSScriptRoot 'support/analysis.ps1')
 
 $dot = ' ' + [char]0xb7 + ' '
+$edit = [System.Windows.Automation.ControlType]::Edit
+$value = [System.Windows.Automation.ValuePattern]::Pattern
 [IO.File]::WriteAllText($profiles, '{"startup_profile":"Startup shell","profiles":{"Startup shell":{"backend":"local","executable":"powershell.exe","args":["-NoProfile","-NoLogo"]}}}')
 $ids = @('uptime','dmesg','vmstat','mpstat','pidstat','iostat','free','sar-dev','sar-tcp','top')
 $triage = @{
@@ -23,7 +26,8 @@ $triage = @{
 }
 $triage.collection.samples[4].stdout.text = (1..161 | ForEach-Object { "PID $(4000 + $_) worker-$_" }) -join "`r`n"
 $triage.collection.samples[2].stdout.text = 'vmstat selected'
-$triage.collection.samples[1].stdout.text = ('x' * 4000) + 'tail of original row'
+$triage.collection.samples[0].stdout.text = 'first match at tail of original row'
+$triage.collection.samples[1].stdout.text = ('x' * 4000) + "tail of original row`nkernel queue recovered"
 $triage.collection.samples[2].stderr.text = "counter warning`nmissing counter"
 $file = Join-Path $State 'saved triage.json'
 [IO.File]::WriteAllText($file, ($triage | ConvertTo-Json -Depth 10))
@@ -116,6 +120,44 @@ Test-TriageLaunch @('--check','vmstat') {
     $null = Wait-Until 'the captured text still includes the full row' {
         (Get-NativeTextLabels) -like '*tail of original row*'
     }
+
+    $search = 'Search triage output'
+    $query = 'tail of original row'
+    $second = "2 of 2${dot}dmesg${dot}stdout line 1"
+    Click 'Find in triage report'
+    Set-Field $search $query
+    $null = Wait-Until 'the earlier uptime match precedes the long row' {
+        Find-Element "1 of 2${dot}uptime${dot}stdout line 1"
+    }
+    Click 'Next triage match'
+    $null = Wait-Until 'the second match is in the long kernel message' { Find-Element $second }
+    Click 'Inspect triage match'
+    $null = Wait-Until 'the shortened numbered row includes the actual match at the tail' {
+        $labels = Get-NativeTextLabels
+        $line = @($labels -like '1: *tail of original row*')
+        (Find-Element "dmesg${dot}stdout line 1") -and (Find-Element '2: kernel queue recovered') -and
+            ($labels -like '*Long rows shortened*') -and $line.Count -eq 1 -and $line[0].Length -lt 4000
+    }
+    Click 'Next source line'
+    $null = Wait-Until 'step away from the search match' { Find-Element "dmesg${dot}stdout line 2" }
+    Click 'Back to triage search'
+    $null = Wait-Until 'return to the original match and its ordinal' {
+        (Find-Element $second) -and (Find-Element 'Inspect triage match' $button) -and
+            !(Find-Element 'Next source line' $button)
+    }
+    if ((Read-AnalysisField $search) -cne $query) { throw 'Returning from a source changed the search text' }
+
+    Set-Field $search 'missing counter'
+    $errorHit = "1 of 1${dot}vmstat${dot}stderr line 2"
+    $null = Wait-Until 'find a match in standard error' { Find-Element $errorHit }
+    Click 'Inspect triage match'
+    $null = Wait-Until 'inspection uses only the matched error stream' {
+        (Find-Element "vmstat${dot}stderr line 2") -and (Find-Element '1: counter warning') -and
+            (Find-Element '2: missing counter') -and !(Find-Element 'vmstat selected')
+    }
+    Click 'Back to triage search'
+    $null = Wait-Until 'return to the original error result' { Find-Element $errorHit }
+    if ((Read-AnalysisField $search) -cne 'missing counter') { throw 'Lost the error search text' }
 }
 
 Test-TriageLaunch @('--check','vmstat','--line','2','--stream','stderr') {

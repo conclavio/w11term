@@ -176,6 +176,9 @@ impl Panel {
         self.open = open;
         if !open {
             self.search = None;
+            if let Some(source) = &mut self.source {
+                source.search = None;
+            }
         }
     }
 
@@ -1145,7 +1148,7 @@ impl TerminalApp {
                 panel.status = None;
             }
             Action::StepSource(step) => panel.step_source(&step),
-            Action::BackToSample => panel.source = None,
+            Action::BackToSample => panel.back_to_sample(),
             Action::Close => {
                 if !matches!(panel.evidence_line(), Some(Focus::Finding(_))) {
                     panel.source = None;
