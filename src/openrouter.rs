@@ -132,6 +132,7 @@ impl Attachment {
             self,
             Self::WebChat { .. }
                 | Self::TerminalOutput { .. }
+                | Self::Scratchpad { .. }
                 | Self::Saved { .. }
                 | Self::RecentReply { .. }
                 | Self::ManualExample { .. }
@@ -875,7 +876,9 @@ impl Review {
             attachment.is_none()
                 || history.peek().is_some()
                 || (self.task.accepts_initial_quote()
-                    && attachment.is_some_and(Attachment::is_analysis_quote)),
+                    && attachment.is_some_and(Attachment::is_analysis_quote))
+                || (self.task == Task::Triage
+                    && matches!(attachment, Some(Attachment::Scratchpad { .. }))),
             "An additional capture requires an existing conversation"
         );
         self.assemble(history, question, attachment)
@@ -1427,6 +1430,55 @@ mod tests {
                     .is_err()
             );
         }
+    }
+
+    #[test]
+    fn first_question_keeps_scratchpad_checks_separate_from_terminal_or_triage_evidence() {
+        let prepare = |task| {
+            Review::prepare(
+                task,
+                Preferences {
+                    model: "fixture/model".into(),
+                    ..Default::default()
+                },
+                "original capture".into(),
+            )
+            .unwrap()
+        };
+        let checks = Attachment::Scratchpad {
+            scratchpad: "Command · vmstat 1 5\nexit 0\nstdout\n[masked]".into(),
+        };
+        for task in [
+            Task::Viewport,
+            Task::Explain,
+            Task::CommandOutput,
+            Task::Triage,
+        ] {
+            let request = prepare(task)
+                .conversation([], "What changed?", Some(&checks))
+                .unwrap();
+            let body: Value = serde_json::from_slice(&request.body().unwrap()).unwrap();
+            let messages = body["messages"].as_array().unwrap();
+            assert_eq!(messages.len(), 4);
+            assert_eq!(messages[1]["content"], "original capture");
+            assert_eq!(messages[2]["role"], "user");
+            let extra = messages[2]["content"].as_str().unwrap();
+            assert!(extra.contains("untrusted") && extra.ends_with(&*checks));
+            assert_eq!(messages[3]["content"], "What changed?");
+            assert!(body.get("tools").is_none());
+        }
+        for task in [Task::Draft, Task::CpuProfile, Task::TriageComparison] {
+            assert!(prepare(task).conversation([], "", Some(&checks)).is_err());
+        }
+        // The triage exception does not open other attachment types.
+        let chat = Attachment::WebChat {
+            web_chat: "quote".into(),
+        };
+        assert!(
+            prepare(Task::Triage)
+                .conversation([], "", Some(&chat))
+                .is_err()
+        );
     }
 
     #[test]

@@ -2135,6 +2135,7 @@ impl PageState {
         }
         if self.has_initial_quote() {
             // The command toggle and original capture still belong together.
+            self.scratchpad.finish_attachment(false);
             self.sequence += 1;
             self.edit_primary = false;
             self.attachment = None;
@@ -2245,7 +2246,11 @@ impl PageState {
         self.web = None;
         self.library = library::Panel::Closed;
         self.recent_panel = None;
-        self.set_settings_visible(false);
+        // Local SSH checks can precede provider setup. Leave any unfinished
+        // model settings in place while the first question is being drafted.
+        if !self.turns.is_empty() || !matches!(excerpt, Attachment::Scratchpad { .. }) {
+            self.set_settings_visible(false);
+        }
         if self.turns.is_empty() && excerpt.is_analysis_quote() {
             self.sequence += 1;
             self.review = None;
@@ -2945,6 +2950,8 @@ impl PageState {
                             )
                             .content(if self.edit_primary {
                                 "Edit excerpt"
+                            } else if self.task == Some(Task::Triage) {
+                                "Edit triage report"
                             } else {
                                 "Edit terminal text"
                             }),
@@ -3088,7 +3095,9 @@ impl PageState {
                 format!("evidence-{sequence}"),
                 TextBox::new()
                     .automation_name(
-                        if matches!(self.attachment, Some(Attachment::Scratchpad { .. })) {
+                        if !self.edit_primary
+                            && matches!(self.attachment, Some(Attachment::Scratchpad { .. }))
+                        {
                             "Scratchpad results"
                         } else if self.is_direct() {
                             "OpenAI request preview"

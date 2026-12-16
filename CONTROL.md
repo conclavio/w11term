@@ -4894,6 +4894,10 @@ Insertion requires a fresh OSC 133 input prompt on the same connection. A new pr
 
 #### Run a check in the SSH scratchpad
 
+You can collect evidence before asking a model anything. Open an analysis for a live SSH pane, selection, last command output or Linux triage report. Choose **New SSH scratchpad check** beside the question, review your command and run it on SSH. You can do this before entering an API key. Results stay local until you include them and approve a model request.
+
+For the first question, **Include scratchpad results** adds an editable copy beside the original evidence. Use **Edit terminal text** or **Edit triage report** to trim the original and **Edit excerpt** to return to the copy. **Remove scratchpad results** leaves the question and original evidence intact. The final request includes both inputs when the copy is attached.
+
 From a live SSH pane or its Linux performance report, open an analysis and ask for a diagnostic command. For example, ask how to check whether CPU pressure persists over two minutes. **Run in scratchpad** appears beside eligible code blocks marked `bash`, `sh`, `shell` or `zsh`. A report opened from disk cannot identify a live connection. For a saved analysis, [link the SSH pane](#compare-a-previous-analysis-with-a-live-ssh-pane) and enable command review first.
 
 1. Choose **Run in scratchpad** beside one block. When the latest reply contains several distinct shell checks, **Choose checks…** beside **Ask a follow-up** lists them together. Select up to three and choose **Review commands** to edit them in reply order. Nothing runs yet. To write your own command, use **New SSH scratchpad check**. Verify the account, host, port and pane. Read and edit each full block, including redirects and chained commands. Each check can contain up to 32 lines and 4,096 UTF-8 bytes.

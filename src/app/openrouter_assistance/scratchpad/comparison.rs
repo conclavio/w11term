@@ -161,7 +161,7 @@ impl Preview {
         let fits = self.fits(page.input_limit.bytes());
         let hint = if !self.changed {
             "Comparison".to_owned()
-        } else if !page.can_attach() {
+        } else if !page.can_attach_scratchpad() {
             "Finish the existing attachment or redaction to attach changes.".to_owned()
         } else if !fits {
             format!(
@@ -180,7 +180,7 @@ impl Preview {
                         .text(hint)
                         .text_wrapping(TextWrapping::Wrap)
                         .vertical_alignment(VerticalAlignment::Center),
-                    if fits && page.can_attach() {
+                    if fits && page.can_attach_scratchpad() {
                         Button::new()
                             .grid_column(1)
                             .is_enabled(idle)

@@ -78,9 +78,9 @@ impl PageState {
         }
         let limit = self.input_limit.bytes();
         match &self.attachment {
-            None if self.can_attach() && quote.len() <= limit => Ok(None),
+            None if self.can_attach_scratchpad() && quote.len() <= limit => Ok(None),
             Some(Attachment::Scratchpad { scratchpad })
-                if !self.turns.is_empty() && !self.edit_primary =>
+                if self.scratchpad_context() && !self.edit_primary =>
             {
                 let current = editor_text(scratchpad);
                 if current.contains(editor_text(quote).as_ref()) {

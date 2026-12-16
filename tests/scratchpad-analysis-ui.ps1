@@ -322,6 +322,54 @@ function Read-ScratchpadPreview([string]$AutomationId = 'scratchpad-match-previe
     return ''
 }
 
+function Test-InitialScratchpad {
+    $question = 'Question or context (optional)'
+    Set-Field $question 'Compare the two readings'
+    Click 'New SSH scratchpad check'
+    Set-Field 'Scratchpad command' 'uptime -p'
+    if ([IO.File]::ReadAllText($trace)) { throw 'The draft executed without approval' }
+    [IO.File]::WriteAllText((Join-Path $peer 'first-run'), '')
+    Click 'Run on SSH'
+    $null = Wait-Until 'the check is local before provider setup' {
+        (Find-Element $include $button) -and !(Find-Element 'Scratchpad results' $edit) -and
+            !(Find-Element 'Copy response' $button) -and !(Find-Element $send $button)
+    }
+    Click $include
+    $copy = Wait-Until 'an editable result is attached to the first question' {
+        $text = Read-AnalysisField 'Scratchpad results'
+        if ($text.Contains('uptime-result') -and $text.Contains('uptime -p') -and
+            (Find-Element 'Edit triage report' $button)) { $text }
+    }
+    $masked = $copy.Replace('uptime-result', '[masked reading]')
+    Set-Field 'Scratchpad results' $masked
+    Click 'Edit triage report'
+    $null = Wait-Until 'the initial report can still be edited independently' {
+        (Read-AnalysisField 'OpenRouter request preview').Contains('vmstat stdout excerpt')
+    }
+    Set-Field 'OpenRouter request preview' 'Reviewed report excerpt'
+    Click 'Edit excerpt'
+    $null = Wait-Until 'the question and masked reading survive the report edit' {
+        (Read-AnalysisField 'Scratchpad results') -ceq $masked -and
+            (Read-AnalysisField $question) -ceq 'Compare the two readings'
+    }
+    Set-MaskedKey 'OpenRouter API key' 'router-only-key'
+    Click 'Save OpenRouter key'
+    $null = Wait-Until 'router key saved after collection' { Find-Element 'OpenRouter API key saved' }
+    Set-Field 'OpenRouter model ID' 'fixture/model'
+    Click 'Review OpenRouter request'
+    $null = Wait-Until 'the review displays both edited inputs before the first send' {
+        $labels = (Get-NativeTextLabels) -join ' '
+        $labels.Contains('Reviewed report excerpt') -and $labels.Contains('[masked reading]') -and
+            $labels.Contains('Compare the two readings') -and (Find-Element $send $button)
+    }
+    Send-Reviewed 0
+    $null = Wait-Until 'completed first reply and no staged evidence' {
+        (Find-Element 'Ask a follow-up' $edit) -and (Find-Element 'Copy response' $button) -and
+            !(Find-Element 'Scratchpad results' $edit)
+    }
+    $null = Wait-CheckBox 'Include scratchpad result 1' Off
+}
+
 function Send-Reviewed([int]$Index) {
     $null = Wait-Until 'explicit model approval is available' { Find-Element $send $button }
     [IO.File]::WriteAllText((Join-Path $State "approved-$Index"), '')
@@ -409,6 +457,10 @@ try {
     Run-Palette 'Linux performance triage'
     Click 'Run triage'
     Click ('Review report with OpenRouter' + [char]0x2026)
+    if ([IO.File]::Exists((Join-Path $peer 'scratchpad-initial'))) {
+        Test-InitialScratchpad
+        return
+    }
     Set-MaskedKey 'OpenRouter API key' 'router-only-key'
     Click 'Save OpenRouter key'
     $null = Wait-Until 'router key saved' { Find-Element 'OpenRouter API key saved' }

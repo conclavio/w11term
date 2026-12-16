@@ -24,7 +24,14 @@ async fn native_triage_scratchpad_rechecks_a_truncated_sample() {
     exercise(Scenario::Recheck).await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "runs a reviewed SSH check before configuring a model and sends only edited evidence"]
+async fn native_collect_before_the_first_analysis_request() {
+    exercise(Scenario::Initial).await;
+}
+
 enum Scenario {
+    Initial,
     Single,
     Parallel,
     Recheck,
@@ -34,6 +41,7 @@ async fn exercise(scenario: Scenario) {
     use base64::{Engine as _, engine::general_purpose::STANDARD};
     let parallel = matches!(scenario, Scenario::Parallel);
     let recheck = matches!(scenario, Scenario::Recheck);
+    let initial = matches!(scenario, Scenario::Initial);
     let transports = Arc::new(AtomicUsize::new(0));
     let (Source::Ssh(ssh), remote, channels, server) =
         fixture_counting_accepts(false, 2, transports.clone()).await
@@ -57,6 +65,9 @@ async fn exercise(scenario: Scenario) {
     if parallel {
         fs::write(peer.join("scratchpad-parallel"), []).unwrap();
     }
+    if initial {
+        fs::write(peer.join("scratchpad-initial"), []).unwrap();
+    }
     let state = tempfile::tempdir().unwrap();
     let root = state.path().to_owned();
     fs::write(root.join("peer"), peer.to_str().unwrap()).unwrap();
@@ -66,7 +77,7 @@ async fn exercise(scenario: Scenario) {
         listener.local_addr().unwrap().port().to_string(),
     )
     .unwrap();
-    let provider = std::thread::spawn(move || serve(listener, &root, parallel || recheck));
+    let provider = std::thread::spawn(move || serve(listener, &root, scenario));
     drive_mixed_gui("scratchpad-analysis-ui.ps1", &ssh, state.path());
     let listener = provider.join().unwrap();
     assert_eq!(
@@ -74,7 +85,13 @@ async fn exercise(scenario: Scenario) {
         std::io::ErrorKind::WouldBlock
     );
     assert_eq!(transports.load(Ordering::Relaxed), 1);
-    if recheck {
+    if initial {
+        assert_eq!(channels.load(Ordering::Relaxed), 3);
+        assert_eq!(
+            fs::read(peer.join("scratchpad-exec")).unwrap(),
+            b"uptime -p\n"
+        );
+    } else if recheck {
         assert_eq!(channels.load(Ordering::Relaxed), 3);
         let trace = fs::read_to_string(peer.join("scratchpad-exec")).unwrap();
         assert_eq!(trace.lines().count(), 1);
@@ -172,7 +189,7 @@ impl crate::Peer {
     }
 }
 
-fn serve(listener: TcpListener, root: &Path, single_post: bool) -> TcpListener {
+fn serve(listener: TcpListener, root: &Path, scenario: Scenario) -> TcpListener {
     const SUGGESTIONS: &str = concat!(
         "~~~bash\nuptime\n~~~\n\n",
         "~~~bash\ndf -h\n~~~\n\n",
@@ -184,7 +201,11 @@ fn serve(listener: TcpListener, root: &Path, single_post: bool) -> TcpListener {
     listener.set_nonblocking(true).unwrap();
     for (index, answer) in [suggestions.as_str(), "Combined results reviewed"]
         .iter()
-        .take(if single_post { 1 } else { 2 })
+        .take(if matches!(scenario, Scenario::Single) {
+            2
+        } else {
+            1
+        })
         .enumerate()
     {
         let deadline = std::time::Instant::now() + Duration::from_secs(180);
@@ -221,52 +242,72 @@ fn serve(listener: TcpListener, root: &Path, single_post: bool) -> TcpListener {
         }
         let request: Value = serde_json::from_slice(&body).unwrap();
         let messages = request["messages"].as_array().unwrap();
-        assert_eq!(messages.len(), 3 + 3 * index);
-        let system = messages[0]["content"].as_str().unwrap();
-        assert!(
-            system.contains("Avoid utilities marked missing") && system.contains("read-only /proc")
-        );
-        let report = messages[1]["content"].as_str().unwrap();
-        assert!(report.contains("mpstat -P ALL 1 5 · Utility missing · Exit 127"));
-        assert!(report.contains("vmstat 1 5 · OK · Exit 0 · Ran +0 to +1000 ms"));
-        assert!(report.contains("Started +0 ms · Finish unrecorded"));
-        assert!(
-            messages[1]["content"]
-                .as_str()
-                .unwrap()
-                .contains("vmstat stdout excerpt")
-        );
-        assert_eq!(
-            messages[2],
-            json!({"role":"user","content":"What should I check?"})
-        );
-        if index == 1 {
+        if matches!(scenario, Scenario::Initial) {
+            assert_eq!(messages.len(), 4);
+            assert_eq!(
+                messages[1],
+                json!({"role":"user","content":"Reviewed report excerpt"})
+            );
+            assert_eq!(messages[2]["role"], "user");
+            let evidence = messages[2]["content"].as_str().unwrap();
+            assert!(evidence.contains("Results of SSH checks"));
+            assert!(evidence.contains("uptime -p") && evidence.contains("[masked reading]"));
+            assert!(
+                !payload.contains("uptime-result") && !payload.contains("vmstat stdout excerpt")
+            );
             assert_eq!(
                 messages[3],
-                json!({"role":"assistant","content":suggestions})
+                json!({"role":"user","content":"Compare the two readings"})
             );
-            assert_eq!(messages[4]["role"], "user");
-            let evidence = messages[4]["content"].as_str().unwrap();
-            for expected in [
-                "uptime -p",
-                "uptime-result",
-                "df -h",
-                "disk-result",
-                "disk-warning",
-                "exit 7",
-            ] {
-                assert!(evidence.contains(expected), "missing {expected}");
-            }
-            assert!(!evidence.contains("not a command"));
-            // The original triage report references both sampling tools. Only the
-            // completed commands should be present in the new attachment.
-            assert!(!evidence.contains("vmstat 1 5"));
-            assert!(!evidence.contains("mpstat 1 5"));
-            assert!(!evidence.contains("Partial output"));
+        } else {
+            assert_eq!(messages.len(), 3 + 3 * index);
+            let system = messages[0]["content"].as_str().unwrap();
+            assert!(
+                system.contains("Avoid utilities marked missing")
+                    && system.contains("read-only /proc")
+            );
+            let report = messages[1]["content"].as_str().unwrap();
+            assert!(report.contains("mpstat -P ALL 1 5 · Utility missing · Exit 127"));
+            assert!(report.contains("vmstat 1 5 · OK · Exit 0 · Ran +0 to +1000 ms"));
+            assert!(report.contains("Started +0 ms · Finish unrecorded"));
+            assert!(
+                messages[1]["content"]
+                    .as_str()
+                    .unwrap()
+                    .contains("vmstat stdout excerpt")
+            );
             assert_eq!(
-                messages[5],
-                json!({"role":"user","content":"What do both results mean?"})
+                messages[2],
+                json!({"role":"user","content":"What should I check?"})
             );
+            if index == 1 {
+                assert_eq!(
+                    messages[3],
+                    json!({"role":"assistant","content":suggestions})
+                );
+                assert_eq!(messages[4]["role"], "user");
+                let evidence = messages[4]["content"].as_str().unwrap();
+                for expected in [
+                    "uptime -p",
+                    "uptime-result",
+                    "df -h",
+                    "disk-result",
+                    "disk-warning",
+                    "exit 7",
+                ] {
+                    assert!(evidence.contains(expected), "missing {expected}");
+                }
+                assert!(!evidence.contains("not a command"));
+                // The original triage report references both sampling tools. Only the
+                // completed commands should be present in the new attachment.
+                assert!(!evidence.contains("vmstat 1 5"));
+                assert!(!evidence.contains("mpstat 1 5"));
+                assert!(!evidence.contains("Partial output"));
+                assert_eq!(
+                    messages[5],
+                    json!({"role":"user","content":"What do both results mean?"})
+                );
+            }
         }
         let reply = json!({"model":"fixture/model","choices":[{"message":{"content":answer},"finish_reason":"stop"}]})
             .to_string();

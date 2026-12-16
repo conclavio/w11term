@@ -11,6 +11,8 @@ mod alternative;
 mod choices;
 mod comparison;
 mod finder;
+#[cfg(test)]
+mod initial;
 mod progress;
 mod results;
 mod review;
@@ -431,12 +433,36 @@ impl TerminalApp {
 
 impl PageState {
     fn check_source(&self) -> Option<Source> {
+        if self.turns.is_empty() {
+            // Before the first reply, accept only the original capture's
+            // source. A linked saved conversation is never a first draft.
+            return match self.task? {
+                Task::Viewport | Task::Explain | Task::CommandOutput => self.pane,
+                Task::Triage => self.scratchpad.triage,
+                _ => None,
+            };
+        }
         self.scratchpad.triage.or_else(|| self.suggestion_pane())
+    }
+
+    fn scratchpad_context(&self) -> bool {
+        !self.turns.is_empty()
+            || self
+                .scratchpad
+                .origin
+                .is_some_and(|source| self.check_source() == Some(source))
+    }
+
+    fn can_attach_scratchpad(&self) -> bool {
+        self.scratchpad_context()
+            && (!self.turns.is_empty() || !self.evidence.trim().is_empty())
+            && self.attachment.is_none()
+            && !self.redaction_pending()
     }
 
     fn repeat_count(&self) -> Option<usize> {
         let pad = &self.scratchpad;
-        if !self.can_attach()
+        if !self.can_attach_scratchpad()
             || pad.draft.is_some()
             || pad.finder.is_some()
             || pad.comparison.is_some()
@@ -503,7 +529,6 @@ impl PageState {
                 turns,
             } if source == expected
                 && sequence == self.sequence
-                && turns > 0
                 && turns == self.turns.len()
                 && !self.redaction_pending() =>
             {
@@ -537,7 +562,7 @@ impl PageState {
             self.find_scratchpad(edit);
             return;
         }
-        let can_attach = self.can_attach();
+        let can_attach = self.can_attach_scratchpad();
         let pad = &mut self.scratchpad;
         let changed = match edit {
             Edit::Dismiss(ticket)

@@ -76,10 +76,8 @@ impl PageState {
         let turns = self.turns.len();
         let sequence = self.sequence;
         let Some(source) = self.check_source().filter(|&s| {
-            turns > 0
-                && app
-                    .suggestion_source(Some(s))
-                    .is_some_and(|(_, live)| !live.read_only.get())
+            app.suggestion_source(Some(s))
+                .is_some_and(|(_, live)| !live.read_only.get())
         }) else {
             return View::empty();
         };
@@ -298,7 +296,7 @@ impl PageState {
                 "comparison",
                 preview.view(self, id, ctx, idle),
             ));
-        } else if self.can_attach() {
+        } else if self.can_attach_scratchpad() {
             let version = pad.revision.clone();
             let (mut caption, excerpt) = pad.summary(self.input_limit.bytes());
             let compare = pad.revision.clone();
@@ -380,6 +378,11 @@ impl PageState {
             parts.push(line(
                 "redaction",
                 "Apply or clear the pending redaction before including scratchpad results.",
+            ));
+        } else if self.attachment.is_none() && self.evidence.trim().is_empty() {
+            parts.push(line(
+                "empty",
+                "Enter the original evidence before including scratchpad results.",
             ));
         } else {
             let hint = if matches!(self.attachment, Some(Attachment::Scratchpad { .. })) {
