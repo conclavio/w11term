@@ -65,6 +65,20 @@ function File-Sha256([string]$Path) {
         $hash.Dispose()
     }
 }
+function Save-PinnedToolApproval([string]$BundleName, [string]$Digest) {
+    # UI Automation invocation can return before the draft is updated. A
+    # revision can reuse the same name, so wait for the exact pin as well.
+    $null = Wait-Until "review of the selected $BundleName manifest" {
+        Find-Element "Reviewed manifest SHA-256 $Digest"
+    }
+    Click 'Approve tool sync'
+    $null = Wait-Until "approval of the selected $BundleName manifest before saving" {
+        (Find-Element "Approved tool bundle: $BundleName") -and
+            (Find-Element "Pinned manifest SHA-256 $Digest") -and !(Find-Element 'Changes saved.')
+    }
+    Click 'Save profile changes'
+    $null = Wait-Until "profile editor confirms the $BundleName save" { Find-Element 'Changes saved.' }
+}
 function Test-ReviewedToolBuilds([string]$Body, [hashtable[]]$Builds) {
     $lines = @($Body -split '\r\n|\r|\n' | Where-Object { $_ -ne '' })
     $index = 0
@@ -509,11 +523,7 @@ try {
         @{ Architecture = 'ARM64'; Url = $archiveUrl; Digest = $downloadedToolPin
             Member = $archiveMember; ArchiveDigest = $archivePin }
     )
-    Click 'Approve tool sync'
-    $null = Wait-Until 'tool sync approved with a pinned manifest' {
-        (Find-Element 'Approved tool bundle: portable') -and (Find-Element "Pinned manifest SHA-256 $manifestHash")
-    }
-    Click 'Save profile changes'
+    Save-PinnedToolApproval 'portable' $manifestHash
     $null = Wait-Until 'tool approvals persisted' {
         $tools = (Read-SavedFixtureProfile).tool_bundle
         $tools.name -ceq 'portable' -and $tools.bin_directory -ceq '.local/bin' -and
@@ -530,9 +540,7 @@ try {
     }
     Click 'Review tool bundle'
     $null = Wait-Until 'the Fish PATH approval has the same tool destination' { Find-Element $review }
-    Click 'Approve tool sync'
-    $null = Wait-Until 'Fish PATH approved for the tool bundle' { Find-Element 'Approved tool bundle: portable' }
-    Click 'Save profile changes'
+    Save-PinnedToolApproval 'portable' $manifestHash
     $null = Wait-Until 'Fish PATH approval persisted' {
         $tools = (Read-SavedFixtureProfile).tool_bundle
         $tools.add_to_path.shell -ceq 'fish' -and $tools.add_to_path.fish_config_dir -ceq 'xdg settings/fish' -and
@@ -601,11 +609,12 @@ try {
         Click 'Review tool bundle'
         $review = 'linux-essentials ' + [char]0x2192 + ' test@example.test:22 ' + [char]0x00b7 + ' /home/test/.local/bin'
         $null = Wait-Until 'starter destination reviewed' { Find-Element $review }
-        Click 'Approve tool sync'
-        Click 'Save profile changes'
+        $selectedPin = File-Sha256 $selectedManifest
+        Save-PinnedToolApproval 'linux-essentials' $selectedPin
         $null = Wait-Until 'starter approval saved' {
             $tools = (Read-SavedFixtureProfile).tool_bundle
             $tools.name -ceq 'linux-essentials' -and $tools.add_to_path.shell -ceq 'bash' -and
+                $tools.manifest_sha256 -ceq $selectedPin -and
                 [FixtureDialog]::SameFile($selectedManifest, $tools.bundle)
         }
 
@@ -701,13 +710,13 @@ try {
     Click 'Review tool bundle'
     $review = 'team-tools ' + [char]0x2192 + " test@example.test:22${dot}/home/test/.local/bin"
     $null = Wait-Until 'new local bundle was reviewed' { Find-Element $review }
-    Click 'Approve tool sync'
-    Click 'Save profile changes'
+    $originalPin = File-Sha256 $created
+    Save-PinnedToolApproval 'team-tools' $originalPin
     $null = Wait-Until 'local bundle approval saved to the profile' {
         $tools = (Read-SavedFixtureProfile).tool_bundle
-        $tools.name -ceq 'team-tools' -and [FixtureDialog]::SameFile($created, $tools.bundle)
+        $tools.name -ceq 'team-tools' -and $tools.manifest_sha256 -ceq $originalPin -and
+            [FixtureDialog]::SameFile($created, $tools.bundle)
     }
-    $originalPin = File-Sha256 $created
     Click 'Revise selected tool bundle'
     $null = Wait-Until 'both previous builds loaded' {
         (Find-Element "operator${dot}x86-64") -and (Find-Element "operator${dot}ARM64")
@@ -740,11 +749,12 @@ try {
         @{ Architecture = 'x86-64'; File = (Join-Path $State 'operator-x64-next'); Digest = $replacementPin }
         @{ Architecture = 'ARM64'; File = (Join-Path $State 'operator-arm'); Digest = $retainedPin }
     )
-    Click 'Approve tool sync'
-    Click 'Save profile changes'
+    $revisionPin = File-Sha256 $revision
+    Save-PinnedToolApproval 'team-tools' $revisionPin
     $null = Wait-Until 'revision approval saved' {
         $tools = (Read-SavedFixtureProfile).tool_bundle
-        [FixtureDialog]::SameFile($revision, $tools.bundle) -and $tools.manifest_sha256 -ceq (File-Sha256 $revision)
+        $tools.name -ceq 'team-tools' -and [FixtureDialog]::SameFile($revision, $tools.bundle) -and
+            $tools.manifest_sha256 -ceq $revisionPin
     }
     $checked = [System.Windows.Automation.ToggleState]::On
     $unchecked = [System.Windows.Automation.ToggleState]::Off
