@@ -4900,6 +4900,10 @@ From a live SSH pane or its Linux performance report, open an analysis and ask f
 
 Scratchpad results stay in memory with the analysis. Editing or clearing the scratchpad leaves an already attached copy unchanged. Review the attachment and your question before sending. Only the submitted copy becomes part of the completed conversation and can appear in saved analyses or Open WebUI exports.
 
+To sample again, choose **View and edit** and the circular arrow on the result. The review opens with the exact command you ran, including any edits you made before approving it. Check the destination and adjust the command as needed. **Run on SSH** collects a new result on the same connection and keeps the earlier sample. **Cancel** discards just the new review. A partial sample can still be running remotely, so check before repeating it.
+
+You can edit the captured output and keep the repeat action. Removing or changing the command in the result permanently removes that action, even if you paste the text back. Use **New SSH scratchpad check** to start a fresh review instead.
+
 After a reply, w11term unchecks the results you included. New checks stay selected. You can check an earlier result again to reuse it. Edits and redactions made in the attachment apply only to that copy, so check the original before reusing it. Removing the attachment or canceling a request keeps your selection for another try.
 
 For a warning in the middle of a long sample, choose **View and edit** and the magnifying glass beside that result. Search matches literal text without regard to case. Use the arrows to move between occurrences. The preview numbers the lines in the current edit, shows up to two nearby lines on either side and marks omitted text. **Attach match** copies only that preview into the follow-up, even if other results are checked. The original result stays in the scratchpad. Review the excerpt and question before sending.

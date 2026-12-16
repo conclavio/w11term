@@ -71,6 +71,7 @@ pub struct Completed {
 
 pub enum Edit {
     Review(Arc<str>),
+    Recheck(Arc<()>, u64, Arc<()>),
     Custom {
         source: Source,
         sequence: u64,
@@ -354,7 +355,10 @@ impl TerminalApp {
         if !page.conversation_visible() {
             return;
         }
-        if matches!(edit, Edit::Review(_) | Edit::Custom { .. }) {
+        if matches!(
+            edit,
+            Edit::Review(_) | Edit::Custom { .. } | Edit::Recheck(..)
+        ) {
             let Some((source, command)) = page.check_draft(edit) else {
                 return;
             };
@@ -400,6 +404,20 @@ impl PageState {
     fn check_draft(&self, edit: Edit) -> Option<(Source, Arc<str>)> {
         let source = self.check_source()?;
         let command = match edit {
+            Edit::Recheck(ticket, editor, revision) => {
+                let pad = &self.scratchpad;
+                let (_, entry) = pad.open_result()?;
+                if pad.origin != Some(source)
+                    || pad.finder.is_some()
+                    || !Arc::ptr_eq(&entry.ticket, &ticket)
+                    || editor != pad.editor_number
+                    || !Arc::ptr_eq(&pad.revision, &revision)
+                    || self.redaction_pending()
+                {
+                    return None;
+                }
+                entry.command()?
+            }
             // Custom checks never accept text from the callback. Start with a
             // blank, disabled review even if a previous command was cancelled.
             Edit::Custom {

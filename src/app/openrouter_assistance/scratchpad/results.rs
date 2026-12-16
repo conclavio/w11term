@@ -21,9 +21,22 @@ pub(super) struct Entry {
     // while a separate, editable copy is attached to a follow-up.
     staged: bool,
     status: String,
+    // The exact bytes in the rendered header that came from the approved
+    // command. Never parse commands from output or keep a second cleartext copy.
+    original: Option<std::ops::Range<usize>>,
 }
 
 impl Entry {
+    pub(super) fn can_recheck(&self) -> bool {
+        self.original.is_some()
+    }
+
+    pub(super) fn command(&self) -> Option<Arc<str>> {
+        let command = self.text.get(self.original.clone()?)?.replace('\r', "\n");
+        ReviewedCheck::validate(&command).ok()?;
+        Some(command.into())
+    }
+
     pub(super) fn partial(&self) -> bool {
         self.status == super::progress::PARTIAL
     }
@@ -111,6 +124,13 @@ impl Results {
         let text = display_safe(&text)
             .replace("\r\n", "\r")
             .replace('\n', "\r");
+        let start = COMMAND.len() + if check.partial { status.len() + 1 } else { 0 };
+        let range = start..start + command.len();
+        let original = (ReviewedCheck::validate(command).is_ok()
+            && text
+                .get(range.clone())
+                .is_some_and(|s| s.replace('\r', "\n") == command))
+        .then_some(range);
         self.entries.push(Entry {
             ticket: Arc::new(()),
             label: Entry::label(&text, &status),
@@ -118,6 +138,7 @@ impl Results {
             included: !check.partial,
             staged: false,
             status,
+            original,
         });
         Ok(())
     }
@@ -133,6 +154,14 @@ impl Results {
             return false;
         };
         // Do not keep a separate copy of command arguments after redaction.
+        // Also compare the boundary so appending an argument to the command
+        // cannot leave an action for a different, shorter line on screen.
+        if let Some(range) = &entry.original {
+            let end = range.end + usize::from(entry.text.as_bytes().get(range.end) == Some(&b'\r'));
+            if !text.starts_with(&entry.text[..end]) {
+                entry.original = None;
+            }
+        }
         entry.label = Entry::label(&text, &entry.status);
         entry.text = text;
         true
@@ -304,6 +333,45 @@ mod tests {
             MAX_CHECKS
         );
         assert!(excerpt.len() <= 16384);
+    }
+
+    #[test]
+    fn repeat_uses_exact_multiline_header_and_drops_it_permanently_after_a_change() {
+        for partial in [true, false] {
+            for command in ["uptime", "echo 雪\nprintf 'x\\n'\n", "echo 1\necho 2"] {
+                let mut results = Results::default();
+                let mut sample = check("Command · simulated\nsecret", "stderr", None);
+                sample.partial = partial;
+                results.push(command, sample).unwrap();
+                let entry = &results.entries[0];
+                let ticket = entry.ticket.clone();
+                assert_eq!(entry.command().as_deref(), Some(command));
+                let original = entry.text.clone();
+                let edited = original.replace("secret", "masked");
+                assert!(results.edit(&ticket, edited.clone()));
+                assert_eq!(results.entries[0].command().as_deref(), Some(command));
+                let changed = edited.replacen("Command · ", "Command · new ", 1);
+                assert!(results.edit(&ticket, changed));
+                assert!(results.entries[0].command().is_none());
+                assert!(results.edit(&ticket, original));
+                assert!(!results.entries[0].can_recheck());
+            }
+        }
+    }
+
+    #[test]
+    fn extending_a_line_or_inserting_a_lookalike_header_never_supplies_a_command() {
+        for replacement in ["uptime -p", "uptimeX", "x\ruptime"] {
+            let mut results = Results::default();
+            results
+                .push("uptime", check("Command · uptime", "", Some(0)))
+                .unwrap();
+            let entry = &results.entries[0];
+            let ticket = entry.ticket.clone();
+            let changed = entry.text.replacen("uptime", replacement, 1);
+            assert!(results.edit(&ticket, changed));
+            assert!(results.entries[0].command().is_none());
+        }
     }
 
     #[test]

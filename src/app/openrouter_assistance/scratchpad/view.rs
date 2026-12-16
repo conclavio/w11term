@@ -179,6 +179,8 @@ impl PageState {
             let edit = entry.ticket.clone();
             let remove = entry.ticket.clone();
             let find = entry.ticket.clone();
+            let recheck = entry.ticket.clone();
+            let revision = pad.revision.clone();
             let number = pad.editor_number;
             let n = index + 1;
             let open = pad.editing.as_ref().is_some_and(|t| Arc::ptr_eq(t, &edit));
@@ -187,6 +189,7 @@ impl PageState {
                 Grid::new()
                     .columns([
                         GridLength::STAR,
+                        GridLength::Auto,
                         GridLength::Auto,
                         GridLength::Auto,
                         GridLength::Auto,
@@ -221,14 +224,36 @@ impl PageState {
                         } else {
                             View::empty()
                         },
+                        if open
+                            && pad.finder.is_none()
+                            && entry.can_recheck()
+                            && pad.origin.is_some()
+                            && self.check_source() == pad.origin
+                        {
+                            title_tools::button(&format!("Review scratchpad check {n} again"))
+                                .grid_column(2)
+                                .is_enabled(idle && !self.redaction_pending())
+                                .on_click(ctx.callback(move |_| {
+                                    event(
+                                        id,
+                                        Edit::Recheck(recheck.clone(), number, revision.clone()),
+                                    )
+                                }))
+                                .content(FontIcon::new().glyph("\u{e72c}"))
+                                .tooltip_with(title_tools::below(
+                                    "Review this command again before running a new check",
+                                ))
+                        } else {
+                            View::empty()
+                        },
                         Button::new()
-                            .grid_column(2)
+                            .grid_column(3)
                             .is_enabled(idle)
                             .automation_name(format!("Edit scratchpad result {n}"))
                             .on_click(ctx.callback(move |_| event(id, Edit::Expand(edit.clone()))))
                             .content(if open { "Collapse" } else { "View and edit" }),
                         title_tools::button(&format!("Remove scratchpad result {n}"))
-                            .grid_column(3)
+                            .grid_column(4)
                             .is_enabled(idle)
                             .on_click(
                                 ctx.callback(move |_| event(id, Edit::Remove(remove.clone()))),

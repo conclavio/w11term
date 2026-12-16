@@ -285,6 +285,62 @@ try {
             (Read-AnalysisField 'Ask a follow-up') -ceq 'Keep this question' -and
             (Read-AnalysisField 'Scratchpad result 2') -ceq $disk -and !(Find-Element $send $button)
     }
+
+    # Reuse the edited command that actually ran, even after its model reply
+    # is no longer current. No more provider requests are permitted.
+    Click 'Remove scratchpad results'
+    Click 'Edit scratchpad result 1'
+    $original = Read-AnalysisField 'Scratchpad result 1'
+    if (!$original.Contains('uptime-result')) { throw 'Expected the original uptime result' }
+    $again = 'Review scratchpad check 1 again'
+    Click $again
+    $null = Wait-Until 'repeat offers the actual command rather than the suggested uptime' {
+        (Read-AnalysisField 'Scratchpad command') -ceq 'uptime -p' -and
+            (Find-Element 'Run on SSH' $button).Current.IsEnabled
+    }
+    Set-Field 'Scratchpad command' 'never-run'
+    Click 'Cancel'
+    $null = Wait-Until 'cancelling the repeat leaves the original result and draft intact' {
+        !(Find-Element 'Scratchpad command' $edit) -and (Find-Element '3 results') -and
+            (Read-AnalysisField 'Scratchpad result 1') -ceq $original -and
+            (Read-AnalysisField 'Ask a follow-up') -ceq 'Keep this question'
+    }
+    Click $again
+    $null = Wait-Until 'the cancelled edit is discarded' {
+        (Read-AnalysisField 'Scratchpad command') -ceq 'uptime -p'
+    }
+    Set-Field 'Scratchpad command' 'df -h'
+    if (([IO.File]::ReadAllLines($trace) -join ',') -cne 'vmstat 1 5,uptime -p,df -h,mpstat 1 5') {
+        throw 'A repeat reached SSH before approval'
+    }
+    Click 'Run on SSH'
+    $null = Wait-Until 'approving the edited repeat appends a new result without changing its source' {
+        (Find-Element '4 results') -and (Find-Element 'View result' $button) -and
+            (Read-AnalysisField 'Scratchpad result 1') -ceq $original -and
+            !(Find-Element 'Scratchpad results' $edit) -and !(Find-Element $send $button)
+    }
+    Click 'View result'
+    $fourth = 'Review scratchpad check 4 again'
+    $result = Wait-Until 'the fourth result belongs to the explicitly approved disk check' {
+        $text = Read-AnalysisField 'Scratchpad result 4'
+        if ($text.Contains('df -h') -and $text.Contains('disk-warning') -and
+            $text.Contains('exit 7') -and (Find-Element $fourth $button)) { $text }
+    }
+    # Recreating the command header in editable evidence cannot grant a new
+    # execution shortcut after that entry lost its original command.
+    Set-Field 'Scratchpad result 4' 'disk-result'
+    $null = Wait-Until 'removing the command revokes repeat for this entry' {
+        (Find-Element 'Find in scratchpad result 4' $button) -and !(Find-Element $fourth $button)
+    }
+    Set-Field 'Scratchpad result 4' $result
+    Click 'Edit scratchpad result 4'
+    $null = Wait-Until 'fourth check is collapsed' { !(Find-Element 'Scratchpad result 4' $edit) }
+    Click 'Edit scratchpad result 4'
+    $null = Wait-Until 'restored text stays editable' {
+        (Find-Element 'Find in scratchpad result 4' $button) -and
+            (Read-AnalysisField 'Scratchpad result 4') -ceq $result
+    }
+    if (Find-Element $fourth $button) { throw 'Restoring edited text resurrected the repeat shortcut' }
 } catch {
     throw "$_ $script:diagnostic"
 } finally {

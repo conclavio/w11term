@@ -35,11 +35,12 @@ async fn native_triage_scratchpad_runs_reviewed_commands_and_shares_both_results
         std::io::ErrorKind::WouldBlock
     );
     assert_eq!(transports.load(Ordering::Relaxed), 1);
-    // Interactive shell, triage, one stopped, two completed and one partially kept check.
-    assert_eq!(channels.load(Ordering::Relaxed), 6);
+    // Interactive shell, triage, one stopped, two completed, one partially kept
+    // and one explicitly approved repeat. Cancelling a repeat opens no channel.
+    assert_eq!(channels.load(Ordering::Relaxed), 7);
     assert_eq!(
         fs::read(peer.join("scratchpad-exec")).unwrap(),
-        b"vmstat 1 5\nuptime -p\ndf -h\nmpstat 1 5\n"
+        b"vmstat 1 5\nuptime -p\ndf -h\nmpstat 1 5\ndf -h\n"
     );
     assert!(
         fs::read(peer.join("keyboard-input.bin"))

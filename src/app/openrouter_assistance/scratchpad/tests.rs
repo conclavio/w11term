@@ -258,6 +258,34 @@ fn run_requires_the_current_confirmation_command_and_capture_limit() {
 }
 
 #[test]
+fn repeat_is_bound_to_the_open_result_revision_and_original_connection() {
+    let mut page = page();
+    let ticket = capture(&mut page, SOURCE, "Command · never run this");
+    page.edit_scratchpad(Edit::Expand(ticket.clone()));
+    let generation = page.scratchpad.editor_number;
+    let revision = page.scratchpad.revision.clone();
+    let repeat = || Edit::Recheck(ticket.clone(), generation, revision.clone());
+    let (source, command) = page.check_draft(repeat()).unwrap();
+    assert_eq!(source, SOURCE);
+    assert_eq!(&*command, "uptime");
+    assert!(page.scratchpad.draft.is_none());
+    page.scratchpad.triage = Some((SOURCE.0, SOURCE.1 + 1));
+    assert!(page.check_draft(repeat()).is_none());
+    page.scratchpad.triage = Some(SOURCE);
+    page.edit_scratchpad(Edit::Expand(ticket.clone()));
+    assert!(page.check_draft(repeat()).is_none());
+    page.edit_scratchpad(Edit::Expand(ticket.clone()));
+    assert!(page.check_draft(repeat()).is_none());
+    let generation = page.scratchpad.editor_number;
+    let fresh = || Edit::Recheck(ticket.clone(), generation, revision.clone());
+    assert!(page.check_draft(fresh()).is_some());
+    page.scratchpad.changed_limit();
+    assert!(page.check_draft(fresh()).is_none());
+    page.edit_scratchpad(Edit::Remove(ticket.clone()));
+    assert!(page.check_draft(fresh()).is_none());
+}
+
+#[test]
 fn custom_checks_start_blank_and_are_bound_to_the_original_follow_up_and_connection() {
     let mut page = page();
     page.question = "keep this question".into();
