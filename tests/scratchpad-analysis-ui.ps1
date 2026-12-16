@@ -400,14 +400,19 @@ function Test-TriageRecheck {
             !(Find-Element 'Scratchpad results' $edit) -and !(Find-Element $send $button)
     }
     Set-Field 'Scratchpad result 2' 'Reviewed original baseline'
-    (Wait-CheckBox 'Include scratchpad result 2' Off).Toggle()
+    Invoke-ScratchpadPreset 'Select report pairs'
+    $null = Wait-CheckBox 'Include scratchpad result 2' On
+    $null = Wait-CheckBox 'Include scratchpad result 1' On
     Click 'Compare selected results'
-    Click 'Swap scratchpad comparison sides'
     $null = Wait-Until 'the comparison uses the edited baseline and still flags its capture limit' {
         $text = Read-ScratchpadPreview 'scratchpad-differences'
         $text.Contains('- result 2') -and $text.Contains('+ result 1') -and
             $text.Contains('Reviewed original baseline') -and $text.Contains('Capture truncated') -and
             !$text.Contains('truncated row') -and !(Find-Element $send $button)
+    }
+    Click 'Swap scratchpad comparison sides'
+    $null = Wait-Until 'manual swap overrides report order' {
+        (Read-ScratchpadPreview 'scratchpad-differences').Contains('- result 1')
     }
     Click 'Close scratchpad comparison'
     (Wait-CheckBox 'Include scratchpad result 2' On).Toggle()

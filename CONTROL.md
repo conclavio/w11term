@@ -4860,7 +4860,11 @@ The new reading uses the scratchpad limit (256 KiB per stream by default) and le
 
 To compare with the original reading, choose **Keep report sample in scratchpad** beside the recheck action. It copies both captured streams from the current live report, including any text omitted or masked in the analysis. The copy starts unchecked. **View and edit** lets you remove sensitive text before you select it. It cannot run as a command. You can keep each sample once until you remove it.
 
-Check the original and the fresh reading, then choose **Compare**. If you added the original second, choose **Swap sides** to use it as the baseline. The comparison uses your current edits and flags incomplete captures. Adding a sample or comparing the results makes no SSH or provider request.
+Check the original and the fresh reading, then choose **Compare**. For a matching built-in recheck, the report sample appears first even if you added it later. **Swap sides** reverses the comparison. The comparison uses your current edits and flags incomplete captures. Adding a sample or comparing the results makes no SSH or provider request.
+
+For several probes, keep each original sample and run the rechecks together. Under **Select scratchpad results**, choose **Select report pairs**. This selects up to three original samples and the latest finished recheck for each, prioritizing the most recent rechecks. The option appears only when a pair exists. Choose **Compare** to inspect the changes before attaching them.
+
+Pairs require an intact built-in recheck command. A custom command with similar text, a missing-tool replacement or an edited command header won’t be matched automatically. Edits to the output are preserved. **Select latest pairs** continues to compare repeated checks without including report samples.
 
 Changing the sample selector leaves an attached excerpt alone. **Remove triage sample** lets you choose another. Attaching a check keeps your question and clears any previous approval. The paperclip needs the original report open beside its analysis and an empty attachment slot. Reopening a file or loading a saved conversation does not reconnect the two.
 
@@ -5113,9 +5117,9 @@ You can repeat a group while its first readings are attached to a draft. For exa
 
 You can edit the captured output and keep the repeat action. Removing or changing the command in the result permanently removes that action, even if you paste the text back. Use **New SSH scratchpad check** to start a fresh review instead.
 
-To compare two runs, check just those two results and choose **Compare**. For example, run `df -h` before and after freeing disk space. The preview starts in scratchpad order. A minus sign marks the first result and a plus sign marks the second. Each line number refers to its edited result.
+To compare two runs, check just those two results and choose **Compare**. For example, run `df -h` before and after freeing disk space. The preview starts in scratchpad order, except that a kept triage sample comes before its matching built-in recheck. A minus sign marks the first result and a plus sign marks the second. Each line number refers to its edited result.
 
-If you collected the current reading first and imported a baseline later, choose **Swap sides** to put the baseline first. With multiple pairs, swapping reverses each pair and keeps your checkboxes and edits. The scratchpad stays in its original order. Editing a result or changing the source selection closes the comparison. Choose **Attach differences** to add the displayed comparison to your follow-up. Review the attachment and question before sending.
+Use **Swap sides** to reverse the comparison. With multiple pairs, swapping reverses each pair and keeps your checkboxes and edits. The scratchpad stays in its original order. Editing a result or changing the source selection closes the comparison. Choose **Attach differences** to add the displayed comparison to your follow-up. Review the attachment and question before sending.
 
 After repeating a group, select both readings of each check and choose **Compare 2 pairs** or **Compare 3 pairs**. Each original command must occur exactly twice in the selection. The order of the second group can differ. Editing output keeps the pair available. Changing or removing a command from a result disables automatic matching for that result, even if you later paste the command back. You can still compare any two results explicitly.
 

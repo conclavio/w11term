@@ -42,7 +42,7 @@ pub(super) struct Entry {
 enum Origin {
     Check,
     Shell(u64),
-    Report(usize),
+    Report(usize, &'static str),
     Health,
 }
 
@@ -50,6 +50,7 @@ enum Origin {
 #[derive(PartialEq, Eq)]
 pub(super) enum CheckKey {
     Command(Arc<str>),
+    Probe(&'static str),
     Health,
 }
 
@@ -69,6 +70,7 @@ pub enum Group {
     Failed,
     Latest,
     LatestPairs,
+    ReportPairs,
     None,
 }
 
@@ -139,9 +141,9 @@ impl Entry {
     pub(super) fn report_sample(report: &TriageReport, index: usize) -> Option<Self> {
         use w11term::ssh::TriageSampleStatus;
         use w11term::triage_comparison::status_label;
-        // Validate the built-in probe, but keep no shell command. Neither
-        // stream nor the editable result can grant a rerun action.
-        report.recheck_command(index)?;
+        // Keep only the local probe label for pairing. Neither stream
+        // nor the editable result can grant a rerun action.
+        let probe = TriageReport::recheck_label(&report.recheck_command(index)?)?;
         let sample = report.collection.samples.get(index)?;
         let mut status = status_label(sample.status).to_owned();
         if let Some(code) = sample.exit_status {
@@ -177,7 +179,7 @@ impl Entry {
             included: false,
             staged: Staged::No,
             shared_lines: Default::default(),
-            source: Origin::Report(index),
+            source: Origin::Report(index, probe),
             failed: sample.status != TriageSampleStatus::Ok,
             status,
             truncated: sample.stdout.at_byte_limit
@@ -257,8 +259,29 @@ impl Entry {
         match self.source {
             Origin::Health => Some(CheckKey::Health),
             Origin::Check => self.command().map(CheckKey::Command),
-            Origin::Shell(_) | Origin::Report(_) => None,
+            Origin::Shell(_) | Origin::Report(..) => None,
         }
+    }
+
+    // Match originals only in the comparison workflow. They are never
+    // treated as a fresh check, a runnable command or a repeat candidate.
+    pub(super) fn comparison_key(&self) -> Option<CheckKey> {
+        if let Origin::Report(_, probe) = self.source {
+            return Some(CheckKey::Probe(probe));
+        }
+        let key = self.check_key()?;
+        if let CheckKey::Command(command) = &key
+            && let Some(probe) = TriageReport::recheck_label(command)
+        {
+            return Some(CheckKey::Probe(probe));
+        }
+        Some(key)
+    }
+
+    pub(super) fn original_for(&self, current: &Self) -> bool {
+        matches!(self.source, Origin::Report(..))
+            && current.source == Origin::Check
+            && self.comparison_key() == current.comparison_key()
     }
 
     pub(super) fn command(&self) -> Option<Arc<str>> {
@@ -345,7 +368,7 @@ impl Results {
     pub(super) fn contains_sample(&self, index: usize) -> bool {
         self.entries
             .iter()
-            .any(|entry| entry.source == Origin::Report(index))
+            .any(|entry| matches!(entry.source, Origin::Report(i, _) if i == index))
     }
 
     pub(super) fn contains_capture(&self, id: u64) -> bool {
@@ -497,7 +520,28 @@ impl Results {
             .collect()
     }
 
-    pub(super) fn selection_options(&self) -> [(Group, &'static str, bool); 5] {
+    // Latest eligible recheck first. The report may have been kept after
+    // its recheck, so the positions alone cannot establish baseline order.
+    fn report_pairs(&self) -> Vec<(usize, usize)> {
+        let mut pairs = Vec::new();
+        for (before, entry) in self.entries.iter().enumerate() {
+            if !matches!(entry.source, Origin::Report(..)) || !entry.finished() {
+                continue;
+            }
+            if let Some(after) = self
+                .entries
+                .iter()
+                .rposition(|current| current.finished() && entry.original_for(current))
+            {
+                pairs.push((before, after));
+            }
+        }
+        pairs.sort_unstable_by_key(|&(_, after)| std::cmp::Reverse(after));
+        pairs
+    }
+
+    pub(super) fn selection_options(&self) -> [(Group, &'static str, bool); 6] {
+        let reports = self.report_pairs().len();
         let latest = self.latest_by_check();
         let count = latest
             .iter()
@@ -522,6 +566,15 @@ impl Results {
             (Group::Latest, "Select latest per check", !latest.is_empty()),
             (Group::LatestPairs, pairs, count > 0),
             (
+                Group::ReportPairs,
+                if reports > ReviewedCheck::MAX_GROUP {
+                    "Select latest 3 report pairs"
+                } else {
+                    "Select report pairs"
+                },
+                reports > 0,
+            ),
+            (
                 Group::None,
                 "Clear selection",
                 self.entries.iter().any(|e| e.included),
@@ -542,6 +595,16 @@ impl Results {
                     .latest_by_check()
                     .into_iter()
                     .filter_map(|(after, before)| Some((before?, after)))
+                    .take(ReviewedCheck::MAX_GROUP)
+                {
+                    selected[before] = true;
+                    selected[after] = true;
+                }
+            }
+            Group::ReportPairs => {
+                for (before, after) in self
+                    .report_pairs()
+                    .into_iter()
                     .take(ReviewedCheck::MAX_GROUP)
                 {
                     selected[before] = true;

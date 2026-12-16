@@ -20,7 +20,13 @@ impl State {
         let version = self.revision.clone();
         let options = self.results.selection_options();
         let menu = Menu::new(
-            options.map(|(_, label, enabled)| command_menu_item(label, label, enabled)),
+            options
+                .into_iter()
+                .filter(|(group, _, enabled)| {
+                    *enabled || !matches!(group, results::Group::ReportPairs)
+                })
+                .map(|(_, label, enabled)| command_menu_item(label, label, enabled))
+                .collect::<Vec<_>>(),
             ctx.callback(move |choice: String| {
                 let Some((group, _, true)) =
                     options.into_iter().find(|(_, name, _)| *name == choice)

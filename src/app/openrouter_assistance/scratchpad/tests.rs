@@ -64,6 +64,60 @@ fn request_removal(page: &mut PageState, scope: results::Scope) -> Arc<()> {
 }
 
 #[test]
+fn report_pairs_are_original_first_even_if_imported_late_and_match_only_intact_probes() {
+    let mut report = performance::tests::report();
+    let data = Arc::get_mut(&mut report).unwrap();
+    let mut p = page();
+    for (index, command) in [
+        (0, "uptime"),
+        (2, "vmstat 1 5"),
+        (4, "pidstat 1 5"),
+        (6, "free -m"),
+    ] {
+        data.target.probes[index].command = command.into();
+        capture_command(
+            &mut p,
+            SOURCE,
+            &data.recheck_command(index).unwrap(),
+            "fresh",
+        );
+    }
+    for index in [6, 4, 2, 0] {
+        p.scratchpad
+            .results
+            .entries
+            .push(results::Entry::report_sample(&report, index).unwrap());
+    }
+    let command = report.recheck_command(0).unwrap();
+    let latest = capture_command(&mut p, SOURCE, &command, "newest");
+    capture_command(&mut p, SOURCE, "vmstat 1 5", "similar command");
+    let items = &mut p.scratchpad.results;
+    let choose = |items: &mut results::Results| {
+        assert!(items.select_group(results::Group::ReportPairs));
+        items
+            .pairs()
+            .unwrap()
+            .into_iter()
+            .map(|pair| pair.map(|(i, _)| i))
+            .collect::<Vec<_>>()
+    };
+    assert!(
+        items
+            .selection_options()
+            .iter()
+            .any(|(_, label, enabled)| *enabled && *label == "Select latest 3 report pairs")
+    );
+    assert_eq!(choose(items), [[5, 2], [4, 3], [7, 8]]);
+    assert!(items.edit(&latest, "Command · uptime\rmodified header".into()));
+    assert_eq!(choose(items), [[6, 1], [5, 2], [4, 3]]);
+    let baseline = items.entries[5].ticket.clone();
+    assert!(items.edit(&baseline, String::new()));
+    assert_eq!(choose(items), [[7, 0], [6, 1], [4, 3]]);
+    assert!(items.select_group(results::Group::Latest));
+    assert!(!items.entries[4..8].iter().any(|e| e.included));
+}
+
+#[test]
 fn original_sample_is_unchecked_non_executable_and_excludes_other_report_fields() {
     let mut report = performance::tests::report();
     let data = Arc::get_mut(&mut report).unwrap();

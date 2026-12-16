@@ -33,16 +33,23 @@ impl results::Results {
             .enumerate()
             .filter(|(_, e)| e.included)
             .collect();
+        let ordered = |a: usize, b: usize| {
+            if selected[b].1.original_for(selected[a].1) {
+                [selected[b], selected[a]]
+            } else {
+                [selected[a], selected[b]]
+            }
+        };
         match selected.len() {
             // Two explicitly selected edits need no automatic matching.
-            2 => return Some(vec![[selected[0], selected[1]]]),
+            2 => return Some(vec![ordered(0, 1)]),
             4 | 6 => {}
             _ => return None,
         }
         // Require exactly two readings per check. Never pair by label or output.
         let keys = selected
             .iter()
-            .map(|(_, e)| e.check_key())
+            .map(|(_, e)| e.comparison_key())
             .collect::<Option<Vec<_>>>()?;
         let mut pairs = Vec::with_capacity(selected.len() / 2);
         for (index, key) in keys.iter().enumerate() {
@@ -58,7 +65,7 @@ impl results::Results {
             if matches.next().is_some() {
                 return None;
             }
-            pairs.push([selected[index], selected[next]]);
+            pairs.push(ordered(index, next));
         }
         Some(pairs)
     }
