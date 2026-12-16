@@ -40,7 +40,11 @@ Filtering leaves your model ID and the local input limit unchanged. Pick a model
 
 Choose **Best match** beside the model list to change its order. **Lowest input rate** helps compare large prompts, **Lowest output rate** helps compare long replies, and **Largest context** puts the widest windows first. Each row shows the selected rate in USD per million tokens or the context size in tokens. Models with missing values come last. The list only offers an order when the catalog includes that information.
 
-Sorting compares one base rate at a time. Check both rates, request fees and any conditions under the selected model. Reordering the list leaves the selected ID and request approval unchanged.
+Reordering the list leaves the selected ID and request approval unchanged.
+
+In **Get a second opinion**, choose **Cost at last usage** to compare models with the input and output token counts from the original OpenRouter reply. For example, at $1 per million input tokens, $10 per million output tokens and $0.001 per request, 50,000 input tokens and 100 output tokens would cost $0.052. Changing the sort stays local. It sends nothing and leaves usage totals alone.
+
+This comparison uses base rates and one request fee. It treats all input as uncached and counts reasoning tokens only as part of the output. Another model may tokenize the same question differently or return a different length answer. Models with incomplete pricing, conditional rates or a known context window too small for the sample appear last with **No estimate**. The option requires consistent input and output counts and at least one model with a usable price.
 
 The [OpenRouter model catalog](https://openrouter.ai/docs/guides/overview/models) supplies the context window in tokens and base token prices. w11term displays rates in USD per million tokens, any nonzero request fee and a notice for conditional pricing. For instance, a longer prompt can change the rate. Unavailable values are omitted. An explicit zero rate applies only to that component.
 

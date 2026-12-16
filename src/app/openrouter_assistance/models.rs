@@ -2,6 +2,7 @@
 //! that raised the event, even when a cached list is reused.
 use super::*;
 mod order;
+mod sample;
 pub use order::Order;
 
 pub enum Change {
@@ -75,6 +76,13 @@ fn description(facts: openrouter::ModelFacts) -> Option<String> {
 }
 
 impl PageState {
+    fn original_workload(&self) -> Option<Order> {
+        if self.opinion.is_none() || self.web_model.is_some() {
+            return None;
+        }
+        sample::from_reply(self.turns.last()?.reply.usage.as_ref()?)
+    }
+
     pub(super) fn catalog_description(&self, id: &str) -> Option<String> {
         if self.web_model.is_some() {
             return None;
@@ -95,6 +103,11 @@ impl PageState {
         owner: Option<Arc<()>>,
         change: Change,
     ) -> Option<String> {
+        if let Change::Order(_, order @ Order::Sample { .. }) = &change
+            && Some(*order) != self.original_workload()
+        {
+            return None;
+        }
         let (picker, model) = match (&mut self.opinion, &owner) {
             (None, None) => match &mut self.web_model {
                 Some(active) => (&mut active.picker, &active.model),
@@ -245,7 +258,7 @@ impl PageState {
                 )),
         ));
         let ids = picker.ids.clone();
-        let order = picker.order_control(id, ctx, owner.clone(), idle);
+        let order = picker.order_control(id, ctx, owner.clone(), idle, self.original_workload());
         // Cloning the configured control shares the reactor's source strings.
         let list = picker
             .control
@@ -276,6 +289,15 @@ impl PageState {
                 .columns([GridLength::STAR, GridLength::Auto])
                 .children((list, order)),
         ));
+        if let Order::Sample { input, output } = picker.order {
+            fields.push(line(
+                "cost-sample",
+                format!(
+                    "At the original {} input and {} output tokens · Base rates plus one request fee. Actual token counts, caching and charges can differ.",
+                    order::digits(input.into()), order::digits(output.into())
+                ),
+            ));
+        }
         if self.review.is_none()
             && let Some(description) = self.catalog_description(model)
         {

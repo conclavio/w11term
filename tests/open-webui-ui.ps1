@@ -506,12 +506,19 @@ try {
     Assert-Idle 8
     Click 'Refresh model catalog'
     $null = Wait-Until 'catalog loaded on demand' { Find-Element 'Loaded 3 OpenRouter models' }
+    $null = Select-NativeComboItem 'Sort OpenRouter models' 'Cost at last usage' -Close
+    $null = Wait-Until 'local comparison uses actual counts without changing approval' {
+        ((Get-NativeTextLabels) -like 'At the original 50,000 input and 100 output tokens*') -and
+            (Find-Element 'Send reviewed request' $button) -and
+            (Find-Element 'Second opinion model ID' $edit).GetCurrentPattern($value).Current.Value -ceq 'fixture/model'
+    }
+    Assert-Idle 9
     Set-Field 'Filter OpenRouter models' '^fixture indr !other'
     $null = Wait-Until 'filter does not select a model or revoke approval' {
         (Find-Element '1 of 3 models') -and (Find-Element 'Send reviewed request' $button) -and
             (Find-Element 'Second opinion model ID' $edit).GetCurrentPattern($value).Current.Value -ceq 'fixture/model'
     }
-    Select-NativeComboItem 'OpenRouter model catalog' ('Independent Reviewer ' + [char]0xb7 + ' fixture/second') -Close
+    Select-NativeComboItem 'OpenRouter model catalog' ('$0.052 ' + [char]0xb7 + ' Independent Reviewer ' + [char]0xb7 + ' fixture/second') -Close
     $null = Wait-Until 'model change revokes approval' { !(Find-Element 'Send reviewed request' $button) }
     Click 'Review second opinion'
     $null = Wait-Until 'the same question without the previous answer or draft' {
@@ -534,11 +541,11 @@ try {
             !(Find-Element 'Send reviewed request' $button)
     }
     Click 'Recent analyses'
-    $entry = Wait-Until 'model and reply count identify the other answer' {
+    $entry = Wait-Until 'original answer keeps the reported charge after the local cost comparison' {
         $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
         $buttons = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ControlTypeProperty, $button)
         foreach ($row in $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $buttons)) {
-            if ($row.Current.Name -match '^(#\d+) .*Which metric first.*fixture/model.*2 replies$') {
+            if ($row.Current.Name -match '^(#\d+) .*Which metric first.*fixture/model.*Charged \$0\.08.*2 replies$') {
                 return $Matches[1]
             }
         }

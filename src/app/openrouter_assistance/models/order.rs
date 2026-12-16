@@ -8,6 +8,7 @@ pub enum Order {
     Input,
     Output,
     Context,
+    Sample { input: u32, output: u32 },
 }
 
 pub(super) fn digits(tokens: u64) -> String {
@@ -25,6 +26,7 @@ impl Order {
             Self::Input => "Lowest input rate",
             Self::Output => "Lowest output rate",
             Self::Context => "Largest context",
+            Self::Sample { .. } => "Cost at last usage",
         }
     }
 
@@ -34,6 +36,7 @@ impl Order {
             Self::Input => facts.input_per_million_nanos,
             Self::Output => facts.output_per_million_nanos,
             Self::Context => facts.context_tokens,
+            Self::Sample { input, output } => sample::cost(facts, input, output),
         }
     }
 
@@ -59,6 +62,8 @@ impl Order {
             (Self::Best, _) => return label,
             (Self::Context, Some(n)) => format!("{} tokens", digits(n)),
             (Self::Context, None) => "Context unknown".into(),
+            (Self::Sample { .. }, Some(n)) => billing::usd(n),
+            (Self::Sample { .. }, None) => "No estimate".into(),
             (_, Some(n)) => format!("{}/1M", billing::usd(n)),
             (_, None) => "Rate unknown".into(),
         };
@@ -73,10 +78,12 @@ impl ModelPicker {
         ctx: &ViewContext<TerminalApp>,
         owner: Option<Arc<()>>,
         idle: bool,
+        sample: Option<Order>,
     ) -> View {
         let catalog = self.catalog.clone();
         let choices: Vec<_> = [Order::Best, Order::Input, Order::Output, Order::Context]
             .into_iter()
+            .chain(sample)
             .filter(|order| order.available(&catalog))
             .collect();
         if choices.len() < 2 {
@@ -93,7 +100,11 @@ impl ModelPicker {
                     message(Action::Catalog(id, owner.clone(), None, Change::Order(catalog.clone(), order)))
                 })
             }))
-            .tooltip_with(title_tools::below("Rates are USD per million tokens. Request fees and conditional rates can change the final cost."))
+            .tooltip_with(title_tools::below(if sample.is_some() {
+                "Rates are USD per million tokens. Cost at last usage includes one request fee. Incomplete prices, conditional rates and insufficient context are marked No estimate."
+            } else {
+                "Rates are USD per million tokens. Request fees and conditional rates can change the final cost."
+            }))
     }
 }
 

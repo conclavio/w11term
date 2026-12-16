@@ -496,11 +496,11 @@ fn serve_history(listener: TcpListener, root: &Path) {
                 )}
             }}}}),
             7 => {
-                json!({"model":"fixture/model","choices":[{"message":{"content":"Compared conversations"}}]})
+                json!({"model":"fixture/model","usage":{"prompt_tokens":50000,"completion_tokens":100,"total_tokens":50100,"cost":0.08},"choices":[{"message":{"content":"Compared conversations"}}]})
             }
             8 => json!({"data":[
-                {"id":"fixture/model","name":"Original"},
-                {"id":"fixture/second","name":"Independent Reviewer"},
+                {"id":"fixture/model","name":"Original","pricing":{"prompt":"0.000002","completion":"0.000003","request":"0"}},
+                {"id":"fixture/second","name":"Independent Reviewer","pricing":{"prompt":"0.000001","completion":"0.00001","request":"0.001"}},
                 {"id":"fixture/other","name":"Other"}
             ]}),
             9 => {
