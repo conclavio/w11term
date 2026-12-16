@@ -1625,6 +1625,78 @@ async fn native_selected_pid_filters_ssh_health_processes() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "finds a selected service and Docker ID in SSH Health without opening either target"]
+async fn native_selected_service_and_container_filter_ssh_health_inventory() {
+    let (Source::Ssh(ssh), remote, _, server) = fixture_server(false).await else {
+        unreachable!()
+    };
+    let root = remote.path();
+    let short = "a1b2c3d4e5f6";
+    let selected = format!("{short}{}", "0".repeat(52));
+    let sibling = format!("f{short}{}", "0".repeat(51));
+    let history = format!("unit worker@blue.service\r\ncontainer {short}\r\ninventory-ready\r\n");
+    let rows = [
+        json!({"ID":selected,"Names":"web","Image":"nginx","State":"running","Status":"Up","Ports":""}),
+        json!({"ID":sibling,"Names":"web-shadow","Image":"nginx","State":"running","Status":"Up","Ports":""}),
+    ];
+    fs::write(
+        root.join("docker-list"),
+        rows.map(|row| row.to_string()).join("\n"),
+    )
+    .unwrap();
+    for (name, value) in [
+        ("keyboard-input.bin", ""),
+        ("quiet-resize", ""),
+        ("session-channel-trace", ""),
+        ("copy-history.vt", history.as_str()),
+        ("services-mode", "ok"),
+        ("services-trace", ""),
+        (
+            "services-output",
+            concat!(
+                "w11term-systemd-services-v1\nloaded\n",
+                "worker@blue.service loaded active running Blue worker\n",
+                "old-worker@blue.service loaded active running Previous worker\n",
+                "installed\nworker@blue.service enabled enabled\n",
+                "old-worker@blue.service enabled enabled\nend\n",
+            ),
+        ),
+        ("docker-mode", "ok"),
+        ("docker-id", selected.as_str()),
+        ("docker-trace", ""),
+    ] {
+        fs::write(root.join(name), value).unwrap();
+    }
+    let state = tempfile::tempdir().unwrap();
+    drive_mixed_gui("selected-inventory-health-ui.ps1", &ssh, state.path());
+
+    assert!(
+        fs::read(root.join("keyboard-input.bin"))
+            .unwrap()
+            .is_empty()
+    );
+    let services = fs::read_to_string(root.join("services-trace")).unwrap();
+    let docker = fs::read_to_string(root.join("docker-trace")).unwrap();
+    let channels = fs::read_to_string(root.join("session-channel-trace")).unwrap();
+    let exec: Vec<_> = channels
+        .lines()
+        .filter_map(|line| line.strip_prefix("exec "))
+        .collect();
+    assert_eq!(
+        exec.len(),
+        2,
+        "expected only two inventory reads: {channels}"
+    );
+    assert_eq!(services, format!("services {}\n", exec[0]));
+    assert_eq!(docker.lines().count(), 1, "{docker}");
+    assert!(docker.starts_with(&format!(
+        "{} LC_ALL=C docker container ls --all --no-trunc --format ",
+        exec[1]
+    )));
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "browses, refreshes, and reviews a process for CPU profiling from SSH Health"]
 async fn native_ssh_health_processes_filter_rank_and_refresh() {
     let accepted = Arc::new(AtomicUsize::new(0));

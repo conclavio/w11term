@@ -34,11 +34,12 @@ mod resource_history;
 mod saved;
 mod saved_docker_usage;
 mod saved_logs;
-mod selected_pid;
+mod selection;
 mod width;
 pub(super) use inventory::LogDestination;
 pub(super) use resource_history::saved_view::{IntervalReview, review_offset};
 pub(super) use saved::artifact_kind as saved_artifact_kind;
+pub(super) use selection::Lookup;
 
 pub(super) const LABEL: &str = "SSH Health";
 const POLL: Duration = w11term::ssh::health::HISTORY_INTERVAL;

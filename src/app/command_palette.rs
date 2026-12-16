@@ -354,7 +354,7 @@ pub enum CommandId {
         profile_dotfiles::account::Section,
     ),
     QuickConnectSelection(Option<clipboard_paste::Origin>),
-    FindSelectedPid(clipboard_paste::Origin, u32),
+    FindSelectedInHealth(clipboard_paste::Origin, health::Lookup),
     FocusPreviousPane(Option<previous_pane::Target>),
     FocusUnread(bool, Option<attention::FocusTarget>),
     FocusWaiting(bool, Option<attention::FocusTarget>),
@@ -1417,10 +1417,10 @@ impl TerminalApp {
             chord: String::new(),
             enabled: self.copyable_ssh_address(origin).is_some(),
         });
-        if let Some((source, pid)) = self.selected_health_pid() {
+        if let Some((source, item)) = self.selected_health_item() {
             rows.push(Row {
-                id: CommandId::FindSelectedPid(source, pid),
-                label: "Find selected PID in SSH Health".into(),
+                label: item.label().into(),
+                id: CommandId::FindSelectedInHealth(source, item),
                 chord: String::new(),
                 enabled: true,
             });
@@ -2276,8 +2276,8 @@ impl TerminalApp {
             CommandId::QuickConnectSelection(origin) => {
                 Message::QuickConnect(quick_connect::Action::FromSelection(origin))
             }
-            CommandId::FindSelectedPid(origin, pid) => {
-                return self.find_selected_pid(origin, pid, ctx);
+            CommandId::FindSelectedInHealth(origin, item) => {
+                return self.find_selected_in_health(origin, item, ctx);
             }
             CommandId::ReopenClosedTab(group) => Message::ReopenClosedTab(group),
             CommandId::ReopenTabFromHistory(group) => return self.reopen_closed_tab(group, ctx),

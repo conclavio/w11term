@@ -16,6 +16,24 @@ pub struct FindSelection {
 }
 
 impl Selection {
+    /// Read a single selected row for a contextual action, with the same cell
+    /// visibility rules as Find. Never fall back to stale scrollback copies.
+    pub fn visible_row_text(&self, frame: &Snapshot, limit: usize) -> Option<String> {
+        if self.anchor.row != self.end.row {
+            return None;
+        }
+        let target = self.find_target(frame)?;
+        let index = usize::try_from(target.first.checked_sub(frame.first_stable_row)?).ok()?;
+        let line = frame.rows.get(index)?;
+        let (span, observed) = target.rows.first()?;
+        if observed.is_some_and(|rev| rev != line.current_seqno()) {
+            return None;
+        }
+        let mut text = String::new();
+        append_visible_span(&mut text, line, span, limit)?;
+        (!text.is_empty()).then_some(text)
+    }
+
     pub fn find_target(&self, frame: &Snapshot) -> Option<FindSelection> {
         let first = self.anchor.row.min(self.end.row);
         let last = self.anchor.row.max(self.end.row);
@@ -86,28 +104,36 @@ impl FindSelection {
             {
                 return None;
             }
-            // Match the literal search engine's stream of graphemes. A wide
-            // cell contributes its text once, including from its trailing half.
-            for cell in line
-                .visible_cells()
-                .take_while(|c| c.cell_index() < span.end)
-            {
-                if cell.cell_index() + cell.width() <= span.start {
-                    continue;
-                }
-                // Do not seed Find with hidden content or a partial selection.
-                if cell.attrs().invisible() {
-                    return None;
-                }
-                let text = cell.str();
-                if text.len() > MAX_QUERY_BYTES - query.len() || text.contains(['\r', '\n']) {
-                    return None;
-                }
-                query.push_str(text);
-            }
+            append_visible_span(&mut query, line, span, MAX_QUERY_BYTES)?;
         }
         (!query.is_empty()).then_some(query)
     }
+}
+
+fn append_visible_span(
+    query: &mut String,
+    line: &wezterm_term::Line,
+    span: &Range<usize>,
+    limit: usize,
+) -> Option<()> {
+    // A wide cell contributes its text once, including from its trailing half.
+    for cell in line
+        .visible_cells()
+        .take_while(|c| c.cell_index() < span.end)
+    {
+        if cell.cell_index() + cell.width() <= span.start {
+            continue;
+        }
+        let text = cell.str();
+        if cell.attrs().invisible()
+            || text.len() > limit - query.len()
+            || text.contains(['\r', '\n'])
+        {
+            return None;
+        }
+        query.push_str(text);
+    }
+    Some(())
 }
 
 #[cfg(test)]
@@ -160,7 +186,30 @@ mod tests {
             selected.observe(&view);
             let target = selected.find_target(&view).unwrap();
             assert_eq!(target.read(&term, 0).as_deref(), expected);
+            assert_eq!(selected.visible_row_text(&view, 32).as_deref(), expected);
         }
+    }
+
+    #[test]
+    fn visible_row_text_never_uses_partial_or_stale_selections() {
+        let mut term = terminal(24, "worker.service");
+        let view = frame(&term, 0);
+        let mut selected = selection(&view, (0, 0), (0, 13));
+        selected.observe(&view);
+        assert_eq!(
+            selected.visible_row_text(&view, 14).as_deref(),
+            Some("worker.service")
+        );
+        assert_eq!(selected.visible_row_text(&view, 13), None);
+        selected.end.row = 1;
+        assert_eq!(selected.visible_row_text(&view, 32), None);
+        selected.end.row = 0;
+        term.advance_bytes("\rserver.service");
+        assert_eq!(selected.visible_row_text(&frame(&term, 0), 32), None);
+        let mut reconnected = frame(&term, 0);
+        selected.observe(&reconnected);
+        reconnected.connection_generation += 1;
+        assert_eq!(selected.visible_row_text(&reconnected, 32), None);
     }
 
     #[test]

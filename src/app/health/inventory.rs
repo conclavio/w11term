@@ -487,7 +487,7 @@ pub enum Action {
     Open(Kind),
     Back,
     Refresh,
-    Filter(String),
+    Filter(Arc<()>, String),
     Page(usize),
     ComposeProjects(Arc<()>, compose_projects::Action),
     OpenComposeConfiguration(Arc<()>),
@@ -951,6 +951,7 @@ pub(super) struct Browser {
     service_order: ServiceOrder,
     kind: Kind,
     visit: Arc<()>,
+    filter_ticket: Arc<()>,
     query: String,
     page: usize,
     rows: Vec<Row>,
@@ -1118,6 +1119,7 @@ impl Browser {
             service_order: ServiceOrder::default(),
             kind,
             visit: Arc::new(()),
+            filter_ticket: Arc::new(()),
             query: String::new(),
             page: 0,
             rows: Vec::new(),
@@ -1334,6 +1336,16 @@ impl Browser {
 
     pub(super) fn reset(&mut self) {
         *self = Self::new(self.kind);
+    }
+
+    pub(super) fn filter_selection(&mut self, query: String) {
+        // Retain the current sort and any in-flight list read. A delayed edit
+        // from the previous search must not overwrite the new selection.
+        self.filter_ticket = Arc::new(());
+        self.service_status = ServiceStatus::All;
+        self.page = 0;
+        self.query = query;
+        self.update_matches();
     }
 
     fn update_matches(&mut self) {
@@ -2754,6 +2766,7 @@ impl Browser {
                 body.push(KeyedView::new("journal-scan", caption(&status)));
             }
         }
+        let filter_ticket = self.filter_ticket.clone();
         body.push(KeyedView::new(
             "filter",
             TextBox::new()
@@ -2769,7 +2782,11 @@ impl Browser {
                     Kind::Systemd => "Filter services or unit:ssh.service",
                     Kind::Docker => "Filter containers, id:… or name:…",
                 })
-                .on_text_changed(ctx.callback(|query| message(Action::Filter(query))))
+                .on_text_changed(
+                    ctx.callback(move |query| {
+                        message(Action::Filter(filter_ticket.clone(), query))
+                    }),
+                )
                 .text(&self.query),
         ));
         let pages = self.matches.len().div_ceil(PAGE).max(1);
@@ -3370,8 +3387,9 @@ impl TerminalApp {
                 browser.started = false;
                 browser.action_review = None;
             }
-            Action::Filter(query)
-                if browser.inspection.is_none()
+            Action::Filter(ticket, query)
+                if Arc::ptr_eq(&browser.filter_ticket, &ticket)
+                    && browser.inspection.is_none()
                     && browser.timers.is_none()
                     && browser.listing()
                     && !browser.shows_compose_index()

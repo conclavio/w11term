@@ -86,6 +86,28 @@ mod tests {
     }
 
     #[test]
+    fn selected_unit_resets_status_and_page_but_preserves_sort_and_visit() {
+        use super::super::ServiceOrder;
+        use std::sync::Arc;
+        let mut browser = Browser::new(Kind::Systemd);
+        let visit = browser.visit.clone();
+        let ticket = browser.filter_ticket.clone();
+        browser.service_status = ServiceStatus::Running;
+        browser.service_order = ServiceOrder::Recent;
+        let mut stopped = service("worker.service");
+        stopped.service_status = ServiceStatus::Inactive;
+        browser.set_rows(vec![stopped]);
+        assert!(browser.matches.is_empty());
+        browser.page = 4;
+        browser.filter_selection("unit:worker.service".into());
+        assert_eq!(browser.matches, [0]);
+        assert_eq!(browser.page, 0);
+        assert!(browser.service_order == ServiceOrder::Recent);
+        assert!(Arc::ptr_eq(&visit, &browser.visit));
+        assert!(!Arc::ptr_eq(&ticket, &browser.filter_ticket));
+    }
+
+    #[test]
     fn docker_prefix_keeps_all_collisions_and_combines_with_exact_name_and_free_text() {
         let mut browser = Browser::new(Kind::Docker);
         browser.query = "id:A1B2".into();
