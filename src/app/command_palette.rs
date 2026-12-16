@@ -1418,12 +1418,15 @@ impl TerminalApp {
             enabled: self.copyable_ssh_address(origin).is_some(),
         });
         if let Some((source, item)) = self.selected_health_item() {
-            rows.push(Row {
-                label: item.label().into(),
-                id: CommandId::FindSelectedInHealth(source, item),
-                chord: String::new(),
-                enabled: true,
-            });
+            let children = item.children();
+            for lookup in std::iter::once(item).chain(children) {
+                rows.push(Row {
+                    label: lookup.label().into(),
+                    id: CommandId::FindSelectedInHealth(source, lookup),
+                    chord: String::new(),
+                    enabled: true,
+                });
+            }
         }
         if let Some(target) = self.ssh_route_target() {
             rows.push(Row {

@@ -32,6 +32,18 @@ try {
         (Find-Element '3 of 3 processes') -and (Find-Element 'PID 42') -and
             (Find-Element 'PID 142') -and (Find-Element 'PID 222')
     }
+    Invoke-Button (Find-Element 'Close SSH Health' $button)
+    $null = Wait-Until 'process list closed' { !(Find-Element 'Close SSH Health' $button) }
+    Wait-Focus $remote
+    Select-NativeTerminalText 'palette-ssh' '42'
+    Run-Palette 'Find children of selected PID in SSH Health'
+    $null = Wait-Until 'the direct child of the selected PID is the only match' {
+        $field = Find-Element 'Filter processes' $edit
+        $field -and $field.GetCurrentPattern($value).Current.Value -ceq 'ppid:42' -and
+            (Find-Element '1 of 3 processes') -and (Find-Element 'PID 222') -and
+            (Find-Element 'Inspect PID 222' $button) -and !(Find-Element 'Back to processes' $button) -and
+            !(Find-Element 'PID 42') -and !(Find-Element 'PID 142')
+    }
 } finally {
     Close-FixtureApp $app
 }
