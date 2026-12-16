@@ -33,6 +33,17 @@ function Wait-FirstLines {
     }
 }
 
+function Wait-KeptExcerpts([int]$Count) {
+    $null = Wait-Until "kept only $Count reviewed excerpts" {
+        $labels = (Get-NativeTextLabels) -join ' '
+        $labels -match "Kept excerpts .* $Count .* [0-9]+ of 16384 bytes" -and
+            $labels.Contains('Already kept.') -and $labels.Contains($first) -and
+            ($labels.Contains($second) -eq ($Count -eq 2)) -and
+            !(Find-Element 'Keep excerpt' $button) -and !(Find-Element 'Use as evidence' $button) -and
+            (Find-Element 'Undo last excerpt' $button) -and (Find-Element 'Use kept excerpts' $button).Current.IsEnabled
+    }
+}
+
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles', ('"' + $profiles + '"'), '--demo', '--cols', '120', '--rows', '32') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
     $window = Wait-AnalysisWindow
@@ -116,11 +127,42 @@ try {
             !(Find-Element $lastLines ([System.Windows.Automation.ControlType]::CheckBox)) -and
             (Find-Element 'Use as evidence' $button).Current.IsEnabled
     }
-    Click 'Use as evidence'
+    Set-Field $query 'redacted'
+    $null = Wait-Until 'the first edited line can be kept on its own' {
+        $labels = (Get-NativeTextLabels) -join ' '
+        $labels.Contains($first) -and !$labels.Contains($second) -and (Find-Element 'Keep excerpt' $button)
+    }
+    Click 'Keep excerpt'
+    Wait-KeptExcerpts 1
+    Set-Field $query 'fault'
+    $null = Wait-Until 'an overlapping search adds only the second edited line' {
+        $labels = (Get-NativeTextLabels) -join ' '
+        $labels.Contains('Previously kept lines skipped') -and $labels.Contains($second) -and
+            (Find-Element 'Keep excerpt' $button)
+    }
+    Click 'Keep excerpt'
+    Wait-KeptExcerpts 2
+    Click 'Undo last excerpt'
+    $null = Wait-Until 'undo makes just the second line available again' {
+        $labels = (Get-NativeTextLabels) -join ' '
+        $labels.Contains('Previously kept lines skipped') -and $labels.Contains($second) -and
+            (Find-Element 'Keep excerpt' $button)
+    }
+    Click 'Keep excerpt'
+    Wait-KeptExcerpts 2
+    Set-Field $query 'divider'
+    $null = Wait-Until 'the pending third match is separate from both kept excerpts' {
+        $labels = (Get-NativeTextLabels) -join ' '
+        $labels.Contains('643: divider') -and $labels.Contains($first) -and $labels.Contains($second) -and
+            (Find-Element 'Keep excerpt' $button) -and (Find-Element 'Use kept excerpts' $button)
+    }
+    Click 'Use kept excerpts'
     $draft = Wait-Until 'only the two numbered lines reach the editable draft without sending' {
         $text = (Read-AnalysisField 'OpenRouter request preview') -replace '\r\n?', [char]10
         $review = Find-Element 'Review OpenRouter request' $button
-        if ($text.StartsWith('Open Terminal') -and $text.EndsWith($first + [char]10 + $second) -and
+        if ($text.StartsWith('Open Terminal') -and $text.LastIndexOf('Open Terminal') -eq 0 -and
+            $text.Contains($first) -and $text.IndexOf($first) -eq $text.LastIndexOf($first) -and
+            $text.EndsWith($second) -and $text.IndexOf($second) -eq $text.LastIndexOf($second) -and
             $review -and $review.Current.IsEnabled -and !(Find-Element 'Send reviewed request' $button)) { $text }
     }
     foreach ($omitted in 'private-original','recovery unknown','first context','second context','divider',

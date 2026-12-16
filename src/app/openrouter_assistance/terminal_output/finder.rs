@@ -2,37 +2,86 @@
 //! metadata are indexed, and staging rechecks the visible search revision.
 use super::*;
 use crate::input::AnalysisKey;
-use line_search::{Excerpt, Search};
+use line_search::{Excerpt, Quote, Search};
 use openrouter::InputLimit;
+use std::collections::BTreeSet;
+
+const SEPARATOR: &str = "\n\n";
 
 #[derive(Default)]
 pub(super) struct Finder {
     search: Search,
     input: ElementRef<TextBox>,
+    // Only kept text can enter the combined draft. Undo removes the last
+    // append and releases exactly its source rows for a new search.
+    kept: String,
+    parts: Vec<(usize, Vec<usize>)>,
+    covered: BTreeSet<usize>,
 }
 
 impl Finder {
-    fn evidence(
-        &self,
-        preview: &Preview,
-        command: &str,
-        limit: InputLimit,
-    ) -> Option<line_search::Quote> {
-        let mut header = preview.header(command, None);
+    fn evidence(&self, preview: &Preview, command: &str, limit: InputLimit) -> Option<Quote> {
+        let mut header = if self.kept.is_empty() {
+            preview.header(command, None)
+        } else {
+            String::new()
+        };
         header.push_str(match self.search.mode {
             Excerpt::Matches => "[Matching lines from edited output]\n",
             _ => "[Excerpt from edited output]\n",
         });
-        let room = limit.bytes().checked_sub(header.len())?;
-        let mut quote = self.search.for_output(&preview.text, room)?;
+        let room = limit.bytes().checked_sub(self.kept.len() + header.len())?;
+        let mut quote = if self.kept.is_empty() {
+            self.search.for_output(&preview.text, room)?
+        } else {
+            let room = room.checked_sub(SEPARATOR.len())?;
+            let quote = self.search.quote(&preview.text, &self.covered, room)?;
+            if quote.rows.is_empty() {
+                return Some(quote);
+            }
+            if quote.text.len() > room {
+                return None;
+            }
+            quote
+        };
         header.push_str(&quote.text);
         quote.text = header;
         Some(quote)
     }
 
-    fn status(&self, quote: Option<&line_search::Quote>) -> String {
+    fn keep(&mut self, preview: &Preview, command: &str, limit: InputLimit) -> bool {
+        let Some(quote) = self
+            .evidence(preview, command, limit)
+            .filter(|q| !q.rows.is_empty())
+        else {
+            return false;
+        };
+        self.covered.extend(quote.rows.iter().copied());
+        self.parts.push((self.kept.len(), quote.rows));
+        if !self.kept.is_empty() {
+            self.kept.push_str(SEPARATOR);
+        }
+        self.kept.push_str(&quote.text);
+        true
+    }
+
+    fn undo(&mut self) -> bool {
+        let Some((offset, rows)) = self.parts.pop() else {
+            return false;
+        };
+        self.kept.truncate(offset);
+        for row in rows {
+            self.covered.remove(&row);
+        }
+        true
+    }
+
+    fn status(&self, quote: Option<&Quote>) -> String {
         if let Some(error) = self.search.error() {
             return error.into();
+        }
+        if quote.is_some_and(|q| q.rows.is_empty()) {
+            return "Already kept. Move to another match or change your search.".into();
         }
         match self.search.position() {
             None if self.search.query().is_empty() => {
@@ -126,7 +175,22 @@ impl Panel {
             {
                 self.staging = Arc::new(());
             }
-            Edit::Use(version) if Arc::ptr_eq(&self.staging, &version) => {
+            Edit::KeepExcerpt(version) if Arc::ptr_eq(&self.staging, &version) => {
+                let row = self.rows.get(preview.index)?;
+                if finder.keep(preview, &row.command, limit) {
+                    self.staging = Arc::new(());
+                }
+            }
+            Edit::UndoExcerpt(version) if Arc::ptr_eq(&self.staging, &version) && finder.undo() => {
+                self.staging = Arc::new(());
+            }
+            Edit::UseKept(version) if Arc::ptr_eq(&self.staging, &version) => {
+                return (!finder.kept.is_empty() && finder.kept.len() <= limit.bytes())
+                    .then(|| finder.kept.clone());
+            }
+            Edit::Use(version)
+                if Arc::ptr_eq(&self.staging, &version) && finder.kept.is_empty() =>
+            {
                 let row = self.rows.get(preview.index)?;
                 return finder
                     .evidence(preview, &row.command, limit)
@@ -214,7 +278,14 @@ impl Panel {
                 )),
         ));
         let quote = finder.evidence(preview, &row.command, page.input_limit);
-        fields.push(line("matches", finder.status(quote.as_ref())));
+        let mut status = finder.status(quote.as_ref());
+        if quote
+            .as_ref()
+            .is_some_and(|q| q.skipped && !q.rows.is_empty())
+        {
+            status.push_str(" · Previously kept lines skipped");
+        }
+        fields.push(line("matches", status));
         if finder
             .search
             .offer_last_lines(quote.as_ref().is_none_or(|q| q.limited))
@@ -231,36 +302,89 @@ impl Panel {
                     .content("Show last matching lines"),
             ));
         }
-        let Some(text) = quote.map(|q| q.text) else {
-            if finder.search.position().is_some() {
+        let action = |label: &'static str, edit: fn(Arc<()>) -> Edit, enabled: bool| {
+            let owner = self.ticket.clone();
+            let version = self.staging.clone();
+            Button::new()
+                .is_enabled(enabled)
+                .on_click(ctx.callback(move |_| event(id, owner.clone(), edit(version.clone()))))
+                .content(label)
+        };
+        let limit = page.input_limit.bytes();
+        let kept = !finder.kept.is_empty();
+        if let Some(quote) = quote {
+            if !quote.rows.is_empty() {
+                let size = if kept {
+                    format!(
+                        "Current match · Keep excerpt to include it · {} of {limit} bytes with this addition",
+                        finder.kept.len() + SEPARATOR.len() + quote.text.len()
+                    )
+                } else {
+                    format!(
+                        "{} of {limit} bytes · Line numbers refer to the edited output",
+                        quote.text.len()
+                    )
+                };
+                fields.push(line("size", size));
+                fields.push(KeyedView::new(
+                    "excerpt",
+                    ScrollViewer::new()
+                        .max_height(if kept { 140.0 } else { 260.0 })
+                        .content(selectable_text(&quote.text, "open-terminal-search-excerpt")),
+                ));
+                fields.push(KeyedView::new(
+                    "stage",
+                    StackPanel::new()
+                        .orientation(Orientation::Horizontal)
+                        .spacing(8.0)
+                        .children((
+                            if kept {
+                                View::empty()
+                            } else {
+                                action("Use as evidence", Edit::Use, true)
+                            },
+                            action("Keep excerpt", Edit::KeepExcerpt, true),
+                        )),
+                ));
+            }
+        } else if finder.search.position().is_some() {
+            if kept {
+                fields.push(line("overflow", "This excerpt does not fit alongside the kept lines. Try Line only or undo the last excerpt."));
+            } else {
                 fields.push(line("overflow", "This excerpt does not fit. Try Line only, or go back to raise the input limit or omit the command."));
             }
-            return;
-        };
-        let version = self.staging.clone();
-        let ticket = self.ticket.clone();
-        fields.push(line(
-            "size",
-            format!(
-                "{} of {} bytes · Line numbers refer to the edited output",
-                text.len(),
-                page.input_limit.bytes()
-            ),
-        ));
-        fields.push(KeyedView::new(
-            "excerpt",
-            ScrollViewer::new()
-                .max_height(260.0)
-                .content(selectable_text(&text, "open-terminal-search-excerpt")),
-        ));
-        fields.push(KeyedView::new(
-            "stage",
-            Button::new()
-                .on_click(
-                    ctx.callback(move |_| event(id, ticket.clone(), Edit::Use(version.clone()))),
-                )
-                .content("Use as evidence"),
-        ));
+        }
+        if kept {
+            fields.push(line(
+                "kept-size",
+                format!(
+                    "Kept excerpts · {} · {} of {limit} bytes",
+                    finder.parts.len(),
+                    finder.kept.len()
+                ),
+            ));
+            fields.push(KeyedView::new(
+                "kept-preview",
+                ScrollViewer::new()
+                    .max_height(190.0)
+                    .content(selectable_text(&finder.kept, "open-terminal-kept-excerpts")),
+            ));
+            fields.push(KeyedView::new(
+                "kept-actions",
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(8.0)
+                    .children((
+                        action(
+                            "Use kept excerpts",
+                            Edit::UseKept,
+                            finder.kept.len() <= limit,
+                        ),
+                        action("Undo last excerpt", Edit::UndoExcerpt, true),
+                    )),
+            ));
+            fields.push(line("discard", "Back or Esc clears the kept excerpts."));
+        }
     }
 }
 
@@ -278,6 +402,100 @@ mod tests {
                 text: text.into(),
             },
         )
+    }
+
+    #[test]
+    fn keeping_context_skips_overlaps_and_undo_releases_only_the_last_rows() {
+        let mut finder = Finder::default();
+        let mut preview = sample("alpha\none\nshared\nthree\nomega\nfive");
+        preview.include_command = true;
+        let command = "test job";
+        let limit = InputLimit::default();
+        finder.search.update(&preview.text, "alpha".into());
+        let first = finder.evidence(&preview, command, limit).unwrap().text;
+        assert!(finder.keep(&preview, command, limit));
+        assert_eq!(finder.kept, first);
+        finder.search.update(&preview.text, "shared".into());
+        assert!(!finder.keep(&preview, command, limit));
+        finder.search.update(&preview.text, "omega".into());
+        let next = finder.evidence(&preview, command, limit).unwrap();
+        assert!(next.skipped);
+        assert_eq!(next.rows, [4, 5, 6]);
+        assert!(finder.keep(&preview, command, limit));
+        assert_eq!(finder.kept, format!("{first}{SEPARATOR}{}", next.text));
+        for once in ["test job", "3: shared", "5: omega", "Open Terminal"] {
+            assert_eq!(finder.kept.matches(once).count(), 1);
+        }
+        assert!(finder.undo());
+        assert_eq!(finder.kept, first);
+        assert_eq!(
+            finder.evidence(&preview, command, limit).unwrap().rows,
+            [4, 5, 6]
+        );
+        assert!(finder.undo());
+        assert!(finder.kept.is_empty() && finder.covered.is_empty());
+        assert!(!finder.undo());
+    }
+
+    #[test]
+    fn kept_parts_count_headers_and_separators_against_the_allowance() {
+        let limit = InputLimit::CHOICES[0];
+        let collect = |extra: usize| {
+            let preview = sample(&format!("start\nend 雪{}", "x".repeat(extra)));
+            let mut finder = Finder::default();
+            finder.search.mode = Excerpt::Matches;
+            finder.search.update(&preview.text, "start".into());
+            assert!(finder.keep(&preview, "", limit));
+            let first = finder.kept.len();
+            finder.search.update(&preview.text, "end".into());
+            if finder.keep(&preview, "", limit) {
+                Some(finder.kept.len())
+            } else {
+                assert_eq!(finder.kept.len(), first);
+                assert_eq!(finder.covered, BTreeSet::from([1]));
+                None
+            }
+        };
+        let available = limit.bytes() - collect(0).unwrap();
+        assert_eq!(collect(available), Some(limit.bytes()));
+        assert_eq!(collect(available + 1), None);
+    }
+
+    #[test]
+    fn only_explicitly_kept_lines_are_staged_and_stale_actions_are_ignored() {
+        let limit = InputLimit::default();
+        let preview = sample("start\nprivate\nend");
+        let mut finder = Finder::default();
+        finder.search.mode = Excerpt::Matches;
+        for query in ["end", "start"] {
+            finder.search.update(&preview.text, query.into());
+            assert!(finder.keep(&preview, "secret command", limit));
+        }
+        let expected = finder.kept.clone();
+        assert!(expected.find("3: end").unwrap() < expected.find("1: start").unwrap());
+        assert!(!expected.contains("private") && !expected.contains("secret command"));
+        let mut panel = Panel {
+            preview: Some(preview),
+            finder: Some(finder),
+            ..Default::default()
+        };
+        let stale = panel.staging.clone();
+        panel.search_edit(Edit::Query("private".into()), limit);
+        panel.search_edit(Edit::UndoExcerpt(stale.clone()), limit);
+        assert_eq!(panel.search_edit(Edit::UseKept(stale), limit), None);
+        let current = panel.staging.clone();
+        assert_eq!(
+            panel.search_edit(Edit::UseKept(current.clone()), limit),
+            Some(expected)
+        );
+        panel.search_edit(Edit::UndoExcerpt(current.clone()), limit);
+        assert_eq!(panel.search_edit(Edit::UseKept(current), limit), None);
+        let saved = panel.staging.clone();
+        panel.changed_limit();
+        assert_eq!(panel.search_edit(Edit::UseKept(saved), limit), None);
+        panel.search_key(AnalysisKey::Close);
+        panel.open_search();
+        assert!(panel.finder.as_ref().unwrap().kept.is_empty());
     }
 
     #[test]
