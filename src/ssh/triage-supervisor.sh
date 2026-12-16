@@ -2,6 +2,11 @@
 set -eu
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C TZ=UTC
 unset BASH_ENV ENV POSIXLY_CORRECT
+stream_kib=${2-16}
+case "$stream_kib" in
+    16|64|256) ;;
+    *) printf '%s\n' 'Invalid triage stream limit.' >&2; exit 2 ;;
+esac
 if [ "$(uname -s)" != Linux ]; then
     printf '%s\n' 'Performance triage requires Linux.' >&2
     exit 2
@@ -32,7 +37,7 @@ trap cleanup EXIT
 trap 'exit 1' PIPE HUP TERM
 started=$(date +%s%3N)
 exec 8<&0
-timeout -k 2s 50s bash -c "$1" w11term-triage "$work" </dev/null 8<&- &
+timeout -k 2s 50s bash -c "$1" w11term-triage "$work" "$stream_kib" </dev/null 8<&- &
 worker=$!
 (
     if IFS= read -r request <&8; then

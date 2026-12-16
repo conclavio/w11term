@@ -13,7 +13,7 @@ use w11term::{
     options::{Authentication, Source, SshOptions},
     session::Session,
     ssh::{
-        TriageTarget,
+        TriageStreamLimit, TriageTarget,
         health::{ProcessScope, Processes, TimerUnit},
     },
 };
@@ -86,6 +86,41 @@ fn scratchpad_health_readings_on_linux() -> Result<()> {
         "No CPU interval observed"
     );
     println!("Collected two comparable Health snapshots on one SSH session.");
+    Ok(())
+}
+
+#[test]
+#[ignore = "needs a verified Linux host with the standard performance triage tools"]
+fn larger_triage_capture_on_linux() -> Result<()> {
+    let (pane, target) = verified_session()?;
+    let generation = target.connection_generation();
+    let limit = TriageStreamLimit::Kib256;
+    let reviewed = target.with_stream_limit(limit);
+    ensure!(reviewed.preview().max_bytes_per_stream == limit.bytes());
+    let report = reviewed.collect_blocking()?;
+    ensure!(report.target.max_bytes_per_stream == limit.bytes());
+    ensure!(report.target.connection_generation == generation);
+    ensure!(report.collection.samples.len() == report.target.probes.len());
+    ensure!(
+        report
+            .collection
+            .samples
+            .iter()
+            .any(|sample| sample.id == "uptime"
+                && sample.exit_status == Some(0)
+                && !sample.stdout.text.is_empty())
+    );
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("triage.json");
+    report.save(&path)?;
+    let reopened = w11term::ssh::TriageReport::load(&path)?;
+    ensure!(reopened.target.max_bytes_per_stream == limit.bytes());
+    ensure!(serde_json::to_vec(&reopened.collection)? == serde_json::to_vec(&report.collection)?);
+    ensure!(
+        pane.triage_target()?.preview().max_bytes_per_stream
+            == TriageStreamLimit::default().bytes()
+    );
+    println!("Verified a larger capture, local report round trip and fresh target defaults.");
     Ok(())
 }
 

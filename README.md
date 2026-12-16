@@ -2798,6 +2798,14 @@ cargo test --locked --test reviewed_ssh_group -- --ignored --exact health_invent
 
 This reads one process sample and the loaded and installed timer lists on the verified connection. It checks for a parent and child in the same sample and validates exact names of inspectable timers. It changes no units and prints no process or timer names.
 
+To exercise a larger original capture, use the same SSH settings on a host where you can run the Linux performance checklist.
+
+```powershell
+cargo test --locked --test reviewed_ssh_group -- --ignored --exact larger_triage_capture_on_linux --nocapture
+```
+
+This allows 256 KiB each for stdout and stderr on each of the ten checks. It saves and reloads a temporary local report, compares the samples and verifies that the next capture starts at 16 KiB. The report can contain process names and kernel messages. The test prints no readings and sends nothing to a model.
+
 The terminal core is vendored from commit `e2a98e1b8af156988ad0ac778658ac27b60a55fb` with embedding fixes and extensions; see `vendor/wezterm-term/PATCHES.md`. The escape parser is also vendored at that revision for animation controls and extended placement parameters. The other shared crates remain pinned to that revision. `Cargo.lock` pins the resolved dependency graph. Treat upgrades as compatibility changes and rerun protocol and visual checks.
 
 ## License

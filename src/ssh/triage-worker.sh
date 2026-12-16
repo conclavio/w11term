@@ -1,4 +1,5 @@
 work=$1
+readonly stream_kib=$2
 ulimit -c 0 || exit 125
 run_check() {
     local id=$1 status=0
@@ -6,7 +7,7 @@ run_check() {
     date +%s%3N > "$work/$id.start" || return
     (
         # Bash's file limit is in 1024-byte blocks. Each stream has its own file.
-        ulimit -f 16 || exit 125
+        ulimit -f "$stream_kib" || exit 125
         "$@"
     ) > "$work/$id.out" 2> "$work/$id.err" || status=$?
     printf '%s %s\n' "$status" "$(date +%s%3N)" > "$work/$id.done" &&

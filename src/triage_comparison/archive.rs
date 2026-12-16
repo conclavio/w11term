@@ -10,7 +10,9 @@ use std::{
 
 const KIND: &str = "w11term-linux-triage-comparison-bundle";
 const VERSION: u8 = 1;
-const MAX_BYTES: u64 = 16 * 1024 * 1024;
+// Reserve space for two complete reports plus escaped filter text and labels.
+const MAX_BYTES: u64 = 2 * crate::ssh::triage::REPORT_BYTES + 1024 * 1024;
+const TOO_LARGE: &str = "The Linux triage comparison exceeds the file size limit";
 const MAX_QUERY_BYTES: usize = 64 * 1024;
 
 #[derive(Deserialize, Serialize)]
@@ -29,12 +31,15 @@ struct Source<R> {
 }
 
 impl Comparison {
-    pub fn write_bundle(&self, filter: &Filter, mut output: impl Write) -> io::Result<()> {
+    pub fn write_bundle(&self, filter: &Filter, output: impl Write) -> io::Result<()> {
         if filter.query.len() > MAX_QUERY_BYTES {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "Triage filter exceeds 64 KiB",
             ));
+        }
+        for report in &self.reports {
+            report.validate_storage().map_err(io::Error::other)?;
         }
         let bundle = Bundle {
             kind: KIND.into(),
@@ -46,22 +51,23 @@ impl Comparison {
                 report: self.reports[side].as_ref(),
             }),
         };
+        let mut output = crate::transcript::BoundedWriter::new(output, MAX_BYTES, TOO_LARGE);
         serde_json::to_writer(&mut output, &bundle).map_err(io::Error::other)?;
-        writeln!(output)
+        writeln!(output)?;
+        output.flush()
     }
 
     pub fn load_bundle(path: &Path) -> Result<(Self, Filter)> {
         let file = File::open(path)?;
+        let metadata = file.metadata()?;
         ensure!(
-            file.metadata()?.is_file(),
+            metadata.is_file(),
             "Choose a regular triage comparison file"
         );
+        ensure!(metadata.len() <= MAX_BYTES, TOO_LARGE);
         let mut bytes = Vec::new();
         file.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
-        ensure!(
-            bytes.len() as u64 <= MAX_BYTES,
-            "The triage comparison exceeds 16 MiB"
-        );
+        ensure!(bytes.len() as u64 <= MAX_BYTES, TOO_LARGE);
         let bundle: Bundle<TriageReport> =
             serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes))
                 .context("Reading the Linux triage comparison bundle")?;
