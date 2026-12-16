@@ -2,16 +2,37 @@
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
 use std::io::Write;
-use w11term::openrouter::ledger::{self, Period, Provider, Totals};
+use w11term::openrouter::ledger::{
+    self, Period, Provider, Totals,
+    budget::{Setting, Target},
+};
 
 pub(super) const VERB: &str = "analysis-usage";
 pub(super) const HELP: &str = "w11term-cli analysis-usage [--period PERIOD] [--daily]
+w11term-cli analysis-usage --budget [USD] [--daily]
 Read this Windows user's local totals by provider. The default is since reset.
 Choose since-reset, today, last-7-days, last-30-days, this-month or last-month.
 Periods use local calendar dates. The last 7 and 30 days include today.
 Add --daily to a dated period to include one row per day, oldest first.
+Use --budget for this month against the saved reminder or enter a one-time USD amount.
 Older undated replies count only in since-reset.
 Reported charges and OpenAI estimates are separate. No GUI or network required.";
+
+fn dollars(n: u128) -> String {
+    format!("{}.{:09}", n / 1_000_000_000, n % 1_000_000_000)
+}
+
+fn budget(target: Target, totals: Totals) -> serde_json::Value {
+    let progress = target.compare(totals);
+    serde_json::json!({
+        "target_usd": dollars(target.nanos().into()),
+        "counted_usd": dollars(progress.counted),
+        "remaining_usd": dollars(progress.remaining.into()),
+        "over_usd": dollars(progress.over),
+        "reached": progress.reached,
+        "unpriced_replies": totals.unpriced_replies(),
+    })
+}
 
 #[derive(Serialize)]
 struct Summary {
@@ -27,14 +48,13 @@ impl From<Totals> for Summary {
     fn from(totals: Totals) -> Self {
         // Decimal strings are exact even in clients that decode numbers as
         // doubles. Keep missing prices distinct from confirmed free requests.
-        let dollars = |n: u64| format!("{}.{:09}", n / 1_000_000_000, n % 1_000_000_000);
         Self {
             totals,
             unpriced_replies: totals.unpriced_replies(),
             unmetered_replies: totals.unmetered_replies(),
-            charged_usd: (totals.priced_replies > 0).then(|| dollars(totals.cost_usd_nanos)),
+            charged_usd: (totals.priced_replies > 0).then(|| dollars(totals.cost_usd_nanos.into())),
             estimated_usd: (totals.estimated_replies > 0)
-                .then(|| dollars(totals.estimated_usd_nanos)),
+                .then(|| dollars(totals.estimated_usd_nanos.into())),
         }
     }
 }
@@ -59,13 +79,22 @@ pub(super) fn run(args: &[String], stdout: &mut dyn Write) -> Result<()> {
         [rest @ .., flag] if flag == "--daily" => (rest, true),
         _ => (args, false),
     };
+    let mut reminder = None;
     let period = match period_args {
         [] => Period::default(),
+        [flag] if flag == "--budget" => {
+            reminder = Some(Setting::load()?.target());
+            Period::ThisMonth
+        }
+        [flag, value] if flag == "--budget" => {
+            reminder = Some(Some(value.parse::<Target>().map_err(anyhow::Error::msg)?));
+            Period::ThisMonth
+        }
         [flag, value] if flag == "--period" => Period::ALL
             .into_iter()
             .find(|p| p.slug() == value)
             .context("Choose --period since-reset, today, last-7-days, last-30-days, this-month or last-month")?,
-        _ => bail!("Expected analysis-usage [--period PERIOD] [--daily]"),
+        _ => bail!("Expected analysis-usage [--period PERIOD | --budget [USD]] [--daily]"),
     };
     if daily && period == Period::SinceReset {
         bail!(
@@ -100,12 +129,36 @@ pub(super) fn run(args: &[String], stdout: &mut dyn Write) -> Result<()> {
             .collect();
         result["daily"] = serde_json::to_value(rows)?;
     }
+    if let Some(target) = reminder {
+        result["budget"] = target.map(|t| budget(t, report.totals)).into();
+    }
     super::offline::write_reply(stdout, result)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn monthly_progress_counts_known_costs_and_exposes_incomplete_coverage() {
+        let row = budget(
+            "0.02".parse().unwrap(),
+            Totals {
+                replies: 3,
+                priced_replies: 1,
+                estimated_replies: 1,
+                cost_usd_nanos: 12_345_000,
+                estimated_usd_nanos: 10_000_000,
+                ..Default::default()
+            },
+        );
+        assert_eq!(row["target_usd"], "0.020000000");
+        assert_eq!(row["counted_usd"], "0.022345000");
+        assert_eq!(row["remaining_usd"], "0.000000000");
+        assert_eq!(row["over_usd"], "0.002345000");
+        assert_eq!(row["reached"], true);
+        assert_eq!(row["unpriced_replies"], 1);
+    }
 
     #[test]
     fn separate_free_estimated_and_unknown_prices_without_rounding() {

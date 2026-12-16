@@ -4936,7 +4936,7 @@ Choose a **Usage period** to check **Today**, **Last 7 days**, **Last 30 days**,
 
 For a period covering multiple dates with at least one recorded reply, expand **Daily usage**. Each column is one local day, oldest first. OpenRouter charges and OpenAI estimates share a dollar scale. Tokens and replies each use their own scale. A thin line means a reported zero, and a blank means there was no reading for that metric. Point to a day or choose its **Usage date** for exact amounts and counts, including any unpriced replies. The date picker starts on the latest day with activity.
 
-Use `w11term-cli analysis-usage` to read the same totals with the GUI open or closed. This offline command reads only the current Windows user's usage ledger. It does not contact a provider, load conversation content or reset counters.
+Use `w11term-cli analysis-usage` to read the same totals with the GUI open or closed. This offline command reads the current Windows user's usage ledger and, for `--budget` without an amount, the local reminder setting. It never contacts a provider, loads conversation content or resets counters.
 
 ```powershell
 $usage = (& $ctl analysis-usage | ConvertFrom-Json).result
@@ -4947,13 +4947,18 @@ $month = (& $ctl analysis-usage --period this-month | ConvertFrom-Json).result
 $month | Select-Object period, from, through, undated_replies
 $month.providers | Format-Table provider, replies, charged_usd, estimated_usd
 
+$check = (& $ctl analysis-usage --budget 25.00 | ConvertFrom-Json).result
+$check.budget | Format-List target_usd, counted_usd, remaining_usd, over_usd, reached, unpriced_replies
+
 $week = (& $ctl analysis-usage --period last-7-days --daily | ConvertFrom-Json).result
 $week.daily | Format-Table date, replies, total_tokens, charged_usd, estimated_usd, unpriced_replies
 ```
 
 The optional `--period` accepts `since-reset`, `today`, `last-7-days`, `last-30-days`, `this-month` or `last-month`. When specified, the response also includes `period`, inclusive local dates `from` and `through` (`YYYY-MM-DD`, both null for `since-reset`), and the number of legacy `undated_replies` across all providers. The default command keeps its original JSON fields.
 
-Add `--daily` to any dated period to include a `daily` array. Each row has a `date` in `YYYY-MM-DD` format and the same fields as `totals`, summed across providers. Rows include empty days in calendar order. The flag requires an explicit period because `since-reset` can include replies outside the retained daily history.
+Use `--budget 25.00` in place of `--period` for a one-time comparison against $25 this local calendar month. It accepts USD 0.01 through 999999.99 and leaves preferences unchanged. Omit the amount to read the saved reminder. The report includes `budget` (null when disabled). `counted_usd` adds reported charges and OpenAI estimates. `reached` includes equality. Both `remaining_usd` and `over_usd` have a floor of zero. Check `unpriced_replies` for missing amounts. This comparison excludes undated replies, and any reset clears earlier spend from it.
+
+Add `--daily` to any dated period or budget check to include a `daily` array. Each row has a `date` in `YYYY-MM-DD` format and the same fields as `totals`, summed across providers. Rows include empty days in calendar order. The flag requires an explicit period or budget because `since-reset` can include replies outside the retained daily history.
 
 Version 1 includes `totals` and a `providers` row for each of `OpenRouter`, `OpenAI`, `Compatible` and `WebUI`. The decimal strings `charged_usd` and `estimated_usd` are separate. A missing price is `null`, while a reported free reply counts as priced at zero. For integer arithmetic use `cost_usd_nanos` and `estimated_usd_nanos` in billionths of a US dollar. Check `unpriced_replies` and `unmetered_replies` for missing prices and token counts. A missing ledger returns zero counters. An unreadable ledger returns a JSON error on stderr and exit code 1.
 

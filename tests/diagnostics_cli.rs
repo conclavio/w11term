@@ -132,7 +132,32 @@ fn analysis_usage_is_offline_read_only_and_fails_closed_on_invalid_data() {
         }
         assert_eq!(days[6]["date"], dated["through"]);
     }
+    let disabled = invoke(&["--budget"]);
+    assert!(disabled.status.success());
+    let empty: Value = serde_json::from_slice(&disabled.stdout).unwrap();
+    assert_eq!(empty["result"].get("budget"), Some(&Value::Null));
+    assert_eq!(empty["result"]["period"], "this-month");
+    let one_time = invoke(&["--budget", "2.5", "--daily"]);
+    assert!(one_time.status.success());
+    let reply: Value = serde_json::from_slice(&one_time.stdout).unwrap();
+    assert_eq!(reply["result"]["period"], "this-month");
+    assert!(reply["result"]["daily"].is_array());
+    let check = &reply["result"]["budget"];
+    assert_eq!(check["target_usd"], "2.500000000");
+    assert_eq!(check["remaining_usd"], "2.500000000");
+    assert_eq!(check["reached"], false);
+    assert_failure(invoke(&["--budget", "0.001"]), "Enter a USD amount");
+    assert_failure(
+        invoke(&["--period", "today", "--budget"]),
+        "Expected analysis-usage",
+    );
     assert_eq!(fs::read_dir(data.path()).unwrap().count(), 0);
+    let config = data.path().join("analysis-budget.dpapi");
+    fs::write(&config, b"broken").unwrap();
+    assert_failure(invoke(&["--budget"]), "Unrecognized analysis budget");
+    assert!(invoke(&["--budget", "15"]).status.success());
+    assert!(invoke(&[]).status.success());
+    assert_eq!(fs::read(&config).unwrap(), b"broken");
     let path = data.path().join("analysis-usage.dpapi");
     fs::write(&path, b"private-invalid-data").unwrap();
     let help = invoke(&["--help"]);

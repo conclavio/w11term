@@ -1,5 +1,6 @@
 //! Completed requests on this Windows account, aggregated by provider family.
 //! Date-only summaries, no prompts, models, endpoints, credentials or per-call log.
+pub mod budget;
 mod calendar;
 use super::{Usage, protected::Store};
 use anyhow::{Context, Result, ensure};
