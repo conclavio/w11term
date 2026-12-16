@@ -179,7 +179,7 @@ function Test-ParallelChecks {
         $status = if ($n -eq 2) { 'exit 7' } else { 'exit 0' }
         $text = Wait-Until "result $n contains its reviewed command, status and output" {
             $row = Read-AnalysisField "Scratchpad result $n"
-            if ($row.Contains($checks[$n - 1]) -and $row.Contains($status) -and
+            if ($row.Contains($checks[$n - 1]) -and $row.Contains($status) -and $row.Contains('shared-row') -and
                 $row.Contains($readings[$n - 1]) -and $row.Contains('core-warning') -eq ($n -eq 2)) { $row }
         }
         foreach ($i in 1..3) {
@@ -191,6 +191,55 @@ function Test-ParallelChecks {
         $text = Read-AnalysisField 'Scratchpad results'
         $text -like '*memory-reading*core-reading*core-warning*process-reading*' -and
             [regex]::Matches($text, '(memory|core|process)-reading').Count -eq 3 -and
+            (Read-AnalysisField 'Ask a follow-up') -ceq 'Compare all three samples' -and !(Find-Element $send $button)
+    }
+
+    Click 'Remove scratchpad results'
+    $null = Wait-Until 'the original checks can be reviewed again after removing their attachment' {
+        !(Find-Element 'Scratchpad results' $edit) -and (Find-Element 'Review selected checks again' $button)
+    }
+    Click 'Review selected checks again'
+    Wait-ParallelReview $checks $true
+    if ([IO.File]::ReadAllText($trace) -cne $beforeReview) { throw 'The repeat ran without separate approval' }
+    [IO.File]::WriteAllText((Join-Path $peer 'parallel-repeat'), '')
+    Click 'Run 3 together'
+    $compare = 'Compare selected results'
+    $null = Wait-Until 'all six readings are local and available for paired comparison' {
+        [IO.File]::Exists((Join-Path $peer 'scratchpad-repeat-overlap')) -and
+            (Find-Element '6 results') -and (Find-Element $compare $button) -and
+            !(Find-Element 'Scratchpad results' $edit) -and !(Find-Element $send $button)
+    }
+    foreach ($n in 1..6) { $null = Wait-CheckBox "Include scratchpad result $n" On }
+    Click $compare
+    $dot = [char]0xb7
+    $diff = Wait-Until 'each check is compared to its own repeat, excluding unchanged stdout and stderr' {
+        $text = Read-ScratchpadPreview 'scratchpad-differences'
+        if ($text -match 'shared-row|core-warning' -or !(Find-Element 'Attach differences' $button)) { return }
+        $pairs = $text -split '- result '
+        if ($pairs.Count -ne 4) { return }
+        foreach ($n in 1..3) {
+            $label = $readings[$n - 1]
+            if (!$pairs[$n].StartsWith("$n $dot + result $($n + 3)") -or
+                $pairs[$n] -notmatch "(?m)^- \d+: $label-before$" -or
+                $pairs[$n] -notmatch "(?m)^\+ \d+: $label-after$") { return }
+        }
+        $text
+    }
+    (Wait-CheckBox 'Include scratchpad result 5' On).Toggle()
+    $null = Wait-CheckBox 'Include scratchpad result 5' Off
+    $null = Wait-Until 'an incomplete pair retires both the preview and its attachment action' {
+        !(Read-ScratchpadPreview 'scratchpad-differences') -and !(Find-Element 'Attach differences' $button) -and
+            !(Find-Element $compare $button) -and !(Find-Element 'Scratchpad results' $edit)
+    }
+    (Wait-CheckBox 'Include scratchpad result 5' Off).Toggle()
+    $null = Wait-CheckBox 'Include scratchpad result 5' On
+    Click $compare
+    $null = Wait-Until 'reselecting the missing reading restores the same three pairs on request' {
+        (Read-ScratchpadPreview 'scratchpad-differences') -ceq $diff -and !(Find-Element 'Scratchpad results' $edit)
+    }
+    Click 'Attach differences'
+    $null = Wait-Until 'only the reviewed paired differences are staged with the original question' {
+        ((Read-AnalysisField 'Scratchpad results') -replace '\r\n?', "`n") -ceq $diff -and
             (Read-AnalysisField 'Ask a follow-up') -ceq 'Compare all three samples' -and !(Find-Element $send $button)
     }
 }

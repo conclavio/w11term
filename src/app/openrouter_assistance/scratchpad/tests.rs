@@ -457,6 +457,78 @@ fn a_late_change_survives_staging_without_the_common_prefix_or_tail() {
 }
 
 #[test]
+fn pairs_follow_the_original_command_even_when_the_second_group_is_reordered() {
+    let mut page = page();
+    let first = capture_command(&mut page, SOURCE, "df -h", "secret\ncommon");
+    capture_command(&mut page, SOURCE, "free -m", "unchanged");
+    capture_command(&mut page, SOURCE, "free -m", "unchanged");
+    capture_command(&mut page, SOURCE, "df -h", "after\ncommon");
+    let compare =
+        |p: &mut PageState| p.edit_scratchpad(Edit::Compare(p.scratchpad.revision.clone()));
+    compare(&mut page);
+    let stale = page.scratchpad.revision.clone();
+    page.edit_scratchpad(Edit::Expand(first.clone()));
+    let edited = page.scratchpad.results.entries[0]
+        .text
+        .replace("secret", "before");
+    type_text(&mut page, &first, &edited);
+    assert!(page.scratchpad.comparison.is_none());
+    compare(&mut page);
+    page.edit_scratchpad(Edit::AttachChanges(stale));
+    assert!(page.attachment.is_none());
+    page.edit_scratchpad(Edit::AttachChanges(page.scratchpad.revision.clone()));
+    let text = page.attachment.as_deref().unwrap();
+    for expected in [
+        "- result 1 · + result 4",
+        "- result 2 · + result 3",
+        "before",
+        "after",
+        "identical",
+    ] {
+        assert!(text.contains(expected), "{text}");
+    }
+    for omitted in ["secret", "common", "unchanged"] {
+        assert!(!text.contains(omitted), "{text}");
+    }
+}
+
+#[test]
+fn paired_comparisons_reject_ambiguous_commands_and_forged_headers() {
+    let mut page = page();
+    for cmd in ["df", "df", "df", "free"] {
+        capture_command(&mut page, SOURCE, cmd, "row");
+    }
+    let results = &mut page.scratchpad.results;
+    assert!(results.pairs().is_none());
+    let duplicate = results.entries[2].ticket.clone();
+    results.remove(&duplicate);
+    results
+        .push(
+            "free",
+            ReviewedCheck {
+                stdout: "partial".into(),
+                stderr: String::new(),
+                stdout_truncated: true,
+                stderr_truncated: false,
+                partial: true,
+                exit_status: None,
+            },
+        )
+        .unwrap();
+    let partial = results.entries[3].ticket.clone();
+    assert!(results.pairs().is_none());
+    results.include(&partial, true);
+    let preview = comparison::Preview::build(results.pairs().unwrap()).into_text();
+    assert!(preview.contains(progress::PARTIAL));
+    assert!(preview.contains("Result 4 · Capture truncated"));
+    let first = results.entries[0].ticket.clone();
+    let original = results.entries[0].text.clone();
+    results.edit(&first, "removed".into());
+    results.edit(&first, original);
+    assert!(results.pairs().is_none());
+}
+
+#[test]
 fn comparison_uses_the_input_limit_and_marks_large_or_clipped_changes() {
     let mut page = page();
     let a = capture(&mut page, SOURCE, &("旧".repeat(900) + "\n").repeat(1100));
@@ -479,7 +551,7 @@ fn comparison_uses_the_input_limit_and_marks_large_or_clipped_changes() {
     page.edit_scratchpad(Edit::Select(b, false));
     assert!(page.scratchpad.comparison.is_none());
     page.edit_scratchpad(Edit::Remove(a));
-    assert!(page.scratchpad.results.pair().is_none());
+    assert!(page.scratchpad.results.pairs().is_none());
 }
 
 #[test]

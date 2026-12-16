@@ -13,7 +13,7 @@ async fn native_triage_scratchpad_runs_reviewed_commands_and_shares_both_results
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "holds three reviewed SSH checks open until all are running on the same connection"]
+#[ignore = "compares two separately approved groups of three concurrent SSH checks"]
 async fn native_triage_scratchpad_overlaps_three_reviewed_checks() {
     exercise(Scenario::Parallel).await;
 }
@@ -80,16 +80,20 @@ async fn exercise(scenario: Scenario) {
         assert_eq!(trace.lines().count(), 1);
         assert!(trace.ends_with("-c 'top -b -n 1 -w 120'\n"), "{trace}");
     } else if parallel {
-        // Interactive shell, triage and the three approved commands only.
-        assert_eq!(channels.load(Ordering::Relaxed), 5);
+        // Interactive shell, triage and two groups of three approved commands.
+        assert_eq!(channels.load(Ordering::Relaxed), 8);
         let trace = fs::read_to_string(peer.join("scratchpad-exec")).unwrap();
         let mut commands = trace.lines().collect::<Vec<_>>();
-        commands.sort_unstable();
-        assert_eq!(
-            commands,
-            ["mpstat -P ALL 1 3", "pidstat -u 1 3", "vmstat 1 3"]
-        );
+        assert_eq!(commands.len(), 6);
+        for group in commands.as_chunks_mut::<3>().0 {
+            group.sort_unstable();
+            assert_eq!(
+                *group,
+                ["mpstat -P ALL 1 3", "pidstat -u 1 3", "vmstat 1 3"]
+            );
+        }
         assert!(peer.join("scratchpad-overlap").is_file());
+        assert!(peer.join("scratchpad-repeat-overlap").is_file());
     } else {
         // Interactive shell, triage, one stopped, two completed, one partially kept
         // and one explicitly approved repeat. Cancelling a repeat opens no channel.
@@ -127,7 +131,13 @@ impl crate::Peer {
             b"pidstat -u 1 3" => 2,
             _ => anyhow::bail!("Unexpected command in the parallel review"),
         };
-        anyhow::ensure!(self.root.join("parallel-run").is_file());
+        let (approval, marker, reading) = if self.root.join("scratchpad-overlap").is_file() {
+            ("parallel-repeat", "scratchpad-repeat-overlap", "after")
+        } else {
+            ("parallel-run", "scratchpad-overlap", "before")
+        };
+        anyhow::ensure!(self.root.join(approval).is_file());
+        anyhow::ensure!(!self.root.join(marker).is_file());
         anyhow::ensure!(self.scratchpad_checks[index].is_none());
         anyhow::ensure!(!self.scratchpad_checks.contains(&Some(c)));
         self.scratchpad_checks[index] = Some(c);
@@ -142,13 +152,15 @@ impl crate::Peer {
         for channel in [first, second, third] {
             anyhow::ensure!(self.keep_after_eof.contains(&channel));
         }
-        fs::write(self.root.join("scratchpad-overlap"), [])?;
+        self.scratchpad_checks = [None; 3];
+        fs::write(self.root.join(marker), [])?;
         for (channel, output, status) in [
             (third, "process-reading", 0),
             (second, "core-reading", 7),
             (first, "memory-reading", 0),
         ] {
-            s.data(channel, output.as_bytes().to_vec())?;
+            let stdout = format!("shared-row\n{output}-{reading}\n");
+            s.data(channel, stdout.into_bytes())?;
             if channel == second {
                 s.extended_data(channel, 1, b"core-warning".to_vec())?;
             }

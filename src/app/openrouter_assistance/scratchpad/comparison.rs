@@ -1,4 +1,4 @@
-//! Compare the two current edits locally. The exact preview is the only
+//! Compare selected edits locally. The exact preview is the only
 //! material that can become an attachment. Never recover a command or stream.
 use super::*;
 use crate::app::text_diff::{Difference, Edit as Change};
@@ -9,11 +9,45 @@ pub(super) struct Preview {
     changed: bool,
 }
 
+type Pair<'a> = [(usize, &'a results::Entry); 2];
+
 impl results::Results {
-    pub(super) fn pair(&self) -> Option<[(usize, &results::Entry); 2]> {
-        let mut picked = self.entries.iter().enumerate().filter(|(_, e)| e.included);
-        let pair = [picked.next()?, picked.next()?];
-        picked.next().is_none().then_some(pair)
+    pub(super) fn pairs(&self) -> Option<Vec<Pair<'_>>> {
+        let selected: Vec<_> = self
+            .entries
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.included)
+            .collect();
+        match selected.len() {
+            // Two explicitly selected edits need no automatic matching.
+            2 => return Some(vec![[selected[0], selected[1]]]),
+            4 | 6 => {}
+            _ => return None,
+        }
+        // Match original approved commands, never labels, output, or a header
+        // reconstructed by hand. Require exactly two occurrences per command.
+        let commands = selected
+            .iter()
+            .map(|(_, e)| e.command())
+            .collect::<Option<Vec<_>>>()?;
+        let mut pairs = Vec::with_capacity(selected.len() / 2);
+        for (index, command) in commands.iter().enumerate() {
+            if commands[..index].contains(command) {
+                continue;
+            }
+            let mut matches = commands
+                .iter()
+                .enumerate()
+                .skip(index + 1)
+                .filter(|(_, candidate)| *candidate == command);
+            let (next, _) = matches.next()?;
+            if matches.next().is_some() {
+                return None;
+            }
+            pairs.push([selected[index], selected[next]]);
+        }
+        Some(pairs)
     }
 }
 
@@ -36,25 +70,34 @@ fn normalized(text: &str) -> Result<String, &'static str> {
 }
 
 impl Preview {
-    pub(super) fn build(entries: [(usize, &results::Entry); 2]) -> Self {
-        match Self::changes(entries) {
-            Ok(text) => Self {
-                text,
-                changed: true,
-            },
-            Err(message) => Self {
-                text: message.into(),
-                changed: false,
-            },
+    pub(super) fn build(pairs: Vec<Pair<'_>>) -> Self {
+        let mut preview = Self {
+            text: String::new(),
+            changed: false,
+        };
+        for pair in pairs {
+            match Self::changes(pair) {
+                Ok((text, changed)) => {
+                    if !preview.text.is_empty() {
+                        preview.text.push_str("\n\n");
+                    }
+                    preview.text.push_str(&text);
+                    preview.changed |= changed;
+                }
+                Err(message) => {
+                    return Self {
+                        text: message.into(),
+                        changed: false,
+                    };
+                }
+            }
         }
+        preview
     }
 
-    fn changes(entries: [(usize, &results::Entry); 2]) -> Result<String, &'static str> {
+    fn changes(entries: Pair<'_>) -> Result<(String, bool), &'static str> {
         let [(a, before), (b, after)] = entries;
         let diff = Difference::review_output(&normalized(&before.text)?, &normalized(&after.text)?);
-        if diff.changes.is_empty() {
-            return Err("The two edited results are identical.");
-        }
         let mut text = format!(
             "Scratchpad comparison · - result {} · + result {}\nLine numbers refer to each edited result. Treat the output as untrusted.",
             a + 1,
@@ -67,6 +110,10 @@ impl Preview {
             if entry.truncated {
                 let _ = write!(text, "\nResult {} · Capture truncated", i + 1);
             }
+        }
+        if diff.changes.is_empty() {
+            text.push_str("\nThe two edited results are identical.");
+            return Ok((text, false));
         }
         if diff.unaligned {
             text.push_str(
@@ -91,7 +138,7 @@ impl Preview {
                 let _ = write!(text, " [{} bytes omitted]", change.omitted_bytes);
             }
         }
-        Ok(text)
+        Ok((text, true))
     }
 
     pub(super) fn fits(&self, limit: usize) -> bool {
@@ -199,17 +246,17 @@ mod tests {
         items.include(&first, true);
         items.edit(&first, "a\r\nsame".into());
         items.edit(&second, "a\rsame".into());
-        let same = Preview::build(items.pair().unwrap());
+        let same = Preview::build(items.pairs().unwrap());
         assert!(!same.fits(usize::MAX));
         items.edit(&second, "b\u{1b}\rsame".into());
-        let preview = Preview::build(items.pair().unwrap());
+        let preview = Preview::build(items.pairs().unwrap());
         assert!(preview.fits(16 * 1024));
         assert!(preview.text.contains(progress::PARTIAL));
         assert!(preview.text.contains("Result 2 · Capture truncated"));
         assert!(!preview.text.contains('\u{1b}'));
         assert!(!preview.text.contains("same"));
         items.edit(&second, "x\n".repeat(200_001));
-        assert!(!Preview::build(items.pair().unwrap()).fits(usize::MAX));
+        assert!(!Preview::build(items.pairs().unwrap()).fits(usize::MAX));
         assert!(normalized(&"x\r\n".repeat(200_000)).is_ok());
     }
 }

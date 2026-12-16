@@ -583,8 +583,8 @@ impl PageState {
             Edit::Remove(ticket) => pad.results.remove(&ticket),
             Edit::Clear(version) if Arc::ptr_eq(&version, &pad.revision) => pad.results.clear(),
             Edit::Compare(version) if Arc::ptr_eq(&version, &pad.revision) && can_attach => {
-                if let Some(pair) = pad.results.pair() {
-                    pad.comparison = Some(comparison::Preview::build(pair));
+                if let Some(pairs) = pad.results.pairs() {
+                    pad.comparison = Some(comparison::Preview::build(pairs));
                     pad.revision = Arc::new(());
                 }
                 return;

@@ -304,7 +304,12 @@ impl PageState {
                         } else {
                             View::empty()
                         },
-                        if pad.results.pair().is_some() {
+                        if let Some(pairs) = pad.results.pairs() {
+                            let caption = if pairs.len() == 1 {
+                                "Compare".to_owned()
+                            } else {
+                                format!("Compare {} pairs", pairs.len())
+                            };
                             Button::new()
                                 .grid_column(2)
                                 .automation_name("Compare selected results")
@@ -314,9 +319,9 @@ impl PageState {
                                         event(id, Edit::Compare(compare.clone()))
                                     }),
                                 )
-                                .content("Compare")
+                                .content(caption)
                                 .tooltip_with(title_tools::below(
-                                    "Compare the two selected results locally",
+                                    "Compare two results or match repeated checks by command",
                                 ))
                         } else {
                             View::empty()
