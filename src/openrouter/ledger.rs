@@ -213,6 +213,18 @@ fn validate(rows: &[Row]) -> Result<()> {
 pub struct Ledger(Vec<Row>);
 
 impl Ledger {
+    /// A local report copy. Date windows and missing counts are computed
+    /// after selecting the provider, including any undated legacy replies.
+    pub fn for_provider(&self, provider: Provider) -> Self {
+        Self(
+            self.0
+                .iter()
+                .filter(|row| row.provider == provider)
+                .cloned()
+                .collect(),
+        )
+    }
+
     pub fn totals(&self) -> Totals {
         sum(&self.0).expect("aggregate checked when loading or updating the ledger")
     }

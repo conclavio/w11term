@@ -46,6 +46,8 @@ When inspecting a reply in **Earlier replies**, **Recent analyses**, **Saved ana
 
 ## Local calendar periods
 
+Choose a provider beside **Usage period** to filter the totals, daily chart, day details and previous period together. This lets you see a complete token breakdown for one provider even if another supplied no counts. Refresh keeps the filter. The monthly budget always includes every provider. Choose **All providers** and **Since reset** to reset device usage.
+
 **Model settings → Usage on this device** and [`w11term-cli analysis-usage --period`](../CONTROL.md#set-the-analysis-limit-and-check-costs) use the same daily totals. w11term assigns the local Windows date at completion, so a request that crosses midnight counts on the following day. Traveling or changing the Windows time zone leaves the dates of earlier replies intact. A provider’s billing period can use a different time zone.
 
 The Windows user’s DPAPI-protected usage file holds provider totals since reset and up to 90 local days of provider summaries. Each completion prunes older daily summaries while keeping their contributions to **Since reset**. The file omits individual request times, models, hosts, keys and conversation content. Existing totals from builds that recorded no dates stay under **Since reset**. The date filters show only replies recorded with a date.

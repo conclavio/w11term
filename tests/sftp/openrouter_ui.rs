@@ -51,6 +51,60 @@ use std::{
 };
 
 #[test]
+#[ignore = "filters device usage and daily comparisons without narrowing the monthly reminder"]
+fn native_usage_filter_isolates_provider_trends_and_keeps_the_global_budget() {
+    use w11term::openrouter::{
+        Usage,
+        ledger::{self, Provider, budget::Setting},
+    };
+
+    // Scope the storage override to a child since other tests run in parallel.
+    const CHILD: &str = "W11TERM_PROVIDER_USAGE_FIXTURE";
+    if let Some(state) = std::env::var_os(CHILD) {
+        let data = Path::new(&state).join("data");
+        assert_eq!(w11term::keys::data_dir().unwrap(), data);
+        fs::create_dir(&data).unwrap();
+        for (provider, input, output, cost) in [
+            (Provider::OpenRouter, 160, 40, 500_000_000),
+            (Provider::OpenAI, 70, 30, 250_000_000),
+        ] {
+            let usage = Usage {
+                provider: Some(provider),
+                prompt_tokens: Some(input),
+                completion_tokens: Some(output),
+                cost_usd_nanos: Some(cost),
+                ..Default::default()
+            };
+            ledger::record(provider, Some(&usage)).unwrap();
+        }
+        ledger::record(Provider::WebUI, None).unwrap();
+        Setting::default()
+            .save(Some("1.00".parse().unwrap()))
+            .unwrap();
+        return;
+    }
+    let state = tempfile::tempdir().unwrap();
+    let fixture = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--ignored",
+            "--exact",
+            "native_gui::openrouter_ui::native_usage_filter_isolates_provider_trends_and_keeps_the_global_budget",
+        ])
+        .env(CHILD, state.path())
+        .env("W11TERM_DATA_DIR", state.path().join("data"))
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&fixture.stdout);
+    assert!(
+        fixture.status.success() && stdout.contains("1 passed"),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&fixture.stderr)
+    );
+    fs::write(state.path().join("profiles.json"), br#"{"profiles":{}}"#).unwrap();
+    super::drive_gui("analysis-provider-usage-ui.ps1", state.path());
+}
+
+#[test]
 #[ignore = "pins, edits and removes a local question across a native GUI restart"]
 fn native_pinned_questions_survive_restart_without_a_transcript() {
     let dir = tempfile::tempdir().unwrap();

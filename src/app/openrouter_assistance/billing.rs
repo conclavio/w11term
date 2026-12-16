@@ -237,6 +237,7 @@ pub(super) struct Panel {
     setting: Option<Setting>,
     draft: Option<String>,
     period: Period,
+    provider: Option<Provider>,
     custom: Option<dates::Range>,
     comparing: bool,
     expanded: bool,
@@ -257,6 +258,7 @@ enum Edit {
     Load,
     Close,
     Period(Option<usize>),
+    Provider(Option<usize>),
     Date(dates::Bound, String),
     Compare(bool),
     Expand(bool),
@@ -282,7 +284,8 @@ impl Panel {
     }
 
     fn can_reset(&self) -> bool {
-        self.custom.is_none()
+        self.provider.is_none()
+            && self.custom.is_none()
             && self.period == Period::SinceReset
             && self
                 .snapshot
@@ -322,6 +325,16 @@ impl Panel {
             }
             Edit::Load if !self.confirm => request = Some(Request::Load),
             Edit::Close if !self.confirm => *self = Self::default(),
+            Edit::Provider(Some(index)) if !self.confirm && self.snapshot.is_some() => {
+                let provider = match index {
+                    0 => None,
+                    _ => Some(*Provider::ALL.get(index - 1)?),
+                };
+                if self.provider == provider {
+                    return None;
+                }
+                self.provider = provider;
+            }
             Edit::Period(Some(index)) if !self.confirm && self.snapshot.is_some() => {
                 if self.period_index() == Some(index) {
                     return None;
@@ -405,24 +418,29 @@ impl Panel {
             ));
             return;
         };
+        // Keep the full snapshot for reminders, refresh and confirmed resets.
+        let filtered = self.provider.map(|provider| current.for_provider(provider));
+        let selected = filtered.as_ref().unwrap_or(current);
         let reports = match &self.custom {
-            Some(dates) => dates.reports(current),
-            None => Ok(current.report_with_previous(self.period)),
+            Some(dates) => dates.reports(selected),
+            None => Ok(selected.report_with_previous(self.period)),
         };
         let range = match (&self.custom, &reports) {
             (None, Ok((report, _))) => match (report.from, report.through) {
                 (Some(from), Some(through)) if from == through => format!("{from} · Local date"),
                 (Some(from), Some(through)) => format!("{from} to {through} · Local dates"),
+                _ if self.provider.is_some() => "Since reset".to_owned(),
                 _ => "All recorded replies".to_owned(),
             },
             _ => "Local dates · YYYY-MM-DD".to_owned(),
         };
         let ticket = self.ticket.clone();
+        let provider_ticket = ticket.clone();
         let label = "Usage period";
         fields.push(KeyedView::new(
             "usage-period",
             Grid::new()
-                .columns([GridLength::Auto, GridLength::Auto, GridLength::STAR])
+                .columns([GridLength::Auto, GridLength::Auto, GridLength::Auto, GridLength::STAR])
                 .column_spacing(8.0)
                 .children((
                     TextBlock::new()
@@ -445,8 +463,21 @@ impl Panel {
                                 Action(ticket.clone(), Edit::Period(index)),
                             ))
                         })),
-                    TextBlock::new()
+                    ComboBox::new()
                         .grid_column(2)
+                        .automation_name("Usage provider")
+                        .items_source(std::iter::once("All providers").chain(Provider::ALL.map(Provider::label)))
+                        .selected_index(self.provider.map_or(0, |provider| provider as usize + 1))
+                        .is_enabled(available && !self.confirm)
+                        .on_selection_changed(ctx.callback(move |index: Option<usize>| {
+                            message(super::Action::Billing(
+                                id,
+                                Action(provider_ticket.clone(), Edit::Provider(index)),
+                            ))
+                        }))
+                        .tooltip_with(title_tools::below("Filter usage and comparisons by provider. Monthly reminders include all providers.")),
+                    TextBlock::new()
+                        .grid_column(3)
                         .text(range)
                         .text_wrapping(TextWrapping::Wrap)
                         .vertical_alignment(VerticalAlignment::Center),
@@ -456,16 +487,20 @@ impl Panel {
             fields.push(dates.fields(id, self.ticket.clone(), ctx, available));
         }
         match &reports {
-            Ok((report, _)) => {
-                fields.push(line("usage-local", caption("All providers", report.totals)))
-            }
+            Ok((report, _)) => fields.push(line(
+                "usage-local",
+                caption(
+                    self.provider.map_or("All providers", Provider::label),
+                    report.totals,
+                ),
+            )),
             Err(hint) => fields.push(line("usage-date-error", hint)),
         }
         self.reminder_fields(current, id, ctx, idle, fields);
         if let Ok((report, previous)) = reports {
             for provider in Provider::ALL {
                 let used = report.provider(provider);
-                if used.replies > 0 {
+                if self.provider.is_none() && used.replies > 0 {
                     fields.push(line(
                         &format!("cost-{}", provider.label()),
                         caption(provider.label(), used),
@@ -701,6 +736,28 @@ mod tests {
         );
         answer.usage.returned_model_differs = false;
         assert!(empty_answer_status(&answer, true).contains("No local rate for this OpenAI model"));
+    }
+
+    #[test]
+    fn usage_provider_preserves_dates_blocks_reset_and_ignores_stale_callbacks() {
+        let mut panel = Panel::default();
+        panel.loaded(Ledger::default(), Some(Setting::default()));
+        panel.apply(Action(
+            panel.ticket.clone(),
+            Edit::Period(Some(Period::ALL.len())),
+        ));
+        let stale = panel.ticket.clone();
+        panel.apply(Action(stale.clone(), Edit::Provider(Some(2))));
+        assert_eq!(panel.provider, Some(Provider::OpenAI));
+        assert!(panel.custom.is_some());
+        panel.apply(Action(stale, Edit::Provider(Some(0))));
+        panel.loaded(Ledger::default(), None);
+        assert_eq!(panel.provider, Some(Provider::OpenAI));
+        panel.apply(Action(panel.ticket.clone(), Edit::Period(Some(0))));
+        panel.apply(Action(panel.ticket.clone(), Edit::Confirm));
+        assert!(!panel.confirm);
+        panel.apply(Action(panel.ticket.clone(), Edit::Provider(Some(0))));
+        assert_eq!(panel.provider, None);
     }
 
     #[test]

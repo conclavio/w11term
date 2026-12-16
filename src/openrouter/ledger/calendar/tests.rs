@@ -20,6 +20,60 @@ fn add(row: &mut Row, day: NaiveDate, one: Totals) {
 }
 
 #[test]
+fn provider_filter_preserves_quiet_days_and_separates_missing_usage() -> Result<()> {
+    let today = date("2026-01-14");
+    let mut direct = provider_row(Provider::OpenAI);
+    let mut web = provider_row(Provider::WebUI);
+    let cost = Totals {
+        replies: 1,
+        estimated_replies: 1,
+        estimated_usd_nanos: 750_000,
+        token_replies: 1,
+        split_replies: 1,
+        prompt_tokens: 16,
+        completion_tokens: 5,
+        total_tokens: 21,
+        ..Default::default()
+    };
+    add(&mut direct, date("2026-01-11"), cost);
+    add(&mut direct, today, cost);
+    web.totals.replies = 3; // Undated requests from an older ledger.
+    add(
+        &mut web,
+        today,
+        Totals {
+            replies: 1,
+            ..Default::default()
+        },
+    );
+    let all = Ledger(vec![web, direct]);
+    let mixed = all.report_on(Period::ThisMonth, today);
+    assert!(!mixed.totals.has_token_breakdown());
+    assert_eq!(mixed.undated_replies, 3);
+    let filtered = all.for_provider(Provider::OpenAI);
+    let (report, previous) = filtered.between_on(date("2026-01-13"), today, today)?;
+    assert_eq!(
+        report.daily,
+        vec![(date("2026-01-13"), Totals::default()), (today, cost)]
+    );
+    assert_eq!(report.totals, cost);
+    assert!(report.totals.has_token_breakdown());
+    assert_eq!(report.undated_replies, 0);
+    assert_eq!(
+        report.day_provider(today, Provider::WebUI),
+        Some(Totals::default())
+    );
+    assert_eq!(previous.unwrap().totals, cost);
+    assert_eq!(
+        all.for_provider(Provider::OpenRouter).totals(),
+        Totals::default()
+    );
+    assert_eq!(all.for_provider(Provider::WebUI).totals().replies, 4);
+    assert_eq!(all.totals().replies, 6);
+    Ok(())
+}
+
+#[test]
 fn custom_dates_keep_local_boundaries_and_distinct_sources_of_spend() -> Result<()> {
     let today = date("2024-03-02");
     let mut router = provider_row(Provider::OpenRouter);

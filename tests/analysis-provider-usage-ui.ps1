@@ -1,0 +1,63 @@
+param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
+      [Parameter(Mandatory)][string]$State)
+. (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+. (Join-Path $PSScriptRoot 'support/analysis.ps1')
+$edit = [System.Windows.Automation.ControlType]::Edit
+$value = [System.Windows.Automation.ValuePattern]::Pattern
+$command = 'Draft a Bash command with OpenRouter'
+$reset = 'Reset usage' + [char]0x2026
+$launch = @('--profiles', ('"' + $profiles + '"'), '--demo', '--cols', '130', '--rows', '36')
+$ledger = Join-Path $env:W11TERM_DATA_DIR 'analysis-usage.dpapi'
+$before = [Convert]::ToBase64String([IO.File]::ReadAllBytes($ledger))
+$month = [IO.File]::GetCreationTime($ledger).ToString('yyyy-MM')
+
+function Wait-AllProviders {
+    $null = Wait-Until 'full ledger and reset action' {
+        $labels = Get-NativeTextLabels
+        ($labels -like 'All providers*3 replies*300 known tokens*Charged $0.50*Estimated $0.25*1 unpriced') -and
+            (Find-Element $reset $button)
+    }
+}
+
+$app = Start-Process -FilePath $Gui -ArgumentList $launch -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
+try {
+    $window = Wait-AnalysisWindow
+    Press-Key 0x76
+    Set-Field 'Search commands' $command
+    Invoke-PaletteResult $command
+    Click 'Usage on this device'
+    Wait-AllProviders
+    Select-NativeComboItem 'Usage provider' 'OpenAI' -Close
+    $null = Wait-Until 'one estimate, global reminder and no provider reset' {
+        $labels = Get-NativeTextLabels
+        # A local month boundary can move the seed replies into last month.
+        $budget = ($month -ne [DateTime]::Today.ToString('yyyy-MM')) -or
+            ($labels -like 'Monthly budget remaining*$0.25 of $1.00*$0.50 charged*$0.25 estimated*1 unpriced excluded*')
+        $budget -and ($labels -like 'OpenAI*1 reply*100 tokens (70 input, 30 output)*Estimated $0.25') -and
+            !($labels -like 'All providers*3 replies*') -and !(Find-Element $reset $button)
+    }
+    Select-NativeComboItem 'Usage period' 'Last 7 days' -Close
+    Set-NativeExpansion 'Compare with previous 7 days' $true
+    $null = Wait-Until 'unmetered WebUI reply no longer obscures the OpenAI comparison' {
+        $labels = Get-NativeTextLabels
+        ($labels -contains 'Input tokens') -and ($labels -contains '70') -and
+            ($labels -contains 'Output tokens') -and ($labels -contains '30') -and
+            ($labels -contains 'OpenAI estimated') -and !($labels -contains 'OpenRouter charged')
+    }
+    Set-NativeExpansion 'Compare with previous 7 days' $false
+    Set-NativeExpansion 'Daily usage' $true
+    $null = Wait-Until 'selected provider alone determines daily amounts and token counts' {
+        $labels = Get-NativeTextLabels
+        ($labels -like 'Day*1 reply*100 tokens (70 input, 30 output)*Estimated $0.25') -and
+            ($labels -like 'OpenAI estimates*Daily peak $0.25') -and !($labels -like 'OpenRouter charges*Daily peak*')
+    }
+    Set-NativeExpansion 'Daily usage' $false
+    Select-NativeComboItem 'Usage provider' 'OpenAI compatible' -Close
+    $null = Wait-Until 'no usage for the compatible endpoint' {
+        ((Get-NativeTextLabels) -like 'OpenAI compatible*0 replies*') -and !(Find-Element 'Daily usage')
+    }
+    Select-NativeComboItem 'Usage period' 'Since reset' -Close
+    Select-NativeComboItem 'Usage provider' 'All providers' -Close
+    Wait-AllProviders
+    if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($ledger)) -cne $before) { throw 'Filtering changed stored usage' }
+} finally { Close-FixtureApp $app }
