@@ -84,6 +84,10 @@ impl PageState {
     }
 
     pub(super) fn catalog_description(&self, id: &str) -> Option<String> {
+        description(self.catalog_facts(id)?)
+    }
+
+    pub(super) fn catalog_facts(&self, id: &str) -> Option<openrouter::ModelFacts> {
         if self.web_model.is_some() {
             return None;
         }
@@ -94,7 +98,7 @@ impl PageState {
             None => self.model_picker.as_ref()?,
         };
         let model = picker.catalog.iter().find(|m| m.id == id.trim())?;
-        description(model.facts)
+        Some(model.facts)
     }
 
     /// Only a refresh for the active editor returns a model to fetch around.

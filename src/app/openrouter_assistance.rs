@@ -3578,7 +3578,7 @@ impl PageState {
             {
                 fields.push(line("review-catalog", description));
             }
-            if let Some(preview) = billing::output_preview(review) {
+            if let Some(preview) = self.output_preview(review) {
                 fields.push(line("review-output-cost", preview));
             }
             fields.extend([

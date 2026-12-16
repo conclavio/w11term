@@ -22,6 +22,10 @@ When a stream corrects the input count after reporting cache reads or writes, w1
 
 ## Before sending
 
+On a built-in OpenRouter request, the review can price the selected reply limit using the model catalog already loaded in this window. At $10 per million output tokens, for example, 4,096 output tokens would cost $0.04096. Input and request fees are separate. Refreshing the catalog updates this comparison and any monthly warning without sending a prompt. Completed replies still use the charge reported by OpenRouter.
+
+The comparison requires an exact model ID and an unconditional output rate. It stays hidden if the entire reported context window would be needed for output alone, or a positive amount would round to zero. A free output rate displays $0.00. The comparison cannot establish that the input and output together fit the model.
+
 When a direct OpenAI request uses a model with a known local rate, the review shows what the output alone would cost if the reply used the entire selected token allowance. Models with a distinct long-context rate show both amounts. The preview uses the requested model and standard list prices. It makes no network request and adds nothing to usage totals.
 
 Input and cache charges are separate. The actual reply may use fewer tokens or report a different model. After the reply, the usage estimate uses the returned counts and model ID. Changing the reply limit requires a new review.
@@ -100,7 +104,7 @@ When you review a request, w11term checks the local files in the background. The
 
 The reminder also divides the remaining amount evenly across the local days left in the month, including today. With $12 remaining on April 25, that gives you $2 per day for six days. On the final day, the entire remaining amount is available for that day. This figure follows the global reminder even if you filter the usage charts to one provider.
 
-For direct OpenAI requests with a known output price, the reminder flags when a reply at the selected token limit could use up the remaining amount on output alone. It says when this only applies at the long-context rate. Input and cache costs are extra. A shorter answer can cost less. The comparison leaves the recorded totals unchanged.
+For direct OpenAI and built-in OpenRouter requests with an output preview, the reminder flags when a reply at the selected token limit could use up the remaining amount on output alone. It says when this only applies at the long-context rate. Input, cache and other fees are separate. A shorter answer can cost less. The comparison leaves the recorded totals unchanged.
 
 The reminder does not predict the next request, block sending or enforce a provider spending limit. Review again for a fresh snapshot after another window finishes a request or the local month changes. You can also use `w11term-cli analysis-usage --budget` to check the saved target or `--budget 25.00` to try a different amount once.
 

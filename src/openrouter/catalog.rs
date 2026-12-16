@@ -37,6 +37,17 @@ fn price(value: Option<&RawValue>, scale: u8) -> Option<u64> {
 }
 
 impl ModelFacts {
+    /// Price only the reviewed output allowance at the catalog base rate.
+    /// An input, even a short one, also needs room in the context window.
+    pub fn output_at_limit(self, limit: super::ReplyLimit) -> Option<u64> {
+        if self.conditional || self.context_tokens.is_some_and(|n| n <= u64::from(limit.0)) {
+            return None;
+        }
+        let scaled = u128::from(limit.0) * u128::from(self.output_per_million_nanos?);
+        let nanos = u64::try_from((scaled + 500_000) / 1_000_000).ok()?;
+        (nanos > 0 || scaled == 0).then_some(nanos)
+    }
+
     pub(super) fn parse(context: Option<&RawValue>, pricing: Option<&RawValue>) -> Self {
         let rates: Pricing<'_> = pricing
             .and_then(|raw| serde_json::from_str(raw.get()).ok())
@@ -60,6 +71,33 @@ mod tests {
     use super::*;
     use crate::openrouter::parse_catalog;
     use serde_json::json;
+
+    #[test]
+    fn output_scenario_excludes_fees_and_omits_unusable_or_ambiguous_prices() {
+        use crate::openrouter::ReplyLimit;
+        let mut facts = ModelFacts {
+            request_nanos: Some(1_000_000),
+            ..Default::default()
+        };
+        let limit = ReplyLimit::default();
+        assert_eq!(facts.output_at_limit(limit), None);
+        facts.output_per_million_nanos = Some(10_000_000_000);
+        assert_eq!(facts.output_at_limit(limit), Some(40_960_000));
+        assert_eq!(
+            facts.output_at_limit(ReplyLimit::CHOICES[2]),
+            Some(163_840_000)
+        );
+        facts.conditional = true;
+        assert_eq!(facts.output_at_limit(limit), None);
+        facts.conditional = false;
+        facts.context_tokens = Some(4096);
+        assert_eq!(facts.output_at_limit(limit), None);
+        facts.context_tokens = Some(32_768);
+        for (rate, result) in [(0, Some(0)), (1, None), (123, Some(1))] {
+            facts.output_per_million_nanos = Some(rate);
+            assert_eq!(facts.output_at_limit(limit), result);
+        }
+    }
 
     #[test]
     fn catalog_keeps_base_rates_and_context_with_the_first_eligible_model() {

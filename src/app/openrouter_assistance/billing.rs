@@ -24,15 +24,30 @@ pub(super) fn price(reply: &Reply) -> String {
     price_for_usage(reply.usage.as_ref())
 }
 
-pub(super) fn output_preview(review: &Review) -> Option<String> {
-    let (standard, long) = review.output_cost_scenario()?;
-    let mut amount = usd(standard);
-    if let Some(long) = long {
-        amount.push_str(&format!(" standard or {} with long context", usd(long)));
+impl PageState {
+    fn output_prices(&self, review: &Review) -> Option<(u64, Option<u64>)> {
+        if review.web_server().is_some() {
+            return review.output_cost_scenario();
+        }
+        let facts = self.catalog_facts(review.model())?;
+        Some((facts.output_at_limit(review.reply_limit())?, None))
     }
-    Some(format!(
-        "Estimated output at the reply limit · {amount} · Input billed separately"
-    ))
+
+    pub(super) fn output_preview(&self, review: &Review) -> Option<String> {
+        let (standard, long) = self.output_prices(review)?;
+        let mut amount = usd(standard);
+        if review.web_server().is_none() {
+            return Some(format!(
+                "OpenRouter output at the reply limit · {amount} at catalog rates · Input and fees separate"
+            ));
+        }
+        if let Some(long) = long {
+            amount.push_str(&format!(" standard or {} with long context", usd(long)));
+        }
+        Some(format!(
+            "Estimated output at the reply limit · {amount} · Input billed separately"
+        ))
+    }
 }
 
 /// Revisiting a reply uses its original counts and charge, including when
@@ -679,7 +694,8 @@ mod tests {
         let mut page = PageState::default();
         page.review = Some(review("gpt-5.4"));
         assert_eq!(
-            output_preview(page.review.as_ref().unwrap()).as_deref(),
+            page.output_preview(page.review.as_ref().unwrap())
+                .as_deref(),
             Some(
                 "Estimated output at the reply limit · $0.06144 standard or $0.09216 with long context · Input billed separately"
             )
@@ -688,10 +704,10 @@ mod tests {
         assert!(page.review.is_none());
         let next = review("gpt-4.1").with_reply_limit(page.reply_limit);
         assert_eq!(
-            output_preview(&next).as_deref(),
+            page.output_preview(&next).as_deref(),
             Some("Estimated output at the reply limit · $0.065536 · Input billed separately")
         );
-        assert!(output_preview(&review("unlisted")).is_none());
+        assert!(page.output_preview(&review("unlisted")).is_none());
     }
 
     #[test]

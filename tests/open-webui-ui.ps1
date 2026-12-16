@@ -508,7 +508,9 @@ try {
     $null = Wait-Until 'catalog loaded on demand' { Find-Element 'Loaded 3 OpenRouter models' }
     $null = Select-NativeComboItem 'Sort OpenRouter models' 'Cost at last usage' -Close
     $null = Wait-Until 'local comparison uses actual counts without changing approval' {
-        ((Get-NativeTextLabels) -like 'At the original 50,000 input and 100 output tokens*') -and
+        $labels = Get-NativeTextLabels
+        ($labels -like 'At the original 50,000 input and 100 output tokens*') -and
+            ($labels -like 'OpenRouter output at the reply limit * $0.012288 at catalog rates *') -and
             (Find-Element 'Send reviewed request' $button) -and
             (Find-Element 'Second opinion model ID' $edit).GetCurrentPattern($value).Current.Value -ceq 'fixture/model'
     }
@@ -524,6 +526,7 @@ try {
     $null = Wait-Until 'the same question without the previous answer or draft' {
         $names = Get-NativeTextLabels
         (Find-Element 'Send reviewed request' $button) -and (Find-Element 'Model fixture/second') -and
+            ($names -like 'OpenRouter output at the reply limit * $0.04096 at catalog rates *') -and
             ($names -like '*Earlier check *redacted*') -and
             !($names -like '*private-unsent*') -and !($names -like '*Compared conversations*')
     }

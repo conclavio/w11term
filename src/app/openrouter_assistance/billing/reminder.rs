@@ -4,7 +4,12 @@ use super::*;
 
 const UNAVAILABLE: &str = "Monthly budget unavailable. Refresh usage in Model settings.";
 
-fn summary(target: Target, ledger: &Ledger, output: Option<(u64, Option<u64>)>) -> String {
+struct Balance {
+    label: String,
+    remaining: u64,
+}
+
+fn summary(target: Target, ledger: &Ledger) -> Balance {
     let month = ledger.report(Period::ThisMonth);
     let date = month.through.expect("ThisMonth has an end date");
     let mut label = describe(target, month.totals);
@@ -29,16 +34,35 @@ fn summary(target: Target, ledger: &Ledger, output: Option<(u64, Option<u64>)>) 
             ));
         }
     }
-    if remaining > 0
-        && let Some((standard, long)) = output
-    {
-        if standard >= remaining {
-            label.push_str(" · At the reply limit, output alone could use the remaining budget.");
-        } else if long.is_some_and(|cost| cost >= remaining) {
-            label.push_str(" · With long context, output alone at the reply limit could use the remaining budget.");
+    Balance { label, remaining }
+}
+
+impl Balance {
+    fn unavailable() -> Self {
+        Self {
+            label: UNAVAILABLE.into(),
+            remaining: 0,
         }
     }
-    label
+
+    // Catalog refresh does not revoke approval. Derive the warning from
+    // the price on screen, even if the budget read finished much earlier.
+    fn describe(&self, output: Option<(u64, Option<u64>)>) -> String {
+        let mut label = self.label.clone();
+        let remaining = self.remaining;
+        if remaining > 0
+            && let Some((standard, long)) = output
+        {
+            if standard >= remaining {
+                label.push_str(
+                    " · At the reply limit, output alone could use the remaining budget.",
+                );
+            } else if long.is_some_and(|cost| cost >= remaining) {
+                label.push_str(" · With long context, output alone at the reply limit could use the remaining budget.");
+            }
+        }
+        label
+    }
 }
 
 fn describe(target: Target, totals: Totals) -> String {
@@ -72,16 +96,16 @@ fn describe(target: Target, totals: Totals) -> String {
     label
 }
 
-fn read(output: Option<(u64, Option<u64>)>) -> anyhow::Result<Option<String>> {
+fn read() -> anyhow::Result<Option<Balance>> {
     let Some(target) = Setting::load()?.target() else {
         return Ok(None);
     };
-    Ok(Some(summary(target, &ledger::load()?, output)))
+    Ok(Some(summary(target, &ledger::load()?)))
 }
 
 pub struct Notice {
     ticket: Arc<()>,
-    text: Option<String>,
+    balance: Option<Balance>,
 }
 
 impl PageState {
@@ -100,15 +124,15 @@ impl PageState {
             return;
         }
         self.reminder = None;
-        let output = review.output_cost_scenario();
-        let ready =
-            move |ticket, text| message(super::super::Action::Budget(id, Notice { ticket, text }));
-        let rejected = ready(ticket.clone(), Some(UNAVAILABLE.into()));
+        let ready = move |ticket, balance| {
+            message(super::super::Action::Budget(id, Notice { ticket, balance }))
+        };
+        let rejected = ready(ticket.clone(), Some(Balance::unavailable()));
         ctx.spawn_background_with_rejection(
             move |_| {
                 ready(
                     ticket,
-                    read(output).unwrap_or_else(|_| Some(UNAVAILABLE.into())),
+                    read().unwrap_or_else(|_| Some(Balance::unavailable())),
                 )
             },
             rejected,
@@ -129,12 +153,13 @@ impl PageState {
     pub(in crate::app::openrouter_assistance) fn reminder_text(
         &self,
         review: &Review,
-    ) -> Option<&str> {
+    ) -> Option<String> {
         self.reminder
             .as_ref()
             .filter(|n| Arc::ptr_eq(&n.ticket, &review.ticket()))?
-            .text
-            .as_deref()
+            .balance
+            .as_ref()
+            .map(|balance| balance.describe(self.output_prices(review)))
     }
 
     pub(in crate::app::openrouter_assistance) fn usage_loaded(
@@ -146,11 +171,9 @@ impl PageState {
         if let Some(review) = &self.review {
             self.reminder = Some(Notice {
                 ticket: review.ticket(),
-                text: match setting {
-                    Some(setting) => setting
-                        .target()
-                        .map(|target| summary(target, &ledger, review.output_cost_scenario())),
-                    None => Some(UNAVAILABLE.into()),
+                balance: match setting {
+                    Some(setting) => setting.target().map(|target| summary(target, &ledger)),
+                    None => Some(Balance::unavailable()),
                 },
             });
         }
@@ -173,7 +196,7 @@ impl Panel {
         };
         let current = setting.target();
         if let Some(target) = current {
-            fields.push(line("monthly-status", summary(target, ledger, None)));
+            fields.push(line("monthly-status", summary(target, ledger).label));
         }
         if self.confirm {
             return;
@@ -256,7 +279,7 @@ mod tests {
         let ledger = Ledger::default();
         let target: Target = "0.05".parse().unwrap();
         let remaining = target.nanos();
-        let caption = |cost| summary(target, &ledger, cost);
+        let caption = |cost| summary(target, &ledger).describe(cost);
         let plain = caption(None);
         assert!(!plain.contains("reply limit"));
         assert_eq!(caption(Some((remaining - 1, None))), plain);
@@ -324,6 +347,41 @@ mod tests {
     }
 
     #[test]
+    fn catalog_refresh_reprices_the_review_without_reusing_the_old_warning() {
+        let mut page = PageState::default();
+        page.prefs.model = "fixture/second".into();
+        page.review =
+            Some(Review::prepare(Task::Draft, page.prefs.clone(), "check".into()).unwrap());
+        let review = page.review.as_ref().unwrap();
+        page.reminder = Some(Notice {
+            ticket: review.ticket(),
+            balance: Some(summary("0.04".parse().unwrap(), &Ledger::default())),
+        });
+        let warning =
+            |page: &PageState| page.reminder_text(review).unwrap().contains("output alone");
+        assert!(!warning(&page));
+        for (id, rate, warns) in [
+            ("fixture/second", 10_000_000_000, true),
+            ("fixture/second", 3_000_000_000, false),
+            ("fixture/different", 10_000_000_000, false),
+        ] {
+            ModelPicker::refresh(
+                &mut page.model_picker,
+                Arc::from([Model {
+                    id: id.into(),
+                    name: String::new(),
+                    facts: openrouter::ModelFacts {
+                        output_per_million_nanos: Some(rate),
+                        ..Default::default()
+                    },
+                }]),
+            );
+            assert_eq!(warning(&page), warns);
+            assert_eq!(page.output_preview(review).is_some(), id == review.model());
+        }
+    }
+
+    #[test]
     fn late_reads_cannot_replace_a_new_review_or_a_refreshed_setting() {
         let mut page = PageState::default();
         page.prefs.model = "fixture/model".into();
@@ -334,14 +392,17 @@ mod tests {
         let current = page.review.as_ref().unwrap().ticket();
         let notice = |ticket| Notice {
             ticket,
-            text: Some("earlier".into()),
+            balance: Some(Balance {
+                label: "earlier".into(),
+                remaining: 0,
+            }),
         };
         page.accept_reminder(notice(stale));
         assert!(page.reminder.is_none());
         page.accept_reminder(notice(current.clone()));
         assert_eq!(
             page.reminder_text(page.review.as_ref().unwrap()),
-            Some("earlier")
+            Some("earlier".into())
         );
         page.usage_loaded(Ledger::default(), Some(Setting::default()));
         page.accept_reminder(notice(current));
@@ -349,7 +410,7 @@ mod tests {
         page.usage_loaded(Ledger::default(), None);
         assert_eq!(
             page.reminder_text(page.review.as_ref().unwrap()),
-            Some(UNAVAILABLE)
+            Some(UNAVAILABLE.into())
         );
         assert!(page.pending.is_none());
     }
