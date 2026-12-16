@@ -217,7 +217,7 @@ mod tests {
 
     #[test]
     fn a_completed_output_limit_preserves_only_metered_usage_for_an_empty_answer() {
-        let usage = r#"{"prompt_tokens":100,"completion_tokens":4096,"cost":0.012345}"#;
+        let usage = r#"{"prompt_tokens":100,"completion_tokens":4096,"completion_tokens_details":{"reasoning_tokens":4096},"cost":0.012345}"#;
         let frame = format!("data: {{\"choices\":[],\"usage\":{usage}}}\n\n");
         let limit = "data: {\"choices\":[{\"delta\":{\"reasoning\":\"private\"},\"finish_reason\":\"length\"}]}\n\n";
         let json = format!(
@@ -230,6 +230,7 @@ mod tests {
             assert!(limited.truncated);
             assert_eq!(limited.usage.cost_usd_nanos, Some(12_345_000));
             assert_eq!(limited.usage.tokens(), Some(4196));
+            assert_eq!(limited.usage.reasoning_tokens, Some(4096));
             assert!(!format!("{error:#}").contains("private"));
         }
         let error = parse_reply(json.as_bytes(), Provider::OpenAI)
@@ -473,6 +474,31 @@ data: {{"choices":[{{"delta":{{"content":""}},"finish_reason":"length"}}],"usage
                 usage.estimate_issue,
                 (!valid).then_some(crate::openrouter::EstimateIssue::CacheCounts)
             );
+        }
+    }
+
+    #[test]
+    fn streamed_reasoning_follows_the_latest_output_count_even_if_cost_arrives_later() {
+        let first = r#"{"completion_tokens":8,"completion_tokens_details":{"reasoning_tokens":3}}"#;
+        for (update, expected) in [
+            (first, Some(3)),
+            (r#"{"completion_tokens":9}"#, None),
+            (
+                r#"{"completion_tokens_details":{"reasoning_tokens":4}}"#,
+                Some(4),
+            ),
+            (r#"{"completion_tokens_details":"invalid"}"#, None),
+        ] {
+            let mut wire = format!("{START}{STOP}");
+            for snapshot in [first, update, r#"{"cost":0.125}"#] {
+                wire.push_str(&format!(
+                    "data: {{\"choices\":[],\"usage\":{snapshot}}}\n\n"
+                ));
+            }
+            wire.push_str(DONE);
+            let usage = read(wire.as_bytes()).unwrap().usage.unwrap();
+            assert_eq!(usage.reasoning_tokens, expected);
+            assert_eq!(usage.cost_usd_nanos, Some(125_000_000));
         }
     }
 

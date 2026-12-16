@@ -148,7 +148,13 @@ pub(super) fn tokens(usage: &openrouter::Usage) -> Option<String> {
         (usage.cached_tokens.filter(|&n| n > 0), "cached"),
     ] {
         if let Some(tokens) = value {
-            pieces.push(format!("{tokens} {label}"));
+            let mut item = format!("{tokens} {label}");
+            if label == "output"
+                && let Some(n) = usage.reasoning_tokens.filter(|&n| n > 0 && n <= tokens)
+            {
+                item.push_str(&format!(" ({n} reasoning)"));
+            }
+            pieces.push(item);
         }
     }
     (!pieces.is_empty()).then(|| format!("Tokens {}", pieces.join(" · ")))
@@ -587,7 +593,10 @@ mod tests {
             "Provider finished without any answer text. Usage recorded · Charged $0.50 · Tokens 42 total. Review again to retry."
         );
         answer.truncated = true;
+        answer.usage.completion_tokens = Some(40);
+        answer.usage.reasoning_tokens = Some(40);
         let status = empty_answer_status(&answer, false);
+        assert!(status.contains("40 output (40 reasoning) · 42 total"));
         assert!(status.starts_with("Output limit reached before any answer text."));
         assert!(status.contains("Could not add usage to local totals · Charged $0.50"));
         assert!(status.contains("higher reply limit"));

@@ -26,6 +26,8 @@ If a metered direct OpenAI reply reports a different model ID, the heading ident
 
 ## Conversation and device totals
 
+When [OpenAI](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create) or [OpenRouter](https://openrouter.ai/blog/announcements/smarter-charts-inline-svgs-and-live-usage-accounting/) includes a reasoning token count, the reply shows it inside the output count. For example, **4,096 output (4,096 reasoning)** can explain why a request used its whole allowance before displaying an answer. The breakdown adds no extra tokens or cost. w11term keeps only the count from this field and ignores invalid counts.
+
 **Cost unavailable** explains what prevented pricing. For example, a provider can return no usage data, OpenRouter can omit the charge, or OpenAI can report a model or service tier without a matching local rate. Saved replies keep the reason available at the time of the request. Older replies can have less detail. Unpriced replies still contribute any usable token counts. An explicit zero charge appears as **Charged $0.00**.
 
 The **Reply limit** applies to each submitted request separately. The default of 4,096 tokens gives the client a 60 second deadline and up to 4 MiB of response traffic including stream framing. Choosing 8,192 or 16,384 tokens scales those bounds to 120 seconds and 8 MiB or 240 seconds and 16 MiB. The decoder still caps individual events, a single JSON response and assembled text at 256 KiB each. The usage display uses the counts returned by the provider. Raising the maximum alone adds no tokens to those counts.

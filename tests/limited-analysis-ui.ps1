@@ -57,6 +57,7 @@ try {
         $labels = (Get-NativeTextLabels) -join ' '
         $labels.Contains('Output limit reached before any answer text.') -and
             $labels.Contains('Usage recorded') -and $labels.Contains('$0.012345') -and
+            $labels.Contains('4096 output (4096 reasoning)') -and
             !$labels.Contains('private reasoning') -and !(Find-Element 'Copy response' $button) -and
             !(Find-Element 'Ask a follow-up' $edit) -and !(Find-Element 'Send reviewed request' $button)
     }
@@ -93,7 +94,7 @@ try {
         $labels = Get-NativeTextLabels
         ($labels -like 'Context with original input * 1 of 12 prior replies *') -and
             (Find-Element 'Copy response' $button) -and (Find-Element 'Charged $0.002') -and
-            (Find-Element ('Tokens 100 input ' + [char]0xb7 + ' 4 output ' + [char]0xb7 + ' 104 total'))
+            (Find-Element ('Tokens 100 input ' + [char]0xb7 + ' 4 output (2 reasoning) ' + [char]0xb7 + ' 104 total'))
     }
     Assert-LimitedUsage 3 4102 14845000
     Click 'Review continuation'
@@ -115,7 +116,7 @@ try {
         $reply = $names[$start..$end]
         $warning = [Array]::IndexOf($reply, 'Reply limit reached. Commands in this answer may be incomplete.')
         $warning -ge 0 -and [Array]::IndexOf($reply, "printf 'unfin") -gt $warning -and
-            $reply -ccontains ('Tokens 100 input' + $dot + '4 output' + $dot + '104 total') -and
+            $reply -ccontains ('Tokens 100 input' + $dot + '4 output (2 reasoning)' + $dot + '104 total') -and
             $reply -ccontains 'Charged $0.002' -and $reply -ccontains 'Copy code block 1' -and
             $reply -cnotcontains 'Run in scratchpad' -and $reply -cnotcontains 'Review command' -and
             $reply -cnotcontains 'Look up printf manual'

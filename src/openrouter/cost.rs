@@ -8,6 +8,9 @@ use serde_json::value::RawValue;
 pub struct Usage {
     pub prompt_tokens: Option<u64>,
     pub completion_tokens: Option<u64>,
+    /// A reported subset of completion_tokens. Never add it to totals.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_tokens: Option<u64>,
     pub total_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cached_tokens: Option<u64>,
@@ -90,6 +93,12 @@ pub(super) fn provider(server: Option<&webui::Server>) -> Provider {
 pub(super) struct WireUsage {
     prompt_tokens: Option<Counter>,
     completion_tokens: Option<Counter>,
+    #[serde(
+        default,
+        rename = "completion_tokens_details",
+        deserialize_with = "output_details"
+    )]
+    reasoning_tokens: Option<Counter>,
     total_tokens: Option<Counter>,
     #[serde(default, deserialize_with = "prompt_details")]
     prompt_tokens_details: PromptDetails,
@@ -112,6 +121,22 @@ impl<'de> Deserialize<'de> for Counter {
 
 fn count(field: Option<Counter>) -> Option<u64> {
     field?.0.map(u64::from)
+}
+
+// A malformed optional breakdown should never invalidate the metered total,
+// answer or charge. Read the counter alone, including on usage-only SSE frames.
+fn output_details<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<Counter>, D::Error> {
+    #[derive(Deserialize)]
+    struct Details {
+        reasoning_tokens: Option<Counter>,
+    }
+    let Some(raw) = Option::<&RawValue>::deserialize(input)? else {
+        return Ok(None);
+    };
+    Ok(match serde_json::from_str::<Details>(raw.get()) {
+        Ok(details) if raw.get().starts_with('{') => details.reasoning_tokens,
+        _ => Some(Counter(None)),
+    })
 }
 
 // Ignore incompatible optional metadata without rejecting completed text.
@@ -174,10 +199,12 @@ impl WireUsage {
         // A revised input or output count supersedes a previously reported
         // total. Retain the total on frames that update only cost or cache.
         let changed = |old, new| matches!((old, new), (Some(a), Some(b)) if a != b);
-        if changed(self.prompt_tokens, next.prompt_tokens)
-            || changed(self.completion_tokens, next.completion_tokens)
-        {
+        let revised_output = changed(self.completion_tokens, next.completion_tokens);
+        if changed(self.prompt_tokens, next.prompt_tokens) || revised_output {
             self.total_tokens = None;
+        }
+        if revised_output || next.reasoning_tokens.is_some() {
+            self.reasoning_tokens = next.reasoning_tokens;
         }
         self.prompt_tokens = next.prompt_tokens.or(self.prompt_tokens);
         self.completion_tokens = next.completion_tokens.or(self.completion_tokens);
@@ -221,6 +248,8 @@ pub(super) fn finalize(
     let mut result = Usage {
         prompt_tokens,
         completion_tokens,
+        reasoning_tokens: count(raw.reasoning_tokens)
+            .filter(|&reasoning| completion_tokens.is_some_and(|output| reasoning <= output)),
         total_tokens,
         cached_tokens: cached.filter(|_| !invalid_cache),
         provider: Some(provider),
@@ -650,6 +679,32 @@ mod tests {
     }
 
     #[test]
+    fn invalid_reasoning_details_do_not_damage_counts_prices_or_saved_usage() {
+        for details in [
+            r#"{"reasoning_tokens":6}"#,
+            r#"{"reasoning_tokens":-1}"#,
+            r#"{"reasoning_tokens":"3"}"#,
+            r#"{"reasoning_tokens":3,"reasoning_tokens":2}"#,
+            "true",
+            "[4]",
+            "null",
+        ] {
+            let wire = format!(
+                r#"{{"prompt_tokens":10,"completion_tokens":5,"completion_tokens_details":{details},"cost":0.04}}"#
+            );
+            for provider in [Provider::OpenRouter, Provider::OpenAI] {
+                let usage = json(provider, &wire);
+                assert_eq!(usage.reasoning_tokens, None);
+                assert_eq!(usage.tokens(), Some(15));
+                assert!(usage.cost_usd_nanos.is_some());
+                let encoded = serde_json::to_string(&usage).unwrap();
+                assert!(!encoded.contains("reasoning_tokens"));
+                assert_eq!(serde_json::from_str::<Usage>(&encoded).unwrap(), usage);
+            }
+        }
+    }
+
+    #[test]
     fn only_the_reviewed_destination_determines_pricing() {
         let wire = r#"{"prompt_tokens":1000,"completion_tokens":10,
             "prompt_tokens_details":{"cached_tokens":400},
@@ -664,6 +719,9 @@ mod tests {
         ] {
             let result = json(provider, wire);
             assert_eq!(result.tokens(), Some(1010));
+            assert_eq!(result.reasoning_tokens, Some(8));
+            let stored = serde_json::to_string(&result).unwrap();
+            assert_eq!(serde_json::from_str::<Usage>(&stored).unwrap(), result);
             assert_eq!(result.cached_tokens, Some(400));
             assert_eq!(result.provider, Some(provider));
             assert_eq!(result.cost_usd_nanos, expected);

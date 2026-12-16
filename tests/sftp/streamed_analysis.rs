@@ -68,7 +68,7 @@ fn native_limited_answer_keeps_the_draft_and_records_usage_once() {
                 } else {
                     (
                         json!({"model":"fixture/limited","choices":[{"delta":{"content":partial},"finish_reason":"length"}]}),
-                        json!({"prompt_tokens":100,"completion_tokens":4,"total_tokens":104,"cost":0.002}),
+                        json!({"prompt_tokens":100,"completion_tokens":4,"completion_tokens_details":{"reasoning_tokens":2},"total_tokens":104,"cost":0.002}),
                     )
                 }
             } else {
@@ -82,7 +82,7 @@ fn native_limited_answer_keeps_the_draft_and_records_usage_once() {
                 // must report all 4,196 tokens and the original charge once.
                 (
                     json!({"choices":[{"delta":{"content":"","reasoning":"private reasoning"},"finish_reason":"length"}]}),
-                    json!({"prompt_tokens":100,"completion_tokens":4096,"total_tokens":0,"cost":0.012345}),
+                    json!({"prompt_tokens":100,"completion_tokens":4096,"completion_tokens_details":{"reasoning_tokens":4096},"total_tokens":0,"cost":0.012345}),
                 )
             };
             // Two cumulative usage frames still represent one completed request.
