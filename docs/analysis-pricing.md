@@ -18,6 +18,8 @@ Amounts are stored in billionths of a US dollar. OpenRouter decimals are rounded
 
 An unusable token count leaves the completed answer available. Each incoming counter accepts a nonnegative integer up to 4,294,967,295. Device totals use 64-bit counters. If a stream revises the input or output count, w11term drops the earlier total and uses the new total or derives it from the updated counts. A valid OpenRouter charge remains available even when an individual token count is unusable. Direct OpenAI estimates require valid input, output and cache information.
 
+When a stream corrects the input count after reporting cache reads or writes, w11term waits for updated counts for those same fields. If they never arrive, the reply and token totals remain available and the OpenAI estimate stays unavailable.
+
 ## Before sending
 
 When a direct OpenAI request uses a model with a known local rate, the review shows what the output alone would cost if the reply used the entire selected token allowance. Models with a distinct long-context rate show both amounts. The preview uses the requested model and standard list prices. It makes no network request and adds nothing to usage totals.

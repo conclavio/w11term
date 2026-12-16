@@ -202,8 +202,9 @@ impl WireUsage {
         // A revised input or output count supersedes a previously reported
         // total. Retain the total on frames that update only cost or cache.
         let changed = |old, new| matches!((old, new), (Some(a), Some(b)) if a != b);
+        let revised_input = changed(self.prompt_tokens, next.prompt_tokens);
         let revised_output = changed(self.completion_tokens, next.completion_tokens);
-        if changed(self.prompt_tokens, next.prompt_tokens) || revised_output {
+        if revised_input || revised_output {
             self.total_tokens = None;
         }
         if revised_output || next.reasoning_tokens.is_some() {
@@ -215,8 +216,14 @@ impl WireUsage {
         let details = next.prompt_tokens_details;
         let old = &mut self.prompt_tokens_details;
         old.invalid |= details.invalid;
-        old.cached_tokens = details.cached_tokens.or(old.cached_tokens);
-        old.cache_write_tokens = details.cache_write_tokens.or(old.cache_write_tokens);
+        // An earlier breakdown describes the old prompt. Require a fresh
+        // value for each previously supplied counter before pricing again.
+        // Dropping the fields outright would silently bill all input as new.
+        let merge_cache = |old: Option<Counter>, update: Option<Counter>| {
+            update.or_else(|| old.map(|count| if revised_input { Counter(None) } else { count }))
+        };
+        old.cached_tokens = merge_cache(old.cached_tokens, details.cached_tokens);
+        old.cache_write_tokens = merge_cache(old.cache_write_tokens, details.cache_write_tokens);
         if next.cost.is_some() {
             self.cost = next.cost;
         }

@@ -491,6 +491,86 @@ data: {{"choices":[{{"delta":{{"content":""}},"finish_reason":"length"}}],"usage
     }
 
     #[test]
+    fn corrected_prompt_requires_a_current_breakdown_but_preserves_account_charges() {
+        let initial = r#"{"prompt_tokens":100,"prompt_tokens_details":{"cached_tokens":40},"completion_tokens":3,"total_tokens":103,"cost":0.00125}"#;
+        let correction = r#"{"prompt_tokens":80}"#;
+        let fresh = r#"{"prompt_tokens_details":{"cached_tokens":20}}"#;
+        for (updates, tokens, cached, expected) in [
+            (vec![correction], 83, None, None),
+            (vec![correction, correction], 83, None, None),
+            (vec![correction, fresh], 83, Some(20), Some(154_000)),
+            (
+                vec![r#"{"prompt_tokens":80,"prompt_tokens_details":{"cached_tokens":20}}"#],
+                83,
+                Some(20),
+                Some(154_000),
+            ),
+            (
+                vec![r#"{"prompt_tokens":100}"#],
+                103,
+                Some(40),
+                Some(164_000),
+            ),
+            (
+                vec![r#"{"completion_tokens":5}"#],
+                105,
+                Some(40),
+                Some(180_000),
+            ),
+        ] {
+            let mut wire = format!("{START}{STOP}");
+            for snapshot in std::iter::once(initial).chain(updates) {
+                wire.push_str(&format!(
+                    "data: {{\"model\":\"gpt-4.1\",\"choices\":[],\"usage\":{snapshot}}}\n\n"
+                ));
+            }
+            wire.push_str(DONE);
+            for (provider, cost) in [
+                (Provider::OpenAI, expected),
+                (Provider::OpenRouter, Some(1_250_000)),
+            ] {
+                let mut response = Response::default();
+                response.push(wire.as_bytes(), &mut |_| {}).unwrap();
+                let reply = response.finish(provider).unwrap();
+                assert_eq!(reply.text, "Hello");
+                let usage = reply.usage.unwrap();
+                assert_eq!(usage.tokens(), Some(tokens));
+                assert_eq!(usage.cached_tokens, cached);
+                assert_eq!(usage.cost_usd_nanos, cost);
+            }
+        }
+    }
+
+    #[test]
+    fn a_revised_input_needs_each_previously_supplied_cache_counter() {
+        let first = r#"{"prompt_tokens":110,"completion_tokens":5,"prompt_tokens_details":{"cached_tokens":40,"cache_write_tokens":10}}"#;
+        let reads = r#"{"prompt_tokens":100,"prompt_tokens_details":{"cached_tokens":40}}"#;
+        let writes = r#"{"prompt_tokens":100,"prompt_tokens_details":{"cache_write_tokens":10}}"#;
+        for (partial, other) in [(reads, writes), (writes, reads)] {
+            let mut wire = format!("{START}{STOP}");
+            for snapshot in [first, partial, other] {
+                wire.push_str(&format!(
+                    "data: {{\"model\":\"gpt-5.6-sol\",\"choices\":[],\"usage\":{snapshot}}}\n\n"
+                ));
+                let mut response = Response::default();
+                response
+                    .push(format!("{wire}{DONE}").as_bytes(), &mut |_| {})
+                    .unwrap();
+                let usage = response.finish(Provider::OpenAI).unwrap().usage.unwrap();
+                if snapshot == partial {
+                    assert_eq!(
+                        usage.estimate_issue,
+                        Some(crate::openrouter::EstimateIssue::CacheCounts)
+                    );
+                    assert!(usage.cost_usd_nanos.is_none());
+                } else if snapshot == other {
+                    assert_eq!(usage.cost_usd_nanos, Some(482_500));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn cache_corrections_replace_only_the_supplied_counter() {
         let reads = r#"{"cached_tokens":40}"#;
         let writes = r#"{"cache_write_tokens":10}"#;
