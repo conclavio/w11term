@@ -1,0 +1,106 @@
+# Shortcuts, copy and paste
+
+[All guides](../README.md) · [CLI reference](../../CONTROL.md) · [w11term](../../README.md)
+
+- [Default controls](#default-controls)
+- [Remap pane shortcuts](#remap-pane-shortcuts)
+- [Clipboard and selection](#clipboard-and-selection)
+- [Keyboard copy mode](#keyboard-copy-mode)
+- [Keyboard hints and links](#keyboard-hints-and-links)
+- [Paste confirmation and OSC 52](#paste-confirmation-and-osc-52)
+
+## Default controls
+
+| Input | Behavior |
+| --- | --- |
+| Ctrl+Tab / Ctrl+Shift+Tab | Cycle through tabs or type a tab number. Release Ctrl to switch or press Escape to cancel |
+| Ctrl+Shift+T | Open another tab using the startup connection or terminal lab |
+| Ctrl+Shift+W | Close the selected tab |
+| Ctrl+Alt+1 through Ctrl+Alt+9 | Select a tab by its position |
+| Drag / double-click / triple-click | Select text / a word / a line; selection is copied automatically |
+| Alt+drag | Rectangular selection |
+| Right-click | Paste; with auto-copy disabled, copy an existing selection first |
+| Ctrl+V / Ctrl+Shift+V / Shift+Insert | Normal paste, using negotiated bracketed-paste mode |
+| Ctrl+Alt+V / Clipboard → Paste raw | UTF-8 clipboard bytes, without bracket markers, trimming, newline conversion, or key encoding |
+| Ctrl+Shift+A | Select all retained text in the focused pane |
+| Ctrl+Shift+C / Ctrl+Insert | Copy the selection as plain Unicode text |
+| Ctrl+C with a selection | Copy; without a selection, send Ctrl+C to the remote program |
+| Ctrl++ / Ctrl+- / Ctrl+0 | Increase / decrease / reset font size (16 DIPs) |
+| Ctrl+mouse wheel | Zoom the font |
+| Ctrl+click a URL | Open an HTTP(S) or mail link; links underline on hover |
+| Shift+PageUp / Shift+PageDown | Browse scrollback by one visible page |
+| Ctrl+Shift+Home / Ctrl+Shift+End | Oldest retained history / return to the live screen |
+| Ctrl+Shift+Up / Ctrl+Shift+Down | Previous / next OSC 133 prompt |
+| Ctrl+Shift+F | Find text or a regular expression in the current pane’s scrollback |
+| Ctrl+Shift+K | Search terminal actions and launch profiles |
+| Ctrl+Shift+P | Find a pane by title, profile or SSH destination |
+| Enter in find / F3; Shift+Enter / Shift+F3 | Next / previous find result, wrapping at either end |
+| Escape in find | Close find and restore terminal keyboard input |
+| Mouse wheel | Scrollback using Windows' wheel-line/page preference, including accumulated fractional deltas; remote wheel events when mouse reporting is enabled |
+| F11 | Toggle borderless fullscreen |
+| F5 in the local lab | Reload the protocol demo |
+| Ctrl+L in the local lab | Clear the display |
+
+Hold Shift to select or right-click paste when a remote TUI enables mouse reporting. Selection retains scrolled rows, joins soft-wrapped lines, and copies graphemes without font/color formatting. Native pointer capture lets dragging continue outside the canvas, with automatic scroll at its top/bottom edges.
+
+Use **Settings → Word selection delimiters…** to choose which punctuation separates words for double-click selection and screen-reader word navigation. For example, removing `/` keeps `/usr/bin` together. Leave the field empty to split on whitespace alone. **Save** updates existing panes. **Restore default delimiters** puts the original characters back in the editor so you can review them before saving.
+
+## Remap pane shortcuts
+
+Choose **Settings → Keyboard** to edit shortcuts for panes, tabs, the command palette, the pane picker and workspaces. Select **Edit…**, enter a chord such as `Ctrl+Alt+Right` or `F8`, and choose **Save shortcut**. **Clear shortcut** releases its key for the terminal. **Restore default** restores that action’s original binding. The editor identifies conflicts, and pane menus show the current bindings. Changes apply immediately and persist in the per-user settings file.
+
+| Pane action | Default shortcut |
+| --- | --- |
+| Split right or below | Ctrl+Alt+Shift+Right or Down |
+| Focus a neighbor | Ctrl+Alt+Arrow |
+| Resize the focused split | Alt+Shift+Arrow |
+| Zoom pane or restore layout | Ctrl+Alt+Shift+Z |
+| Close focused pane | Ctrl+Alt+Shift+W |
+
+## Clipboard and selection
+
+Open **Tab menu → Clipboard** for **Paste**, **Paste raw**, **Copy selection**, and **Select all terminal text**. Press **Ctrl+Shift+A** to select the focused pane’s retained text, including lines above the viewport. Press **Ctrl+Shift+C** to copy it as plain text, or **Esc** to cancel. Selecting leaves the clipboard untouched even when copy-on-select is on. In a full-screen application using the alternate screen, the selection covers that application’s text. For output larger than the 1 MiB clipboard limit, use **Pane layout → Save scrollback as text…**.
+
+## Keyboard copy mode
+
+In **Keyboard copy mode**, press **s** to save the selection as text, **p** to pin it or **d** to compare it with the reference. These keys also work after **Select all terminal text**. Each action reads the full selected range, including offscreen rows, and honors rectangular selection padding. If the terminal changes the selected rows before capture, select them again. Saving accepts up to 32 MiB. Pinning and comparing accept up to 256 KiB per selection.
+
+**Ctrl+Shift+X** or **More → Panes → Input → Keyboard copy mode** lets you select text in the focused pane while its session continues running. Move with the arrow keys or **h/j/k/l**, page with **Page Up/Down**, use **Home/End** or **0/$** for the edges of a row, and **g/G** or **Ctrl+Home/End** for the ends of retained history. Press **v** for character selection or **Shift+V** for whole rows, then **y** or **Enter** to copy plain text. Soft-wrapped rows join in character and line selections. **Esc** cancels and restores your previous viewport. Inside an alternate screen the current grid is available. Remap the activation shortcut under **Settings → Keyboard**.
+
+To copy columns from a table, move to one corner, press **Ctrl+V** or **r** in copy mode, move to the opposite corner, then press **y** or **Enter**. A rectangular selection copies each displayed row on its own line, including across a soft wrap. **Settings → Remove trailing whitespace in block selections** controls whether short rows are trimmed or padded to the selected width. Press the same selection key again to clear the selection, or switch between character, line and rectangular selection while keeping the original anchor.
+
+In copy mode, **w** or **Ctrl+Right** moves to the next word start, **b** or **Ctrl+Left** moves to the previous word start, and **e** moves to the next word end. To copy a path, move to its first character, press **v**, then **e** and **y**. The **Word selection delimiters** setting controls where punctuation splits a word. For example, removing `/` from the delimiters lets you select `/srv/game/zone` as one word. Motions skip whitespace and continue through soft wraps and retained scrollback.
+
+## Keyboard hints and links
+
+**Ctrl+Shift+H** or **More → Panes → Input → Keyboard hints** freezes the focused viewport and labels its URLs and file paths. Type the letters shown beside a target. **Enter** opens a URL or copies a path, **C** copies either, **Backspace** edits the label, and **Esc** returns to the live pane. URLs use the same link rules as Ctrl+click, including OSC 8 hyperlinks. Paths can include quoted spaces and soft wraps. Keyboard hints and selected paths recognize `src/main.rs:12:8`, MSBuild locations such as `src/App.cs(12,8)`, and Python traceback frames such as `File "src/task runner.py", line 12, in check`. Copying or revealing a file hint uses the filename alone. The SSH preview and log viewer use the reported line.
+
+In a PowerShell or named WSL pane, press **R** to select a file or folder in File Explorer. For example, when a build prints `src/main.rs:12:8`, select its hint and press **R** to highlight `main.rs`. WSL translates the path in the selected distribution, including files on Windows drives mounted there.
+
+In an SSH pane, **R** reveals the selected Unix path in that pane’s SFTP drawer. For a file, press **P** to preview text or a PNG, JPEG or GIF image without leaving w11term. A diagnostic such as `src/main.rs:12:8` shows line 12 with two lines of context on either side. **Show full file** and **Back to source line** switch views without another download. If the line is out of range, the preview explains why and shows the full file. **Edit** opens the entire source for eligible files.
+
+Press **L** to open the full log viewer with the reported line highlighted and ready to copy. If that line no longer exists, the viewer explains why and shows the end of the file. Paths without a line number open on the newest page. Relative paths use the directory the shell reported when hints opened. Absolute paths work without a directory report. [WSL path translation](https://learn.microsoft.com/en-us/windows/dev-environment/wsl-interop#path-translation)
+
+Use **Settings → Hint patterns** to add, edit or remove named regular expressions. For example, an **Issue** pattern with `\bOPS-[0-9]+\b` labels issue numbers such as `OPS-104`. Select its label and press **Enter** or **C** to copy exactly the matched text. When the entire match is a supported URL, **O** opens it. When it is a recognized path, **R** reveals it in File Explorer or SFTP according to the pane.
+
+Patterns match across soft wraps within a visible logical line. Explicit OSC 8 links take priority, followed by custom patterns in saved order, then automatic links and paths. Patterns use Rust regex syntax and must consume at least one character. You can save up to 16 patterns. Each invocation considers up to 512 custom matches across 256 KiB of viewport text and skips logical lines longer than 16 KiB.
+
+Terminal URL destinations can use up to 8 KiB of UTF-8 text. An OSC 8 link with a longer destination or more than 1 KiB of parameters keeps its visible label as text. Keyboard hints include up to 512 explicit links and 256 KiB of their destination text per viewport.
+
+## Paste confirmation and OSC 52
+
+The Settings tab exposes auto-copy, block-selection trimming, paste trimming, grid snapping, tab-switcher mode (tab order/MRU/disabled), Ctrl+scroll zoom, URL detection, and remote OSC 52 writes. These switches default to enabled, and the tab switcher defaults to tab order. Copies contain plain text. By default, normal paste removes trailing whitespace at the end of the entire payload when the application receives ordinary input. When the application requests bracketed paste, trailing spaces and newlines are preserved. Raw paste always preserves the original UTF-8 bytes. The resize border snaps to cell boundaries during manual dragging. [Windows Terminal interaction settings](https://learn.microsoft.com/en-us/windows/terminal/customize-settings/interaction)
+
+Under **Settings → Multiline paste warning**, **Automatic** asks before sending multiple lines to an ordinary prompt or using raw paste. It lets a bracketed paste through without the multiline prompt. **Always** asks for multiline text in either mode, and **Never** turns off that prompt. **Warn about large pastes** is an independent switch, enabled by default, for clipboard text over 5,120 UTF-16 code units. A paste that meets both conditions opens one dialog. Confirmation sends the clipboard text captured when you invoked paste to the original pane and connection. Cancel sends nothing. These settings apply to keyboard, menu, and right-click clipboard paste. Scripts using `w11term-cli send-text` keep their existing byte and paste behavior.
+
+**Confirm paste** shows the prepared text after any trimming and before terminal paste encoding. The dialog shows line and UTF-8 byte counts, displays control characters as escapes, and marks any content omitted from the preview.
+
+Remote programs can set the local Windows clipboard with **OSC 52**, without a forwarded control pipe. For example, on the SSH host:
+
+```sh
+printf '\033]52;c;%s\a' "$(printf '%s' 'Copied from the remote host 🌍' | base64 | tr -d '\n')"
+```
+
+OSC 52 writes are plain text and are capped at 1 MiB and four remote writes per second across the process. Clipboard-read queries receive no response. Background sessions can write by default. Turn on **Limit OSC 52 to the foreground pane** in Settings to accept writes only from the selected pane in the foreground w11term window. The app checks again when it writes to the clipboard. Turn off **Allow remote clipboard copy (OSC 52)** to disable remote writes entirely. Normal UI paste remains distinct from the control CLI's `send-text --no-paste`, which always sends raw bytes. For bytes that cannot be represented as Windows clipboard text, use `--file`, `--stdin`, or `--base64` through the CLI.
+
+The primary device attributes reply (DA1) includes attribute 52 when the pane supports OSC 52 writes. Foreground-only panes advertise support and enforce focus when a write arrives. Disabling remote writes removes attribute 52 on the next query. [Windows Terminal's DA1 extension](https://github.com/microsoft/terminal/pull/19034)

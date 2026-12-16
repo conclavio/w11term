@@ -1,0 +1,129 @@
+# Inspect Linux processes
+
+[All guides](../README.md) · [CLI reference](../../CONTROL.md) · [w11term](../../README.md)
+
+- [Find Linux processes](#find-linux-processes)
+- [Memory and cgroup limits](#memory-and-cgroup-limits)
+- [Record and compare memory usage](#record-and-compare-memory-usage)
+- [Threads and storage I/O](#threads-and-storage-io)
+- [Descriptors and sockets](#descriptors-and-sockets)
+
+## Find Linux processes
+
+Open **Processes** in SSH Health to browse the latest process sample. Filter by name or enter a PID for an exact match. Sort by CPU usage, resident memory, storage I/O, PID, or name. The view keeps your filter and sort order as samples refresh. A dash means a process still needs two comparable CPU readings. A partial reading can omit processes when the scan reaches its time or output bounds. Open **Capture for PID** on a row to choose **CPU profile…** or **Syscall trace…**. Both open a draft tied to the sampled process. Back returns to the filtered process list. You can also choose **Profile this process** beside the name in process details or beside the verified main PID of a systemd service. Review checks its PID and start time on the selected SSH connection. Recording starts after you approve the review and choose a destination.
+
+Use a row’s journal icon to open its owning systemd system service’s journal. w11term checks the process start time around the systemd lookup so a reused PID cannot open an unrelated journal. From a process opened in either ranked table or **Processes**, choose **Open process service journal** next to the process name. **Back to process details** restores the inspector. The viewer supports the usual search, history, and live follow. **Back to processes** restores the process filter and sort. The remote system manager must be reachable through `busctl`. [systemd unit lookup](https://www.freedesktop.org/software/systemd/man/latest/org.freedesktop.systemd1.html)
+
+Process details and systemd main-process details group their tools in one row below the process identity. Hover over an icon for its action name. The folder icon opens the working directory in SSH Files when the action is available.
+
+## Memory and cgroup limits
+
+From process details or a service’s main process, choose **Inspect process memory** for resident memory, its anonymous, file-backed, and shared-memory parts, peak RSS, and private anonymous swap. When Linux allows access to `smaps_rollup`, the view also shows proportional memory (PSS), which apportions shared pages among processes, plus private clean and dirty memory and proportional swap when available. Choose **Refresh process memory** for a new sample. The view shows the sample time in Windows local time and keeps the previous reading if a refresh fails. [Linux procfs memory counters](https://docs.kernel.org/filesystems/proc.html)
+
+Choose **Review process memory with OpenRouter…** beside the sample time or in a saved report’s header. The editable preview separates process memory from shared cgroup limits, pressure and event counts. It leaves out identifiers, paths, the command line and the time. Ask a question and review the request before sending.
+
+Expand **Cgroup v2 memory** to see the selected process’s group, current and peak group usage, configured memory and swap limits, and local limit and OOM event counts when Linux exposes them. The usage covers the group and its descendants. An **Unlimited** setting applies at the displayed group, and ancestors can still impose limits. [Linux cgroup v2 memory controller](https://docs.kernel.org/admin-guide/cgroup-v2.html#memory)
+
+Expand **Parent cgroup limits** to see each visible parent’s usage and configured memory and swap limits. The header identifies the tightest visible parent hard limit. The read walks at most 32 parents and reports whether it reached the verified mount root. Parent usage includes sibling groups that share the same cap. [Linux cgroup hierarchy](https://docs.kernel.org/admin-guide/cgroup-v2.html#top-down-constraint)
+
+**Tightest measured limit margins** shows how far usage is below or above the most constrained observed memory high threshold, memory hard limit, and swap hard limit. Each margin uses the usage at the same group as the limit, including shared usage at a parent. **Cgroup memory pressure** shows how often some tasks or all non-idle tasks in the selected group stalled over 10 seconds, one minute, and five minutes. [Linux pressure stall information](https://docs.kernel.org/accounting/psi.html)
+
+Expand **Group memory breakdown** to see the selected group’s anonymous, file, and kernel memory in bytes, along with cumulative reclaim and page fault counts. The file cache total includes shared memory and tmpfs. Linux also reports details such as page tables and reclaimable slab within kernel memory. [Linux cgroup memory statistics](https://docs.kernel.org/admin-guide/cgroup-v2.html#memory)
+
+## Record and compare memory usage
+
+Choose **Save process memory report…** in the Memory header to keep the displayed reading, including its SSH endpoint, PID, Linux start tick, and any cgroup observations. A report saved after a failed refresh marks the previous reading as stale. Reopen it offline from **Diagnostics overview → Open saved diagnostic…**, Recent diagnostics, or `w11term --open-health-process-memory PATH`. The viewer shows the sample time in the viewing machine’s Windows time zone.
+
+Use **Record process memory** in the same header to sample every five seconds for 5, 15, 30, 60, or 115 seconds. The status shows progress and lets you cancel. You can keep using the SSH shell during the capture. If the process disappears after a reading, the recording keeps the earlier samples and shows when it ended. Choose **Inspect process memory recording** to see the peak and original readings, or **Save process memory recording…** to keep the history for later.
+
+To see what changed during a spike, pin a reading with **Use memory sample as baseline**. Select the peak and choose **Compare memory samples**. You can filter for changes, swap the readings, or save a comparison containing just those two samples. **Back to memory samples** restores your place. This works offline, too.
+
+To check for related events, open **Journal between memory samples…** in that comparison. Choose the system, kernel or service journal. This uses the matching active SSH session and keeps the terminal available.
+
+Pick a measured sample and choose **Review memory recording with OpenRouter…** beside its timestamp. The draft includes all scheduled readings and the selected sample’s detailed counters. Try asking “Did memory return to its earlier level after the spike?” Missing samples and early stops are marked. When a reply cites a reading, expand **Cited evidence** to select the original sample in Health without losing an unfinished question.
+
+Want to compare the full counters? Select another measured row and choose **Attach memory sample** under the answer. Edit the preview, then ask a follow-up. Only the chosen sample’s details are added.
+
+While inspecting a completed recording, choose **Compare with saved process memory history…** to use a saved recording as Before and the current recording as After. You can check budgets, swap the histories, save a comparison that embeds both recordings, or return to the sample you were inspecting.
+
+Scripts can capture the same report from an authenticated SSH pane with `w11term-cli ssh-process-memory-snapshot` and the connection generation, PID, and Linux start ticks from `ssh-health-snapshot --processes`.
+
+Use `w11term-cli ssh-process-memory-record` with the same process identity and `--seconds 30 --output-file memory-history.json` to record every five seconds on the SSH tool channel. Run `w11term-cli summarize-ssh-process-memory-history memory-history.json --format markdown` to see first, peak, and last RSS, PSS, private swap, and usage by cgroup path. The summary shows gaps and offers JSON for scripts.
+
+Open a recording via **Diagnostics overview → Open saved diagnostic…**, Recent diagnostics, or `w11term --open-health-process-memory-history PATH`. The charts show RSS, PSS, and private swap. The viewer opens at the peak RSS sample and lets you inspect other samples, see gaps, and expand the usage summaries for each recorded cgroup path. Sample times use the viewing machine’s Windows time zone.
+
+Use **Compare saved diagnostics…** to compare two memory recordings offline. The charts align by elapsed time and share a scale for each metric. The comparison shows first, peak, and last values, their changes, and how many samples contributed on each side. Cgroup changes require the same SSH endpoint and exact group path. For automation, use `w11term-cli compare-ssh-process-memory-histories BEFORE AFTER` with JSON or `--format markdown`.
+
+Choose **Save reopenable memory history comparison…** to put both recordings in one file in the displayed order. Reopen it from Diagnostics, Recent files, or `w11term --open-health-process-memory-history-comparison PATH`. The original recordings can move independently.
+
+Choose **Export memory history comparison as Markdown…** to share the displayed Before and After order, source names, sample coverage, and memory and cgroup changes. The export includes collapsed sections and can also be made from a reopened archive.
+
+Use `w11term-cli check-ssh-process-memory-histories BEFORE AFTER --max-rss-peak-increase-bytes 16777216 --max-rss-last-increase-bytes 4194304` to enforce separate limits for peak and ending RSS. You can also set limits for PSS and private swap. The command accepts comparison archives and reports insufficient coverage as inconclusive.
+
+Expand **Memory budgets** in Diagnostics to enter those limits beside the comparison. The result updates as you edit or swap the recordings. **Save memory budget report…** exports the same JSON as the CLI.
+
+Choose **Journal around memory peak…** on a memory recording or comparison to see the system, kernel or service journal around an RSS, PSS, or private swap peak. The menu offers peaks from recordings that match the active SSH pane. **Back to memory history** restores the selected sample or comparison and its budget inputs.
+
+In **Diagnostics overview**, choose **Compare saved diagnostics…** and select two process memory reports. Expand a group of counters for the Before and After values. **Changes only** hides unchanged rows, and **Swap Before and After memory reports** reverses the comparison. Both samples show their own endpoint, PID, start tick, and time, so you can compare across a restart. Cgroup byte and pressure deltas require matching endpoints and group paths. Local event and reclaim counters are shown as recorded totals.
+
+Choose **Review memory comparison with OpenRouter…** beside **Changes only** to prepare an editable comparison. It follows the current order and filter, labels different processes and stale samples, and replaces cgroup paths with local aliases. Check the preview before sending.
+
+Run `w11term-cli compare-ssh-process-memory BEFORE AFTER` for the same comparison in JSON. Use `--format markdown` for a readable report or `--changes-only` to skip unchanged counters.
+
+Use `w11term-cli check-ssh-process-memory BEFORE AFTER --max-rss-increase-bytes 16777216` to allow up to 16 MiB of RSS growth in a script. The command also accepts limits for PSS, cgroup memory and swap, and cgroup memory pressure.
+
+Choose **Save reopenable process memory comparison…** to keep both reports in one file in the displayed order. Reopen it in Diagnostics or pass it to the CLI comparison and budget commands after the source files move.
+
+## Threads and storage I/O
+
+Choose **Inspect process threads** to rank up to 256 sampled threads by CPU usage. Two reads about a second apart measure each thread’s CPU use, where 100% represents one logical CPU. Each row shows the thread name, TID, state and last CPU when available. New or reused TIDs show CPU as unavailable. Filter by name or exact TID and use **Refresh process threads** to measure another interval. The view marks partial scans and keeps the previous reading on failure. [Linux thread files](https://man7.org/linux/man-pages/man5/proc_pid_task.5.html) · [Linux thread counters](https://man7.org/linux/man-pages/man5/proc_pid_stat.5.html)
+
+Choose **Inspect process I/O** to see storage reads, accounted writes, cancelled writeback, bytes transferred by read and write calls, and call counts. Each row pairs the kernel’s cumulative count with a rate measured over roughly one second. Linux accounts storage writes when pages are dirtied and includes I/O from children the process has waited for. The view leaves rates unavailable when a counter is new or has decreased. **Refresh process I/O** measures a new interval and keeps the previous reading if the probe fails. [Linux I/O accounting](https://docs.kernel.org/filesystems/proc.html#proc-pid-io-display-the-io-accounting-fields) · [Process I/O counters](https://man7.org/linux/man-pages/man5/proc_pid_io.5.html)
+
+Choose **Watch storage I/O** in that inspector to chart read and write rates on a shared scale for the last two minutes. It samples the same process about every five seconds on a sibling SSH channel and computes rates over the elapsed Linux interval. Missing readings and counter resets leave gaps. After a timeout or a pause, the watch needs two fresh readings to plot a rate. Three consecutive timeouts stop the watch. Other probe errors, leaving the inspector, or switching connections stop it immediately. The manual snapshot remains available for comparison.
+
+Choose **Save storage history…** beside the watch control to freeze the chart as JSON. The report includes the SSH endpoint, PID and start time, sample timestamps, gaps, and measured rates. Reopen it from **Diagnostics → Open saved diagnostic…** to see both charts and the individual intervals in the viewing machine’s Windows time zone. [Open saved process storage history](../control/diagnostics.md#open-ssh-diagnostics)
+
+Use **Compare saved diagnostics…** to put two process storage histories side by side. Both use the same chart scale. The comparison shows observed peak changes and measured bucket counts, and lines up intervals by their age within each history.
+
+Choose **Record process storage I/O** in the process inspector and pick a duration. The timed capture stays with the original process while you use the terminal, switch panes, or close Health. Return to Health to cancel an active capture, or to inspect, save, or dismiss a completed one. [Timed process storage recordings](../control/health.md#record-process-storage-io-for-a-fixed-duration)
+
+While inspecting a completed capture, choose **Compare with saved process storage history…** to use an earlier file as Before and the current capture as After. You can return to the recording or save it from the comparison.
+
+Choose **Save reopenable process storage comparison…** to keep both histories in one JSON file. Open it from Diagnostics or use it directly with the offline budget checker after the original files move. [Process storage archives](../control/health.md#check-saved-process-storage-history-budgets)
+
+Expand **Peak budgets** in the comparison to enter read or write increase limits. The viewer shows each result and how many buckets were measured in Before and After. Choose **Save budget report…** to export the result in the CLI's JSON format. [Process storage history budgets](../control/health.md#check-saved-process-storage-history-budgets)
+
+Choose **Journal around storage peak…** to read the system, kernel or service journal around the recorded read or write peak. The menu offers peaks from the captures that match the active SSH pane. **Back to storage history** restores the recording or comparison with its budget inputs. [Process storage peak logs](../control/health.md#read-the-journal-around-a-process-storage-peak)
+
+**Service journal** finds units in the newest 2,048 entries in the selected interval, including services that have since disappeared. Choose **Current services** to browse installed and loaded units while keeping the same time range.
+
+Use `w11term-cli ssh-process-storage-record` to capture a process’s I/O rates for a fixed duration from a script. It samples over the pane’s existing SSH connection with the sidebar closed and writes the same history format as the toolbar. [Timed process storage recordings](../control/health.md#record-process-storage-io-for-a-fixed-duration)
+
+Use `w11term-cli check-ssh-process-storage-history BEFORE AFTER --max-read-peak-increase-bps 4096` to check a read peak regression offline. You can set a separate write budget and require a minimum number of measured buckets in each capture. [Process storage history budgets](../control/health.md#check-saved-process-storage-history-budgets)
+
+## Descriptors and sockets
+
+From process details or a systemd service’s main process, choose **Open files and handles**. Filter the snapshot by descriptor number, path, or type. The view shows paths, pipes, sockets by inode, and available file offsets, octal flags, mount IDs, and inode numbers. It reads up to 256 descriptors visible to the SSH account and marks unreadable targets. **Refresh open files and handles** checks the process’s original start time again and keeps the previous snapshot if the read fails. [Linux descriptor links](https://man7.org/linux/man-pages/man5/proc_pid_fd.5.html) · [Linux descriptor metadata](https://man7.org/linux/man-pages/man5/proc_pid_fdinfo.5.html)
+
+Use the folder icon beside a live descriptor with an absolute path to show it in SSH Files. The client rechecks the process and descriptor against the current Linux path before opening the directory or selecting the regular file in its containing folder. If the path is gone or resolves to a different object, Health keeps the snapshot visible and shows the reason.
+
+**Open descriptors** counts the visible descriptors independently of the 256 detail rows. The count is a lower bound when the scan reaches its 65,536-descriptor limit or enumeration ends early. **Open-file limits** shows the process's soft and hard Linux limits when available. Comparisons show the change in count when both counts are complete. The JSON report preserves the count, its coverage, and both limits for each sample.
+
+Choose **Watch descriptor count** to chart the live count at five-second intervals for the last two minutes. Partial counts appear as lower bounds in the latest reading and leave gaps in the chart. A missed deadline keeps the previous reading visible and leaves a gap when sampling resumes. Three consecutive timeouts stop the watch. Other errors, including a changed process or connection, stop it immediately. Pause and resume keep the recent history. The watch leaves the descriptor snapshot and comparison baseline intact and stops when you leave the inspector.
+
+For TCP and UDP sockets, the view looks up local and peer addresses in the process’s network namespace. It shows TCP state when available. The same filter accepts addresses, ports, and protocol or state names. Sockets without a matching entry keep their inode. The view reports when a network table scan reaches its limit. [Linux process network tables](https://man7.org/linux/man-pages/man5/proc_pid_net.5.html)
+
+Choose **Prepare packet capture** on a connected socket to fill in the packet capture form with both directions of the observed address and port pair. The draft starts with the Linux `any` interface and is tied to the SSH pane and network namespace where it was prepared. **Review packet capture** checks that scope before you can capture. The shortcut is available when the socket and capture worker use the same network namespace. [Packet filter syntax](https://github.com/the-tcpdump-group/libpcap/blob/master/pcap-filter.manmisc.in)
+
+Choose **Set baseline** before refreshing to compare each later snapshot with that point in time. **Changes only** shows added and removed descriptor numbers and visible target changes. You can search both the old and new targets. A capped snapshot or an unavailable target or endpoint can leave a comparison incomplete. The comparison only covers what was observed at the two sample times, so a descriptor closed and reopened between them can go undetected. [Linux descriptor reuse](https://man7.org/linux/man-pages/man2/dup.2.html)
+
+Open **Save open files and handles** in the sidebar header to save the current snapshot or its comparison with the pinned baseline as JSON. The file includes all sampled descriptors, the SSH endpoint, capture limits, and Windows-local sample times with their offsets. Targets with invalid UTF-8 also include their original bytes in base64. The current report includes the watch history available when you choose Save, and the baseline keeps the history available when you pinned it. Each of the 24 five-second buckets contains its sample time, count, coverage, and available limits, or is empty if no sample was taken.
+
+Reopen either report from **Diagnostics overview → Open saved diagnostic…**, recent diagnostics, or with `w11term --open-health-handles PATH`. You can filter descriptors, page through results, and use **Changes only** on a saved comparison. The viewer works offline and shows descriptor history when present, using the same scale for the Before and After charts. Sample dates and offsets appear in the viewing machine’s Windows time zone.
+
+Choose **Compare saved diagnostics…** to compare two separately saved handle snapshots. The viewer checks the recorded SSH endpoint, login, PID, and process start ticks. New snapshots record the Linux boot ID when the host exposes it, and the viewer rejects a known boot mismatch. When a sample lacks a boot ID, the viewer shows that limitation. **Swap Before and After handle snapshots** reverses the comparison. **Save reopenable SSH process handle comparison…** keeps both samples in the displayed order in one JSON file.
+
+Choose a process’s name to see its parent PID, real UID, executable, working directory, and command arguments. The lookup checks the sampled process start time before and after reading `/proc`. Arguments are selectable and limited to complete entries within the first 16 KiB. **Open working directory in Files** opens the captured path on the same SSH connection when it resolves to the process’s directory in the remote shell’s filesystem view. [Linux process files](https://docs.kernel.org/filesystems/proc.html)
+
+Turn on **Process tree** to group sampled children under their parents. The selected sort applies to siblings and the CPU, resident memory, and process actions stay available. Collapse a branch to hide its descendants. Search shows matching processes with their ancestor rows and restores your collapsed branches when cleared. Processes whose parents are missing from the sample appear at the top level. New SSH Health snapshots include `parent_pid` for readings that report it.

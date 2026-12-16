@@ -23,6 +23,18 @@ $pane = $null
 try {
     [void][IO.Directory]::CreateDirectory($state)
     [IO.Compression.ZipFile]::ExtractToDirectory($zip, $app)
+    # Check the offline links actually shipped with the executable.
+    $manuals = @('README.md', 'CONTROL.md') | ForEach-Object { Get-Item -LiteralPath (Join-Path $app $_) }
+    $manuals += Get-ChildItem -LiteralPath (Join-Path $app 'docs') -Filter '*.md' -File -Recurse
+    foreach ($manual in $manuals) {
+        $contents = Get-Content -LiteralPath $manual.FullName -Raw
+        foreach ($link in [regex]::Matches($contents, '\]\((?!https?:)([A-Za-z0-9_./-]+)(?:#[^)]*)?\)')) {
+            $target = $link.Groups[1].Value
+            if (-not (Test-Path -LiteralPath (Join-Path $manual.DirectoryName $target) -PathType Leaf)) {
+                throw "Missing packaged reference from $($manual.Name) to $target"
+            }
+        }
+    }
     $hook = Get-FileHash -LiteralPath (Join-Path $app 'shell-integration.ps1') -Algorithm SHA256
     $expectedHook = Get-FileHash -LiteralPath (Join-Path $PSScriptRoot '../src/conpty/shell-integration.ps1') -Algorithm SHA256
     if ($hook.Hash -ne $expectedHook.Hash) { throw 'The packaged PowerShell integration script differs from this release.' }

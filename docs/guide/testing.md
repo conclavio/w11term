@@ -1,0 +1,111 @@
+# Build verification and live tests
+
+[All guides](../README.md) · [CLI reference](../../CONTROL.md) · [w11term](../../README.md)
+
+- [Verify](#verify)
+- [Test the profile editor](#test-the-profile-editor)
+- [Test login sync on real Linux](#test-login-sync-on-real-linux)
+
+## Verify
+
+For visible typing-latency comparisons against WezTerm and Windows Terminal, see [the loopback SSH / Typometer setup](https://github.com/conclavio/w11term/blob/main/bench/README.md).
+
+```powershell
+cargo fmt --all --check
+cargo clippy --locked --all-targets --all-features -- -D warnings
+cargo test --locked --all-targets --all-features
+```
+
+The integration tests start ephemeral **loopback-only** SSH servers with generated test keys. They verify both public-key and keyless authentication, PTY/shell setup, terminal query replies, keyboard roundtrip, and resizing without accessing a user server or credential. Unit tests cover profiles, fragmented UTF-8/VT traffic, alternate-screen restoration, reflow, bracketed paste, and kitty image/key state.
+
+Pull requests run the Rust suite and native Windows tests, including GUI automation, record/replay, ConPTY beside SSH, and a relocated release-package launch. The Rust job reports line coverage for `src/` and uploads LCOV and per-file JSON reports. Native GUI scenarios run in a separate job. Linux jobs check durable PTY recovery and compare graphics against upstream kitty. The Actions run includes the tested Windows x64 ZIP and checksum for download. [CI workflow](https://github.com/conclavio/w11term/blob/main/.github/workflows/windows-ci.yml)
+
+A merge into `main` reruns these checks at the merged commit. After they pass, GitHub publishes that run's verified ZIP and checksum under a `build-<commit>` release tag. **Latest** follows the newest verified commit on `main` even when older builds finish later. Re-running the workflow preserves an existing published release. [GitHub Releases](https://github.com/conclavio/w11term/releases)
+
+The optional `ui-smoke` feature exercises the real native control lifecycle using only local terminal labs: independent tab buffers, switching, reordering, closing a background tab, Settings, and profile-form validation. It does not save a profile or connect to a server:
+
+```powershell
+cargo build --features ui-smoke
+$env:W11TERM_UI_SMOKE = '1'
+.\target\debug\w11term.exe --demo
+Remove-Item Env:W11TERM_UI_SMOKE
+```
+
+Reactor 0.100 currently fails native startup when a menu owner is wrapped in a tooltip. The title-bar buttons therefore use accessible names without an outer tooltip wrapper.
+
+Set both `W11TERM_UI_SMOKE=1` and `W11TERM_SEARCH_SMOKE=1` with an isolated `W11TERM_SETTINGS_PATH` to exercise native find-box focus, the wheel callback, history matching/highlights, next-result navigation, independent tab state, focus restoration, and closing find. Like the other UI smoke, it uses only local labs and closes its own window.
+
+Set `W11TERM_UI_SMOKE=1` and `W11TERM_PLAYER_SMOKE=1`, with isolated
+`W11TERM_SETTINGS_PATH` and `W11TERM_DATA_DIR`, to exercise the real trust and
+masked/echoing authentication dialogs, fullscreen roundtrip, normal-grid retention,
+and Rustmush wizard defaults without contacting a server or changing the clipboard.
+Loopback integration tests cover actual password/MFA/host-key handshakes,
+reconnection without offline-input replay, asset hashing/cache reuse, enrollment
+and revocation, event-driven waits, audio events under mute, and VT recording.
+
+An optional live probe opens a remote PTY through the production session and VT engine, waits for terminal output, and disconnects. It sends no shell commands and follows the same host-verification rules:
+
+```powershell
+cargo run --example ssh_probe -- --profile root
+cargo run --example ssh_probe -- --profile play-6789
+cargo run --example ssh_probe -- --profile play-6792
+```
+
+To verify parallel SSH checks against an authorized Linux test account, set `W11TERM_TEST_SSH_DESTINATION` to `user@host:port`, `W11TERM_TEST_SSH_IDENTITY` to a private key path and `W11TERM_TEST_SSH_HOST_KEY` to the independently verified `SHA256:` fingerprint. Run the opt-in test with
+
+```powershell
+cargo test --locked --test reviewed_ssh_group -- --ignored --exact reviewed_checks_overlap_on_linux --nocapture
+```
+
+This test opens a shell and three exec channels on one connection. It runs short `vmstat`, `mpstat` and `pidstat` samples and discards their readings on the server. If a utility is absent, its channel reads a corresponding `/proc` file twice instead. The test uses server uptime to verify that all three intervals overlap, reports which utilities were present and makes no model requests.
+
+With the same test settings, verify the source of **Collect SSH Health** on a live Linux system.
+
+```powershell
+cargo test --locked --test reviewed_ssh_group -- --ignored --exact scratchpad_health_readings_on_linux --nocapture
+```
+
+This opens one verified shell and takes two Health samples about a second apart. It checks the connection, uptime and any reported boot ID, verifies that CPU counters advanced and confirms both samples excluded process collection. It sends nothing to a model and prints no readings.
+
+On a Linux host running systemd with at least one inspectable timer and a visible parent and child process, you can also check the data behind the SSH Health lookups.
+
+```powershell
+cargo test --locked --test reviewed_ssh_group -- --ignored --exact health_inventory_links_on_systemd_linux --nocapture
+```
+
+This reads one process sample and the loaded and installed timer lists on the verified connection. It checks for a parent and child in the same sample and validates exact names of inspectable timers. It changes no units and prints no process or timer names.
+
+To exercise a larger original capture, use the same SSH settings on a host where you can run the Linux performance checklist.
+
+```powershell
+cargo test --locked --test reviewed_ssh_group -- --ignored --exact larger_triage_capture_on_linux --nocapture
+```
+
+This allows 256 KiB each for stdout and stderr on each of the ten checks. It saves and reloads a temporary local report, compares the samples and verifies that the next capture starts at 16 KiB. The report can contain process names and kernel messages. The test prints no readings and sends nothing to a model.
+
+The terminal core is vendored from commit `e2a98e1b8af156988ad0ac778658ac27b60a55fb` with embedding fixes and extensions; see `vendor/wezterm-term/PATCHES.md`. The escape parser is also vendored at that revision for animation controls and extended placement parameters. The other shared crates remain pinned to that revision. `Cargo.lock` pins the resolved dependency graph. Treat upgrades as compatibility changes and rerun protocol and visual checks.
+
+## Test the profile editor
+
+Native profile-editor regression (isolated configuration and loopback SSH only):
+
+```powershell
+cargo build --features ui-smoke --bin w11term --example echo_server
+.\tests\profile-ui-smoke.ps1
+```
+
+## Test login sync on real Linux
+
+Use a dedicated, unprivileged Linux test account with OpenSSH, SFTP, Bash 5.1 or newer, `flock` and the usual Linux core utilities. This check **writes the approved bundles and startup hooks into the test home** and leaves them in place. Keep the SSH key and test profile outside the repository. The script uses temporary Windows settings and a separate window for each login.
+
+1. Create a separate catalog containing just one direct SSH profile. Use an identity file, a verified SHA-256 host key and a home of `/home/<user>`.
+2. Approve the pinned built-in Bash starter, download the Linux essentials or admin builds, and approve the tools with Bash PATH management for `.local/bin`. Save the profile.
+3. From a regular Windows PowerShell 7.3+ session, point the script at the directory containing both Windows binaries and the private catalog.
+
+```powershell
+.\scripts\test-ssh-setup-live.ps1 -BinaryDirectory target\release -Profiles C:\fixtures\ssh\profiles.json -Profile smoke
+```
+
+For a clean account, add `-ExpectFreshInstall` to require all three changes on login one. Login two must report all three current. Both logins check the resolved ripgrep launcher, run it, and verify the command, output and exit code through OSC 133. The script uses the existing Windows download cache and does not require any live SSH credentials in CI.
+
+Add `-CheckWorkspace` to test four more SSH logins. The first two open a single tab through the Windows UI and CLI with its startup command skipped. The third skips all workspace commands on direct launch. The fourth restores the same workspace normally. The script checks that a fixed `printf` marker appears only on the normal restore and verifies that all four shells start in `/tmp`.
