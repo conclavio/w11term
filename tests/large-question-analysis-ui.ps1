@@ -29,7 +29,15 @@ try {
     $review = Wait-Until 'the approval counts the large question separately from the short sample' {
         $labels = Get-NativeTextLabels
         if ($labels -ccontains "$inputBytes original input$dot$questionBytes questions and attachments$($dot)0 previous replies") {
-            $labels -clike '* bytes of message text * context * instructions'
+            # WinUI can expose the same TextBlock twice during layout. Pass
+            # one exact label to Rust and wait out any conflicting readings.
+            $counts = @($labels -clike '* bytes of message text * context * instructions')
+            if ($counts.Length -gt 0) {
+                foreach ($count in $counts) {
+                    if ($count -cne $counts[0]) { return }
+                }
+                return $counts[0]
+            }
         }
     }
     [IO.File]::WriteAllText((Join-Path $State 'approved-0'), $review)
