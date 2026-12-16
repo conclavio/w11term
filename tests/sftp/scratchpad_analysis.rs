@@ -1,5 +1,6 @@
 use super::*;
 use crate::{TRIAGE_RESPONSE, fixture_counting_accepts};
+use russh::{ChannelId, server};
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
@@ -8,6 +9,16 @@ use std::sync::{
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "runs reviewed scratchpad commands from live SSH triage and shares both outputs"]
 async fn native_triage_scratchpad_runs_reviewed_commands_and_shares_both_results() {
+    exercise(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "holds three reviewed SSH checks open until all are running on the same connection"]
+async fn native_triage_scratchpad_overlaps_three_reviewed_checks() {
+    exercise(true).await;
+}
+
+async fn exercise(parallel: bool) {
     let transports = Arc::new(AtomicUsize::new(0));
     let (Source::Ssh(ssh), remote, channels, server) =
         fixture_counting_accepts(false, 2, transports.clone()).await
@@ -18,6 +29,9 @@ async fn native_triage_scratchpad_runs_reviewed_commands_and_shares_both_results
     fs::write(peer.join("triage-response"), TRIAGE_RESPONSE).unwrap();
     fs::write(peer.join("keyboard-input.bin"), []).unwrap();
     fs::write(peer.join("scratchpad-exec"), []).unwrap();
+    if parallel {
+        fs::write(peer.join("scratchpad-parallel"), []).unwrap();
+    }
     let state = tempfile::tempdir().unwrap();
     let root = state.path().to_owned();
     fs::write(root.join("peer"), peer.to_str().unwrap()).unwrap();
@@ -27,7 +41,7 @@ async fn native_triage_scratchpad_runs_reviewed_commands_and_shares_both_results
         listener.local_addr().unwrap().port().to_string(),
     )
     .unwrap();
-    let provider = std::thread::spawn(move || serve(listener, &root));
+    let provider = std::thread::spawn(move || serve(listener, &root, parallel));
     drive_mixed_gui("scratchpad-analysis-ui.ps1", &ssh, state.path());
     let listener = provider.join().unwrap();
     assert_eq!(
@@ -35,13 +49,26 @@ async fn native_triage_scratchpad_runs_reviewed_commands_and_shares_both_results
         std::io::ErrorKind::WouldBlock
     );
     assert_eq!(transports.load(Ordering::Relaxed), 1);
-    // Interactive shell, triage, one stopped, two completed, one partially kept
-    // and one explicitly approved repeat. Cancelling a repeat opens no channel.
-    assert_eq!(channels.load(Ordering::Relaxed), 7);
-    assert_eq!(
-        fs::read(peer.join("scratchpad-exec")).unwrap(),
-        b"vmstat 1 5\nuptime -p\ndf -h\nmpstat 1 5\ndf -h\n"
-    );
+    if parallel {
+        // Interactive shell, triage and the three approved commands only.
+        assert_eq!(channels.load(Ordering::Relaxed), 5);
+        let trace = fs::read_to_string(peer.join("scratchpad-exec")).unwrap();
+        let mut commands = trace.lines().collect::<Vec<_>>();
+        commands.sort_unstable();
+        assert_eq!(
+            commands,
+            ["mpstat -P ALL 1 3", "pidstat -u 1 3", "vmstat 1 3"]
+        );
+        assert!(peer.join("scratchpad-overlap").is_file());
+    } else {
+        // Interactive shell, triage, one stopped, two completed, one partially kept
+        // and one explicitly approved repeat. Cancelling a repeat opens no channel.
+        assert_eq!(channels.load(Ordering::Relaxed), 7);
+        assert_eq!(
+            fs::read(peer.join("scratchpad-exec")).unwrap(),
+            b"vmstat 1 5\nuptime -p\ndf -h\nmpstat 1 5\ndf -h\n"
+        );
+    }
     assert!(
         fs::read(peer.join("keyboard-input.bin"))
             .unwrap()
@@ -50,7 +77,60 @@ async fn native_triage_scratchpad_runs_reviewed_commands_and_shares_both_results
     server.abort();
 }
 
-fn serve(listener: TcpListener, root: &Path) -> TcpListener {
+impl crate::Peer {
+    pub(crate) fn parallel_scratchpad_exec(
+        &mut self,
+        c: ChannelId,
+        command: &[u8],
+        s: &mut server::Session,
+    ) -> anyhow::Result<()> {
+        writeln!(
+            fs::OpenOptions::new()
+                .append(true)
+                .open(self.root.join("scratchpad-exec"))?,
+            "{}",
+            std::str::from_utf8(command)?
+        )?;
+        let index = match command {
+            b"vmstat 1 3" => 0,
+            b"mpstat -P ALL 1 3" => 1,
+            b"pidstat -u 1 3" => 2,
+            _ => anyhow::bail!("Unexpected command in the parallel review"),
+        };
+        anyhow::ensure!(self.root.join("parallel-run").is_file());
+        anyhow::ensure!(self.scratchpad_checks[index].is_none());
+        anyhow::ensure!(!self.scratchpad_checks.contains(&Some(c)));
+        self.scratchpad_checks[index] = Some(c);
+        self.keep_after_eof.insert(c);
+        s.channel_success(c)?;
+
+        // Accept stdin EOF but withhold every result until all three distinct
+        // exec channels are open together on this Peer. A serial loop cannot pass.
+        let [Some(first), Some(second), Some(third)] = self.scratchpad_checks else {
+            return Ok(());
+        };
+        for channel in [first, second, third] {
+            anyhow::ensure!(self.keep_after_eof.contains(&channel));
+        }
+        fs::write(self.root.join("scratchpad-overlap"), [])?;
+        for (channel, output, status) in [
+            (third, "process-reading", 0),
+            (second, "core-reading", 7),
+            (first, "memory-reading", 0),
+        ] {
+            s.data(channel, output.as_bytes().to_vec())?;
+            if channel == second {
+                s.extended_data(channel, 1, b"core-warning".to_vec())?;
+            }
+            s.exit_status_request(channel, status)?;
+            s.eof(channel)?;
+            s.close(channel)?;
+        }
+        Ok(())
+    }
+}
+
+fn serve(listener: TcpListener, root: &Path, parallel: bool) -> TcpListener {
     const SUGGESTIONS: &str = concat!(
         "~~~bash\nuptime\n~~~\n\n",
         "~~~bash\ndf -h\n~~~\n\n",
@@ -62,6 +142,7 @@ fn serve(listener: TcpListener, root: &Path) -> TcpListener {
     listener.set_nonblocking(true).unwrap();
     for (index, answer) in [suggestions.as_str(), "Combined results reviewed"]
         .iter()
+        .take(if parallel { 1 } else { 2 })
         .enumerate()
     {
         let deadline = std::time::Instant::now() + Duration::from_secs(180);

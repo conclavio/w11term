@@ -10,7 +10,7 @@ $trace = Join-Path $peer 'scratchpad-exec'
 $include = 'Include scratchpad results'
 $send = 'Send reviewed request'
 
-function Open-RunReview([int]$Index, [string]$Expected) {
+function Invoke-SuggestedCheck([int]$Index) {
     $run = Wait-Until 'only the two shell blocks offer Run beside Copy' {
         $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
         $name = [System.Windows.Automation.PropertyCondition]::new(
@@ -22,9 +22,103 @@ function Open-RunReview([int]$Index, [string]$Expected) {
             (Find-Element 'Copy code block 3' $button)) { $runs[$Index] }
     }
     Invoke-Button $run
+}
+
+function Open-RunReview([int]$Index, [string]$Expected) {
+    Invoke-SuggestedCheck $Index
     $null = Wait-Until "review the selected command '$Expected' before execution" {
         (Read-AnalysisField 'Scratchpad command') -ceq $Expected -and
             (Find-Element 'Run on SSH' $button) -and (Find-Element 'Cancel' $button)
+    }
+}
+
+function Wait-ParallelReview([string[]]$Commands, [bool]$Enabled) {
+    $label = "Run $($Commands.Count) together"
+    $null = Wait-Until "'$label' enabled=$Enabled for [$($Commands -join ', ')]" {
+        try {
+            $run = Find-Element $label $button
+            if (!$run -or $run.Current.IsEnabled -ne $Enabled -or (Find-Element 'Run on SSH' $button)) { return }
+            for ($i = 0; $i -lt $Commands.Count; $i++) {
+                $name = if ($i -eq 0) { 'Scratchpad command' } else { "Scratchpad command $($i + 1)" }
+                $field = Find-Element $name $edit
+                $pattern = $null
+                if (!$field -or !$field.TryGetCurrentPattern($value, [ref]$pattern) -or
+                    !$pattern -or $pattern.Current.Value -cne $Commands[$i]) { return }
+            }
+            $true
+        } catch {
+            if (!(Test-RetiredNativeProvider $_)) { throw }
+        }
+    }
+}
+
+function Test-ParallelChecks {
+    Set-Field 'Ask a follow-up' 'Compare all three samples'
+    Click 'New SSH scratchpad check'
+    Set-Field 'Scratchpad command' 'never-run'
+    Click 'Add check'
+    Wait-ParallelReview @('never-run', '') $false
+    Invoke-SuggestedCheck 0
+    Wait-ParallelReview @('never-run', 'uptime') $true
+    Click 'Remove check 2'
+    $null = Wait-Until 'removing the suggested check leaves the original review' {
+        (Find-Element 'Run on SSH' $button) -and !(Find-Element 'Scratchpad command 2' $edit) -and
+            (Read-AnalysisField 'Scratchpad command') -ceq 'never-run'
+    }
+    Invoke-SuggestedCheck 1
+    Wait-ParallelReview @('never-run', 'df -h') $true
+    Click 'Cancel'
+    $null = Wait-Until 'cancelling discards both commands and preserves the question' {
+        !(Find-Element 'Scratchpad command' $edit) -and !(Find-Element 'Scratchpad command 2' $edit) -and
+            (Read-AnalysisField 'Ask a follow-up') -ceq 'Compare all three samples'
+    }
+
+    $checks = @('vmstat 1 3', 'mpstat -P ALL 1 3', 'pidstat -u 1 3')
+    Open-RunReview 0 'uptime'
+    Set-Field 'Scratchpad command' $checks[0]
+    Invoke-SuggestedCheck 1
+    Wait-ParallelReview @($checks[0], 'df -h') $true
+    Set-Field 'Scratchpad command 2' $checks[1]
+    Click 'Add check'
+    Wait-ParallelReview @($checks[0], $checks[1], '') $false
+    Set-Field 'Scratchpad command 3' $checks[2]
+    Wait-ParallelReview $checks $true
+    Set-Field 'Scratchpad command 2' '   '
+    Wait-ParallelReview @($checks[0], '   ', $checks[2]) $false
+    Set-Field 'Scratchpad command 2' $checks[1]
+    Wait-ParallelReview $checks $true
+    if ([IO.File]::ReadAllText($trace)) { throw 'A check reached SSH before group approval' }
+    [IO.File]::WriteAllText((Join-Path $peer 'parallel-run'), '')
+    Click 'Run 3 together'
+    $null = Wait-Until 'three concurrent SSH exec requests on distinct channels' {
+        [IO.File]::Exists((Join-Path $peer 'scratchpad-overlap'))
+    }
+    $null = Wait-Until 'three local results await explicit attachment' {
+        (Find-Element '3 results') -and (Find-Element $include $button) -and
+            !(Find-Element 'Scratchpad results' $edit) -and !(Find-Element $send $button)
+    }
+    # The peer sends the last result first. Check each row, including its
+    # own output, exit status and stderr, before explicitly staging them.
+    $readings = @('memory-reading', 'core-reading', 'process-reading')
+    foreach ($n in 1..3) {
+        $null = Wait-CheckBox "Include scratchpad result $n" On
+        Click "Edit scratchpad result $n"
+        $status = if ($n -eq 2) { 'exit 7' } else { 'exit 0' }
+        $text = Wait-Until "result $n contains its reviewed command, status and output" {
+            $row = Read-AnalysisField "Scratchpad result $n"
+            if ($row.Contains($checks[$n - 1]) -and $row.Contains($status) -and
+                $row.Contains($readings[$n - 1]) -and $row.Contains('core-warning') -eq ($n -eq 2)) { $row }
+        }
+        foreach ($i in 1..3) {
+            if ($text.Contains($readings[$i - 1]) -ne ($i -eq $n)) { throw "Wrong stdout for result $n" }
+        }
+    }
+    Click $include
+    $null = Wait-Until 'the group is staged once in review order without sending' {
+        $text = Read-AnalysisField 'Scratchpad results'
+        $text -like '*memory-reading*core-reading*core-warning*process-reading*' -and
+            [regex]::Matches($text, '(memory|core|process)-reading').Count -eq 3 -and
+            (Read-AnalysisField 'Ask a follow-up') -ceq 'Compare all three samples' -and !(Find-Element $send $button)
     }
 }
 
@@ -112,6 +206,10 @@ try {
     Set-Field 'Question or context (optional)' 'What should I check?'
     Click 'Review OpenRouter request'
     Send-Reviewed 0
+    if ([IO.File]::Exists((Join-Path $peer 'scratchpad-parallel'))) {
+        Test-ParallelChecks
+        return
+    }
 
     Open-RunReview 0 'uptime'
     Click 'Cancel'

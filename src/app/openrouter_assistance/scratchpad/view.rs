@@ -10,40 +10,8 @@ impl State {
         body: View,
         page: &PageState,
     ) -> View {
-        let button = |label: &'static str, enabled: bool, f: Box<dyn Fn() -> Edit>| {
-            Button::new()
-                .is_enabled(enabled)
-                .on_click(ctx.callback(move |_| event(id, f())))
-                .content(label)
-        };
         let bar = if let Some(review) = &self.draft {
-            let check = ReviewedCheck::validate(&review.command);
-            let editor = review.ticket.clone();
-            let run = review.ticket.clone();
-            let command = review.command.clone();
-            let cancel = review.ticket.clone();
-            StackPanel::new().spacing(6.0).children((
-                TextBlock::new().font_weight(FontWeight::SEMI_BOLD)
-                    .text(format!("Run on {} · Separate SSH channel", review.target.label))
-                    .text_wrapping(TextWrapping::Wrap)
-                    .tooltip_with(title_tools::below(review.target.fingerprint.clone())),
-                TextBlock::new().font_size(12.0).text_wrapping(TextWrapping::Wrap)
-                    .text("Review the entire command. It runs in a fresh shell with no input. The limit applies to each stream. Collection stops after 180 seconds."),
-                page.input_limit_control(id, ctx, true),
-                TextBox::new().automation_name("Scratchpad command")
-                    .placeholder_text("Enter a noninteractive shell command")
-                    .accepts_return(true).text_wrapping(TextWrapping::Wrap)
-                    .max_height(112.0)
-                    .text(review.command.replace('\n', "\r"))
-                    .on_text_changed(ctx.callback(move |text| event(id, Edit::Command(editor.clone(), text)))),
-                StackPanel::new().orientation(Orientation::Horizontal).spacing(8.0).children((
-                    button("Cancel", true, Box::new(move || Edit::Cancel(cancel.clone()))),
-                    button("Run on SSH", check.is_ok(), Box::new(move || Edit::Run(run.clone(), command.clone()))),
-                )),
-                if let Err(reason) = check && !review.command.is_empty() {
-                    TextBlock::new().text_wrapping(TextWrapping::Wrap).text(reason.to_string()).into()
-                } else { View::empty() },
-            ))
+            review.view(id, ctx, page)
         } else if let Some(running) = &self.running {
             running.view(id, ctx)
         } else if let Some(notice) = &self.notice {
@@ -87,7 +55,7 @@ impl State {
                         .background(Color::rgb(38, 42, 47))
                         .content(
                             ScrollViewer::new()
-                                .max_height(250.0)
+                                .max_height(if self.draft.is_some() { 290.0 } else { 250.0 })
                                 .content(StackPanel::new().max_width(900.0).children([bar])),
                         )
                 } else {

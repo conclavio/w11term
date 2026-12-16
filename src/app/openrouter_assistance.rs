@@ -201,6 +201,7 @@ pub enum Outcome {
     Usage(openrouter::ledger::Ledger),
     Unrecorded(Reply),
     Check(scratchpad::Completed),
+    Group(Vec<Result<scratchpad::Completed, String>>),
     Startup(startup::Saved),
     Direct(direct::Outcome),
     TerminalOutput(terminal_output::Change),
@@ -2264,14 +2265,19 @@ impl PageState {
         if self.scratchpad.stopping() {
             // The matching worker has released the SSH diagnostic lock. A
             // completed result queued just before Stop must also be discarded.
-            self.scratchpad
-                .fail("Stopped collecting. The remote command may still be running.".into());
+            let notice = if self.scratchpad.running_group() {
+                "Discarded this group. Remote commands may still be running."
+            } else {
+                "Stopped collecting. The remote command may still be running."
+            };
+            self.scratchpad.fail(notice.into());
             return;
         }
         let unrecorded = matches!(result, Ok(Outcome::Unrecorded(_)));
         match result {
             Ok(Outcome::Usage(ledger)) => self.billing.loaded(ledger),
             Ok(Outcome::Check(done)) => self.scratchpad.finish(done),
+            Ok(Outcome::Group(checks)) => self.scratchpad.finish_group(checks),
             Err(error) if self.scratchpad.busy() => self.scratchpad.fail(error),
             Ok(Outcome::Startup(saved)) => self.finish_startup(saved),
             Ok(Outcome::Inserted(target, prepare)) => {

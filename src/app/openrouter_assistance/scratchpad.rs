@@ -10,6 +10,7 @@ mod comparison;
 mod finder;
 mod progress;
 mod results;
+mod review;
 mod search;
 #[cfg(test)]
 mod tests;
@@ -53,7 +54,7 @@ struct Summary {
 struct Draft {
     ticket: Arc<()>,
     target: Destination,
-    command: Arc<str>,
+    commands: Vec<Arc<str>>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -79,8 +80,10 @@ pub enum Edit {
         sequence: u64,
         turns: usize,
     },
-    Command(Arc<()>, String),
-    Run(Arc<()>, Arc<str>),
+    Command(Arc<()>, usize, String),
+    AddCheck(Arc<()>),
+    RemoveCheck(Arc<()>, usize),
+    Run(Arc<()>, Vec<Arc<str>>),
     Cancel(Arc<()>),
     Stop(Arc<()>),
     Keep(Arc<()>),
@@ -194,19 +197,28 @@ impl State {
         });
     }
 
+    fn record(&mut self, done: Completed, keeping: bool) -> Result<String, String> {
+        if done.check.partial && !keeping {
+            return Err("Unrequested partial output discarded.".into());
+        }
+        if self.origin.is_some_and(|old| old != done.source) {
+            return Err("Result from another SSH connection discarded.".into());
+        }
+        let summary = progress::completed(&done.check);
+        self.results.push(&done.command, done.check)?;
+        self.origin = Some(done.source);
+        self.invalidate_results();
+        Ok(summary)
+    }
+
     pub(super) fn finish(&mut self, done: Completed) {
         let keeping = self.keeping();
         self.running = None;
         let partial = done.check.partial;
-        if partial && !keeping {
-            return self.fail("Unrequested partial output discarded.".into());
-        }
-        let summary = progress::completed(&done.check);
-        if let Err(problem) = self.results.push(&done.command, done.check) {
-            return self.fail(problem);
-        }
-        self.origin = Some(done.source);
-        self.invalidate_results();
+        let summary = match self.record(done, keeping) {
+            Ok(summary) => summary,
+            Err(problem) => return self.fail(problem),
+        };
         let n = self.results.entries.len();
         let detail = if partial {
             "Unchecked · The command may still be running."
@@ -220,14 +232,6 @@ impl State {
             ticket: self.results.entries[n - 1].ticket.clone(),
             anchor: Some(ElementRef::new()),
         });
-    }
-
-    fn reviewed(&self, ticket: &Arc<()>, command: &Arc<str>) -> Option<Source> {
-        let draft = self.draft.as_ref()?;
-        (Arc::ptr_eq(ticket, &draft.ticket)
-            && Arc::ptr_eq(command, &draft.command)
-            && ReviewedCheck::validate(command).is_ok())
-        .then_some(draft.target.source)
     }
 }
 
@@ -302,8 +306,8 @@ impl TerminalApp {
         }
         let source = page.check_source();
         if let Some(draft) = &page.scratchpad.draft {
-            if let Edit::Run(ticket, command) = edit {
-                let Some(bound) = page.scratchpad.reviewed(&ticket, &command) else {
+            if let Edit::Run(ticket, commands) = edit {
+                let Some(bound) = page.scratchpad.reviewed(&ticket, &commands) else {
                     return;
                 };
                 let destination = self.check_destination(bound).and_then(|(current, target)| {
@@ -320,45 +324,9 @@ impl TerminalApp {
                     Ok(target) => target,
                     Err(reason) => return page.scratchpad.fail(reason),
                 };
-                page.scratchpad.dismiss();
-                let limit = page.input_limit.bytes();
-                let (request, cancel) = page.begin("Running the reviewed SSH check…", true);
-                page.status = None;
-                let (progress, keep) = progress::Running::new(request.clone(), &command);
-                let latest = progress.latest.clone();
-                page.pending.as_mut().unwrap().preview_timer = progress.timer(id, ctx);
-                page.scratchpad.running = Some(progress);
-                run(ctx, id, request, move |stopped| {
-                    let cancel = cancel.unwrap();
-                    let check = target.run_reviewed_check_with_keep(
-                        &command,
-                        limit,
-                        || stopped() || cancel.load(Ordering::Acquire),
-                        |sample| *latest.lock().unwrap() = Some(sample),
-                        keep,
-                    )?;
-                    Ok(Outcome::Check(Completed {
-                        source: bound,
-                        command,
-                        check,
-                    }))
-                });
+                page.run_checks(id, ctx, bound, target, commands);
             } else if let Some(page) = self.openrouter_page(id) {
-                let Some(draft) = page.scratchpad.draft.as_mut() else {
-                    return;
-                };
-                match edit {
-                    Edit::Command(ticket, value) if Arc::ptr_eq(&ticket, &draft.ticket) => {
-                        let value = value.replace("\r\n", "\n").replace('\r', "\n");
-                        if draft.command.as_ref() != value {
-                            draft.command = value.into();
-                        }
-                    }
-                    Edit::Cancel(ticket) if Arc::ptr_eq(&ticket, &draft.ticket) => {
-                        page.scratchpad.dismiss()
-                    }
-                    _ => {}
-                }
+                page.edit_check_review(edit);
             }
             return;
         }
@@ -395,7 +363,7 @@ impl TerminalApp {
                     state.draft = Some(Draft {
                         target,
                         ticket: Arc::new(()),
-                        command,
+                        commands: vec![command],
                     });
                 }
                 Err(reason) => state.fail(reason),

@@ -2,7 +2,7 @@
 use super::super::*;
 use w11term::ssh::ReviewedCheck;
 
-const MAX_CHECKS: usize = 12;
+pub(super) const MAX_CHECKS: usize = 12;
 const COMMAND: &str = "Command · ";
 const SEPARATOR: &str = "\n\n";
 const OMITTED: &str = "\n[Middle of this result omitted]\n";

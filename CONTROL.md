@@ -4900,6 +4900,12 @@ From a live SSH pane or its Linux performance report, open an analysis and ask f
 
 Scratchpad results stay in memory with the analysis. Editing or clearing the scratchpad leaves an already attached copy unchanged. Review the attachment and your question before sending. Only the submitted copy becomes part of the completed conversation and can appear in saved analyses or Open WebUI exports.
 
+**Collect overlapping measurements.** For example, to compare CPU and process activity during the same slowdown, open **Run in scratchpad** on the first suggested check, then use the same icon on another shell block. You can also choose **Add check** and type a command. A selected block fills an empty row first. Remove any unwanted rows with the × beside each command.
+
+Check the destination and every command before choosing **Run 2 together** or **Run 3 together**. Until then nothing runs. A group requires distinct commands and enough space for every result. Each check runs independently on a separate SSH channel with its own shell, output and exit status. Use this for independent readings. Start times can differ slightly, and one command cannot rely on another having finished.
+
+All checks share a 180-second deadline. **Keep results so far** retains completed readings and stops collection for unfinished checks. Partial samples start unchecked. **Discard all** drops this group's results, including any that have finished. Either action can leave remote commands running. A channel failure leaves successful results intact. Results appear in review order, so you can edit, compare and include them individually.
+
 To sample again, choose **View and edit** and the circular arrow on the result. The review opens with the exact command you ran, including any edits you made before approving it. Check the destination and adjust the command as needed. **Run on SSH** collects a new result on the same connection and keeps the earlier sample. **Cancel** discards just the new review. A partial sample can still be running remotely, so check before repeating it.
 
 You can edit the captured output and keep the repeat action. Removing or changing the command in the result permanently removes that action, even if you paste the text back. Use **New SSH scratchpad check** to start a fresh review instead.

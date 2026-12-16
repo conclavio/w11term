@@ -24,6 +24,8 @@ struct Peer {
     wire: Option<tokio::sync::mpsc::UnboundedSender<in_band_resize::Wire>>,
     keep_after_eof: HashSet<ChannelId>,
     #[cfg(feature = "ui-smoke")]
+    scratchpad_checks: [Option<ChannelId>; 3],
+    #[cfg(feature = "ui-smoke")]
     withheld_session_open: Option<server::ChannelOpenHandle>,
     root: PathBuf,
     opens: Arc<AtomicUsize>,
@@ -3727,6 +3729,9 @@ impl server::Handler for Peer {
         }
         #[cfg(feature = "ui-smoke")]
         if self.root.join("scratchpad-exec").is_file() {
+            if self.root.join("scratchpad-parallel").is_file() {
+                return self.parallel_scratchpad_exec(c, command, s);
+            }
             let (approval, output, status) = match command {
                 b"vmstat 1 5" => ("sample-run", "vmstat-private\x1b[0m", 0),
                 b"mpstat 1 5" => ("partial-run", "mpstat-private\x1b[0m", 0),
@@ -5033,6 +5038,8 @@ async fn fixture_with_wire(
                 wire: wire.clone(),
                 channels: HashMap::new(),
                 keep_after_eof: HashSet::new(),
+                #[cfg(feature = "ui-smoke")]
+                scratchpad_checks: [None; 3],
                 #[cfg(feature = "ui-smoke")]
                 withheld_session_open: None,
                 root: root_path.clone(),

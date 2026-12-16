@@ -235,26 +235,143 @@ fn run_requires_the_current_confirmation_command_and_capture_limit() {
                 label: "test".into(),
                 fingerprint: "fixture".into(),
             },
-            command: original.clone(),
+            commands: vec![original.clone()],
         }),
         ..Default::default()
     };
-    assert_eq!(state.reviewed(&ticket, &original), Some(SOURCE));
-    assert_eq!(state.reviewed(&Arc::new(()), &original), None);
+    assert_eq!(
+        state.reviewed(&ticket, std::slice::from_ref(&original)),
+        Some(SOURCE)
+    );
+    assert_eq!(
+        state.reviewed(&Arc::new(()), std::slice::from_ref(&original)),
+        None
+    );
     let edited: Arc<str> = "uptime -p\n  df -h".into();
-    state.draft.as_mut().unwrap().command = edited.clone();
-    assert_eq!(state.reviewed(&ticket, &original), None);
-    assert_eq!(state.reviewed(&ticket, &Arc::from(edited.as_ref())), None);
-    assert_eq!(state.reviewed(&ticket, &edited), Some(SOURCE));
+    state.draft.as_mut().unwrap().commands[0] = edited.clone();
+    assert_eq!(
+        state.reviewed(&ticket, std::slice::from_ref(&original)),
+        None
+    );
+    assert_eq!(state.reviewed(&ticket, &[Arc::from(edited.as_ref())]), None);
+    assert_eq!(
+        state.reviewed(&ticket, std::slice::from_ref(&edited)),
+        Some(SOURCE)
+    );
     state.changed_limit();
-    assert_eq!(state.reviewed(&ticket, &edited), None);
+    assert_eq!(state.reviewed(&ticket, std::slice::from_ref(&edited)), None);
     let fresh = state.draft.as_ref().unwrap().ticket.clone();
-    assert_eq!(state.reviewed(&fresh, &edited), Some(SOURCE));
+    assert_eq!(
+        state.reviewed(&fresh, std::slice::from_ref(&edited)),
+        Some(SOURCE)
+    );
     let hidden: Arc<str> = "uptime\n\u{200b}df".into();
-    state.draft.as_mut().unwrap().command = hidden.clone();
-    assert_eq!(state.reviewed(&fresh, &hidden), None);
+    state.draft.as_mut().unwrap().commands[0] = hidden.clone();
+    assert_eq!(state.reviewed(&fresh, std::slice::from_ref(&hidden)), None);
     state.dismiss();
-    assert_eq!(state.reviewed(&fresh, &edited), None);
+    assert_eq!(state.reviewed(&fresh, std::slice::from_ref(&edited)), None);
+}
+
+#[test]
+fn group_run_requires_the_exact_order_and_current_review_of_every_command() {
+    let mut page = page();
+    let start = Arc::new(());
+    let first = Arc::<str>::from("vmstat 1 3");
+    page.scratchpad.draft = Some(Draft {
+        ticket: start.clone(),
+        target: Destination {
+            source: SOURCE,
+            tab: 1,
+            group: 2,
+            label: "sample".into(),
+            fingerprint: "fp".into(),
+        },
+        commands: vec![first.clone()],
+    });
+    let snapshot = |page: &PageState| {
+        let draft = page.scratchpad.draft.as_ref().unwrap();
+        (draft.ticket.clone(), draft.commands.clone())
+    };
+    page.edit_check_review(Edit::AddCheck(start.clone()));
+    let (next, blank) = snapshot(&page);
+    assert!(page.scratchpad.reviewed(&start, &[first]).is_none());
+    assert!(page.scratchpad.reviewed(&next, &blank).is_none());
+    for invalid in ["vmstat 1 3", " \n", "pidstat\u{202e}"] {
+        page.edit_check_review(Edit::Command(next.clone(), 1, invalid.into()));
+        assert!(
+            page.scratchpad
+                .reviewed(&next, &snapshot(&page).1)
+                .is_none()
+        );
+    }
+    page.edit_check_review(Edit::Command(next.clone(), 1, "mpstat 1 3".into()));
+    let (_, pair) = snapshot(&page);
+    assert_eq!(page.scratchpad.reviewed(&next, &pair), Some(SOURCE));
+    assert!(page.scratchpad.reviewed(&next, &pair[..1]).is_none());
+    assert!(
+        page.scratchpad
+            .reviewed(&next, &[pair[1].clone(), pair[0].clone()])
+            .is_none()
+    );
+    page.edit_check_review(Edit::Command(next.clone(), 1, "pidstat 1 3".into()));
+    assert!(page.scratchpad.reviewed(&next, &pair).is_none());
+    page.edit_check_review(Edit::AddCheck(next.clone()));
+    let (third, _) = snapshot(&page);
+    page.edit_check_review(Edit::Command(third.clone(), 2, "mpstat 1 3".into()));
+    page.edit_check_review(Edit::AddCheck(third.clone()));
+    let (_, commands) = snapshot(&page);
+    assert_eq!(commands.len(), 3);
+    assert_eq!(page.scratchpad.reviewed(&third, &commands), Some(SOURCE));
+    page.scratchpad.origin = Some((SOURCE.0, SOURCE.1 + 1));
+    assert_eq!(page.scratchpad.reviewed(&third, &commands), None);
+    page.scratchpad.origin = None;
+    for _ in 0..10 {
+        capture(&mut page, SOURCE, "prior");
+    }
+    assert_eq!(page.scratchpad.reviewed(&third, &commands), None);
+    page.edit_check_review(Edit::RemoveCheck(third.clone(), 1));
+    page.edit_check_review(Edit::Command(third.clone(), 1, "retired".into()));
+    let (current, pair) = snapshot(&page);
+    assert!(Arc::ptr_eq(&pair[1], &commands[2]));
+    assert_eq!(page.scratchpad.reviewed(&current, &pair), Some(SOURCE));
+    page.edit_check_review(Edit::Cancel(current.clone()));
+    assert!(page.scratchpad.reviewed(&current, &pair).is_none());
+}
+
+#[test]
+fn one_failed_channel_does_not_replace_or_reorder_the_successful_results() {
+    let mut page = page();
+    capture(&mut page, SOURCE, "prior");
+    let done = |command: &str, exit_status| {
+        Ok(Completed {
+            command: command.into(),
+            source: SOURCE,
+            check: ReviewedCheck {
+                stdout: format!("from {command}"),
+                stderr: String::new(),
+                exit_status: Some(exit_status),
+                stdout_truncated: false,
+                stderr_truncated: false,
+                partial: false,
+            },
+        })
+    };
+    page.scratchpad.finish_group(vec![
+        done("one", 0),
+        Err("closed\u{202e}channel".into()),
+        done("three", 7),
+    ]);
+    let entries = &page.scratchpad.results.entries;
+    assert_eq!(entries.len(), 3);
+    assert!(entries[0].text.contains("prior"));
+    assert!(entries[1].text.contains("from one"));
+    assert!(entries[2].text.contains("from three") && entries[2].text.contains("exit 7"));
+    let notice = page.scratchpad.notice.as_ref().unwrap();
+    assert!(notice.message.contains("Check 2 · No result"));
+    assert!(notice.message.contains("Check 3 · Result 3"));
+    assert!(!notice.message.contains('\u{202e}'));
+    assert!(Arc::ptr_eq(&notice.ticket, &entries[1].ticket));
+    assert!(page.attachment.is_none() && page.review.is_none());
 }
 
 #[test]
