@@ -12,6 +12,8 @@ w11term tracks completed analysis requests on this Windows account. Every follow
 
 Amounts are stored in billionths of a US dollar. OpenRouter decimals are rounded once to that precision. Invalid amounts, overflow and positive values that would round to zero remain unpriced.
 
+An unusable token count leaves the completed answer available. Each incoming counter accepts a nonnegative integer up to 4,294,967,295. Device totals use 64-bit counters. If a stream revises the input or output count, w11term drops the earlier total and uses the new total or derives it from the updated counts. A valid OpenRouter charge remains available even when an individual token count is unusable. Direct OpenAI estimates require valid input, output and cache information.
+
 ## Conversation and device totals
 
 The latest reply shows input and output tokens when available. If the provider omits the total, w11term adds those two counts. Cached tokens are part of the input and count only once. After a follow-up, **Current conversation** shows token totals even when the service supplies no prices. A reply without counts is marked separately from a reported zero.

@@ -40,18 +40,58 @@ pub(super) fn provider(server: Option<&webui::Server>) -> Provider {
 // currency or amount directly. The raw JSON decimal avoids a trip through f64.
 #[derive(Default, Deserialize)]
 pub(super) struct WireUsage {
-    prompt_tokens: Option<u64>,
-    completion_tokens: Option<u64>,
-    total_tokens: Option<u64>,
+    prompt_tokens: Option<Counter>,
+    completion_tokens: Option<Counter>,
+    total_tokens: Option<Counter>,
     #[serde(default, deserialize_with = "prompt_details")]
     prompt_tokens_details: PromptDetails,
     cost: Option<Box<RawValue>>,
 }
 
+// A missing field leaves a previous SSE count in place. An explicit malformed
+// value replaces it so we never estimate a stale partial answer. Use a
+// per-response bound well above the request and response limits, leaving
+// the full u64 range for device totals.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Counter(Option<u32>);
+
+impl<'de> Deserialize<'de> for Counter {
+    fn deserialize<D: serde::Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
+        let raw = <&RawValue>::deserialize(input)?;
+        Ok(Self(raw.get().parse().ok()))
+    }
+}
+
+fn count(field: Option<Counter>) -> Option<u64> {
+    field?.0.map(u64::from)
+}
+
+// Ignore incompatible optional metadata without rejecting completed text.
+// Keep a usage-only frame recognizable to the stream decoder.
+pub(super) fn wire_usage<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<Option<WireUsage>, D::Error> {
+    let raw = Option::<&RawValue>::deserialize(input)?;
+    Ok(raw.map(|raw| {
+        if raw.get().starts_with('{')
+            && let Ok(usage) = serde_json::from_str(raw.get())
+        {
+            return usage;
+        }
+        WireUsage {
+            prompt_tokens_details: PromptDetails {
+                invalid: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }))
+}
+
 #[derive(Default, Deserialize)]
 struct PromptDetails {
-    cached_tokens: Option<u64>,
-    cache_write_tokens: Option<u64>,
+    cached_tokens: Option<u32>,
+    cache_write_tokens: Option<u32>,
     #[serde(skip)]
     invalid: bool,
 }
@@ -62,10 +102,15 @@ fn prompt_details<'de, D: serde::Deserializer<'de>>(input: D) -> Result<PromptDe
     let Some(raw) = Option::<&RawValue>::deserialize(input)? else {
         return Ok(PromptDetails::default());
     };
-    Ok(serde_json::from_str(raw.get()).unwrap_or(PromptDetails {
+    if raw.get().starts_with('{')
+        && let Ok(details) = serde_json::from_str(raw.get())
+    {
+        return Ok(details);
+    }
+    Ok(PromptDetails {
         invalid: true,
         ..PromptDetails::default()
-    }))
+    })
 }
 
 pub(super) fn nonstandard<'de, D: serde::Deserializer<'de>>(input: D) -> Result<bool, D::Error> {
@@ -76,8 +121,25 @@ impl WireUsage {
     // SSE usage events are cumulative snapshots. A later event can supply only
     // the final cost or token total, and a repeated snapshot must not add to it.
     pub(super) fn merge(&mut self, next: Self) {
+        // A revised input or output count supersedes a previously reported
+        // total. Retain the total on frames that update only cost or cache.
+        let changed = |old, new| matches!((old, new), (Some(a), Some(b)) if a != b);
+        if changed(self.prompt_tokens, next.prompt_tokens)
+            || changed(self.completion_tokens, next.completion_tokens)
+        {
+            self.total_tokens = None;
+        }
         self.prompt_tokens = next.prompt_tokens.or(self.prompt_tokens);
         self.completion_tokens = next.completion_tokens.or(self.completion_tokens);
+        // A provider can send just a partial total before the first breakdown.
+        // Do not carry that total forward if the later parts already exceed it.
+        if count(self.total_tokens).is_some_and(|old| {
+            count(self.prompt_tokens).unwrap_or_default()
+                + count(self.completion_tokens).unwrap_or_default()
+                > old
+        }) {
+            self.total_tokens = None;
+        }
         self.total_tokens = next.total_tokens.or(self.total_tokens);
         let details = next.prompt_tokens_details;
         let old = &mut self.prompt_tokens_details;
@@ -98,11 +160,17 @@ pub(super) fn finalize(
 ) -> Option<Usage> {
     let raw = usage?;
     let details = raw.prompt_tokens_details;
+    let prompt_tokens = count(raw.prompt_tokens);
+    let cached = details.cached_tokens.map(u64::from);
+    let writes = u64::from(details.cache_write_tokens.unwrap_or_default());
+    let invalid_cache = prompt_tokens
+        .or(count(raw.total_tokens))
+        .is_some_and(|input| cached.unwrap_or_default() + writes > input);
     let mut result = Usage {
-        prompt_tokens: raw.prompt_tokens,
-        completion_tokens: raw.completion_tokens,
-        total_tokens: raw.total_tokens,
-        cached_tokens: details.cached_tokens,
+        prompt_tokens,
+        completion_tokens: count(raw.completion_tokens),
+        total_tokens: count(raw.total_tokens),
+        cached_tokens: cached.filter(|_| !invalid_cache && !details.invalid),
         provider: Some(provider),
         cost_usd_nanos: None,
     };
@@ -110,8 +178,8 @@ pub(super) fn finalize(
         // https://openrouter.ai/docs/guides/guides/usage-accounting
         // Account charge, not the upstream vendor's inference cost.
         Provider::OpenRouter => raw.cost.as_deref().and_then(|cost| nanos(cost.get())),
-        Provider::OpenAI if !nonstandard && !details.invalid => {
-            model.and_then(|id| estimate(id, &result, details.cache_write_tokens.unwrap_or(0)))
+        Provider::OpenAI if !nonstandard && !details.invalid && !invalid_cache => {
+            model.and_then(|id| estimate(id, &result, writes))
         }
         _ => None,
     };
@@ -235,6 +303,52 @@ mod tests {
     }
 
     #[test]
+    fn invalid_usage_metadata_does_not_discard_text_or_independent_charges() {
+        for invalid in [
+            r#""12""#,
+            "false",
+            "-1",
+            "0.5",
+            "{}",
+            "18446744073709551615",
+        ] {
+            let wire = format!(
+                r#"{{"prompt_tokens":{invalid},"completion_tokens":4,"total_tokens":16,"cost":0.003}}"#
+            );
+            let router = json(Provider::OpenRouter, &wire);
+            assert_eq!(router.prompt_tokens, None);
+            assert_eq!(router.completion_tokens, Some(4));
+            assert_eq!(router.tokens(), Some(16));
+            assert_eq!(router.cost_usd_nanos, Some(3_000_000));
+            assert_eq!(json(Provider::OpenAI, &wire).cost_usd_nanos, None);
+        }
+        let other = json(
+            Provider::Compatible,
+            r#"{"total_tokens":18446744073709551615,"prompt_tokens":3,"completion_tokens":4}"#,
+        );
+        assert_eq!(other.tokens(), Some(7));
+        for value in [
+            r#""unknown""#,
+            "true",
+            "[12,4,16,null,1]",
+            r#"{"total_tokens":4,"total_tokens":8}"#,
+        ] {
+            let usage = json(Provider::OpenAI, value);
+            assert_eq!(usage.tokens(), None);
+            assert_eq!(usage.cost_usd_nanos, None);
+        }
+        for cached in [13, u64::MAX] {
+            let wire = format!(
+                r#"{{"prompt_tokens":12,"completion_tokens":2,"prompt_tokens_details":{{"cached_tokens":{cached}}}}}"#
+            );
+            let usage = json(Provider::OpenAI, &wire);
+            assert_eq!(usage.cached_tokens, None);
+            assert_eq!(usage.tokens(), Some(14));
+            assert_eq!(usage.cost_usd_nanos, None);
+        }
+    }
+
+    #[test]
     fn router_takes_the_account_charge_even_when_it_is_zero() {
         for (raw, expected) in [
             ("0", Some(0)),
@@ -328,6 +442,7 @@ mod tests {
         for wire in [
             r#"{"total_tokens":100}"#,
             r#"{"prompt_tokens":12,"completion_tokens":7,"prompt_tokens_details":"unknown"}"#,
+            r#"{"prompt_tokens":12,"completion_tokens":7,"prompt_tokens_details":[4,0]}"#,
             r#"{"prompt_tokens":12,"completion_tokens":7,"prompt_tokens_details":{"cached_tokens":13}}"#,
             r#"{"prompt_tokens":18446744073709551615,"completion_tokens":7}"#,
         ] {

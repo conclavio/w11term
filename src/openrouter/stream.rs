@@ -26,6 +26,7 @@ pub(super) struct Response {
 struct Chunk {
     #[serde(default, deserialize_with = "super::reply_model")]
     model: Option<String>,
+    #[serde(default, deserialize_with = "cost::wire_usage")]
     usage: Option<cost::WireUsage>,
     #[serde(
         default,
@@ -280,6 +281,39 @@ data: {{"choices":[{{"delta":{{"content":""}},"finish_reason":"length"}}],"usage
         assert!(!reply.truncated);
         let reply = read(br#" {"choices":[{"message":{"content":"complete"}}]}"#).unwrap();
         assert_eq!(reply.text, "complete");
+    }
+
+    #[test]
+    fn partial_stream_total_cannot_be_smaller_than_later_input_and_output() {
+        let partial = r#"{"choices":[],"usage":{"total_tokens":3}}"#;
+        let complete =
+            r#"{"choices":[],"usage":{"prompt_tokens":12,"completion_tokens":5,"cost":0.001}}"#;
+        let wire = format!("{START}data: {partial}\n\n{STOP}data: {complete}\n\n{DONE}");
+        let usage = read(wire.as_bytes()).unwrap().usage.unwrap();
+        assert_eq!(usage.tokens(), Some(17));
+        assert_eq!(usage.cost_usd_nanos, Some(1_000_000));
+    }
+
+    #[test]
+    fn revised_stream_counts_retire_stale_totals_and_keep_completed_text() {
+        let first = r#"{"model":"gpt-4.1","choices":[],"usage":{"prompt_tokens":12,"completion_tokens":2,"total_tokens":14}}"#;
+        for (update, total, cost) in [
+            (r#"{"completion_tokens":5}"#, Some(17), Some(64_000)),
+            (r#"{"completion_tokens":-1}"#, None, None),
+            (r#"{"completion_tokens":null}"#, Some(14), Some(40_000)),
+            (r#""unknown""#, Some(14), None),
+        ] {
+            let wire = format!(
+                "{START}data: {first}\n\n{STOP}data: {{\"choices\":[],\"usage\":{update}}}\n\n{DONE}"
+            );
+            let mut response = Response::default();
+            response.push(wire.as_bytes(), &mut |_| {}).unwrap();
+            let answer = response.finish(Provider::OpenAI).unwrap();
+            assert_eq!(answer.text, "Hello");
+            let usage = answer.usage.unwrap();
+            assert_eq!(usage.tokens(), total, "{update}");
+            assert_eq!(usage.cost_usd_nanos, cost, "{update}");
+        }
     }
 
     #[test]

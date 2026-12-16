@@ -1027,6 +1027,7 @@ fn parse_reply(bytes: &[u8], provider: ledger::Provider) -> Result<Reply> {
     struct Response {
         #[serde(default, deserialize_with = "reply_model")]
         model: Option<String>,
+        #[serde(default, deserialize_with = "cost::wire_usage")]
         usage: Option<cost::WireUsage>,
         #[serde(
             default,
