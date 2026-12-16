@@ -141,7 +141,7 @@ function Save-Comparison([string]$Action, [string]$DialogTitle, [string]$Path, [
     $save = Wait-OwnedDialog $DialogTitle
     $null = Wait-Until "enter the filename for '$Action'" {
         [FixtureDialog]::SetCommonDialogFilename($save, $Path) -or
-            [FixtureDialog]::SetFilename($save, $Path, $Suggested)
+            [FixtureDialog]::SetTimestampedFilename($save, $Path, $Suggested)
     }
     $null = Wait-Until "confirm '$Action'" { [FixtureDialog]::ClickButton($save, 1) }
     $null = Wait-Until "'$Action' writes its output" { [IO.File]::Exists($Path) }
@@ -307,7 +307,7 @@ try {
     $save = Wait-OwnedDialog 'Save Docker usage snapshot'
     $null = Wait-Until 'enter the output path for the selected sample' {
         [FixtureDialog]::SetCommonDialogFilename($save, $sampleFile) -or
-            [FixtureDialog]::SetFilename($save, $sampleFile, 'docker-usage.json')
+            [FixtureDialog]::SetTimestampedFilename($save, $sampleFile, 'docker-usage.json')
     }
     $null = Wait-Until 'confirm the selected sample export' { [FixtureDialog]::ClickButton($save, 1) }
     $null = Wait-Until 'the selected sample was exported' { [IO.File]::Exists($sampleFile) }
@@ -439,7 +439,7 @@ try {
     $save = Wait-OwnedDialog 'Save Docker budget report'
     $null = Wait-Until 'enter the budget output filename' {
         [FixtureDialog]::SetCommonDialogFilename($save, $budgetFile) -or
-            [FixtureDialog]::SetFilename($save, $budgetFile, 'docker-usage-budget.json')
+            [FixtureDialog]::SetTimestampedFilename($save, $budgetFile, 'docker-usage-budget.json')
     }
     $null = Wait-Until 'confirm the Docker budget report save' { [FixtureDialog]::ClickButton($save, 1) }
     $null = Wait-Until 'the budget report was saved' { [IO.File]::Exists($budgetFile) }
@@ -554,7 +554,7 @@ try {
     $save = Wait-OwnedDialog 'Save Docker recording comparison'
     $null = Wait-Until 'enter the recording comparison output filename' {
         [FixtureDialog]::SetCommonDialogFilename($save, $pairOutput) -or
-            [FixtureDialog]::SetFilename($save, $pairOutput, 'docker-recording-comparison.json')
+            [FixtureDialog]::SetTimestampedFilename($save, $pairOutput, 'docker-recording-comparison.json')
     }
     $null = Wait-Until 'confirm the recording comparison save' { [FixtureDialog]::ClickButton($save, 1) }
     $null = Wait-Until 'the recording comparison was saved' { [IO.File]::Exists($pairOutput) }
@@ -569,7 +569,7 @@ try {
     $save = Wait-OwnedDialog 'Save reopenable Docker recording comparison'
     $null = Wait-Until 'enter the portable recording comparison filename' {
         [FixtureDialog]::SetCommonDialogFilename($save, $pairArchive) -or
-            [FixtureDialog]::SetFilename($save, $pairArchive, 'docker-recording-comparison-archive.json')
+            [FixtureDialog]::SetTimestampedFilename($save, $pairArchive, 'docker-recording-comparison-archive.json')
     }
     $null = Wait-Until 'confirm the portable recording comparison save' { [FixtureDialog]::ClickButton($save, 1) }
     $null = Wait-Until 'the portable recording comparison was saved' { [IO.File]::Exists($pairArchive) }
@@ -611,7 +611,7 @@ try {
     $save = Wait-OwnedDialog 'Save Docker usage recording'
     $null = Wait-Until 'enter the extracted After recording filename' {
         [FixtureDialog]::SetCommonDialogFilename($save, $savedAfterPath) -or
-            [FixtureDialog]::SetFilename($save, $savedAfterPath, 'docker-usage-recording.json')
+            [FixtureDialog]::SetTimestampedFilename($save, $savedAfterPath, 'docker-usage-recording.json')
     }
     $null = Wait-Until 'confirm the extracted recording save' { [FixtureDialog]::ClickButton($save, 1) }
     $null = Wait-Until 'the extracted After recording is saved' { [IO.File]::Exists($savedAfterPath) }
@@ -694,7 +694,7 @@ try {
     $save = Wait-OwnedDialog 'Save Docker regression verdict'
     $null = Wait-Until 'enter the regression verdict filename' {
         [FixtureDialog]::SetCommonDialogFilename($save, $regressionOutput) -or
-            [FixtureDialog]::SetFilename($save, $regressionOutput, 'docker-recording-regression.json')
+            [FixtureDialog]::SetTimestampedFilename($save, $regressionOutput, 'docker-recording-regression.json')
     }
     $null = Wait-Until 'confirm the regression verdict save' { [FixtureDialog]::ClickButton($save, 1) }
     $null = Wait-Until 'the regression verdict was saved' { [IO.File]::Exists($regressionOutput) }

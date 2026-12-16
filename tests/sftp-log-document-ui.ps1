@@ -83,7 +83,7 @@ function Find-LogExportStatus {
 
 function Save-LogTo([IntPtr]$Dialog, [string]$Path, [string]$Kind, [string]$Suggested) {
     $null = Wait-Until 'choose the log export destination' {
-        [FixtureDialog]::SetFilename($Dialog, $Path, $Suggested)
+        [FixtureDialog]::SetTimestampedFilename($Dialog, $Path, $Suggested)
     }
     $null = Wait-Until 'accept the log export destination' { [FixtureDialog]::ClickButton($Dialog, 1) }
     $notice = @{ Text = '' }

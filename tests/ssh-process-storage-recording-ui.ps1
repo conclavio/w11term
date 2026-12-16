@@ -141,7 +141,7 @@ try {
     $dialog = Wait-OwnedDialog 'Save process storage I/O comparison'
     $null = Wait-Until 'enter the comparison archive path' {
         [FixtureDialog]::SetCommonDialogFilename($dialog, $archive) -or
-            [FixtureDialog]::SetFilename($dialog, $archive, 'process-storage-comparison.json')
+            [FixtureDialog]::SetTimestampedFilename($dialog, $archive, 'process-storage-comparison.json')
     }
     $null = Wait-Until 'save the comparison archive' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'the comparison archive is written' { [IO.File]::Exists($archive) }
@@ -157,7 +157,7 @@ try {
     $dialog = Wait-OwnedDialog 'Save process storage I/O history'
     $null = Wait-Until 'enter the process recording path' {
         [FixtureDialog]::SetCommonDialogFilename($dialog, $file) -or
-            [FixtureDialog]::SetFilename($dialog, $file, 'ssh-process-storage-42.json')
+            [FixtureDialog]::SetTimestampedFilename($dialog, $file, 'ssh-process-storage-42.json')
     }
     $null = Wait-Until 'save the process recording' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'the recording file is written' { [IO.File]::Exists($file) }

@@ -2353,6 +2353,8 @@ The benchmark measures **only VT parsing and scrollback**. It excludes snapshot 
 
 ## Controls
 
+When you save a capture, recording, report or other generated export, w11term suggests a filename with the Windows computer’s local date and time. For example, at 3:07 PM on December 16, 2026, the suggestions include `syscall-trace-261216_1507.strace`, `packet-capture-261216_1507.pcap` and `linux-triage-261216_1507.json`. If the name already exists in the selected local folder, the picker tries `-2`, `-3` and so on before the extension. You can still type any filename. Downloads keep their original names, and a capture’s companion report keeps the capture filename followed by `.json`.
+
 Open **Tab menu → Clipboard** for **Paste**, **Paste raw**, **Copy selection**, and **Select all terminal text**. Press **Ctrl+Shift+A** to select the focused pane’s retained text, including lines above the viewport. Press **Ctrl+Shift+C** to copy it as plain text, or **Esc** to cancel. Selecting leaves the clipboard untouched even when copy-on-select is on. In a full-screen application using the alternate screen, the selection covers that application’s text. For output larger than the 1 MiB clipboard limit, use **Pane layout → Save scrollback as text…**.
 
 Use **Copy pane as image** or **Save pane image…** under **Pane layout** or in the command palette. Both capture the current terminal grid, including graphics and any scrollback currently in view. Copy places a bitmap on the Windows clipboard and Save writes a PNG. The capture excludes selection highlights and surrounding window controls.

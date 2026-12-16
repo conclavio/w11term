@@ -270,7 +270,7 @@ try {
     $dialog = Wait-OwnedDialog 'Save fleet budget verdict'
     $null = Wait-Until 'enter the fleet verdict destination' {
         [FixtureDialog]::SetCommonDialogFilename($dialog, $nativeVerdict) -or
-            [FixtureDialog]::SetFilename($dialog, $nativeVerdict, 'fleet-budget-verdict.json')
+            [FixtureDialog]::SetTimestampedFilename($dialog, $nativeVerdict, 'fleet-budget-verdict.json')
     }
     $null = Wait-Until 'save the fleet verdict' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'the verdict file is published' { [IO.File]::Exists($nativeVerdict) }

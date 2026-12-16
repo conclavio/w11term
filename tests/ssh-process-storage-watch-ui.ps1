@@ -125,7 +125,7 @@ try {
     $dialog = Wait-OwnedDialog 'Save process storage I/O history'
     $null = Wait-Until 'enter the storage history destination' {
         [FixtureDialog]::SetCommonDialogFilename($dialog, $reportFile) -or
-            [FixtureDialog]::SetFilename($dialog, $reportFile, 'ssh-process-storage-42.json')
+            [FixtureDialog]::SetTimestampedFilename($dialog, $reportFile, 'ssh-process-storage-42.json')
     }
     $null = Wait-Until 'save the history' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'the history file is published' { [IO.File]::Exists($reportFile) }

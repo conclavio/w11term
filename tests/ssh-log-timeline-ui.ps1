@@ -49,7 +49,7 @@ function Save-TimelineReport([string]$Path, [string]$Choice) {
     $dialog = Wait-OwnedDialog 'Save SSH log timeline'
     $null = Wait-Until 'enter the timeline destination' {
         [FixtureDialog]::SetCommonDialogFilename($dialog, $Path) -or
-            [FixtureDialog]::SetFilename($dialog, $Path, 'ssh-log-timeline.w11timeline')
+            [FixtureDialog]::SetTimestampedFilename($dialog, $Path, 'ssh-log-timeline.w11timeline')
     }
     $null = Wait-Until 'accept the timeline destination' { [FixtureDialog]::ClickButton($dialog, 1) }
 }
@@ -59,7 +59,7 @@ function Save-TimelineMarkdown([string]$Stem, [string]$Choice) {
     $picker = Wait-OwnedDialog 'Export SSH log timeline as Markdown'
     $null = Wait-Until 'enter the Markdown destination' {
         [FixtureDialog]::SetCommonDialogFilename($picker, $Stem) -or
-            [FixtureDialog]::SetFilename($picker, $Stem, 'ssh-log-timeline.md')
+            [FixtureDialog]::SetTimestampedFilename($picker, $Stem, 'ssh-log-timeline.md')
     }
     $null = Wait-Until 'save the timeline Markdown' { [FixtureDialog]::ClickButton($picker, 1) }
     $path = "$Stem.md"
@@ -159,7 +159,7 @@ try {
         $comparisonStem = Join-Path $State 'source comparison handoff'
         $null = Wait-Until 'enter the comparison Markdown destination' {
             [FixtureDialog]::SetCommonDialogFilename($dialog, $comparisonStem) -or
-                [FixtureDialog]::SetFilename($dialog, $comparisonStem, 'ssh-log-source-comparison.md')
+                [FixtureDialog]::SetTimestampedFilename($dialog, $comparisonStem, 'ssh-log-source-comparison.md')
         }
         $null = Wait-Until 'save the already-computed source comparison' { [FixtureDialog]::ClickButton($dialog, 1) }
         $markdown = Wait-Until 'the comparison handoff is written after the source moved' {
@@ -212,7 +212,7 @@ try {
         }
         $null = Wait-Until 'enter the portable timeline destination' {
             [FixtureDialog]::SetCommonDialogFilename($saveBundle, $Stem) -or
-                [FixtureDialog]::SetFilename($saveBundle, $Stem, 'ssh-log-timeline.w11timelinebundle')
+                [FixtureDialog]::SetTimestampedFilename($saveBundle, $Stem, 'ssh-log-timeline.w11timelinebundle')
         }
         $null = Wait-Until 'save the portable timeline' { [FixtureDialog]::ClickButton($saveBundle, 1) }
     }
@@ -643,7 +643,7 @@ try {
     $bookmarkTimeline = Join-Path $State 'incident bookmarks.w11timeline'
     $null = Wait-Until 'enter the bookmark timeline destination' {
         [FixtureDialog]::SetCommonDialogFilename($save, $bookmarkTimeline) -or
-            [FixtureDialog]::SetFilename($save, $bookmarkTimeline, 'ssh-log-timeline.w11timeline')
+            [FixtureDialog]::SetTimestampedFilename($save, $bookmarkTimeline, 'ssh-log-timeline.w11timeline')
     }
     $null = Wait-Until 'save the bookmark timeline' { [FixtureDialog]::ClickButton($save, 1) }
     $null = Wait-Until 'the built timeline opens with timed and untimestamped bookmarks' {

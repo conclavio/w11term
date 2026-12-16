@@ -68,7 +68,7 @@ try {
     $dialog = Wait-OwnedDialog 'Save process storage I/O budget report'
     $null = Wait-Until 'enter the budget report path' {
         [FixtureDialog]::SetCommonDialogFilename($dialog, $guiReport) -or
-            [FixtureDialog]::SetFilename($dialog, $guiReport, 'process-storage-budget-check.json')
+            [FixtureDialog]::SetTimestampedFilename($dialog, $guiReport, 'process-storage-budget-check.json')
     }
     $null = Wait-Until 'confirm the budget report path' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'the budget report is written and the result is still visible' {
@@ -105,7 +105,7 @@ try {
     $dialog = Wait-OwnedDialog 'Save process storage I/O comparison'
     $null = Wait-Until 'enter the portable pair path' {
         [FixtureDialog]::SetCommonDialogFilename($dialog, $archive) -or
-            [FixtureDialog]::SetFilename($dialog, $archive, 'process-storage-comparison.json')
+            [FixtureDialog]::SetTimestampedFilename($dialog, $archive, 'process-storage-comparison.json')
     }
     $null = Wait-Until 'save the two loaded histories' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'the comparison archive is written' { [IO.File]::Exists($archive) }

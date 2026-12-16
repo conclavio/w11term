@@ -150,7 +150,7 @@ try {
     Show-KernelCheck
     Click 'Save report'
     $save = Wait-Until 'owned triage save dialog' { Find-OwnedDialog 'Save Linux triage report' }
-    $null = Wait-Until 'name the local triage report' { [FixtureDialog]::SetFilename($save, $report, 'linux-triage.json') }
+    $null = Wait-Until 'name the local triage report' { [FixtureDialog]::SetTimestampedFilename($save, $report, 'linux-triage.json') }
     $null = Wait-Until 'save through native dialog' { [FixtureDialog]::ClickButton($save, 1) }
     $null = Wait-Until 'saved report published' { (Find-Element 'Saved Linux triage report') -and [IO.File]::Exists($report) }
     $saved = [IO.File]::ReadAllText($report) | ConvertFrom-Json
@@ -215,7 +215,7 @@ try {
     Click ('Export comparison' + [char]0x2026)
     $save = Wait-Until 'owned comparison export dialog' { Find-OwnedDialog 'Save Linux triage comparison' }
     $null = Wait-Until 'enter the triage comparison export path' {
-        [FixtureDialog]::SetFilename($save, $comparisonReport, 'linux-triage-comparison.txt')
+        [FixtureDialog]::SetTimestampedFilename($save, $comparisonReport, 'linux-triage-comparison.txt')
     }
     $null = Wait-Until 'save the comparison as text' { [FixtureDialog]::ClickButton($save, 1) }
     $null = Wait-Until 'triage comparison export published' { [IO.File]::Exists($comparisonReport) }
@@ -453,7 +453,7 @@ try {
     Click ('Save bundle' + [char]0x2026)
     $save = Wait-Until 'owned Linux triage bundle dialog' { Find-OwnedDialog 'Save Linux triage bundle' }
     $null = Wait-Until 'enter the triage bundle path' {
-        [FixtureDialog]::SetFilename($save, $bundlePath, 'linux-triage-comparison.w11triage') -or
+        [FixtureDialog]::SetTimestampedFilename($save, $bundlePath, 'linux-triage-comparison.w11triage') -or
             [FixtureDialog]::SetCommonDialogFilename($save, $bundlePath)
     }
     $null = Wait-Until 'save the triage bundle' { [FixtureDialog]::ClickButton($save, 1) }

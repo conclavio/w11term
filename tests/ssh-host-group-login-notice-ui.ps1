@@ -33,6 +33,7 @@ function Check-LoginReportExport([string]$Expected) {
     $destination = Join-Path $State 'verified-logins.txt'
     Click-Button $save
     $dialog = Wait-Until 'owned login report dialog' { Find-OwnedDialog $title }
+    Set-ExportFixtureName $dialog 'ssh-login-results-2.txt'
     $null = Wait-Until 'cancel login report export' { [FixtureDialog]::ClickButton($dialog, 2) }
     $null = Wait-Until 'the canceled dialog has closed' { !(Find-OwnedDialog $title) }
     if ([IO.File]::Exists((Join-Path $State 'ssh-login-results-2.txt'))) { throw 'Cancel saved a login report' }
@@ -40,7 +41,7 @@ function Check-LoginReportExport([string]$Expected) {
     Click-Button $save
     $dialog = Wait-Until 'reopened login report dialog' { Find-OwnedDialog $title }
     $null = Wait-Until 'enter the login report destination' {
-        [FixtureDialog]::SetFilename($dialog, $destination, 'ssh-login-results-2.txt')
+        [FixtureDialog]::SetTimestampedFilename($dialog, $destination, 'ssh-login-results-2.txt')
     }
     $null = Wait-Until 'accept the login report destination' { [FixtureDialog]::ClickButton($dialog, 1) }
     $utf8 = [Text.UTF8Encoding]::new($false, $true)

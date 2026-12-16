@@ -681,7 +681,7 @@ try {
     Click-Health $saveTrace
     $dialog = Wait-OwnedDialog 'Save syscall trace'
     $destination = Join-Path $State 'Health worker.strace'
-    $null = Wait-Until 'enter the trace output path' { [FixtureDialog]::SetFilename($dialog, $destination, 'syscall-trace.strace') }
+    $null = Wait-Until 'enter the trace output path' { [FixtureDialog]::SetTimestampedFilename($dialog, $destination, 'syscall-trace.strace') }
     $null = Wait-Until 'confirm the trace output path' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'the viewer takes ownership of the approved job' {
         (Test-Path -LiteralPath (Join-Path $fixture 'syscall-started')) -and

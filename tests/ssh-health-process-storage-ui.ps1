@@ -77,7 +77,7 @@ try {
     $dialog = Wait-OwnedDialog 'Save SSH Health snapshot'
     $null = Wait-Until 'enter the storage snapshot destination' {
         [FixtureDialog]::SetCommonDialogFilename($dialog, $panelPath) -or
-            [FixtureDialog]::SetFilename($dialog, $panelPath, 'ssh-health.json')
+            [FixtureDialog]::SetTimestampedFilename($dialog, $panelPath, 'ssh-health.json')
     }
     $null = Wait-Until 'save the storage snapshot' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'the live storage evidence was published' { [IO.File]::Exists($panelPath) }

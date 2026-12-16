@@ -116,6 +116,7 @@ try {
     }
     Invoke-Button $save
     $dialog = Wait-Until 'owned history save dialog' { Find-OwnedDialog 'Save command history results as JSON' }
+    Set-ExportFixtureName $dialog 'w11term-command-history.json'
     $null = Wait-Until 'publish the filtered history file' { [FixtureDialog]::ClickButton($dialog, 1) }
     $path = Join-Path $State 'w11term-command-history.json'
     $null = Wait-Until 'saved history file' { [IO.File]::Exists($path) }

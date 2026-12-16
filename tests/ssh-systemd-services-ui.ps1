@@ -67,7 +67,7 @@ function Save-FixtureJournal([string]$Path) {
     $dialog = Wait-OwnedDialog 'Save SSH log snapshot'
     $null = Wait-Until 'choose the filtered journal snapshot path' {
         [FixtureDialog]::SetCommonDialogFilename($dialog, $Path) -or
-            [FixtureDialog]::SetFilename($dialog, $Path, 'ssh-log-snapshot.txt')
+            [FixtureDialog]::SetTimestampedFilename($dialog, $Path, 'ssh-log-snapshot.txt')
     }
     $null = Wait-Until 'save the filtered snapshot' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'the filtered snapshot was written' { [IO.File]::Exists($Path) }
@@ -582,7 +582,7 @@ try {
     $dialog = Wait-OwnedDialog 'Save SSH log comparison'
     $null = Wait-Until 'choose the service run comparison archive path' {
         [FixtureDialog]::SetCommonDialogFilename($dialog, $archive) -or
-            [FixtureDialog]::SetFilename($dialog, $archive, 'ssh-log-comparison.w11log')
+            [FixtureDialog]::SetTimestampedFilename($dialog, $archive, 'ssh-log-comparison.w11log')
     }
     $null = Wait-Until 'save the service run comparison archive' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'the service run comparison archive is written' { [IO.File]::Exists($archive) }

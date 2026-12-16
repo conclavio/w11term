@@ -87,7 +87,7 @@ function Save-HandleReport([string]$Kind, [string]$Name = "$Kind.json", [switch]
     $path = Join-Path $State $Name
     $null = Wait-Until "enter the $Kind destination" {
         [FixtureDialog]::SetCommonDialogFilename($dialog, $path) -or
-            [FixtureDialog]::SetFilename($dialog, $path, "ssh-handles-$Kind-42.json")
+            [FixtureDialog]::SetTimestampedFilename($dialog, $path, "ssh-handles-$Kind-42.json")
     }
     $null = Wait-Until "save the $Kind" { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until "the $Kind file was committed" { [IO.File]::Exists($path) }
@@ -100,7 +100,7 @@ function Save-MemoryReport([string]$Path, [scriptblock]$WhileOpen = {}) {
     & $WhileOpen
     $null = Wait-Until 'enter the process memory report filename' {
         [FixtureDialog]::SetCommonDialogFilename($dialog, $Path) -or
-            [FixtureDialog]::SetFilename($dialog, $Path, 'ssh-process-memory-42.json')
+            [FixtureDialog]::SetTimestampedFilename($dialog, $Path, 'ssh-process-memory-42.json')
     }
     $null = Wait-Until 'save the process memory report' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'process memory report was committed' { [IO.File]::Exists($Path) }
@@ -114,7 +114,7 @@ function Assert-MemoryHistoryMarkdown([string]$Archive, [string]$Before, [string
     $dialog = Wait-OwnedDialog 'Export SSH process memory history comparison as Markdown'
     $null = Wait-Until 'name the Markdown export without an extension' {
         [FixtureDialog]::SetCommonDialogFilename($dialog, $stem) -or
-            [FixtureDialog]::SetFilename($dialog, $stem, 'ssh-process-memory-history-comparison.md')
+            [FixtureDialog]::SetTimestampedFilename($dialog, $stem, 'ssh-process-memory-history-comparison.md')
     }
     $null = Wait-Until 'export the Markdown comparison' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'the Markdown export has the default extension' { [IO.File]::Exists($guiFile) }
@@ -234,7 +234,7 @@ function Compare-LiveMemoryRecording([string]$RecordingPath) {
     $dialog = Wait-OwnedDialog 'Save SSH process memory history comparison'
     $null = Wait-Until 'name the live memory comparison archive' {
         [FixtureDialog]::SetCommonDialogFilename($dialog, $archive) -or
-            [FixtureDialog]::SetFilename($dialog, $archive, 'ssh-process-memory-history-comparison.json')
+            [FixtureDialog]::SetTimestampedFilename($dialog, $archive, 'ssh-process-memory-history-comparison.json')
     }
     $null = Wait-Until 'save the live memory comparison archive' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'the live memory comparison archive was written' { [IO.File]::Exists($archive) }
@@ -388,7 +388,7 @@ function Test-LiveMemoryRecording([uint64]$Pane, [string]$Path) {
     $dialog = Wait-OwnedDialog 'Save SSH process memory history'
     $null = Wait-Until 'enter the process memory recording filename' {
         [FixtureDialog]::SetCommonDialogFilename($dialog, $Path) -or
-            [FixtureDialog]::SetFilename($dialog, $Path, 'ssh-process-memory-history-42.json')
+            [FixtureDialog]::SetTimestampedFilename($dialog, $Path, 'ssh-process-memory-history-42.json')
     }
     $null = Wait-Until 'save the process memory recording' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'the process memory recording was committed' { [IO.File]::Exists($Path) }
@@ -458,7 +458,7 @@ function Test-MemoryHistoryBudgets([string]$Archive, [uint64]$WindowId) {
     $budgetDialog = Wait-OwnedDialog 'Save SSH process memory budget report'
     $null = Wait-Until 'choose the memory budget report path' {
         [FixtureDialog]::SetCommonDialogFilename($budgetDialog, $guiBudget) -or
-            [FixtureDialog]::SetFilename($budgetDialog, $guiBudget, 'ssh-process-memory-history-budget.json')
+            [FixtureDialog]::SetTimestampedFilename($budgetDialog, $guiBudget, 'ssh-process-memory-history-budget.json')
     }
     $null = Wait-Until 'save the memory budget report' { [FixtureDialog]::ClickButton($budgetDialog, 1) }
     $null = Wait-Until 'the memory budget report was written' { [IO.File]::Exists($guiBudget) }
@@ -1416,7 +1416,7 @@ try {
     $memoryArchive = Join-Path $State 'archived-memory.json'
     $null = Wait-Until 'enter the memory comparison archive filename' {
         [FixtureDialog]::SetCommonDialogFilename($archiveDialog, $memoryArchive) -or
-            [FixtureDialog]::SetFilename($archiveDialog, $memoryArchive, 'ssh-process-memory-comparison.json')
+            [FixtureDialog]::SetTimestampedFilename($archiveDialog, $memoryArchive, 'ssh-process-memory-comparison.json')
     }
     $null = Wait-Until 'save the process memory comparison archive' { [FixtureDialog]::ClickButton($archiveDialog, 1) }
     $null = Wait-Until 'memory comparison archive was committed' { [IO.File]::Exists($memoryArchive) }
@@ -1571,7 +1571,7 @@ try {
     $historyArchiveDialog = Wait-OwnedDialog 'Save SSH process memory history comparison'
     $null = Wait-Until 'choose the history comparison archive path' {
         [FixtureDialog]::SetCommonDialogFilename($historyArchiveDialog, $historyArchive) -or
-            [FixtureDialog]::SetFilename($historyArchiveDialog, $historyArchive, 'ssh-process-memory-history-comparison.json')
+            [FixtureDialog]::SetTimestampedFilename($historyArchiveDialog, $historyArchive, 'ssh-process-memory-history-comparison.json')
     }
     $null = Wait-Until 'save the history comparison archive' { [FixtureDialog]::ClickButton($historyArchiveDialog, 1) }
     $null = Wait-Until 'the portable history comparison exists' { [IO.File]::Exists($historyArchive) }

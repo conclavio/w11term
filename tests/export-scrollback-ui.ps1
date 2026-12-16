@@ -53,7 +53,7 @@ function Open-Export([switch]$Menu, [string]$ActionLabel = $label, [string]$Titl
 function Set-Filename($Dialog, [string]$Path, [string]$Suggestion = 'terminal.txt') {
     $handle = [IntPtr]::new($Dialog.Current.NativeWindowHandle)
     $null = Wait-Until 'editable suggested filename' {
-        [FixtureDialog]::SetFilename($handle, $Path, $Suggestion)
+        [FixtureDialog]::SetTimestampedFilename($handle, $Path, $Suggestion)
     }
 }
 function Click-DialogButton($Dialog, [string]$Id) {
@@ -143,6 +143,24 @@ try {
     Set-Filename $dialog $new
     Click-DialogButton $dialog '1'
     Wait-Saved $new
+
+    # Preoccupy the current minute on either side of a minute rollover. Save
+    # without typing anything and verify the suggested sibling is actually used.
+    $now = [DateTime]::Now
+    foreach ($minute in 0, 1) {
+        $stamp = $now.AddMinutes($minute).ToString('yyMMdd_HHmm', [cultureinfo]::InvariantCulture)
+        [IO.File]::WriteAllText((Join-Path $State "terminal-$stamp.txt"), 'keep this export')
+    }
+    $dialog = Open-Export
+    $handle = [IntPtr]::new($dialog.Current.NativeWindowHandle)
+    $automatic = Wait-Until 'the first unused timestamped scrollback filename' {
+        $leaf = [FixtureDialog]::TimestampedFilename($handle, 'terminal.txt')
+        if ($leaf -cmatch '-2\.txt$') { $leaf }
+    }
+    Click-DialogButton $dialog '1'
+    Wait-Saved (Join-Path $State $automatic)
+    $original = Join-Path $State ($automatic -replace '-2\.txt$', '.txt')
+    if ([IO.File]::ReadAllText($original) -cne 'keep this export') { throw 'Earlier export was replaced' }
 
     $dialog = Open-Export
     Set-Filename $dialog (Join-Path $State 'cancel.txt')

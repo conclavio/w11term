@@ -111,7 +111,7 @@ try {
     $bookmarkReport = Join-Path $State $bookmarkReportName
     $null = Wait-Until 'choose the bookmarked excerpts report name' {
         [FixtureDialog]::SetCommonDialogFilename($dialog, $bookmarkReportName) -or
-            [FixtureDialog]::SetFilename($dialog, $bookmarkReportName, 'ssh-log-bookmarks.md')
+            [FixtureDialog]::SetTimestampedFilename($dialog, $bookmarkReportName, 'ssh-log-bookmarks.md')
     }
     $null = Wait-Until 'save the bookmarked excerpts report' { [FixtureDialog]::ClickButton($dialog, 1) }
     try {
@@ -146,7 +146,7 @@ try {
     $sharePath = Join-Path $State $shareName
     $null = Wait-Until 'choose the portable bookmark file name' {
         [FixtureDialog]::SetCommonDialogFilename($dialog, $shareName) -or
-            [FixtureDialog]::SetFilename($dialog, $shareName, 'ssh-log-bookmarks.w11bookmarks')
+            [FixtureDialog]::SetTimestampedFilename($dialog, $shareName, 'ssh-log-bookmarks.w11bookmarks')
     }
     $null = Wait-Until 'save the portable bookmark file' { [FixtureDialog]::ClickButton($dialog, 1) }
     $sharedText = Wait-Until 'the bookmark file is published' {
@@ -226,7 +226,7 @@ try {
     $excerpt = Join-Path $State 'archived-matches.txt'
     $null = Wait-Until 'choose the match report path' {
         [FixtureDialog]::SetCommonDialogFilename($dialog, $excerpt) -or
-            [FixtureDialog]::SetFilename($dialog, $excerpt, 'ssh-log-matches.txt')
+            [FixtureDialog]::SetTimestampedFilename($dialog, $excerpt, 'ssh-log-matches.txt')
     }
     $null = Wait-Until 'save the match report' { [FixtureDialog]::ClickButton($dialog, 1) }
     $report = Wait-Until 'the match report is written' {
@@ -248,7 +248,7 @@ try {
     $contextPath = Join-Path $State 'archived-context.txt'
     $null = Wait-Until 'choose the context report path' {
         [FixtureDialog]::SetCommonDialogFilename($dialog, $contextPath) -or
-            [FixtureDialog]::SetFilename($dialog, $contextPath, 'ssh-log-context.txt')
+            [FixtureDialog]::SetTimestampedFilename($dialog, $contextPath, 'ssh-log-context.txt')
     }
     $null = Wait-Until 'save the context report' { [FixtureDialog]::ClickButton($dialog, 1) }
     $report = Wait-Until 'the context report is written' {

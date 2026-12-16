@@ -98,6 +98,7 @@ try {
     }
     Click "Save check report$ellipsis"
     $save = Wait-OwnedDialog 'Save SSH group Health check report'
+    Set-ExportFixtureName $save 'ssh-group-health-check.json'
     $null = Wait-Until 'save the offline check report' { [FixtureDialog]::ClickButton($save, 1) }
     $output = Join-Path $State 'ssh-group-health-check.json'
     $result = Wait-Until 'the full offline check report is available' {

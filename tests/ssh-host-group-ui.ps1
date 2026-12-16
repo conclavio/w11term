@@ -359,7 +359,7 @@ try {
     $dialog = Wait-Until 'reopen the recording destination for the alert' { Find-OwnedDialog 'Record SSH group output' }
     $firstAlertRecording = Join-Path $env:W11TERM_EXPORT_SMOKE_DIR 'first-alert-run.txt'
     $null = Wait-Until 'set the destination for the recorded alert' {
-        [FixtureDialog]::SetFilename($dialog, $firstAlertRecording, 'ssh-group-output-1.txt')
+        [FixtureDialog]::SetTimestampedFilename($dialog, $firstAlertRecording, 'ssh-group-output-1.txt')
     }
     $null = Wait-Until 'approve the recording destination and send' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'the first output of the quick run triggers its pre-armed alert' {
@@ -449,13 +449,16 @@ try {
     $logFile = Join-Path $env:W11TERM_EXPORT_SMOKE_DIR 'live-both.txt'
     Click $recordOutput
     $dialog = Wait-Until 'owned live output save dialog' { Find-OwnedDialog 'Record SSH group output' }
+    $null = Wait-Until 'choose an output recording name before cancel' {
+        [FixtureDialog]::SetTimestampedFilename($dialog, $logFile, 'ssh-group-output-2.txt')
+    }
     $null = Wait-Until 'cancel the output recording' { [FixtureDialog]::ClickButton($dialog, 2) }
     $null = Wait-Until 'recording dialog closes after cancel' { !(Find-OwnedDialog 'Record SSH group output') }
     if ([IO.File]::Exists($logFile)) { throw 'Cancelling created an output recording' }
     Click $recordOutput
     $dialog = Wait-Until 'owned output recording dialog reopens' { Find-OwnedDialog 'Record SSH group output' }
     $null = Wait-Until 'enter the exact output recording destination' {
-        [FixtureDialog]::SetFilename($dialog, $logFile, 'ssh-group-output-2.txt')
+        [FixtureDialog]::SetTimestampedFilename($dialog, $logFile, 'ssh-group-output-2.txt')
     }
     $null = Wait-Until 'accept the output recording file' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'output recording picker is dismissed after Save' { !(Find-OwnedDialog 'Record SSH group output') }
@@ -587,6 +590,7 @@ try {
     $excerptPath = Join-Path $env:W11TERM_EXPORT_SMOKE_DIR 'ssh-group-output-excerpt-2.txt'
     Click ('Save shown output' + [char]0x2026)
     $dialog = Wait-Until 'owned shown output save dialog' { Find-OwnedDialog 'Save shown SSH group output' }
+    Set-ExportFixtureName $dialog ([IO.Path]::GetFileName($excerptPath))
     $null = Wait-Until 'save the shown output' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'the saved excerpt matches the clipboard' {
         [IO.File]::Exists($excerptPath) -and
@@ -616,7 +620,7 @@ try {
     Click ('Save shown output' + [char]0x2026)
     $dialog = Wait-Until 'owned timeline save dialog' { Find-OwnedDialog 'Save shown SSH group output' }
     $null = Wait-Until 'enter the timeline file name' {
-        [FixtureDialog]::SetFilename($dialog, $timelinePath, 'ssh-group-output-excerpt-2.txt')
+        [FixtureDialog]::SetTimestampedFilename($dialog, $timelinePath, 'ssh-group-output-excerpt-2.txt')
     }
     $null = Wait-Until 'save the timeline' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'the saved timeline matches the clipboard' {
@@ -744,11 +748,13 @@ try {
     $null = Wait-Until 'the address count is confirmed' { Find-Element 'Copied 1 SSH address' }
     Click $saveHostList
     $dialog = Wait-Until 'owned host list save dialog' { Find-OwnedDialog 'Save SSH host list' }
+    Set-ExportFixtureName $dialog ([IO.Path]::GetFileName($hostListDestination))
     $null = Wait-Until 'cancel the host list export' { [FixtureDialog]::ClickButton($dialog, 2) }
     $null = Wait-Until 'host list dialog closes after cancel' { !(Find-OwnedDialog 'Save SSH host list') }
     if ([IO.File]::Exists($hostListDestination)) { throw 'Cancelling published a host list' }
     Click $saveHostList
     $dialog = Wait-Until 'host list save dialog reopens' { Find-OwnedDialog 'Save SSH host list' }
+    Set-ExportFixtureName $dialog ([IO.Path]::GetFileName($hostListDestination))
     $null = Wait-Until 'save the portable host list' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'the saved list contains the same portable address' {
         [IO.File]::Exists($hostListDestination) -and
@@ -775,11 +781,13 @@ try {
     $destination = Join-Path $env:W11TERM_EXPORT_SMOKE_DIR 'ssh-group-submission-3.txt'
     Invoke-RunAction $saveResults
     $dialog = Wait-Until 'owned group results save dialog' { Find-OwnedDialog 'Save SSH group results as text' }
+    Set-ExportFixtureName $dialog ([IO.Path]::GetFileName($destination))
     $null = Wait-Until 'cancel the group results export' { [FixtureDialog]::ClickButton($dialog, 2) }
     $null = Wait-Until 'group results dialog closes after cancel' { !(Find-OwnedDialog 'Save SSH group results as text') }
     if ([IO.File]::Exists($destination)) { throw 'Cancelling the save published a report' }
     Invoke-RunAction $saveResults
     $dialog = Wait-Until 'owned group results save dialog reopens' { Find-OwnedDialog 'Save SSH group results as text' }
+    Set-ExportFixtureName $dialog ([IO.Path]::GetFileName($destination))
     $null = Wait-Until 'save the group results report' { [FixtureDialog]::ClickButton($dialog, 1) }
     $savedStatus = Wait-Until 'report was saved with its submission name' {
         if ([IO.File]::Exists($destination)) {
@@ -848,6 +856,7 @@ try {
     }
     Click ('Save comparison as JSON' + [char]0x2026)
     $dialog = Wait-Until 'owned group run comparison save dialog' { Find-OwnedDialog 'Save SSH group run comparison as JSON' }
+    Set-ExportFixtureName $dialog 'ssh-group-run-comparison-2-to-3.json'
     $null = Wait-Until 'save the group run comparison JSON' { [FixtureDialog]::ClickButton($dialog, 1) }
     $comparisonPath = Join-Path $env:W11TERM_EXPORT_SMOKE_DIR 'ssh-group-run-comparison-2-to-3.json'
     $null = Wait-Until 'the group run comparison JSON is published' { [IO.File]::Exists($comparisonPath) }
@@ -884,6 +893,7 @@ try {
     }
     Click ('Save full run differences' + [char]0x2026)
     $dialog = Wait-Until 'owned run differences save dialog' { Find-OwnedDialog 'Save SSH group differences' }
+    Set-ExportFixtureName $dialog "ssh-group-run-diff-2-to-3-pane-$east.txt"
     $null = Wait-Until 'save the cross-run differences' { [FixtureDialog]::ClickButton($dialog, 1) }
     $runDiffPath = Join-Path $env:W11TERM_EXPORT_SMOKE_DIR "ssh-group-run-diff-2-to-3-pane-$east.txt"
     $null = Wait-Until 'the export includes the entire later output and both run headers' {
@@ -911,7 +921,7 @@ try {
     Invoke-RunAction ('Save results as JSON' + [char]0x2026)
     $dialog = Wait-Until 'owned group JSON save dialog' { Find-OwnedDialog 'Save SSH group results as JSON' }
     $null = Wait-Until 'enter the JSON destination' {
-        [FixtureDialog]::SetFilename($dialog, $jsonPath, 'ssh-group-submission-3.json')
+        [FixtureDialog]::SetTimestampedFilename($dialog, $jsonPath, 'ssh-group-submission-3.json')
     }
     $null = Wait-Until 'save the group JSON report' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'the JSON report is published' { [IO.File]::Exists($jsonPath) }
@@ -963,6 +973,7 @@ try {
     $null = Wait-Until 'shown results copy is published' { Find-Element 'Copied shown results' }
     Invoke-RunAction ('Save shown results' + [char]0x2026)
     $dialog = Wait-Until 'shown group text Save dialog' { Find-OwnedDialog 'Save SSH group results as text' }
+    Set-ExportFixtureName $dialog 'ssh-group-submission-3-shown.txt'
     $null = Wait-Until 'save the shown group text report' { [FixtureDialog]::ClickButton($dialog, 1) }
     $shownTextPath = Join-Path $env:W11TERM_EXPORT_SMOKE_DIR 'ssh-group-submission-3-shown.txt'
     $null = Wait-Until 'the saved text matches the shown clipboard report' {
@@ -971,6 +982,7 @@ try {
     }
     Invoke-RunAction ('Save shown results as JSON' + [char]0x2026)
     $dialog = Wait-Until 'shown group JSON Save dialog' { Find-OwnedDialog 'Save SSH group results as JSON' }
+    Set-ExportFixtureName $dialog 'ssh-group-submission-3-shown.json'
     $null = Wait-Until 'save the shown group JSON report' { [FixtureDialog]::ClickButton($dialog, 1) }
     $shownJsonPath = Join-Path $env:W11TERM_EXPORT_SMOKE_DIR 'ssh-group-submission-3-shown.json'
     $null = Wait-Until 'the shown JSON report is published' { [IO.File]::Exists($shownJsonPath) }
@@ -1084,6 +1096,7 @@ try {
     }
     Click ('Save full differences' + [char]0x2026)
     $dialog = Wait-Until 'owned output difference save dialog' { Find-OwnedDialog 'Save SSH group differences' }
+    Set-ExportFixtureName $dialog "ssh-group-diff-2-$west-to-$east.txt"
     $null = Wait-Until 'save the full output difference' { [FixtureDialog]::ClickButton($dialog, 1) }
     $diffPath = Join-Path $env:W11TERM_EXPORT_SMOKE_DIR "ssh-group-diff-2-$west-to-$east.txt"
     $null = Wait-Until 'the saved difference preserves the manual reference and changed lines' {
@@ -1134,7 +1147,7 @@ try {
     $dialog = Wait-Until 'picker for the second saved recording' { Find-OwnedDialog 'Record SSH group output' }
     $secondRecording = Join-Path $env:W11TERM_EXPORT_SMOKE_DIR 'live both second.txt'
     $null = Wait-Until 'enter the distinct recording path' {
-        [FixtureDialog]::SetFilename($dialog, $secondRecording, 'ssh-group-output-2.txt')
+        [FixtureDialog]::SetTimestampedFilename($dialog, $secondRecording, 'ssh-group-output-2.txt')
     }
     $null = Wait-Until 'save the second recording' { [FixtureDialog]::ClickButton($dialog, 1) }
     Wait-RecordingStatus 'Recording live output to ' $secondRecording
@@ -1752,7 +1765,7 @@ try {
     Outcome $westName 'Sent to SSH channel'
     $newLogs = @(Get-ChildItem -LiteralPath $env:W11TERM_EXPORT_SMOKE_DIR -Filter 'ssh-group-output-*.txt' |
         Where-Object Name -NotIn $previousLogs.Name)
-    if ($newLogs.Count -ne 1 -or $newLogs[0].Name -notmatch '^ssh-group-output-(\d+)\.txt$') {
+    if ($newLogs.Count -ne 1 -or $newLogs[0].Name -notmatch '^ssh-group-output-(\d+)-[0-9]{6}_[0-9]{4}(?:-[2-9]|-[1-9][0-9]+)?\.txt$') {
         throw 'Expected one new file for the recorded run'
     }
     $burstRunId = [int]$Matches[1]
@@ -1970,7 +1983,7 @@ try {
     $null = Set-DispatchDraft 'never-send-on-collision' 'Send to 2 hosts'
     Invoke-NativeMenuAction 'Send options' $sendRecorded
     $dialog = Wait-Until 'recording file picker for collision' { Find-OwnedDialog 'Record SSH group output' }
-    $null = Wait-Until 'choose the existing capture' { [FixtureDialog]::SetFilename($dialog, $burstPath, $nextName) }
+    $null = Wait-Until 'choose the existing capture' { [FixtureDialog]::SetTimestampedFilename($dialog, $burstPath, $nextName) }
     $null = Wait-Until 'confirm the existing name in the picker' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'exclusive creation reports a collision' {
         $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
@@ -1989,6 +2002,7 @@ try {
     $dialog = Wait-Until 'file picker before a host changes prompt state' { Find-OwnedDialog 'Record SSH group output' }
     Send-Raw $west 'alt'
     $null = Control @('wait-for-text','--pane',"$west",'--timeout','15','alternate-proof')
+    Set-ExportFixtureName $dialog $nextName
     $null = Wait-Until 'approve a path after the target left its prompt' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'changed prompts require another review' {
         Find-Element 'The command, hosts or prompts changed. Review them before sending again.'
@@ -2004,7 +2018,7 @@ try {
     $dialog = Wait-Until 'file picker for a group with an unavailable host' { Find-OwnedDialog 'Record SSH group output' }
     $withheldPath = Join-Path $env:W11TERM_EXPORT_SMOKE_DIR 'withheld.txt'
     $null = Wait-Until 'enter the filename for the partially delivered submission' {
-        [FixtureDialog]::SetFilename($dialog, $withheldPath, $nextName)
+        [FixtureDialog]::SetTimestampedFilename($dialog, $withheldPath, $nextName)
     }
     $null = Wait-Until 'approve the new output path' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'the final submission is shown' { Find-Element "Submitted$($dot)record-one" }
@@ -2090,7 +2104,7 @@ try {
     Invoke-RunAction ('Save results as JSON' + [char]0x2026)
     $dialog = Wait-Until 'owned expected output JSON save dialog' { Find-OwnedDialog 'Save SSH group results as JSON' }
     $null = Wait-Until 'enter the expected output JSON destination' {
-        [FixtureDialog]::SetFilename($dialog, $expectedJson, "ssh-group-submission-$everyHostRun.json")
+        [FixtureDialog]::SetTimestampedFilename($dialog, $expectedJson, "ssh-group-submission-$everyHostRun.json")
     }
     $null = Wait-Until 'save the expected output JSON report' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'the expected output JSON report is published' { [IO.File]::Exists($expectedJson) }

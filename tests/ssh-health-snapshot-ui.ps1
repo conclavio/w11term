@@ -72,7 +72,7 @@ function Save-Json([IntPtr]$Dialog, [string]$Name, [string]$DefaultName = 'ssh-h
     $path = Join-Path $State $Name
     $null = Wait-Until "enter the destination for $Name" {
         [FixtureDialog]::SetCommonDialogFilename($Dialog, $path) -or
-            [FixtureDialog]::SetFilename($Dialog, $path, $DefaultName)
+            [FixtureDialog]::SetTimestampedFilename($Dialog, $path, $DefaultName)
     }
     $null = Wait-Until "accept the destination for $Name" { [FixtureDialog]::ClickButton($Dialog, 1) }
     $null = Wait-Until "$Name was saved" { [IO.File]::Exists($path) }
@@ -498,7 +498,7 @@ try {
     Click-HealthSnapshot ('Export comparison as Markdown' + [char]0x2026)
     $liveExport = Wait-OwnedDialog 'Export SSH Health comparison as Markdown'
     $liveMarkdown = Join-Path $State 'live-comparison.md'
-    $null = Wait-Until 'select the live comparison export location' { [FixtureDialog]::SetFilename($liveExport, $liveMarkdown, 'ssh-health-comparison.md') }
+    $null = Wait-Until 'select the live comparison export location' { [FixtureDialog]::SetTimestampedFilename($liveExport, $liveMarkdown, 'ssh-health-comparison.md') }
     $null = Wait-Until 'accept the live comparison export' { [FixtureDialog]::ClickButton($liveExport, 1) }
     $null = Wait-Until 'the exported report identifies the frozen live After reading' {
         [IO.File]::Exists($liveMarkdown) -and
@@ -850,7 +850,7 @@ try {
     try {
         [IO.File]::WriteAllText($inspectionPath, '{"kind":"changed after opening"}')
         $null = Wait-Until 'choose the interval report path' {
-            [FixtureDialog]::SetFilename($intervalDialog, $intervalMarkdown, 'ssh-health-interval-comparison.md')
+            [FixtureDialog]::SetTimestampedFilename($intervalDialog, $intervalMarkdown, 'ssh-health-interval-comparison.md')
         }
         $null = Wait-Until 'save the interval report' { [FixtureDialog]::ClickButton($intervalDialog, 1) }
         $null = Wait-Until 'the interval report was saved' { [IO.File]::Exists($intervalMarkdown) }
@@ -951,7 +951,7 @@ try {
         $markdownDialog = Wait-OwnedDialog 'Export SSH Health history comparison as Markdown'
         $historyMarkdownPath = Join-Path $State 'history-peak-review.md'
         $null = Wait-Until 'choose the history Markdown path' {
-            [FixtureDialog]::SetFilename($markdownDialog, $historyMarkdownPath, 'ssh-health-history-comparison.md')
+            [FixtureDialog]::SetTimestampedFilename($markdownDialog, $historyMarkdownPath, 'ssh-health-history-comparison.md')
         }
         $null = Wait-Until 'save the history Markdown' { [FixtureDialog]::ClickButton($markdownDialog, 1) }
         $null = Wait-Until 'history Markdown is saved' { [IO.File]::Exists($historyMarkdownPath) }
@@ -1132,12 +1132,13 @@ try {
     $markdownPath = Join-Path $State 'reviewed-health.md'
     Click-HealthSnapshot $exportButton
     $exportDialog = Wait-OwnedDialog $exportTitle
+    $suggested = Get-ExportSuggestion $exportDialog 'ssh-health-comparison.md'
     $null = Wait-Until 'cancel Markdown export' { [FixtureDialog]::ClickButton($exportDialog, 2) }
-    if ([IO.File]::Exists((Join-Path $State 'ssh-health-comparison.md'))) { throw 'Cancelled Markdown export left a report' }
+    if ([IO.File]::Exists((Join-Path $State $suggested))) { throw 'Cancelled Markdown export left a report' }
     Click-HealthSnapshot $exportButton
     $exportDialog = Wait-OwnedDialog $exportTitle
     $null = Wait-Until 'choose the Markdown export path' {
-        [FixtureDialog]::SetFilename($exportDialog, $markdownPath, 'ssh-health-comparison.md')
+        [FixtureDialog]::SetTimestampedFilename($exportDialog, $markdownPath, 'ssh-health-comparison.md')
     }
     $original = [IO.File]::ReadAllBytes($winterFile)
     try {

@@ -1187,8 +1187,7 @@ try {
     $reviewName = 'deployment settings review.md'
     $reviewMarkdown = Join-Path $env:W11TERM_SFTP_PICKER_SMOKE_DIR $reviewName
     $null = Wait-Until 'enter the review name in the Markdown save dialog' {
-        [FixtureDialog]::SetCommonDialogFilename($dialog, $reviewName) -or
-            [FixtureDialog]::SetFilename($dialog, $reviewName, 'deployment-settings-comparison.md')
+        [FixtureDialog]::SetTimestampedFilename($dialog, $reviewName, 'deployment-settings-comparison.md')
     }
     $null = Wait-Until 'save the package comparison Markdown' { [FixtureDialog]::ClickButton($dialog, 1) }
     try {

@@ -177,7 +177,7 @@ try {
     $path = Join-Path $State 'earlier command.txt'
     $suggestion = "pane-$ssh-command-$($captures[2].id).txt"
     $null = Wait-Until 'the suggested file identifies the selected pane and capture' {
-        [FixtureDialog]::SetFilename($dialog, $path, $suggestion)
+        [FixtureDialog]::SetTimestampedFilename($dialog, $path, $suggestion)
     }
     $null = Wait-Until 'save the captured output' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'the output is saved and the same block stays in view' {

@@ -179,7 +179,7 @@ try {
     $dialog = Wait-OwnedDialog 'Save SSH log snapshot'
     $null = Wait-Until 'enter the service journal export path' {
         [FixtureDialog]::SetCommonDialogFilename($dialog, $snapshot) -or
-            [FixtureDialog]::SetFilename($dialog, $snapshot, 'ssh-log-snapshot.txt')
+            [FixtureDialog]::SetTimestampedFilename($dialog, $snapshot, 'ssh-log-snapshot.txt')
     }
     $null = Wait-Until 'save the service journal' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'the service log snapshot retains its captured boot' {

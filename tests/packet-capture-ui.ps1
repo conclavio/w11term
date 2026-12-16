@@ -293,7 +293,7 @@ function Save-CaptureExcerpt([string]$Label, [string]$Path) {
     Click $Label
     $dialog = Wait-Until 'owned capture excerpt save dialog' { Find-OwnedDialog 'Save capture excerpt' }
     $suggestion = 'capture-excerpt' + [IO.Path]::GetExtension($Path)
-    $null = Wait-Until 'enter the capture excerpt path' { [FixtureDialog]::SetFilename($dialog, $Path, $suggestion) }
+    $null = Wait-Until 'enter the capture excerpt path' { [FixtureDialog]::SetTimestampedFilename($dialog, $Path, $suggestion) }
     $null = Wait-Until 'save the capture excerpt' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'the capture excerpt is published' { [IO.File]::Exists($Path) }
 }
@@ -1299,7 +1299,7 @@ try {
     Click ('Save settings' + [char]0x2026)
     $dialog = Wait-Until 'owned packet settings save dialog' { Find-OwnedDialog 'Save packet capture settings' }
     $null = Wait-Until 'enter the settings destination' {
-        [FixtureDialog]::SetFilename($dialog, $settingsFile, 'packet-capture-settings.json')
+        [FixtureDialog]::SetTimestampedFilename($dialog, $settingsFile, 'packet-capture-settings.json')
     }
     $null = Wait-Until 'save packet capture settings' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'the saved capture settings and enabled inputs' {
@@ -1371,7 +1371,7 @@ try {
     Click $saveLabel
     $dialog = Wait-Until 'owned capture save dialog' { Find-OwnedDialog 'Save packet capture' }
     if ([IO.File]::Exists($startMarker)) { throw 'Capture started before a destination was chosen' }
-    $null = Wait-Until 'enter the capture path' { [FixtureDialog]::SetFilename($dialog, $destination, 'packet-capture.pcap') }
+    $null = Wait-Until 'enter the capture path' { [FixtureDialog]::SetTimestampedFilename($dialog, $destination, 'packet-capture.pcap') }
     $null = Wait-Until 'save the capture path' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'tcpdump is running on the reviewed SSH pane' { [IO.File]::Exists($startMarker) }
     $null = Wait-Until 'progress and Stop stay on screen during capture' {
@@ -1570,7 +1570,7 @@ try {
         throw 'The repeated packet capture started before destination approval'
     }
     $null = Wait-Until 'enter the new capture path' {
-        [FixtureDialog]::SetFilename($dialog, $repeated, 'packet-capture.pcap')
+        [FixtureDialog]::SetTimestampedFilename($dialog, $repeated, 'packet-capture.pcap')
     }
     $null = Wait-Until 'save the new capture path' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'the repeated packet capture starts' {
@@ -1664,7 +1664,7 @@ try {
     $suggestedZip = [IO.Path]::GetFileName($sourcePair) + '.zip'
     $sharedArchive = Join-Path $State 'viewer shared pair.zip'
     $null = Wait-Until 'replace the suggested ZIP filename' {
-        [FixtureDialog]::SetFilename($dialog, $sharedArchive, $suggestedZip) -or
+        [FixtureDialog]::SetTimestampedFilename($dialog, $sharedArchive, $suggestedZip) -or
             [FixtureDialog]::SetCommonDialogFilename($dialog, $sharedArchive)
     }
     $null = Wait-Until 'confirm ZIP export' { [FixtureDialog]::ClickButton($dialog, 1) }

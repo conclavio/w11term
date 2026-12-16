@@ -47,7 +47,7 @@ function Save-Journal([string]$Path) {
     $dialog = Wait-OwnedDialog 'Save SSH log snapshot'
     $null = Wait-Until 'choose snapshot path' {
         [FixtureDialog]::SetCommonDialogFilename($dialog, $Path) -or
-            [FixtureDialog]::SetFilename($dialog, $Path, 'ssh-log-snapshot.txt')
+            [FixtureDialog]::SetTimestampedFilename($dialog, $Path, 'ssh-log-snapshot.txt')
     }
     $null = Wait-Until 'save the journal' { [FixtureDialog]::ClickButton($dialog, 1) }
 }

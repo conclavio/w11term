@@ -392,12 +392,14 @@ try {
     $saveAction = 'Save all matching lines' + [char]0x2026
     Invoke-NativeMenuAction 'Find copy options' $saveAction
     $dialog = Wait-OwnedDialog 'Save matching lines'
+    $suggested = Get-ExportSuggestion $dialog "pane-$remote-matches.txt"
     $null = Wait-Until 'cancel matching lines export' { [FixtureDialog]::ClickButton($dialog, 2) }
     Assert-Query (Find-Edit 'Find in scrollback') $regex
     $saved = Join-Path $State "pane-$remote-matches.txt"
-    if (Test-Path -LiteralPath $saved) { throw 'Cancelling the export wrote a file' }
+    if (Test-Path -LiteralPath (Join-Path $State $suggested)) { throw 'Cancelling the export wrote a file' }
     Invoke-NativeMenuAction 'Find copy options' $saveAction
     $dialog = Wait-OwnedDialog 'Save matching lines'
+    Set-ExportFixtureName $dialog ([IO.Path]::GetFileName($saved))
     $null = Wait-Until 'save the SSH matching lines' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'matching lines file is published' { [IO.File]::Exists($saved) }
     if ([IO.File]::ReadAllText($saved) -cne $expectedLines -or

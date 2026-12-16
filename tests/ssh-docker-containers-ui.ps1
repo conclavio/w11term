@@ -412,7 +412,7 @@ function Test-NativeUsageRecording {
         $path = Join-Path $State 'docker-native-usage-recording.json'
         $null = Wait-Until 'enter the recording output filename' {
             [FixtureDialog]::SetCommonDialogFilename($dialog, $path) -or
-                [FixtureDialog]::SetFilename($dialog, $path, 'docker-usage-recording.json')
+                [FixtureDialog]::SetTimestampedFilename($dialog, $path, 'docker-usage-recording.json')
         }
         $null = Wait-Until 'confirm the recording save' { [FixtureDialog]::ClickButton($dialog, 1) }
         $null = Wait-Until 'the recording is written' { [IO.File]::Exists($path) }
@@ -930,7 +930,7 @@ function Test-RecordingTrendEvidence([int]$LocalPane) {
                 $dialog = Wait-OwnedDialog 'Save SSH log comparison'
                 $null = Wait-Until 'enter the Docker peak event archive path' {
                     [FixtureDialog]::SetCommonDialogFilename($dialog, $archive) -or
-                        [FixtureDialog]::SetFilename($dialog, $archive, 'ssh-log-comparison.w11log')
+                        [FixtureDialog]::SetTimestampedFilename($dialog, $archive, 'ssh-log-comparison.w11log')
                 }
                 $null = Wait-Until 'save the Docker peak event archive' { [FixtureDialog]::ClickButton($dialog, 1) }
                 $null = Wait-Until 'the Docker peak comparison was archived' { [IO.File]::Exists($archive) }
@@ -1346,7 +1346,7 @@ try {
     $dialog = Wait-OwnedDialog 'Save SSH log snapshot'
     $null = Wait-Until 'enter the partial Compose log snapshot path' {
         [FixtureDialog]::SetCommonDialogFilename($dialog, $partialComposeLog) -or
-            [FixtureDialog]::SetFilename($dialog, $partialComposeLog, 'ssh-log-snapshot.txt')
+            [FixtureDialog]::SetTimestampedFilename($dialog, $partialComposeLog, 'ssh-log-snapshot.txt')
     }
     $null = Wait-Until 'save the partial Compose log snapshot' {
         [FixtureDialog]::ClickButton($dialog, 1)
@@ -1445,7 +1445,7 @@ try {
     [IO.File]::WriteAllText($rankingMode, 'hold')
     $null = Wait-Until 'the usage snapshot filename is entered' {
         [FixtureDialog]::SetCommonDialogFilename($usageDialog, $usageFile) -or
-            [FixtureDialog]::SetFilename($usageDialog, $usageFile, 'docker-usage.json')
+            [FixtureDialog]::SetTimestampedFilename($usageDialog, $usageFile, 'docker-usage.json')
     }
     $null = Wait-Until 'confirm the usage snapshot save' { [FixtureDialog]::ClickButton($usageDialog, 1) }
     $null = Wait-Until 'the versioned usage snapshot is saved' { [IO.File]::Exists($usageFile) }

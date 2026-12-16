@@ -96,7 +96,7 @@ function Save-CpuSettings([string]$Path) {
     Click-LaunchButton ('Save settings' + [char]0x2026)
     $dialog = Wait-OwnedDialog 'Save CPU capture settings'
     $null = Wait-Until 'choose the CPU settings destination' {
-        [FixtureDialog]::SetFilename($dialog, $Path, 'cpu-capture-settings.json') -or
+        [FixtureDialog]::SetTimestampedFilename($dialog, $Path, 'cpu-capture-settings.json') -or
             [FixtureDialog]::SetCommonDialogFilename($dialog, $Path)
     }
     $null = Wait-Until 'confirm the CPU settings destination' { [FixtureDialog]::ClickButton($dialog, 1) }
@@ -210,7 +210,7 @@ try {
     Click-LaunchButton 'Record CPU profile'
     $dialog = Wait-Until 'owned CPU profile destination dialog' { Find-OwnedDialog 'Save CPU profile' }
     $null = Wait-Until 'enter a destination for folded samples' {
-        [FixtureDialog]::SetFilename($dialog, $folded, 'cpu-profile.folded') -or
+        [FixtureDialog]::SetTimestampedFilename($dialog, $folded, 'cpu-profile.folded') -or
             [FixtureDialog]::SetCommonDialogFilename($dialog, $folded)
     }
     if ([IO.File]::Exists($marker)) { throw 'The workload started before destination confirmation' }
@@ -292,7 +292,7 @@ try {
         throw 'The repeated workload started before destination approval'
     }
     $null = Wait-Until 'enter a new destination for the repeated profile' {
-        [FixtureDialog]::SetFilename($dialog, $repeated, 'cpu-profile.folded') -or
+        [FixtureDialog]::SetTimestampedFilename($dialog, $repeated, 'cpu-profile.folded') -or
             [FixtureDialog]::SetCommonDialogFilename($dialog, $repeated)
     }
     $null = Wait-Until 'confirm the repeated profile destination' { [FixtureDialog]::ClickButton($dialog, 1) }
@@ -372,7 +372,7 @@ try {
     Click-LaunchButton ('Export comparison' + [char]0x2026)
     $dialog = Wait-OwnedDialog 'Save CPU profile comparison'
     $null = Wait-Until 'enter the comparison destination' {
-        [FixtureDialog]::SetFilename($dialog, $comparisonPath, 'cpu-profile-comparison.json')
+        [FixtureDialog]::SetTimestampedFilename($dialog, $comparisonPath, 'cpu-profile-comparison.json')
     }
     $null = Wait-Until 'save the comparison with capture context' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'comparison JSON is published' { [IO.File]::Exists($comparisonPath) }

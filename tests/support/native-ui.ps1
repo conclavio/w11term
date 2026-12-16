@@ -180,6 +180,17 @@ function Find-OwnedDialog([string]$Title) {
     $hwnd = [FixtureDialog]::FindOwnedDialog($app.Id, $window, $Title)
     if ($hwnd -ne [IntPtr]::Zero) { return $hwnd }
 }
+function Get-ExportSuggestion([IntPtr]$Dialog, [string]$Original) {
+    Wait-Until "timestamped suggestion for '$Original'" {
+        [FixtureDialog]::TimestampedFilename($Dialog, $Original)
+    }
+}
+function Set-ExportFixtureName([IntPtr]$Dialog, [string]$Original) {
+    # Keep deterministic fixture paths after checking the timestamped suggestion.
+    $null = Wait-Until "timestamped suggestion for '$Original'" {
+        [FixtureDialog]::SetTimestampedFilename($Dialog, $Original, $Original)
+    }
+}
 function Open-SharedFolderPicker([string]$IdentityLabel) {
     Open-VerifiedPicker ('Add folder' + [char]0x2026) 'Choose a folder to share' {
         Find-Element $IdentityLabel

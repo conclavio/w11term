@@ -746,7 +746,7 @@ try {
     Click ('Export summary comparison' + [char]0x2026)
     $dialog = Wait-OwnedDialog 'Save syscall summary comparison'
     $null = Wait-Until 'choose the summary comparison destination' {
-        [FixtureDialog]::SetFilename($dialog, $summaryExport, 'syscall-summary-comparison.json')
+        [FixtureDialog]::SetTimestampedFilename($dialog, $summaryExport, 'syscall-summary-comparison.json')
     }
     $null = Wait-Until 'confirm summary comparison export' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'summary comparison export completed' {

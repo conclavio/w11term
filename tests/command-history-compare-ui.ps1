@@ -115,6 +115,7 @@ try {
     }
     Click "Save results as JSON$ellipsis"
     $dialog = Wait-Until 'owned history JSON dialog' { Find-OwnedDialog 'Save command history results as JSON' }
+    Set-ExportFixtureName $dialog 'w11term-command-history.json'
     $null = Wait-Until 'publish the ordered history report' { [FixtureDialog]::ClickButton($dialog, 1) }
     $historyPath = Join-Path $State 'w11term-command-history.json'
     $null = Wait-Until 'history report is published' { [IO.File]::Exists($historyPath) }
@@ -179,8 +180,9 @@ try {
     }
     Click "Save full differences$ellipsis"
     $dialog = Wait-Until 'owned command differences save dialog' { Find-OwnedDialog 'Save command output differences' }
-    $null = Wait-Until 'publish the full diff' { [FixtureDialog]::ClickButton($dialog, 1) }
     $path = Join-Path $State "command-diff-$before-$beforeCommand-to-$after-$afterCommand.txt"
+    Set-ExportFixtureName $dialog ([IO.Path]::GetFileName($path))
+    $null = Wait-Until 'publish the full diff' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'published diff file' { [IO.File]::Exists($path) }
     $lines = [IO.File]::ReadAllLines($path)
     if ($lines.Count -ne 4 -or $lines[0] -cne $referenceHeading -or $lines[1] -cne $selectedHeading -or
@@ -190,6 +192,7 @@ try {
 
     Click "Save both command outputs$ellipsis"
     $dialog = Wait-Until 'owned command archive save dialog' { Find-OwnedDialog 'Save both command outputs' }
+    Set-ExportFixtureName $dialog 'command-output.w11diff'
     $null = Wait-Until 'save the complete pair of outputs' { [FixtureDialog]::ClickButton($dialog, 1) }
     $guiPair = Join-Path $State 'command-output.w11diff'
     $null = Wait-Until 'GUI archive is published' { [IO.File]::Exists($guiPair) }

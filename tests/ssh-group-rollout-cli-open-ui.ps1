@@ -260,6 +260,7 @@ try {
     Invoke-Button $save
     $dialog = Wait-OwnedDialog 'Save SSH group Health rollout setup'
     $restored = Join-Path $State 'ssh-group-health-rollout-setup.json'
+    Set-ExportFixtureName $dialog ([IO.Path]::GetFileName($restored))
     $null = Wait-Until 'save the watch baseline and policy as a rollout setup' {
         [FixtureDialog]::ClickButton($dialog, 1)
     }
@@ -493,6 +494,7 @@ try {
     }
     Invoke-RolloutButton "Save host comparison as JSON$ellipsis"
     $dialog = Wait-OwnedDialog 'Save SSH group Health watch host comparison'
+    Set-ExportFixtureName $dialog 'ssh-group-health-watch-host-comparison.json'
     $null = Wait-Until 'save the host history comparison JSON' { [FixtureDialog]::ClickButton($dialog, 1) }
     $hostHistoryJson = Join-Path $State 'ssh-group-health-watch-host-comparison.json'
     $null = Wait-Until 'the host history report is written' { [IO.File]::Exists($hostHistoryJson) }
@@ -584,6 +586,7 @@ try {
     $sharedArchive = Join-Path $State 'shared-policy-comparison.json'
     Invoke-NativeMenuAction 'Export watch comparison' "Save watch comparison$ellipsis"
     $dialog = Wait-OwnedDialog 'Save SSH group Health watch comparison'
+    Set-ExportFixtureName $dialog ([IO.Path]::GetFileName($comparisonArchive))
     $null = Wait-Until 'save the comparison with a shared policy' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'the shared policy comparison archive is written' { [IO.File]::Exists($comparisonArchive) }
     [IO.File]::Move($comparisonArchive, $sharedArchive)
@@ -672,6 +675,7 @@ try {
     Invoke-RolloutButton "Save recheck report$ellipsis" -Scroll
     $dialog = Wait-OwnedDialog 'Save SSH group Health watch recheck'
     $recheckFile = Join-Path $State 'ssh-group-health-watch-recheck.json'
+    Set-ExportFixtureName $dialog ([IO.Path]::GetFileName($recheckFile))
     $null = Wait-Until 'save the native recheck report' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'the native recheck report is written' { [IO.File]::Exists($recheckFile) }
     $recheck = [IO.File]::ReadAllText($recheckFile) | ConvertFrom-Json
@@ -706,6 +710,7 @@ try {
     Invoke-RolloutButton 'Back to watch comparison'
     Invoke-NativeMenuAction 'Export watch comparison' "Save watch comparison$ellipsis"
     $dialog = Wait-OwnedDialog 'Save SSH group Health watch comparison'
+    Set-ExportFixtureName $dialog ([IO.Path]::GetFileName($comparisonArchive))
     $null = Wait-Until 'save the comparison archive' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'the comparison archive is written' { [IO.File]::Exists($comparisonArchive) }
     $comparison = [IO.File]::ReadAllText($comparisonArchive) | ConvertFrom-Json
@@ -724,6 +729,7 @@ try {
     Invoke-RolloutButton "Save watch$ellipsis"
     $dialog = Wait-OwnedDialog 'Save SSH group Health watch'
     $nativeArchive = Join-Path $State 'ssh-group-health-watch.json'
+    Set-ExportFixtureName $dialog ([IO.Path]::GetFileName($nativeArchive))
     $null = Wait-Until 'save the repeated Windows watch' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'the Windows repeat evidence is written' { [IO.File]::Exists($nativeArchive) }
     $native = [IO.File]::ReadAllText($nativeArchive) | ConvertFrom-Json
@@ -867,6 +873,7 @@ try {
     [IO.File]::Move($comparisonArchive, (Join-Path $State 'recorded-policy-comparison.json'))
     Invoke-NativeMenuAction 'Export watch comparison' "Save watch comparison$ellipsis"
     $dialog = Wait-OwnedDialog 'Save SSH group Health watch comparison'
+    Set-ExportFixtureName $dialog ([IO.Path]::GetFileName($comparisonArchive))
     $null = Wait-Until 'save the new shared policy comparison' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'the new shared policy comparison is written' { [IO.File]::Exists($comparisonArchive) }
     $savedDirect = [IO.File]::ReadAllText($comparisonArchive) | ConvertFrom-Json

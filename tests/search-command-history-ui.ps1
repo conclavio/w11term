@@ -64,7 +64,7 @@ function Pick-Output([string]$Path, [int]$ButtonId, [string]$Suggestion, [switch
         Click $saveOutput
     }
     $dialog = Wait-Until 'save dialog for the selected command' { Find-OutputDialog }
-    $null = Wait-Until 'set the output filename' { [FixtureDialog]::SetFilename($dialog, $Path, $Suggestion) }
+    $null = Wait-Until 'set the output filename' { [FixtureDialog]::SetTimestampedFilename($dialog, $Path, $Suggestion) }
     $null = Wait-Until 'close the output save dialog' { [FixtureDialog]::ClickButton($dialog, $ButtonId) }
     $null = Wait-Until 'the output dialog has closed' { !(Find-OutputDialog) }
 }

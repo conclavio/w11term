@@ -120,7 +120,7 @@ try {
     Click-CaptureButton ('Save settings' + [char]0x2026)
     $dialog = Wait-OwnedDialog 'Save CPU capture settings'
     $null = Wait-Until 'choose the process settings destination' {
-        [FixtureDialog]::SetFilename($dialog, $savedSettings, 'cpu-capture-settings.json')
+        [FixtureDialog]::SetTimestampedFilename($dialog, $savedSettings, 'cpu-capture-settings.json')
     }
     $null = Wait-Until 'save the process settings' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'process settings saved' { Find-Element 'Saved CPU capture settings' }
@@ -186,7 +186,7 @@ try {
     Click-CaptureButton 'Record CPU profile'
     $dialog = Wait-Until 'owned CPU profile save dialog' { Find-OwnedDialog 'Save CPU profile' }
     $null = Wait-Until 'enter the folded stack destination' {
-        [FixtureDialog]::SetFilename($dialog, $output, 'cpu-profile.folded')
+        [FixtureDialog]::SetTimestampedFilename($dialog, $output, 'cpu-profile.folded')
     }
     if ([IO.File]::Exists($marker)) { throw 'Recording started before choosing a destination' }
     $null = Wait-Until 'confirm the new profile file' { [FixtureDialog]::ClickButton($dialog, 1) }
