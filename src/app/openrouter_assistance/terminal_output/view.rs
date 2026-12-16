@@ -172,16 +172,19 @@ impl Panel {
                     "This command is no longer available. Go back to the list.",
                 ));
             }
-        } else {
+        } else if self.rows.is_empty() {
             fields.push(line(
                 "instructions",
-                if self.rows.is_empty() {
-                    "No commands found. Check the server and session ID. Only runs without an Open WebUI user ID are visible here."
-                } else {
-                    "Choose a command to read its latest output. This does not run it again."
-                },
+                "No commands found. Check the server and session ID. Only runs without an Open WebUI user ID are visible here.",
             ));
-            for (index, row) in self.rows.iter().enumerate() {
+        } else {
+            header.push(self.browser_controls(id, idle, ctx));
+            let revision = self.browser.revision;
+            if self.browser.visible().is_empty() {
+                fields.push(line("empty", "No matching commands"));
+            }
+            for &index in self.browser.visible() {
+                let row = &self.rows[index];
                 let ticket = self.ticket.clone();
                 let status = match row.exit_code {
                     Some(code) => format!("{} · exit {code}", row.status),
@@ -195,9 +198,9 @@ impl Panel {
                         .horizontal_alignment(HorizontalAlignment::Stretch)
                         .horizontal_content_alignment(HorizontalAlignment::Left)
                         .is_enabled(idle)
-                        .on_click(
-                            ctx.callback(move |_| event(id, ticket.clone(), Edit::Read(index))),
-                        )
+                        .on_click(ctx.callback(move |_| {
+                            event(id, ticket.clone(), Edit::Read(revision, index))
+                        }))
                         .content(
                             StackPanel::new().spacing(3.0).children((
                                 TextBlock::new()
@@ -210,16 +213,86 @@ impl Panel {
                 ));
             }
         }
+        // Reset the scroll offset on a new page, keeping the filter mounted
+        // and focused. The list and the editable preview have separate roots.
+        let body = if self.connection.is_none() {
+            "setup".into()
+        } else if self.preview.is_some() {
+            "preview".into()
+        } else {
+            format!("runs-{}", self.browser.revision)
+        };
         Grid::new()
             .margin(16.0)
             .max_width(760.0)
             .row_spacing(12.0)
             .rows([GridLength::Auto, GridLength::STAR])
-            .children((
-                StackPanel::new().spacing(8.0).keyed_children(header),
-                ScrollViewer::new()
-                    .grid_row(1)
-                    .content(StackPanel::new().spacing(10.0).keyed_children(fields)),
-            ))
+            .keyed_children([
+                KeyedView::new(
+                    "header",
+                    StackPanel::new().spacing(8.0).keyed_children(header),
+                ),
+                KeyedView::new(
+                    body,
+                    ScrollViewer::new()
+                        .grid_row(1)
+                        .content(StackPanel::new().spacing(6.0).keyed_children(fields)),
+                ),
+            ])
+    }
+
+    fn browser_controls(&self, id: TabId, idle: bool, ctx: &ViewContext<TerminalApp>) -> KeyedView {
+        let revision = self.browser.revision;
+        let step = |label: &'static str, glyph: &'static str, page: usize| {
+            let ticket = self.ticket.clone();
+            title_tools::button(label)
+                .is_enabled(idle && page != self.browser.page && page < self.browser.pages())
+                .on_click(
+                    ctx.callback(move |_| event(id, ticket.clone(), Edit::Page(revision, page))),
+                )
+                .content(FontIcon::new().glyph(glyph))
+                .tooltip_with(title_tools::below(label))
+        };
+        let ticket = self.ticket.clone();
+        let current = self.browser.page;
+        KeyedView::new(
+            "filter",
+            Grid::new()
+                .column_spacing(8.0)
+                .columns([GridLength::STAR, GridLength::Auto])
+                .children((
+                    TextBox::new()
+                        .automation_name("Filter Open Terminal commands")
+                        .placeholder_text("Filter by command, status or exit code")
+                        .text(&self.browser.filter)
+                        .is_enabled(idle)
+                        .on_text_changed(
+                            ctx.callback(move |s| event(id, ticket.clone(), Edit::Filter(s))),
+                        ),
+                    StackPanel::new()
+                        .grid_column(1)
+                        .orientation(Orientation::Horizontal)
+                        .spacing(4.0)
+                        .children((
+                            TextBlock::new()
+                                .vertical_alignment(VerticalAlignment::Center)
+                                .text(self.browser.range_label()),
+                            if self.browser.pages() > 1 {
+                                StackPanel::new()
+                                    .orientation(Orientation::Horizontal)
+                                    .children((
+                                        step(
+                                            "Previous commands",
+                                            "\u{e76b}",
+                                            current.saturating_sub(1),
+                                        ),
+                                        step("Next commands", "\u{e76c}", current + 1),
+                                    ))
+                            } else {
+                                View::empty()
+                            },
+                        )),
+                )),
+        )
     }
 }

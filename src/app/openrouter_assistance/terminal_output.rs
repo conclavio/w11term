@@ -3,6 +3,7 @@
 use super::*;
 use openrouter::webui::terminal::{Connection, Output, Process};
 
+mod browser;
 mod view;
 
 #[derive(Default)]
@@ -14,6 +15,7 @@ pub(super) struct Panel {
     destination: Arc<()>,
     connection: Option<Arc<Connection>>,
     rows: Vec<Process>,
+    browser: browser::Browser,
     preview: Option<Preview>,
 }
 
@@ -32,7 +34,9 @@ pub enum Edit {
     Session(Arc<()>, String),
     Key(Arc<()>, Zeroizing<String>),
     List(Arc<()>),
-    Read(usize),
+    Filter(String),
+    Page(u64, usize),
+    Read(u64, usize),
     Text(String),
     Include(bool),
     Use,
@@ -95,6 +99,14 @@ impl Preview {
 }
 
 impl Panel {
+    fn refresh_matches(&mut self) {
+        self.browser.refresh(
+            self.rows
+                .iter()
+                .map(|row| (row.command.as_str(), row.status.as_str(), row.exit_code)),
+        );
+    }
+
     fn clear_key(&mut self) {
         self.destination = Arc::new(());
         self.key = Zeroizing::default();
@@ -147,6 +159,7 @@ impl PageState {
             Change::Listed(connection, rows) => {
                 panel.connection = Some(connection);
                 panel.rows = rows;
+                panel.refresh_matches();
                 panel.preview = None;
                 panel.clear_key();
             }
@@ -188,6 +201,7 @@ impl PageState {
                 if panel.preview.take().is_none() {
                     panel.connection = None;
                     panel.rows.clear();
+                    panel.browser = browser::Browser::default();
                     panel.clear_key();
                 }
                 panel.ticket = Arc::new(());
@@ -213,7 +227,17 @@ impl PageState {
                 });
             }
             other if setup => panel.update_setup(other),
-            Edit::Read(index) if panel.preview.is_none() => {
+            Edit::Filter(text) if panel.preview.is_none() && panel.browser.filter != text => {
+                panel.browser.filter = text;
+                panel.browser.page = 0;
+                panel.refresh_matches();
+            }
+            Edit::Page(revision, page) if panel.preview.is_none() => {
+                panel.browser.go_to(revision, page);
+            }
+            Edit::Read(revision, index)
+                if panel.preview.is_none() && panel.browser.can_read(revision, index) =>
+            {
                 let Some(connection) = panel.connection.clone() else {
                     return;
                 };

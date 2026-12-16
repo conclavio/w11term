@@ -30,7 +30,22 @@ fn serve(listener: TcpListener, root: &Path) -> TcpListener {
         "id":"process-1", "command":"private-command", "status":"completed",
         "exit_code":0, "log_path":"/private/log-file"
     });
-    let mut result = command.clone();
+    // The desired run is on the third page. Each search term rules out
+    // other rows that would match on command, status or exit alone.
+    let mut commands: Vec<_> = (1..=27)
+        .map(|n| {
+            json!({
+                "id":format!("fixture-{n}"), "command":format!("fixture-check-{n}"),
+                "status":"completed", "exit_code":0
+            })
+        })
+        .collect();
+    commands.extend([
+        json!({"id":"live", "command":"private-command-live", "status":"running", "exit_code":null}),
+        json!({"id":"old", "command":"private-command-old", "status":"completed", "exit_code":7}),
+        command.clone(),
+    ]);
+    let mut result = command;
     result["output"] = json!([
         {"type":"stdout","data":"original "},
         {"type":"stderr","data":"sample"}
@@ -38,7 +53,7 @@ fn serve(listener: TcpListener, root: &Path) -> TcpListener {
     result["next_offset"] = json!(2);
     result["truncated"] = json!(false);
     for (action, path, reply) in [
-        ("list", "/lab/execute", json!([command])),
+        ("list", "/lab/execute", json!(commands)),
         (
             "read",
             "/lab/execute/process-1/status?wait=0&tail=100",
