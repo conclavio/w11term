@@ -22,27 +22,50 @@ impl Metric {
         }
     }
 
-    fn plot(self, days: &[(NaiveDate, Totals)], money_scale: u64) -> KeyedView {
+    fn peak(self, days: &[(NaiveDate, Totals)]) -> Option<(u64, NaiveDate)> {
+        // Compare the date second so a tie always opens the most recent reading.
+        days.iter()
+            .filter_map(|(day, totals)| Some((self.reading(*totals)?, *day)))
+            .max()
+    }
+
+    fn plot(
+        self,
+        days: &[(NaiveDate, Totals)],
+        money_scale: u64,
+        selected: NaiveDate,
+        link: impl FnOnce(&str, NaiveDate) -> View,
+    ) -> Option<KeyedView> {
+        let (peak, date) = self.peak(days)?;
         let (label, color) = match self {
             Self::Charged => ("OpenRouter charges", Color::rgb(86, 188, 240)),
             Self::Estimated => ("OpenAI estimates", Color::rgb(223, 175, 95)),
             Self::Tokens => ("Tokens", Color::rgb(105, 200, 163)),
             Self::Replies => ("Replies", Color::rgb(159, 168, 245)),
         };
-        let peak = days
-            .iter()
-            .filter_map(|(_, t)| self.reading(*t))
-            .max()
-            .unwrap_or(0);
         let (scale, top) = match self {
             Self::Charged | Self::Estimated => (money_scale, usd(peak)),
             _ => (peak, peak.to_string()),
         };
         let cells = days.iter().enumerate().map(|(i, (day, totals))| {
-            let hint = caption(&day.to_string(), *totals);
+            let hint = if *day == selected {
+                caption(&format!("{day} · Selected"), *totals)
+            } else {
+                caption(&day.to_string(), *totals)
+            };
             let cell = Border::new()
                 .grid_column(i as i32)
-                .background(Color::rgb(48, 48, 52))
+                .border_thickness(Thickness::new(0.0, 0.0, 0.0, 2.0))
+                .border_brush(if *day == selected {
+                    Color::rgb(234, 240, 247)
+                } else {
+                    Color::rgb(48, 48, 52)
+                })
+                .background(if *day == selected {
+                    Color::rgb(75, 86, 99)
+                } else {
+                    Color::rgb(48, 48, 52)
+                })
                 .automation_name(&hint);
             let cell = if let Some(value) = self.reading(*totals) {
                 let height = if value == 0 {
@@ -61,20 +84,26 @@ impl Metric {
             };
             KeyedView::new(day.to_string(), cell.tooltip_with(title_tools::below(hint)))
         });
-        KeyedView::new(
+        Some(KeyedView::new(
             label,
             StackPanel::new().spacing(3.0).children((
-                TextBlock::new()
-                    .text(format!("{label} · Daily peak {top}"))
-                    .text_wrapping(TextWrapping::Wrap),
-                Border::new().height(HEIGHT).content(
-                    Grid::new()
-                        .columns((0..days.len()).map(|_| GridLength::STAR))
-                        .column_spacing(2.0)
-                        .keyed_children(cells),
-                ),
+                Grid::new()
+                    .columns([GridLength::STAR, GridLength::Auto])
+                    .column_spacing(4.0)
+                    .children((
+                        TextBlock::new()
+                            .text(format!("{label} · Daily peak {top}"))
+                            .vertical_alignment(VerticalAlignment::Center)
+                            .text_wrapping(TextWrapping::Wrap),
+                        link(label, date),
+                    )),
+                Grid::new()
+                    .height(HEIGHT + 2.0)
+                    .columns((0..days.len()).map(|_| GridLength::STAR))
+                    .column_spacing(2.0)
+                    .keyed_children(cells),
             )),
-        )
+        ))
     }
 }
 
@@ -198,6 +227,22 @@ impl Panel {
     ) -> View {
         let days = &report.daily;
         let scale = money_scale(days);
+        let index = selected(days, self.day);
+        let (day, totals) = days[index];
+        let peak_link = |label: &str, date: NaiveDate| {
+            let ticket = self.ticket.clone();
+            HyperlinkButton::new()
+                .grid_column(1)
+                .automation_name(format!("Show {label} peak on {date}"))
+                .is_enabled(idle)
+                .on_click(ctx.callback(move |_| {
+                    message(super::super::Action::Billing(
+                        id,
+                        Action(ticket.clone(), Edit::Day(date)),
+                    ))
+                }))
+                .content(date.to_string().as_str())
+        };
         let mut fields = Vec::new();
         for metric in [
             Metric::Charged,
@@ -205,13 +250,9 @@ impl Panel {
             Metric::Tokens,
             Metric::Replies,
         ] {
-            if metric.reading(report.totals).is_some() {
-                fields.push(metric.plot(days, scale));
-            }
+            fields.extend(metric.plot(days, scale, day, peak_link));
         }
-        fields.push(line("legend", "Oldest to newest · Dollar charts share a scale. A thin line means zero. A blank means no reading."));
-        let index = selected(days, self.day);
-        let (day, totals) = days[index];
+        fields.push(line("legend", "Oldest to newest · Choose a peak date to see that day below. Dollar charts share a scale. A thin bar means zero. A blank means no reading."));
         let dates = days.iter().map(|(d, _)| *d).collect::<Vec<_>>();
         let ticket = self.ticket.clone();
         fields.push(KeyedView::new(
@@ -250,7 +291,7 @@ impl Panel {
                     .day_provider(day, provider)
                     .filter(|t| t.replies != 0)?;
                 let detail = row(day_cells(provider, totals), false)
-                    .tooltip_with(title_tools::below(caption(provider.label(), totals)));
+                    .tooltip_with(title_tools::below(provider_caption(provider, totals)));
                 Some(KeyedView::new(provider.label(), detail))
             });
             fields.push(KeyedView::new(
@@ -267,6 +308,35 @@ impl Panel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn peaks_use_each_metrics_latest_measured_maximum_including_free_days() {
+        let first = NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
+        let second = first.succ_opt().unwrap();
+        let third = second.succ_opt().unwrap();
+        let free = Totals {
+            replies: 1,
+            priced_replies: 1,
+            ..Default::default()
+        };
+        let paid = Totals {
+            cost_usd_nanos: 42,
+            ..free
+        };
+        let direct = Totals {
+            replies: 1,
+            estimated_replies: 1,
+            estimated_usd_nanos: 100,
+            ..Default::default()
+        };
+        let days = [(first, paid), (second, free), (third, direct)];
+        assert_eq!(Metric::Charged.peak(&days), Some((42, first)));
+        assert_eq!(Metric::Estimated.peak(&days), Some((100, third)));
+        assert_eq!(Metric::Replies.peak(&days), Some((1, third)));
+        assert_eq!(Metric::Charged.peak(&days[1..]), Some((0, second)));
+        assert_eq!(Metric::Tokens.peak(&days), None);
+        assert_eq!(Metric::Replies.peak(&[]), None);
+    }
 
     #[test]
     fn daily_rows_distinguish_missing_readings_from_free_or_estimated_usage() {

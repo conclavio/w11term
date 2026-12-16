@@ -5186,7 +5186,7 @@ $usage = (& $ctl analysis-usage --from $start --through $end --daily --compare |
 $usage.daily | Format-Table date, replies, charged_usd, estimated_usd, unpriced_replies
 ```
 
-To check which provider accounted for a spike, select a date under **Daily usage**. The table shows replies, tokens and costs by active provider. Missing token counts and unpriced replies are marked separately. The CLI includes all four rows even on quiet days.
+To check which provider accounted for a spike, choose the linked date beside **Daily peak**. Each chart opens its own highest recorded day, choosing the most recent date in a tie. The marker follows the selected date across all charts. You can also choose any **Usage date**. The table shows replies, tokens and costs by active provider. Point to a provider row for its average across two or more priced replies. Missing token counts and unpriced replies are marked separately. The CLI includes all four rows even on quiet days.
 
 ```powershell
 $week = (& $ctl analysis-usage --period last-7-days --daily | ConvertFrom-Json).result

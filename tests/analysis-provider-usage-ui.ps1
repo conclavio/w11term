@@ -73,6 +73,22 @@ try {
         ($labels -like 'Day*1 reply*100 tokens (70 input, 30 output)*Estimated $0.25') -and
             ($labels -like 'OpenAI estimates*Daily peak $0.25') -and !($labels -like 'OpenRouter charges*Daily peak*')
     }
+    # Move off the charged day first, so the test cannot pass by reading the
+    # initial selection. The date comes from the independent CLI projection.
+    $peak = ($direct.daily | Where-Object replies -eq 1).date
+    Select-NativeComboItem 'Usage date' $direct.daily[0].date -Close
+    $null = Wait-Until 'an empty day clears the provider table' {
+        (Get-NativeTextLabels) -contains 'No replies recorded'
+    }
+    Invoke-Button (Wait-Until 'OpenAI daily peak date link' {
+        Find-Element "Show OpenAI estimates peak on $peak"
+    })
+    $null = Wait-Until 'peak link returns to the estimated day and its provider table' {
+        $labels = Get-NativeTextLabels
+        ($labels -like 'Day*1 reply*100 tokens (70 input, 30 output)*Estimated $0.25') -and
+            ($labels -contains 'Provider') -and ($labels -contains 'OpenAI') -and
+            !($labels -contains 'No replies recorded')
+    }
     Set-NativeExpansion 'Daily usage' $false
     Select-NativeComboItem 'Usage provider' 'OpenAI compatible' -Close
     $null = Wait-Until 'no usage for the compatible endpoint' {
