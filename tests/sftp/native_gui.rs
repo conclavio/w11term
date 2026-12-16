@@ -677,7 +677,8 @@ async fn native_ssh_health_returns_to_the_completed_service_inventory() {
     fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
     drive_mixed_gui("ssh-health-resume-inventory-ui.ps1", &ssh, state.path());
     let requests = fs::read_to_string(root.join("services-trace")).unwrap();
-    assert_eq!(requests.lines().count(), 1, "{requests}");
+    // One held request, then fresh inventories on Back/reopen and Close/reopen.
+    assert_eq!(requests.lines().count(), 3, "{requests}");
     assert_eq!(accepted.load(Ordering::Relaxed), 1);
     server.abort();
 }

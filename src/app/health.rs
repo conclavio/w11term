@@ -266,6 +266,7 @@ pub(super) struct Panel {
     device_mounts: Option<disk::DeviceMounts>,
     disk_revision: u64,
     inventory: Option<inventory::Browser>,
+    service_preferences: inventory::ServicePreferences,
     processes: Option<process_list::Browser>,
     handles: Option<process_handles::Browser>,
     process_inspection: Option<process_inspection::Browser>,
@@ -356,6 +357,9 @@ impl Panel {
 
     fn select(&mut self, connection: Option<Connection>, endpoint: Option<String>) {
         self.trace_draft = None;
+        if connection.is_none() || self.connection != connection {
+            self.service_preferences = Default::default();
+        }
         self.connection = connection;
         self.handles = None;
         self.process_inspection = None;

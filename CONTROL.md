@@ -2806,6 +2806,8 @@ To see what a supervisor started, select its numeric PID in the terminal and cho
 
 In **Services**, type `unit:worker@blue.service` to match a complete systemd unit name. In **Containers**, use `name:web` for an exact Docker name or `id:a1b2` for a full ID or prefix. Names are case-sensitive. An ID prefix shows every match. Combine these filters with ordinary search words, such as `name:web running`. Filtering runs locally on the current list and stays in effect when you refresh it.
 
+If you use **Back** and reopen **Services** on the same SSH connection, Health fetches a fresh list and reapplies your search, status filter and sort order. Closing Health, changing panes or reconnecting resets these choices. Searches in the journal and in Containers stay separate.
+
 The following Docker filters work in **Containers**, including project and service views, and in live usage snapshots and recordings. Combine terms with spaces to require all of them. Type the field names in lowercase.
 
 | Search | Matches |

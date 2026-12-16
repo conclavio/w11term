@@ -101,6 +101,100 @@ mod tests {
         );
     }
 
+    fn filtered_services(prefs: &mut ServicePreferences) -> Browser {
+        let mut browser = prefs.open(Kind::Systemd);
+        for edit in [
+            Action::Filter(browser.filter_ticket.clone(), "worker".into()),
+            Action::ServiceStatus(browser.visit.clone(), ServiceStatus::Running),
+            Action::ServiceOrder(browser.visit.clone(), ServiceOrder::Recent),
+        ] {
+            browser.edit_listing(edit, prefs);
+        }
+        browser
+    }
+
+    #[test]
+    fn live_service_controls_reopen_with_a_fresh_read_and_ignore_old_events() {
+        let mut prefs = ServicePreferences::default();
+        let mut first = filtered_services(&mut prefs);
+        let (_, mut canceled) = start_request(&mut first);
+        let stale_query = Action::Filter(first.filter_ticket.clone(), "stale".into());
+        let stale_order = Action::ServiceOrder(first.visit.clone(), ServiceOrder::Name);
+        drop(first);
+        assert!(matches!(
+            canceled.try_recv(),
+            Err(oneshot::error::TryRecvError::Closed)
+        ));
+        let mut next = prefs.open(Kind::Systemd);
+        next.edit_listing(stale_query, &mut prefs);
+        next.edit_listing(stale_order, &mut prefs);
+        assert_eq!(next.query, "worker");
+        assert!(next.service_status == ServiceStatus::Running);
+        assert!(next.service_order == ServiceOrder::Recent);
+        assert!(matches!(
+            next.next_request(),
+            Some(Request::Inventory(Kind::Systemd))
+        ));
+    }
+
+    #[test]
+    fn terminal_lookups_docker_and_interval_queries_do_not_replace_live_service_filters() {
+        let mut prefs = ServicePreferences::default();
+        let mut jump = filtered_services(&mut prefs);
+        jump.filter_selection("unit:other.service".into());
+        assert!(jump.service_status == ServiceStatus::All);
+        jump.edit_listing(
+            Action::ServiceOrder(jump.visit.clone(), ServiceOrder::Name),
+            &mut prefs,
+        );
+        let mut docker = prefs.open(Kind::Docker);
+        let range = LogRange::around_sample(chrono::Utc::now()).unwrap();
+        let mut history = LogDestination::Service.interval_browser(range, "Back to interval", None);
+        for other in [&mut docker, &mut history] {
+            assert!(other.query.is_empty());
+            other.edit_listing(
+                Action::Filter(other.filter_ticket.clone(), "different".into()),
+                &mut prefs,
+            );
+            assert_eq!(other.query, "different");
+        }
+        let next = prefs.open(Kind::Systemd);
+        assert_eq!(next.query, "worker");
+        assert!(next.service_status == ServiceStatus::Running);
+        assert!(next.service_order == ServiceOrder::Name);
+    }
+
+    #[test]
+    fn leaving_the_connection_or_closing_health_forgets_service_controls() {
+        let source = Connection {
+            pane: 1,
+            generation: 2,
+        };
+        for destination in [
+            Some(Connection { pane: 2, ..source }),
+            Some(Connection {
+                generation: 3,
+                ..source
+            }),
+            None,
+        ] {
+            let mut panel = Panel::default();
+            panel.select(Some(source), None);
+            panel.inventory = Some(filtered_services(&mut panel.service_preferences));
+            if destination.is_none() {
+                panel.close(&mut diagnostics::ControlOpen::default());
+                panel.select(Some(source), None);
+            } else {
+                panel.select(destination, None);
+                assert!(panel.inventory.as_ref().unwrap().query.is_empty());
+            }
+            let next = panel.service_preferences.open(Kind::Systemd);
+            assert!(next.query.is_empty());
+            assert!(next.service_status == ServiceStatus::All);
+            assert!(next.service_order == ServiceOrder::Failures);
+        }
+    }
+
     #[test]
     fn selected_timer_skips_the_services_read_and_preserves_the_list_on_back() {
         let mut browser = Browser::new(Kind::Systemd);
@@ -672,6 +766,27 @@ pub enum ServiceOrder {
     Failures,
     Recent,
     Name,
+}
+
+// Scope these controls to the current SSH connection. Reopening the list
+// always starts a new read with fresh callbacks, never cached service rows.
+#[derive(Default)]
+pub(super) struct ServicePreferences {
+    status: ServiceStatus,
+    order: ServiceOrder,
+    query: String,
+}
+
+impl ServicePreferences {
+    fn open(&self, kind: Kind) -> Browser {
+        let mut browser = Browser::new(kind);
+        if kind == Kind::Systemd {
+            browser.service_status = self.status;
+            browser.service_order = self.order;
+            browser.query.clone_from(&self.query);
+        }
+        browser
+    }
 }
 
 pub struct Row {
@@ -1396,6 +1511,50 @@ impl Browser {
         self.service_status = ServiceStatus::All;
         self.page = 0;
         self.query = query;
+        self.update_matches();
+    }
+
+    fn edit_listing(&mut self, action: Action, preferences: &mut ServicePreferences) {
+        if !self.listing() || self.inspection.is_some() || self.timers.is_some() {
+            return;
+        }
+        // Remember only the edited control. A jump from terminal selection
+        // temporarily shows all states and an exact unit, even if the operator
+        // changes the sort there. Historical service searches stay independent.
+        let remember =
+            self.section() == Some(Section::Services) && self.interval_services.is_none();
+        let services = self.kind == Kind::Systemd && !self.lists_journal_services();
+        match action {
+            Action::Filter(ticket, query)
+                if Arc::ptr_eq(&self.filter_ticket, &ticket)
+                    && !self.shows_compose_index()
+                    && !self.shows_compose_services()
+                    && self.query != query =>
+            {
+                self.query = query;
+                if remember {
+                    preferences.query.clone_from(&self.query);
+                }
+            }
+            Action::ServiceStatus(visit, state)
+                if services && Arc::ptr_eq(&visit, &self.visit) && state != self.service_status =>
+            {
+                self.service_status = state;
+                if remember {
+                    preferences.status = state;
+                }
+            }
+            Action::ServiceOrder(visit, order)
+                if services && Arc::ptr_eq(&visit, &self.visit) && order != self.service_order =>
+            {
+                self.service_order = order;
+                if remember {
+                    preferences.order = order;
+                }
+            }
+            _ => return,
+        }
+        self.page = 0;
         self.update_matches();
     }
 
@@ -3161,7 +3320,7 @@ impl TerminalApp {
         }
         if let Action::Open(kind) = action {
             if self.health.log_inspection.is_none() && self.health.command_logs.is_none() {
-                self.open_health_inventory(Browser::new(kind));
+                self.open_health_inventory(self.health.service_preferences.open(kind));
             }
             return;
         }
@@ -3438,18 +3597,8 @@ impl TerminalApp {
                 browser.started = false;
                 browser.action_review = None;
             }
-            Action::Filter(ticket, query)
-                if Arc::ptr_eq(&browser.filter_ticket, &ticket)
-                    && browser.inspection.is_none()
-                    && browser.timers.is_none()
-                    && browser.listing()
-                    && !browser.shows_compose_index()
-                    && !browser.shows_compose_services()
-                    && browser.query != query =>
-            {
-                browser.query = query;
-                browser.page = 0;
-                browser.update_matches();
+            Action::Filter(..) | Action::ServiceStatus(..) | Action::ServiceOrder(..) => {
+                browser.edit_listing(action, &mut self.health.service_preferences);
             }
             Action::Page(page)
                 if browser.inspection.is_none()
@@ -3714,26 +3863,6 @@ impl TerminalApp {
                     ),
                     scope.label().into(),
                 );
-            }
-            Action::ServiceStatus(ref visit, _) | Action::ServiceOrder(ref visit, _)
-                if Arc::ptr_eq(visit, &browser.visit)
-                    && browser.kind == Kind::Systemd
-                    && browser.listing()
-                    && browser.inspection.is_none()
-                    && browser.timers.is_none()
-                    && !browser.lists_journal_services() =>
-            {
-                match action {
-                    Action::ServiceStatus(_, state) if state != browser.service_status => {
-                        browser.service_status = state
-                    }
-                    Action::ServiceOrder(_, order) if order != browser.service_order => {
-                        browser.service_order = order
-                    }
-                    _ => return,
-                }
-                browser.page = 0;
-                browser.update_matches();
             }
             Action::ServiceListing(visit, journal)
                 if Arc::ptr_eq(&visit, &browser.visit)
