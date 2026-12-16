@@ -321,6 +321,8 @@ pub enum Shortcut {
     SubmitSessionSearch(u64, u64, u64),
     AnalysisSearch(AnalysisTarget, AnalysisKey),
     SubmitHealthLog(u64, LogNavigation),
+    StepTriageSearch(u64, bool),
+    CloseTriageSearch(u64),
     SubmitFileLog(u64, u64, u64, LogNavigation), // pane, generation, preview, action
     StepFilePreview(u64, u64, u64, bool),        // pane, generation, preview, forward
     StepFileChanges(u64, bool),                  // comparison, forward
@@ -500,7 +502,7 @@ pub enum SearchField {
     LogComparison(u64),
     HealthInventory,
     TriageComparison,
-    TriageSearch,
+    TriageSearch(u64),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -514,7 +516,7 @@ enum SearchFieldOwner {
     LogComparison(u64),
     HealthInventory,
     TriageComparison,
-    TriageSearch,
+    TriageSearch(u64),
 }
 
 impl SearchField {
@@ -533,7 +535,7 @@ impl SearchField {
             Self::LogComparison(id) => SearchFieldOwner::LogComparison(id),
             Self::HealthInventory => SearchFieldOwner::HealthInventory,
             Self::TriageComparison => SearchFieldOwner::TriageComparison,
-            Self::TriageSearch => SearchFieldOwner::TriageSearch,
+            Self::TriageSearch(id) => SearchFieldOwner::TriageSearch(id),
         }
     }
 
@@ -550,6 +552,12 @@ impl SearchField {
             };
             match self {
                 Self::HealthLog(id) => return Some(Shortcut::SubmitHealthLog(id, navigation?)),
+                Self::TriageSearch(id) => {
+                    let LogNavigation::Find { previous } = navigation? else {
+                        return None;
+                    };
+                    return Some(Shortcut::StepTriageSearch(id, !previous));
+                }
                 Self::FileChanges(id) => {
                     let LogNavigation::Find { previous } = navigation? else {
                         return None;
@@ -579,6 +587,7 @@ impl SearchField {
             return None;
         }
         match (self, focused, vk) {
+            (Self::TriageSearch(id), Primary, 0x1b) => Some(Shortcut::CloseTriageSearch(id)),
             (Self::LogComparison(id), Primary | Grouping, 0x0d) => {
                 Some(Shortcut::SubmitLogComparison(id, focused == Grouping))
             }
@@ -1051,7 +1060,7 @@ impl KeyboardBridge {
                 SearchFieldOwner::LogComparison(_) => LOG_COMPARISON_FILTER_TAG.into(),
                 SearchFieldOwner::HealthInventory => HEALTH_INVENTORY_FILTER_TAG.into(),
                 SearchFieldOwner::TriageComparison => TRIAGE_COMPARISON_FILTER_TAG.into(),
-                SearchFieldOwner::TriageSearch => TRIAGE_SEARCH_TAG.into(),
+                SearchFieldOwner::TriageSearch(_) => TRIAGE_SEARCH_TAG.into(),
             };
             let mut tags = vec![(primary, FocusedField::Primary)];
             match owner {
@@ -1928,12 +1937,31 @@ impl State {
         vk: u32,
         mods: KeyModifiers,
     ) -> bool {
-        if message.message != WM_KEYDOWN {
+        // Windows sends F10 and Alt combinations as system key messages.
+        // Only the focused report editor opts into those remapped keys.
+        if message.message != WM_KEYDOWN
+            && !(message.message == WM_SYSKEYDOWN
+                && self.focused_field == Some(FocusedField::Primary)
+                && matches!(self.search_field, Some(SearchField::TriageSearch(_))))
+        {
             return false;
         }
         let shortcut = if let Some(focused) = self.focused_field {
             self.search_field
                 .and_then(|field| field.shortcut(focused, vk, mods))
+                .or_else(|| {
+                    let (Some(SearchField::TriageSearch(id)), FocusedField::Primary) =
+                        (self.search_field, focused)
+                    else {
+                        return None;
+                    };
+                    let right_alt = unsafe { GetKeyState(VK_RMENU.0 as i32) < 0 };
+                    match self.keymap.resolve_in_find(vk, mods, right_alt)? {
+                        Action::FindNext => Some(Shortcut::StepTriageSearch(id, true)),
+                        Action::FindPrevious => Some(Shortcut::StepTriageSearch(id, false)),
+                        _ => None,
+                    }
+                })
         } else if let Some(target) = self.analysis.filter(|target| {
             target.finder.is_some()
                 && self.find_field_focused
@@ -2596,7 +2624,10 @@ impl State {
         if matches!(message.message, WM_KEYUP | WM_SYSKEYUP) && self.swallowed.remove(&slot) {
             return true;
         }
-        if !file_preview && !self.search && self.submit_focused_field(message, slot, vk, mods) {
+        if !file_preview
+            && (!self.search || matches!(self.search_field, Some(SearchField::TriageSearch(_))))
+            && self.submit_focused_field(message, slot, vk, mods)
+        {
             return true;
         }
         if matches!(message.message, WM_KEYDOWN | WM_SYSKEYDOWN) {
@@ -5026,6 +5057,79 @@ mod tests {
                 42,
                 LogNavigation::Find { previous: false }
             )]
+        );
+        assert!(terminal.try_recv().is_err());
+    }
+
+    #[test]
+    fn focused_triage_search_owns_enter_escape_and_remapped_navigation_through_release() {
+        let _window = WindowScope::default().enter();
+        let _keys = preserve_keyboard_state();
+        unsafe { SetKeyboardState(&[0; 256]).unwrap() };
+        window::activated(true);
+        let field = SearchField::TriageSearch(61);
+        assert_eq!(
+            field.shortcut(FocusedField::Primary, 13, KeyModifiers::SHIFT),
+            Some(Shortcut::StepTriageSearch(61, false))
+        );
+        assert_eq!(
+            field.shortcut(FocusedField::Primary, 13, KeyModifiers::CTRL),
+            None
+        );
+        assert_eq!(
+            field.shortcut(FocusedField::Primary, 27, KeyModifiers::SHIFT),
+            None
+        );
+        let pane = Session::start(Source::Demo);
+        let (sender, mut terminal) = mpsc::unbounded_channel();
+        let actions = std::rc::Rc::new(RefCell::new(Vec::new()));
+        let observed = actions.clone();
+        let mut state = State {
+            target: Some(Target {
+                sender,
+                frames: pane.frames.clone(),
+            }),
+            ..State::new(move |s| observed.borrow_mut().push(s))
+        };
+        let mut bindings = Shortcuts::default();
+        bindings
+            .set(Action::FindNext, Some("F2".parse().unwrap()))
+            .unwrap();
+        bindings
+            .set(Action::FindPrevious, Some("F10".parse().unwrap()))
+            .unwrap();
+        state.keymap = bindings.keymap().unwrap();
+        for (key, scan) in [(0x0d, 0x1c), (0x71, 0x3c), (0x79, 0x44), (0x1b, 1)] {
+            let (down, up) = if key == 0x79 {
+                (WM_SYSKEYDOWN, WM_SYSKEYUP)
+            } else {
+                (WM_KEYDOWN, WM_KEYUP)
+            };
+            state.search_field = Some(field);
+            state.focused_field = Some(FocusedField::Primary);
+            let event = |message, repeat: bool| MSG {
+                message,
+                wParam: WPARAM(key),
+                lParam: LPARAM((scan << 16) | ((repeat as isize) << 30)),
+                ..Default::default()
+            };
+            assert!(state.handle(&event(down, false)));
+            state.search_field = None;
+            state.focused_field = None;
+            assert!(state.handle(&event(down, true)));
+            if key == 0x0d || key == 0x1b {
+                assert!(state.handle(&event(WM_CHAR, false)));
+            }
+            assert!(state.handle(&event(up, false)));
+        }
+        assert_eq!(
+            &*actions.borrow(),
+            &[
+                Shortcut::StepTriageSearch(61, true),
+                Shortcut::StepTriageSearch(61, true),
+                Shortcut::StepTriageSearch(61, false),
+                Shortcut::CloseTriageSearch(61),
+            ]
         );
         assert!(terminal.try_recv().is_err());
     }

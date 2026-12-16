@@ -231,8 +231,10 @@ impl Panel {
     pub(super) fn keyboard_search(&self) -> Option<SearchField> {
         if self.open && self.comparison.is_some() {
             Some(SearchField::TriageComparison)
-        } else if self.search.is_some() && self.report_selection().is_some() {
-            Some(SearchField::TriageSearch)
+        } else if let Some(search) = &self.search
+            && self.report_selection().is_some()
+        {
+            Some(SearchField::TriageSearch(search.id))
         } else {
             None
         }

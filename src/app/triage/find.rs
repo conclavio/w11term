@@ -18,6 +18,7 @@ fn send(event: Event) -> Message {
 
 #[derive(Default)]
 pub(super) struct Search {
+    pub(super) id: u64,
     // Editing retains the field identity but retires navigation callbacks
     // and work from the previous query, including repeats of the same text.
     field: Arc<()>,
@@ -177,6 +178,21 @@ pub(super) fn button(owner: Weak<TriageReport>, ctx: &ViewContext<TerminalApp>) 
 }
 
 impl Panel {
+    pub(in crate::app) fn search_key(&mut self, id: u64, forward: Option<bool>) {
+        if self.keyboard_search() != Some(SearchField::TriageSearch(id)) {
+            return;
+        }
+        let Some(next) = forward else {
+            self.search = None;
+            return;
+        };
+        if let Some(state) = &mut self.search
+            && state.step(&state.revision.clone(), next)
+        {
+            self.reveal_match();
+        }
+    }
+
     pub(in crate::app) fn search_match(&self) -> Option<(Weak<()>, Hit)> {
         let (_, sample, None) = self.report_selection()? else {
             return None;
@@ -193,7 +209,10 @@ impl Panel {
         let report = report.clone();
         if let Event::Open(owner) = event {
             if owner.ptr_eq(&Arc::downgrade(&report)) && self.search.is_none() {
-                self.search = Some(Search::default());
+                self.search = Some(Search {
+                    id: log_text::next_view_id(),
+                    ..Search::default()
+                });
             }
             return;
         }

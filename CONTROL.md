@@ -4658,7 +4658,9 @@ The collector uses a sibling SSH channel with a 60-second client deadline and a 
 
 In a live or reopened report, choose **Find in triage report** beside **Triage samples**. Type part of a process name, PID or message. The arrows move through matching lines across all checks and wrap at each end. Each match shows its check, stream and original line number. The sample and page change automatically. The highlighted excerpt uses original output, even when the surrounding sample shows local timestamps.
 
-Close search to stay on that page. Selecting another sample or paging manually also ends the search. Search stays local and does not filter the report saved to disk or the evidence prepared by **Review report with OpenRouter…**.
+With the search field focused, use **Enter** for the next matching line and **Shift+Enter** for the previous one. The terminal’s next and previous match shortcuts also work here, including remapped shortcuts. The defaults are **F3** and **Shift+F3**. Press **Esc** to close search and keep the current page.
+
+Selecting another sample or paging manually also ends the search. Search stays local and does not filter the report saved to disk or the evidence prepared by **Review report with OpenRouter…**.
 
 After a reply about this report, use the paperclip beside the match count to attach just the highlighted excerpt to your follow-up. The paperclip beside **Triage samples** still attaches a broader sample. The shorter attachment includes the check, status, stream, original line number and displayed text. Changing the search leaves your draft intact. Edit or redact it before reviewing and sending. The conversation can still include evidence shared in previous requests.
 

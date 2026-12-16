@@ -33,6 +33,19 @@ try {
     $null = Wait-Until 'previous wraps to the last matching check' { Find-Element $lastHit }
     Click 'Next triage match'
     $null = Wait-Until 'next wraps to the first matching check' { Find-Element $firstHit }
+    $field = Find-Element $search $edit
+    $field.SetFocus()
+    $null = Wait-Until 'triage search owns keyboard focus' { $field.Current.HasKeyboardFocus }
+    $null = Press-FocusedKey 13
+    $null = Wait-Until 'Enter selects the next match' { Find-Element $lastHit }
+    $null = Press-FocusedKey 0x72
+    $null = Wait-Until 'F3 continues searching in the report' { Find-Element $firstHit }
+    $null = Press-FocusedKey 27
+    $null = Wait-Until 'Escape closes only the report search' {
+        (Find-Element 'Find in triage report' $button) -and !(Find-Element $search $edit) -and
+            (Find-Element $selector)
+    }
+    Click 'Find in triage report'
     Set-Field $search 'worker-159'
     $null = Wait-Until 'a match opens the original page with the surrounding process rows' {
         (Find-Element "1 of 1${dot}pidstat${dot}stdout line 161") -and

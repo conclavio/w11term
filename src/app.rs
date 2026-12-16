@@ -4047,7 +4047,9 @@ impl TerminalApp {
                 .watch_search_field(if let Some(panel) = &self.saved_file_comparison {
                     panel.keyboard_field()
                 } else {
-                    self.health.inventory_filter(self)
+                    self.triage
+                        .keyboard_search()
+                        .or_else(|| self.health.inventory_filter(self))
                 });
         }
         let history = self.tabs.active_id().filter(|_| {
@@ -6930,7 +6932,10 @@ impl Component for TerminalApp {
             message => message,
         };
         let health_was_open = self.health.open;
-        let previous_filter = self.health.inventory_filter(self);
+        let previous_filter = self
+            .triage
+            .keyboard_search()
+            .or_else(|| self.health.inventory_filter(self));
         self.reconcile_broadcast();
         if !matches!(
             &message,
@@ -8691,6 +8696,10 @@ impl Component for TerminalApp {
                 Shortcut::StepFileChanges(id, forward) => {
                     self.step_file_changes(id, forward, context)
                 }
+                Shortcut::StepTriageSearch(id, forward) => {
+                    self.triage.search_key(id, Some(forward))
+                }
+                Shortcut::CloseTriageSearch(id) => self.triage.search_key(id, None),
                 Shortcut::StepFilePreview(pane, generation, serial, forward) => self.file_action(
                     FileAction::MovePreviewMatch(pane, generation, serial, forward),
                     context,
@@ -10071,7 +10080,10 @@ impl Component for TerminalApp {
         self.reconcile_broadcast();
         self.reconcile_triage_trace();
         self.reconcile_health(context);
-        let filter = self.health.inventory_filter(self);
+        let filter = self
+            .triage
+            .keyboard_search()
+            .or_else(|| self.health.inventory_filter(self));
         if health_was_open != self.health.open || previous_filter != filter {
             if let Some(id) = self.tabs.active_id()
                 && matches!(
