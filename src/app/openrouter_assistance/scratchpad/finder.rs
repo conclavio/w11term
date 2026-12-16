@@ -336,6 +336,11 @@ impl PageState {
                 panel.step(pad, backwards);
                 panel.revision = Arc::new(());
             }
+            Edit::LastLines(revision, last)
+                if Arc::ptr_eq(&revision, &panel.revision) && panel.search.set_last_lines(last) =>
+            {
+                panel.revision = Arc::new(());
+            }
             Edit::ExcerptMode(revision, Some(index))
                 if Arc::ptr_eq(&revision, &panel.revision) && panel.mode_index() != Some(index) =>
             {
@@ -436,7 +441,7 @@ impl Panel {
                 covered,
                 room.saturating_sub(self.heading(index, entry).len()),
             )
-            .ok_or("The first matching line does not fit. Raise the limit or choose Line only.")?;
+            .ok_or("The matching line does not fit. Raise the limit or choose Line only.")?;
         if quote.rows.is_empty() {
             return Err("Already covered by this draft. Earlier edits are preserved.");
         }
@@ -582,6 +587,7 @@ impl Panel {
                 status = "Search all local results, including unchecked ones.".into();
             }
         }
+        let mut limited = false;
         let quote = position.and_then(|_| match self.preview(pad, page.excerpt_room()) {
             Ok(quote) => {
                 if self.checked() {
@@ -592,7 +598,9 @@ impl Panel {
                     );
                 }
                 if quote.limited {
-                    status.push_str(" · More matching lines omitted");
+                    limited = true;
+                    status.push_str(" · ");
+                    status.push_str(self.search.omission());
                 }
                 if quote.skipped {
                     status.push_str(" · Previously included lines skipped");
@@ -719,6 +727,20 @@ impl Panel {
                         View::empty()
                     },
                 )),
+            if self.search.offer_last_lines(limited || quote.is_none()) {
+                let version = self.revision.clone();
+                CheckBox::new()
+                    .is_enabled(idle)
+                    .is_checked(self.search.last_lines)
+                    .on_is_checked_changed(
+                        ctx.callback(move |value| {
+                            event(id, Edit::LastLines(version.clone(), value))
+                        }),
+                    )
+                    .content("Show last matching lines")
+            } else {
+                View::empty()
+            },
             quote.map_or_else(View::empty, |text| {
                 ScrollViewer::new()
                     .max_height(190.0)

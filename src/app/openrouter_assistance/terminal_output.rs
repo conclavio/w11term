@@ -72,6 +72,7 @@ pub enum Edit {
     Query(String),
     Step(Arc<()>, bool),
     Mode(Arc<()>, usize),
+    LastLines(Arc<()>, bool),
     Portion(Arc<()>, usize),
     Fit(Arc<()>),
     Use(Arc<()>),

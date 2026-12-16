@@ -10,6 +10,7 @@ $preview = 'Open Terminal output preview'
 $query = 'Search Open Terminal output'
 $find = 'Find in Open Terminal output'
 $mode = 'Open Terminal excerpt'
+$lastLines = 'Show last matching lines'
 $first = '641: Fault redacted'
 $second = '645: FAULT recovered'
 
@@ -19,6 +20,16 @@ function Wait-FirstMatch {
         $labels.Contains('Match 1 of 2') -and $labels.Contains($first) -and
             $labels.Contains('first context') -and !$labels.Contains($second) -and
             !$labels.Contains('private-original') -and !(Find-Element $preview $edit)
+    }
+}
+
+function Wait-FirstLines {
+    $null = Wait-Until 'a long match list uses the selected allowance and marks missing lines' {
+        $labels = (Get-NativeTextLabels) -join ' '
+        $labels -match '1280 matches .* [0-9]+ lines shown .* More matching lines omitted' -and
+            $labels.Contains('400: unrelated startup counters') -and $labels.Contains('[More matching lines omitted]') -and
+            !$labels.Contains('unrelated cleanup counters') -and !$labels.Contains('[Earlier matching lines omitted]') -and
+            !$labels.Contains('private-original')
     }
 }
 
@@ -85,17 +96,24 @@ try {
     Set-Field $query 'fault'
     $null = Select-NativeComboItem $mode 'Matching lines' -Close
     Set-Field $query 'unrelated'
-    $null = Wait-Until 'a long match list uses the selected allowance and marks missing lines' {
+    Wait-FirstLines
+    (Wait-CheckBox $lastLines Off).Toggle()
+    $null = Wait-Until 'last matching lines keep the original order and mark the omitted beginning' {
         $labels = (Get-NativeTextLabels) -join ' '
-        $labels -match '1280 matches .* [0-9]+ lines shown .* More matching lines omitted' -and
-            $labels.Contains('400: unrelated startup counters') -and $labels.Contains('[More matching lines omitted]') -and
-            !$labels.Contains('unrelated cleanup counters') -and !$labels.Contains('private-original')
+        $marker = $labels.IndexOf('[Earlier matching lines omitted]')
+        $middle = $labels.IndexOf('1000: unrelated cleanup counters')
+        $last = $labels.IndexOf('1285: unrelated cleanup counters')
+        $marker -ge 0 -and $middle -gt $marker -and $last -gt $middle -and
+            !$labels.Contains('unrelated startup counters') -and !$labels.Contains('[More matching lines omitted]')
     }
+    (Wait-CheckBox $lastLines On).Toggle()
+    Wait-FirstLines
     Set-Field $query 'fault'
     $null = Wait-Until 'both reviewed lines are available together' {
         $labels = (Get-NativeTextLabels) -join ' '
         $labels.Contains($first) -and $labels.Contains($second) -and !$labels.Contains('More matching lines omitted') -and
             !$labels.Contains('first context') -and !$labels.Contains('second context') -and
+            !(Find-Element $lastLines ([System.Windows.Automation.ControlType]::CheckBox)) -and
             (Find-Element 'Use as evidence' $button).Current.IsEnabled
     }
     Click 'Use as evidence'

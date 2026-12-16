@@ -137,6 +137,7 @@ pub enum Edit {
     FindAll(Arc<()>),
     Query(Arc<()>, String),
     ExcerptMode(Arc<()>, Option<usize>),
+    LastLines(Arc<()>, bool),
     Step(Arc<()>, bool),
     CloseFind(Arc<()>),
     AttachMatch(Arc<()>, Arc<()>, Option<[u8; 32]>),
@@ -664,6 +665,7 @@ impl PageState {
                 | Edit::FindAll(_)
                 | Edit::Query(..)
                 | Edit::ExcerptMode(..)
+                | Edit::LastLines(..)
                 | Edit::Step(..)
                 | Edit::CloseFind(..)
                 | Edit::AttachMatch(..)

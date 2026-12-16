@@ -623,6 +623,43 @@ fn a_checked_excerpt_uses_spare_space_and_retires_the_old_limit() {
 }
 
 #[test]
+fn checked_tail_switch_retires_the_previous_action_and_uses_each_reading() {
+    let mut p = page();
+    p.input_limit = InputLimit::CHOICES[0];
+    for name in ["alpha", "beta"] {
+        capture(
+            &mut p,
+            SOURCE,
+            &format!(
+                "error {name} first\n{}error {name} last",
+                "error middle\n".repeat(900)
+            ),
+        );
+    }
+    p.edit_scratchpad(Edit::FindAll(p.scratchpad.revision.clone()));
+    let ticket = p.scratchpad.finder.as_ref().unwrap().ticket.clone();
+    p.edit_scratchpad(Edit::Query(ticket, "error".into()));
+    let revision = p.scratchpad.finder.as_ref().unwrap().revision.clone();
+    p.edit_scratchpad(Edit::ExcerptMode(revision, Some(3)));
+    let stale = attach_match(&p);
+    let revision = p.scratchpad.finder.as_ref().unwrap().revision.clone();
+    p.edit_scratchpad(Edit::LastLines(revision, true));
+    p.edit_scratchpad(stale);
+    assert!(p.attachment.is_none());
+    p.edit_scratchpad(attach_match(&p));
+    let last = p.draft_text();
+    assert_eq!(last.matches("[Earlier matching lines omitted]").count(), 2);
+    assert!(last.contains("error alpha last") && last.contains("error beta last"));
+    assert!(!last.contains(" first"));
+    *p.attachment.as_mut().unwrap().text_mut() = "masked".into();
+    p.change_input_limit(InputLimit::default());
+    p.edit_scratchpad(attach_match(&p));
+    assert!(!p.draft_text().contains(" last"));
+    assert!(p.draft_text().contains("error alpha first"));
+    assert!(p.draft_text().contains("error beta first"));
+}
+
+#[test]
 fn checked_matching_lines_share_space_and_append_only_uncovered_rows() {
     let mut p = page();
     p.input_limit = InputLimit::CHOICES[0];

@@ -41,8 +41,9 @@ impl Finder {
             None => "No matching text in this output.".into(),
             Some((_, n)) if self.search.mode == Excerpt::Matches => match quote {
                 Some(q) if q.limited => format!(
-                    "{n} matches · {} lines shown · More matching lines omitted",
-                    q.rows.len()
+                    "{n} matches · {} lines shown · {}",
+                    q.rows.len(),
+                    self.search.omission()
                 ),
                 Some(q) => format!("{n} matches · {} lines shown", q.rows.len()),
                 None => format!("{n} matches"),
@@ -119,6 +120,11 @@ impl Panel {
                     finder.search.mode = mode;
                     self.staging = Arc::new(());
                 }
+            }
+            Edit::LastLines(version, last)
+                if Arc::ptr_eq(&self.staging, &version) && finder.search.set_last_lines(last) =>
+            {
+                self.staging = Arc::new(());
             }
             Edit::Use(version) if Arc::ptr_eq(&self.staging, &version) => {
                 let row = self.rows.get(preview.index)?;
@@ -209,6 +215,22 @@ impl Panel {
         ));
         let quote = finder.evidence(preview, &row.command, page.input_limit);
         fields.push(line("matches", finder.status(quote.as_ref())));
+        if finder
+            .search
+            .offer_last_lines(quote.as_ref().is_none_or(|q| q.limited))
+        {
+            let ticket = self.ticket.clone();
+            let version = self.staging.clone();
+            fields.push(KeyedView::new(
+                "last-lines",
+                CheckBox::new()
+                    .is_checked(finder.search.last_lines)
+                    .on_is_checked_changed(ctx.callback(move |value| {
+                        event(id, ticket.clone(), Edit::LastLines(version.clone(), value))
+                    }))
+                    .content("Show last matching lines"),
+            ));
+        }
         let Some(text) = quote.map(|q| q.text) else {
             if finder.search.position().is_some() {
                 fields.push(line("overflow", "This excerpt does not fit. Try Line only, or go back to raise the input limit or omit the command."));
@@ -338,6 +360,11 @@ mod tests {
         let revision = panel.staging.clone();
         panel.search_edit(Edit::Mode(revision.clone(), 2), limit);
         assert!(!Arc::ptr_eq(&revision, &panel.staging));
+        let before = panel.staging.clone();
+        panel.search_edit(Edit::LastLines(before.clone(), true), limit);
+        assert!(!Arc::ptr_eq(&before, &panel.staging));
+        panel.search_edit(Edit::LastLines(before, false), limit);
+        assert!(panel.finder.as_ref().unwrap().search.last_lines);
         panel.search_key(AnalysisKey::Close);
         assert!(panel.search_number().is_none());
         panel.open_search();

@@ -29,6 +29,7 @@ impl Excerpt {
 #[derive(Default)]
 pub(super) struct Search {
     pub(super) mode: Excerpt,
+    pub(super) last_lines: bool,
     query: String,
     error: Option<&'static str>,
     matches: Option<Matches>,
@@ -57,34 +58,68 @@ pub(super) struct Quote {
     pub(super) limited: bool,
 }
 
-/// Include each matching physical line once. Jump past the whole line even
-/// for dense matches, and stop before copying an oversized or partial line.
+/// Walk from the selected end without retaining an index of every matching
+/// line. A Windows editor may supply CRLF, lone CR, or a mix of endings.
+fn matching_rows<'a>(
+    mut text: &'a str,
+    pattern: &'a regex::Regex,
+    last: bool,
+) -> impl Iterator<Item = (usize, &'a str)> {
+    let mut number = if last { breaks(text) + 1 } else { 1 };
+    std::iter::from_fn(move || {
+        if last {
+            while !text.is_empty() {
+                let current = number;
+                let row = if let Some(pos) = text.rfind(['\r', '\n']) {
+                    let row = &text[pos + 1..];
+                    let head = &text[..pos];
+                    text = if text.as_bytes()[pos] == b'\n' {
+                        head.strip_suffix('\r').unwrap_or(head)
+                    } else {
+                        head
+                    };
+                    number -= 1;
+                    row
+                } else {
+                    std::mem::take(&mut text)
+                };
+                if !row.is_empty() && pattern.is_match(row) {
+                    return Some((current, row));
+                }
+            }
+            return None;
+        }
+        let hit = pattern.find(text).filter(|hit| !hit.is_empty())?;
+        let gap = &text[..hit.start()];
+        number += breaks(gap);
+        let start = gap.rfind(['\r', '\n']).map_or(0, |p| p + 1);
+        let end = text[hit.end()..]
+            .find(['\r', '\n'])
+            .map_or(text.len(), |p| hit.end() + p);
+        let row = &text[start..end];
+        text = &text[end..];
+        Some((number, row))
+    })
+}
+
 fn matching_lines(
     text: &str,
     pattern: &regex::Regex,
     covered: &BTreeSet<usize>,
     limit: usize,
+    last: bool,
 ) -> Option<Quote> {
-    const MORE: &str = "[More matching lines omitted]";
+    let marker = if last {
+        "[Earlier matching lines omitted]"
+    } else {
+        "[More matching lines omitted]"
+    };
     let mut quote = Quote::default();
-    let mut offset = 0;
-    let mut number = 1;
-    while let Some(hit) = pattern.find_at(text, offset) {
-        if hit.is_empty() {
-            return None;
-        }
-        let gap = &text[offset..hit.start()];
-        number += breaks(gap);
-        let start = gap.rfind(['\r', '\n']).map_or(offset, |p| offset + p + 1);
-        let end = text[hit.end()..]
-            .find(['\r', '\n'])
-            .map_or(text.len(), |p| hit.end() + p);
-        offset = end;
+    for (number, row) in matching_rows(text, pattern, last) {
         if covered.contains(&number) {
             quote.skipped = true;
             continue;
         }
-        let row = &text[start..end];
         // Do not reserve a marker until another uncovered row actually
         // exists. A last line can occupy the final byte of the allowance.
         let remaining = limit.saturating_sub(quote.text.len());
@@ -99,7 +134,7 @@ fn matching_lines(
         }
         // Do not make a marker-only attachment. The single-hit modes
         // can still extract a small window on an oversized line.
-        while quote.text.len() + MORE.len() > limit {
+        while quote.text.len() + marker.len() > limit {
             quote.rows.pop()?;
             quote.text.pop();
             quote
@@ -110,14 +145,40 @@ fn matching_lines(
             return None;
         }
         quote.limited = true;
-        quote.text.push_str(MORE);
-        return Some(quote);
+        quote.text.push_str(marker);
+        break;
     }
-    quote.text.pop();
+    if !quote.limited {
+        quote.text.pop();
+    }
+    // Reverse only the bounded excerpt, including its omission marker.
+    if last && !quote.rows.is_empty() {
+        quote.rows.reverse();
+        let mut ordered = String::with_capacity(quote.text.len());
+        for line in quote.text.rsplit('\n') {
+            if !ordered.is_empty() {
+                ordered.push('\n');
+            }
+            ordered.push_str(line);
+        }
+        quote.text = ordered;
+    }
     Some(quote)
 }
 
 impl Search {
+    pub(super) fn offer_last_lines(&self, limited: bool) -> bool {
+        self.mode == Excerpt::Matches && self.matches.is_some() && (limited || self.last_lines)
+    }
+
+    pub(super) fn set_last_lines(&mut self, last: bool) -> bool {
+        if self.mode != Excerpt::Matches || self.last_lines == last {
+            return false;
+        }
+        self.last_lines = last;
+        true
+    }
+
     pub(super) fn query(&self) -> &str {
         &self.query
     }
@@ -259,7 +320,21 @@ impl Search {
         covered: &BTreeSet<usize>,
         allowance: usize,
     ) -> Option<Quote> {
-        matching_lines(text, &self.matches.as_ref()?.pattern, covered, allowance)
+        matching_lines(
+            text,
+            &self.matches.as_ref()?.pattern,
+            covered,
+            allowance,
+            self.last_lines,
+        )
+    }
+
+    pub(super) fn omission(&self) -> &'static str {
+        if self.last_lines {
+            "Earlier matching lines omitted"
+        } else {
+            "More matching lines omitted"
+        }
     }
 
     pub(super) fn for_output(&self, text: &str, limit: usize) -> Option<Quote> {
@@ -336,6 +411,35 @@ impl Search {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn last_lines_preserve_order_mixed_endings_and_exact_byte_limits() {
+        let mut search = Search::default();
+        let text = "\r\nX\r\r\n\nx 雪\nx x\ry\r\nX end\r\n";
+        search.update(text, "x".into());
+        assert!(!search.set_last_lines(true));
+        search.mode = Excerpt::Matches;
+        assert!(search.set_last_lines(true));
+        let expected = "2: X\n5: x 雪\n6: x x\n8: X end";
+        let all = search.for_output(text, expected.len()).unwrap();
+        assert_eq!(all.text, expected);
+        assert_eq!(all.rows, [2, 5, 6, 8]);
+        assert!(!all.limited);
+        assert!(search.for_output(text, expected.len() - 1).is_none());
+        let long = format!("x{}\nx middle\nx hidden\r\nx last", "a".repeat(200));
+        search.update(&long, "x".into());
+        let expected = "[Earlier matching lines omitted]\n2: x middle\n4: x last";
+        let covered = BTreeSet::from([3]);
+        let tail = search.matches_for(&long, &covered, expected.len()).unwrap();
+        assert_eq!(tail.text, expected);
+        assert_eq!(tail.rows, [2, 4]);
+        assert!(tail.limited && tail.skipped);
+        let less = search
+            .matches_for(&long, &covered, expected.len() - 1)
+            .unwrap();
+        assert_eq!(less.rows, [4]);
+        assert_eq!(less.text, "[Earlier matching lines omitted]\n4: x last");
+    }
 
     #[test]
     fn literal_matches_wrap_in_both_directions_and_track_the_current_edit() {
