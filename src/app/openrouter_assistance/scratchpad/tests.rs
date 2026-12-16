@@ -296,6 +296,7 @@ fn run_requires_the_current_confirmation_command_and_capture_limit() {
     let mut state = State {
         draft: Some(Draft {
             saved: None,
+            choices: None,
             ticket: ticket.clone(),
             target: Destination {
                 source: SOURCE,
@@ -349,6 +350,7 @@ fn group_run_requires_the_exact_order_and_current_review_of_every_command() {
     let first = Arc::<str>::from("vmstat 1 3");
     page.scratchpad.draft = Some(Draft {
         saved: None,
+        choices: None,
         ticket: start.clone(),
         target: Destination {
             source: SOURCE,
@@ -716,6 +718,82 @@ fn repeat_is_bound_to_the_open_result_revision_and_original_connection() {
     assert!(page.check_draft(fresh()).is_none());
     page.edit_scratchpad(Edit::Remove(ticket.clone()));
     assert!(page.check_draft(fresh()).is_none());
+}
+
+#[test]
+fn reply_choices_require_the_same_commands_and_a_fresh_editable_review() {
+    let mut page = page();
+    page.scratchpad.triage = Some(SOURCE);
+    let first: Arc<str> = "uptime".into();
+    let second: Arc<str> = "df -h".into();
+    let choices = vec![
+        first.clone(),
+        second.clone(),
+        "free -h".into(),
+        "vmstat".into(),
+    ];
+    let mut checks = choices.clone();
+    checks.push("uptime".into());
+    page.turns[0].formatted.get_or_init(|| Formatted {
+        view: View::empty(),
+        snippets: checks.clone(),
+        checks,
+        commands: Vec::new(),
+    });
+    assert!(page.reply_choices(SOURCE, &Arc::from("uptime")).is_none());
+    assert!(page.reply_choices((SOURCE.0, 9), &first).is_none());
+    page.turns[0].reply.truncated = true;
+    assert!(page.reply_choices(SOURCE, &first).is_none());
+    page.turns[0].reply.truncated = false;
+    let offered = page.reply_choices(SOURCE, &first).unwrap();
+    assert!(choices::same_commands(&offered, &choices));
+    let ticket = Arc::new(());
+    page.scratchpad.draft = Some(Draft {
+        target: Destination {
+            source: SOURCE,
+            tab: 1,
+            group: 2,
+            label: "test".into(),
+            fingerprint: "fp".into(),
+        },
+        ticket: ticket.clone(),
+        choices: Some(offered),
+        saved: None,
+        commands: Vec::new(),
+        previous: Default::default(),
+    });
+    let pick = |index, checked| Edit::ToggleChoice(ticket.clone(), index, checked);
+    let review = || Edit::ReviewChoices(ticket.clone(), vec![first.clone(), second.clone()]);
+    page.edit_check_review(pick(1, true));
+    page.edit_check_review(pick(0, true));
+    page.edit_check_review(pick(2, true));
+    page.edit_check_review(pick(3, true));
+    page.edit_check_review(review());
+    let draft = page.scratchpad.draft.as_ref().unwrap();
+    assert!(choices::same_commands(&draft.commands, &choices[..3]));
+    assert!(page.scratchpad.reviewed(&ticket, &draft.commands).is_none());
+    page.edit_check_review(pick(2, false));
+    page.edit_check_review(Edit::Command(ticket.clone(), 0, "stale".into()));
+    page.edit_check_review(Edit::ReviewChoices(
+        ticket.clone(),
+        vec!["uptime".into(), second.clone()],
+    ));
+    page.turns.push(turn());
+    page.edit_check_review(review());
+    page.turns.pop();
+    page.scratchpad.triage = None;
+    page.edit_check_review(review());
+    assert!(page.scratchpad.draft.as_ref().unwrap().choices.is_some());
+    page.scratchpad.triage = Some(SOURCE);
+    page.edit_check_review(review());
+    page.edit_check_review(pick(0, false));
+    let draft = page.scratchpad.draft.as_ref().unwrap();
+    assert!(draft.choices.is_none());
+    assert!(page.scratchpad.reviewed(&ticket, &choices[..2]).is_none());
+    assert_eq!(
+        page.scratchpad.reviewed(&draft.ticket, &choices[..2]),
+        Some(SOURCE)
+    );
 }
 
 #[test]

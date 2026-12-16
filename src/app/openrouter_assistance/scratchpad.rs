@@ -8,6 +8,7 @@ use w11term::{
 
 mod activity;
 mod alternative;
+mod choices;
 mod comparison;
 mod finder;
 mod progress;
@@ -59,6 +60,7 @@ struct Draft {
     ticket: Arc<()>,
     target: Destination,
     saved: Option<saved::Picker>,
+    choices: Option<Vec<Arc<str>>>,
     commands: Vec<Arc<str>>,
     previous: [Option<Arc<str>>; ReviewedCheck::MAX_GROUP],
 }
@@ -80,6 +82,9 @@ pub struct Completed {
 
 pub enum Edit {
     Review(Arc<str>),
+    Choose(Source, Arc<str>),
+    ToggleChoice(Arc<()>, usize, bool),
+    ReviewChoices(Arc<()>, Vec<Arc<str>>),
     RecheckSample(performance::SampleTarget, std::sync::Weak<TriageReport>),
     Recheck(Arc<()>, u64, Arc<()>),
     RecheckSelected(Arc<()>),
@@ -357,12 +362,20 @@ impl TerminalApp {
         if matches!(
             edit,
             Edit::Review(_)
+                | Edit::Choose(..)
                 | Edit::Custom { .. }
                 | Edit::Recheck(..)
                 | Edit::RecheckSelected(_)
                 | Edit::RecheckSample(..)
         ) {
-            let (source, commands, report) = if let Edit::RecheckSample(target, owner) = edit {
+            let mut choices = None;
+            let (source, commands, report) = if let Edit::Choose(source, first) = edit {
+                let Some(options) = page.reply_choices(source, &first) else {
+                    return;
+                };
+                choices = Some(options);
+                (source, Vec::new(), None)
+            } else if let Edit::RecheckSample(target, owner) = edit {
                 let Some((report, source, command)) = self.triage_recheck(target, &owner) else {
                     return;
                 };
@@ -398,6 +411,7 @@ impl TerminalApp {
                     state.draft = Some(Draft {
                         target,
                         saved: None,
+                        choices,
                         ticket: Arc::new(()),
                         commands,
                         previous: Default::default(),

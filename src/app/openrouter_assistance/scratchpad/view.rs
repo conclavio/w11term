@@ -83,22 +83,28 @@ impl PageState {
         }) else {
             return View::empty();
         };
-        title_tools::button("New SSH scratchpad check")
+        StackPanel::new()
             .grid_column(1)
-            .is_enabled(idle && !self.redaction_pending())
-            .on_click(ctx.callback(move |_| {
-                event(
-                    id,
-                    Edit::Custom {
-                        source,
-                        sequence,
-                        turns,
-                    },
-                )
-            }))
-            .content(FontIcon::new().glyph("\u{e756}"))
-            .tooltip_with(title_tools::below(
-                "Write your own SSH check in the scratchpad",
+            .orientation(Orientation::Horizontal)
+            .spacing(4.0)
+            .children((
+                self.choices_button(id, ctx, source, idle),
+                title_tools::button("New SSH scratchpad check")
+                    .is_enabled(idle && !self.redaction_pending())
+                    .on_click(ctx.callback(move |_| {
+                        event(
+                            id,
+                            Edit::Custom {
+                                source,
+                                sequence,
+                                turns,
+                            },
+                        )
+                    }))
+                    .content(FontIcon::new().glyph("\u{e756}"))
+                    .tooltip_with(title_tools::below(
+                        "Write your own SSH check in the scratchpad",
+                    )),
             ))
     }
 

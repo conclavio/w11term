@@ -137,6 +137,17 @@ function Test-TriageRecheck {
 
 function Test-ParallelChecks {
     Set-Field 'Ask a follow-up' 'Compare all three samples'
+    Click 'Choose checks from reply'
+    $firstCheck = 'Choose check 1 ' + [char]0xb7 + ' uptime'
+    $secondCheck = 'Choose check 2 ' + [char]0xb7 + ' df -h'
+    $null = Wait-CheckBox $firstCheck Off
+    (Wait-CheckBox $secondCheck Off).Toggle()
+    $null = Wait-CheckBox $secondCheck On
+    Click 'Cancel'
+    $null = Wait-Until 'cancelling the suggestion list preserves the follow-up' {
+        !(Find-Element 'Review commands' $button) -and !(Find-Element 'Scratchpad command' $edit) -and
+            (Read-AnalysisField 'Ask a follow-up') -ceq 'Compare all three samples'
+    }
     Click 'New SSH scratchpad check'
     Set-Field 'Scratchpad command' 'never-run'
     Click 'Add check'
@@ -157,9 +168,18 @@ function Test-ParallelChecks {
     }
 
     $checks = @('vmstat 1 3', 'mpstat -P ALL 1 3', 'pidstat -u 1 3')
-    Open-RunReview 0 'uptime'
+    Click 'Choose checks from reply'
+    $null = Wait-Until 'choosing suggestions has no run action and requires a selection' {
+        $review = Find-Element 'Review commands' $button
+        $review -and !$review.Current.IsEnabled -and !(Find-Element 'Run on SSH' $button)
+    }
+    (Wait-CheckBox $secondCheck Off).Toggle()
+    $null = Wait-CheckBox $secondCheck On
+    (Wait-CheckBox $firstCheck Off).Toggle()
+    $null = Wait-CheckBox $firstCheck On
+    Click 'Review commands'
+    Wait-ParallelReview @('uptime', 'df -h') $true
     Set-Field 'Scratchpad command' $checks[0]
-    Invoke-SuggestedCheck 1
     Wait-ParallelReview @($checks[0], 'df -h') $true
     Set-Field 'Scratchpad command 2' $checks[1]
     $null = Wait-Until 'a missing tool offers a local per-CPU alternative' {

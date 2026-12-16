@@ -43,6 +43,9 @@ impl Draft {
     }
 
     pub(super) fn view(&self, id: TabId, ctx: &ViewContext<TerminalApp>, page: &PageState) -> View {
+        if let Some(choices) = &self.choices {
+            return self.choices_view(id, ctx, choices, page.scratchpad.capacity());
+        }
         if let Some(picker) = &self.saved {
             return picker.view(id, self, ctx);
         }
@@ -171,12 +174,9 @@ impl State {
         let draft = self.draft.as_ref()?;
         (Arc::ptr_eq(ticket, &draft.ticket)
             && draft.saved.is_none()
+            && draft.choices.is_none()
             && (1..=self.capacity()).contains(&commands.len())
-            && draft.commands.len() == commands.len()
-            && commands
-                .iter()
-                .zip(&draft.commands)
-                .all(|(a, b)| Arc::ptr_eq(a, b))
+            && choices::same_commands(commands, &draft.commands)
             && draft.problem().is_none()
             && self.origin.is_none_or(|s| s == draft.target.source))
         .then_some(draft.target.source)
@@ -217,6 +217,14 @@ impl State {
 
 impl PageState {
     pub(super) fn edit_check_review(&mut self, edit: Edit) {
+        if self
+            .scratchpad
+            .draft
+            .as_ref()
+            .is_some_and(|d| d.choices.is_some())
+        {
+            return self.edit_choices(edit);
+        }
         if let Some(draft) = self.scratchpad.draft.as_mut() {
             if let Edit::Saved(owner, action) = edit {
                 return draft.saved_action(owner, action);
