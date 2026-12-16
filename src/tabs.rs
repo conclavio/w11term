@@ -1,9 +1,15 @@
 //! Ordered tab headers, each with a split layout and a remembered focused entry.
 use crate::options::TabColor;
-use crate::pane_layout::{Axis, Direction, Layout};
+use crate::pane_layout::{Arrangement, Axis, Direction, Layout};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+
+mod layout_history;
+mod template;
+use layout_history::LayoutHistory;
+pub use layout_history::{DividerGesture, LayoutDirection, PaneRestore};
+pub use template::{PaneTemplate, SavedDividers, TemplateMeasurements};
 
 pub type TabId = u64;
 
@@ -63,11 +69,46 @@ pub struct PaneBalance {
 pub struct BalancedPanes {
     expected: PaneBalance,
     layout: Layout,
+    restore: Option<LayoutDirection>,
 }
 
 impl PaneBalance {
     pub fn layout(&self) -> &Layout {
         &self.layout
+    }
+
+    /// Return the measured plan even when it already matches, so control
+    /// callers can distinguish an idempotent retry from a split that cannot fit.
+    pub fn fit(
+        &self,
+        preset: Option<Arrangement>,
+        divider_px: f64,
+        measure: impl FnMut(TabId, Axis) -> Option<(f64, f64)>,
+    ) -> Option<BalancedPanes> {
+        let layout = match preset {
+            Some(preset) => self.layout.arranged_if_fits(preset, divider_px, measure)?,
+            None => self.layout.balanced_if_fits(divider_px, measure)?,
+        };
+        Some(BalancedPanes {
+            layout,
+            expected: self.clone(),
+            restore: None,
+        })
+    }
+
+    /// Fit a whole-tab preset to the same measured surfaces and bind it to
+    /// the original group and split tree, just like a balance operation.
+    pub fn measure_arrangement(
+        &self,
+        preset: Arrangement,
+        divider_px: f64,
+        measure: impl FnMut(TabId, Axis) -> Option<(f64, f64)>,
+    ) -> Option<BalancedPanes> {
+        Some(BalancedPanes {
+            layout: self.layout.arranged(preset, divider_px, measure)?,
+            expected: self.clone(),
+            restore: None,
+        })
     }
 
     /// Supply the current outer extent and one-cell minimum in physical pixels.
@@ -79,6 +120,7 @@ impl PaneBalance {
         Some(BalancedPanes {
             layout: self.layout.balanced(divider_px, measure)?,
             expected: self.clone(),
+            restore: None,
         })
     }
 }
@@ -113,8 +155,9 @@ impl PaneSwap {
     }
 }
 
-// A pane can change windows without changing its tab or layout IDs.
-fn next_id() -> TabId {
+/// Allocate a process-wide identity for a tab, a layout or an embedded view
+/// that shares their event routing. A pane may move between windows.
+pub fn next_id() -> TabId {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
@@ -173,6 +216,7 @@ struct Group {
     pinned: bool,
     focused: TabId,
     layout: Layout,
+    history: LayoutHistory,
     zoomed: bool,
 }
 
@@ -472,7 +516,9 @@ impl<T> Tabs<T> {
             return None;
         }
         let index = self.active_index()?;
-        let Layout::Split { axis, .. } = self.groups[index].layout.node_mut(&expected.path)? else {
+        let group = &mut self.groups[index];
+        group.history.record(Arc::new(group.layout.clone()));
+        let Layout::Split { axis, .. } = group.layout.node_mut(&expected.path)? else {
             return None;
         };
         *axis = match *axis {
@@ -495,9 +541,19 @@ impl<T> Tabs<T> {
             return false;
         };
         let group = &mut self.groups[index];
-        if group.zoomed || group.id != plan.expected.group || group.layout != *plan.expected.layout
+        if group.zoomed
+            || group.id != plan.expected.group
+            || group.layout != *plan.expected.layout
+            || group.layout == plan.layout
         {
             return false;
+        }
+        if let Some(direction) = plan.restore {
+            if !group.history.step(direction, &plan) {
+                return false;
+            }
+        } else {
+            group.history.record(plan.expected.layout);
         }
         group.layout = plan.layout;
         true
@@ -508,7 +564,9 @@ impl<T> Tabs<T> {
             return false;
         }
         let index = self.active_index().expect("validated tab is active");
-        self.groups[index].layout.replace_leaves(&mut |id| {
+        let group = &mut self.groups[index];
+        group.history.record(Arc::new(group.layout.clone()));
+        group.layout.replace_leaves(&mut |id| {
             if id == target.source {
                 target.neighbor
             } else if id == target.neighbor {
@@ -539,7 +597,15 @@ impl<T> Tabs<T> {
             return false;
         };
         let group = &mut self.groups[index];
-        !group.zoomed && group.layout.set_ratio(path, ratio)
+        if group.zoomed || !(0.0 < ratio && ratio < 1.0) {
+            return false;
+        }
+        if let Some(Layout::Split { ratio: old, .. }) = group.layout.node_at(path)
+            && *old != ratio
+        {
+            group.history.record(Arc::new(group.layout.clone()));
+        }
+        group.layout.set_ratio(path, ratio)
     }
     pub fn get(&self, id: TabId) -> Option<&T> {
         self.entries.iter().find(|t| t.id == id).map(|t| &t.value)
@@ -578,7 +644,10 @@ impl<T> Tabs<T> {
             .collect::<Result<Vec<_>, _>>()?;
         Ok(Some(TabLayoutRecipe {
             index,
-            group: group.clone(),
+            group: Group {
+                history: LayoutHistory::default(),
+                ..group.clone()
+            },
             panes,
             strip: self.groups.iter().map(|group| group.id).collect(),
         }))
@@ -717,6 +786,7 @@ impl<T> Tabs<T> {
                 pinned: false,
                 focused: focused.expect("the focused entry belongs to this layout"),
                 layout,
+                history: LayoutHistory::default(),
                 zoomed: source_group.zoomed,
             },
         );
@@ -738,6 +808,7 @@ impl<T> Tabs<T> {
             pinned: false,
             focused: entry_id,
             layout: Layout::Leaf(entry_id),
+            history: LayoutHistory::default(),
             zoomed: false,
         });
         self.active_group = Some(id);
@@ -787,6 +858,7 @@ impl<T> Tabs<T> {
         if !destination.layout.insert_beside(target, source, side) {
             return false;
         }
+        destination.history = LayoutHistory::default();
         entry.group = target_group;
         if select {
             destination.focused = source;
@@ -847,6 +919,7 @@ impl<T> Tabs<T> {
         if !destination.layout.insert_beside(target, id, side) {
             return Err(moved);
         }
+        destination.history = LayoutHistory::default();
         moved.entry.group = group;
         if select {
             destination.focused = id;
@@ -871,6 +944,7 @@ impl<T> Tabs<T> {
                 && group.layout == expected
             {
                 group.layout = original.layout;
+                group.history = original.history;
                 if select {
                     group.focused = moved.entry.id;
                     group.zoomed = original.zoomed;
@@ -916,6 +990,7 @@ impl<T> Tabs<T> {
         if !group.layout.split(target, id, axis) {
             return None;
         }
+        group.history = LayoutHistory::default();
         self.entries.push(Tab {
             id,
             group: group_id,
@@ -1012,6 +1087,7 @@ impl<T> Tabs<T> {
                 first,
                 second,
             };
+            group.history = LayoutHistory::default();
             self.entries.push(Tab {
                 id,
                 group: location.group,
@@ -1056,6 +1132,7 @@ impl<T> Tabs<T> {
             group.focused = focus.unwrap_or_else(|| remaining.leaves()[0]);
             group.zoomed &= matches!(remaining, Layout::Split { .. });
             group.layout = remaining;
+            group.history = LayoutHistory::default();
         } else {
             self.remove_header(group_index);
         }
@@ -1389,6 +1466,65 @@ mod tests {
         assert_eq!(tabs.previous_pane(pane), Some(c));
         tabs.remove(c);
         assert_eq!(tabs.previous_pane(pane), Some(b));
+    }
+
+    #[test]
+    fn fitting_distinguishes_an_unchanged_plan_from_missing_or_insufficient_space() {
+        let mut tabs = Tabs::default();
+        let left = tabs.insert(());
+        tabs.split(left, (), Axis::Columns).unwrap();
+        let offered = tabs.pane_balance().unwrap();
+        for preset in [None, Some(Arrangement::Columns), Some(Arrangement::Grid)] {
+            let plan = offered.fit(preset, 6.0, |_, _| Some((60.0, 20.0))).unwrap();
+            assert_eq!(plan.layout(), offered.layout());
+            assert!(offered.fit(preset, 6.0, |_, _| None).is_none());
+            assert!(
+                offered
+                    .fit(preset, 6.0, |_, _| Some((19.0, 20.0)))
+                    .is_none()
+            );
+        }
+        let rows = Some(Arrangement::Rows);
+        let plan = offered.fit(rows, 6.0, |_, _| Some((60.0, 20.0))).unwrap();
+        assert_ne!(plan.layout(), offered.layout());
+        assert!(offered.fit(rows, 6.0, |_, _| Some((40.0, 20.0))).is_none());
+    }
+
+    #[test]
+    fn arrangement_keeps_the_focused_shell_and_rejects_zoom_and_moved_panes() {
+        let mut tabs = Tabs::default();
+        let a = tabs.insert("SSH");
+        let b = tabs.split(a, "PowerShell", Axis::Columns).unwrap();
+        let c = tabs.split(b, "Log", Axis::Rows).unwrap();
+        let target = tabs.pane_balance().unwrap();
+        let extent = |_, _| Some((100.0, 12.0));
+        let plan = || {
+            target
+                .measure_arrangement(Arrangement::Rows, 6.0, extent)
+                .unwrap()
+        };
+
+        assert!(tabs.toggle_zoom());
+        assert!(!tabs.balance_panes(plan()));
+        assert!(tabs.toggle_zoom());
+        assert!(tabs.select(a));
+        assert!(tabs.balance_panes(plan()));
+        assert_eq!(tabs.active_id(), Some(a));
+        assert_eq!(tabs.active_layout().unwrap().leaves(), [a, b, c]);
+        assert_eq!(tabs.get(b), Some(&"PowerShell"));
+        assert!(!tabs.balance_panes(plan()));
+
+        let next = tabs
+            .pane_balance()
+            .unwrap()
+            .measure_arrangement(Arrangement::Grid, 6.0, extent)
+            .unwrap();
+        assert!(tabs.select(c));
+        assert!(tabs.move_active_to_new_tab());
+        assert!(tabs.select(a));
+        assert!(!tabs.balance_panes(next));
+        assert_eq!(tabs.active_layout().unwrap().leaves(), [a, b]);
+        assert_eq!(tabs.layout_for(c), Some(&Layout::Leaf(c)));
     }
 
     #[test]

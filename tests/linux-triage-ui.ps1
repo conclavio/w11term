@@ -13,6 +13,17 @@ $report = Join-Path $State 'captured.json'
 $afterReport = Join-Path $State 'after triage.json'
 $comparisonReport = Join-Path $State 'saved triage comparison.txt'
 $command = [IO.File]::ReadAllText((Join-Path $State 'triage-command-path'))
+$streamLimit = 'Triage limit per stream'
+
+function Wait-TriageLimit([int]$KiB) {
+    $total = 2 * 10 * $KiB
+    $null = Wait-Until "review allows $KiB KiB for each stream of each check" {
+        $picker = Find-Element $streamLimit $combo
+        $picker -and $picker.Current.IsEnabled -and
+            (Find-Element 'Per check, separately for stdout and stderr') -and
+            (Find-Element "60-second deadline${dot}up to $total KiB across 10 checks")
+    }
+}
 
 function Click([string]$Name) {
     Invoke-Button (Wait-Until "enabled '$Name'" {
@@ -86,23 +97,32 @@ try {
     Wait-Focus $remote
     $null = Control @('wait-ssh-connected','--pane',"$remote",'--timeout','15')
     Run-Palette 'Linux performance triage'
-    $null = Wait-Until 'triage plan with reviewed limits and commands' {
-        (Find-Element "60-second deadline${dot}16 KiB per output stream") -and (Find-Element 'Run triage' $button)
-    }
+    Wait-TriageLimit 256
+    $null = Select-NativeComboItem $streamLimit '16 KiB' -Close
+    Wait-TriageLimit 16
+    $null = Select-NativeComboItem $streamLimit '64 KiB' -Close
+    Wait-TriageLimit 64
+    Click 'Review selected SSH pane'
+    Wait-TriageLimit 256
     if ([IO.File]::Exists($command)) { throw 'Review opened an exec channel before confirmation' }
     $null = Control @('focus-pane','--pane',"$local")
     Wait-Focus $local
     $null = Wait-Until 'cannot run from a different pane' {
         $run = Find-Element 'Run triage' $button
-        $run -and !$run.Current.IsEnabled
+        $picker = Find-Element $streamLimit $combo
+        $run -and !$run.Current.IsEnabled -and $picker -and !$picker.Current.IsEnabled
     }
     $null = Control @('focus-pane','--pane',"$remote")
     Wait-Focus $remote
+    Wait-TriageLimit 256
     Click 'Run triage'
     $null = Wait-Until 'remote probes started' { [IO.File]::Exists($command) }
     $null = Wait-Until 'finished probes appear while the final report is pending' {
-        (Find-Element '3 of 10 checks finished') -and (Find-Element 'Stop and keep report' $button)
+        $picker = Find-Element $streamLimit $combo
+        $picker -and !$picker.Current.IsEnabled -and
+            (Find-Element '3 of 10 checks finished') -and (Find-Element 'Stop and keep report' $button)
     }
+    if (![IO.File]::ReadAllText($command).EndsWith(' 256')) { throw 'The requested limit did not reach SSH' }
     Click 'Return to diagnostics overview'
     $null = Control @('focus-pane','--pane',"$local")
     Wait-Focus $local
@@ -135,6 +155,7 @@ try {
     $null = Wait-Until 'saved report published' { (Find-Element 'Saved Linux triage report') -and [IO.File]::Exists($report) }
     $saved = [IO.File]::ReadAllText($report) | ConvertFrom-Json
     if ($saved.version -ne 1 -or !$saved.collection.stopped_by_user -or
+        $saved.target.max_bytes_per_stream -ne 262144 -or
         $saved.collection.samples[1].status -cne 'permission-denied' -or
         $saved.collection.samples[8].status -cne 'incomplete') { throw 'Wrong report persisted' }
     $null = Control @('close-pane','--pane',"$remote")
@@ -465,12 +486,14 @@ try {
     Show-KernelCheck
     Click ('Review report with OpenRouter' + [char]0x2026)
     try {
-        $null = Wait-Until 'review pane summarizes the saved report and selected sample' {
+        $null = Wait-Until 'review includes measurements from other checks alongside the selected error' {
             $field = Find-Element 'OpenRouter request preview' ([System.Windows.Automation.ControlType]::Edit)
             if (!$field -or !$field.Current.IsEnabled) { return }
             $preview = $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value
             $preview.Contains('Locally observed findings') -and $preview.Contains('Peak CPU busy') -and
                 $preview.Contains('dmesg stderr excerpt') -and $preview.Contains('Operation not permitted') -and
+                $preview.Contains('uptime stdout excerpt') -and $preview.Contains('vmstat stdout excerpt') -and
+                $preview.Contains('3: 3 0 0 8 40 12 46 1 1') -and
                 (Find-Element 'Triage samples' $combo)
         }
     } catch {
@@ -538,18 +561,23 @@ try {
     }
     $null = Control @('open-diagnostic','--window',"$windowId",'--kind','triage-report','--file',$report)
     Click 'Repeat and compare'
+    Wait-TriageLimit 256
     $null = Wait-Until 'repeat review names the baseline and the new collection limits' {
         $run = Find-Element 'Run and compare' $button
         (Find-Element "Before${dot}captured.json") -and
-        (Find-Element "60-second deadline${dot}16 KiB per output stream") -and
         $run -and $run.Current.IsEnabled
     }
+    $null = Select-NativeComboItem $streamLimit '16 KiB' -Close
+    Wait-TriageLimit 16
     Click 'Cancel repeat'
     $null = Wait-Until 'cancel preserves the original saved report' {
         (Find-Element '7 of 10 checks complete') -and (Find-Element 'Stopped by request') -and
         !(Find-Element 'Run and compare' $button)
     }
     Click 'Repeat and compare'
+    Wait-TriageLimit 256
+    $null = Select-NativeComboItem $streamLimit '64 KiB' -Close
+    Wait-TriageLimit 64
     $null = Control @('focus-pane','--pane',"$local")
     Wait-Focus $local
     $null = Wait-Until 'repeat is disabled on a different pane' {
@@ -565,6 +593,7 @@ try {
         (Find-Element "After${dot}Current collection") -and
         (Find-Element "Peak CPU busy${dot}+32.0 pp")
     }
+    if (![IO.File]::ReadAllText($command).EndsWith(' 64')) { throw 'Repeat used the wrong stream limit' }
     Select-TriageChange "Peak CPU busy${dot}+32.0 pp"
     $null = Wait-Until 'new collection and baseline show their exact measured rows' {
         (Find-Element '3 0 0 8 40 12 46 1 1') -and (Find-Element '3 0 0 8 70 14 14 1 1')

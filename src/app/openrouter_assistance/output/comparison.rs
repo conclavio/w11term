@@ -20,6 +20,7 @@ impl Side {
 
 #[derive(Clone)]
 pub(in crate::app::openrouter_assistance) struct Comparison {
+    request: Arc<()>,
     captures: [OutputCapture; 2],
     offsets: BTreeMap<(Side, usize), usize>,
 }
@@ -35,12 +36,70 @@ fn rows(text: &str) -> impl Iterator<Item = (Side, usize)> + '_ {
     })
 }
 
+impl TerminalApp {
+    pub(in crate::app::openrouter_assistance) fn comparison_preview(
+        &self,
+        source: TabId,
+        request: Arc<()>,
+        limit: openrouter::InputLimit,
+    ) -> Option<(String, Arc<Comparison>)> {
+        let (diff, captures) = self.history_difference(source, &request)?;
+        let before = self.capture_output(captures[0])?;
+        let after = self.capture_output(captures[1])?;
+        let outputs = [
+            before.output.as_ref().ok()?.as_str(),
+            after.output.as_ref().ok()?.as_str(),
+        ];
+        let text = command_history::comparison_excerpt(
+            diff,
+            &command_history::command_status(&before),
+            &command_history::command_status(&after),
+            outputs,
+            limit,
+        );
+        let capture = Comparison::new(request, captures, outputs, &text);
+        Some((text, Arc::new(capture)))
+    }
+
+    pub(super) fn resize_comparison_preview(&mut self, id: TabId) {
+        let Some(page) = self.openrouter_page(id) else {
+            return;
+        };
+        if !page.turns.is_empty() || page.redaction_pending() {
+            return;
+        }
+        if page.input_edited {
+            page.status = Some("Kept your comparison edits and redactions.".into());
+            return;
+        }
+        let (Some(source), Some(comparison)) = (page.source_tab, &page.comparison) else {
+            return;
+        };
+        let request = comparison.request.clone();
+        let limit = page.input_limit;
+        let rebuilt = self.comparison_preview(source, request, limit);
+        let Some(page) = self.openrouter_page(id) else {
+            return;
+        };
+        let Some((text, capture)) = rebuilt else {
+            page.status =
+                Some("The original comparison is unavailable. Kept the current preview.".into());
+            return;
+        };
+        let updated = page.prepare_text(&text);
+        if updated != page.evidence {
+            // Retire the old editor and queued events with the old citation map.
+            page.sequence += 1;
+            page.evidence = updated;
+            page.comparison = Some(capture);
+            page.review = None;
+            page.status = Some("Updated the comparison from the same two commands. Review the changes before sending.".into());
+        }
+    }
+}
+
 impl Comparison {
-    pub(in crate::app::openrouter_assistance) fn new(
-        captures: [OutputCapture; 2],
-        outputs: [&str; 2],
-        text: &str,
-    ) -> Self {
+    fn new(request: Arc<()>, captures: [OutputCapture; 2], outputs: [&str; 2], text: &str) -> Self {
         let mut offsets = BTreeMap::new();
         // Match text_diff's LF numbering. Walk once per side and stop at
         // the final shared change, storing no unshared rows or output text.
@@ -59,7 +118,11 @@ impl Comparison {
                 offset += row.len();
             }
         }
-        Self { captures, offsets }
+        Self {
+            request,
+            captures,
+            offsets,
+        }
     }
 
     pub(super) fn retain_reviewed(&mut self, evidence: &str) {
@@ -132,6 +195,7 @@ mod tests {
             },
         };
         Comparison::new(
+            Arc::new(()),
             [capture(1), capture(2)],
             ["雪\r\nA\rB\r\nshared", "new\nC\nshared"],
             "Reference line 2 · A\\rB\nSelected line 1 · new\nSelected line 2 · C\n",

@@ -8,7 +8,8 @@ use std::{
 };
 use windows::{
     Wdk::Storage::FileSystem::{
-        FILE_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_REPARSE_POINT, FILE_SYNCHRONOUS_IO_NONALERT,
+        FILE_CREATE, FILE_DIRECTORY_FILE, FILE_NON_DIRECTORY_FILE, FILE_OPEN,
+        FILE_OPEN_REPARSE_POINT, FILE_SYNCHRONOUS_IO_NONALERT,
     },
     Win32::{
         Foundation::{HANDLE, RtlNtStatusToDosError},
@@ -31,7 +32,7 @@ pub(super) struct Publication {
 
 impl Publication {
     /// The caller pins the selected canonical parent before creating the stage.
-    pub(super) fn bind(parent: File, stage: &Path) -> Result<Self> {
+    pub(super) fn create(parent: File, stage: &Path) -> Result<Self> {
         ensure!(
             stage.is_absolute(),
             "The staged folder path must be absolute"
@@ -47,7 +48,17 @@ impl Publication {
             .to_owned();
         let parent_id = DirectoryIdentity::read(&parent)?;
         verify_parent(&parent_path, &parent_id)?;
-        let stage_reference = open_stage(&parent, &stage_name, FILE_READ_ATTRIBUTES, SHARE_ALL)?;
+        // Bind the identity returned by the exclusive create itself. A later
+        // lookup by name could observe a different directory.
+        let stage_reference = crate::windows_dirs::open_relative(
+            &parent,
+            &stage_name,
+            FILE_READ_ATTRIBUTES,
+            SHARE_ALL,
+            FILE_CREATE,
+            FILE_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT,
+        )
+        .map_err(win32_error)?;
         let stage_id = DirectoryIdentity::read(&stage_reference)?;
         Ok(Self {
             parent,
@@ -63,6 +74,20 @@ impl Publication {
         verify_parent(&self.parent_path, &self.parent_id)?;
         self.checked_stage(FILE_READ_ATTRIBUTES, SHARE_ALL)?;
         Ok(())
+    }
+
+    pub(super) fn pin_for_download(&self) -> Result<File> {
+        let pin = self.checked_stage(FILE_TRAVERSE, SHARE_IN_PLACE)?;
+        verify_parent(&self.parent_path, &self.parent_id)?;
+        Ok(pin)
+    }
+
+    pub(super) fn remove(&self) -> Result<()> {
+        let root =
+            self.checked_stage(DELETE | FILE_LIST_DIRECTORY | FILE_TRAVERSE, SHARE_IN_PLACE)?;
+        verify_parent(&self.parent_path, &self.parent_id)?;
+        let mut remaining = super::MAX_ENTRIES;
+        remove_directory(root, 0, &mut remaining)
     }
 
     pub(super) fn publish(&self, destination: &Path) -> Result<()> {
@@ -81,11 +106,20 @@ impl Publication {
         // rename. With delete sharing denied, that object cannot be swapped.
         let stage = self.checked_stage(DELETE, SHARE_IN_PLACE)?;
         verify_parent(&self.parent_path, &self.parent_id)?;
-        crate::local_files::rename_by_handle(&stage, destination.as_os_str(), false)
+        crate::local_files::rename_by_handle(&stage, &self.parent, name, false)
     }
 
     fn checked_stage(&self, access: FILE_ACCESS_RIGHTS, share: FILE_SHARE_MODE) -> Result<File> {
-        let file = open_stage(&self.parent, &self.stage_name, access, share)?;
+        let file = crate::windows_dirs::open_relative(
+            &self.parent,
+            &self.stage_name,
+            access,
+            share,
+            FILE_OPEN,
+            FILE_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT,
+        )
+        .map_err(win32_error)
+        .context("Opening the staged folder by its original name")?;
         ensure!(
             DirectoryIdentity::read(&file)? == self.stage_id,
             "The staged folder was moved or replaced"
@@ -108,22 +142,95 @@ fn verify_parent(path: &Path, expected: &DirectoryIdentity) -> Result<()> {
     Ok(())
 }
 
-fn open_stage(
-    parent: &File,
-    name: &str,
-    rights: FILE_ACCESS_RIGHTS,
-    share: FILE_SHARE_MODE,
-) -> Result<File> {
-    crate::windows_dirs::open_relative(
-        parent,
-        name,
-        rights,
-        share,
-        FILE_OPEN,
-        FILE_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT,
-    )
-    .map_err(|status| io::Error::from_raw_os_error(unsafe { RtlNtStatusToDosError(status) } as i32))
-    .context("Opening the staged folder by its original name")
+fn win32_error(status: windows::Win32::Foundation::NTSTATUS) -> io::Error {
+    io::Error::from_raw_os_error(unsafe { RtlNtStatusToDosError(status) } as i32)
+}
+
+fn remove_directory(directory: File, depth: usize, remaining: &mut usize) -> Result<()> {
+    // A depth-limit failure can leave the just-created, empty child one
+    // level past the download limit. Never recurse through a reparse point.
+    ensure!(depth <= super::MAX_DEPTH + 1, "Staging tree is too deep");
+    let mut entries = Vec::new();
+    crate::windows_dirs::entries(&directory, |entry| {
+        ensure!(*remaining > 0, "Too many entries in the staging tree");
+        *remaining -= 1;
+        ensure!(
+            entry.attributes.0 & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DEVICE).0 == 0,
+            "Unexpected reparse point or device in the staging tree"
+        );
+        let name = String::from_utf16(entry.name)?;
+        super::validate_download_name(&name)?;
+        entries.push((name, entry.attributes.contains(FILE_ATTRIBUTE_DIRECTORY)));
+        Ok(())
+    })?;
+    for (name, is_dir) in entries {
+        let (rights, kind) = if is_dir {
+            (
+                DELETE | FILE_LIST_DIRECTORY | FILE_TRAVERSE,
+                FILE_DIRECTORY_FILE,
+            )
+        } else {
+            (DELETE, FILE_NON_DIRECTORY_FILE)
+        };
+        let child = crate::windows_dirs::open_relative(
+            &directory,
+            &name,
+            rights,
+            SHARE_IN_PLACE,
+            FILE_OPEN,
+            kind | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT,
+        )
+        .map_err(win32_error)?;
+        let handle = HANDLE(child.as_raw_handle());
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        unsafe { GetFileInformationByHandle(handle, &mut info)? };
+        ensure!(
+            unsafe { GetFileType(handle) } == FILE_TYPE_DISK
+                && info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DEVICE).0
+                    == 0
+                && (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0) == is_dir,
+            "Staged entry changed during cleanup"
+        );
+        if is_dir {
+            remove_directory(child, depth + 1, remaining)?;
+        } else {
+            unlink(child)?;
+        }
+    }
+    unlink(directory)
+}
+
+fn unlink(file: File) -> Result<()> {
+    let handle = HANDLE(file.as_raw_handle());
+    // A canceled Tokio write may still hold a delete-sharing handle. Unlink
+    // the name immediately so its containing directory can also be removed.
+    let info = FILE_DISPOSITION_INFO_EX {
+        Flags: FILE_DISPOSITION_INFO_EX_FLAGS(
+            FILE_DISPOSITION_FLAG_DELETE.0 | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS.0,
+        ),
+    };
+    if unsafe {
+        SetFileInformationByHandle(
+            handle,
+            FileDispositionInfoEx,
+            (&raw const info).cast(),
+            size_of_val(&info) as u32,
+        )
+    }
+    .is_err()
+    {
+        // Some filesystems support only the original handle-based disposition.
+        let info = FILE_DISPOSITION_INFO { DeleteFile: true };
+        unsafe {
+            SetFileInformationByHandle(
+                handle,
+                FileDispositionInfo,
+                (&raw const info).cast(),
+                size_of_val(&info) as u32,
+            )?
+        }
+    }
+    Ok(())
 }
 
 #[derive(PartialEq, Eq)]

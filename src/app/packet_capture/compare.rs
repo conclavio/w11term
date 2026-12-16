@@ -631,13 +631,6 @@ impl Comparison {
         };
         let mut fields = vec![
             KeyedView::new(
-                "back",
-                Button::new()
-                    .is_enabled(idle)
-                    .on_click(ctx.callback(|_| message(Action::BackToCapture)))
-                    .content("Back to capture"),
-            ),
-            KeyedView::new(
                 "swap-captures",
                 Button::new()
                     .is_enabled(idle)
@@ -1121,12 +1114,20 @@ impl Comparison {
         Grid::new()
             .rows([GridLength::Auto, GridLength::Star(1.0)])
             .children((
-                Border::new().margin(12.0).content(diagnostics::header(
-                    "Packet capture comparison",
-                    "Close packet capture",
-                    ctx.callback(|_| message(Action::Close)),
-                    ctx,
-                )),
+                Border::new()
+                    .margin(12.0)
+                    .content(diagnostics::capture_header(
+                        "Packet capture comparison",
+                        "Close packet capture",
+                        ctx.callback(|_| message(Action::Close)),
+                        idle.then(|| {
+                            (
+                                "Back to capture",
+                                ctx.callback(|_| message(Action::BackToCapture)),
+                            )
+                        }),
+                        ctx,
+                    )),
                 Border::new().grid_row(1).padding(12.0).content(
                     ScrollViewer::new()
                         .content(StackPanel::new().spacing(8.0).keyed_children(fields)),

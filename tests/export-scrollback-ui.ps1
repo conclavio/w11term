@@ -29,10 +29,7 @@ function Dialog-Control($Dialog, $Type, [string]$AutomationId) {
 }
 function Open-Export([switch]$Menu, [string]$ActionLabel = $label, [string]$Title = 'Save scrollback as text') {
     if ($Menu) {
-        Invoke-Button (Wait-Until 'tab menu' { Find-Element 'Tab menu' })
-        $sub = Wait-Until 'Panes submenu' { Find-Element 'Panes' ([System.Windows.Automation.ControlType]::MenuItem) }
-        $sub.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
-        Invoke-Button (Wait-Until 'export action in Panes' { Find-Element $ActionLabel })
+        Invoke-Button (Get-PaneLayoutAction $ActionLabel)
     } else {
         Run-Palette $ActionLabel -Enter
     }
@@ -173,7 +170,7 @@ try {
     $reference = Join-Path $State 'reference.png'
     $savedImage = Join-Path $State 'captured.png'
     $null = Control @('screenshot','--pane',"$remote",$reference)
-    $dialog = Open-Export -ActionLabel ('Save pane image' + [char]0x2026) -Title 'Save pane image'
+    $dialog = Open-Export -Menu -ActionLabel ('Save pane image' + [char]0x2026) -Title 'Save pane image'
     $late = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("`r`nimage-arrived-after-picker`r`n"))
     $null = Control @('send-text','--pane',"$remote",'--no-paste','--base64',$late)
     $null = Control @('wait-for-text','--pane',"$remote",'--timeout','10','image-arrived-after-picker')

@@ -2,6 +2,8 @@
 param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 $ErrorActionPreference = 'Stop'
+# The CLI returns UTF-8 JSON, including the Unicode filename in recording events.
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 . (Join-Path $PSScriptRoot 'support/native-ui.ps1')
 Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
@@ -17,11 +19,14 @@ $esc = [char]27
 function Recording-Dialog([string]$Title, [switch]$Menu) {
     $label = $Title + [char]0x2026
     if ($Menu) {
-        Invoke-Button (Wait-Until 'tab menu' { Find-Element 'Tab menu' })
-        Expand-TabCategory 'Terminal'
-        $group = Wait-Until 'Recordings submenu' { Find-Element 'Recordings' ([System.Windows.Automation.ControlType]::MenuItem) }
-        $group.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
-        Invoke-Button (Wait-Until "$label menu item" { Find-Element $label ([System.Windows.Automation.ControlType]::MenuItem) })
+        try {
+            Invoke-TabMenuAction $label -Submenu @('Terminal', 'Recordings')
+        } catch {
+            # Closing the menu can retire the invoked provider. Never invoke
+            # twice. Require the expected owned picker to prove it ran.
+            if (!(Test-RetiredNativeProvider $_)) { throw }
+            return Wait-Until "owned $Title picker after menu closure" { Find-OwnedDialog $Title }
+        }
     } else {
         $field = Open-Palette $label
         $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($label)

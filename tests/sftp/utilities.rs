@@ -21,7 +21,7 @@ impl Files {
     }
 }
 
-fn probe_response(root: &std::path::Path, arch: &str, home: &str, path: &str) {
+pub(super) fn probe_response(root: &std::path::Path, arch: &str, home: &str, path: &str) {
     fs::write(
         root.join("utility-probe-response"),
         format!("SSH banner\nw11term-tools-v1\nLinux\n{arch}\n{home}\n{path}\nglibc 2.36\n"),
@@ -61,7 +61,10 @@ pub(super) fn tool_digest_report(
         fs::File::open(directory.join(&file))?
             .take(limit)
             .read_to_end(&mut bytes)?;
-        if mode == "different-manifest" && file == ".w11term-manifest.json" {
+        if matches!(
+            (mode.as_str(), file.as_str()),
+            ("different-manifest", ".w11term-manifest.json") | ("different-tool", "rg")
+        ) {
             writeln!(report, "{:064x}", 0)?;
         } else {
             writeln!(report, "{}", tool_sha256(&bytes))?;
@@ -74,11 +77,16 @@ pub(super) fn tool_digest_report(
 mod tool_elf;
 pub(super) use tool_elf::executable;
 
-fn sftp_opened_tool(trace: &std::path::Path) -> bool {
+fn sftp_tool_opens(trace: &std::path::Path) -> usize {
     fs::read_to_string(trace)
         .unwrap()
         .lines()
-        .any(|line| line.starts_with("OPEN ") && line.ends_with("/rg"))
+        .filter(|line| line.starts_with("OPEN ") && line.ends_with("/rg"))
+        .count()
+}
+
+fn sftp_opened_tool(trace: &std::path::Path) -> bool {
+    sftp_tool_opens(trace) != 0
 }
 
 pub(super) fn tool_sha256(bytes: &[u8]) -> String {
@@ -358,6 +366,7 @@ async fn utility_preview_rejects_wrong_machine_hash_and_account_home() {
     assert_eq!(plan["path_status"], "missing");
     assert_eq!(plan["tools"][0]["selected_build"], 2);
     let candidates = plan["tools"][0]["builds"].as_array().unwrap();
+    assert!(candidates[0].get("download_needed").is_none());
     assert!(
         candidates[0]["reason"]
             .as_str()
@@ -949,22 +958,64 @@ async fn utility_install_uses_a_verified_download_cache_without_network() {
     let cache = state.join("tools").join("cache").join("v1");
     fs::create_dir_all(&cache).unwrap();
     let cached = cache.join(&candidate.sha256);
-    let operation = preview(vec![candidate]);
+    let operation = preview(vec![candidate.clone()]);
     let request = serde_json::to_value(&operation).unwrap();
     let preview_request = || serde_json::from_value(request.clone()).unwrap();
 
     let missing = guarded_job(&pane, None, preview_request()).await.unwrap();
     assert_eq!(missing["ready"], false);
+    assert_eq!(missing["tools"][0]["builds"][0]["download_needed"], true);
     assert!(
         missing["tools"][0]["builds"][0]["reason"]
             .as_str()
             .unwrap()
             .contains("fetch-tool-bundle")
     );
+    for corrupt in [b"truncated".as_slice(), b""] {
+        fs::write(&cached, corrupt).unwrap();
+        let report = guarded_job(&pane, None, preview_request()).await.unwrap();
+        let build = &report["tools"][0]["builds"][0];
+        assert_eq!(build["status"], "invalid");
+        assert_eq!(build["download_needed"], true);
+    }
+
+    // Redownloading the same pinned bytes cannot fix an invalid ELF,
+    // a wrong machine or an incompatible runtime.
+    let pinned = |bytes: &[u8]| {
+        let mut build = candidate.clone();
+        build.sha256 = tool_sha256(bytes);
+        fs::write(cache.join(&build.sha256), bytes).unwrap();
+        build
+    };
+    let mut other = candidate.clone();
+    other.architecture = UtilityArchitecture::Aarch64;
+    fs::remove_file(&cached).unwrap();
+    let blocked = preview(vec![
+        pinned(b"not an ELF"),
+        pinned(&executable(UtilityArchitecture::Aarch64, None)),
+        pinned(&executable(
+            UtilityArchitecture::X86_64,
+            Some("/missing/ld"),
+        )),
+        other,
+    ]);
+    let blocked = guarded_job(&pane, None, blocked).await.unwrap();
+    let builds = blocked["tools"][0]["builds"].as_array().unwrap();
+    assert_eq!(builds[0]["status"], "invalid");
+    assert_eq!(builds[1]["status"], "invalid");
+    assert_eq!(builds[2]["status"], "runtime-unverified");
+    assert_eq!(builds[3]["status"], "other-architecture");
+    assert!(builds.iter().all(|b| b.get("download_needed").is_none()));
+
     fs::write(&cached, &bytes).unwrap();
     let plan = guarded_job(&pane, None, preview_request()).await.unwrap();
     assert_eq!(plan["ready"], true);
     assert_eq!(plan["tools"][0]["builds"][0]["path"], json!(cached));
+    assert!(
+        plan["tools"][0]["builds"][0]
+            .get("download_needed")
+            .is_none()
+    );
     let installed = guarded_job(&pane, None, apply(operation, &plan))
         .await
         .unwrap();
@@ -976,6 +1027,88 @@ async fn utility_install_uses_a_verified_download_cache_without_network() {
         .join(release)
         .join("rg");
     assert_eq!(fs::read(installed_path).unwrap(), bytes);
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn staged_tool_verification_uses_server_hashes_with_sftp_fallback() {
+    let (pane, _, root, _, server) = fixture(false).await;
+    let remote = root.path();
+    let local = tempfile::tempdir().unwrap();
+    probe_response(remote, "x86_64", "/", "/usr/bin:/.local/bin");
+    fs::write(remote.join("posix-rename-version"), "1").unwrap();
+    let trace = remote.join("transfer-trace");
+    let arch = UtilityArchitecture::X86_64;
+    for (variant, behavior, opens) in [(1, "valid", 1), (2, "refused", 2), (3, "malformed", 2)] {
+        let mut bytes = executable(arch, None);
+        bytes[255] = variant;
+        if behavior == "valid" {
+            // Distinct blocks span the 32-request window and end in a partial chunk.
+            for block in 1..=33 {
+                bytes.resize(bytes.len() + w11term::sftp::CHUNK, block);
+            }
+        }
+        let tool = build(local.path(), "rg", arch, bytes.clone());
+        let operation = || preview(vec![tool.clone()]);
+        fs::write(remote.join("utility-digest-mode"), behavior).unwrap();
+        let plan = guarded_job(&pane, None, operation()).await.unwrap();
+        fs::write(&trace, []).unwrap();
+        let result = guarded_job(&pane, None, apply(operation(), &plan))
+            .await
+            .unwrap();
+        assert_eq!(result["uploaded"], true);
+        // One OPEN for upload, plus one for readback only on fallback.
+        assert_eq!(sftp_tool_opens(&trace), opens, "{behavior}");
+        let version = result["version_directory"].as_str().unwrap();
+        assert_eq!(
+            fs::read(remote.join(version.trim_start_matches('/')).join("rg")).unwrap(),
+            bytes,
+            "{behavior}"
+        );
+    }
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn staged_tool_digest_mismatch_preserves_active_release_and_unrelated_stage() {
+    let (pane, _, root, _, server) = fixture(false).await;
+    let remote = root.path();
+    let local = tempfile::tempdir().unwrap();
+    probe_response(remote, "x86_64", "/", "/usr/bin:/.local/bin");
+    fs::write(remote.join("posix-rename-version"), "1").unwrap();
+    let operation = || Operation::PreviewToolBundle {
+        bundle: UtilityBundle::load(&local.path().join("fleet.json")).unwrap(),
+    };
+    save_login_manifest(local.path(), 1);
+    let first = guarded_job(&pane, None, operation()).await.unwrap();
+    guarded_job(&pane, None, apply(operation(), &first))
+        .await
+        .unwrap();
+    let store = remote.join(".local/share/w11term/tools/portable");
+    let selector = fs::read(store.join("current")).unwrap();
+    let versions = store.join("versions");
+    let previous = versions
+        .join(first["bundle_sha256"].as_str().unwrap())
+        .join("rg");
+    let original = fs::read(&previous).unwrap();
+    let unrelated = versions.join(".w11term-stage-incomplete");
+    fs::create_dir(&unrelated).unwrap();
+    fs::write(unrelated.join("rg"), b"keep me").unwrap();
+
+    save_login_manifest(local.path(), 2);
+    let next = guarded_job(&pane, None, operation()).await.unwrap();
+    fs::write(remote.join("utility-digest-mode"), "different-tool").unwrap();
+    let error = guarded_job(&pane, None, apply(operation(), &next))
+        .await
+        .unwrap_err();
+    assert!(
+        error.contains("Managed executable contents changed"),
+        "{error}"
+    );
+    assert_eq!(fs::read(store.join("current")).unwrap(), selector);
+    assert_eq!(fs::read(previous).unwrap(), original);
+    assert_eq!(fs::read(unrelated.join("rg")).unwrap(), b"keep me");
+    assert_eq!(fs::read_dir(versions).unwrap().count(), 2);
     server.abort();
 }
 
@@ -1694,7 +1827,7 @@ async fn utility_install_preserves_racing_user_command_and_checks_remote_lock() 
     server.abort();
 }
 
-fn save_login_manifest(directory: &std::path::Path, variant: u8) {
+pub(super) fn save_login_manifest(directory: &std::path::Path, variant: u8) {
     save_login_tools(directory, "fleet.json", variant, &["rg"]);
 }
 
@@ -2057,6 +2190,72 @@ async fn fish_login_and_review_use_the_selected_configuration_directory() {
     let pane = connect_tools(&options);
     wait_tool_login(&pane, 1, "current", Some("current")).await;
     assert_eq!(fs::read_to_string(&config).unwrap(), installed);
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn replacing_a_paused_tool_bundle_keeps_the_new_release_on_the_next_login() {
+    let (source, remote, _, server) = fixture_connections(false, 2).await;
+    let root = remote.path();
+    probe_response(root, "x86_64", "/", "/usr/bin");
+    fs::write(root.join("posix-rename-version"), "1").unwrap();
+    fs::write(root.join("utility-shell-probe"), []).unwrap();
+    let profile = tempfile::tempdir().unwrap();
+    save_login_manifest(profile.path(), 1);
+    let options = approved_login(source, profile.path());
+    let pane = connect_tools(&options);
+    wait_tool_login(&pane, 1, "updated", Some("updated")).await;
+
+    let store = root.join(".local/share/w11term/tools/portable");
+    let selector = || fs::read_to_string(store.join("current")).unwrap();
+    let original = selector();
+    let id = original
+        .lines()
+        .nth(1)
+        .unwrap()
+        .strip_prefix("versions/")
+        .unwrap();
+    let pause = |review| Operation::PauseToolBundleUpdates {
+        name: "portable".into(),
+        bundle_sha256: id.into(),
+        review,
+    };
+    let plan = guarded_job(&pane, Some(1), pause(None)).await.unwrap();
+    let token = plan["review"].as_str().unwrap().to_owned();
+    guarded_job(&pane, Some(1), pause(Some(token)))
+        .await
+        .unwrap();
+    let paused = selector();
+    assert!(paused.ends_with(&format!("./versions/{id}\n")));
+
+    // Leave the saved profile pointing at the original, still valid release.
+    let manual = tempfile::tempdir().unwrap();
+    save_login_manifest(manual.path(), 2);
+    let bundle = UtilityBundle::load(&manual.path().join("fleet.json")).unwrap();
+    let replace = || Operation::PreviewToolBundle {
+        bundle: bundle.clone(),
+    };
+    let review = guarded_job(&pane, Some(1), replace()).await.unwrap();
+    let next = review["bundle_sha256"].as_str().unwrap();
+    assert_ne!(next, id);
+    assert_eq!(review["automatic_sync_paused"], true);
+    assert_eq!(selector(), paused);
+    let applied = guarded_job(&pane, Some(1), apply(replace(), &review))
+        .await
+        .unwrap();
+    assert_eq!(applied["changed"], true);
+    assert_eq!(applied["bundle_sha256"], next);
+    assert_eq!(applied["automatic_sync_paused"], true);
+    let installed = selector();
+    assert!(installed.ends_with(&format!("./versions/{next}\n")));
+
+    let held = connect_tools(&options);
+    wait_tool_login(&held, 1, "held", None).await;
+    assert_eq!(selector(), installed);
+    assert!(held.frames.load().rows.iter().any(|row| {
+        row.as_str()
+            .contains(&format!("tools-at-shell:{next}:true"))
+    }));
     server.abort();
 }
 

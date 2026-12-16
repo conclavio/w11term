@@ -12,6 +12,32 @@ $providerKey = 'sk-or-v1-w11term-fixture'
 $keymap.shortcuts.find = 'F1'
 $keymap.shortcuts.find_previous = 'F13'
 [IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, ($keymap | ConvertTo-Json))
+$manuals = Join-Path $env:W11TERM_DATA_DIR 'command-reference/pages/linux'
+$null = [IO.Directory]::CreateDirectory($manuals)
+foreach ($name in 'uptime','git-log','hostname','rg','head') {
+    [IO.File]::WriteAllText((Join-Path $manuals "$name.md"), "# Local $name reference`n`n> Check a suggested command.`n")
+}
+[IO.File]::AppendAllText((Join-Path $manuals 'git-log.md'), @'
+- Show a summary
+`git log --stat`
+'@)
+function Check-Manual([string]$Executable, [string]$Page, [string[]]$Stages = @()) {
+    Click "Look up $Executable manual"
+    $null = Wait-Until 'the offline Linux page opens with only the resolved name' {
+        (Find-Element "Local $Page reference") -and
+            (Read-AnalysisField 'Search command reference') -ceq $Page
+    }
+    foreach ($stage in $Stages) {
+        Select-NativeComboItem 'Manuals on this line' ($stage + ' ' + [char]0xb7 + ' Linux')
+        $null = Wait-Until 'a different stage and its exact search query appear together' {
+            (Find-Element "Local $stage reference") -and
+                (Read-AnalysisField 'Search command reference') -ceq $stage
+        }
+    }
+    Click 'Close command reference'
+    $null = Wait-Until 'reference closed' { !(Find-Element 'Search command reference' $edit) }
+}
+
 function Check-EmptyInput {
     if ((Read-PeerTrace $traceReader).Length -or (Test-Path -LiteralPath $env:W11TERM_TEST_COPY_FILE)) {
         throw 'A suggestion wrote to the clipboard or SSH before approval'
@@ -47,20 +73,85 @@ try {
     Set-Field 'Ask a follow-up' 'lifetime of the task?'
     Click 'Review follow-up'
     $null = Wait-Until 'follow-up awaits review' { Find-Element 'Send reviewed request' $button }
+    Check-Manual uptime uptime
+    $null = Wait-Until 'manual lookup keeps the question and its review' {
+        (Find-Element 'Send reviewed request' $button) -and
+            (Read-AnalysisField 'Ask a follow-up') -ceq 'lifetime of the task?' -and
+            !(Find-Element 'Look up one manual' $button) -and !(Find-Element 'Look up log manual' $button)
+    }
+    Check-EmptyInput
     Click 'Review command'
     $null = Wait-Until 'target identifies the SSH pane and port' {
         $labels = Get-NativeTextLabels
         ($labels -like "Pane $ssh *127.0.0.1:*") -and
-            (Find-Element 'Suggested SSH command' $edit).GetCurrentPattern($value).Current.Value -ceq 'uptime'
+            (Read-AnalysisField 'Suggested SSH command') -ceq 'uptime'
     }
     $prepareResult = 'Prepare a follow-up with this result'
     (Wait-CheckBox $prepareResult Off).Toggle()
     $null = Wait-CheckBox $prepareResult On
+    $edited = 'sudo -n git log -5 -- private/path | rg "error|warning" | head -n 3'
+    Set-Field 'Suggested SSH command' $edited
+    Check-Manual git git-log @('head','rg','git-log')
+    $null = Wait-Until 'manual lookup leaves the edited line intact' {
+        (Read-AnalysisField 'Suggested SSH command') -ceq $edited
+    }
+    $null = Wait-CheckBox $prepareResult On
+    Check-EmptyInput
+    Click 'Look up git manual'
+    Click 'Edit example 1'
+    $null = Wait-Until 'the editable example belongs to the resolved subcommand' {
+        (Read-AnalysisField 'Edit command example') -ceq 'git log --stat'
+    }
+    Set-Field 'Edit command example' 'git log --oneline -3'
+    Click 'Use in review'
+    $null = Wait-Until 'the edited example replaces only the suggested line' {
+        (Read-AnalysisField 'Suggested SSH command') -ceq 'git log --oneline -3' -and
+            !(Find-Element 'Search command reference' $edit) -and (Find-Element 'Undo example' $button)
+    }
+    $null = Wait-CheckBox $prepareResult On
+    Check-EmptyInput
+    Click 'Undo example'
+    $null = Wait-Until 'undo restores the entire pipeline and retires the action' {
+        (Read-AnalysisField 'Suggested SSH command') -ceq $edited -and
+            !(Find-Element 'Undo example' $button)
+    }
+    $null = Wait-CheckBox $prepareResult On
+    Check-EmptyInput
+    Click 'Look up git manual'
+    Click 'Edit example 1'
+    Set-Field 'Edit command example' 'git log --this-is-my-edit'
+    Click 'Close command reference'
+    Set-Field 'Suggested SSH command' 'hostname'
+    Click 'Look up hostname manual'
+    $switch = 'Discard edit and open hostname manual'
+    $null = Wait-Until 'a book lookup brings back the hidden example before switching' {
+        (Read-AnalysisField 'Edit command example') -ceq 'git log --this-is-my-edit' -and
+            (Find-Element $switch $button)
+    }
+    Click 'Close command reference'
+    Set-Field 'Suggested SSH command' 'git log -1'
+    Click 'Look up git manual'
+    $null = Wait-Until 'the same manual restores the previous edit' {
+        (Read-AnalysisField 'Edit command example') -ceq 'git log --this-is-my-edit'
+    }
+    $null = Wait-Until 'returning to the same manual needs no discard' {
+        (Find-Element 'Cancel edit' $button) -and !(Find-Element $switch $button)
+    }
+    Set-Field 'Suggested SSH command' 'hostname'
+    Click 'Look up hostname manual'
+    Click $switch
+    $null = Wait-Until 'explicit discard completes the requested lookup' {
+        (Find-Element 'Local hostname reference') -and !(Find-Element 'Edit command example' $edit) -and
+            (Read-AnalysisField 'Suggested SSH command') -ceq 'hostname'
+    }
+    Click 'Close command reference'
+    $null = Wait-CheckBox $prepareResult On
+    Check-EmptyInput
     Set-Field 'Suggested SSH command' 'discarded'
     Click 'Cancel'
     $null = Wait-Until 'cancellation keeps the original question without approval' {
         !(Find-Element 'Send reviewed request' $button) -and
-            (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -ceq 'lifetime of the task?'
+            (Read-AnalysisField 'Ask a follow-up') -ceq 'lifetime of the task?'
     }
     Check-EmptyInput
     Click 'Review command'
@@ -97,7 +188,7 @@ try {
     $null = Control @('send-text','--pane',"$ssh",'--no-paste','--base64','DQ==')
     $null = Wait-Until 'the hidden SSH pane updates the analysis without switching tabs' {
         (Find-Element 'Attach reviewed result' $button) -and !(Find-Element 'Stop tracking this reviewed command' $button) -and
-            (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -ceq 'lifetime of the task?' -and
+            (Read-AnalysisField 'Ask a follow-up') -ceq 'lifetime of the task?' -and
             !(Find-Element 'Send reviewed request' $button)
     }
     Click "Go to source pane $ssh"
@@ -166,13 +257,13 @@ try {
         if ($field) {
             $text = $field.GetCurrentPattern($value).Current.Value
             $text.Contains('fixture-operator') -and $text -notmatch 'whoami|sample data|check-three|later-operator' -and
-                (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -ceq 'lifetime of the task?' -and
+                (Read-AnalysisField 'Ask a follow-up') -ceq 'lifetime of the task?' -and
                 !(Find-Element 'Send reviewed request' $button)
         }
     }
     Click 'Include command line'
     $null = Wait-Until 'operator includes the command' {
-        (Find-Element $preview $edit).GetCurrentPattern($value).Current.Value.Contains('whoami')
+        (Read-AnalysisField $preview).Contains('whoami')
     }
     Click 'Review follow-up'
     $null = Wait-Until 'result needs a new review' { Find-Element 'Send reviewed request' $button }
@@ -234,8 +325,8 @@ try {
     }
     Click 'Close analysis search'
     $null = Wait-Until 'search leaves the existing attachment and draft intact' {
-        (Find-Element $preview $edit).GetCurrentPattern($value).Current.Value.Contains('No visible output was captured.') -and
-            (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -ceq 'Compare to this older result'
+        (Read-AnalysisField $preview).Contains('No visible output was captured.') -and
+            (Read-AnalysisField 'Ask a follow-up') -ceq 'Compare to this older result'
     }
     Click 'Remove attached output'
     Click $choose
@@ -256,7 +347,7 @@ try {
     Click $choose
     $null = Wait-Until 'the original search is preserved' {
         (Find-Element $baseline $button) -and
-            (Find-Element 'Search command history' $edit).GetCurrentPattern($value).Current.Value -ceq 'baseline'
+            (Read-AnalysisField 'Search command history') -ceq 'baseline'
     }
     Set-Field 'Search command history' 'out:original measurement'
     $null = Wait-Until 'search found the earlier measurement' {
@@ -269,7 +360,7 @@ try {
         if ($field) {
             $text = $field.GetCurrentPattern($value).Current.Value
             $text.Contains('2: original measurement') -and $text -notmatch 'private-argument|unrelated reference|out:' -and
-                (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -ceq 'Compare to this older result' -and
+                (Read-AnalysisField 'Ask a follow-up') -ceq 'Compare to this older result' -and
                 !(Find-Element 'Send reviewed request' $button)
         }
     }
@@ -279,12 +370,13 @@ try {
     Click 'Send reviewed request'
     $null = Wait-Until 'a cut-off reply offers continuation without an insertable command' {
         (Find-Element "printf 'unfin") -and (Find-Element 'Review continuation' $button) -and
+            !(Find-Element 'Look up printf manual' $button) -and
             !(Find-Element 'Review command' $button) -and !(Find-Element 'Send reviewed request' $button)
     }
     Click 'Review continuation'
     $null = Wait-Until 'continuation is a reviewed question' {
         (Find-Element 'Send reviewed request' $button) -and
-            (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value.StartsWith('Continue where')
+            (Read-AnalysisField 'Ask a follow-up').StartsWith('Continue where')
     }
     Set-Field 'Ask a follow-up' 'another angle'
     $null = Wait-Until 'edits require a fresh review' {
@@ -326,7 +418,7 @@ try {
     }
     $null = Press-FocusedKey 0x1b
     $null = Wait-Until 'Escape restores the untouched follow-up' {
-        (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -ceq 'What changed in the pane?'
+        (Read-AnalysisField 'Ask a follow-up') -ceq 'What changed in the pane?'
     }
     Set-NativeExpansion 'Cited evidence' $true
     $sep = ' ' + [char]0xb7 + ' '
@@ -345,7 +437,7 @@ try {
     Click $secondResult
     $null = Wait-Until 'the original match has local context and leaves the next draft intact' {
         (Read-NativeDocumentText (Find-Element 'Original command output')) -like '*1  unrelated reference*2  original measurement*' -and
-            (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -ceq 'What changed in the pane?' -and
+            (Read-AnalysisField 'Ask a follow-up') -ceq 'What changed in the pane?' -and
             !(Find-Element 'Send reviewed request' $button)
     }
     Click 'Hide original output'
@@ -367,18 +459,18 @@ try {
     Set-Field 'Text to redact' 'private-argument'
     Click 'Replace all'
     $null = Wait-Until 'only edited visible text is staged' {
-        (Find-Element $preview $edit).GetCurrentPattern($value).Current.Value.Contains('baseline [redacted]')
+        (Read-AnalysisField $preview).Contains('baseline [redacted]')
     }
     Click 'Done redacting'
     $null = Wait-Until 'the pane suggestion never overrides a custom question' {
-        (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -ceq 'What changed in the pane?' -and
+        (Read-AnalysisField 'Ask a follow-up') -ceq 'What changed in the pane?' -and
             !(Find-Element 'Review pane update' $button)
     }
     Set-Field 'Ask a follow-up' ''
     Click 'Review pane update'
     $null = Wait-Until 'snapshot approval shows the actual suggested question' {
         (Find-Element 'Send reviewed request' $button) -and
-            (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -ceq 'What changed in this pane? Explain what the visible rows tell us and what might be missing.'
+            (Read-AnalysisField 'Ask a follow-up') -ceq 'What changed in this pane? Explain what the visible rows tell us and what might be missing.'
     }
     [IO.File]::WriteAllText((Join-Path $State 'viewport-approved'), 'approved')
     Click 'Send reviewed request'
@@ -390,7 +482,7 @@ try {
     Set-Field $preview 'current operator'
     Click 'Review command result'
     $null = Wait-Until 'the command question is editable before sending' {
-        (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -like 'What does this command result confirm or rule out?*' -and
+        (Read-AnalysisField 'Ask a follow-up') -like 'What does this command result confirm or rule out?*' -and
             (Find-Element 'Send reviewed request' $button)
     }
     Set-Field 'Ask a follow-up' 'Revisit these checks'
@@ -414,8 +506,8 @@ try {
     Click 'Keep selected replies'
     $null = Wait-Until 'the branch keeps edited output and question without the old approval' {
         (Find-Element "printf 'unfin") -and (Find-Element 'Include command line' $button) -and
-            (Find-Element $preview $edit).GetCurrentPattern($value).Current.Value -ceq 'current operator' -and
-            (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -ceq 'Revisit these checks' -and
+            (Read-AnalysisField $preview) -ceq 'current operator' -and
+            (Read-AnalysisField 'Ask a follow-up') -ceq 'Revisit these checks' -and
             !(Find-Element 'Snapshot received') -and !(Find-Element 'Send reviewed request' $button)
     }
     Click 'Review follow-up'
@@ -439,7 +531,7 @@ try {
             if ($part -eq 'input' -and !($text.Contains('sample data') -and $text -notmatch 'whoami|fixture-operator')) { return $false }
             if ($part -eq 'evidence' -and !($text.Contains('fixture-operator') -and $text -notmatch 'sample data|Attached result received')) { return $false }
             if ($part -eq 'reply' -and $text -cne 'Attached result received') { return $false }
-            (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -ceq 'Compare with this earlier answer' -and
+            (Read-AnalysisField 'Ask a follow-up') -ceq 'Compare with this earlier answer' -and
                 (Find-Element 'Selected exchanges received') -and !(Find-Element 'Send reviewed request' $button)
         }
         if ($part -ne 'reply') { Click 'Remove saved excerpt' }
@@ -469,7 +561,7 @@ try {
     $null = Wait-Until 'restored original retains its last snapshot' {
         (Find-Element 'Snapshot received') -and (Find-Element 'Attached pane snapshot') -and
             !(Find-Element 'Selected exchanges received') -and !(Find-Element 'Include command line' $button) -and
-            (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -ceq ''
+            (Read-AnalysisField 'Ask a follow-up') -ceq ''
     }
     Click 'Recent analyses'
     $draft = Wait-Until 'the shorter path is marked as a draft without revealing its contents' {
@@ -481,8 +573,8 @@ try {
     Invoke-Button $draft
     $null = Wait-Until 'draft restores the edited attachment and command option without approval' {
         (Find-Element 'Saved quote received') -and (Find-Element 'Include command line' $button) -and
-            (Find-Element $preview $edit).GetCurrentPattern($value).Current.Value -ceq 'edited staged result' -and
-            (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -ceq 'unsent follow-up' -and
+            (Read-AnalysisField $preview) -ceq 'edited staged result' -and
+            (Read-AnalysisField 'Ask a follow-up') -ceq 'unsent follow-up' -and
             !(Find-Element 'Send reviewed request' $button)
     }
     Click 'Saved analyses'
@@ -513,7 +605,7 @@ try {
     Click 'Cancel'
     $null = Wait-Until 'cancel keeps the unsent question and clears approval' {
         (Find-Element 'Link SSH pane' $button) -and !(Find-Element 'Send reviewed request' $button) -and
-            (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -ceq 'Compare the new reading'
+            (Read-AnalysisField 'Ask a follow-up') -ceq 'Compare the new reading'
     }
     Click 'Link SSH pane'
     Set-Field 'Find SSH pane' 'pltt ssh'
@@ -541,6 +633,8 @@ try {
     Click 'Send reviewed request'
     $null = Wait-Until 'only the new result has a live citation' { Find-Element 'Cited evidence' }
     if (Find-Element 'Review command' $button) { throw 'Output-only link offered a command' }
+    Check-Manual hostname hostname
+    if (Find-Element 'Review command' $button) { throw 'A manual enabled insertion on an output-only link' }
     Set-NativeExpansion 'Cited evidence' $true
     $dot = ' ' + [char]0xb7 + ' '
     $null = Wait-Until 'no saved result or historical input is resolved against this pane' {
@@ -565,7 +659,7 @@ try {
     Click 'Review command'
     $null = Wait-Until 'the linked account and latest suggestion are shown for review' {
         ((Get-NativeTextLabels) -like "Pane $ssh *127.0.0.1:*") -and
-            (Find-Element 'Suggested SSH command' $edit).GetCurrentPattern($value).Current.Value -ceq 'hostname'
+            (Read-AnalysisField 'Suggested SSH command') -ceq 'hostname'
     }
     (Wait-CheckBox $prepareResult Off).Toggle()
     $null = Wait-CheckBox $prepareResult On
@@ -595,7 +689,7 @@ try {
             $text.StartsWith('Result 3 ') -and $text.Contains('linked-fixture') -and
                 $text -notmatch 'hostname|later-operator|fixture-operator' -and
                 (Find-Element 'Include command line' $button) -and
-                (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -ceq 'Is this the expected host?' -and
+                (Read-AnalysisField 'Ask a follow-up') -ceq 'Is this the expected host?' -and
                 !(Find-Element 'Send reviewed request' $button)
         }
     }
@@ -634,7 +728,7 @@ try {
             $text = $field.GetCurrentPattern($value).Current.Value
             $text.Contains('counter A') -and $text.Contains('counter D') -and $text.Contains('queue peak in private zone') -and
                 $text -notmatch 'excluded|hostname|sample data|unsent detail' -and
-                (Find-Element $question $edit).GetCurrentPattern($value).Current.Value -ceq '' -and
+                (Read-AnalysisField $question) -ceq '' -and
                 !(Find-Element 'Send reviewed request' $button) -and !(Find-Element 'Attach latest command output' $button)
         }
     }
@@ -642,7 +736,7 @@ try {
     Set-Field 'Text to redact' 'private zone'
     Click 'Replace all'
     $null = Wait-Until 'new analysis has its own editable copy' {
-        (Find-Element $preview $edit).GetCurrentPattern($value).Current.Value.Contains('queue peak in [redacted]')
+        (Read-AnalysisField $preview).Contains('queue peak in [redacted]')
     }
     Click 'Done redacting'
     Set-Field $question 'Which counter changed?'
@@ -662,7 +756,7 @@ try {
     }
     Invoke-Button $prior
     $null = Wait-Until 'restoring the original leaves its question and reply unchanged' {
-        (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -ceq 'unsent detail' -and
+        (Read-AnalysisField 'Ask a follow-up') -ceq 'unsent detail' -and
             ((Get-NativeTextLabels) -like '*queue peak in private zone*') -and !(Find-Element 'Send reviewed request' $button)
     }
 } finally {

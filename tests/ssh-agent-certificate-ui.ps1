@@ -52,14 +52,16 @@ try {
         (Find-Element 'Agent user certificate file' $edit).GetCurrentPattern($value).Current.Value -ceq $fixture.certificate
     }
     Click 'Save and connect'
-    $null = Wait-Until 'destination certificate and jump fingerprint saved' {
-        $entry = (Get-Content -Raw -LiteralPath $profiles | ConvertFrom-Json).profiles.'Agent certificate route'
-        $entry.auth -ceq 'agent-certificate' -and $entry.certificate -ceq $fixture.certificate -and
-            !$entry.agent_fingerprint -and $entry.proxy_jump[0].agent_fingerprint -ceq $fixture.gateway_pin -and
-            $entry.agent_pipe -ceq $fixture.destination_pipe -and $entry.proxy_jump[0].agent_pipe -ceq $fixture.gateway_pipe
-    }
-    $pane = Wait-Until 'authenticated route pane' {
+    # As in the agent-key test, wait for the new pane before opening the
+    # profile file. Reading it during the save can interfere with replacement.
+    $pane = Wait-Until 'the saved certificate route pane' {
         ((Control @('list')).sessions | Where-Object label -eq 'Agent certificate route').id
+    }
+    $entry = (Get-Content -Raw -LiteralPath $profiles | ConvertFrom-Json).profiles.'Agent certificate route'
+    if ($entry.auth -cne 'agent-certificate' -or $entry.certificate -cne $fixture.certificate -or
+        $entry.agent_fingerprint -or $entry.proxy_jump[0].agent_fingerprint -cne $fixture.gateway_pin -or
+        $entry.agent_pipe -cne $fixture.destination_pipe -or $entry.proxy_jump[0].agent_pipe -cne $fixture.gateway_pipe) {
+        throw 'The saved route did not preserve the destination certificate, jump fingerprint and agent pipes'
     }
     $null = Control @('wait-for-text','--pane',"$pane",'--timeout','15','ready')
     $route = (Control @('inspect','--pane',"$pane")).ssh

@@ -1,8 +1,9 @@
 //! Local inspection of one numbered report row. No new collection or network request.
 use super::*;
+use std::borrow::Cow;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(in crate::app) enum Focus {
+pub(crate) enum Focus {
     Finding(usize),
     Stdout(usize),
     Stderr(usize),
@@ -16,60 +17,273 @@ impl Focus {
         }
     }
 
-    fn data(self, report: &TriageReport, index: usize) -> Option<(&str, usize)> {
-        let sample = report.collection.samples.get(index)?;
+    fn number(self) -> usize {
         match self {
-            Self::Stdout(n) | Self::Finding(n) => Some((&sample.stdout.text, n)),
-            Self::Stderr(n) => Some((&sample.stderr.text, n)),
+            Self::Stdout(n) | Self::Finding(n) | Self::Stderr(n) => n,
         }
     }
 
+    fn data(self, report: &TriageReport, index: usize) -> Option<&str> {
+        let sample = report.collection.samples.get(index)?;
+        Some(if matches!(self, Self::Stderr(_)) {
+            &sample.stderr.text
+        } else {
+            &sample.stdout.text
+        })
+    }
+
     pub(in crate::app) fn exists(self, report: &TriageReport, index: usize) -> bool {
+        let n = self.number();
         self.data(report, index)
-            .is_some_and(|(text, n)| n > 0 && n <= text.len() && text.lines().nth(n - 1).is_some())
+            .is_some_and(|text| n > 0 && n <= text.len() && text.lines().nth(n - 1).is_some())
+    }
+}
+
+// Build offsets only for the selected stream. The index also ties a queued
+// click to this particular opening of the report, check and stream.
+pub(super) struct Selection {
+    pub(super) focus: Focus,
+    pub(super) search: Option<Box<find::Search>>,
+    starts: Arc<[usize]>,
+}
+
+#[derive(Clone)]
+pub(crate) struct VisibleLines {
+    owner: Weak<[usize]>,
+    focus: Focus,
+}
+
+#[derive(Clone)]
+pub struct Step {
+    owner: Weak<[usize]>,
+    from: Focus,
+    next: bool,
+}
+
+impl Selection {
+    fn new(text: &str, focus: Focus) -> Option<Self> {
+        let mut offset = 0;
+        let starts: Arc<[usize]> = text
+            .split_inclusive('\n')
+            .map(|line| {
+                let start = offset;
+                offset += line.len();
+                start
+            })
+            .collect();
+        (1..=starts.len())
+            .contains(&focus.number())
+            .then_some(Self {
+                focus,
+                starts,
+                search: None,
+            })
+    }
+
+    fn rows<'a>(&'a self, text: &'a str) -> impl Iterator<Item = (usize, Cow<'a, str>)> + 'a {
+        let number = self.focus.number();
+        let start = number.saturating_sub(3);
+        let hit = self.search.as_ref().and_then(|search| search.hit());
+        text[self.starts[start]..]
+            .lines()
+            .take(number + 2 - start)
+            .enumerate()
+            .map(move |(i, row)| {
+                let i = start + i;
+                let offset = hit
+                    .filter(|h| h.line() == i + 1)
+                    .and_then(|h| h.offset().checked_sub(self.starts[i]));
+                (i + 1, preview(row, offset))
+            })
+    }
+
+    fn reveal(&self, pages: &mut [pages::Pages; 2]) {
+        let stream = usize::from(matches!(self.focus, Focus::Stderr(_)));
+        pages[stream].reveal(self.starts[self.focus.number() - 1]);
+    }
+
+    fn numbered<'a>(&'a self, text: &'a str) -> impl Iterator<Item = (usize, String, bool)> + 'a {
+        self.rows(text).map(|(line, preview)| {
+            let shortened = matches!(preview, Cow::Owned(_));
+            let row = display_output(&preview).replace('\r', "\\r");
+            (line, format!("{line}: {row}"), shortened)
+        })
+    }
+
+    fn visible_lines(&self) -> Option<VisibleLines> {
+        // The numbered source view can come from search, a citation, or
+        // opening a saved report at a line. Findings use the sample view.
+        if matches!(self.focus, Focus::Finding(_)) {
+            return None;
+        }
+        Some(VisibleLines {
+            owner: Arc::downgrade(&self.starts),
+            focus: self.focus,
+        })
+    }
+
+    fn quote(&self, target: &VisibleLines, text: &str) -> Option<String> {
+        let current = self.visible_lines()?;
+        if target.focus != current.focus || !target.owner.ptr_eq(&current.owner) {
+            return None;
+        }
+        let mut rows = String::new();
+        for (_, label, _) in self.numbered(text) {
+            rows.push_str(&label);
+            rows.push('\n');
+        }
+        Some(rows)
+    }
+
+    fn step(&self, next: bool) -> Step {
+        Step {
+            owner: Arc::downgrade(&self.starts),
+            from: self.focus,
+            next,
+        }
+    }
+
+    fn apply(&mut self, step: &Step) -> bool {
+        if self.focus != step.from || !step.owner.ptr_eq(&Arc::downgrade(&self.starts)) {
+            return false;
+        }
+        let n = self.focus.number();
+        let to = if step.next { n + 1 } else { n - 1 };
+        if !(1..=self.starts.len()).contains(&to) {
+            return false;
+        }
+        self.focus = match self.focus {
+            Focus::Stderr(_) => Focus::Stderr(to),
+            Focus::Stdout(_) => Focus::Stdout(to),
+            Focus::Finding(_) => return false,
+        };
+        true
     }
 }
 
 impl Panel {
+    pub(in crate::app) fn visible_lines(&self) -> Option<VisibleLines> {
+        self.report_selection()?;
+        self.source.as_ref()?.visible_lines()
+    }
+
+    pub(in crate::app) fn quote_visible_lines(&self, target: &VisibleLines) -> Option<String> {
+        let (report, index, _) = self.report_selection()?;
+        let sample = report.collection.samples.get(index)?;
+        let (stream, output) = match target.focus {
+            Focus::Stdout(_) => ("stdout", &sample.stdout),
+            Focus::Stderr(_) => ("stderr", &sample.stderr),
+            Focus::Finding(_) => return None,
+        };
+        let rows = self.source.as_ref()?.quote(target, &output.text)?;
+        let warning = if output.at_byte_limit {
+            "[Capture byte limit reached]\n"
+        } else {
+            ""
+        };
+        Some(format!(
+            "Linux performance sample · {} · {}\nVisible rows around {} · An ellipsis can indicate omitted text\n\n{} {stream} excerpt\n{warning}{rows}",
+            sample.id,
+            status_label(sample.status),
+            target.focus.label(),
+            sample.id
+        ))
+    }
+
+    pub(super) fn focus_line(&mut self, focus: Option<Focus>) {
+        self.source = focus.and_then(|focus| {
+            let Content::Report { report, .. } = self.content.as_ref()? else {
+                return None;
+            };
+            let source = Selection::new(focus.data(report, self.sample)?, focus)?;
+            source.reveal(&mut self.output_pages);
+            Some(source)
+        });
+    }
+
+    pub(super) fn step_source(&mut self, step: &Step) {
+        if self.report_selection().is_some()
+            && let Some(source) = &mut self.source
+            && source.apply(step)
+        {
+            source.reveal(&mut self.output_pages);
+        }
+    }
+
     pub(in crate::app) fn inspect_source(&mut self, sample: usize, focus: Focus) {
         if let Some((report, ..)) = self.report_selection()
             && focus.exists(report, sample)
         {
-            self.sample = sample;
-            self.evidence_line = Some(focus);
+            self.select_sample(sample, Some(focus));
         }
     }
+}
+
+// A match can start just before the usual cut. Leave room for the entire
+// literal (at most QUERY_BYTES Unicode characters), even after case folding.
+fn preview(row: &str, offset: Option<usize>) -> Cow<'_, str> {
+    let Some(prefix) = offset.and_then(|at| row.get(..at)) else {
+        return log_text::preview(row.into(), None);
+    };
+    let Some((end, _)) = row.char_indices().nth(log_text::DISPLAY_COLUMNS) else {
+        return row.into();
+    };
+    let start = prefix
+        .char_indices()
+        .rev()
+        .nth(log_text::DISPLAY_COLUMNS - w11term::triage_search::QUERY_BYTES - 1)
+        .map_or(0, |(index, _)| index);
+    if start == 0 {
+        return format!("{}…", &row[..end]).into();
+    }
+    let suffix = &row[start..];
+    format!("…{}", log_text::preview(suffix.into(), None)).into()
 }
 
 pub(super) fn view(
     report: &TriageReport,
     index: usize,
-    focus: Focus,
+    selection: &Selection,
     attach: View,
     ctx: &ViewContext<TerminalApp>,
 ) -> View {
     let sample = &report.collection.samples[index];
     let probe = &report.target.probes[index];
-    let (text, number) = focus.data(report, index).unwrap();
+    let focus = selection.focus;
+    let text = focus.data(report, index).unwrap();
+    let number = focus.number();
+    let button = |name: &'static str, glyph: &'static str, next: bool| {
+        let step = selection.step(next);
+        title_tools::button(name)
+            .is_enabled(if next {
+                number < selection.starts.len()
+            } else {
+                number > 1
+            })
+            .on_click(ctx.callback(move |_| message(Action::StepSource(step.clone()))))
+            .content(FontIcon::new().glyph(glyph))
+            .tooltip_with(title_tools::below(name))
+    };
     let back = ctx.callback(|_| message(Action::BackToSample));
     let title = format!("{} · {}", sample.id, focus.label());
-    let start = number.saturating_sub(3);
-    let rows = text
-        .lines()
-        .enumerate()
-        .skip(start)
-        .take(number + 2 - start)
-        .map(|(i, row)| {
-            let active = i + 1 == number;
-            let row = display_output(row).replace('\r', "\\r");
-            let label = format!("{}: {row}", i + 1);
+    let back_label = if selection.search.is_some() {
+        "Back to triage search"
+    } else {
+        "Back to triage report"
+    };
+    let mut shortened = false;
+    let rows: Vec<_> = selection
+        .numbered(text)
+        .map(|(line, label, clipped)| {
+            let active = line == number;
+            shortened |= clipped;
             let content = TextBlock::new()
                 .text(label)
                 .text_wrapping(TextWrapping::Wrap)
                 .is_text_selection_enabled(true);
             let frame = Border::new().padding(Thickness::uniform(8.0));
             KeyedView::new(
-                i,
+                line,
                 if active {
                     frame
                         .background(Color::rgb(36, 66, 89))
@@ -78,25 +292,31 @@ pub(super) fn view(
                     frame.content(content)
                 },
             )
-        });
+        })
+        .collect();
+    let notice = if shortened {
+        "Original local output · May include redacted values\nLong rows shortened · Return to the report for full output"
+    } else {
+        "Original local output · May include redacted values"
+    };
     Grid::new()
         .rows([GridLength::Auto, GridLength::STAR])
         .children((
             Border::new()
                 .margin(12.0)
                 .content(diagnostics::header_with_action(
-                    "Cited source",
+                    "Triage source",
                     "Close performance triage",
                     ctx.callback(|_| message(Action::Close)),
                     None,
-                    Some(("Back to triage report", back)),
+                    Some((back_label, back)),
                     ctx,
                 )),
             Border::new().grid_row(1).padding(12.0).content(
                 ScrollViewer::new().content(
                     StackPanel::new().spacing(8.0).children((
                         Grid::new()
-                            .columns([GridLength::STAR, GridLength::Auto])
+                            .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
                             .children((
                                 TextBlock::new()
                                     .text(title)
@@ -104,17 +324,101 @@ pub(super) fn view(
                                     .vertical_alignment(VerticalAlignment::Center)
                                     .text_wrapping(TextWrapping::Wrap),
                                 attach,
+                                StackPanel::new()
+                                    .grid_column(2)
+                                    .orientation(Orientation::Horizontal)
+                                    .children((
+                                        button("Previous source line", "\u{e70e}", false),
+                                        button("Next source line", "\u{e70d}", true),
+                                    )),
                             )),
                         TextBlock::new()
                             .text(display_output(&probe.command))
                             .text_wrapping(TextWrapping::Wrap)
                             .is_text_selection_enabled(true),
                         TextBlock::new()
-                            .text("Original local output · May include redacted values")
+                            .text(notice)
                             .text_wrapping(TextWrapping::Wrap),
                         StackPanel::new().spacing(2.0).keyed_children(rows),
                     )),
                 ),
             ),
         ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preview_keeps_even_a_match_crossing_the_cut_in_view() {
+        for count in [0, 2047, 2048, 50_000] {
+            let prefix = "界".repeat(count);
+            let row = format!("{prefix}aβc{}", "雪".repeat(5000));
+            let part = preview(&row, Some(prefix.len()));
+            assert!(part.contains("aβc") && part.chars().count() <= log_text::DISPLAY_COLUMNS + 2);
+        }
+        assert_eq!(preview("short", Some(3)), "short");
+    }
+
+    #[test]
+    fn quote_freezes_visible_lines_and_rejects_other_positions_and_reopened_sources() {
+        let text = format!(
+            "outside\r\none\r\n\n界\r\u{1b}\u{202e}\nfour\n{}\nsecret\n",
+            "α".repeat(5000)
+        );
+        let mut source = Selection::new(&text, Focus::Stderr(4)).unwrap();
+        assert!(
+            Selection::new(&text, Focus::Finding(4))
+                .unwrap()
+                .visible_lines()
+                .is_none()
+        );
+        let target = source.visible_lines().unwrap();
+        let quote = source.quote(&target, &text).unwrap();
+        assert!(quote.starts_with("2: one\n3: \n4: 界\\r\\u{1b}\\u{202e}\n5: four\n6: α"));
+        assert!(quote.ends_with("…\n") && quote.lines().count() == 5);
+        assert!(!quote.contains("outside") && !quote.contains("secret"));
+        assert!(source.apply(&source.step(true)));
+        assert!(source.quote(&target, &text).is_none());
+        let mut reopened = Selection::new(&text, Focus::Stderr(4)).unwrap();
+        reopened.search = Some(Box::default());
+        assert!(reopened.quote(&target, &text).is_none());
+    }
+
+    #[test]
+    fn stepping_follows_physical_lines_in_one_stream_and_rejects_stale_clicks() {
+        let text = "α\r\n\nβ\n";
+        let mut selection = Selection::new(text, Focus::Stderr(1)).unwrap();
+        assert_eq!(&*selection.starts, &[0, 4, 5]);
+        assert!(Selection::new("", Focus::Stdout(1)).is_none());
+        assert!(Selection::new(text, Focus::Stderr(0)).is_none());
+        assert!(Selection::new(text, Focus::Stderr(4)).is_none());
+        assert!(!selection.apply(&selection.step(false)));
+        let next = selection.step(true);
+        let mut reopened = Selection::new(text, Focus::Stderr(1)).unwrap();
+        assert!(!reopened.apply(&next));
+        assert!(selection.apply(&next));
+        assert!(!selection.apply(&next));
+        assert_eq!(selection.focus, Focus::Stderr(2));
+        assert!(selection.apply(&selection.step(true)));
+        assert_eq!(selection.focus, Focus::Stderr(3));
+        assert!(!selection.apply(&selection.step(true)));
+        assert!(selection.apply(&selection.step(false)));
+        assert_eq!(selection.focus, Focus::Stderr(2));
+    }
+
+    #[test]
+    fn crossing_a_page_boundary_keeps_back_on_the_selected_line() {
+        let text = "line\n".repeat(150) + "last";
+        let mut selected = Selection::new(&text, Focus::Stdout(150)).unwrap();
+        let mut pages = [pages::Pages::new(&text), pages::Pages::new(&text)];
+        assert!(selected.apply(&selected.step(true)));
+        selected.reveal(&mut pages);
+        assert_eq!(pages[0].render(&text, str::to_owned), "last");
+        assert!(pages[1].render(&text, str::to_owned).starts_with("line"));
+        assert!(selected.apply(&selected.step(false)));
+        selected.reveal(&mut pages);
+        assert!(pages[0].render(&text, str::to_owned).starts_with("line"));
+    }
 }

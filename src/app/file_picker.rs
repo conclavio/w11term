@@ -429,13 +429,29 @@ fn pick_items(
 }
 
 fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Result<Vec<Selection>> {
-    let trace_enabled = cfg!(feature = "ui-smoke")
-        && matches!(&purpose, Purpose::SshLogMatches)
-        && std::env::var_os("W11TERM_SFTP_LOG_PICKER_TRACE").is_some_and(|flag| flag == "1");
+    let trace_label = if cfg!(feature = "ui-smoke") {
+        match &purpose {
+            Purpose::SshLogMatches
+                if std::env::var_os("W11TERM_SFTP_LOG_PICKER_TRACE")
+                    .is_some_and(|flag| flag == "1") =>
+            {
+                Some("SFTP log match")
+            }
+            Purpose::DotfilesBundle(_)
+                if std::env::var_os("W11TERM_DOTFILES_PICKER_TRACE")
+                    .is_some_and(|flag| flag == "1") =>
+            {
+                Some("dotfiles bundle")
+            }
+            _ => None,
+        }
+    } else {
+        None
+    };
     let trace = |stage| {
-        if trace_enabled {
+        if let Some(label) = trace_label {
             use std::io::Write as _;
-            let _ = writeln!(std::io::stderr(), "w11term SFTP log match picker: {stage}");
+            let _ = writeln!(std::io::stderr(), "w11term {label} picker: {stage}");
         }
     };
     trace("starting STA setup");

@@ -1,4 +1,6 @@
 use super::{Source, drive_mixed_gui, fixture_connections};
+#[path = "command_in_view_analysis.rs"]
+mod command_in_view_analysis;
 #[path = "cpu_analysis.rs"]
 mod cpu_analysis;
 #[path = "cpu_change_analysis.rs"]
@@ -7,10 +9,22 @@ mod cpu_change_analysis;
 mod interval_analysis;
 #[path = "interval_log_analysis.rs"]
 mod interval_log_analysis;
+#[path = "large_question_analysis.rs"]
+mod large_question_analysis;
 #[path = "log_analysis.rs"]
 mod log_analysis;
 #[path = "log_change_analysis.rs"]
 mod log_change_analysis;
+#[path = "open_terminal_output.rs"]
+mod open_terminal_output;
+#[path = "openai_model.rs"]
+mod openai_model;
+#[path = "openai_startup.rs"]
+mod openai_startup;
+#[path = "process_memory_analysis.rs"]
+mod process_memory_analysis;
+#[path = "scratchpad_analysis.rs"]
+mod scratchpad_analysis;
 #[path = "sftp_log_analysis.rs"]
 mod sftp_log_analysis;
 #[path = "streamed_analysis.rs"]
@@ -35,6 +49,99 @@ use std::{
     path::Path,
     time::Duration,
 };
+
+#[test]
+#[ignore = "reconciles changes in reply count and cost per reply with the offline usage CLI"]
+fn native_usage_comparison_explains_opposing_cost_changes() {
+    use w11term::openrouter::{
+        Usage,
+        ledger::{self, Provider},
+    };
+    let state = tempfile::tempdir().unwrap();
+    let data = state.path().join("data");
+    fs::create_dir(&data).unwrap();
+    let today = chrono::Local::now().date_naive();
+    for (days, provider, cost, input, output) in [
+        (10, Provider::OpenRouter, 400_000_000, 100, 20),
+        (10, Provider::OpenAI, 100_000_000, 20, 10),
+        (10, Provider::OpenAI, 100_000_000, 60, 20),
+        (2, Provider::OpenRouter, 500_000_000, 110, 30),
+        (2, Provider::OpenRouter, 0, 50, 10),
+        (2, Provider::OpenAI, 250_000_000, 70, 30),
+    ] {
+        ledger::record_fixture_day(
+            &data,
+            today - chrono::Days::new(days),
+            provider,
+            Some(&Usage {
+                provider: Some(provider),
+                prompt_tokens: Some(input),
+                completion_tokens: Some(output),
+                cost_usd_nanos: Some(cost),
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    }
+    ledger::record_fixture_day(&data, today, Provider::WebUI, None).unwrap();
+    fs::write(state.path().join("profiles.json"), br#"{"profiles":{}}"#).unwrap();
+    super::drive_gui("analysis-spend-comparison-ui.ps1", state.path());
+}
+
+#[test]
+#[ignore = "filters device usage and daily comparisons without narrowing the monthly reminder"]
+fn native_usage_filter_isolates_provider_trends_and_keeps_the_global_budget() {
+    use w11term::openrouter::{
+        Usage,
+        ledger::{self, Provider, budget::Setting},
+    };
+
+    // Scope the storage override to a child since other tests run in parallel.
+    const CHILD: &str = "W11TERM_PROVIDER_USAGE_FIXTURE";
+    if let Some(state) = std::env::var_os(CHILD) {
+        let data = Path::new(&state).join("data");
+        assert_eq!(w11term::keys::data_dir().unwrap(), data);
+        fs::create_dir(&data).unwrap();
+        for (provider, input, output, cost) in [
+            (Provider::OpenRouter, 160, 40, 500_000_000),
+            (Provider::OpenRouter, 8, 2, 0),
+            (Provider::OpenAI, 70, 30, 250_000_000),
+        ] {
+            let usage = Usage {
+                provider: Some(provider),
+                prompt_tokens: Some(input),
+                completion_tokens: Some(output),
+                cost_usd_nanos: Some(cost),
+                ..Default::default()
+            };
+            ledger::record(provider, Some(&usage)).unwrap();
+        }
+        ledger::record(Provider::WebUI, None).unwrap();
+        Setting::default()
+            .save(Some("1.00".parse().unwrap()))
+            .unwrap();
+        return;
+    }
+    let state = tempfile::tempdir().unwrap();
+    let fixture = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--ignored",
+            "--exact",
+            "native_gui::openrouter_ui::native_usage_filter_isolates_provider_trends_and_keeps_the_global_budget",
+        ])
+        .env(CHILD, state.path())
+        .env("W11TERM_DATA_DIR", state.path().join("data"))
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&fixture.stdout);
+    assert!(
+        fixture.status.success() && stdout.contains("1 passed"),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&fixture.stderr)
+    );
+    fs::write(state.path().join("profiles.json"), br#"{"profiles":{}}"#).unwrap();
+    super::drive_gui("analysis-provider-usage-ui.ps1", state.path());
+}
 
 #[test]
 #[ignore = "pins, edits and removes a local question across a native GUI restart"]
@@ -232,6 +339,16 @@ fn drive_approved_reviews<const N: usize>(
     replies: [&'static str; N],
     check: impl Fn(usize, &Value) + Send + 'static,
 ) {
+    drive_approved_reviews_with_limit(dir, script, replies, 32 * 1024, check)
+}
+
+fn drive_approved_reviews_with_limit<const N: usize>(
+    dir: &Path,
+    script: &str,
+    replies: [&'static str; N],
+    max_bytes: usize,
+    check: impl Fn(usize, &Value) + Send + 'static,
+) {
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     fs::write(
         dir.join("port"),
@@ -247,7 +364,7 @@ fn drive_approved_reviews<const N: usize>(
             client
                 .set_read_timeout(Some(Duration::from_secs(5)))
                 .unwrap();
-            let (method, _, body) = receive(&mut client);
+            let (method, _, body) = receive_with_limit(&mut client, max_bytes);
             assert_eq!(method, "POST /api/v1/chat/completions HTTP/1.1");
             let request: Value = serde_json::from_slice(&body).unwrap();
             let turns = request["messages"].as_array().unwrap();
@@ -261,6 +378,54 @@ fn drive_approved_reviews<const N: usize>(
     });
     super::drive_gui(script, dir);
     server.join().unwrap();
+}
+
+#[test]
+#[ignore = "previews one edited private manual example without granting access to a shell"]
+fn native_manual_example_analysis_sends_only_the_approved_edit() {
+    let state = tempfile::tempdir().unwrap();
+    fs::write(state.path().join("profiles.json"), br#"{"profiles":{}}"#).unwrap();
+    drive_approved_reviews(
+        state.path(),
+        "manual-analysis-ui.ps1",
+        ["Manual explanation received", "Comparison received"],
+        |index, request| {
+            let messages = request["messages"].as_array().unwrap();
+            assert_eq!(messages.len(), if index == 0 { 3 } else { 6 });
+            if index == 1 {
+                assert_eq!(
+                    messages[3],
+                    json!({"role":"assistant","content":"Manual explanation received"})
+                );
+                assert_eq!(messages[4]["role"], "user");
+                let quoted = messages[4]["content"].as_str().unwrap();
+                assert!(quoted.starts_with("Quoted example from an offline command manual."));
+                assert!(quoted.ends_with("Windows manual example\nGet-Process -Id $PID"));
+                assert_eq!(
+                    messages[5],
+                    json!({"role":"user","content":"What changes with this variant?"})
+                );
+            }
+            let system = messages[0]["content"].as_str().unwrap();
+            assert!(system.contains("unexecuted command") && !system.contains("fenced bash"));
+            assert_eq!(
+                messages[1],
+                json!({"role":"user","content":"Windows manual example\nGet-Process -Name [redacted]"})
+            );
+            assert_eq!(
+                messages[2],
+                json!({"role":"user","content":"How is the name matched?"})
+            );
+            for hidden in [
+                "local-only",
+                "private-page",
+                "secret-name",
+                "neighbor-example",
+            ] {
+                assert!(!request.to_string().contains(hidden));
+            }
+        },
+    );
 }
 
 #[test]
@@ -394,9 +559,12 @@ fn native_packet_interval_review_stays_bound_to_one_recording() {
 
 fn serve(listener: TcpListener, directory: &Path) {
     listener.set_nonblocking(true).unwrap();
-    let deadline = std::time::Instant::now() + Duration::from_secs(90);
     let answer = "## Result\n\n**Exit status**\n\n| PID | RSS |\n|---|---|\n| 22 | 3 MiB |\n\n~~~text\nprobe failed\n~~~\n\n~~~bash\nfirst\n  second\n~~~";
     for index in 0..18 {
+        // Each gap includes a different sequence of native UI edits and
+        // explicit approvals. Keep an idle deadline per expected request
+        // so time spent on earlier reviews cannot expire later ones.
+        let deadline = std::time::Instant::now() + Duration::from_secs(180);
         let mut client = loop {
             match listener.accept() {
                 Ok((client, _)) => break client,
@@ -831,6 +999,10 @@ pub(super) fn peak_process_reply(state: &Path) -> std::thread::JoinHandle<()> {
 }
 
 fn receive(client: &mut TcpStream) -> (String, String, Vec<u8>) {
+    receive_with_limit(client, 32 * 1024)
+}
+
+fn receive_with_limit(client: &mut TcpStream, max_bytes: usize) -> (String, String, Vec<u8>) {
     let mut request = BufReader::new(client);
     let mut method = String::new();
     request.read_line(&mut method).unwrap();
@@ -848,7 +1020,7 @@ fn receive(client: &mut TcpStream) -> (String, String, Vec<u8>) {
         .lines()
         .find_map(|header| header.strip_prefix("content-length: "))
         .map_or(0, |len| len.parse().unwrap());
-    assert!(len <= 32 * 1024);
+    assert!(len <= max_bytes);
     let mut body = vec![0; len];
     request.read_exact(&mut body).unwrap();
     (method.trim_end().into(), headers, body)

@@ -8,6 +8,8 @@ use std::{
     process::ExitCode,
 };
 use w11term::control::{self, Reply, Request};
+#[path = "w11term-cli/analysis_usage.rs"]
+mod analysis_usage;
 #[path = "w11term-cli/automation.rs"]
 mod automation;
 #[path = "w11term-cli/command_reference.rs"]
@@ -61,7 +63,7 @@ mod triage;
 #[path = "w11term-cli/workspace_file.rs"]
 mod workspace_file;
 
-const HELP: &str = "w11term-cli [--pid PID] list\nw11term-cli [--pid PID] list-windows\nw11term-cli [--pid PID] find-window --name NAME [--timeout SECONDS]\nw11term-cli [--pid PID] list-alerts --window ID|@NAME [--unread] [--pane ID | --tab ID] [--filter QUERY] [--after-arrival ID] [--include-text] [--timeout SECONDS]\nw11term-cli [--pid PID] mark-alerts-read --window ID|@NAME --arrival ID [--arrival ID ...]\nw11term-cli [--pid PID] list-tabs --window ID|@NAME\nw11term-cli [--pid PID] set-tab-position --window ID|@NAME --tab ID --position N|first|last\nw11term-cli [--pid PID] reorder-tabs --window ID|@NAME --tab ID [--tab ID ...]\nw11term-cli [--pid PID] rename-window --window ID|@NAME (--name NAME | --reset)\nw11term-cli [--pid PID] rename-tab --window ID|@NAME --tab ID (--name NAME | --reset)\nw11term-cli [--pid PID] rename-pane --pane ID (--name NAME | --reset)\nw11term-cli [--pid PID] pin-tab --window ID|@NAME --tab ID (--on | --off)\nw11term-cli [--pid PID] set-tab-color --window ID|@NAME --tab ID (--color NAME | --reset)\nw11term-cli [--pid PID] list-profiles\nw11term-cli [--pid PID] list-workspaces\nw11term-cli [--pid PID] get-workspace --name NAME [--window ID|@NAME]\nw11term-cli [--pid PID] rename-workspace --name OLD --to NEW\nw11term-cli [--pid PID] repair-workspace --window ID|@NAME --name NAME --replace OLD NEW [--replace OLD NEW ...]\nw11term-cli [--pid PID] save-workspace --window ID|@NAME --name NAME\nw11term-cli [--pid PID] open-workspace (--window ID|@NAME [--activate] | --new-window [--window-name TITLE]) --name NAME\nw11term-cli [--pid PID] send-text --pane ID --no-paste [--connection-generation N] [TEXT | --base64 BASE64 | --file PATH | --stdin]\nw11term-cli [--pid PID] get-text --pane ID\nw11term-cli [--pid PID] screenshot --pane ID PATH\nw11term-cli instances\n\nTEXT is literal UTF-8 (no escape interpretation). Use --base64/--file/--stdin for arbitrary bytes.\nControl commands without --pid require exactly one live instance. No command starts a GUI or changes focus.";
+const HELP: &str = "w11term-cli [--pid PID] list\nw11term-cli [--pid PID] list-windows\nw11term-cli [--pid PID] find-window --name NAME [--timeout SECONDS]\nw11term-cli [--pid PID] list-alerts --window ID|@NAME [--unread] [--pane ID | --tab ID] [--filter QUERY] [--after-arrival ID] [--include-text] [--timeout SECONDS]\nw11term-cli [--pid PID] mark-alerts-read --window ID|@NAME --arrival ID [--arrival ID ...]\nw11term-cli [--pid PID] list-tabs --window ID|@NAME\nw11term-cli [--pid PID] set-tab-position --window ID|@NAME --tab ID --position N|first|last\nw11term-cli [--pid PID] reorder-tabs --window ID|@NAME --tab ID [--tab ID ...]\nw11term-cli [--pid PID] rename-window --window ID|@NAME (--name NAME | --reset)\nw11term-cli [--pid PID] rename-tab --window ID|@NAME --tab ID (--name NAME | --reset)\nw11term-cli [--pid PID] rename-pane --pane ID (--name NAME | --reset)\nw11term-cli [--pid PID] pin-tab --window ID|@NAME --tab ID (--on | --off)\nw11term-cli [--pid PID] set-tab-color --window ID|@NAME --tab ID (--color NAME | --reset)\nw11term-cli [--pid PID] list-profiles\nw11term-cli [--pid PID] list-workspaces\nw11term-cli [--pid PID] get-workspace --name NAME [--window ID|@NAME] [--tab-index N]\nw11term-cli [--pid PID] rename-workspace --name OLD --to NEW\nw11term-cli [--pid PID] repair-workspace --window ID|@NAME --name NAME --replace OLD NEW [--replace OLD NEW ...]\nw11term-cli [--pid PID] save-workspace --window ID|@NAME --name NAME\nw11term-cli [--pid PID] open-workspace (--window ID|@NAME [--activate] | --new-window [--window-name TITLE]) --name NAME [--tab-index N] [--skip-ssh-commands]\nw11term-cli [--pid PID] send-text --pane ID --no-paste [--connection-generation N] [TEXT | --base64 BASE64 | --file PATH | --stdin]\nw11term-cli [--pid PID] get-text --pane ID\nw11term-cli [--pid PID] screenshot --pane ID PATH\nw11term-cli instances\n\nUse --tab-index to select one saved workspace tab (zero-based). Use --skip-ssh-commands to open without replaying saved SSH commands.\nTEXT is literal UTF-8 (no escape interpretation). Use --base64/--file/--stdin for arbitrary bytes.\nControl commands without --pid require exactly one live instance. No command starts a GUI or changes focus.";
 
 #[derive(Debug)]
 struct Invocation {
@@ -164,6 +166,11 @@ fn parse_invocation(args: impl IntoIterator<Item = String>) -> Result<Invocation
             | "focus-pane"
             | "zoom-pane"
             | "get-tab-layout"
+            | "arrange-panes"
+            | "undo-pane-layout"
+            | "redo-pane-layout"
+            | "apply-workspace-layout"
+            | "copy-tab-layout"
             | "resize-split"
             | "list-commands"
             | "find-command-output"
@@ -212,6 +219,16 @@ fn parse_invocation(args: impl IntoIterator<Item = String>) -> Result<Invocation
                     payload.is_none() && path.is_none() && !no_paste,
                     "invalid options before automation command"
                 );
+                if matches!(
+                    arg.as_str(),
+                    "arrange-panes"
+                        | "undo-pane-layout"
+                        | "redo-pane-layout"
+                        | "apply-workspace-layout"
+                        | "copy-tab-layout"
+                ) {
+                    ensure!(!repeated_pid, "specify --pid only once");
+                }
                 return automation::parse(&arg, args, pid, pane);
             }
             compare_command_output::VERB if verb.is_none() => {
@@ -599,7 +616,7 @@ async fn main() -> ExitCode {
         println!("\n{}", local_forwards::HELP);
         println!("\n{}", explorer_menu::HELP);
         println!(
-            "\nw11term-cli [--pid PID] preview-linux-triage --pane ID\nw11term-cli [--pid PID] linux-triage --pane ID --connection-generation N --output-file PATH"
+            "\nw11term-cli [--pid PID] preview-linux-triage --pane ID [--stream-kib 16|64|256]\nw11term-cli [--pid PID] linux-triage --pane ID --connection-generation N [--stream-kib 16|64|256] --output-file PATH"
         );
         println!("{}", triage::MANY_HELP);
         println!("{}", pane_text::HELP);
@@ -713,6 +730,7 @@ async fn main() -> ExitCode {
         println!("{}", group_files::live::CHECK_HELP);
         println!("{}", group_files::HELP);
         println!("{}", sftp_folder_check::SAVE_POLICY_HELP);
+        println!("{}", triage::SEARCH_HELP);
         println!("{}", triage::COMPARE_HELP);
         println!("{}", triage::COMPARE_BATCHES_HELP);
         println!("{}", triage::CHECK_HELP);
@@ -757,6 +775,7 @@ async fn main() -> ExitCode {
             syscall_capture::VERIFY_REPORT_HELP,
         );
         println!("\n{}\n{}", diagnostics::HELP, diagnostics::LIST_HELP);
+        println!("{}", analysis_usage::HELP);
         println!("\n{}", command_reference::HELP);
         println!(
             "\n{}\n{}\n{}",
@@ -1694,6 +1713,236 @@ mod tests {
         ] {
             assert!(parse_line(invalid).is_err(), "{invalid}");
         }
+    }
+
+    #[test]
+    fn arrange_panes_requires_one_positive_pane_and_an_explicit_layout() {
+        let parse_line = |command: &str| parse(command.split_whitespace().map(str::to_owned));
+        let usage = "w11term-cli [--pid PID] arrange-panes --pane ID --layout grid|columns|rows|balance|main-left|main-top";
+        assert!(automation::HELP.lines().any(|line| line == usage));
+        for layout in [
+            "grid",
+            "columns",
+            "rows",
+            "balance",
+            "main-left",
+            "main-top",
+        ] {
+            let (pid, request) = parse_line(&format!(
+                "--pid 3 arrange-panes --pane 42 --layout {layout}"
+            ))
+            .unwrap();
+            assert_eq!(pid, Some(3));
+            assert_eq!(
+                serde_json::to_value(request).unwrap(),
+                serde_json::json!({"verb":"arrange-panes","pane":42,"layout":layout})
+            );
+        }
+        assert!(parse_line("--pane 42 arrange-panes --layout rows").is_ok());
+        for invalid in [
+            "arrange-panes",
+            "arrange-panes --layout grid",
+            "arrange-panes --pane 42",
+            "arrange-panes --pane 42 --layout",
+            "arrange-panes --pane 0 --layout rows",
+            "arrange-panes --pane -1 --layout columns",
+            "arrange-panes --pane 42 --layout diagonal",
+            "arrange-panes --pane 42 --layout main_left",
+            "arrange-panes --pane 42 --layout main-left --activate",
+            "arrange-panes --pane 42 --layout main-top --target-pane 43",
+            "arrange-panes --layout main-top",
+            "arrange-panes --pane 42 --layout grid --layout balance",
+            "arrange-panes --pane 42 --pane 43 --layout rows",
+            "--pane 42 arrange-panes --pane 43 --layout rows",
+            "--pid 3 --pid 4 arrange-panes --pane 42 --layout grid",
+            "--pid 3 arrange-panes --pane 42 --layout grid --pid 4",
+            "arrange-panes --pid 0 --pane 42 --layout grid",
+            "arrange-panes --pane 42 --layout rows --activate",
+            "arrange-panes --pane 42 --layout grid --target-pane 43",
+            "arrange-panes --pane 42 --layout grid trailing",
+            "arrange-panes --pane 42 --axis columns",
+            "get-tab-layout --pane 42 --layout rows",
+        ] {
+            assert!(parse_line(invalid).is_err(), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn saved_layout_requires_a_pane_revision_workspace_and_zero_based_tab() {
+        let usage = "w11term-cli [--pid PID] apply-workspace-layout --pane ID --layout-revision N --name NAME --tab-index INDEX";
+        assert!(automation::HELP.lines().any(|line| line == usage));
+        let verb = "apply-workspace-layout";
+        let args = [
+            "--pid",
+            "3",
+            "--pane",
+            "42",
+            verb,
+            "--name",
+            "Fleet Ops",
+            "--tab-index",
+            "0",
+            "--layout-revision",
+            "17",
+        ];
+        let (pid, request) = parse(args.map(str::to_owned)).unwrap();
+        assert_eq!(pid, Some(3));
+        assert_eq!(
+            serde_json::to_value(request).unwrap(),
+            serde_json::json!({
+                "verb":verb,"pane":42,"layout_revision":17,"name":"Fleet Ops","tab_index":0
+            })
+        );
+        for invalid in ["", "   ", " Ops", "Ops ", "Ops\n", "--skip-ssh-commands"] {
+            let mut bad = args;
+            bad[6] = invalid;
+            assert!(parse(bad.map(str::to_owned)).is_err(), "{invalid:?}");
+        }
+        let parse_line = |command: &str| parse(command.split_whitespace().map(str::to_owned));
+        let limit = w11term::workspace::MAX_WORKSPACE_TABS;
+        let live = format!("{verb} --pane 42 --layout-revision 17");
+        let full = format!("{live} --name Fleet --tab-index 0");
+        let (_, last) =
+            parse_line(&format!("{live} --tab-index {} --name Fleet", limit - 1)).unwrap();
+        assert!(
+            matches!(last, Request::ApplyWorkspaceLayout { tab_index, .. } if tab_index == limit - 1)
+        );
+        for invalid in [
+            format!("{verb} --pane 42 --name Fleet --tab-index 0"),
+            format!("{verb} --layout-revision 17 --name Fleet --tab-index 0"),
+            format!("{live} --tab-index 0"),
+            format!("{live} --name Fleet"),
+            format!("{live} --name Fleet --tab-index"),
+            format!("{live} --name Fleet --tab-index {limit}"),
+            format!("{live} --name Fleet --tab-index -1"),
+            format!("{live} --name Fleet --tab-index abc"),
+            format!("{full} --tab-index 1"),
+            format!("{full} --name Another"),
+            format!("{full} --pane 42"),
+            format!("{full} --layout-revision 18"),
+            format!("--pane 42 {full}"),
+            format!("--pid 0 {full}"),
+            format!("--pid 3 --pid 4 {full}"),
+            format!("--pid 3 {full} --pid 4"),
+            full.replace("--pane 42", "--pane 0"),
+            full.replace("--layout-revision 17", "--layout-revision 0"),
+            format!("{full} --layout grid"),
+            format!("{full} --activate"),
+            format!("{full} --skip-ssh-commands"),
+            format!("{full} --window 2"),
+            format!("{full} trailing"),
+        ] {
+            assert!(parse_line(&invalid).is_err(), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn copy_tab_layout_targets_distinct_panes_at_two_reviewed_revisions() {
+        let usage = "w11term-cli [--pid PID] copy-tab-layout --pane ID --layout-revision N --source-pane ID --source-layout-revision N";
+        assert!(automation::HELP.lines().any(|line| line == usage));
+        let parse_line = |command: &str| parse(command.split_whitespace().map(str::to_owned));
+        let verb = "copy-tab-layout";
+        let dest = "--pane 42 --layout-revision 17";
+        let source = "--source-pane 51 --source-layout-revision 99";
+        let full = format!("{verb} {dest} {source}");
+        for valid in [
+            format!("--pid 3 {full}"),
+            format!("{verb} {source} {dest} --pid 3"),
+            format!("--pane 42 {verb} {source} --pid 3 --layout-revision 17"),
+        ] {
+            let (pid, request) = parse_line(&valid).unwrap();
+            assert_eq!(pid, Some(3));
+            assert_eq!(
+                serde_json::to_value(request).unwrap(),
+                serde_json::json!({
+                    "verb":verb,"pane":42,"layout_revision":17,
+                    "source_pane":51,"source_layout_revision":99
+                })
+            );
+        }
+        assert!(parse_line(&full.replace("99", &u64::MAX.to_string())).is_ok());
+        for option in [
+            "--pane 42",
+            "--layout-revision 17",
+            "--source-pane 51",
+            "--source-layout-revision 99",
+        ] {
+            let flag = option.split_once(' ').unwrap().0;
+            for value in ["", "0", "-1", "latest", "18446744073709551616"] {
+                let invalid = full.replace(option, &format!("{flag} {value}"));
+                assert!(parse_line(&invalid).is_err(), "{invalid}");
+            }
+            assert!(parse_line(&full.replace(option, "")).is_err(), "{option}");
+            assert!(parse_line(&format!("{full} {option}")).is_err(), "{option}");
+        }
+        for invalid in [
+            full.replace("--source-pane 51", "--source-pane 42"),
+            format!("--pid 0 {full}"),
+            format!("--pid 3 --pid 4 {full}"),
+            format!("--pid 3 {full} --pid 4"),
+            format!("--pane 42 {full}"),
+            format!("--source-pane 51 {verb} {dest} --source-layout-revision 99"),
+            format!("{full} --activate"),
+            format!("{full} --name Desk"),
+            format!("{full} --tab-index 0"),
+            format!("{full} --target-pane 8"),
+            format!("{full} trailing"),
+            format!("undo-pane-layout {dest} --source-pane 51"),
+            format!("redo-pane-layout {dest} --source-layout-revision 99"),
+        ] {
+            assert!(parse_line(&invalid).is_err(), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn layout_history_targets_one_pane_at_the_reviewed_revision() {
+        let parse_line = |command: &str| parse(command.split_whitespace().map(str::to_owned));
+        for verb in ["undo-pane-layout", "redo-pane-layout"] {
+            let usage = format!("w11term-cli [--pid PID] {verb} --pane ID --layout-revision N");
+            assert!(automation::HELP.lines().any(|line| line == usage));
+            let full = format!("{verb} --pane 42 --layout-revision 17");
+            for valid in [
+                format!("--pid 3 {full}"),
+                format!("--pane 42 {verb} --layout-revision 17 --pid 3"),
+                format!("{verb} --pid 3 --layout-revision 17 --pane 42"),
+            ] {
+                let (pid, request) = parse_line(&valid).unwrap();
+                assert_eq!(pid, Some(3));
+                assert_eq!(
+                    serde_json::to_value(request).unwrap(),
+                    serde_json::json!({"verb":verb,"pane":42,"layout_revision":17})
+                );
+            }
+            assert!(parse_line(&format!("{verb} --pane 1 --layout-revision {}", u64::MAX)).is_ok());
+            for invalid in [
+                verb.to_owned(),
+                format!("{verb} --pane 42"),
+                format!("{verb} --layout-revision 17"),
+                format!("{verb} --pane 42 --layout-revision"),
+                format!("{verb} --pane 0 --layout-revision 17"),
+                format!("{verb} --pane -1 --layout-revision 17"),
+                format!("{verb} --pane 42 --layout-revision 0"),
+                format!("{verb} --pane 42 --layout-revision -1"),
+                format!("{verb} --pane 42 --layout-revision 18446744073709551616"),
+                format!("{verb} --pane 42 --layout-revision latest"),
+                format!("{full} --layout-revision 18"),
+                format!("{full} --pane 43"),
+                format!("--pane 43 {full}"),
+                format!("--pane 42 --pane 43 {verb} --layout-revision 17"),
+                format!("--pid 0 {full}"),
+                format!("--pid 3 --pid 4 {full}"),
+                format!("--pid 3 {full} --pid 4"),
+                format!("{full} --pid 3 --pid 4"),
+                format!("--layout-revision 17 {verb} --pane 42"),
+                format!("--no-paste {full}"),
+                format!("{full} --activate"),
+                format!("{full} --layout grid"),
+                format!("{full} trailing"),
+            ] {
+                assert!(parse_line(&invalid).is_err(), "{invalid}");
+            }
+        }
+        assert!(parse_line("get-tab-layout --pane 42 --layout-revision 17").is_err());
     }
 
     #[test]
@@ -2682,6 +2931,84 @@ mod tests {
             "open-workspace --new-window --new-window --name fleet",
         ] {
             assert!(parse_line(invalid).is_err(), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn selects_saved_tabs_and_skips_ssh_commands_independently() {
+        for (command, expected) in [
+            (
+                "get-workspace --name Ops --tab-index 0",
+                serde_json::json!({"verb":"get-workspace","name":"Ops","tab_index":0}),
+            ),
+            (
+                "get-workspace --tab-index 63 --window 12 --name Ops",
+                serde_json::json!({
+                    "verb":"get-workspace","name":"Ops","window_id":12,"tab_index":63
+                }),
+            ),
+            (
+                "open-workspace --window @Desk --activate --name Ops --tab-index 0 --skip-ssh-commands",
+                serde_json::json!({
+                    "verb":"open-workspace","name":"Ops","window_id":{"name":"Desk"},
+                    "activate":true,"tab_index":0,"skip_ssh_commands":true
+                }),
+            ),
+            (
+                "open-workspace --new-window --skip-ssh-commands --tab-index 63 --name Ops --window-name Dev",
+                serde_json::json!({
+                    "verb":"open-workspace-window","name":"Ops","window_name":"Dev",
+                    "tab_index":63,"skip_ssh_commands":true
+                }),
+            ),
+            (
+                "open-workspace --name Ops --new-window --tab-index 1",
+                serde_json::json!({"verb":"open-workspace-window","name":"Ops","tab_index":1}),
+            ),
+            (
+                "open-workspace --name Ops --window 1 --skip-ssh-commands",
+                serde_json::json!({
+                    "verb":"open-workspace","name":"Ops","window_id":1,
+                    "activate":false,"skip_ssh_commands":true
+                }),
+            ),
+        ] {
+            let (_, request) = parse(command.split_whitespace().map(str::to_owned)).unwrap();
+            assert_eq!(
+                serde_json::to_value(request).unwrap(),
+                expected,
+                "{command}"
+            );
+            serde_json::from_value::<Request>(expected).unwrap();
+        }
+    }
+
+    #[test]
+    fn rejects_ambiguous_or_misplaced_workspace_restore_options() {
+        for invalid in [
+            "get-workspace --name Ops --tab-index",
+            "get-workspace --name Ops --tab-index -1",
+            "get-workspace --name Ops --tab-index 64",
+            "get-workspace --name Ops --tab-index 0 --tab-index 1",
+            "get-workspace --name Ops --skip-ssh-commands",
+            "get-workspace --name Ops --tab 1",
+            "open-workspace --name Ops --new-window --tab-index abc",
+            "open-workspace --name Ops --window 1 --tab-index 64",
+            "open-workspace --name Ops --window 1 --tab-index 1 --tab-index 1",
+            "open-workspace --name Ops --new-window --skip-ssh-commands --skip-ssh-commands",
+            "open-workspace --name Ops --window 1 --skip-ssh-commands false",
+            "open-workspace --name Ops --new-window --window-name --skip-ssh-commands",
+            "open-workspace --new-window --name --skip-ssh-commands",
+            "open-workspace --name Ops --new-window --tab 1",
+            "open-workspace --name Ops --tab-index 0 --skip-ssh-commands",
+            "save-workspace --name Ops --window 1 --tab-index 1",
+            "open --profile Dev --new-window --skip-ssh-commands",
+            "rename-tab --window 1 --tab 2 --name Ops --tab-index 1",
+        ] {
+            assert!(
+                parse(invalid.split_whitespace().map(str::to_owned)).is_err(),
+                "{invalid}"
+            );
         }
     }
 

@@ -28,6 +28,9 @@ impl Panel {
         page: &PageState,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
+        if let Some(prompt) = self.reader.as_ref().and_then(|reader| reader.code.as_ref()) {
+            return prompt.view(id, ctx);
+        }
         let idle = page.pending.is_none();
         let button = |name: &str, action: fn() -> Action| {
             Button::new()
@@ -77,7 +80,7 @@ impl Panel {
                 fields.push(batch.controls(id, self.reader.as_ref(), idle, ctx));
             }
             if let Some(reader) = &self.reader {
-                reader.fields(&mut fields, id, idle, page.can_attach(), ctx);
+                reader.fields(&mut fields, id, idle, page, ctx);
             } else if idle {
                 let retry = chat.clone();
                 fields.push(KeyedView::new(
@@ -88,33 +91,29 @@ impl Panel {
                 ));
             }
         } else if let Some(draft) = &self.edit {
-            let missing = if draft.name.trim().is_empty() {
-                Some("Add a connection name to continue.")
-            } else if draft.address.trim().is_empty() {
-                Some("Enter the server URL before entering the API key.")
-            } else if draft.token.is_empty() {
-                Some("Enter the API key for this server to continue.")
-            } else {
-                None
-            };
+            let missing = draft.missing();
+            let name = draft.ticket.clone();
+            let address = draft.ticket.clone();
+            let key = draft.key_owner.clone();
+            let save = draft.key_owner.clone();
             fields.extend([
                 line("info","Use a separate Open WebUI API key with permission for the features you need. Saving protects the connection for this Windows user and makes no request."),
                 KeyedView::new("connection-name",TextBox::new()
                     .automation_name("Open WebUI connection name").placeholder_text("Connection name")
                     .is_enabled(idle).text(&draft.name)
-                    .on_text_changed(ctx.callback(move |s| event(id,Action::Name(s))))),
+                    .on_text_changed(ctx.callback(move |s| event(id,Action::Name(name.clone(), s))))),
                 KeyedView::new("connection-url",TextBox::new()
                     .automation_name("Open WebUI server URL").placeholder_text("https://chat.example.org")
                     .is_enabled(idle).text(&draft.address)
-                    .on_text_changed(ctx.callback(move |s| event(id,Action::Address(s))))),
+                    .on_text_changed(ctx.callback(move |s| event(id,Action::Address(address.clone(), s))))),
                 KeyedView::new("key-label",label("Open WebUI API key · Changing the URL clears the key")),
                 KeyedView::new("connection-key",PasswordBox::new()
                     .automation_name("Open WebUI API key").password_reveal_mode(PasswordRevealMode::Hidden)
                     .is_enabled(idle).password(draft.token.as_str())
-                    .on_password_changed(ctx.callback(move |s| event(id,Action::Key(Zeroizing::new(s)))))),
+                    .on_password_changed(ctx.callback(move |s| event(id,Action::Key(key.clone(), Zeroizing::new(s)))))),
                 KeyedView::new("save",Button::new()
                     .is_enabled(idle && missing.is_none())
-                    .on_click(ctx.callback(move |_| event(id,Action::Save)))
+                    .on_click(ctx.callback(move |_| event(id,Action::Save(save.clone()))))
                     .content(if self.choose_provider { "Save and use Open WebUI" } else { "Save Open WebUI connection" })),
             ]);
             if let Some(reason) = missing {
@@ -153,7 +152,7 @@ impl Panel {
                 if let Some(location) = &self.location {
                     location.controls(&mut fields, reader, id, idle, ctx);
                     if !location.confirming() {
-                        reader.fields(&mut fields, id, idle, page.can_attach(), ctx);
+                        reader.fields(&mut fields, id, idle, page, ctx);
                     }
                 }
             } else {
@@ -297,14 +296,16 @@ impl Reader {
         fields: &mut Vec<KeyedView>,
         id: TabId,
         idle: bool,
-        can_attach: bool,
+        page: &PageState,
         ctx: &ViewContext<TerminalApp>,
     ) {
         if self.branch_header(fields, id, idle, ctx) {
             return;
         }
+        let quote_target = page.quote_target();
+        let limit = page.input_limit;
         let (selected, bytes) = self.selection();
-        fields.push(line("reader-info", if can_attach {
+        fields.push(line("reader-info", if quote_target.is_some() {
             "Attach checked messages to your question or start a new draft. Your earlier conversation stays in Recent analyses. Check the selected destination before sending."
         } else {
             "Start a draft with just the checked messages. Your edits stay in Recent analyses. Review the selected destination and draft before sending."
@@ -317,22 +318,23 @@ impl Reader {
         }
         let ticket = self.ticket.clone();
         let attach_ticket = self.ticket.clone();
-        let ready = idle && (1..=openrouter::MAX_INPUT).contains(&bytes);
+        let ready = idle && (1..=limit.bytes()).contains(&bytes);
         fields.push(KeyedView::new(
             "import",
             StackPanel::new().spacing(6.0).children((
-                self.selection_header(id, selected, bytes, ctx),
+                page.input_limit_control(id, ctx, idle),
+                self.selection_header(id, selected, bytes, limit, ctx),
                 StackPanel::new()
                     .orientation(Orientation::Horizontal)
                     .spacing(8.0)
                     .children((
-                        if can_attach {
+                        if let Some(target) = quote_target {
                             Button::new()
                                 .is_enabled(ready)
                                 .on_click(ctx.callback(move |_| {
                                     event(id, Action::Attach(attach_ticket.clone()))
                                 }))
-                                .content("Attach to follow-up")
+                                .content(format!("Attach to {target}"))
                         } else {
                             View::empty()
                         },
@@ -378,19 +380,8 @@ impl Reader {
         for index in visible {
             let item = &self.messages[index];
             let ticket = self.ticket.clone();
-            let view = item.rendered.get_or_init(|| {
-                if !item.user
-                    && let Some(view) =
-                        file_drawer::markdown::Document::response(&item.text, &mut |_, _| None)
-                {
-                    return view;
-                }
-                TextBlock::new()
-                    .text(&item.text)
-                    .is_text_selection_enabled(true)
-                    .text_wrapping(TextWrapping::Wrap)
-                    .into()
-            });
+            let view =
+                self.render_message(index, idle, |block| block.buttons(id, idle, limit, ctx));
             fields.push(KeyedView::new(
                 format!("msg-{index}"),
                 Border::new()
@@ -406,7 +397,7 @@ impl Reader {
                                     event(id, Action::Include(ticket.clone(), index, on))
                                 }))
                                 .content(item.caption(index)),
-                            view.clone(),
+                            view,
                         )),
                     ),
             ));

@@ -191,7 +191,7 @@ try {
     $null = Wait-Until 'leave the hinted file visible in its SFTP folder' { Find-Element 'trace.rs' $button }
     Click 'Close files'
     $null = Wait-Until 'return to the SSH pane after the hint' { !(Find-Element 'Close files' $button) }
-    Invoke-Button (Get-NativeMenuAction 'Tab menu' 'Open files here' -Submenu 'Panes')
+    Invoke-Button (Get-NativePaneAction 'Current directory' 'Open files here')
     Click 'server.log'
     Invoke-SftpEntryAction ('Open full log' + [char]0x2026)
     Wait-Log 'end-of-log'

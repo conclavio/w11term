@@ -10,7 +10,7 @@ pub enum Action {
     StartupDirectory(DotfileShell, String),
     Preview,
     PreviewRemoval,
-    Apply,
+    Apply(Arc<()>),
     Reviewed(Arc<()>, Result<Box<Review>, String>),
     Applied(Arc<()>, bool, Result<(), String>),
     Back,
@@ -26,13 +26,15 @@ pub(super) struct Setup {
 }
 
 impl Setup {
-    pub(super) fn new(bundle: String, sha256: String) -> Self {
+    pub(super) fn new(bundle: String, sha256: String, path: Option<&ToolPath>) -> Self {
         Self {
             bundle,
             sha256,
-            shell: DotfileShell::Bash,
-            zdotdir: String::new(),
-            fish_config_dir: String::new(),
+            shell: path.map_or(DotfileShell::Bash, |path| path.shell),
+            zdotdir: path.and_then(|p| p.zdotdir.clone()).unwrap_or_default(),
+            fish_config_dir: path
+                .and_then(|p| p.fish_config_dir.clone())
+                .unwrap_or_default(),
             open: false,
         }
     }
@@ -125,14 +127,14 @@ impl Setup {
             if review.ready {
                 footer.push(KeyedView::new(
                     "apply",
-                    click(
+                    review.apply_button(
                         if review.remove {
                             "Remove reviewed PATH blocks"
                         } else {
                             "Apply reviewed PATH setup"
                         },
-                        ready && review.review.is_some(),
-                        || Action::Apply,
+                        ready,
+                        ctx,
                     ),
                 ));
             }
@@ -146,6 +148,10 @@ impl Setup {
         });
         let status = if connected {
             pending.or(installer.status.as_deref())
+        } else if installer.draft.is_some() {
+            Some(
+                "Return to the original profile. If you edited the draft, go back and review the tools again.",
+            )
         } else {
             Some("Return to the original SSH pane or review again on the new connection")
         };
@@ -186,6 +192,8 @@ impl Setup {
 
 #[derive(Deserialize)]
 pub struct Review {
+    #[serde(skip)]
+    ticket: Arc<()>,
     shell: String,
     home: String,
     bin_directory: String,
@@ -217,6 +225,34 @@ fn detail(key: String, text: String) -> KeyedView {
 }
 
 impl Review {
+    pub(super) fn apply_button(
+        &self,
+        label: &str,
+        ready: bool,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> View {
+        let ticket = self.ticket.clone();
+        Button::new()
+            .is_enabled(ready && self.ready && self.review.is_some())
+            .on_click(ctx.callback(move |_| path_message(Action::Apply(ticket.clone()))))
+            .content(label)
+    }
+
+    fn checked_token(&self, ticket: &Arc<()>) -> Option<String> {
+        if self.ready && Arc::ptr_eq(&self.ticket, ticket) {
+            self.review.clone()
+        } else {
+            None
+        }
+    }
+
+    fn check_home(&self, expected: Option<&str>) -> Result<(), String> {
+        if expected.is_some_and(|home| home != self.home) {
+            return Err("The SFTP home changed after installation. Check the account and review the tools again.".into());
+        }
+        Ok(())
+    }
+
     pub(super) fn describe(&self, fields: &mut Vec<KeyedView>, setup: bool) {
         fields.push(detail(
             "path-review-account".into(),
@@ -294,6 +330,7 @@ impl TerminalApp {
                 .is_some_and(|report| report.path == Some(ToolPathSyncStatus::Skipped));
             (target, session.input.clone(), repairable)
         });
+        let visible = self.command_reference.open;
         let Some(installer) = &mut self.command_reference.tool_install else {
             return;
         };
@@ -302,7 +339,7 @@ impl TerminalApp {
         }
         let target = installer.target;
         let current = current.filter(|(pane, _, _)| *pane == target);
-        let idle = installer.pending.is_none();
+        let idle = visible && installer.pending.is_none();
         match action {
             Action::OpenSetup if idle && current.is_some() => {
                 if let Some(setup) = &mut installer.path_setup {
@@ -345,26 +382,25 @@ impl TerminalApp {
                     }
                 }
             }
-            Action::Preview | Action::PreviewRemoval | Action::Apply => {
+            Action::Preview | Action::PreviewRemoval | Action::Apply(_) => {
                 let Some((_, input, repairable)) = current else {
                     return;
                 };
                 if !idle {
                     return;
                 }
-                let apply = matches!(action, Action::Apply);
+                let apply = matches!(action, Action::Apply(_));
                 let remove = matches!(action, Action::PreviewRemoval)
                     || (apply
                         && installer
                             .path_review
                             .as_ref()
                             .is_some_and(|review| review.remove));
-                let review = if apply {
+                let review = if let Action::Apply(ticket) = action {
                     let Some(token) = installer
                         .path_review
                         .as_ref()
-                        .filter(|review| review.ready)
-                        .and_then(|review| review.review.clone())
+                        .and_then(|review| review.checked_token(&ticket))
                     else {
                         return;
                     };
@@ -381,7 +417,7 @@ impl TerminalApp {
                                 return;
                             }
                         }
-                    } else if repairable && !remove {
+                    } else if installer.draft.is_none() && repairable && !remove {
                         Operation::ReviewToolPath { review }
                     } else {
                         return;
@@ -413,6 +449,15 @@ impl TerminalApp {
                 );
             }
             Action::Reviewed(ticket, result) if installer.finish(&ticket, Work::PathReview) => {
+                let result = result.and_then(|review| {
+                    review.check_home(
+                        installer
+                            .draft
+                            .as_ref()
+                            .map(|draft| draft.settings.home.as_str()),
+                    )?;
+                    Ok(review)
+                });
                 match result {
                     Ok(review) => installer.path_review = Some(review),
                     Err(error) => installer.status = Some(error),
@@ -455,4 +500,56 @@ fn result_message(
     } else {
         Action::Reviewed(ticket, decode(result))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn installed_release_uses_draft_startup_paths_without_profile_repair() {
+        for path in [
+            ToolPath {
+                shell: DotfileShell::Zsh,
+                zdotdir: Some("my zsh".into()),
+                fish_config_dir: None,
+            },
+            ToolPath {
+                shell: DotfileShell::Fish,
+                zdotdir: None,
+                fish_config_dir: Some("xdg settings/fish".into()),
+            },
+        ] {
+            let setup = Setup::new("tools".into(), "a".repeat(64), Some(&path));
+            assert!(!setup.open);
+            let Operation::ReviewInstalledToolPath { installed, review } =
+                setup.operation(false, None).unwrap()
+            else {
+                panic!("expected the installed release review");
+            };
+            assert_eq!(installed.path, path);
+            assert_eq!(installed.bundle, "tools");
+            assert_eq!(installed.bundle_sha256, "a".repeat(64));
+            assert!(!installed.remove && review.is_none());
+        }
+    }
+
+    #[test]
+    fn changed_home_and_stale_path_clicks_require_a_new_review() {
+        let plan = || {
+            serde_json::from_value::<Review>(serde_json::json!({
+                "shell":"fish", "home":"/home/example", "bin_directory":".local/bin",
+                "ready":true, "review":"plan", "files":[]
+            }))
+            .unwrap()
+        };
+        let mut first = plan();
+        assert!(first.check_home(Some("/home/example")).is_ok());
+        assert!(first.check_home(Some("/home/other")).is_err());
+        let ticket = first.ticket.clone();
+        assert_eq!(first.checked_token(&ticket).as_deref(), Some("plan"));
+        assert!(plan().checked_token(&ticket).is_none());
+        first.ready = false;
+        assert!(first.checked_token(&ticket).is_none());
+    }
 }

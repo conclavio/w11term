@@ -3,6 +3,8 @@
 use super::*;
 
 mod paste;
+mod setup;
+pub use setup::SetupAction;
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum Section {
@@ -100,6 +102,27 @@ pub(super) enum EditTarget<'a> {
     Review(&'a ElementRef<Button>),
 }
 
+pub(super) fn schedule_reveal(
+    id: TabId,
+    token: Arc<()>,
+    layout_changed: bool,
+    context: &ComponentContext<TerminalApp>,
+) {
+    context.sender().send(Message::RevealProfileField(
+        id,
+        token.clone(),
+        Reveal::Focus(0),
+    ));
+    if layout_changed {
+        // WinUI may accept focus while an expanding section still clips the input.
+        // Once layout settles repeat only the scroll, never the focus change.
+        context.spawn_background(move |_| {
+            std::thread::sleep(Duration::from_millis(350));
+            Message::RevealProfileField(id, token, Reveal::Scroll)
+        });
+    }
+}
+
 impl ProfileDraft {
     pub(super) fn pending_edit(&self) -> Option<PendingEdit> {
         self.jump_editor
@@ -185,19 +208,7 @@ impl ProfileDraft {
                 .section()
                 .is_some_and(|section| self.expanded.insert(section));
             let token = self.target_field(field);
-            context.sender().send(Message::RevealProfileField(
-                id,
-                token.clone(),
-                Reveal::Focus(0),
-            ));
-            if opening {
-                // WinUI may accept focus while the expander still clips its children.
-                // Repeat just the scroll once the opening animation has settled.
-                context.spawn_background(move |_| {
-                    std::thread::sleep(Duration::from_millis(350));
-                    Message::RevealProfileField(id, token, Reveal::Scroll)
-                });
-            }
+            schedule_reveal(id, token, opening, context);
         }
     }
 
@@ -218,20 +229,28 @@ impl ProfileDraft {
         reveal: Reveal,
         context: &ComponentContext<TerminalApp>,
     ) {
-        let Some(target) = self.reveal.as_ref().filter(|p| {
+        let input = if let Some(target) = self.reveal.as_ref().filter(|p| {
             Arc::ptr_eq(&p.token, &token)
                 && p.field.section().is_none_or(|s| self.expanded.contains(&s))
-        }) else {
+        }) {
+            let _ = target.input.request_bring_into_view();
+            &target.input
+        } else if let Some(input) = self
+            .dotfiles
+            .reveal_issue(&token)
+            .or_else(|| self.tool_bundle.reveal_issue(&token))
+        {
+            input
+        } else {
             return;
         };
         // Expanding a section and publishing its native controls can take separate renders.
-        let _ = target.input.request_bring_into_view();
         let Reveal::Focus(attempt) = reveal else {
             return;
         };
         let sender = context.sender();
         let retry = token.clone();
-        let queued = target.input.request_focus_result(move |result| {
+        let queued = input.request_focus_result(move |result| {
             if attempt < 4 && !result.unwrap_or(false) {
                 sender.send(Message::RevealProfileField(
                     id,
@@ -281,7 +300,7 @@ impl ProfileDraft {
             return true;
         }
         // A successful save can normalize text (for example a host alias).
-        !self.saved && !self.same_profile_fields(&base)
+        !self.saved && !self.one_time_setup() && !self.same_profile_fields(&base)
     }
 
     fn same_profile_fields(&self, base: &Self) -> bool {
@@ -396,6 +415,11 @@ impl TerminalApp {
         draft: &ProfileDraft,
         context: &ViewContext<Self>,
     ) -> View {
+        if draft.one_time_setup()
+            && let Some((section, _)) = draft.setup_source
+        {
+            return self.setup_form(id, draft, section, context);
+        }
         let form = Form { id, draft, context };
         let section = |kind, content| form.section(kind, content);
         let directory = self.store.path().parent().unwrap_or(Path::new("."));
@@ -432,8 +456,8 @@ impl TerminalApp {
                     .view(id, &draft.local_forwards, context),
                 section(Section::Device, form.device_key()),
                 section(Section::Game, form.game()),
-                draft.dotfiles.view(id, draft, directory, context),
-                draft.tool_bundle.view(id, draft, directory, context),
+                draft.dotfiles.view(id, draft, directory, self, context),
+                draft.tool_bundle.view(id, draft, directory, self, context),
             )),
             self.profile_management(id, draft, context),
         ));
@@ -448,10 +472,11 @@ impl TerminalApp {
                 KeyedView::new(format!("profile-{id}"), ScrollViewer::new().content(body)),
                 KeyedView::new(
                     "actions",
-                    StackPanel::new()
-                        .grid_row(1)
-                        .spacing(8.0)
-                        .children((form.feedback(), form.actions())),
+                    StackPanel::new().grid_row(1).spacing(8.0).children((
+                        form.feedback(),
+                        self.resume_ssh_review(id, context),
+                        form.actions(),
+                    )),
                 ),
             ])
     }

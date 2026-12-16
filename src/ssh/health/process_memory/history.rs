@@ -186,6 +186,94 @@ mod tests {
     use std::{num::NonZeroU32, sync::Arc};
 
     #[test]
+    fn analysis_tracks_measured_zero_gaps_and_process_group_changes_without_names() {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        let report = |path: &str, rss: u64| {
+            let encoded = STANDARD.encode(path);
+            let probe = format!(
+                "w11term-health-process-memory-v1\nVmRSS\t{rss}\nVmSwap\t0\n\
+                cgroup.path\t{encoded}\ncgroup.memory.current\t1000\ncgroup.memory.swap.current\t0\nend\n"
+            );
+            Report::new(
+                ("secret-host", "operator", 22),
+                (NonZeroU32::new(17773).unwrap(), 91827),
+                DateTime::parse_from_rfc3339("2025-04-05T11:59:58-07:00").unwrap(),
+                false,
+                Arc::new(super::super::parse(probe.as_bytes()).unwrap()),
+            )
+        };
+        let first = report("/private.slice", 4);
+        let other = report("/another.slice", 5);
+        let history = History::new(
+            15,
+            vec![Some(first.clone()), None, Some(other), Some(first)],
+            None,
+        )
+        .unwrap();
+        let preview = history.analysis(2).unwrap();
+        for expected in [
+            "Selected sample at +10 s",
+            "[sample:1] +0 s | 4096 | ? | 0 | G1 | 1000 | 0",
+            "+5 s | Missing sample",
+            "[sample:3] +10 s | 5120 | ? | 0 | G2 | 1000 | 0",
+            "[sample:4] +15 s | 4096 | ? | 0 | G1 | 1000 | 0",
+            "Resident (RSS) = 5120",
+        ] {
+            assert!(
+                preview.contains(expected),
+                "{expected} missing from {preview}"
+            );
+        }
+        for hidden in [
+            "secret-host",
+            "operator",
+            "17773",
+            "91827",
+            "2025-04-05",
+            "private.slice",
+            "another.slice",
+            "Resident (RSS) = 4096",
+        ] {
+            assert!(!preview.contains(hidden));
+        }
+        assert!(!preview.contains("[sample:2]"));
+        assert!(history.analysis(1).is_none());
+        assert!(history.analysis(4).is_none());
+        assert!(preview.len() < crate::openrouter::MAX_INPUT);
+    }
+
+    #[test]
+    fn two_measured_slots_form_a_reopenable_comparison_in_the_chosen_order() -> Result<()> {
+        use super::super::comparison::Comparison;
+        let report = |rss| {
+            let data = format!("w11term-health-process-memory-v1\nVmRSS\t{rss}\nend\n");
+            Report::new(
+                ("host", "user", 22),
+                (NonZeroU32::new(42).unwrap(), 7),
+                DateTime::parse_from_rfc3339("2026-11-01T01:59:58-07:00").unwrap(),
+                false,
+                Arc::new(super::super::parse(data.as_bytes()).unwrap()),
+            )
+        };
+        let history = History::new(10, vec![Some(report(0)), None, Some(report(5))], None)?;
+        for pair in [[0, 0], [0, 1], [1, 2], [3, 0], [0, usize::MAX]] {
+            assert!(Comparison::from_recording(&history, pair).is_none());
+        }
+        let mut pair = Comparison::from_recording(&history, [2, 0]).unwrap();
+        assert_eq!(pair.names(), ["Sample 3 · +10 s", "Sample 1 · +0 s"]);
+        assert!(pair.analysis(true).contains("0 B (-5120 B)"));
+        assert!(!pair.different_process());
+        pair.swap();
+        let file = tempfile::NamedTempFile::new()?;
+        pair.archive().write(file.reopen()?)?;
+        let reopened = Comparison::open_archive(file.path())?;
+        assert_eq!(reopened.names(), ["Sample 1 · +0 s", "Sample 3 · +10 s"]);
+        assert_eq!(reopened.analysis(false), pair.analysis(false));
+        assert!(reopened.analysis(true).contains("5120 B (+5120 B)"));
+        Ok(())
+    }
+
+    #[test]
     fn early_termination_preserves_memory_readings_and_scheduled_gaps() {
         let reading = Report::new(
             ("host", "user", 22),
@@ -208,6 +296,9 @@ mod tests {
         let opened = History::from_file_history(file).unwrap();
         assert_eq!(opened.termination(), Some(end));
         assert!(opened.coverage_label().contains(&end.label()));
+        let preview = opened.analysis(0).unwrap();
+        assert!(preview.contains(&end.label()));
+        assert!(!preview.contains("Missing sample"));
         assert_eq!(
             opened
                 .buckets()

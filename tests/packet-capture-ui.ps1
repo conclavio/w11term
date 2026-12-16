@@ -298,14 +298,18 @@ function Save-CaptureExcerpt([string]$Label, [string]$Path) {
     $null = Wait-Until 'the capture excerpt is published' { [IO.File]::Exists($Path) }
 }
 
-function Open-PacketSection([string]$Id) {
-    $expander = Wait-Until "the capture exposes '$Id'" {
+function Wait-PacketSection([string]$Id) {
+    Wait-Until "the capture exposes '$Id'" {
         $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
         $condition = [System.Windows.Automation.PropertyCondition]::new(
             [System.Windows.Automation.AutomationElement]::AutomationIdProperty, $Id)
         $item = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
         if ($item -and $item.Current.IsEnabled) { $item }
     }
+}
+
+function Open-PacketSection([string]$Id) {
+    $expander = Wait-PacketSection $Id
     $expander.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
     $expander
 }
@@ -1244,11 +1248,15 @@ try {
     }
     Click 'Return to diagnostics overview'
     Click 'Packet capture'
+    $null = Wait-Until 'default route populated before a manual list request' {
+        $device = Find-Element 'Linux network interface' $edit
+        $device -and $device.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq 'eth0' -and
+            (Find-Element "Suggested${dot}eth0${dot}default route")
+    }
     $catalog = Control @('list-packet-interfaces','--pane',"$remote")
     if (($catalog.interfaces.name -join ',') -cne 'eth0,any,lo' -or $catalog.truncated) {
         throw 'The CLI interface list did not match the reviewed SSH pane'
     }
-    Click 'List capture interfaces'
     $combo = [System.Windows.Automation.ControlType]::ComboBox
     $null = Wait-Until 'capture interface picker loaded' { Find-Element 'Capture interfaces' $combo }
     if ([IO.File]::Exists($startMarker)) { throw 'Interface discovery started a capture' }
@@ -1287,7 +1295,7 @@ try {
     }
 
     $settingsFile = Join-Path $State 'packet capture settings.json'
-    $settingsSection = Open-PacketSection 'packet-capture-settings'
+    $null = Open-PacketSection 'packet-capture-settings'
     Click ('Save settings' + [char]0x2026)
     $dialog = Wait-Until 'owned packet settings save dialog' { Find-OwnedDialog 'Save packet capture settings' }
     $null = Wait-Until 'enter the settings destination' {
@@ -1343,6 +1351,9 @@ try {
         }
     }
     if ([IO.File]::Exists($startMarker)) { throw 'Loading or reviewing settings started a capture' }
+    # A new review replaces the scroller so the user sees the target.
+    # Resolve the active expander instead of calling the retired UIA peer.
+    $settingsSection = Wait-PacketSection 'packet-capture-settings'
     $settingsSection.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Collapse()
     Click 'Review packet capture'
     $null = Wait-Until 'the reloaded packet settings receive a fresh review' {
@@ -1363,6 +1374,10 @@ try {
     $null = Wait-Until 'enter the capture path' { [FixtureDialog]::SetFilename($dialog, $destination, 'packet-capture.pcap') }
     $null = Wait-Until 'save the capture path' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'tcpdump is running on the reviewed SSH pane' { [IO.File]::Exists($startMarker) }
+    $null = Wait-Until 'progress and Stop stay on screen during capture' {
+        (Find-Element 'Stop and save' $button -Visible) -and
+            (Find-VisibleProgressBar 'Packet capture progress') -and (Find-CaptureClock 15)
+    }
     Click 'Return to diagnostics overview'
     $null = Control @('focus-pane','--pane',"$local")
     Wait-Focus $local
@@ -1710,6 +1725,8 @@ try {
     }
     Click 'Back to capture'
     $null = Wait-Until 'the Before side now opens from the imported folder' { Test-CaptureFile $receivedBefore }
+} catch {
+    throw "$_ at $($_.ScriptStackTrace)"
 } finally {
     Close-FixtureApp $app
 }

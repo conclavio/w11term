@@ -12,6 +12,10 @@ $repeat = 'Repeat CPU profile' + [char]0x2026
 $dot = ' ' + [char]0xb7 + ' '
 $measurement = [IO.File]::ReadAllText((Join-Path $State 'profile-measurement'))
 $profileWorker = 'Profile worker' + $dot + 'PID 42' + $dot + '80.0% ' + $measurement
+$traceWorker = 'Trace syscalls for PID 42'
+$traceMarker = Join-Path ([IO.Path]::GetDirectoryName($ticks)) 'syscall-started'
+$traceSave = 'Trace and save' + [char]0x2026
+$tabItem = [System.Windows.Automation.ControlType]::TabItem
 $valuePattern = [System.Windows.Automation.ValuePattern]::Pattern
 $editType = [System.Windows.Automation.ControlType]::Edit
 
@@ -27,6 +31,12 @@ function Wait-Disabled([string]$Name) {
         $item = Find-Element $Name $button
         $item -and !$item.Current.IsEnabled
     }
+}
+
+function Assert-TraceReviewOnly {
+    if ([IO.File]::Exists($traceMarker)) { throw 'Review started a syscall trace without approval' }
+    if (Find-Element 'Syscall trace viewer' $tabItem) { throw 'Review opened a separate syscall viewer' }
+    Wait-Focus $remotePane
 }
 
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','"Palette PowerShell"') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
@@ -47,18 +57,65 @@ try {
     $null = Control @('focus-pane','--pane',"$localPane")
     Wait-Focus $localPane
     Wait-Disabled $profileWorker
+    Wait-Disabled $traceWorker
     $null = Control @('focus-pane','--pane',"$remotePane")
     Wait-Focus $remotePane
+    Click-CaptureButton $traceWorker
+    $seconds = Wait-Until 'triage opens a pinned syscall draft on its original SSH pane' {
+        if ((Find-Element 'Linux process ID: 42') -and (Find-Element 'Review syscall capture' $button) -and
+            !(Find-Element 'Syscall capture SSH pane') -and !(Find-Element 'Syscall capture target') -and
+            !(Find-Element $traceSave $button)) {
+            Find-Element 'Time limit (seconds)' $editType
+        }
+    }
+    Assert-TraceReviewOnly
+    $seconds.GetCurrentPattern($valuePattern).SetValue('2')
+    $null = Wait-Until 'short syscall duration is staged' {
+        (Find-Element 'Time limit (seconds)' $editType).GetCurrentPattern($valuePattern).Current.Value -ceq '2'
+    }
+    [IO.File]::WriteAllText($ticks, '801')
+    Click-CaptureButton 'Review syscall capture'
+    $null = Wait-Until 'syscall review refuses a recycled triage PID' {
+        (Find-Element 'This PID now belongs to a different process. Select a current process in SSH Health.') -and
+            !(Find-Element $traceSave $button)
+    }
+    Assert-TraceReviewOnly
+    [IO.File]::WriteAllText($ticks, '800')
+    Click-CaptureButton 'Review syscall capture'
+    $null = Wait-Until 'the original process and chosen duration can be reviewed together' {
+        $save = Find-Element $traceSave $button
+        $save -and $save.Current.IsEnabled -and (Find-Element "PID 42${dot}/bin/sh") -and
+            (Get-NativeTextLabels | Where-Object { $_.StartsWith("2 seconds${dot}") })
+    }
+    Assert-TraceReviewOnly
+    Click-CaptureButton 'Go back in active view'
+    $null = Wait-Until 'Back keeps the pinned syscall draft and duration' {
+        (Find-Element 'Linux process ID: 42') -and !(Find-Element $traceSave $button) -and
+            (Find-Element 'Time limit (seconds)' $editType).GetCurrentPattern($valuePattern).Current.Value -ceq '2'
+    }
+    Click-CaptureButton 'Go back in active view'
+    $null = Wait-Until 'Back restores both capture choices in the original triage report' {
+        (Find-Element $traceWorker $button) -and (Find-Element $profileWorker $button) -and
+            !(Find-Element 'Review syscall capture' $button) -and !(Find-Element 'Run triage' $button)
+    }
+    Assert-TraceReviewOnly
     Click-CaptureButton $profileWorker
     $null = Wait-Until 'triage filled in the target process ID' {
         $item = Find-Element 'Linux process ID' $editType
         if ($item -and $item.GetCurrentPattern($valuePattern).Current.Value -eq '42') { $item }
     }
+    Click-CaptureButton 'Go back in active view'
+    $cpuHeading = if ($measurement -eq 'peak CPU') { 'Peak CPU' } else { 'top CPU' }
+    $null = Wait-Until 'Back restores the triage process table without a new collection' {
+        (Find-Element $profileWorker $button) -and (Find-Element $cpuHeading) -and
+            (Find-Element '80.0%') -and !(Find-Element 'Run triage' $button)
+    }
+    Click-CaptureButton $profileWorker
     $duration = Wait-Until 'CPU capture duration field' { Find-Element 'Duration in seconds' $editType }
     $duration.GetCurrentPattern($valuePattern).SetValue('2')
     Click-CaptureButton 'Review CPU profile'
     $null = Wait-Until 'live process identity and recording approval' {
-        (Find-Element ('PID 42' + $dot + 'worker')) -and (Find-Element 'Record CPU profile' $button)
+        (Find-Element ('PID 42' + $dot + 'worker') -Visible) -and (Find-Element 'Record CPU profile' $button -Visible)
     }
     Click-CaptureButton ('Save settings' + [char]0x2026)
     $dialog = Wait-OwnedDialog 'Save CPU capture settings'
@@ -84,16 +141,40 @@ try {
         [FixtureDialog]::SetFilename($dialog, $savedSettings, '')
     }
     $null = Wait-Until 'load the saved process settings' { [FixtureDialog]::ClickButton($dialog, 1) }
-    $pidField = Wait-Until 'process settings restore sampling and require a current PID' {
+    # Loading settings replaces the scroll viewer. Do not hold references
+    # to its old controls across the transition.
+    $null = Wait-Until 'process settings were loaded' { Find-Element 'Loaded CPU capture settings' }
+    $null = Wait-Until 'process settings restore sampling and require a current PID' {
         $pidField = Find-Element 'Linux process ID' $editType
         $rate = Find-Element 'Sampling frequency in Hz' $editType
         $review = Find-Element 'Review CPU profile' $button
-        if ((Find-Element 'Loaded CPU capture settings') -and $pidField -and
-            !$pidField.GetCurrentPattern($valuePattern).Current.Value -and
+        $pidField -and !$pidField.GetCurrentPattern($valuePattern).Current.Value -and
             $rate -and $rate.GetCurrentPattern($valuePattern).Current.Value -eq '99' -and
-            $review -and !$review.Current.IsEnabled) { $pidField }
+            $review -and !$review.Current.IsEnabled
     }
-    $pidField.GetCurrentPattern($valuePattern).SetValue('42')
+    Click-CaptureButton 'Find Linux process'
+    $filter = Wait-Until 'the Linux process list has loaded' {
+        if (Find-Element "Select PID 817${dot}daemon" $button) {
+            Find-Element 'Filter Linux processes' $editType
+        }
+    }
+    Click-CaptureButton 'Next Linux processes'
+    $null = Wait-Until 'smaller processes appear on the second page' {
+        (Find-Element "Select PID 42${dot}worker" $button) -and !(Find-Element "Select PID 817${dot}daemon" $button)
+    }
+    Click-CaptureButton 'Previous Linux processes'
+    $filter = Wait-Until 'first page restored' {
+        if (Find-Element "Select PID 817${dot}daemon" $button) { Find-Element 'Filter Linux processes' $editType }
+    }
+    $filter.GetCurrentPattern($valuePattern).SetValue('WORk')
+    $null = Wait-Until 'case-insensitive process search' {
+        (Find-Element "Select PID 42${dot}worker" $button) -and !(Find-Element "Select PID 817${dot}daemon" $button)
+    }
+    Click-CaptureButton "Select PID 42${dot}worker"
+    $null = Wait-Until 'choosing a process fills the PID without starting a recording' {
+        (Find-Element 'Linux process ID' $editType).GetCurrentPattern($valuePattern).Current.Value -eq '42' -and
+            !(Find-Element 'Filter Linux processes') -and !(Find-Element 'Record CPU profile' $button)
+    }
     Click-CaptureButton 'Review CPU profile'
     $null = Wait-Until 'recording approval after reviewing again' { Find-Element 'Record CPU profile' $button }
     if ([IO.File]::Exists($marker)) { throw 'Review started recording before approval' }
@@ -110,6 +191,10 @@ try {
     if ([IO.File]::Exists($marker)) { throw 'Recording started before choosing a destination' }
     $null = Wait-Until 'confirm the new profile file' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'recording started on the reviewed process' { [IO.File]::Exists($marker) }
+    $null = Wait-Until 'progress and Stop remain visible during recording' {
+        (Find-Element 'Stop and save profile' $button -Visible) -and
+            (Find-VisibleProgressBar 'CPU capture progress') -and (Find-CaptureClock 2)
+    }
     Click-CaptureButton 'Return to diagnostics overview'
     $null = Control @('focus-pane','--pane',"$localPane")
     Wait-Focus $localPane
@@ -120,6 +205,16 @@ try {
         (Find-Element 'Stopped by request') -and
         (Find-Element '1 sample') -and (Find-Element 'Perf output')
     }
+    Set-NativeExpansion 'Perf output' $true
+    $search = Wait-Until 'symbol search' { Find-Element 'Search flame graph symbols' $editType }
+    $search.GetCurrentPattern($valuePattern).SetValue('hot_loop')
+    $null = Wait-Until 'perf diagnostics stay open across a graph redraw' {
+        (Get-NativeExpander 'Perf output').Current.ExpandCollapseState -eq 'Expanded' -and
+        ((Get-NativeTextLabels) -match '1 matching frame') -and
+        ((Get-NativeTextLabels) -match 'Processed 3 events and lost 1 chunks')
+    }
+    $search.GetCurrentPattern($valuePattern).SetValue('')
+    Set-NativeExpansion 'Perf output' $false
     if ([IO.File]::ReadAllText($output) -cne ('worker;main;hot_loop 1' + [char]10)) {
         throw 'The saved profile does not contain the reviewed stack'
     }
@@ -189,6 +284,8 @@ try {
             $seconds -and $seconds.GetCurrentPattern($valuePattern).Current.Value -eq '2' -and
             $review -and !$review.Current.IsEnabled
     }
+} catch {
+    throw ($_.Exception.Message + [Environment]::NewLine + $_.ScriptStackTrace)
 } finally {
     Close-FixtureApp $app
 }

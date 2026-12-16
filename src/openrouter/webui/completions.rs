@@ -1,7 +1,7 @@
 //! Model requests are independent of chat import and export. The exact server
 //! revision shown for review is required again when unlocking the credential.
 use super::{Server, connection};
-use crate::openrouter::{Reply, stream};
+use crate::openrouter::{Reply, ReplyLimit, cost, stream};
 use anyhow::{Result, bail, ensure};
 use url::Url;
 
@@ -19,54 +19,84 @@ pub fn valid_model(id: &str) -> bool {
 }
 
 impl Target {
+    fn endpoint(server: &Server) -> &'static str {
+        if server.is_openai() {
+            "chat/completions"
+        } else {
+            "api/chat/completions"
+        }
+    }
+
     pub fn new(server: Server, model: &str) -> Result<Self> {
         ensure!(
             valid_model(model),
-            "Enter an Open WebUI model ID, for example llama3.2:latest"
+            "Enter a valid {} model ID",
+            server.provider()
         );
-        let url = Url::parse(&server.address)?.join("api/chat/completions")?;
+        Self::resolve(server)
+    }
+
+    pub(in crate::openrouter) fn resolve(server: Server) -> Result<Self> {
+        let url = connection::base(&server.address)?.join(Self::endpoint(&server))?;
         Ok(Self { server, url })
     }
 
     pub fn submit(
         &self,
         body: &[u8],
+        model: &str,
+        limit: ReplyLimit,
         cancelled: impl Fn() -> bool,
         mut preview: impl FnMut(&str),
     ) -> Result<Reply> {
-        ensure!(!cancelled(), "Open WebUI request cancelled");
-        let (base, mut headers) = connection::credentials_for(&self.server, true)?;
+        let provider = self.server.provider();
+        ensure!(!cancelled(), "{provider} request cancelled");
+        let (base, mut headers) = connection::model_credentials(&self.server, true)?;
         ensure!(
-            base.join("api/chat/completions")? == self.url,
-            "Review the Open WebUI destination again"
+            base.join(Self::endpoint(&self.server))? == self.url,
+            "Review the {provider} destination again"
         );
         headers.extend("Content-Type: application/json\r\n".encode_utf16());
-        let mut response = stream::Response::webui();
+        let mut response = if self.server.is_openai() {
+            stream::Response::default()
+        } else {
+            stream::Response::webui()
+        };
         let invalid =
-            |_| anyhow::anyhow!("Open WebUI returned an invalid or incomplete text reply");
+            |_| anyhow::anyhow!("{provider} returned an invalid or incomplete text reply");
         let (status, _) = crate::https::request_into(
             &self.url,
             crate::https::Request::EventStream {
                 headers: &headers,
                 body,
             },
-            4 * 1024 * 1024,
-            std::time::Duration::from_secs(60),
+            limit.stream_bytes(),
+            limit.timeout(),
             &cancelled,
             |bytes| response.push(bytes, &mut preview).map_err(invalid),
         )?;
-        check_status(status)?;
-        ensure!(!cancelled(), "Open WebUI request cancelled");
-        response.finish().map_err(invalid)
+        model_status(status, provider)?;
+        ensure!(!cancelled(), "{provider} request cancelled");
+        response
+            .finish_for(cost::provider(Some(self)), Some((provider, model)))
+            .map_err(|error| {
+                if error.is::<crate::openrouter::EmptyAnswer>() {
+                    error
+                } else {
+                    invalid(error)
+                }
+            })
     }
 }
 
-pub(crate) fn check_status(status: u32) -> Result<()> {
+pub(super) fn model_status(status: u32, provider: &str) -> Result<()> {
     match status {
         200 => Ok(()),
-        401 | 403 => bail!("Access denied. Check the Open WebUI API key and model permissions."),
-        300..=399 => bail!("Open WebUI redirected the request. Configure the final server URL."),
-        _ => bail!("Open WebUI returned HTTP {status}"),
+        401 | 403 => bail!("Access denied. Check the {provider} API key and model permissions."),
+        300..=399 => bail!("{provider} redirected the request. Configure the final server URL."),
+        404 => bail!("{provider} returned HTTP 404. Check the API URL and model ID."),
+        429 => bail!("{provider} returned HTTP 429. Check the rate limit or account quota."),
+        _ => bail!("{provider} returned HTTP {status}"),
     }
 }
 
@@ -95,6 +125,45 @@ mod tests {
             assert!(!valid_model(model));
         }
     }
+    #[test]
+    fn only_official_openai_requests_a_final_usage_frame() {
+        use crate::openrouter::ledger::Provider;
+
+        for (address, expected) in [
+            ("https://api.openai.com/v1/", Provider::OpenAI),
+            ("https://openrouter.ai/api/v1/", Provider::OpenRouter),
+            ("https://api.openai.com/v2/", Provider::Compatible),
+            ("https://example.org/v1/", Provider::Compatible),
+        ] {
+            let server = serde_json::from_value(serde_json::json!({
+                "address": address, "name": "OpenAI", "revision": 1, "is_openai": true
+            }))
+            .unwrap();
+            let review = Review::prepare_via(
+                Task::Draft,
+                Preferences {
+                    model: "gpt-4.1".into(),
+                    require_zdr: false,
+                },
+                "show current load".into(),
+                Some(server),
+            )
+            .unwrap()
+            .with_reply_limit(ReplyLimit::CHOICES[2]);
+            assert_eq!(review.provider(), expected);
+            let body: serde_json::Value = serde_json::from_slice(&review.body().unwrap()).unwrap();
+            assert_eq!(body["max_completion_tokens"], 16384);
+            assert!(body.get("max_tokens").is_none());
+            assert!(body.get("provider").is_none());
+            assert_eq!(body["store"], false);
+            if expected == Provider::OpenAI {
+                assert_eq!(body["stream_options"]["include_usage"], true);
+            } else {
+                assert!(body.get("stream_options").is_none());
+            }
+        }
+    }
+
     #[test]
     fn web_request_preserves_the_review_without_router_policy_tools_or_chat_writes() {
         let prefs = Preferences {
@@ -126,6 +195,12 @@ mod tests {
         assert_eq!(body["messages"][3]["role"], "assistant");
         assert_eq!(body["messages"][4]["content"], "what next?");
         assert!(!body.to_string().contains("example.org"));
+        let ticket = review.ticket();
+        let review = review.with_reply_limit(ReplyLimit::CHOICES[1]);
+        assert!(!std::sync::Arc::ptr_eq(&ticket, &review.ticket()));
+        let expanded: serde_json::Value = serde_json::from_slice(&review.body().unwrap()).unwrap();
+        assert_eq!(expanded["max_tokens"], 8192);
+        assert_eq!(expanded["messages"], body["messages"]);
         assert!(review.submit(|| true).is_err());
     }
 }

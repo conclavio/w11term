@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use tokio::sync::mpsc;
 use w11term::{
     interaction::{Interaction, TabSwitcherMode},
-    pane_layout::{Axis, Direction},
+    pane_layout::{Arrangement, Axis, Direction},
     session::Command,
     shortcuts::{Action, KeyMap, Shortcuts},
     terminal::{FrameStore, KeyDetails, KeypadKey},
@@ -127,7 +127,8 @@ struct State {
     wheel_remainder: i32,
     zoom_remainder: i32,
     modal: bool,
-    drawer_pane: Option<u64>,
+    back_enabled: bool,
+    drawer_pane: Option<(u64, &'static str)>,
     drawer_focused: bool,
     search_field: Option<SearchField>,
     focused_field: Option<FocusedField>,
@@ -234,6 +235,9 @@ pub enum InView {
     Open,
     CopyCommand,
     CopyOutput,
+    Manual,
+    SaveOutput,
+    Explain,
 }
 
 impl InView {
@@ -242,6 +246,9 @@ impl InView {
             Self::Open => Action::InspectCommand,
             Self::CopyCommand => Action::CopyCommandInView,
             Self::CopyOutput => Action::CopyCommandOutputInView,
+            Self::Manual => Action::LookupCommandInView,
+            Self::SaveOutput => Action::SaveCommandOutputInView,
+            Self::Explain => Action::ExplainCommandInView,
         }
     }
 }
@@ -275,7 +282,14 @@ impl MarkAction {
 pub struct AnalysisTarget {
     pub tab: u64,
     pub sequence: u64,
-    pub open: bool,
+    pub finder: Option<AnalysisFinder>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AnalysisFinder {
+    Conversation,
+    Scratchpad(u64),
+    TerminalOutput(u64),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -304,9 +318,12 @@ pub enum Shortcut {
     TaskbarCreated,
     CaretPresentationChanged,
     DrawerFocusChanged,
+    NavigateBack,
     SubmitSessionSearch(u64, u64, u64),
     AnalysisSearch(AnalysisTarget, AnalysisKey),
     SubmitHealthLog(u64, LogNavigation),
+    StepTriageSearch(u64, bool),
+    CloseTriageSearch(u64),
     SubmitFileLog(u64, u64, u64, LogNavigation), // pane, generation, preview, action
     StepFilePreview(u64, u64, u64, bool),        // pane, generation, preview, forward
     StepFileChanges(u64, bool),                  // comparison, forward
@@ -343,6 +360,10 @@ pub enum Shortcut {
     ZoomPane,
     RotateSplit,
     BalancePanes,
+    ArrangePanes(Arrangement),
+    ApplyWorkspaceLayout,
+    UndoPaneLayout,
+    RedoPaneLayout,
     ClosePane,
     Select(usize),
     Copy,
@@ -482,6 +503,7 @@ pub enum SearchField {
     LogComparison(u64),
     HealthInventory,
     TriageComparison,
+    TriageSearch(u64),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -495,6 +517,7 @@ enum SearchFieldOwner {
     LogComparison(u64),
     HealthInventory,
     TriageComparison,
+    TriageSearch(u64),
 }
 
 impl SearchField {
@@ -513,6 +536,7 @@ impl SearchField {
             Self::LogComparison(id) => SearchFieldOwner::LogComparison(id),
             Self::HealthInventory => SearchFieldOwner::HealthInventory,
             Self::TriageComparison => SearchFieldOwner::TriageComparison,
+            Self::TriageSearch(id) => SearchFieldOwner::TriageSearch(id),
         }
     }
 
@@ -529,6 +553,12 @@ impl SearchField {
             };
             match self {
                 Self::HealthLog(id) => return Some(Shortcut::SubmitHealthLog(id, navigation?)),
+                Self::TriageSearch(id) => {
+                    let LogNavigation::Find { previous } = navigation? else {
+                        return None;
+                    };
+                    return Some(Shortcut::StepTriageSearch(id, !previous));
+                }
                 Self::FileChanges(id) => {
                     let LogNavigation::Find { previous } = navigation? else {
                         return None;
@@ -558,6 +588,7 @@ impl SearchField {
             return None;
         }
         match (self, focused, vk) {
+            (Self::TriageSearch(id), Primary, 0x1b) => Some(Shortcut::CloseTriageSearch(id)),
             (Self::LogComparison(id), Primary | Grouping, 0x0d) => {
                 Some(Shortcut::SubmitLogComparison(id, focused == Grouping))
             }
@@ -587,6 +618,7 @@ pub const FILE_LOG_TIME_TAG: &str = "sftp-log-time";
 pub const LOG_COMPARISON_FILTER_TAG: &str = "w11term-log-comparison-filter";
 pub const LOG_COMPARISON_GROUPING_TAG: &str = "w11term-log-comparison-grouping";
 pub const TRIAGE_COMPARISON_FILTER_TAG: &str = "w11term-triage-comparison-filter";
+pub const TRIAGE_SEARCH_TAG: &str = "w11term-triage-search";
 
 pub fn file_search_tag(pane: u64) -> String {
     format!("w11term-sftp-query-{pane}")
@@ -946,27 +978,12 @@ impl KeyboardBridge {
     }
     pub fn set_modal(&self, visible: bool) {
         let _native = self.scope.enter();
-        let changed = with_input(|i| {
-            if let Some(s) = i.borrow_mut().as_mut() {
-                if s.modal == visible {
-                    return false;
-                }
-                if visible {
-                    ime::cancel();
-                    s.release_keys();
-                    s.wheel_panes.hovered = None;
-                }
-                s.modal = visible;
-                return true;
-            }
-            false
-        });
-        if changed {
+        if with_input_mut(|input| input.as_mut().is_some_and(|s| s.set_modal(visible))) {
             ime::sync_context();
         }
     }
 
-    pub fn watch_file_drawer(&self, pane: Option<u64>) {
+    pub fn watch_drawer(&self, pane: Option<(u64, &'static str)>) {
         let _native = self.scope.enter();
         let hwnd = self.hwnd();
         if pane.is_some() && hwnd.is_none() {
@@ -987,12 +1004,13 @@ impl KeyboardBridge {
         self.drawer_watch.borrow_mut().take();
         if let (Some(pane), Some(hwnd)) = (pane, hwnd) {
             let hwnd = hwnd.0 as usize;
-            match drawer_focus::Watch::new(format!("w11term-sftp-{pane}"), move |focused| {
-                notify_drawer_focus(hwnd, pane, focused)
-            }) {
+            match drawer_focus::Watch::new(
+                format!("w11term-{}-{}", pane.1, pane.0),
+                move |focused| notify_drawer_focus(hwnd, pane, focused),
+            ) {
                 Ok(watch) => *self.drawer_watch.borrow_mut() = Some(watch),
                 Err(error) => {
-                    log::warn!("Tracking SFTP drawer focus: {error}");
+                    log::warn!("Tracking sidebar focus: {error}");
                     notify_drawer_focus(hwnd, pane, true);
                 }
             }
@@ -1043,6 +1061,7 @@ impl KeyboardBridge {
                 SearchFieldOwner::LogComparison(_) => LOG_COMPARISON_FILTER_TAG.into(),
                 SearchFieldOwner::HealthInventory => HEALTH_INVENTORY_FILTER_TAG.into(),
                 SearchFieldOwner::TriageComparison => TRIAGE_COMPARISON_FILTER_TAG.into(),
+                SearchFieldOwner::TriageSearch(_) => TRIAGE_SEARCH_TAG.into(),
             };
             let mut tags = vec![(primary, FocusedField::Primary)];
             match owner {
@@ -1075,6 +1094,15 @@ impl KeyboardBridge {
                 Ok(watch) => *self.search_field_watch.borrow_mut() = Some(watch),
                 Err(error) => log::warn!("Tracking search field focus: {error}"),
             }
+        }
+    }
+
+    pub fn focus_canvas(&self) {
+        let _native = self.scope.enter();
+        if with_input(|s| s.borrow().as_ref().is_some_and(|s| s.drawer_focused)) {
+            self.finish_drawer_edit();
+        } else {
+            self.return_from_drawer();
         }
     }
 
@@ -1134,6 +1162,15 @@ impl KeyboardBridge {
             ime::cancel();
         }
     }
+    pub fn set_back_enabled(&self, enabled: bool) {
+        let _native = self.scope.enter();
+        with_input_mut(|state| {
+            if let Some(state) = state {
+                state.back_enabled = enabled;
+            }
+        });
+    }
+
     pub fn set_game_mode(&self, game: bool) {
         let _native = self.scope.enter();
         with_input(|i| {
@@ -1186,7 +1223,7 @@ impl Drop for KeyboardBridge {
     }
 }
 
-fn notify_drawer_focus(hwnd: usize, pane: u64, focused: bool) {
+fn notify_drawer_focus(hwnd: usize, pane: (u64, &'static str), focused: bool) {
     let Some(scope) = WindowScope::for_window(HWND(hwnd as *mut _)) else {
         return;
     };
@@ -1358,6 +1395,7 @@ unsafe extern "system" fn window_proc(
         message,
         WM_ACTIVATE
             | WM_ACTIVATEAPP
+            | WM_APPCOMMAND
             | WM_HOTKEY
             | WM_DISPLAYCHANGE
             | WM_SETTINGCHANGE
@@ -1376,6 +1414,19 @@ unsafe extern "system" fn window_proc(
         return unsafe { DefSubclassProc(hwnd, message, wparam, lparam) };
     };
     let _guard = scope.enter();
+    // DefWindowProc routes unhandled mouse Back and browser-key gestures
+    // here. Leave native controls and terminal key encoding alone.
+    if message == WM_APPCOMMAND
+        && with_input(|state| {
+            state.try_borrow().ok().is_some_and(|state| {
+                state
+                    .as_ref()
+                    .is_some_and(|state| state.app_command(lparam))
+            })
+        })
+    {
+        return LRESULT(1);
+    }
     if message == WM_HOTKEY && scope.handle_summon(hwnd, wparam, lparam) {
         return LRESULT(0);
     }
@@ -1736,6 +1787,7 @@ impl State {
             wheel_remainder: 0,
             zoom_remainder: 0,
             modal: false,
+            back_enabled: false,
             drawer_pane: None,
             drawer_focused: false,
             search_field: None,
@@ -1808,7 +1860,23 @@ impl State {
     }
 
     fn watch_find(&self) -> bool {
-        self.search || self.analysis.is_some_and(|target| target.open)
+        self.search || self.analysis.is_some_and(|target| target.finder.is_some())
+    }
+
+    fn set_modal(&mut self, visible: bool) -> bool {
+        if self.modal == visible {
+            return false;
+        }
+        if visible {
+            ime::cancel();
+            self.release_keys();
+            self.wheel_panes.hovered = None;
+        }
+        self.modal = visible;
+        // Authentication can reattach the terminal while its prompt still
+        // owns focus. Closing the dialog may be the last focus transition.
+        self.report_focus();
+        true
     }
 
     fn set_search(&mut self, visible: bool) {
@@ -1839,8 +1907,9 @@ impl State {
 
     fn set_drawer_focus(&mut self, focused: bool) -> bool {
         // The Win32 canvas can take focus without a WinUI focus event.
+        // Only the full-page session browser owns keys independently of a drawer.
         let left_search = !focused
-            && matches!(self.search_field, Some(SearchField::Files(..)))
+            && !matches!(self.search_field, Some(SearchField::Sessions(..)))
             && self.focused_field.take().is_some();
         if self.drawer_focused == focused && !left_search {
             return false;
@@ -1869,14 +1938,36 @@ impl State {
         vk: u32,
         mods: KeyModifiers,
     ) -> bool {
-        if message.message != WM_KEYDOWN {
+        // Windows sends F10 and Alt combinations as system key messages.
+        // Only the focused report editor opts into those remapped keys.
+        if message.message != WM_KEYDOWN
+            && !(message.message == WM_SYSKEYDOWN
+                && self.focused_field == Some(FocusedField::Primary)
+                && matches!(self.search_field, Some(SearchField::TriageSearch(_))))
+        {
             return false;
         }
         let shortcut = if let Some(focused) = self.focused_field {
             self.search_field
                 .and_then(|field| field.shortcut(focused, vk, mods))
+                .or_else(|| {
+                    let (Some(SearchField::TriageSearch(id)), FocusedField::Primary) =
+                        (self.search_field, focused)
+                    else {
+                        return None;
+                    };
+                    let right_alt = unsafe { GetKeyState(VK_RMENU.0 as i32) < 0 };
+                    match self.keymap.resolve_in_find(vk, mods, right_alt)? {
+                        Action::FindNext => Some(Shortcut::StepTriageSearch(id, true)),
+                        Action::FindPrevious => Some(Shortcut::StepTriageSearch(id, false)),
+                        _ => None,
+                    }
+                })
         } else if let Some(target) = self.analysis.filter(|target| {
-            target.open && self.find_field_focused && self.target.is_none() && !self.modal
+            target.finder.is_some()
+                && self.find_field_focused
+                && self.target.is_none()
+                && !self.modal
         }) {
             match (vk, mods) {
                 (0x0d, KeyModifiers::NONE) => {
@@ -1900,6 +1991,21 @@ impl State {
             if message.lParam.0 & (1 << 30) == 0 {
                 (self.shortcut)(shortcut);
             }
+            return true;
+        }
+        false
+    }
+
+    fn app_command(&self, detail: LPARAM) -> bool {
+        use windows::Win32::System::SystemServices::APPCOMMAND_BROWSER_BACKWARD;
+        let command = (detail.0 as u32 >> 16) & !FAPPCOMMAND_MASK;
+        if self.back_enabled
+            && !self.modal
+            && !self.switcher
+            && self.picker.is_none()
+            && command == APPCOMMAND_BROWSER_BACKWARD.0
+        {
+            (self.shortcut)(Shortcut::NavigateBack);
             return true;
         }
         false
@@ -2519,7 +2625,10 @@ impl State {
         if matches!(message.message, WM_KEYUP | WM_SYSKEYUP) && self.swallowed.remove(&slot) {
             return true;
         }
-        if !file_preview && !self.search && self.submit_focused_field(message, slot, vk, mods) {
+        if !file_preview
+            && (!self.search || matches!(self.search_field, Some(SearchField::TriageSearch(_))))
+            && self.submit_focused_field(message, slot, vk, mods)
+        {
             return true;
         }
         if matches!(message.message, WM_KEYDOWN | WM_SYSKEYDOWN) {
@@ -2573,8 +2682,10 @@ impl State {
                     .and_then(|action| {
                         let key = match action {
                             Action::Find => AnalysisKey::Find,
-                            Action::FindNext if target.open => AnalysisKey::Next,
-                            Action::FindPrevious if target.open => AnalysisKey::Previous,
+                            Action::FindNext if target.finder.is_some() => AnalysisKey::Next,
+                            Action::FindPrevious if target.finder.is_some() => {
+                                AnalysisKey::Previous
+                            }
                             Action::FindNext | Action::FindPrevious => return None,
                             other => return Some(Shortcut::from(other)),
                         };
@@ -3071,6 +3182,12 @@ impl From<Action> for Shortcut {
             Action::ZoomPane => Self::ZoomPane,
             Action::RotateSplit => Self::RotateSplit,
             Action::BalancePanes => Self::BalancePanes,
+            Action::ArrangePanesGrid => Self::ArrangePanes(Arrangement::Grid),
+            Action::ArrangePanesColumns => Self::ArrangePanes(Arrangement::Columns),
+            Action::ArrangePanesRows => Self::ArrangePanes(Arrangement::Rows),
+            Action::ApplyWorkspaceLayout => Self::ApplyWorkspaceLayout,
+            Action::UndoPaneLayout => Self::UndoPaneLayout,
+            Action::RedoPaneLayout => Self::RedoPaneLayout,
             Action::ClosePane => Self::ClosePane,
             Action::MovePane => Self::MovePane,
             Action::MovePaneToNewWindow => Self::MovePaneToNewWindow,
@@ -3118,6 +3235,9 @@ impl From<Action> for Shortcut {
             Action::InspectCommand => Self::CommandInView(InView::Open, None),
             Action::CopyCommandInView => Self::CommandInView(InView::CopyCommand, None),
             Action::CopyCommandOutputInView => Self::CommandInView(InView::CopyOutput, None),
+            Action::LookupCommandInView => Self::CommandInView(InView::Manual, None),
+            Action::SaveCommandOutputInView => Self::CommandInView(InView::SaveOutput, None),
+            Action::ExplainCommandInView => Self::CommandInView(InView::Explain, None),
             Action::ToggleBookmark => Self::ScrollMark(MarkAction::Toggle),
             Action::PreviousBookmark => Self::ScrollMark(MarkAction::Bookmark(true)),
             Action::NextBookmark => Self::ScrollMark(MarkAction::Bookmark(false)),
@@ -3312,6 +3432,32 @@ mod tests {
             lParam: LPARAM(((scan << 16) | (u32::from(repeat) << 30)) as isize),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn back_app_commands_require_a_destination_and_leave_forward_alone() {
+        use windows::Win32::System::SystemServices::{
+            APPCOMMAND_BROWSER_BACKWARD, APPCOMMAND_BROWSER_FORWARD,
+        };
+        let actions = std::rc::Rc::new(RefCell::new(Vec::new()));
+        let seen = actions.clone();
+        let mut state = State::new(move |action| seen.borrow_mut().push(action));
+        let mouse = |command: u32| LPARAM((((FAPPCOMMAND_MOUSE | command) << 16) as i32) as isize);
+        assert!(!state.app_command(mouse(APPCOMMAND_BROWSER_BACKWARD.0)));
+        state.back_enabled = true;
+        state.modal = true;
+        assert!(!state.app_command(mouse(APPCOMMAND_BROWSER_BACKWARD.0)));
+        state.modal = false;
+        state.switcher = true;
+        assert!(!state.app_command(mouse(APPCOMMAND_BROWSER_BACKWARD.0)));
+        state.switcher = false;
+        state.picker = Some(PickerStage::Palette);
+        assert!(!state.app_command(mouse(APPCOMMAND_BROWSER_BACKWARD.0)));
+        state.picker = None;
+        assert!(!state.app_command(mouse(APPCOMMAND_BROWSER_FORWARD.0)));
+        assert!(state.app_command(mouse(APPCOMMAND_BROWSER_BACKWARD.0)));
+        assert!(state.app_command(LPARAM((APPCOMMAND_BROWSER_BACKWARD.0 << 16) as isize)));
+        assert_eq!(*actions.borrow(), [Shortcut::NavigateBack; 2]);
     }
 
     #[test]
@@ -3556,11 +3702,11 @@ mod tests {
         let closed = AnalysisTarget {
             tab: 9,
             sequence: 12,
-            open: false,
+            finder: None,
         };
         let open = AnalysisTarget {
             sequence: 13,
-            open: true,
+            finder: Some(AnalysisFinder::Conversation),
             ..closed
         };
         let actions = std::rc::Rc::new(RefCell::new(Vec::new()));
@@ -4805,6 +4951,36 @@ mod tests {
     }
 
     #[test]
+    fn a_canvas_click_releases_comparison_search_but_not_the_session_browser() {
+        let _window = WindowScope::default().enter();
+        window::activated(true);
+        for field in [SearchField::LogComparison(7), SearchField::FileChanges(8)] {
+            let mut state = State {
+                drawer_focused: true,
+                search_field: Some(field),
+                focused_field: Some(FocusedField::Primary),
+                ..State::new(|_| {})
+            };
+            assert!(!state.terminal_focused());
+            assert!(state.set_drawer_focus(false));
+            assert!(state.terminal_focused());
+            assert!(!state.search_field_owns_keys());
+            // A deferred WinUI focus callback can arrive after the first click.
+            state.focused_field = Some(FocusedField::Primary);
+            assert!(state.set_drawer_focus(false));
+            assert!(state.terminal_focused());
+        }
+        let mut browser = State {
+            search_field: Some(SearchField::Sessions(1, 1, 1)),
+            focused_field: Some(FocusedField::Primary),
+            ..State::new(|_| {})
+        };
+        assert!(!browser.set_drawer_focus(false));
+        assert!(browser.search_field_owns_keys());
+        assert_eq!(browser.focused_field, Some(FocusedField::Primary));
+    }
+
+    #[test]
     fn log_navigation_fields_only_submit_their_own_unmodified_enter() {
         use FocusedField::*;
         let log = SearchField::HealthLog(3);
@@ -4882,6 +5058,79 @@ mod tests {
                 42,
                 LogNavigation::Find { previous: false }
             )]
+        );
+        assert!(terminal.try_recv().is_err());
+    }
+
+    #[test]
+    fn focused_triage_search_owns_enter_escape_and_remapped_navigation_through_release() {
+        let _window = WindowScope::default().enter();
+        let _keys = preserve_keyboard_state();
+        unsafe { SetKeyboardState(&[0; 256]).unwrap() };
+        window::activated(true);
+        let field = SearchField::TriageSearch(61);
+        assert_eq!(
+            field.shortcut(FocusedField::Primary, 13, KeyModifiers::SHIFT),
+            Some(Shortcut::StepTriageSearch(61, false))
+        );
+        assert_eq!(
+            field.shortcut(FocusedField::Primary, 13, KeyModifiers::CTRL),
+            None
+        );
+        assert_eq!(
+            field.shortcut(FocusedField::Primary, 27, KeyModifiers::SHIFT),
+            None
+        );
+        let pane = Session::start(Source::Demo);
+        let (sender, mut terminal) = mpsc::unbounded_channel();
+        let actions = std::rc::Rc::new(RefCell::new(Vec::new()));
+        let observed = actions.clone();
+        let mut state = State {
+            target: Some(Target {
+                sender,
+                frames: pane.frames.clone(),
+            }),
+            ..State::new(move |s| observed.borrow_mut().push(s))
+        };
+        let mut bindings = Shortcuts::default();
+        bindings
+            .set(Action::FindNext, Some("F2".parse().unwrap()))
+            .unwrap();
+        bindings
+            .set(Action::FindPrevious, Some("F10".parse().unwrap()))
+            .unwrap();
+        state.keymap = bindings.keymap().unwrap();
+        for (key, scan) in [(0x0d, 0x1c), (0x71, 0x3c), (0x79, 0x44), (0x1b, 1)] {
+            let (down, up) = if key == 0x79 {
+                (WM_SYSKEYDOWN, WM_SYSKEYUP)
+            } else {
+                (WM_KEYDOWN, WM_KEYUP)
+            };
+            state.search_field = Some(field);
+            state.focused_field = Some(FocusedField::Primary);
+            let event = |message, repeat: bool| MSG {
+                message,
+                wParam: WPARAM(key),
+                lParam: LPARAM((scan << 16) | ((repeat as isize) << 30)),
+                ..Default::default()
+            };
+            assert!(state.handle(&event(down, false)));
+            state.search_field = None;
+            state.focused_field = None;
+            assert!(state.handle(&event(down, true)));
+            if key == 0x0d || key == 0x1b {
+                assert!(state.handle(&event(WM_CHAR, false)));
+            }
+            assert!(state.handle(&event(up, false)));
+        }
+        assert_eq!(
+            &*actions.borrow(),
+            &[
+                Shortcut::StepTriageSearch(61, true),
+                Shortcut::StepTriageSearch(61, true),
+                Shortcut::StepTriageSearch(61, false),
+                Shortcut::CloseTriageSearch(61),
+            ]
         );
         assert!(terminal.try_recv().is_err());
     }
@@ -5035,6 +5284,35 @@ mod tests {
     }
 
     #[test]
+    fn dismissing_a_modal_restores_focus_to_a_reattached_terminal() {
+        let _guard = WindowScope::default().enter();
+        window::activated(true);
+        let pane = Session::start(Source::Demo);
+        let (sender, mut input) = mpsc::unbounded_channel();
+        let mut state = State::new(|_| {});
+        assert!(state.set_modal(true));
+        state.retarget(Some(Target {
+            sender,
+            frames: pane.frames.clone(),
+        }));
+        assert!(matches!(input.try_recv(), Ok(Command::Focus(false))));
+        assert!(state.set_modal(false));
+        assert!(matches!(input.try_recv(), Ok(Command::Focus(true))));
+        assert!(!state.set_modal(false));
+        assert!(input.try_recv().is_err());
+
+        // Standalone dialogs keep the target attached. Closing one must
+        // still respect a drawer that now owns keyboard focus.
+        assert!(state.set_modal(true));
+        assert!(matches!(input.try_recv(), Ok(Command::Focus(false))));
+        state.drawer_focused = true;
+        assert!(state.set_modal(false));
+        assert!(matches!(input.try_recv(), Ok(Command::Focus(false))));
+        assert!(state.set_drawer_focus(false));
+        assert!(matches!(input.try_recv(), Ok(Command::Focus(true))));
+    }
+
+    #[test]
     fn drawer_focus_keeps_native_activation_local_and_preserves_global_shortcuts() {
         let _guard = WindowScope::default().enter();
         window::activated(true);
@@ -5089,6 +5367,11 @@ mod tests {
             Command::Key { down: false, .. }
         ));
         assert!(state.set_drawer_focus(true));
+        assert!(matches!(input.try_recv().unwrap(), Command::Focus(false)));
+        for message in [WM_KEYDOWN, WM_CHAR, WM_KEYUP] {
+            assert!(!state.handle(&key(message, 0x34, 5)));
+        }
+        assert!(input.try_recv().is_err());
         assert!(state.handle(&key(WM_KEYDOWN, 0x76, 0)));
         assert!(actions.borrow().contains(&Shortcut::CommandPalette));
     }

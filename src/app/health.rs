@@ -5,6 +5,8 @@ use w11term::diagnostic_text::bytes;
 use w11term::ssh::health::{JournalSeverity, Process, ProcessScope, Processes, Snapshot};
 
 mod block_io;
+mod capture;
+pub(super) use capture::Capture;
 mod command_logs;
 mod disk;
 pub(in crate::app) mod group_comparison;
@@ -32,10 +34,12 @@ mod resource_history;
 mod saved;
 mod saved_docker_usage;
 mod saved_logs;
+mod selection;
 mod width;
 pub(super) use inventory::LogDestination;
 pub(super) use resource_history::saved_view::{IntervalReview, review_offset};
 pub(super) use saved::artifact_kind as saved_artifact_kind;
+pub(super) use selection::Lookup;
 
 pub(super) const LABEL: &str = "SSH Health";
 const POLL: Duration = w11term::ssh::health::HISTORY_INTERVAL;
@@ -78,7 +82,8 @@ pub enum Action {
     GroupComparison(group_comparison::Target, group_comparison::Action),
     GroupSaved(group_saved::Action),
     Processes(process_list::Action),
-    ProfileInspected(Arc<()>),
+    CaptureInspected(Arc<()>, process_tools::Tool),
+    ReturnFromCapture,
     InspectedJournal(Arc<()>),
     ProcessHandles(process_handles::Action),
     ProcessInspection(process_inspection::Action),
@@ -239,7 +244,9 @@ pub(super) struct Panel {
     pinned_saved_log: Option<Connection>,
     log_comparison_origin: Option<log_comparison::Origin>,
     command_logs: Option<command_logs::Context>,
-    compose_files_return: Option<Connection>,
+    files_return: Option<Connection>,
+    capture_return: Option<Capture>,
+    pub(super) trace_draft: Option<syscall_view::ProcessDraft>,
     baseline_picker: Option<Arc<()>>,
     baseline_error: Option<String>,
     connection: Option<Connection>,
@@ -259,6 +266,7 @@ pub(super) struct Panel {
     device_mounts: Option<disk::DeviceMounts>,
     disk_revision: u64,
     inventory: Option<inventory::Browser>,
+    service_preferences: inventory::ServicePreferences,
     processes: Option<process_list::Browser>,
     handles: Option<process_handles::Browser>,
     process_inspection: Option<process_inspection::Browser>,
@@ -338,7 +346,8 @@ impl Panel {
         self.pinned_saved_log = None;
         self.log_comparison_origin = None;
         self.command_logs = None;
-        self.compose_files_return = None;
+        self.files_return = None;
+        self.capture_return = None;
         self.resize.close();
         self.timer = None;
         self.inventory = None;
@@ -347,6 +356,10 @@ impl Panel {
     }
 
     fn select(&mut self, connection: Option<Connection>, endpoint: Option<String>) {
+        self.trace_draft = None;
+        if connection.is_none() || self.connection != connection {
+            self.service_preferences = Default::default();
+        }
         self.connection = connection;
         self.handles = None;
         self.process_inspection = None;
@@ -793,7 +806,7 @@ fn ranked_process(process: &Process, amount: u64) -> RankedProcess {
     }
 }
 
-fn ranking_row(pid: &str, name: &str, value: &str, header: bool) -> View {
+pub(super) fn ranking_row(pid: &str, name: &str, value: &str, header: bool) -> View {
     let cell = |column, text: &str| {
         let cell = TextBlock::new()
             .grid_column(column)
@@ -830,6 +843,27 @@ fn ranking_row(pid: &str, name: &str, value: &str, header: bool) -> View {
                 .column_spacing(4.0)
                 .children((cell(0, pid), cell(1, name), cell(2, value))),
         )
+}
+
+pub(super) fn process_button(
+    content: View,
+    label: String,
+    enabled: bool,
+    click: windows_reactor::Callback<()>,
+) -> View {
+    Grid::new().children((
+        content,
+        Button::new()
+            .automation_name(&label)
+            .style(ButtonStyle::Subtle)
+            .is_enabled(enabled)
+            .horizontal_alignment(HorizontalAlignment::Stretch)
+            .vertical_alignment(VerticalAlignment::Stretch)
+            .padding(Thickness::xy(0.0, 0.0))
+            .on_click(click)
+            .content("")
+            .tooltip_with(title_tools::below(label)),
+    ))
 }
 
 fn process_ranking(
@@ -900,22 +934,16 @@ fn process_ranking(
                 let label = format!("Inspect {metric} process {} · PID {}", row.name, row.pid);
                 KeyedView::new(
                     key,
-                    Grid::new().children((
+                    process_button(
                         content,
-                        Button::new()
-                            .automation_name(&label)
-                            .style(ButtonStyle::Subtle)
-                            .horizontal_alignment(HorizontalAlignment::Stretch)
-                            .vertical_alignment(VerticalAlignment::Stretch)
-                            .padding(Thickness::xy(0.0, 0.0))
-                            .on_click(ctx.callback(move |_| {
-                                Message::Health(Action::Processes(process_list::Action::Details(
-                                    process_list::details::Action::Ranked(target),
-                                )))
-                            }))
-                            .content("")
-                            .tooltip_with(title_tools::below(label)),
-                    )),
+                        label,
+                        true,
+                        ctx.callback(move |_| {
+                            Message::Health(Action::Processes(process_list::Action::Details(
+                                process_list::details::Action::Ranked(target),
+                            )))
+                        }),
+                    ),
                 )
             })),
         )
@@ -986,11 +1014,48 @@ impl TerminalApp {
         )
     }
 
+    pub(super) fn health_back_message(&self) -> Option<Message> {
+        let panel = &self.health;
+        if let Some(draft) = &panel.trace_draft {
+            return draft.back_message();
+        }
+        if let Some(saved) = &panel.saved {
+            return Some(saved.back_message());
+        }
+        if panel.sftp_review.is_some() || self.reviewing_local_log() {
+            return None;
+        }
+        let action = if panel.log_inspection.is_none()
+            && let Some(handles) = &panel.handles
+        {
+            Action::ProcessHandles(process_handles::Action::Back(handles.visit.clone()))
+        } else if panel.log_inspection.is_none()
+            && let Some(tool) = &panel.process_inspection
+        {
+            tool.back_action()
+        } else if panel.inventory.is_some() {
+            Action::Inventory(inventory::Action::Back)
+        } else if let Some(processes) = &panel.processes {
+            Action::Processes(if let Some(details) = processes.inspection() {
+                details.back_action()
+            } else {
+                process_list::Action::Back(processes.visit.clone())
+            })
+        } else if let Some(mounts) = &panel.device_mounts {
+            Action::Disk(mounts.back_action())
+        } else if let Some(disk) = &panel.disk {
+            Action::Disk(disk.back_action())
+        } else {
+            Action::Close
+        };
+        Some(Message::Health(action))
+    }
+
     pub(super) fn close_health(&mut self) {
         self.health.close(&mut self.diagnostic_control);
     }
 
-    fn show_files_from_compose(
+    fn show_files_from_health(
         &mut self,
         source: Connection,
         action: FileAction,
@@ -1003,16 +1068,16 @@ impl TerminalApp {
             self.tabs.active().map(|tab| &tab.page),
             Some(Page::Terminal(live)) if live.session.pane_id == source.pane && live.files.open
         ) {
-            self.health.compose_files_return = Some(source);
+            self.health.files_return = Some(source);
         } else {
             self.health.open = true;
         }
     }
 
-    pub(super) fn resume_compose_after_files(&mut self, pane: u64, generation: Option<u64>) {
+    pub(super) fn resume_health_after_files(&mut self, pane: u64, generation: Option<u64>) {
         let Some(source) = self
             .health
-            .compose_files_return
+            .files_return
             .take_if(|source| source.pane == pane)
         else {
             return;
@@ -1028,6 +1093,10 @@ impl TerminalApp {
         self.close_health();
         self.command_reference.close();
         self.set_diagnostics_drawer(None);
+        self.show_live_health(ctx);
+    }
+
+    fn show_live_health(&mut self, ctx: &ComponentContext<Self>) {
         self.health.open = true;
         let sender = ctx.sender();
         self.health.timer = crate::ui_timer::RetryTimer::with_next_delay(1000, move || {
@@ -1089,17 +1158,17 @@ impl TerminalApp {
                 self.group_comparison_action(target, action, ctx);
             }
             Action::GroupSaved(action) => self.group_saved_action(action, ctx),
-            Action::Processes(process_list::Action::Profile(visit, pid, started))
+            Action::Processes(process_list::Action::Capture(visit, pid, started, tool))
                 if self.health.open && self.health.inventory.is_none() =>
             {
-                if self.health.process_browser(&visit).is_some()
-                    && let Some(Connection { pane, generation }) = self.health.connection
-                    && let Some(pid) = std::num::NonZeroU32::new(pid)
+                if let Some((pid, Connection { pane, generation }, _)) =
+                    self.selected_health_process(&visit, pid, started)
                 {
-                    self.show_health_process_profile(
+                    self.capture_health_process(
                         flame_graph::Connection { pane, generation },
                         pid,
                         started,
+                        tool,
                     );
                 }
             }
@@ -1116,7 +1185,8 @@ impl TerminalApp {
             Action::Processes(action) if self.health.open && self.health.inventory.is_none() => {
                 self.health.process_action(action)
             }
-            Action::ProfileInspected(owner) => self.profile_inspected_process(&owner),
+            Action::CaptureInspected(owner, tool) => self.capture_inspected_process(&owner, tool),
+            Action::ReturnFromCapture => self.resume_after_capture(ctx),
             Action::InspectedJournal(owner) => self.open_inspected_journal(&owner),
             Action::ProcessHandles(action) if self.health.open => {
                 self.process_handles_action(action, ctx);
@@ -1260,7 +1330,21 @@ impl TerminalApp {
         }
     }
 
+    fn select_health_connection(&mut self, connection: Option<Connection>) {
+        let endpoint = connection.and_then(|connection| {
+            let session = self.triage_session()?;
+            if session.pane_id != connection.pane {
+                return None;
+            }
+            let link = session.ssh_connection_at(connection.generation)?;
+            let (host, user, port, _) = link.verified_endpoint();
+            Some(diagnostics::ssh_endpoint(user, host, port))
+        });
+        self.health.select(connection, endpoint);
+    }
+
     pub(super) fn reconcile_health(&mut self, ctx: &ComponentContext<Self>) {
+        self.release_stale_capture();
         // The local SFTP index belongs to one analysis. Hide the sidebar on
         // other tabs, and release the file when that conversation is replaced.
         if let Some(source) = &self.health.sftp_review {
@@ -1370,14 +1454,12 @@ impl TerminalApp {
             if self.return_from_saved_health_logs() {
                 return;
             }
-            let endpoint = connection.and_then(|connection| {
-                let link = self
-                    .triage_session()?
-                    .ssh_connection_at(connection.generation)?;
-                let (host, user, port, _) = link.verified_endpoint();
-                Some(diagnostics::ssh_endpoint(user, host, port))
-            });
-            self.health.select(connection, endpoint);
+            self.select_health_connection(connection);
+        }
+        if self.health.trace_draft.is_some() {
+            // Keep the inspected sample intact until the user returns or
+            // chooses a destination. The draft has its own review channel.
+            return;
         }
         let Some(connection) = connection else { return };
         self.poll_descriptor_watch(ctx);
@@ -1444,6 +1526,9 @@ impl TerminalApp {
 
     fn health_view(&self, ctx: &ViewContext<Self>) -> View {
         let health = &self.health;
+        if let Some(draft) = &health.trace_draft {
+            return draft.view(self, ctx);
+        }
         if let Some(saved) = &health.saved {
             return saved.view(self, ctx);
         }
@@ -1483,6 +1568,9 @@ impl TerminalApp {
             .unwrap_or("Select a connected Linux SSH pane");
         let mut body = Vec::new();
         let can_export = self.export.pending.is_none();
+        let files_allowed = health
+            .connection
+            .is_some_and(|source| self.can_reveal_health_path(source));
         if !reviewing_journal {
             body.extend(health.recording.status(can_export, ctx));
         }
@@ -1496,20 +1584,16 @@ impl TerminalApp {
                 ctx,
             ));
         } else if let Some(tool) = process_tool {
-            body.extend(tool.view(ctx));
+            body.extend(tool.view(self.can_start_analysis(), ctx));
         } else if let Some(inventory) = inventory {
-            body.extend(
-                inventory.view(
-                    self,
-                    health.connection.is_some(),
-                    self.control_connection().is_some() && !health.inventory_control.busy(),
-                    can_export,
-                    health
-                        .connection
-                        .is_some_and(|source| self.can_reveal_health_path(source)),
-                    ctx,
-                ),
-            );
+            body.extend(inventory.view(
+                self,
+                health.connection.is_some(),
+                self.control_connection().is_some() && !health.inventory_control.busy(),
+                can_export,
+                files_allowed,
+                ctx,
+            ));
         } else if let Some(inspection) = inspection {
             body.extend(inspection.view(self, ctx));
         } else if let Some(processes) = processes {
@@ -1523,7 +1607,7 @@ impl TerminalApp {
             body.extend(sampling_label(health, can_export, false, ctx));
             body.push(KeyedView::new(
                 "device-mounts",
-                device_mounts.view(health, ctx),
+                device_mounts.view(health, files_allowed, ctx),
             ));
         } else {
             body.extend(sampling_label(health, can_export, true, ctx));
@@ -1532,6 +1616,7 @@ impl TerminalApp {
                     health,
                     reading,
                     self.packet_capture.pending.is_none(),
+                    files_allowed,
                     ctx,
                 ));
             }
@@ -1596,8 +1681,10 @@ impl TerminalApp {
                         },
                         if let Some(tool) = process_tool {
                             tool.refresh_button(ctx)
-                        } else if inspection.is_some() && handles.is_none() {
-                            View::empty()
+                        } else if let Some(details) =
+                            inspection.filter(|_| inventory.is_none() && handles.is_none())
+                        {
+                            details.refresh_button(ctx)
                         } else {
                             title_tools::button(refresh)
                                 .grid_column(2)
@@ -1739,6 +1826,7 @@ fn health_resources(
     health: &Panel,
     reading: &Reading,
     capture_idle: bool,
+    files_allowed: bool,
     ctx: &ViewContext<TerminalApp>,
 ) -> [KeyedView; 8] {
     let snapshot = &reading.snapshot;
@@ -1843,7 +1931,7 @@ fn health_resources(
                         .virtual_source(reading.mounts.all.clone())
                         .into()
                 },
-                |disk| disk.view(ctx),
+                |disk| disk.view(files_allowed, ctx),
             );
             disk::with_coverage(snapshot, body)
         }),

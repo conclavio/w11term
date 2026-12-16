@@ -2,10 +2,32 @@
 [CmdletBinding()]
 param(
     [string]$GuiPath = (Join-Path $PSScriptRoot '..\target\debug\w11term.exe'),
-    [string]$CliPath
+    [string]$CliPath,
+    # The single-tab scenario also runs on an isolated Windows desktop. The
+    # multi-window scenarios below it check the interactive foreground HWND.
+    [switch]$SingleTabOnly,
+    # Exercise the foreground-window handoffs without replaying the layout editor tests.
+    [switch]$MultiWindowOnly,
+    [ValidateSet('Tabs', 'Split', 'Replace', 'Create', 'Startup', 'Local', 'Command', 'Group', 'Set', 'Arrange', 'GroupLayout')]
+    [string]$ComposeOnly
 )
 $ErrorActionPreference = 'Stop'
+if ($MultiWindowOnly -and ($SingleTabOnly -or $ComposeOnly)) {
+    throw 'Choose one workspace smoke scenario'
+}
 . (Join-Path $PSScriptRoot 'support/native-ui.ps1')
+. (Join-Path $PSScriptRoot 'support/organize-panes.ps1')
+. (Join-Path $PSScriptRoot 'support/compose-workspace.ps1')
+. (Join-Path $PSScriptRoot 'support/split-workspace.ps1')
+. (Join-Path $PSScriptRoot 'support/replace-workspace-pane.ps1')
+. (Join-Path $PSScriptRoot 'support/create-workspace.ps1')
+. (Join-Path $PSScriptRoot 'support/workspace-startup-edit.ps1')
+. (Join-Path $PSScriptRoot 'support/workspace-local-directory.ps1')
+. (Join-Path $PSScriptRoot 'support/workspace-saved-startup.ps1')
+. (Join-Path $PSScriptRoot 'support/workspace-group-tabs.ps1')
+. (Join-Path $PSScriptRoot 'support/workspace-recipient-tabs.ps1')
+. (Join-Path $PSScriptRoot 'support/workspace-pane-arrangement.ps1')
+. (Join-Path $PSScriptRoot 'support/workspace-group-layout.ps1')
 Add-Type @'
 using System;
 using System.Runtime.InteropServices;
@@ -49,11 +71,335 @@ function Assert-FailedLaunch([string]$Name, [string]$Expected, [string]$Mode = '
     } finally { Stop-WorkspaceGui $child }
 }
 
-function Open-WorkspacePicker {
+function Open-WorkspacePicker([switch]$AfterWindowSwitch) {
     # A native flyout can dismiss when activation moves between the fixture's
     # windows. Address the Workspaces action to the intended HWND each time.
     Press-Key 0x77 # F8 in this fixture
-    Wait-Until 'workspace search box' { Find-Element 'Find workspace' }
+    $retry = [Diagnostics.Stopwatch]::StartNew()
+    Wait-Until "workspace search box in process $($app.Id)" {
+        $field = Find-Element 'Find workspace' ([System.Windows.Automation.ControlType]::Edit)
+        if ($field) { return $field }
+        # A newly launched or reactivated window can still be completing the
+        # previous switch. Show reuses the Workspaces page. Never repeat a
+        # workspace selection or a launch, and keep single-window F8 coverage.
+        if ($AfterWindowSwitch -and $retry.ElapsedMilliseconds -ge 1000) {
+            Press-Key 0x77
+            $retry.Restart()
+        }
+    }
+}
+
+function New-FourTabCatalog {
+    # One missing profile, an SSH startup command, a split and a plain tab.
+    $document = $fixture | ConvertFrom-Json
+    $workspace = $document.workspaces.'missing-profile'
+    $remote = $workspace.tabs[1].layout
+    $remote.source = @{
+        kind = 'startup'
+        value = @{
+            connection = $remote.source
+            launch = @{ user='ops'; host='build.example.test'; port=2290; directory='/srv/test'; command='echo preview-only' }
+        }
+    }
+    $workspace.tabs += $document.workspaces.'two-tabs'.tabs
+    $document | ConvertTo-Json -Depth 20
+}
+
+function Test-OpenOneTab {
+    $demo = $null
+    try {
+        $before = New-FourTabCatalog
+        [IO.File]::WriteAllText($catalog, $before, $encoding)
+        $demo = Start-WorkspaceGui @('--demo') 'selected-tab.err'
+        $app = $demo
+        $window = Wait-InputWindow
+        $oldPane = Wait-Until 'the original lab pane' {
+            $reply = & $ctl --pid $demo.Id list 2>$null | ConvertFrom-Json
+            if ($reply.ok -and $reply.result.sessions.Count -eq 1) { $reply.result.sessions[0].id }
+        }
+        $value = [System.Windows.Automation.ValuePattern]::Pattern
+        $dot = ' ' + [char]0xb7 + ' '
+        Press-Key 0x78 # F9 opens Find workspace.
+        $finder = Wait-PickerEditor 'Search workspaces' 'the workspace filter shortcut'
+        $finder.GetCurrentPattern($value).SetValue('has:command is:split ^ops@')
+        $null = Wait-Until 'the finder finds the split layout with a startup command' {
+            (Find-Element "missing-profile    4 tabs${dot}5 panes") -and
+                !(Find-Element "two-tabs    2 tabs${dot}3 panes")
+        }
+        Press-Key 27
+        $null = Wait-Until 'the workspace finder closes' { !(Find-Element 'Search workspaces') }
+        $field = Open-WorkspacePicker
+        $field.GetCurrentPattern($value).SetValue('is:split !has:missing')
+        $null = Wait-Until 'the workspace page excludes the incomplete layout' {
+            (Find-Element 'Manage workspace two-tabs') -and !(Find-Element 'Manage workspace missing-profile')
+        }
+        $field.GetCurrentPattern($value).SetValue('has:missing :2290$')
+        $null = Wait-Until 'the missing profile and SSH address target the same workspace' {
+            !(Find-Element 'Manage workspace two-tabs') -and (Find-Element 'Manage workspace missing-profile')
+        }
+        Invoke-Button (Wait-Until 'manage a workspace with a missing profile' { Find-Element 'Manage workspace missing-profile' })
+        Invoke-Button (Wait-Until 'choose an individual tab' { Find-Element ('Open one tab' + [char]0x2026) })
+        $null = Wait-Until 'only the unresolved tab is unavailable' {
+            $open = Find-Element 'Open selected tab'
+            $open -and !$open.Current.IsEnabled -and (Find-Element 'Unknown workspace profile absent-profile')
+        }
+        Select-NativeComboItem 'Saved workspace tab' "Tab 2${dot}Build remote${dot}1 pane" -Close
+        $null = Wait-Until 'review the command and current SSH destination before opening' {
+            $labels = (Get-NativeTextLabels) -join ' '
+            $labels.Contains('Startup command echo preview-only') -and $labels.Contains('Directory /srv/test') -and
+                $labels.Contains('ops@build.example.test:2290')
+        }
+        Select-NativeComboItem 'Saved workspace tab' "Tab 3${dot}Build console${dot}2 panes" -Close
+        $open = Wait-Until 'the selected split replaced the previous command preview' {
+            $labels = (Get-NativeTextLabels) -join ' '
+            $open = Find-Element 'Open selected tab'
+            if ($open -and $open.Current.IsEnabled -and $labels.Contains('Log tail') -and
+                $labels.Contains('Focused pane') -and !$labels.Contains('echo preview-only')) { $open }
+        }
+        $reply = & $ctl --pid $demo.Id list | ConvertFrom-Json
+        if (!$reply.ok -or $reply.result.sessions.Count -ne 1 -or $reply.result.sessions[0].id -ne $oldPane) {
+            throw 'Previewing a saved tab started a session or replaced the original pane'
+        }
+        Invoke-Button $open
+        $null = Wait-Until 'append only the selected tab and preserve its focus and proportions' {
+            $reply = & $ctl --pid $demo.Id list | ConvertFrom-Json
+            $sessions = @($reply.result.sessions)
+            $active = @($sessions | Where-Object active)
+            $other = @($sessions | Where-Object { $_.visible -and !$_.active })
+            $reply.ok -and $sessions.Count -eq 3 -and $active.Count -eq 1 -and $other.Count -eq 1 -and
+                @($sessions | Where-Object { !$_.visible -and $_.id -eq $oldPane }).Count -eq 1 -and
+                $active[0].tab_id -eq $other[0].tab_id -and $other[0].cols -gt 0 -and
+                [Math]::Abs($active[0].cols - (2 * $other[0].cols)) -le 5
+        }
+        Test-OpenOneTabFromCli
+        Test-OpenOneTabOnLaunch
+        if ([IO.File]::ReadAllText($catalog) -cne $before) { throw 'Opening one tab changed the saved layout' }
+        Write-Output 'Selected workspace tab smoke passed'
+    } finally {
+        Stop-WorkspaceGui $demo
+        [IO.File]::WriteAllText($catalog, $fixture, $encoding)
+    }
+}
+
+function Test-OpenOneTabOnLaunch {
+    $app = Start-WorkspaceGui @('--workspace', 'missing-profile', '--tab-index', '2', '--skip-ssh-commands') 'partial-launch.err'
+    try {
+        $window = Wait-InputWindow
+        $null = Wait-Until 'direct launch opened only the selected split with its focused pane' {
+            $reply = & $ctl --pid $app.Id list 2>$null | ConvertFrom-Json
+            $sessions = @($reply.result.sessions)
+            $focused = @($sessions | Where-Object active)
+            $other = @($sessions | Where-Object { !$_.active })
+            $reply.ok -and $sessions.Count -eq 2 -and $focused.Count -eq 1 -and $other.Count -eq 1 -and
+                $focused[0].tab_id -eq $other[0].tab_id -and $other[0].cols -gt 0 -and
+                [Math]::Abs($focused[0].cols - (2 * $other[0].cols)) -le 5
+        }
+        $instance = Get-Content -Raw -LiteralPath (Get-ControlManifestPath $app.Id) | ConvertFrom-Json
+        if ($instance.pid -ne $app.Id -or $instance.workspace_windows) {
+            throw 'A partial launch registered a full workspace'
+        }
+    } finally { Stop-WorkspaceGui $app }
+}
+
+function Test-OpenOneTabFromCli {
+    # Reuse the four-tab catalog and the foreground selection from the UI test.
+    $Cli = $ctl
+    $original = @((Control @('list')).sessions)
+    $selected = @($original | Where-Object active)
+    if ($selected.Count -ne 1) { throw 'Expected one selected pane before the CLI restore' }
+    $target = $selected[0].window_id
+    $recipe = @('--window', "$target", '--name', 'missing-profile')
+    $firstTab = Control (@('get-workspace') + $recipe + @('--tab-index', '0'))
+    if ($firstTab.tab_index -ne 0 -or $firstTab.tabs.Count -ne 1 -or
+        ($firstTab.required_ssh_profiles -join ',') -cne 'absent-profile' -or
+        ($firstTab.profile_check.missing_ssh_profiles -join ',') -cne 'absent-profile') {
+        throw 'The first tab should report only its missing SSH profile'
+    }
+    $remote = Control (@('get-workspace') + $recipe + @('--tab-index', '1'))
+    $source = $remote.tabs[0].layout[0].source
+    if (!$source.startup -or !$source.startup_command -or !$source.startup_directory -or
+        ($remote | ConvertTo-Json -Depth 10) -match 'echo preview-only|/srv/test') {
+        throw 'Expected the saved SSH startup flags without the private command or directory'
+    }
+    $preview = Control (@('get-workspace') + $recipe + @('--tab-index', '2'))
+    $split = $preview.tabs[0]
+    $nodes = $split.layout
+    if ($preview.name -cne 'missing-profile' -or $preview.tab_index -ne 2 -or
+        $preview.active_tab -ne 0 -or $preview.tabs.Count -ne 1 -or $preview.required_ssh_profiles.Count -ne 0 -or
+        $preview.profile_check.window_id -ne $target -or $preview.profile_check.missing_ssh_profiles.Count -ne 0 -or
+        $split.title -cne 'Build console' -or $split.focused_slot -ne 22 -or $nodes.Count -ne 3 -or
+        $nodes[0].axis -cne 'columns' -or $nodes[$nodes[0].first].pane_name -cne 'Log tail' -or
+        $nodes[$nodes[0].second].slot -ne $split.focused_slot) {
+        throw "Unexpected selected tab preview: $($preview | ConvertTo-Json -Depth 8 -Compress)"
+    }
+    foreach ($verb in 'get-workspace', 'open-workspace') {
+        $failed = & $Cli --pid $app.Id $verb @recipe --tab-index 4 | ConvertFrom-Json
+        if ($LASTEXITCODE -eq 0 -or $failed.ok -or $failed.error -notlike '*tab*') {
+            throw "$verb did not reject the first out-of-range tab index"
+        }
+    }
+
+    $opened = Control (@('open-workspace') + $recipe + @('--tab-index', '2', '--skip-ssh-commands'))
+    if ($opened.window_id -ne $target -or $opened.active -or $opened.tab_index -ne 2 -or
+        !$opened.skip_ssh_commands -or $opened.tabs.Count -ne 1 -or $opened.tabs[0].panes.Count -ne 2 -or
+        $opened.workspace_active_pane -ne $opened.tabs[0].panes[1]) {
+        throw "Unexpected selected tab restore: $($opened | ConvertTo-Json -Depth 5 -Compress)"
+    }
+    $null = Wait-Until 'the CLI appends just the selected split without switching panes' {
+        $sessions = @((Control @('list')).sessions)
+        $added = @($sessions | Where-Object { $_.id -notin $original.id })
+        $active = @($sessions | Where-Object active)
+        $sessions.Count -eq ($original.Count + 2) -and $active.Count -eq 1 -and
+            $active[0].id -eq $selected[0].id -and $added.Count -eq 2 -and
+            @($added | Where-Object {
+                !$_.visible -and $_.window_id -eq $target -and $_.tab_id -eq $opened.tabs[0].tab_id -and
+                    $_.id -in $opened.tabs[0].panes
+            }).Count -eq 2
+    }
+
+    $child = Control @('open-workspace', '--new-window', '--name', 'missing-profile', '--tab-index', '3', '--skip-ssh-commands')
+    if ($child.window_id -eq $target -or $child.tab_index -ne 3 -or !$child.skip_ssh_commands -or
+        $child.tabs.Count -ne 1 -or $child.tabs[0].panes.Count -ne 1 -or
+        $child.workspace_active_pane -ne $child.tabs[0].panes[0]) {
+        throw "Unexpected selected tab in a new window: $($child | ConvertTo-Json -Depth 5 -Compress)"
+    }
+    $windows = @((Control @('list-windows')).windows)
+    $copy = $windows | Where-Object window_id -eq $child.window_id
+    if ($windows.Count -ne 2 -or $copy.tab_count -ne 1 -or $copy.pane_count -ne 1) {
+        throw 'The new window should contain just the fourth tab'
+    }
+    $manifest = Get-ControlManifestPath $app.Id
+    $instance = Get-Content -Raw -LiteralPath $manifest | ConvertFrom-Json
+    if ($instance.pid -ne $app.Id -or ($instance.workspace_windows | Where-Object window_id -eq $child.window_id)) {
+        throw 'Opening a single tab must not register its window as the owner of the full workspace'
+    }
+    # Close the original window here so the fixture can shut down the child in finally.
+    $null = [FixtureMessages]::PostMessage($window, 0x10, [UIntPtr]::Zero, [IntPtr]::Zero) # WM_CLOSE
+    $null = Wait-Until 'only the child window remains' {
+        $windows = @((Control @('list-windows')).windows)
+        $windows.Count -eq 1 -and $windows[0].window_id -eq $child.window_id
+    }
+    $app.Refresh()
+    Write-Output 'Selected workspace tab CLI smoke passed'
+}
+
+function Invoke-OrganizerButton([string]$Name) {
+    Invoke-Button (Wait-Until "enabled '$Name'" {
+        $control = Find-Element $Name ([System.Windows.Automation.ControlType]::Button)
+        if ($control -and $control.Current.IsEnabled) { $control }
+    })
+}
+function Wait-EditableTab([string]$Label) {
+    $null = Wait-Until "editing '$Label'" {
+        try {
+            $combo = Find-Element 'Tab to edit' ([System.Windows.Automation.ControlType]::ComboBox)
+            if (!$combo) { return }
+            $items = @($combo.GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection())
+            $items.Count -eq 1 -and $items[0].Current.Name -ceq $Label
+        } catch {
+            if (!(Test-RetiredNativeProvider $_)) { throw }
+        }
+    }
+}
+
+function Test-OrganizeWorkspaceTabs {
+    $app = $null
+    $Cli = $ctl
+    $dot = ' ' + [char]0xb7 + ' '
+    $organize = 'Organize tabs' + [char]0x2026
+    $split = "Tab 3${dot}Build console${dot}2 panes"
+    $before = New-FourTabCatalog
+    try {
+        [IO.File]::WriteAllText($catalog, $before, $encoding)
+        $app = Start-WorkspaceGui @('--demo') 'organize-tabs.err'
+        $window = Wait-InputWindow
+        $pane = Wait-Until 'the lab pane before editing the workspace' {
+            $reply = & $ctl --pid $app.Id list 2>$null | ConvertFrom-Json
+            if ($reply.ok -and $reply.result.sessions.Count -eq 1) { $reply.result.sessions[0].id }
+        }
+        $null = Open-WorkspacePicker
+        Invoke-Button (Wait-Until 'manage the incomplete layout' { Find-Element 'Manage workspace missing-profile' })
+        Invoke-Button (Wait-Until 'organize saved tabs' { Find-Element $organize })
+        Select-NativeComboItem 'Tab to edit' $split -Close
+        Wait-EditableTab $split
+        Invoke-OrganizerButton 'Pin saved tab'
+        $null = Wait-Until 'the pin is staged' { Find-Element 'Unpin saved tab' }
+        Press-Key 0x77 # F8 must preserve edits when Workspaces is invoked again.
+        $null = Wait-Until 'reopening Workspaces preserves the draft' {
+            Find-Element 'Save or cancel your tab changes before leaving this editor.'
+        }
+        Run-Palette 'Close tab    Ctrl+Shift+W'
+        $null = Wait-Until 'tab close identifies the layout draft' {
+            Find-Element 'Closing will discard 1 unsaved workspace layout.'
+        }
+        Invoke-OrganizerButton 'Resume draft'
+        $null = Wait-Until 'the pin survived close review' {
+            !(Find-Element 'Discard and close') -and (Find-Element 'Unpin saved tab')
+        }
+        Run-PaletteAfterDialog ('Find unsaved drafts' + [char]0x2026)
+        $picker = Wait-PickerEditor 'Search unsaved drafts' 'find the edited layout'
+        $picker.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('workspace')
+        Invoke-PaletteResult "Resume workspace layout${dot}tab 2" -Enter
+        $null = Wait-Until 'the draft picker returned to the organizer' {
+            !(Find-Element 'Search unsaved drafts') -and (Find-Element 'Unpin saved tab')
+        }
+        Invoke-OrganizerButton 'Cancel'
+        $reopen = Wait-Until 'cancel returns to workspace management' { Find-Element $organize }
+        if ([IO.File]::ReadAllText($catalog) -cne $before) { throw 'Cancelling the organizer modified the saved layout' }
+
+        Invoke-Button $reopen
+        Select-NativeComboItem 'Tab to edit' "Tab 4${dot}1 pane" -Close
+        Wait-EditableTab "Tab 4${dot}1 pane"
+        Invoke-OrganizerButton 'Remove tab from layout'
+        Wait-EditableTab $split
+        Invoke-OrganizerButton 'Select on open'
+        $null = Wait-Until 'the split will open selected' {
+            $select = Find-Element 'Select on open'
+            $select -and !$select.Current.IsEnabled
+        }
+        Invoke-OrganizerButton 'Move tab earlier'
+        Wait-EditableTab "Tab 2${dot}Build console${dot}2 panes"
+        $value = [System.Windows.Automation.ValuePattern]::Pattern
+        $title = Find-Element 'Saved tab title' ([System.Windows.Automation.ControlType]::Edit)
+        $title.GetCurrentPattern($value).SetValue('Build dashboard')
+        $null = Wait-Until 'the new tab title is visible' {
+            $field = Find-Element 'Saved tab title' ([System.Windows.Automation.ControlType]::Edit)
+            $field -and $field.GetCurrentPattern($value).Current.Value -ceq 'Build dashboard'
+        }
+        if ([IO.File]::ReadAllText($catalog) -cne $before) { throw 'Tab edits were published before Save' }
+        if (![FixtureMessages]::PostMessage($window, 0x10, [UIntPtr]::Zero, [IntPtr]::Zero)) {
+            throw 'Cannot request window close for the workspace organizer'
+        }
+        $null = Wait-Until 'window close identifies the workspace draft' {
+            Find-Element 'Closing this window will discard 1 unsaved workspace layout, including any in pinned tabs.'
+        }
+        Invoke-OrganizerButton 'Resume draft'
+        $null = Wait-Until 'resuming after window close preserved the title' {
+            $field = Find-Element 'Saved tab title' ([System.Windows.Automation.ControlType]::Edit)
+            !(Find-Element 'Discard and close') -and $field -and
+                $field.GetCurrentPattern($value).Current.Value -ceq 'Build dashboard'
+        }
+        Invoke-OrganizerButton 'Save tab changes'
+        $null = Wait-Until 'the organizer saved the incomplete layout' { Find-Element 'Updated tabs in missing-profile' }
+        $workspace = ([IO.File]::ReadAllText($catalog) | ConvertFrom-Json).workspaces.'missing-profile'
+        $tabs = $workspace.tabs
+        $job = $tabs[2].layout.source.value
+        if ($workspace.active_tab -ne 1 -or ($tabs.focused -join ',') -cne '44,22,55' -or
+            $tabs[0].layout.source.value -cne 'absent-profile' -or
+            $tabs[1].title -cne 'Build dashboard' -or $tabs[1].pinned -or
+            $tabs[1].layout.first.slot -ne 11 -or $tabs[1].layout.first.pane_name -cne 'Log tail' -or
+            $tabs[1].layout.second.slot -ne 22 -or $tabs[1].layout.axis -cne 'columns' -or
+            $job.connection.value -cne 'Build remote' -or $job.launch.command -cne 'echo preview-only' -or
+            $job.launch.directory -cne '/srv/test') {
+            throw 'The new tab order, selection, split or SSH recipes did not survive saving'
+        }
+        $sessions = @((Control @('list')).sessions)
+        if ($sessions.Count -ne 1 -or $sessions[0].id -ne $pane) { throw 'Editing a saved layout changed live sessions' }
+        Write-Output 'Saved workspace tab organizer smoke passed'
+    } finally {
+        Stop-WorkspaceGui $app
+        [IO.File]::WriteAllText($catalog, $fixture, $encoding)
+    }
 }
 
 function Test-StartupWorkspace {
@@ -169,8 +515,36 @@ try {
 }
 '@
     [IO.File]::WriteAllText($catalog, $fixture, $encoding)
-    Assert-FailedLaunch 'absent-workspace' 'Unknown workspace absent-workspace'
-    Assert-FailedLaunch 'missing-profile' 'Unknown workspace profile absent-profile'
+    if ($ComposeOnly -eq 'Tabs') { Test-ComposeWorkspace; return }
+    if ($ComposeOnly -eq 'Split') { Test-SplitWorkspace; return }
+    if ($ComposeOnly -eq 'Replace') { Test-ReplaceWorkspacePane; return }
+    if ($ComposeOnly -eq 'Create') { Test-CreateWorkspace; return }
+    if ($ComposeOnly -eq 'Startup') { Test-WorkspaceStartupEdit; return }
+    if ($ComposeOnly -eq 'Local') { Test-WorkspaceLocalDirectory; return }
+    if ($ComposeOnly -eq 'Command') { Test-WorkspaceSavedStartup; return }
+    if ($ComposeOnly -eq 'Group') { Test-WorkspaceGroupTabs; return }
+    if ($ComposeOnly -eq 'Set') { Test-WorkspaceRecipientTabs; return }
+    if ($ComposeOnly -eq 'Arrange') { Test-WorkspacePaneArrangement; return }
+    if ($ComposeOnly -eq 'GroupLayout') { Test-WorkspaceGroupLayout; return }
+    if (!$MultiWindowOnly) {
+        Assert-FailedLaunch 'absent-workspace' 'Unknown workspace absent-workspace'
+        Assert-FailedLaunch 'missing-profile' 'Unknown workspace profile absent-profile'
+        Test-OpenOneTab
+        Test-OrganizeWorkspaceTabs
+        Test-OrganizeWorkspacePanes
+        Test-ComposeWorkspace
+        Test-SplitWorkspace
+        Test-ReplaceWorkspacePane
+        Test-CreateWorkspace
+        Test-WorkspaceStartupEdit
+        Test-WorkspaceLocalDirectory
+        Test-WorkspaceSavedStartup
+        Test-WorkspaceGroupTabs
+        Test-WorkspaceRecipientTabs
+        Test-WorkspacePaneArrangement
+        Test-WorkspaceGroupLayout
+        if ($SingleTabOnly) { return }
+    }
     $terminal = Start-WorkspaceGui @('--workspace', 'two-tabs') 'startup.err'
     $manifest = Get-ControlManifestPath $terminal.Id
     $deadline = [DateTime]::UtcNow.AddSeconds(20)
@@ -264,7 +638,7 @@ try {
     $app = $picker
     $window = Wait-InputWindow
     foreach ($attempt in 1..2) {
-        $search = Open-WorkspacePicker
+        $search = Open-WorkspacePicker -AfterWindowSwitch
         if ($attempt -eq 1) {
             $search.GetCurrentPattern($valuePattern).SetValue('^build !^missing')
             $null = Wait-Until 'the Workspaces filter excludes the layout with the missing profile' {
@@ -325,7 +699,7 @@ try {
     $app = $duplicate
     $window = Wait-InputWindow
     Assert-FailedLaunch 'two-tabs' 'Multiple windows have this workspace open' '--switch-workspace'
-    $null = Open-WorkspacePicker
+    $null = Open-WorkspacePicker -AfterWindowSwitch
     Invoke-Button (Wait-Until 'same workspace from inside its second window' { Find-Element 'Switch to workspace two-tabs' })
     $null = Wait-Until 'second window kept its own sessions and closed the picker' {
         [uint32]$currentPid = 0

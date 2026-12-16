@@ -22,7 +22,11 @@ use w11term::{
 struct Peer {
     channels: HashMap<ChannelId, Channel<server::Msg>>,
     wire: Option<tokio::sync::mpsc::UnboundedSender<in_band_resize::Wire>>,
-    forwarded: HashSet<ChannelId>,
+    keep_after_eof: HashSet<ChannelId>,
+    #[cfg(feature = "ui-smoke")]
+    scratchpad_checks: [Option<ChannelId>; 3],
+    #[cfg(feature = "ui-smoke")]
+    process_step: u64,
     #[cfg(feature = "ui-smoke")]
     withheld_session_open: Option<server::ChannelOpenHandle>,
     root: PathBuf,
@@ -361,7 +365,7 @@ impl server::Handler for Peer {
             reply.reject(russh::ChannelOpenFailure::ConnectFailed).await;
             return Ok(());
         };
-        self.forwarded.insert(channel.id());
+        self.keep_after_eof.insert(channel.id());
         reply.accept().await;
         tokio::spawn(async move {
             let _ = tokio::io::copy_bidirectional(&mut channel.into_stream(), &mut socket).await;
@@ -2704,6 +2708,11 @@ impl server::Handler for Peer {
                 "{c}"
             )?;
             s.channel_success(c)?;
+            let missed = self.root.join("skip-storage-watch");
+            if missed.is_file() {
+                fs::rename(missed, self.root.join("skipped-storage-watch"))?;
+                return Ok(());
+            }
             if response == b"changed" {
                 s.extended_data(c, 1, b"This PID now belongs to a different process. Select a current process in SSH Health.\n".to_vec())?;
                 s.exit_status_request(c, 1)?;
@@ -2815,6 +2824,13 @@ impl server::Handler for Peer {
                 "{c}"
             )?;
             s.channel_success(c)?;
+            // Leave exactly one approved count channel idle. The next slot
+            // must recover on the same connection without a user restart.
+            let missed = self.root.join("skip-descriptor-count");
+            if count.trim() == "7" && missed.is_file() {
+                fs::rename(missed, self.root.join("skipped-descriptor-count"))?;
+                return Ok(());
+            }
             s.data(c, format!(
                 "w11term-health-process-handles-v5\x0090a364b8-a5d7-405f-8d04-920a94650d99\x00{}\x00complete\x0064\x00unlimited\x00end\x00limited\x00none\x00\x00end\x00complete\x00",
                 count.trim()
@@ -3351,12 +3367,16 @@ impl server::Handler for Peer {
                 if include_processes {
                     anyhow::ensure!(response.ends_with(b"end\n"));
                     response.truncate(response.len() - b"end\n".len());
-                    let file = if include_storage {
-                        "health-io-sample"
+                    if include_storage {
+                        response.extend(fs::read(self.root.join("health-io-sample"))?);
+                    } else if self.root.join("advance-process-samples").is_file() {
+                        self.process_step += 1;
+                        response.extend(
+                            native_gui::process_browser_sample(self.process_step).as_bytes(),
+                        );
                     } else {
-                        "health-process-sample"
-                    };
-                    response.extend(fs::read(self.root.join(file))?);
+                        response.extend(fs::read(self.root.join("health-process-sample"))?);
+                    }
                     response.extend_from_slice(b"end\n");
                 }
                 response
@@ -3393,7 +3413,7 @@ impl server::Handler for Peer {
         {
             s.channel_success(c)?;
             if args == "interfaces" {
-                s.data(c, b"1.eth0 [Up, Running, Connected]\n2.any (Pseudo-device) [Up, Running]\n3.lo [Up, Running, Loopback]\n".as_slice())?;
+                s.data(c, b"1.any (Pseudo-device) [Up, Running]\n2.eth0 [Up, Running, Connected]\n3.lo [Up, Running, Loopback]\nroute eth0\n".as_slice())?;
                 s.exit_status_request(c, 0)?;
                 s.eof(c)?;
                 s.close(c)?;
@@ -3462,10 +3482,20 @@ impl server::Handler for Peer {
             .and_then(|command| command.rsplit_once("' w11term-syscall-capture "))
         {
             s.channel_success(c)?;
-            if args.starts_with("inspect ") {
+            if args.starts_with("inspect ") || args.starts_with("inspect-pid ") {
+                let identity = if args.starts_with("inspect-pid ") {
+                    let ticks = fs::read_to_string(self.root.join("profile-start-ticks"))
+                        .ok()
+                        .and_then(|value| value.parse::<u64>().ok())
+                        .unwrap_or(800);
+                    format!("{ticks}:fixture-identity")
+                } else {
+                    "fixture-identity".to_string()
+                };
                 s.data(
                     c,
-                    b"w11term-syscall-plan-v1\t/home/test\t/bin/sh\tfixture-identity\n".to_vec(),
+                    format!("w11term-syscall-plan-v1\t/home/test\t/bin/sh\t{identity}\n")
+                        .into_bytes(),
                 )?;
                 s.exit_status_request(c, 0)?;
                 s.eof(c)?;
@@ -3650,6 +3680,33 @@ impl server::Handler for Peer {
             s.close(c)?;
             return Ok(());
         }
+        #[cfg(feature = "ui-smoke")]
+        if command.starts_with(b"/bin/sh -c ': w11term-login-shell-v1; ")
+            && command.ends_with(b"' w11term-login-shell")
+            && let Ok(response) = fs::read(self.root.join("login-shell-response"))
+        {
+            s.channel_success(c)?;
+            let gate = self.root.join("hold-login-shell");
+            let held = gate.is_file();
+            if held {
+                fs::write(self.root.join("login-shell-held"), [])?;
+                // Keep this below the shell check's four-second deadline.
+                tokio::time::timeout(Duration::from_secs(3), async {
+                    while gate.is_file() {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                })
+                .await?;
+            }
+            s.data(c, response)?;
+            s.exit_status_request(c, 0)?;
+            s.eof(c)?;
+            s.close(c)?;
+            if held {
+                fs::write(self.root.join("login-shell-replied"), [])?;
+            }
+            return Ok(());
+        }
         if command.starts_with(b"/bin/sh -c 'exec 9<")
             && self.root.join("utility-probe-response").is_file()
         {
@@ -3667,9 +3724,131 @@ impl server::Handler for Peer {
             && let Ok(report) = fs::read(self.root.join("utility-probe-response"))
         {
             fs::write(self.root.join("utility-probe-command"), command)?;
+            #[cfg(feature = "ui-smoke")]
+            {
+                let gate = self.root.join("hold-utility-probe");
+                if gate.is_file() {
+                    fs::write(self.root.join("utility-probe-held"), [])?;
+                    // Bound the hold below the tool probe's eight-second deadline.
+                    tokio::time::timeout(Duration::from_secs(7), async {
+                        while gate.is_file() {
+                            tokio::time::sleep(Duration::from_millis(10)).await;
+                        }
+                    })
+                    .await?;
+                }
+            }
             s.channel_success(c)?;
             s.data(c, report)?;
             s.exit_status_request(c, 0)?;
+            s.eof(c)?;
+            s.close(c)?;
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
+        if self.root.join("scratchpad-exec").is_file() {
+            if self.root.join("scratchpad-recheck").is_file() {
+                anyhow::ensure!(self.root.join("approve-recheck").is_file());
+                anyhow::ensure!(command.ends_with(b"-c 'top -b -n 1 -w 120'"));
+                writeln!(
+                    fs::OpenOptions::new()
+                        .append(true)
+                        .open(self.root.join("scratchpad-exec"))?,
+                    "{}",
+                    std::str::from_utf8(command)?
+                )?;
+                let fresh = "reading from top\n".repeat(16_000)
+                    + "omitted sample line\n"
+                    + &"later sample\n".repeat(200)
+                    + "end of fresh reading";
+                s.channel_success(c)?;
+                s.data(c, fresh.into_bytes())?;
+                s.exit_status_request(c, 0)?;
+                s.eof(c)?;
+                s.close(c)?;
+                return Ok(());
+            }
+            if self.root.join("scratchpad-parallel").is_file() {
+                return self.parallel_scratchpad_exec(c, command, s);
+            }
+            let (approval, output, status) = match command {
+                b"grep '^cpu' /proc/stat && sleep 2 && grep '^cpu' /proc/stat" => (
+                    "approve-counters",
+                    concat!(
+                        "cpu  13322 0 300 5000 0 0 0 0 0 0\n",
+                        "cpu0 9001 0 100 2000 0 0 0 0 0 0\n",
+                        "cpu1 4321 0 200 3000 0 0 0 0 0 0\n",
+                        "cpu  13522 0 300 5200 0 0 0 0 0 0\n",
+                        "cpu0 9001 0 100 2200 0 0 0 0 0 0\n",
+                        "cpu1 4521 0 200 3000 0 0 0 0 0 0\n",
+                    ),
+                    0,
+                ),
+                b"vmstat 1 5" => ("sample-run", "vmstat-private\x1b[0m", 0),
+                b"mpstat 1 5" => ("partial-run", "mpstat-private\x1b[0m", 0),
+                b"uptime -p" => ("first-run", "uptime-result\n", 0),
+                b"df -h" => ("second-run", "disk-result\n", 7),
+                _ => {
+                    s.channel_failure(c)?;
+                    return Ok(());
+                }
+            };
+            if !self.root.join(approval).is_file() {
+                s.channel_failure(c)?;
+                return Ok(());
+            }
+            writeln!(
+                fs::OpenOptions::new()
+                    .append(true)
+                    .open(self.root.join("scratchpad-exec"))?,
+                "{}",
+                std::str::from_utf8(command)?
+            )?;
+            s.channel_success(c)?;
+            s.data(c, output.as_bytes().to_vec())?;
+            if matches!(command, b"vmstat 1 5" | b"mpstat 1 5") {
+                // The client closes stdin immediately. Hold stdout open and
+                // let the UI witness each stage before the next one arrives.
+                self.keep_after_eof.insert(c);
+                let peer = s.handle();
+                let root = self.root.clone();
+                let warning = if command == b"mpstat 1 5" {
+                    "partial-private\u{202e}x"
+                } else {
+                    "warning-private\u{202e}x"
+                };
+                tokio::spawn(async move {
+                    let mut poll = tokio::time::interval(Duration::from_millis(20));
+                    let gate = |step: &str| root.join(format!("{approval}-{step}"));
+                    let stages = async {
+                        while !gate("release-stderr").is_file() {
+                            poll.tick().await;
+                        }
+                        if peer
+                            .extended_data(c, 1, warning.as_bytes().to_vec())
+                            .await
+                            .is_err()
+                        {
+                            return;
+                        }
+                        while !gate("release-late").is_file() {
+                            poll.tick().await;
+                        }
+                        // Neither a stopped nor a partially kept check can
+                        // accept more bytes or a late success status.
+                        let _ = peer.data(c, b"late-private".to_vec()).await;
+                        let _ = peer.exit_status_request(c, 0).await;
+                        let _ = peer.close(c).await;
+                        let _ = fs::write(gate("late-attempted"), []);
+                    };
+                    let _ = tokio::time::timeout(Duration::from_secs(60), stages).await;
+                });
+                return Ok(());
+            }
+            if status != 0 {
+                s.extended_data(c, 1, b"disk-warning\n".to_vec())?;
+            }
+            s.exit_status_request(c, status)?;
             s.eof(c)?;
             s.close(c)?;
             return Ok(());
@@ -3780,9 +3959,14 @@ impl server::Handler for Peer {
             s.data(c, fs::read(self.root.join("copy-history.vt"))?)?;
         }
         #[cfg(feature = "ui-smoke")]
-        if self.root.join("hold-shell-output").is_file() {
-            let gate = self.root.join("hold-shell-output");
-            let output = self.root.join("deferred-output.vt");
+        // The setup fixture can step through prompt, command start and
+        // completion independently. Other fixtures only arm the first gate.
+        for suffix in ["", "-start", "-finish"] {
+            let gate = self.root.join(format!("hold-shell-output{suffix}"));
+            if !gate.is_file() {
+                break;
+            }
+            let output = self.root.join(format!("deferred-output{suffix}.vt"));
             // Reserve prewritten output for this shell. A fixture that needs
             // the measured PTY can instead write the data before releasing it.
             let prepared = match fs::read(&output) {
@@ -4097,8 +4281,8 @@ impl server::Handler for Peer {
         Ok(())
     }
     async fn channel_eof(&mut self, c: ChannelId, s: &mut server::Session) -> anyhow::Result<()> {
-        // A forwarded TCP client may still read a reply after shutting down its write half.
-        if !self.forwarded.contains(&c) {
+        // TCP forwards and streaming execs can produce output after input EOF.
+        if !self.keep_after_eof.contains(&c) {
             s.close(c)?;
         }
         Ok(())
@@ -4118,7 +4302,7 @@ impl server::Handler for Peer {
                 "close {c}"
             )?;
         }
-        self.forwarded.remove(&c);
+        self.keep_after_eof.remove(&c);
         Ok(())
     }
     #[cfg(feature = "ui-smoke")]
@@ -4904,7 +5088,11 @@ async fn fixture_with_wire(
             let peer = Peer {
                 wire: wire.clone(),
                 channels: HashMap::new(),
-                forwarded: HashSet::new(),
+                keep_after_eof: HashSet::new(),
+                #[cfg(feature = "ui-smoke")]
+                scratchpad_checks: [None; 3],
+                #[cfg(feature = "ui-smoke")]
+                process_step: 0,
                 #[cfg(feature = "ui-smoke")]
                 withheld_session_open: None,
                 root: root_path.clone(),
@@ -5778,11 +5966,18 @@ async fn packet_capture_verifies_review_and_sftp_bytes_before_acknowledging_clea
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn syscall_capture_requires_review_and_stops_only_the_matching_job() {
+    for attach in [false, true] {
+        exercise_syscall_capture(attach).await;
+    }
+}
+
+async fn exercise_syscall_capture(attach: bool) {
     let (pane, _, remote, _, server) = fixture(false).await;
     let local = tempfile::tempdir().unwrap();
     let registry = registry(&pane);
     let callback: control::CapturePng = Arc::new(|_, _, _| unreachable!("no screenshot"));
-    let options = control::SyscallOptions {
+    let mut options = control::SyscallOptions {
+        target_pid: None,
         program: "/bin/sh".into(),
         arguments: vec!["-c".into(), "printf '%s' '$literal'".into()],
         directory: "/home/test".into(),
@@ -5791,9 +5986,17 @@ async fn syscall_capture_requires_review_and_stops_only_the_matching_job() {
         string_size: 128,
         filter: control::SyscallFilter::Files,
     };
-    let settings = local.path().join("syscall settings.json");
-    fs::write(&settings, options.settings_json().unwrap()).unwrap();
-    let options = control::SyscallOptions::load_settings(&settings).unwrap();
+    if attach {
+        options.target_pid = Some(42);
+        options.program.clear();
+        options.arguments.clear();
+        options.directory.clear();
+        options.seconds = 7;
+    } else {
+        let settings = local.path().join("syscall settings.json");
+        fs::write(&settings, options.settings_json().unwrap()).unwrap();
+        options = control::SyscallOptions::load_settings(&settings).unwrap();
+    }
     let preview = registry
         .execute(
             Request::PreviewSyscallCapture {
@@ -5805,10 +6008,16 @@ async fn syscall_capture_requires_review_and_stops_only_the_matching_job() {
         .await
         .unwrap();
     let plan = &preview["plan"];
-    assert_eq!(
-        plan["strace_arguments"].as_array().unwrap().last().unwrap(),
-        "printf '%s' '$literal'"
-    );
+    if attach {
+        let argv = plan["strace_arguments"].as_array().unwrap();
+        assert_eq!(&argv[argv.len() - 2..], &[json!("-p"), json!("42")]);
+        assert!(!argv.contains(&json!("--kill-on-exit")));
+    } else {
+        assert_eq!(
+            plan["strace_arguments"].as_array().unwrap().last().unwrap(),
+            "printf '%s' '$literal'"
+        );
+    }
     let generation = plan["connection_generation"]
         .as_u64()
         .unwrap()
@@ -5840,9 +6049,15 @@ async fn syscall_capture_requires_review_and_stops_only_the_matching_job() {
     assert_eq!(fs::read(&report_file).unwrap(), b"previous report");
     fs::remove_file(&report_file).unwrap();
     let mut edited = options.clone();
-    edited.arguments.push("changed".into());
-    fs::write(&settings, edited.settings_json().unwrap()).unwrap();
-    let changed = control::SyscallOptions::load_settings(&settings).unwrap();
+    let changed = if attach {
+        edited.target_pid = Some(43);
+        edited
+    } else {
+        let settings = local.path().join("syscall settings.json");
+        edited.arguments.push("changed".into());
+        fs::write(&settings, edited.settings_json().unwrap()).unwrap();
+        control::SyscallOptions::load_settings(&settings).unwrap()
+    };
     let error = registry
         .execute(request(changed, &report_file), callback.clone())
         .await
@@ -5905,6 +6120,14 @@ async fn syscall_capture_requires_review_and_stops_only_the_matching_job() {
         assert!(saved["reviewed"].get(field).is_none(), "{saved}");
     }
     assert!(remote.path().join("syscall-verified").exists());
+    if attach {
+        assert!(
+            fs::read_to_string(started)
+                .unwrap()
+                .starts_with("capture-pid 7 ")
+        );
+        assert_eq!(report.reviewed.options.target_pid, Some(42));
+    }
     server.abort();
 }
 
@@ -6618,6 +6841,7 @@ async fn linux_triage_saves_a_generation_bound_report_without_touching_the_shell
         .execute(
             Request::LinuxTriage {
                 pane: 1,
+                stream_kib: Some(64),
                 connection_generation: None,
                 output_file: None,
             },
@@ -6626,14 +6850,22 @@ async fn linux_triage_saves_a_generation_bound_report_without_touching_the_shell
         .await
         .unwrap();
     assert_eq!(preview["plan"]["probes"].as_array().unwrap().len(), 10);
+    assert_eq!(preview["plan"]["max_bytes_per_stream"], 65536);
     assert_eq!(preview["plan"]["host"], "127.0.0.1");
     let generation = preview["plan"]["connection_generation"].as_u64().unwrap();
     assert!(!remote.path().join("triage-command").exists());
     let request = |generation| Request::LinuxTriage {
         pane: 1,
+        stream_kib: Some(64),
         connection_generation: std::num::NonZeroU64::new(generation),
         output_file: Some(destination.clone()),
     };
+    let mut invalid = request(generation);
+    if let Request::LinuxTriage { stream_kib, .. } = &mut invalid {
+        *stream_kib = Some(257);
+    }
+    assert!(registry.execute(invalid, capture.clone()).await.is_err());
+    assert!(!remote.path().join("triage-command").exists());
     assert!(
         registry
             .execute(request(generation + 1), capture.clone())
@@ -6649,6 +6881,12 @@ async fn linux_triage_saves_a_generation_bound_report_without_touching_the_shell
     assert_eq!(result["report_path"], json!(destination));
     let bytes = fs::read(&destination).unwrap();
     let reopened = w11term::ssh::TriageReport::load(&destination).unwrap();
+    assert!(
+        fs::read_to_string(remote.path().join("triage-command"))
+            .unwrap()
+            .ends_with(" 64")
+    );
+    assert_eq!(reopened.target.max_bytes_per_stream, 65536);
     let cpu = reopened
         .findings
         .iter()

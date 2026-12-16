@@ -1,6 +1,9 @@
 use super::*;
 use trace::{CallStats, Summary, SummarySort};
 
+mod review;
+mod tail;
+
 const ROWS: usize = 48;
 
 pub enum Action {
@@ -9,8 +12,10 @@ pub enum Action {
     Apply(TabId),
     Sort(TabId, usize),
     Page(TabId, bool),
-    Select(TabId, usize),
-    Ready(TabId, Arc<()>, Result<Ranked, &'static str>),
+    Select(TabId, u64, usize),
+    Ready(TabId, Arc<()>, usize, Result<Ranked, &'static str>),
+    Calls(TabId, tail::Action),
+    Review(TabId, review::Target),
 }
 
 pub struct Ranked {
@@ -24,6 +29,8 @@ pub(super) struct ViewState {
     pub(super) open: bool,
     pid: String,
     ranked: Option<Ranked>,
+    tail: Option<tail::Calls>,
+    revision: u64,
     page: usize,
     selected: usize,
 }
@@ -35,11 +42,16 @@ fn message(action: Action) -> Message {
 impl TerminalApp {
     pub(super) fn syscall_summary_action(&mut self, action: Action, ctx: &ComponentContext<Self>) {
         match action {
+            Action::Review(tab, target) => self.open_timing_review(tab, target, ctx),
+            Action::Calls(tab, action) => self.timing_calls(tab, action, ctx),
             Action::Switch(tab) => {
                 if let Some(page) = self.syscall_page(tab).filter(|page| page.pending.is_none()) {
+                    if page.timing.tail.take().is_some() {
+                        return;
+                    }
                     page.timing.open = !page.timing.open;
                     if page.timing.open && page.timing.ranked.is_none() {
-                        self.rank_syscalls(tab, None, SummarySort::Total, ctx);
+                        self.rank_syscalls(tab, None, SummarySort::Total, 0, ctx);
                     }
                 }
             }
@@ -67,7 +79,7 @@ impl TerminalApp {
                     .ranked
                     .as_ref()
                     .map_or(SummarySort::Total, |ranked| ranked.sort);
-                self.rank_syscalls(tab, pid, sort, ctx);
+                self.rank_syscalls(tab, pid, sort, 0, ctx);
             }
             Action::Sort(tab, index) => {
                 if let Some((_, _, sort)) = SummarySort::CHOICES.get(index)
@@ -76,18 +88,18 @@ impl TerminalApp {
                     && ranked.sort != *sort
                 {
                     let pid = ranked.summary.pid;
-                    self.rank_syscalls(tab, pid, *sort, ctx);
+                    self.rank_syscalls(tab, pid, *sort, 0, ctx);
                 }
             }
-            Action::Ready(tab, ticket, result) => {
+            Action::Ready(tab, ticket, position, result) => {
                 if let Some(page) = self.syscall_page(tab)
                     && page.finish(&ticket)
                 {
                     match result {
                         Ok(ranked) => {
+                            let position = position.min(ranked.order.len().saturating_sub(1));
                             page.timing.ranked = Some(ranked);
-                            page.timing.page = 0;
-                            page.timing.selected = 0;
+                            page.timing.focus_rank(position);
                         }
                         Err(error) => page.status = Some(error.into()),
                     }
@@ -99,13 +111,13 @@ impl TerminalApp {
                 {
                     let target = step(page.timing.page, ranked.order.len().div_ceil(ROWS), next);
                     if target != page.timing.page {
-                        page.timing.page = target;
-                        page.timing.selected = 0;
+                        page.timing.focus_rank(target * ROWS);
                     }
                 }
             }
-            Action::Select(tab, index) => {
+            Action::Select(tab, revision, index) => {
                 if let Some(page) = self.summary_input(tab)
+                    && page.timing.revision == revision
                     && let Some(ranked) = &page.timing.ranked
                     && index < ROWS
                     && page.timing.page * ROWS + index < ranked.order.len()
@@ -118,7 +130,7 @@ impl TerminalApp {
 
     fn summary_input(&mut self, tab: TabId) -> Option<&mut PageState> {
         self.syscall_page(tab)
-            .filter(|page| page.timing.open && page.pending.is_none())
+            .filter(|page| page.timing.open && page.timing.tail.is_none() && page.pending.is_none())
     }
 
     fn rank_syscalls(
@@ -126,6 +138,7 @@ impl TerminalApp {
         tab: TabId,
         pid: Option<u32>,
         sort: SummarySort,
+        position: usize,
         ctx: &ComponentContext<Self>,
     ) {
         let Some(page) = self.summary_input(tab) else {
@@ -144,6 +157,7 @@ impl TerminalApp {
         let rejected = message(Action::Ready(
             tab,
             ticket.clone(),
+            position,
             Err("Syscall timing worker unavailable"),
         ));
         ctx.spawn_background_with_rejection(
@@ -153,6 +167,7 @@ impl TerminalApp {
                 message(Action::Ready(
                     tab,
                     ticket,
+                    position,
                     Ok(Ranked {
                         summary,
                         order,
@@ -166,6 +181,14 @@ impl TerminalApp {
 }
 
 impl ViewState {
+    fn focus_rank(&mut self, position: usize) {
+        self.page = position / ROWS;
+        self.selected = position % ROWS;
+        // WinUI may retain the old selected item when reordering a list
+        // without changing its selected index. Remount only the results.
+        self.revision = self.revision.wrapping_add(1);
+    }
+
     pub(super) fn switch(
         &self,
         tab: TabId,
@@ -177,7 +200,9 @@ impl ViewState {
             Button::new()
                 .is_enabled(idle)
                 .on_click(ctx.callback(move |_| message(Action::Switch(tab))))
-                .content(if self.open {
+                .content(if self.tail.is_some() {
+                    "Back to timing summary"
+                } else if self.open {
                     "Back to syscall groups"
                 } else {
                     "Syscall timing summary"
@@ -193,6 +218,9 @@ impl ViewState {
         idle: bool,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
+        if let Some(calls) = &self.tail {
+            return calls.view(tab, trace, header, ctx);
+        }
         let sort = self
             .ranked
             .as_ref()
@@ -253,16 +281,23 @@ impl ViewState {
         };
         header.push(KeyedView::new(
             "timing-counts",
-            TextBlock::new()
-                .text(format!(
-                    "{scope} · {} calls · {} timed · {} errors · {} incomplete · {} other events",
-                    summary.calls,
-                    summary.timed_calls,
-                    summary.errors,
-                    summary.incomplete_calls,
-                    summary.other_events
-                ))
-                .text_wrapping(TextWrapping::Wrap),
+            Grid::new()
+                .columns([GridLength::STAR, GridLength::Auto])
+                .column_spacing(8.0)
+                .children((
+                    TextBlock::new()
+                        .vertical_alignment(VerticalAlignment::Center)
+                        .text(format!(
+                            "{scope} · {} calls · {} timed · {} errors · {} incomplete · {} other events",
+                            summary.calls,
+                            summary.timed_calls,
+                            summary.errors,
+                            summary.incomplete_calls,
+                            summary.other_events
+                        ))
+                        .text_wrapping(TextWrapping::Wrap),
+                    self.timing_review_button(tab, idle, ctx),
+                )),
         ));
         header.push(KeyedView::new(
             "timing-coverage",
@@ -272,15 +307,16 @@ impl ViewState {
         ));
         let start = self.page * ROWS;
         let rows = &ranked.order[start..(start + ROWS).min(ranked.order.len())];
-        let selected = rows.get(self.selected).map(|&index| &summary.rows[index]);
+        let selected = self.selection().map(|(_, index)| &summary.rows[index]);
         let pages = ranked.order.len().div_ceil(ROWS).max(1);
+        let revision = self.revision;
         let list = ListView::new()
             .grid_row(1)
             .automation_name("Syscall timing rows")
             .selected_index(selected.map(|_| self.selected))
             .on_selection_changed(ctx.callback(move |index: Option<usize>| {
                 index.map_or(Message::ControlIdle, |index| {
-                    message(Action::Select(tab, index))
+                    message(Action::Select(tab, revision, index))
                 })
             }))
             .collection_slot(
@@ -290,10 +326,15 @@ impl ViewState {
                     let timing = row.timing.as_ref().map_or_else(
                         || "timing unavailable".into(),
                         |time| {
+                            let (metric, value) = if ranked.sort == SummarySort::P95 {
+                                ("p95", u128::from(time.p95_duration_ns))
+                            } else {
+                                ("total", time.total_ns)
+                            };
                             format!(
-                                "{} timed · total {} ms · max {} ms",
+                                "{} timed · {metric} {} ms · max {} ms",
                                 time.calls,
-                                millis(time.total_ns),
+                                millis(value),
                                 millis(u128::from(time.max_ns))
                             )
                         },
@@ -320,26 +361,31 @@ impl ViewState {
                 Grid::new()
                     .rows([GridLength::Auto, GridLength::Star(1.0)])
                     .row_spacing(6.0)
-                    .children((
-                        StackPanel::new().spacing(6.0).children((
-                            TextBlock::new().text(format!(
-                                "{} syscalls · Page {} of {pages}",
-                                ranked.order.len(),
-                                self.page + 1
+                    .keyed_children([
+                        KeyedView::new(
+                            "paging",
+                            StackPanel::new().spacing(6.0).children((
+                                TextBlock::new().text(format!(
+                                    "{} syscalls · Page {} of {pages}",
+                                    ranked.order.len(),
+                                    self.page + 1
+                                )),
+                                navigation(
+                                    "timing page",
+                                    idle && self.page > 0,
+                                    idle && self.page + 1 < pages,
+                                    ctx.callback(move |_| message(Action::Page(tab, false))),
+                                    ctx.callback(move |_| message(Action::Page(tab, true))),
+                                ),
                             )),
-                            navigation(
-                                "timing page",
-                                idle && self.page > 0,
-                                idle && self.page + 1 < pages,
-                                ctx.callback(move |_| message(Action::Page(tab, false))),
-                                ctx.callback(move |_| message(Action::Page(tab, true))),
-                            ),
-                        )),
-                        list,
-                    )),
-                Border::new()
-                    .grid_column(1)
-                    .content(slowest(trace, selected)),
+                        ),
+                        KeyedView::new(format!("timing-rows-{revision}"), list),
+                    ]),
+                Border::new().grid_column(1).content(slowest(
+                    trace,
+                    selected,
+                    self.calls_button(tab, idle, ctx),
+                )),
             ));
         Grid::new()
             .rows([GridLength::Auto, GridLength::Star(1.0)])
@@ -352,7 +398,17 @@ impl ViewState {
     }
 }
 
-fn slowest(trace: &Trace, row: Option<&CallStats>) -> View {
+pub(super) fn distribution(timing: &trace::Timing) -> String {
+    let ms = |ns| millis(u128::from(ns));
+    format!(
+        "p50 {} ms · p95 {} ms · p99 {} ms",
+        ms(timing.p50_duration_ns),
+        ms(timing.p95_duration_ns),
+        ms(timing.p99_duration_ns)
+    )
+}
+
+fn slowest(trace: &Trace, row: Option<&CallStats>, calls: View) -> View {
     let Some(row) = row else {
         return TextBlock::new()
             .text("No syscalls match this scope.")
@@ -372,17 +428,33 @@ fn slowest(trace: &Trace, row: Option<&CallStats>) -> View {
         append_raw(&mut original, trace, raw);
     }
     Grid::new()
-        .rows([GridLength::Auto, GridLength::Star(1.0)])
+        .rows([
+            GridLength::Auto,
+            GridLength::Auto,
+            GridLength::Auto,
+            GridLength::Star(1.0),
+        ])
         .row_spacing(6.0)
         .children((
             TextBlock::new()
+                .text(format!(
+                    "{} · {} of {} calls timed\n{}",
+                    row.syscall,
+                    timing.calls,
+                    row.calls,
+                    distribution(timing)
+                ))
+                .text_wrapping(TextWrapping::Wrap),
+            calls,
+            TextBlock::new()
+                .grid_row(2)
                 .text(format!(
                     "Slowest recorded call · {} · {actor} · {} ms",
                     row.syscall,
                     millis(u128::from(timing.max_ns))
                 ))
                 .text_wrapping(TextWrapping::Wrap),
-            ScrollViewer::new().grid_row(1).content(
+            ScrollViewer::new().grid_row(3).content(
                 TextBlock::new()
                     .automation_id("syscall-summary-original-text")
                     .is_text_selection_enabled(true)

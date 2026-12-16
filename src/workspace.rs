@@ -14,17 +14,20 @@ use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 
 const VERSION: u32 = 2;
-const MAX_DEPTH: usize = 32;
+pub(crate) const MAX_DEPTH: usize = 32;
 const MAX_FILE_BYTES: usize = 8 * 1024 * 1024;
-const MAX_WORKSPACE_TABS: usize = 64;
-const MAX_WORKSPACE_PANES: usize = 256;
+pub const MAX_WORKSPACE_TABS: usize = 64;
+pub(crate) const MAX_WORKSPACE_PANES: usize = 256;
+mod compose;
 mod portable;
 mod preview;
 mod profile_repair;
+mod selection;
 mod startup;
 pub use portable::{WorkspaceFile, WorkspaceImport, WorkspaceImportRestriction};
 pub use preview::WorkspacePreview;
 pub use profile_repair::{MissingProfile, ProfileReference};
+pub use selection::WorkspaceSelection;
 pub use startup::SshStartup;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -708,15 +711,13 @@ impl WorkspaceStore {
     }
 
     fn load_catalog(&self) -> Result<Catalog> {
+        self.parse_catalog(self.catalog_bytes()?.as_deref())
+    }
+
+    fn catalog_bytes(&self) -> Result<Option<Vec<u8>>> {
         let file = match File::open(&self.path) {
             Ok(file) => file,
-            Err(e) if e.kind() == ErrorKind::NotFound => {
-                return Ok(Catalog {
-                    version: VERSION,
-                    workspaces: BTreeMap::new(),
-                    identities: BTreeMap::new(),
-                });
-            }
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e).with_context(|| format!("Reading {}", self.path.display())),
         };
         let mut bytes = Vec::new();
@@ -726,7 +727,18 @@ impl WorkspaceStore {
             bytes.len() <= MAX_FILE_BYTES,
             "Workspace catalog is too large"
         );
-        let catalog: Catalog = serde_json::from_slice(&bytes)
+        Ok(Some(bytes))
+    }
+
+    fn parse_catalog(&self, bytes: Option<&[u8]>) -> Result<Catalog> {
+        let Some(bytes) = bytes else {
+            return Ok(Catalog {
+                version: VERSION,
+                workspaces: BTreeMap::new(),
+                identities: BTreeMap::new(),
+            });
+        };
+        let catalog: Catalog = serde_json::from_slice(bytes)
             .with_context(|| format!("Parsing {}", self.path.display()))?;
         ensure!(
             catalog.version == VERSION || (catalog.version == 1 && catalog.identities.is_empty()),
@@ -858,6 +870,14 @@ impl WorkspaceStore {
     }
 
     fn edit<T>(&self, change: impl FnOnce(&mut Catalog) -> Result<T>) -> Result<T> {
+        self.edit_with_wait(change, crate::stored_json::wait_before_retry)
+    }
+
+    fn edit_with_wait<T>(
+        &self,
+        change: impl FnOnce(&mut Catalog) -> Result<T>,
+        wait: impl FnMut(std::time::Duration),
+    ) -> Result<T> {
         let parent = self
             .path
             .parent()
@@ -874,7 +894,8 @@ impl WorkspaceStore {
             .open(self.path.with_extension("lock"))?;
         lock.try_lock()
             .context("Another window is changing workspaces. Try again.")?;
-        let mut catalog = self.load_catalog()?;
+        let before = self.catalog_bytes()?;
+        let mut catalog = self.parse_catalog(before.as_deref())?;
         let result = change(&mut catalog)?;
         catalog.version = VERSION;
         let mut file = tempfile::NamedTempFile::new_in(parent)?;
@@ -885,7 +906,21 @@ impl WorkspaceStore {
             "Workspace catalog is too large"
         );
         file.as_file().sync_all()?;
-        file.persist(&self.path).context("Saving workspaces")?;
+        // A retry must not run change (which can register a window) twice
+        // or overwrite an edit from a process that does not take our lock.
+        crate::stored_json::persist_with_retry(
+            file,
+            &self.path,
+            "workspaces",
+            || {
+                ensure!(
+                    self.catalog_bytes()? == before,
+                    "Workspaces changed while saving. Review the layout again."
+                );
+                Ok(())
+            },
+            wait,
+        )?;
         Ok(result)
     }
 }
@@ -1000,6 +1035,74 @@ mod tests {
             remote_starting_directory: String::new(),
             player: Default::default(),
         }
+    }
+
+    #[test]
+    fn selecting_a_tab_resolves_only_its_saved_slots() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("absent.json");
+        let layout = Workspace::capture(
+            [(&Layout::Leaf(22), 22), (&Layout::Leaf(44), 44)],
+            0,
+            |id| {
+                Ok(if id == 22 {
+                    SavedSource::SavedProfile("missing".into())
+                } else {
+                    SavedSource::Demo
+                })
+            },
+        )
+        .unwrap();
+        assert!(WorkspaceLaunch::resolve(layout.clone(), &path).is_err());
+        assert!(layout.only_tab(2).is_err());
+        let selection = WorkspaceSelection {
+            tab_index: Some(1),
+            skip_ssh_commands: false,
+        };
+        let launch = selection.resolve(layout.clone(), &path).unwrap();
+        assert_eq!(launch.layout.active_tab, 0);
+        assert_eq!(launch.layout.tabs, layout.tabs[1..]);
+        assert_eq!(
+            launch.sources,
+            BTreeMap::from([(layout.tabs[1].focused, Source::Demo)])
+        );
+    }
+
+    #[test]
+    fn skip_commands_validates_destinations_and_preserves_directories_across_tabs() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("absent.json");
+        let opts = ssh("dev.example");
+        let layout = Workspace::capture([(&Layout::Leaf(1), 1), (&Layout::Leaf(2), 2)], 1, |id| {
+            let directory = if id == 1 { "/work" } else { "" };
+            Ok(SavedSource::Startup {
+                connection: Box::new(SavedSource::Ssh(Box::new(opts.clone()))),
+                launch: SshStartup::new(&opts, directory.into(), "make".into())?,
+            })
+        })
+        .unwrap();
+        let selection = WorkspaceSelection {
+            tab_index: None,
+            skip_ssh_commands: true,
+        };
+        let launch = selection.resolve(layout.clone(), &path).unwrap();
+        assert_eq!(launch.layout.active_tab, 1);
+        let mut panes = launch.layout.tabs.iter().flat_map(|tab| tab.layout.panes());
+        assert!(
+            matches!(&panes.next().unwrap().source, SavedSource::Startup { launch, .. }
+            if launch.directory == "/work" && launch.command.is_empty())
+        );
+        assert!(matches!(&panes.next().unwrap().source, SavedSource::Ssh(_)));
+        let mut changed = layout;
+        let SavedLayout::Leaf(pane) = &mut changed.tabs[1].layout else {
+            unreachable!()
+        };
+        let SavedSource::Startup { connection, .. } = &mut pane.source else {
+            unreachable!()
+        };
+        **connection = SavedSource::Ssh(Box::new(ssh("other.example")));
+        let error = selection.resolve(changed, &path).unwrap_err();
+        assert!(format!("{error:#}").contains("destination has changed"));
     }
 
     #[test]
@@ -1699,6 +1802,54 @@ mod tests {
         assert!(store.duplicate("ops", "stale", &source).is_err());
         assert!(store.entry("stale").is_err());
         assert_eq!(store.entry("ops copy").unwrap(), copy);
+    }
+
+    #[test]
+    fn a_blocked_workspace_save_only_retries_publication_and_keeps_external_changes() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows::Win32::Storage::FileSystem::FILE_SHARE_READ;
+
+        for changed in [false, true] {
+            let directory = tempfile::tempdir().unwrap();
+            let store = WorkspaceStore::new(directory.path().join("workspaces.json"));
+            store.save("desk", &demo()).unwrap();
+            let external = br#"{"version":1,"workspaces":{}}"#;
+            let mut reader = Some(
+                OpenOptions::new()
+                    .read(true)
+                    .share_mode(FILE_SHARE_READ.0)
+                    .open(&store.path)
+                    .unwrap(),
+            );
+            let mut edits = 0;
+            let result = store.edit_with_wait(
+                |catalog| {
+                    edits += 1;
+                    catalog.workspaces.insert("copy".into(), demo());
+                    Ok(())
+                },
+                |_| {
+                    drop(reader.take());
+                    if changed {
+                        std::fs::write(&store.path, external).unwrap();
+                    }
+                },
+            );
+            assert_eq!(edits, 1);
+            assert!(reader.is_none());
+            if changed {
+                assert!(
+                    result
+                        .unwrap_err()
+                        .to_string()
+                        .contains("Workspaces changed")
+                );
+                assert_eq!(std::fs::read(&store.path).unwrap(), external);
+            } else {
+                result.unwrap();
+                assert_eq!(store.load().unwrap().len(), 2);
+            }
+        }
     }
 
     #[test]

@@ -1,7 +1,9 @@
 use super::*;
+use openrouter::InputLimit;
 use openrouter::webui::{self as api, Chat, Server, Title};
 
 mod branches;
+mod code;
 mod find;
 mod refresh;
 mod replies;
@@ -25,11 +27,58 @@ pub(super) struct Panel {
     reader: Option<Reader>,
 }
 
+impl Panel {
+    pub(super) fn changed_limit(&mut self) {
+        if let Some(reader) = &mut self.reader {
+            // Retire rendered code buttons and queued attach actions. Leave
+            // the search, checked messages and excerpts exactly as reviewed.
+            reader.cancel_code();
+        }
+    }
+}
+
 #[derive(Default)]
 struct Draft {
+    ticket: Arc<()>,
     name: String,
     address: String,
     token: Zeroizing<String>,
+    key_owner: Arc<()>,
+}
+
+impl Draft {
+    fn update(&mut self, action: Action) {
+        match action {
+            Action::Name(ticket, name) if Arc::ptr_eq(&ticket, &self.ticket) => self.name = name,
+            Action::Address(ticket, address)
+                if Arc::ptr_eq(&ticket, &self.ticket) && self.address != address =>
+            {
+                // Retire the previous password box and its Save button, even
+                // if the user later changes the address back to the same URL.
+                self.key_owner = Arc::new(());
+                self.token = Zeroizing::default();
+                self.address = address;
+            }
+            Action::Key(owner, token) if Arc::ptr_eq(&owner, &self.key_owner) => self.token = token,
+            _ => {}
+        }
+    }
+
+    fn missing(&self) -> Option<&'static str> {
+        if self.name.trim().is_empty() {
+            Some("Add a connection name to continue.")
+        } else if self.address.trim().is_empty() {
+            Some("Enter the server URL before entering the API key.")
+        } else if self.token.is_empty() {
+            Some("Enter the API key for this server to continue.")
+        } else {
+            None
+        }
+    }
+
+    fn can_save(&self, owner: &Arc<()>) -> bool {
+        Arc::ptr_eq(owner, &self.key_owner) && self.missing().is_none()
+    }
 }
 
 pub struct List {
@@ -41,6 +90,7 @@ pub struct List {
 
 struct Reader {
     browser: Option<branches::Browser>,
+    code: Option<code::Prompt>,
     page: usize,
     find: find::Find,
     review_page: Option<usize>,
@@ -54,7 +104,7 @@ struct Quoted {
     user: bool,
     text: String,
     quote: Quote,
-    rendered: std::cell::OnceCell<View>,
+    rendered: std::cell::RefCell<Option<code::Rendered>>,
 }
 
 enum Quote {
@@ -93,25 +143,31 @@ impl Reader {
     }
 
     fn new(title: String, chat: Chat) -> Self {
-        let mut messages: Vec<_> = chat.messages.into_iter().map(Quoted::from).collect();
-        let mut remaining = openrouter::MAX_INPUT;
-        for message in messages.iter_mut().rev().take(2) {
+        Self {
+            browser: None,
+            code: None,
+            page: 0,
+            find: Default::default(),
+            review_page: None,
+            title,
+            messages: chat.messages.into_iter().map(Quoted::from).collect(),
+            omitted: chat.omitted,
+            ticket: Arc::new(()),
+        }
+    }
+
+    // Only on the initial open of a chat or branch. A refresh or limit
+    // change must never add more messages to an existing quote.
+    fn with_recent(mut self, limit: InputLimit) -> Self {
+        let mut remaining = limit.bytes();
+        for message in self.messages.iter_mut().rev().take(2) {
             if message.size() > remaining {
                 break;
             }
             remaining -= message.size();
             message.quote = Quote::Whole;
         }
-        Self {
-            browser: None,
-            page: 0,
-            find: Default::default(),
-            review_page: None,
-            title,
-            messages,
-            omitted: chat.omitted,
-            ticket: Arc::new(()),
-        }
+        self
     }
 
     fn selection(&self) -> (usize, usize) {
@@ -121,8 +177,8 @@ impl Reader {
             .fold((0, 0), |(n, size), m| (n + 1, size + m.size()))
     }
 
-    fn quoted(&self) -> Option<String> {
-        if self.choosing() || !(1..=openrouter::MAX_INPUT).contains(&self.selection().1) {
+    fn quoted(&self, limit: InputLimit) -> Option<String> {
+        if self.choosing() || !(1..=limit.bytes()).contains(&self.selection().1) {
             return None;
         }
         let mut text = String::new();
@@ -179,10 +235,10 @@ pub enum Action {
     Close,
     Stop,
     Edit,
-    Name(String),
-    Address(String),
-    Key(Zeroizing<String>),
-    Save,
+    Name(Arc<()>, String),
+    Address(Arc<()>, String),
+    Key(Arc<()>, Zeroizing<String>),
+    Save(Arc<()>),
     Forget,
     Confirm,
     Back,
@@ -194,6 +250,7 @@ pub enum Action {
     Reload(Arc<()>),
     DecideReload(Arc<()>, bool),
     Branch(Arc<()>, branches::Edit),
+    Code(code::Edit),
     Include(Arc<()>, usize, bool),
     Find(Arc<()>, find::Edit),
     Selection(Arc<()>, selection::Edit),
@@ -222,7 +279,7 @@ fn event(id: TabId, action: Action) -> Message {
 
 impl PageState {
     fn attach_chat(&mut self, ticket: &Arc<()>) {
-        if !self.can_attach() {
+        if self.quote_target().is_none() {
             return;
         }
         let Some(quote) = self
@@ -230,7 +287,7 @@ impl PageState {
             .as_ref()
             .and_then(|panel| panel.reader.as_ref())
             .filter(|reader| Arc::ptr_eq(ticket, &reader.ticket))
-            .and_then(Reader::quoted)
+            .and_then(|reader| reader.quoted(self.input_limit))
         else {
             return;
         };
@@ -258,9 +315,9 @@ impl PageState {
                 self.sync_preference(&profile);
                 if self.server() == Some(&profile.server) {
                     self.status = Some(if let Some(model) = &profile.preferred {
-                        format!("Preferred Open WebUI model · {model}")
+                        format!("Preferred {} model · {model}", profile.server.provider())
                     } else {
-                        "Cleared the preferred Open WebUI model".into()
+                        format!("Cleared the preferred {} model", profile.server.provider())
                     });
                 }
             }
@@ -304,7 +361,8 @@ impl PageState {
                 if let Some(web) = &mut self.web {
                     web.location =
                         Some(refresh::Location::new(key, url, history.version().clone()));
-                    web.reader = Reader::from_history(title, history);
+                    web.reader = Reader::from_history(title, history)
+                        .map(|reader| reader.with_recent(self.input_limit));
                 }
             }
         }
@@ -324,6 +382,18 @@ impl PageState {
                 cancel.store(true, Ordering::Release);
                 self.pending = None;
                 self.status = Some("Stopped waiting for Open WebUI.".into());
+            }
+            return;
+        }
+        if let Action::Code(edit) = action {
+            self.code_action(edit);
+            return;
+        }
+        if let Some(reader) = self.web.as_deref_mut().and_then(|web| web.reader.as_mut())
+            && reader.code.is_some()
+        {
+            if matches!(action, Action::Back | Action::Close) {
+                reader.cancel_code();
             }
             return;
         }
@@ -380,7 +450,7 @@ impl PageState {
             return;
         }
         let choose_provider = matches!(action, Action::ChooseProvider)
-            && self.web_model.is_none()
+            && self.server().is_none_or(|s| s.is_openai())
             && self.show_settings
             && matches!(self.library, library::Panel::Closed);
         if (choose_provider || matches!(action, Action::Start)) && self.web.is_none() && self.loaded
@@ -440,30 +510,19 @@ impl PageState {
             Action::Branch(ticket, edit) => {
                 if let Some(reader) = &mut web.reader {
                     self.review = None;
-                    reader.branch_action(&ticket, edit);
+                    reader.branch_action(&ticket, edit, self.input_limit);
                 }
             }
             _ if web.reader.as_ref().is_some_and(Reader::choosing) => (),
-            Action::Name(value) => {
+            edit @ (Action::Name(..) | Action::Address(..) | Action::Key(..)) => {
                 if let Some(draft) = &mut web.edit {
-                    draft.name = value;
+                    draft.update(edit);
                 }
             }
-            Action::Address(value) => {
-                if let Some(draft) = &mut web.edit
-                    && draft.address != value
-                {
-                    draft.token = Zeroizing::default();
-                    draft.address = value;
-                }
-            }
-            Action::Key(value) => {
-                if let Some(draft) = &mut web.edit {
-                    draft.token = value;
-                }
-            }
-            Action::Save => {
-                let Some(draft) = &web.edit else { return };
+            Action::Save(owner) => {
+                let Some(draft) = web.edit.as_ref().filter(|draft| draft.can_save(&owner)) else {
+                    return;
+                };
                 let (name, address, token) = (
                     draft.name.clone(),
                     draft.address.clone(),
@@ -526,7 +585,7 @@ impl PageState {
                     .reader
                     .as_ref()
                     .filter(|r| Arc::ptr_eq(&ticket, &r.ticket))
-                    .and_then(Reader::quoted)
+                    .and_then(|reader| reader.quoted(self.input_limit))
                 else {
                     return;
                 };
@@ -558,7 +617,7 @@ impl PageState {
                 web.edit = Some(Draft {
                     name: server.name.clone(),
                     address: server.address.clone(),
-                    token: Zeroizing::default(),
+                    ..Default::default()
                 });
                 self.status = None;
             }
@@ -627,6 +686,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn webui_password_and_save_callbacks_belong_to_one_draft_and_address() {
+        let mut edit = Draft {
+            name: "Lab".into(),
+            address: "https://example.org/".into(),
+            ..Default::default()
+        };
+        let ticket = edit.ticket.clone();
+        let old = edit.key_owner.clone();
+        edit.update(Action::Key(old.clone(), Zeroizing::new("original".into())));
+        edit.update(Action::Address(ticket.clone(), edit.address.clone()));
+        assert!(edit.can_save(&old));
+
+        edit.update(Action::Address(ticket.clone(), "https://other.org/".into()));
+        assert!(edit.token.is_empty());
+        edit.update(Action::Key(old.clone(), Zeroizing::new("late".into())));
+        assert!(edit.token.is_empty());
+        let current = edit.key_owner.clone();
+        assert!(!edit.can_save(&current));
+        edit.update(Action::Key(current.clone(), Zeroizing::new("fresh".into())));
+        edit.update(Action::Key(old.clone(), Zeroizing::default()));
+        assert!(!edit.can_save(&old));
+        assert!(edit.can_save(&current));
+
+        let mut reopened = Draft::default();
+        reopened.update(Action::Address(ticket, "https://other.org/".into()));
+        reopened.update(Action::Key(current, Zeroizing::new("previous".into())));
+        assert!(reopened.address.is_empty());
+        assert!(reopened.token.is_empty());
+    }
+
+    #[test]
     fn choosing_the_provider_survives_setup_but_browsing_and_stale_results_cannot_switch() {
         let server: Server = serde_json::from_value(serde_json::json!({
             "name": "Lab", "address": "https://example.org/", "revision": 1
@@ -677,7 +767,8 @@ mod tests {
                 }],
                 omitted: false,
             },
-        );
+        )
+        .with_recent(page.input_limit);
         let ticket = reader.ticket.clone();
         page.web = Some(Box::new(Panel {
             reader: Some(reader),
@@ -704,6 +795,95 @@ mod tests {
     }
 
     #[test]
+    fn initial_checks_and_quote_include_the_role_and_normalized_utf8_at_each_limit() {
+        for limit in InputLimit::CHOICES {
+            let overhead = "Assistant\n\n\n".len();
+            let body = "α".repeat((limit.bytes() - overhead - 2) / 2);
+            let open = |suffix: &str| {
+                Reader::new(
+                    "test".into(),
+                    Chat {
+                        messages: vec![
+                            api::Message {
+                                user: true,
+                                text: "previous".into(),
+                            },
+                            api::Message {
+                                user: false,
+                                text: format!("{body}\r\nx{suffix}"),
+                            },
+                        ],
+                        omitted: false,
+                    },
+                )
+                .with_recent(limit)
+            };
+            let exact = open("");
+            assert_eq!(exact.selection(), (1, limit.bytes()));
+            assert_eq!(exact.quoted(limit).unwrap().len(), limit.bytes());
+            let over = open("!");
+            assert_eq!(over.selection(), (0, 0));
+            assert!(over.quoted(limit).is_none());
+        }
+    }
+
+    #[test]
+    fn changing_limits_keeps_a_reviewed_excerpt_and_never_selects_hidden_messages() {
+        let small = InputLimit::CHOICES[0];
+        let large = InputLimit::CHOICES[3];
+        let mut reader = Reader::new(
+            "test".into(),
+            Chat {
+                messages: vec![
+                    api::Message {
+                        user: true,
+                        text: "private".into(),
+                    },
+                    api::Message {
+                        user: false,
+                        text: format!("{}\n1\n2\nneedle", "α".repeat(openrouter::MAX_INPUT / 2)),
+                    },
+                ],
+                omitted: false,
+            },
+        )
+        .with_recent(small);
+        assert_eq!(reader.selection().0, 0);
+        reader.find_message(find::Edit::Text("needle".into()));
+        let hit = reader.find.current().unwrap();
+        reader.find_message(find::Edit::Quote(reader.find.revision.clone(), hit));
+        let excerpt = reader.quoted(small).unwrap();
+        assert!(excerpt.contains("needle") && !excerpt.contains("private"));
+        let mut panel = Panel {
+            reader: Some(reader),
+            ..Default::default()
+        };
+        panel.changed_limit();
+        let reader = panel.reader.as_mut().unwrap();
+        assert_eq!(reader.quoted(large).unwrap(), excerpt);
+        reader.review_checked(&reader.ticket.clone(), selection::Edit::Whole(1));
+        assert!(reader.quoted(small).is_none());
+        assert!(reader.quoted(InputLimit::default()).is_none());
+        let ticket = reader.ticket.clone();
+        let mut page = PageState::default();
+        page.task = Some(Task::Viewport);
+        page.evidence = "pane".into();
+        page.web = Some(Box::new(panel));
+        page.attach_chat(&ticket);
+        assert!(page.attachment.is_none());
+        page.input_limit = large;
+        let web = page.web.as_mut().unwrap();
+        web.changed_limit();
+        let current = web.reader.as_ref().unwrap().ticket.clone();
+        page.attach_chat(&ticket);
+        assert!(page.attachment.is_none());
+        page.attach_chat(&current);
+        let actual = page.attachment.as_deref().unwrap();
+        assert!(actual.len() > openrouter::MAX_INPUT && actual.contains("needle"));
+        assert!(!actual.contains("private"));
+    }
+
+    #[test]
     fn selections_across_pages_are_quoted_in_order_with_a_byte_limit() {
         let messages = (0..14)
             .map(|i| api::Message {
@@ -717,13 +897,14 @@ mod tests {
                 messages,
                 omitted: false,
             },
-        );
+        )
+        .with_recent(InputLimit::default());
         assert_eq!(reader.visible(), 2..14);
         assert_eq!(reader.selection().0, 2);
         reader.page = 1;
         assert_eq!(reader.visible(), 0..2);
         reader.messages[0].quote = Quote::Whole;
-        let quoted = reader.quoted().unwrap();
+        let quoted = reader.quoted(InputLimit::default()).unwrap();
         assert_eq!(
             quoted,
             "User\nentry-0\n\nUser\nentry-12\n\nAssistant\nentry-13\n\n"
@@ -731,10 +912,10 @@ mod tests {
         assert_eq!(reader.selection(), (3, quoted.len()));
         reader.messages[1].text = "α".repeat(openrouter::MAX_INPUT / 2);
         reader.messages[1].quote = Quote::Whole;
-        assert!(reader.quoted().is_none());
+        assert!(reader.quoted(InputLimit::default()).is_none());
         for item in &mut reader.messages {
             item.quote = Quote::Omit;
         }
-        assert!(reader.quoted().is_none());
+        assert!(reader.quoted(InputLimit::default()).is_none());
     }
 }

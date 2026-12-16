@@ -1,4 +1,5 @@
 //! A single, cancellable SSH authentication attempt owned by its connection form.
+use super::profile_dotfiles::account::{CheckedAccount, Home, Section};
 use super::*;
 use std::sync::{Mutex, mpsc::SyncSender};
 use tokio::sync::{mpsc, oneshot};
@@ -9,6 +10,9 @@ use w11term::ssh::{ConnectionProgress, ConnectionStep, Event, VerifiedSshRoute};
 pub struct Verified {
     pub(super) route: Arc<VerifiedSshRoute>,
     pub(super) timings: String,
+    // Only the account check explicitly requests SFTP. This follows the
+    // verified login's lifetime and is never written to profile storage.
+    pub(super) sftp_home: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -227,13 +231,13 @@ impl State {
         )
     }
 
-    pub(super) fn finish(&mut self, token: &Arc<()>, result: Outcome) {
+    pub(super) fn finish(&mut self, token: &Arc<()>, result: Outcome) -> bool {
         if !self
             .running
             .as_ref()
             .is_some_and(|test| Arc::ptr_eq(&test.token, token))
         {
-            return;
+            return false;
         }
         self.running = None;
         self.expanded = false;
@@ -241,13 +245,14 @@ impl State {
             failed.message.insert_str(0, "Connection test failed. ");
             failed
         }));
+        true
     }
 }
 
 impl Page {
     pub(super) fn connection_test(&self) -> Option<&State> {
         match self {
-            Self::NewProfile(draft) => Some(&draft.test),
+            Self::NewProfile(draft) if !draft.one_time_setup() => Some(&draft.test),
             Self::QuickConnect(draft) => Some(&draft.test),
             _ => None,
         }
@@ -255,7 +260,7 @@ impl Page {
 
     pub(super) fn connection_test_mut(&mut self) -> Option<&mut State> {
         match self {
-            Self::NewProfile(draft) => Some(&mut draft.test),
+            Self::NewProfile(draft) if !draft.one_time_setup() => Some(&mut draft.test),
             Self::QuickConnect(draft) => Some(&mut draft.test),
             _ => None,
         }
@@ -263,7 +268,7 @@ impl Page {
 
     pub(super) fn can_test_connection(&self) -> bool {
         match self {
-            Self::NewProfile(draft) => draft.save_blocker().is_none(),
+            Self::NewProfile(draft) => !draft.one_time_setup() && draft.save_blocker().is_none(),
             Self::QuickConnect(draft) => draft.can_submit(),
             _ => false,
         }
@@ -287,6 +292,34 @@ impl ProfileDraft {
 
 impl TerminalApp {
     pub(super) fn start_profile_test(&mut self, id: TabId, context: &ComponentContext<Self>) {
+        self.run_profile_test(id, None, context);
+    }
+
+    pub(super) fn check_sync_account(
+        &mut self,
+        id: TabId,
+        section: Section,
+        home: Home,
+        context: &ComponentContext<Self>,
+    ) {
+        let Some(Page::NewProfile(draft)) = self.tabs.get(id).map(|tab| &tab.page) else {
+            return;
+        };
+        if self
+            .dotfile_account(draft)
+            .is_some_and(|account| account.connected())
+        {
+            return;
+        }
+        self.run_profile_test(id, Some((section, home)), context);
+    }
+
+    fn run_profile_test(
+        &mut self,
+        id: TabId,
+        section: Option<(Section, Home)>,
+        context: &ComponentContext<Self>,
+    ) {
         if self.tabs.active_id() != Some(id)
             || self.identity_picker.is_some()
             || !self.can_open_window_dialog()
@@ -299,6 +332,17 @@ impl TerminalApp {
             .filter(|tab| tab.page.can_test_connection())
         else {
             return;
+        };
+        let requested = if let Some((section, home)) = section {
+            let Page::NewProfile(draft) = &mut tab.page else {
+                return;
+            };
+            let Some(fingerprint) = section.begin_check(draft, &home) else {
+                return;
+            };
+            Some((section, fingerprint, home))
+        } else {
+            None
         };
         let (state, options) = match &mut tab.page {
             Page::NewProfile(draft) => {
@@ -336,6 +380,7 @@ impl TerminalApp {
             id,
             token.clone(),
             Err("The window is busy. Try again.".into()),
+            None,
         );
         context.spawn_background_with_rejection(move |_| {
             let mut steps = Vec::new();
@@ -345,7 +390,23 @@ impl TerminalApp {
                 .map_err(anyhow::Error::from)
                 .and_then(|runtime| runtime.block_on(async {
                     let (events, mut updates) = mpsc::channel(1);
-                    let login = w11term::ssh::test_connection_route(options, prompts.clone(), Some(&events));
+                    let login = async {
+                        if let Some((section, fingerprint, home)) = requested {
+                            let (route, home) = match home {
+                                Home::Lookup(()) => {
+                                    let (route, home) = w11term::ssh::test_connection_home(options, prompts.clone(), Some(&events)).await?;
+                                    (route, Home::Lookup(home.map_err(|e| format!("{e:#}"))))
+                                }
+                                Home::Manual(path) => {
+                                    let route = w11term::ssh::test_connection_route(options, prompts.clone(), Some(&events)).await?;
+                                    (route, Home::Manual(path))
+                                }
+                            };
+                            Ok((route, Some(CheckedAccount { section, fingerprint, home })))
+                        } else {
+                            w11term::ssh::test_connection_route(options, prompts.clone(), Some(&events)).await.map(|route| (route, None))
+                        }
+                    };
                     tokio::pin!(login);
                     loop {
                         tokio::select! {
@@ -374,15 +435,16 @@ impl TerminalApp {
                         }
                     }
                 }));
-            let result = match result {
-                Ok((Ok(route), finished)) => Ok(Verified {
+            let (result, checked) = match result {
+                Ok((Ok((route, checked)), finished)) => (Ok(Verified {
                     route,
                     timings: setup_times(&steps, finished),
-                }),
-                Ok((Err(error), finished)) => Err(failure(error, &steps, finished)),
-                Err(error) => Err(Failed { message: format!("{error:#}"), timings: None }),
+                    sftp_home: None,
+                }), checked),
+                Ok((Err(error), finished)) => (Err(failure(error, &steps, finished)), None),
+                Err(error) => (Err(Failed { message: format!("{error:#}"), timings: None }), None),
             };
-            Message::TestFinished(id, token, result)
+            Message::TestFinished(id, token, result, checked)
         }, rejected);
     }
 }
@@ -556,6 +618,7 @@ mod tests {
         });
         let route = Verified {
             route,
+            sftp_home: None,
             timings: "SSH setup".into(),
         };
         draft.test.finish(&old_token, Ok(route.clone()));

@@ -54,6 +54,34 @@ fn finds_bundled_platform_and_common_manuals_offline() {
 }
 
 #[test]
+fn powershell_pipeline_help_is_offline_and_respects_private_pages() {
+    let data = tempfile::tempdir().unwrap();
+    let report = json(&run(data.path(), &["Get-Process"]));
+    let page = &report["matches"][0];
+    assert_eq!(page["source"], "built-in");
+    assert_eq!(page["platform"], "windows");
+    assert_eq!(page["title"], "Get-Process");
+    assert!(
+        page["examples"][1]["command"]
+            .as_str()
+            .unwrap()
+            .contains("Sort-Object WorkingSet64")
+    );
+    assert!(
+        page["related"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!("Select-Object"))
+    );
+    assert!(!data.path().join("command-reference").exists());
+
+    write_page(data.path(), "windows", "get-process", "# Our process guide");
+    let report = json(&run(data.path(), &["Get-Process"]));
+    assert_eq!(report["matches"][0]["source"], "private");
+    assert_eq!(report["matches"][0]["title"], "Our process guide");
+}
+
+#[test]
 fn loads_private_overrides_and_searches_their_tasks() {
     let data = tempfile::tempdir().unwrap();
     for (platform, title) in [

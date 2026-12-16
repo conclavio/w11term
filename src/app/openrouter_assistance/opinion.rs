@@ -23,10 +23,19 @@ fn event(id: TabId, action: Action) -> Message {
     message(super::Action::Opinion(id, action))
 }
 
-fn response_label(reply: &Reply) -> String {
+pub(super) fn response_label(reply: &Reply) -> String {
+    if reply.usage.as_ref().is_some_and(|usage| {
+        usage.provider == Some(openrouter::ledger::Provider::OpenAI) && usage.returned_model_differs
+    }) && let Some(model) = &reply.model
+    {
+        return format!(
+            "Requested {} · OpenAI returned a different model ID",
+            approval_text_preview(model, 96)
+        );
+    }
     reply.model.as_deref().map_or_else(
         || "Model response".into(),
-        |model| format!("Response from {}", display_safe(model)),
+        |model| format!("Response from {}", approval_text_preview(model, 96)),
     )
 }
 
@@ -123,18 +132,23 @@ impl PageState {
             Action::Review(ticket) if Arc::ptr_eq(&ticket, &panel.ticket) => {
                 let mut preferences = self.prefs.clone();
                 preferences.model.clone_from(&panel.model);
-                let review = Review::prepare_via(
+                let review = Review::prepare_with_limit(
                     self.task.unwrap_or(Task::Draft),
                     preferences,
                     self.evidence.replace("\r\n", "\n").replace('\r', "\n"),
                     server,
+                    self.input_limit,
                 )
-                .and_then(|r| r.second_opinion(self.turns.iter().map(Turn::parts)));
+                .and_then(|r| {
+                    r.with_reply_limit(self.reply_limit)
+                        .second_opinion(self.turns.iter().map(Turn::parts))
+                });
                 self.review = None;
                 panel.approval = None;
                 match review {
                     Ok(checked) => {
                         self.status = None;
+                        self.addresses = redaction::Notice::scan(&checked, true);
                         self.review = Some(checked);
                         panel.approval = Some(Arc::new(()));
                     }
@@ -159,6 +173,11 @@ impl PageState {
 }
 
 impl Panel {
+    pub(super) fn reset_approval(&mut self) {
+        self.ticket = Arc::new(());
+        self.approval = None;
+    }
+
     pub(super) fn receive(&mut self, reply: Reply) {
         self.second = Some(reply);
     }
@@ -207,7 +226,9 @@ impl Panel {
                     .automation_name("Second opinion model ID")
                     .is_enabled(idle)
                     .text(&self.model)
-                    .placeholder_text(if page.web_model.is_some() {
+                    .placeholder_text(if page.is_direct() {
+                        "OpenAI model ID"
+                    } else if page.web_model.is_some() {
                         "Open WebUI model ID"
                     } else {
                         "provider/model"
@@ -218,9 +239,16 @@ impl Panel {
             ),
         ];
         if let Some(server) = page.server() {
-            fields.push(line("provider", format!("Open WebUI · {}", server.address)));
+            fields.push(line(
+                "provider",
+                format!("{} · {}", server.provider(), server.address),
+            ));
         }
         page.catalog_fields(id, ctx, &mut fields);
+        fields.push(KeyedView::new(
+            "reply-limit",
+            page.reply_limit_control(id, ctx, idle),
+        ));
         fields.push(KeyedView::new(
             "actions",
             StackPanel::new()
@@ -290,6 +318,7 @@ impl Panel {
                             .text(heading)
                             .text_wrapping(TextWrapping::Wrap)
                             .font_weight(FontWeight::SEMI_BOLD),
+                        billing::usage_view(answer),
                     )),
                     ScrollViewer::new().grid_row(1).content(
                         Border::new()
@@ -304,6 +333,9 @@ impl Panel {
             .children((
                 StackPanel::new().spacing(6.0).children((
                     TextBlock::new().text("Compare answers").font_size(22.0),
+                    billing::opinion_usage(original, second).map_or_else(View::empty, |text| {
+                        TextBlock::new().text(text).text_wrapping(TextWrapping::Wrap).into()
+                    }),
                     TextBlock::new().text("Continue with either answer. The other stays in Recent analyses. Your draft and model settings are preserved.").text_wrapping(TextWrapping::Wrap),
                 )),
                 Grid::new().grid_row(1).column_spacing(16.0)
@@ -326,6 +358,43 @@ mod tests {
         }
     }
 
+    #[test]
+    fn different_returned_model_explains_which_id_was_priced() {
+        let mut answer = reply("sample");
+        answer.model = Some("OpenAI · gpt-4.1".into());
+        answer.usage = Some(openrouter::Usage {
+            provider: Some(openrouter::ledger::Provider::OpenAI),
+            returned_model_differs: true,
+            cost_usd_nanos: Some(1000),
+            ..Default::default()
+        });
+        assert_eq!(
+            response_label(&answer),
+            "Requested OpenAI · gpt-4.1 · OpenAI returned a different model ID"
+        );
+        assert!(billing::price(&answer).contains("returned model"));
+        let usage = answer.usage.as_mut().unwrap();
+        usage.cost_usd_nanos = None;
+        usage.estimate_issue = Some(openrouter::EstimateIssue::UnknownRate);
+        assert!(billing::price(&answer).contains("returned model"));
+        answer.usage.as_mut().unwrap().provider = Some(openrouter::ledger::Provider::Compatible);
+        assert!(!response_label(&answer).contains("different"));
+        assert!(!billing::price(&answer).contains("returned model"));
+    }
+
+    #[test]
+    fn model_headings_bound_and_escape_reported_labels() {
+        let mut answer = reply("answer");
+        assert_eq!(response_label(&answer), "Model response");
+        answer.model = Some("model\u{200b}name".into());
+        assert_eq!(response_label(&answer), r"Response from model\u{200b}name");
+        answer.model = Some("雪".repeat(120));
+        assert_eq!(
+            response_label(&answer),
+            format!("Response from {}…", "雪".repeat(95))
+        );
+    }
+
     fn page() -> PageState {
         let mut page = PageState::default();
         page.saved_key = true;
@@ -346,6 +415,69 @@ mod tests {
             formatted: Default::default(),
         });
         page
+    }
+
+    #[test]
+    fn masking_a_second_opinion_reissues_approval_and_leaves_the_unsent_draft_behind() {
+        let mut page = page();
+        page.evidence = "host 192.0.2.1".into();
+        page.turns[0].question = "why 192.0.2.1?".into();
+        page.turns[0].reply.text = "private answer 192.0.2.1 ip-1".into();
+        page.opinion_action(Action::Open(0, 1));
+        let ticket = page.opinion.as_ref().unwrap().ticket.clone();
+        page.opinion_action(Action::Model(ticket.clone(), "test/second".into()));
+        page.opinion_action(Action::Review(ticket.clone()));
+        let stale_send = page.opinion.as_ref().unwrap().approval.clone().unwrap();
+        let review = page.review.as_ref().unwrap().ticket();
+        page.mask_conversation(&review);
+        let masked = page.opinion.as_ref().unwrap();
+        assert_eq!(masked.model, "test/second");
+        assert!(masked.approval.is_none() && page.review.is_none());
+        assert!(page.question.is_empty() && page.attachment.is_none());
+        assert_eq!(page.turns[0].reply.text, "private answer ip-2 ip-1");
+        let new = masked.ticket.clone();
+        page.opinion_action(Action::Review(ticket));
+        assert!(page.review.is_none());
+        page.opinion_action(Action::Review(new));
+        assert!(!page.opinion_action(Action::Send(stale_send)));
+        let messages = page
+            .review
+            .as_ref()
+            .unwrap()
+            .conversation_messages()
+            .collect::<Vec<_>>();
+        assert_eq!(messages, [("user", "host ip-2"), ("user", "why ip-2?")]);
+        assert_eq!(page.prefs.model, "test/original");
+        page.resume(page.sequence);
+        assert!(page.opinion.is_none() && page.review.is_none());
+        assert_eq!(page.question, "unsent question");
+        assert_eq!(page.draft_text(), "unsent capture");
+        assert_eq!(page.command.as_ref().unwrap().omitted(), "unsent command");
+        assert_eq!(page.turns[0].reply.text, "private answer 192.0.2.1 ip-1");
+    }
+
+    #[test]
+    fn changing_the_reply_limit_retires_approval_but_keeps_the_second_opinion_draft() {
+        let mut page = page();
+        page.opinion_action(Action::Open(0, 1));
+        let ticket = page.opinion.as_ref().unwrap().ticket.clone();
+        page.opinion_action(Action::Model(ticket.clone(), "test/second".into()));
+        page.opinion_action(Action::Review(ticket.clone()));
+        let old = page.opinion.as_ref().unwrap().approval.clone().unwrap();
+        page.change_reply_limit(openrouter::ReplyLimit::CHOICES[1]);
+        assert!(page.review.is_none());
+        assert!(page.opinion.as_ref().unwrap().approval.is_none());
+        page.opinion_action(Action::Review(ticket));
+        assert!(page.review.is_none());
+        let fresh = page.opinion.as_ref().unwrap().ticket.clone();
+        page.opinion_action(Action::Review(fresh));
+        let review = page.review.as_ref().unwrap();
+        assert_eq!(review.model(), "test/second");
+        assert_eq!(review.reply_limit(), openrouter::ReplyLimit::CHOICES[1]);
+        assert_eq!(review.conversation_preview(), "You\nasked");
+        assert!(!page.opinion_action(Action::Send(old)));
+        assert_eq!(page.question, "unsent question");
+        assert_eq!(page.draft_text(), "unsent capture");
     }
 
     #[test]

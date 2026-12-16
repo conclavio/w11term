@@ -2142,6 +2142,10 @@ pub enum AcceleratorKey {
     Add,
     Decimal,
     Enter,
+    F,
+    G,
+    F3,
+    Escape,
 }
 
 /// Modifier keys for a keyboard accelerator.
@@ -2150,6 +2154,7 @@ pub enum AcceleratorModifiers {
     #[default]
     None,
     Control,
+    Shift,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]

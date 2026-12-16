@@ -212,10 +212,11 @@ impl TerminalApp {
                 }
                 return;
             }
+            Action::Import | Action::ImportFile(_) if page.editor.is_some() => return,
             Action::Import => (Transfer::Import(profiles), None),
             Action::ImportFile(path) => (Transfer::Import(profiles), Some(path)),
             Action::Export => {
-                let Some(file) = page.editor.as_ref().and_then(manage::Editor::export_file) else {
+                let Some(file) = page.editor.as_ref().and_then(manage::Panel::export_file) else {
                     return;
                 };
                 (Transfer::Export(file), None)
@@ -224,7 +225,7 @@ impl TerminalApp {
                 let Some((name, identity)) = page
                     .editor
                     .as_ref()
-                    .and_then(manage::Editor::saved_workspace)
+                    .and_then(manage::Panel::saved_workspace)
                 else {
                     return;
                 };

@@ -90,8 +90,10 @@ function Close-FixtureApp([Diagnostics.Process]$Process) {
         try {
             $Process.Kill()
         } catch {
-            # Windows can reject termination after the child has already exited.
-            if (!$Process.WaitForExit(1000)) { throw }
+            # Windows can reject termination while the child is already
+            # exiting. Give its handle the same deadline as a successful Kill.
+            if ($Process.WaitForExit(5000)) { return }
+            throw
         }
         if (!$Process.WaitForExit(5000)) {
             throw "Fixture process $($Process.Id) did not exit after termination"
@@ -179,36 +181,47 @@ function Find-OwnedDialog([string]$Title) {
     if ($hwnd -ne [IntPtr]::Zero) { return $hwnd }
 }
 function Open-SharedFolderPicker([string]$IdentityLabel) {
-    $add = 'Add folder' + [char]0x2026
+    Open-VerifiedPicker ('Add folder' + [char]0x2026) 'Choose a folder to share' {
+        Find-Element $IdentityLabel
+    }
+}
+function Open-VerifiedPicker([string]$TriggerName, [string]$PickerTitle, [scriptblock]$Ready, [switch]$Visible) {
     $button = [System.Windows.Automation.ControlType]::Button
-    $timer = [Diagnostics.Stopwatch]::new()
-    $state = @{ pending = $false; attempts = 0 }
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    $state = @{ nextProbe = 0; attempts = 0; last = 'waiting for trigger' }
     try {
-        Wait-Until 'owned folder picker for the verified SSH profile' {
-            $dialog = Find-OwnedDialog 'Choose a folder to share'
+        Wait-Until "owned picker '$PickerTitle' from '$TriggerName'" {
+            $dialog = Find-OwnedDialog $PickerTitle
             if ($dialog) { return $dialog }
-            if ($state.pending -or $state.attempts -ge 3) { return }
+            # During shell startup, poll Win32 for the owned dialog before
+            # querying the modal owner via UI Automation again.
+            if ($timer.ElapsedMilliseconds -lt $state.nextProbe -or $state.attempts -ge 3) { return }
             try {
-                if (!(Find-Element $IdentityLabel)) { return }
-                $item = Find-Element $add $button
-                if (!$item) { return }
-                # A disabled Add button means the picker request was accepted.
-                # Only reissue an invocation lost during the WinUI tab transition.
+                $item = Find-Element $TriggerName $button -Visible:$Visible
+                if (!$item) { $state.last = 'trigger unavailable'; return }
+                # A disabled control is a snapshot. Recheck it after a pause,
+                # never invoke while busy and require fresh target readiness.
                 if (!$item.Current.IsEnabled) {
-                    if ($timer.IsRunning) { $state.pending = $true }
+                    $state.last = 'trigger disabled'
+                    $state.nextProbe = $timer.ElapsedMilliseconds + 500
                     return
                 }
-                if ($timer.IsRunning -and $timer.ElapsedMilliseconds -lt 500) { return }
-                $timer.Restart()
+                if (!(& $Ready)) { $state.last = 'target not ready'; return }
+                $dialog = Find-OwnedDialog $PickerTitle
+                if ($dialog) { return $dialog }
+                if (!$item.Current.IsEnabled) { return }
+                $state.nextProbe = $timer.ElapsedMilliseconds + 1500
                 $state.attempts++
+                $state.last = 'invoked'
                 Invoke-Button $item
             } catch {
                 if (!(Test-RetiredNativeProvider $_)) { throw }
+                $state.last = 'trigger retired'
             }
-        }
+        } -TimeoutSeconds 30
     } catch {
         $windows = [FixtureDialog]::DescribeWindows($app.Id)
-        throw "$_ Owner $window. Attempts $($state.attempts). Pending $($state.pending). Windows $windows"
+        throw "$_ Owner $window. Attempts $($state.attempts). Last probe $($state.last). Windows $windows"
     }
 }
 function Wait-OwnedDialog([string]$Title) {
@@ -338,6 +351,18 @@ function Open-ComparisonAfterDialog([int]$WindowId, [string]$Path) {
         [pscustomobject]@{ ExitCode = $LASTEXITCODE; Reply = $reply }
     }
 }
+function Get-PaneSplitCost([long]$Pane) {
+    $g = Control @('inspect','--pane',"$Pane")
+    if ($g.pixel_width -gt 0 -and $g.pixel_height -gt 0 -and $g.dpi -gt 0) {
+        # Every extra pane needs two 12 DIP margins, two 1 DIP borders and a
+        # 6 DIP divider. Each extra row also has its own 26 DIP status line.
+        $scale = $g.dpi / 96.0
+        return [pscustomobject]@{
+            Columns = 32 * $scale * $g.cols / $g.pixel_width
+            Rows = 58 * $scale * $g.rows / $g.pixel_height
+        }
+    }
+}
 function Get-PaneCellHeight([int]$Pane) {
     $geometry = Control @('inspect','--pane',"$Pane")
     if ($geometry.dpi -gt 0 -and $geometry.rows -gt 0 -and $geometry.pixel_height -gt 0) {
@@ -355,6 +380,30 @@ function Copy-ModeOpen {
     }
     return $false
 }
+function Find-CaptureClock([int]$Limit) {
+    $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+    $id = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'w11term-capture-elapsed')
+    $item = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $id)
+    if ($item -and !$item.Current.IsOffscreen -and $item.Current.Name -match "^Elapsed \d+:\d\d . Capture limit $Limit s$") {
+        return $item.Current.Name
+    }
+}
+
+function Find-VisibleProgressBar([string]$Name) {
+    # WinUI's ProgressBarAutomationPeer prefixes the name with localized
+    # status text while the bar is indeterminate.
+    $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+    $bars = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+        [System.Windows.Automation.ControlType]::ProgressBar)
+    foreach ($bar in $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $bars)) {
+        $info = $bar.Current
+        if (!$info.IsOffscreen -and $info.BoundingRectangle.Width -gt 0 -and $info.BoundingRectangle.Height -gt 0 -and
+            $info.Name.EndsWith($Name, [StringComparison]::Ordinal)) { return $bar }
+    }
+}
+
 function Find-Element([string]$Name, [System.Windows.Automation.ControlType]$Type, [switch]$Visible) {
     $condition = [System.Windows.Automation.PropertyCondition]::new(
         [System.Windows.Automation.AutomationElement]::NameProperty, $Name)
@@ -388,14 +437,14 @@ function Expand-TabCategory([string]$Name) {
     $category = Wait-Until "'$Name' tab menu category" { Find-Element $Name ([System.Windows.Automation.ControlType]::MenuItem) }
     $category.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
 }
-function Invoke-TabMenuAction([string]$Name, [string]$Submenu) {
+function Invoke-TabMenuAction([string]$Name, [string[]]$Submenu = @()) {
     Invoke-NativeFlyoutAction 'Tab menu' $Name 'Settings' -Submenu $Submenu -VisibleItem:([bool]$Submenu)
 }
-function Invoke-NativeFlyoutAction([string]$TriggerName, [string]$Name, [string]$Anchor, [string]$Submenu, [switch]$VisibleItem) {
+function Invoke-NativeFlyoutAction([string]$TriggerName, [string]$Name, [string]$Anchor, [string[]]$Submenu = @(), [switch]$VisibleItem) {
     $button = [System.Windows.Automation.ControlType]::Button
     $menu = [System.Windows.Automation.ControlType]::MenuItem
     $lastInvoke = [Diagnostics.Stopwatch]::new()
-    $path = if ($Submenu) { "$TriggerName > $Submenu" } else { $TriggerName }
+    $path = (@($TriggerName) + $Submenu) -join ' > '
     $probe = {
         try {
             # WinUI may scroll the root menu at high DPI. A direct item can
@@ -405,11 +454,16 @@ function Invoke-NativeFlyoutAction([string]$TriggerName, [string]$Name, [string]
                 if ($item.Current.IsEnabled) { return $item }
                 return
             }
-            $category = if ($Submenu) { Find-Element $Submenu $menu -Visible }
-            if ($category) {
+            # A submenu can outlive its parent during the close animation.
+            # Reacquire the deepest visible ancestor on every poll.
+            for ($level = $Submenu.Count - 1; $level -ge 0; $level--) {
+                $category = Find-Element $Submenu[$level] $menu -Visible
+                if (!$category) { continue }
                 $expand = $category.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern)
                 if ($expand.Current.ExpandCollapseState -eq 'Collapsed') { $expand.Expand() }
-            } elseif (!(Find-Element $Anchor $menu -Visible) -and
+                return
+            }
+            if (!(Find-Element $Anchor $menu -Visible) -and
                 (!$lastInvoke.IsRunning -or $lastInvoke.ElapsedMilliseconds -ge 500)) {
                 # WinUI can report the old menu hidden before its close animation releases the trigger.
                 $trigger = Find-Element $TriggerName $button -Visible
@@ -433,8 +487,10 @@ function Invoke-NativeFlyoutAction([string]$TriggerName, [string]$Name, [string]
     # second terminal or deliver the same input twice.
     Invoke-Button $action
     $null = Wait-Until "the $path flyout closes after '$Name'" {
-        !(Find-Element $Name $menu -Visible) -and (!$Submenu -or !(Find-Element $Submenu $menu -Visible)) -and
-            !(Find-Element $Anchor $menu -Visible)
+        foreach ($entry in @($Name, $Anchor) + $Submenu) {
+            if (Find-Element $entry $menu -Visible) { return $false }
+        }
+        return $true
     }
 }
 function Get-NativeMenuAction([string]$TriggerName, [string]$Name, [string]$Submenu, [switch]$AllowDisabled, [scriptblock]$Reveal, [switch]$VisibleItem) {
@@ -464,6 +520,24 @@ function Get-NativeMenuAction([string]$TriggerName, [string]$Name, [string]$Subm
         $trigger = Find-Element $TriggerName $button
         throw "$_ Item=$($item.Current.Name) Enabled=$($item.Current.IsEnabled) Offscreen=$($item.Current.IsOffscreen) Bounds=$($item.Current.BoundingRectangle) Submenu=$($category.Current.Name) Menu trigger enabled=$($trigger.Current.IsEnabled)"
     }
+}
+function Get-NativePaneAction([string]$Group, [string]$Name) {
+    $category = Get-NativeMenuAction 'Tab menu' $Group -Submenu 'Panes'
+    $category.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+    Wait-Until "'$Name' in Panes > $Group" {
+        $item = Find-Element $Name ([System.Windows.Automation.ControlType]::MenuItem)
+        if ($item -and $item.Current.IsEnabled) { $item }
+    }
+}
+function Get-PaneLayoutAction([string]$Name) {
+    $kind = [System.Windows.Automation.ControlType]::Button
+    if (Find-Element 'Pane layout' $kind -Visible) {
+        return Get-NativeMenuAction 'Pane layout' $Name
+    }
+    if (Find-Element 'Terminal tools' $kind -Visible) {
+        return Get-NativeMenuAction 'Terminal tools' $Name -Submenu 'Pane layout'
+    }
+    Get-NativePaneAction 'Pane layout' $Name
 }
 function Get-SftpFolderAction([string]$Name, [switch]$Comparison, [switch]$AllowDisabled) {
     $submenu = if ($Comparison) { 'Compare folders' }

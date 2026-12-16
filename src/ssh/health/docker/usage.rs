@@ -1,5 +1,6 @@
 use super::{
-    Container, ContainerId, DEADLINE, Target, disk_usage::size_order, valid_compose_project,
+    Container, ContainerFilter, ContainerId, DEADLINE, Target, disk_usage::size_order,
+    valid_compose_project,
 };
 use crate::ssh::health::{
     HISTORY_INTERVAL,
@@ -331,13 +332,9 @@ impl Target {
             }),
             "A Docker Compose service requires a project and a service name"
         );
-        let terms: Vec<_> = scope
-            .filter
-            .split_whitespace()
-            .map(str::to_lowercase)
-            .collect();
+        let filter = ContainerFilter::new(&scope.filter);
         let mut rows = self.containers().await?;
-        rows.retain(|container| matches_scope(container, scope, &terms));
+        rows.retain(|container| matches_scope(container, scope, &filter));
         ensure!(
             !rows.is_empty(),
             "No Docker containers match the requested scope"
@@ -366,7 +363,7 @@ impl Target {
     }
 }
 
-fn matches_scope(container: &Container, scope: &Scope, terms: &[String]) -> bool {
+fn matches_scope(container: &Container, scope: &Scope, filter: &ContainerFilter<'_>) -> bool {
     let compose = container.compose.as_ref();
     let member_matches = scope.compose_project.as_ref().is_none_or(|project| {
         compose.is_some_and(|member| {
@@ -376,20 +373,7 @@ fn matches_scope(container: &Container, scope: &Scope, terms: &[String]) -> bool
                 })
         })
     });
-    member_matches
-        && (terms.is_empty() || {
-            let (status, description) = container.inventory_labels();
-            let haystack = [
-                container.name.as_str(),
-                container.id.full(),
-                &status,
-                &description,
-                compose.map_or("", |member| member.project.as_str()),
-            ]
-            .join(" ")
-            .to_lowercase();
-            terms.iter().all(|term| haystack.contains(term))
-        })
+    member_matches && filter.matches_container(container)
 }
 
 fn command(ids: &[ContainerId]) -> String {
@@ -469,12 +453,17 @@ mod tests {
         record["Names"] = json!("gateway-task");
         record["ComposeOneOff"] = json!("True");
         let rows = super::super::parse(format!("{first}\n{record}").as_bytes())?;
-        let terms = ["nginx", "443/tcp"].map(str::to_owned);
+        let terms = ContainerFilter::new("nginx 443/tcp");
         let mut scope = Scope {
             compose_project: Some("edge".into()),
             ..Scope::default()
         };
         assert!(rows.iter().all(|row| matches_scope(row, &scope, &terms)));
+        let exact = ContainerFilter::new(
+            "id:AA name:gateway-1 state:running health:none attention:false edge",
+        );
+        assert!(matches_scope(&rows[0], &scope, &exact));
+        assert!(!matches_scope(&rows[1], &scope, &exact));
         scope.compose_service = Some("gateway".into());
         let matches: Vec<_> = rows
             .iter()
@@ -482,7 +471,16 @@ mod tests {
             .map(|row| row.name.as_str())
             .collect();
         assert_eq!(matches, ["gateway-1"]);
-        assert!(!matches_scope(&rows[0], &scope, &["alpine".into()]));
+        assert!(!matches_scope(
+            &rows[0],
+            &scope,
+            &ContainerFilter::new("alpine")
+        ));
+        assert!(!matches_scope(
+            &rows[1],
+            &scope,
+            &ContainerFilter::new("name:gateway-task")
+        ));
         Ok(())
     }
 

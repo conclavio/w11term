@@ -45,6 +45,12 @@ try {
     Set-MaskedKey
     Click 'Save OpenRouter key'
     $null = Wait-Until 'saved provider key' { Find-Element 'OpenRouter API key saved' }
+    Click 'Usage on this device'
+    Click 'Set monthly reminder'
+    Set-Field 'Monthly budget in USD' '0.13'
+    Click 'Save reminder'
+    $null = Wait-Until 'budget saved for second opinion review' { Find-Element 'Edit monthly reminder' $button }
+    Click 'Hide usage'
     Set-Field 'OpenRouter model ID' 'fixture/model'
     Set-Field $preview 'unrelated-evidence'
     Click 'Review OpenRouter request'
@@ -379,7 +385,30 @@ try {
     Click $history
     Click 'Browse chats'
     Click 'Open chat Unrelated history'
-    $null = Wait-Until 'the second chat opens on its server-selected path' { Find-Element 'Unquoted active reply' }
+    Set-Field $find 'Unquoted active reply'
+    $position = 'Match 1 of 1' + $dot + 'Message 2 of 2'
+    $null = Wait-Until 'the server-selected reply offers independent code actions' {
+        (Find-Element $position) -and (Find-Element 'Copy code' $button) -and (Find-Element 'Quote this block' $button)
+    }
+    (Wait-CheckBox 'Include chat message 2' On).Toggle()
+    $null = Wait-CheckBox 'Include chat message 2' Off
+    Click 'Quote this block'
+    $null = Wait-Until 'only the code is offered, independent of checked chat messages' {
+        (Find-Element ('Quote block 1' + $dot + 'Message 2')) -and (Find-Element 'block-only-note') -and
+            (Find-Element 'Draft with this block' $button) -and (Find-Element 'Attach to follow-up' $button) -and
+            !(Find-Element 'private-other') -and !(Find-Element 'Unquoted active reply') -and
+            !(Find-Element 'Send reviewed request' $button)
+    }
+    Assert-Idle 7
+    Click 'Cancel'
+    $null = Wait-Until 'cancel restores the local match and code actions' {
+        (Find-Element $position) -and (Read-AnalysisField $find) -ceq 'Unquoted active reply' -and
+            (Find-Element 'Quote this block' $button) -and !(Find-Element 'Draft with this block' $button)
+    }
+    $null = Wait-CheckBox 'Include chat message 2' Off
+    Click 'Show in chat'
+    $null = Wait-CheckBox 'Include chat message 1' On
+    Assert-Idle 7
     Click 'Browse chat branches'
     Click 'Open chat branch 2'
     Assert-Idle 7
@@ -392,10 +421,25 @@ try {
         $attach -and $attach.Current.IsEnabled -and (Find-Element 'Use whole chat message 2' $button)
     }
     Click 'Use whole chat message 2'
-    $null = Wait-Until 'the entire 17 KiB reply exceeds the quote limit' {
+    $null = Wait-Until 'the whole reply exceeds the default quote limit' {
         $attach = Find-Element 'Attach to follow-up' $button
         $attach -and !$attach.Current.IsEnabled -and !(Find-Element 'Use whole chat message 2' $button)
     }
+    $null = Select-NativeComboItem 'Input limit for this analysis' '512 KiB' -Close
+    $null = Wait-Until 'raising the limit permits the selected whole reply' {
+        $attach = Find-Element 'Attach to follow-up' $button
+        $attach -and $attach.Current.IsEnabled -and
+            ((Get-NativeTextLabels) -like '* of 524288 bytes*') -and
+            !(Find-Element 'Use whole chat message 2' $button)
+    }
+    $null = Select-NativeComboItem 'Input limit for this analysis' '256 KiB' -Close
+    $null = Wait-Until 'lowering the limit keeps the selection and blocks the whole reply' {
+        $attach = Find-Element 'Attach to follow-up' $button
+        $attach -and !$attach.Current.IsEnabled -and
+            ((Get-NativeTextLabels) -like '* of 262144 bytes*') -and
+            !(Find-Element 'Use whole chat message 2' $button)
+    }
+    Assert-Idle 7
     Click 'Back to chat messages'
     Click 'Quote excerpt'
     $null = Wait-Until 'restored editable excerpt' { Find-Element 'Use whole chat message 2' $button }
@@ -468,17 +512,29 @@ try {
     Assert-Idle 8
     Click 'Refresh model catalog'
     $null = Wait-Until 'catalog loaded on demand' { Find-Element 'Loaded 3 OpenRouter models' }
+    $null = Select-NativeComboItem 'Sort OpenRouter models' 'Cost at last usage' -Close
+    $null = Wait-Until 'local comparison uses actual counts without changing approval' {
+        $labels = Get-NativeTextLabels
+        ($labels -like 'At the original 50,000 input and 100 output tokens*') -and
+            ($labels -like 'OpenRouter output at the reply limit * $0.012288 at catalog rates *') -and
+            (Find-Element 'Send reviewed request' $button) -and
+            (Find-Element 'Second opinion model ID' $edit).GetCurrentPattern($value).Current.Value -ceq 'fixture/model'
+    }
+    Assert-Idle 9
     Set-Field 'Filter OpenRouter models' '^fixture indr !other'
     $null = Wait-Until 'filter does not select a model or revoke approval' {
         (Find-Element '1 of 3 models') -and (Find-Element 'Send reviewed request' $button) -and
             (Find-Element 'Second opinion model ID' $edit).GetCurrentPattern($value).Current.Value -ceq 'fixture/model'
     }
-    Select-NativeComboItem 'OpenRouter model catalog' ('Independent Reviewer ' + [char]0xb7 + ' fixture/second') -Close
+    Select-NativeComboItem 'OpenRouter model catalog' ('$0.052 ' + [char]0xb7 + ' Independent Reviewer ' + [char]0xb7 + ' fixture/second') -Close
     $null = Wait-Until 'model change revokes approval' { !(Find-Element 'Send reviewed request' $button) }
     Click 'Review second opinion'
     $null = Wait-Until 'the same question without the previous answer or draft' {
         $names = Get-NativeTextLabels
         (Find-Element 'Send reviewed request' $button) -and (Find-Element 'Model fixture/second') -and
+            ($names -like 'OpenRouter output at the reply limit * $0.04096 at catalog rates *') -and
+            ($names -like '*Estimated $0.052 at previous usage (50,000 input, 100 output, uncached, includes one request fee)') -and
+            ($names -like 'Monthly budget remaining *$0.05 of $0.13*At previous usage, this second opinion could use the remaining budget.*') -and
             ($names -like '*Earlier check *redacted*') -and
             !($names -like '*private-unsent*') -and !($names -like '*Compared conversations*')
     }
@@ -496,11 +552,11 @@ try {
             !(Find-Element 'Send reviewed request' $button)
     }
     Click 'Recent analyses'
-    $entry = Wait-Until 'model and reply count identify the other answer' {
+    $entry = Wait-Until 'original answer keeps the reported charge after the local cost comparison' {
         $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
         $buttons = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ControlTypeProperty, $button)
         foreach ($row in $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $buttons)) {
-            if ($row.Current.Name -match '^(#\d+) .*Which metric first.*fixture/model.*2 replies$') {
+            if ($row.Current.Name -match '^(#\d+) .*Which metric first.*fixture/model.*Charged \$0\.08.*2 replies$') {
                 return $Matches[1]
             }
         }

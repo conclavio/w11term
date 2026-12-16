@@ -79,6 +79,178 @@ fn cli(directory: &Path) -> Command {
     command
 }
 
+#[test]
+fn offline_search_pages_matching_lines_across_samples_and_streams() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let mut report = fixture(false);
+    let samples = &mut report["collection"]["samples"];
+    let mut output = String::from("unrelated private text\n");
+    for index in 1..=52 {
+        output.push_str(&format!("row {index} [WARN] [warn]\r\n"));
+    }
+    samples[0]["stdout"]["text"] = json!(output);
+    samples[1]["stderr"]["text"] = json!("private line\n[Warn] denied");
+    samples[1]["stderr"]["at_byte_limit"] = json!(true);
+    samples[9]["stdout"]["text"] = json!("\n\n[warn] \u{1b}[31mfinal");
+    fs::write(
+        path.join("my report.json"),
+        serde_json::to_vec(&report).unwrap(),
+    )
+    .unwrap();
+    let search = |query: &str, options: &[&str]| -> Value {
+        let output = cli(path)
+            .args(["search-linux-triage", "my report.json", "--query", query])
+            .args(options)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success() && output.stderr.is_empty(),
+            "{output:?}"
+        );
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+    let first = search("[warn]", &[]);
+    assert_eq!(first["total"], 54);
+    assert_eq!(first["offset"], 0);
+    assert_eq!(first["limit"], 50);
+    assert_eq!(first["rows"].as_array().unwrap().len(), 50);
+    assert_eq!(first["rows"][49]["line"], 51);
+    let page = search("[warn]", &["--limit", "2", "--offset", "51"]);
+    assert_eq!(
+        page,
+        json!({
+            "version": 1, "total": 54, "offset": 51, "limit": 2,
+            "rows": [
+                {"id": "uptime", "stream": "stdout", "line": 53,
+                 "excerpt": "row 52 [WARN] [warn]", "at_byte_limit": false},
+                {"id": "dmesg", "stream": "stderr", "line": 2,
+                 "excerpt": "[Warn] denied", "at_byte_limit": true},
+            ]
+        })
+    );
+    let tail = search("[warn]", &["--offset", "53"]);
+    let row = &tail["rows"][0];
+    assert_eq!(row["id"], "top");
+    assert_eq!(row["line"], 3);
+    let excerpt = row["excerpt"].as_str().unwrap();
+    assert!(excerpt.contains("final") && !excerpt.contains('\u{1b}'));
+    let beyond = search(
+        "[warn]",
+        &["--offset", &usize::MAX.to_string(), "--limit", "500"],
+    );
+    assert_eq!(beyond["total"], 54);
+    assert_eq!(beyond["rows"], json!([]));
+    for needle in [
+        "lab.example",
+        "fixture-key",
+        "Stale saved finding",
+        "Same sample setup",
+    ] {
+        let empty = search(needle, &[]);
+        assert_eq!(empty["rows"], json!([]));
+        assert_eq!(empty["total"], 0);
+        assert!(!empty.to_string().contains(needle));
+    }
+}
+
+#[test]
+fn offline_search_scopes_the_count_and_page_before_returning_literal_flags() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut report = fixture(false);
+    let samples = report["collection"]["samples"].as_array_mut().unwrap();
+    for sample in samples {
+        sample["stdout"]["text"] = json!("unrelated --config=/local");
+        sample["stderr"]["text"] = json!("--config=first\n--CONFIG=second");
+    }
+    fs::write(
+        dir.path().join("report"),
+        serde_json::to_vec(&report).unwrap(),
+    )
+    .unwrap();
+    let run = |options: &[&str]| {
+        let output = cli(dir.path())
+            .args(["search-linux-triage", "report", "--query=--config="])
+            .args(options)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    assert_eq!(run(&[])["total"], 30);
+    assert_eq!(run(&["--stream", "stdout"])["total"], 10);
+    assert_eq!(run(&["--check", "pidstat"])["total"], 3);
+    let page = run(&[
+        "--check", "pidstat", "--stream", "stderr", "--offset", "1", "--limit", "1",
+    ]);
+    assert_eq!(page["total"], 2);
+    assert_eq!(
+        page["rows"],
+        json!([{"id":"pidstat","stream":"stderr","line":2,"excerpt":"--CONFIG=second","at_byte_limit":false}])
+    );
+}
+
+#[test]
+fn offline_search_has_help_and_returns_json_errors_for_bad_options_or_reports() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    fs::write(
+        path.join("report"),
+        serde_json::to_vec(&fixture(false)).unwrap(),
+    )
+    .unwrap();
+    fs::write(path.join("broken"), b"{}").unwrap();
+    let run = |args: &[&str]| {
+        cli(path)
+            .arg("search-linux-triage")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let help = run(&["--help"]);
+    assert!(help.status.success());
+    assert!(
+        String::from_utf8(help.stdout)
+            .unwrap()
+            .contains("REPORT --query TEXT")
+    );
+    let long = "x".repeat(257);
+    for args in [
+        &["--query", "needle"][..],
+        &["report"],
+        &["report", "--query"],
+        &["report", "--query", ""],
+        &["report", "--query", &long],
+        &["report", "--query", "a\nb"],
+        &["report", "--query", "x", "--query", "y"],
+        &["report", "--query=", "--stream", "stdout"],
+        &["report", "--query", "x", "--query=--config"],
+        &["report", "--query=--config", "--query", "x"],
+        &["report", "--query", "x", "--stream", "both"],
+        &["report", "--query", "x", "--check", "missing"],
+        &[
+            "report", "--query", "x", "--stream", "stderr", "--stream", "stdout",
+        ],
+        &[
+            "report", "--query", "x", "--check", "pidstat", "--check", "top",
+        ],
+        &["report", "--query", "x", "--limit", "0"],
+        &["report", "--query", "x", "--limit", "501"],
+        &["report", "--query", "x", "--offset", "-1"],
+        &["report", "--query", "x", "--offset", "1", "--offset", "2"],
+        &["report", "--query", "x", "--pid", "1"],
+        &["missing", "--query", "x"],
+        &["broken", "--query", "x"],
+    ] {
+        let output = run(args);
+        assert_eq!(output.status.code(), Some(1), "{args:?} {output:?}");
+        assert!(output.stdout.is_empty());
+        let error: Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert_eq!(error["ok"], false);
+        assert!(!error["error"].as_str().unwrap().is_empty());
+    }
+}
+
 fn save_budget_settings(directory: &Path, options: &[&str]) -> Output {
     cli(directory)
         .arg("save-linux-triage-budget-settings")
@@ -2110,6 +2282,46 @@ fn logical_cpu_comparison_pairs_independent_peaks_and_keeps_incomparable_evidenc
         assert_eq!(busy["cpu"]["comparable"], false);
         assert_eq!(busy["after"]["value"], "70.0%");
         assert!(busy["delta"].is_null());
+    }
+}
+
+#[test]
+fn process_export_keeps_source_lines_for_many_interleaved_groups() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let mut after = fixture(false);
+    let mut stdout = String::from("17:00:00 UID PID %CPU Command\r\n\r\n");
+    for pid in 1..=200 {
+        stdout.push_str(&format!("17:00:01 99 {pid} 0 worker-{pid}\n"));
+    }
+    for pid in 1..=200 {
+        stdout.push_str(&format!("\r\n 17:00:02 99 {pid} {pid} worker-{pid}\t"));
+    }
+    assert!(stdout.len() < 16 * 1024);
+    after["collection"]["samples"][4]["stdout"]["text"] = json!(stdout);
+    reports(path, after);
+    let output = compare(path, &["--scope", "processes"]);
+    assert!(output.status.success(), "{output:?}");
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let changes = report["changes"].as_array().unwrap();
+    assert_eq!(changes.len(), 200);
+    // Descending peak CPU means each group looks up earlier lines than the last.
+    for (change, pid) in changes.iter().zip((1..=200).rev()) {
+        let side = &change["after"];
+        let observations = side["intervals"]["observations"].as_array().unwrap();
+        assert_eq!(observations.len(), 2);
+        assert_eq!(observations[0]["stdout_line"], pid + 2);
+        assert_eq!(
+            observations[0]["text"],
+            format!("17:00:01 99 {pid} 0 worker-{pid}")
+        );
+        assert_eq!(observations[1]["stdout_line"], pid + 203);
+        assert_eq!(
+            observations[1]["text"],
+            format!("17:00:02 99 {pid} {pid} worker-{pid}")
+        );
+        assert_eq!(side["evidence"]["text"], observations[1]["text"]);
+        assert_eq!(side["evidence"]["stdout_line"], pid + 203);
     }
 }
 

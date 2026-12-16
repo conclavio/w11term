@@ -9,6 +9,14 @@ pub fn approval_text(text: &str) -> String {
     escape_display(text, approval_requires_escape)
 }
 
+/// Keep model replies readable and copyable as multiline text while exposing
+/// invisible formatting characters, including tags and direction overrides.
+pub fn approval_reply_text(text: &str) -> String {
+    escape_display(text, |c| {
+        !matches!(c, '\n' | '\r' | '\t') && approval_requires_escape(c)
+    })
+}
+
 /// Reveal formatting and controls in multiline approval text while keeping LF
 /// as a visual line break. Double literal backslashes to distinguish escapes.
 pub fn approval_multiline_text(text: &str) -> String {

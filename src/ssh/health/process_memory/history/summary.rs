@@ -86,6 +86,8 @@ pub(super) struct Point {
     pub(super) bytes: u64,
 }
 
+mod analysis;
+
 impl History {
     pub fn summary(&self) -> Summary<'_> {
         Summary::new(self)

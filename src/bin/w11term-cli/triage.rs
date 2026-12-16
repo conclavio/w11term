@@ -1,5 +1,6 @@
 use super::{health::check_exit_code, offline};
 use anyhow::{Context, Result, bail, ensure};
+use serde_json::json;
 use std::{
     io::Write,
     path::{self, Path, PathBuf},
@@ -17,6 +18,15 @@ pub(super) const MANY_HELP: &str = concat!(
     "w11term-cli [--pid PID] linux-triage-many --target PANE:GENERATION --target PANE:GENERATION ",
     "[--target PANE:GENERATION ...] --output-directory NEW_PATH\n",
     "Supply two to four distinct SSH panes. Exit 0 means complete, 2 means partial, and 1 means failed."
+);
+pub(super) const SEARCH_VERB: &str = "search-linux-triage";
+pub(super) const SEARCH_HELP: &str = concat!(
+    "w11term-cli search-linux-triage REPORT --query TEXT [--check ID] [--stream stdout|stderr]\n",
+    "  [--offset N] [--limit N]\n",
+    "Search one saved report offline. Use a case-insensitive literal up to 256 UTF-8 bytes on one line.\n",
+    "Use --query=--config for a literal starting with two dashes. Check IDs include pidstat and dmesg.\n",
+    "Offset skips matching lines (default 0). Limit sets the page size (1 to 500, default 50).\n",
+    "Results include one-based source line numbers in stdout or stderr."
 );
 pub(super) const COMPARE_VERB: &str = "compare-linux-triage";
 pub(super) const COMPARE_HELP: &str = "w11term-cli compare-linux-triage BEFORE AFTER | BUNDLE\n  [--scope summary|disks|interfaces|cpus|processes] [--query TEXT] [--changes-only | --all-rows] [--format json|text|bundle] [--output-file PATH]";
@@ -102,6 +112,96 @@ pub(super) fn parse_many(args: impl Iterator<Item = String>) -> Result<Request> 
         output_directory: output_directory
             .context("Provide --output-directory for the Linux triage reports")?,
     })
+}
+
+pub(super) fn search_file(args: &[String], stdout: &mut dyn Write) -> Result<()> {
+    let (file, options) = args
+        .split_first()
+        .filter(|(path, _)| !path.is_empty() && !path.starts_with("--"))
+        .context("Provide a saved Linux triage report")?;
+    let (mut query, mut offset, mut limit) = (None, None, None);
+    let (mut check, mut stream) = (None, None);
+    let mut args = options.iter().map(String::as_str);
+    while let Some(flag) = args.next() {
+        if let Some(value) = flag.strip_prefix("--query=") {
+            ensure!(query.is_none(), "specify --query only once");
+            query = Some(value);
+            continue;
+        }
+        let target = match flag {
+            "--query" => &mut query,
+            "--check" => &mut check,
+            "--stream" => &mut stream,
+            "--offset" => &mut offset,
+            "--limit" => &mut limit,
+            _ => bail!("unknown option {flag} for {SEARCH_VERB}"),
+        };
+        ensure!(target.is_none(), "specify {flag} only once");
+        *target = Some(
+            args.next()
+                .filter(|value| !value.starts_with("--"))
+                .with_context(|| format!("{flag} requires a value"))?,
+        );
+    }
+    let query = query.context("Provide --query TEXT")?;
+    use w11term::triage_search::{self, Stream};
+    let stream = match stream {
+        None => None,
+        Some("stdout") => Some(Stream::Stdout),
+        Some("stderr") => Some(Stream::Stderr),
+        _ => bail!("Use --stream stdout or --stream stderr"),
+    };
+    let offset = offset
+        .unwrap_or("0")
+        .parse::<usize>()
+        .context("--offset requires a nonnegative integer")?;
+    let limit = limit
+        .unwrap_or("50")
+        .parse::<usize>()
+        .context("--limit requires an integer from 1 to 500")?;
+    ensure!((1..=500).contains(&limit), "--limit must be 1 to 500");
+    let report = TriageReport::load(Path::new(file))
+        .with_context(|| format!("Reading the Linux triage report {file}"))?;
+    let samples = &report.collection.samples;
+    let selected = check
+        .map(|id| {
+            samples
+                .iter()
+                .position(|sample| sample.id == id)
+                .context("Unknown --check ID in this report. Try pidstat or dmesg.")
+        })
+        .transpose()?;
+    let mut rows = Vec::new();
+    let mut total = 0usize;
+    let scope = triage_search::Scope {
+        sample: selected,
+        stream,
+    };
+    for hit in triage_search::search_in(&report, query, scope)? {
+        total += 1;
+        if total <= offset || rows.len() == limit {
+            continue;
+        }
+        let sample = &samples[hit.sample()];
+        let stream = if hit.stream() == "stdout" {
+            &sample.stdout
+        } else {
+            &sample.stderr
+        };
+        rows.push(json!({
+            "id": sample.id,
+            "stream": hit.stream(),
+            "line": hit.line(),
+            "excerpt": hit.excerpt(&report),
+            "at_byte_limit": stream.at_byte_limit,
+        }));
+    }
+    let result = json!({
+        "version": 1, "total": total, "offset": offset, "limit": limit, "rows": rows,
+    });
+    serde_json::to_writer(&mut *stdout, &result)?;
+    writeln!(stdout)?;
+    Ok(())
 }
 
 pub(super) fn compare_files(args: &[String], stdout: &mut dyn Write) -> Result<()> {

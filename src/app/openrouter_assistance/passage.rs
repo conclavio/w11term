@@ -4,16 +4,24 @@ use std::ops::Range;
 // Take up to two neighboring lines per side. An unbroken log line can
 // exceed the entire request budget, so also limit each side in bytes.
 pub(super) fn bounds(text: &str, hit: Range<usize>) -> Option<Range<usize>> {
+    bounds_with_context(text, hit, 2)
+}
+
+pub(super) fn bounds_with_context(
+    text: &str,
+    hit: Range<usize>,
+    lines: usize,
+) -> Option<Range<usize>> {
     const SIDE: usize = 1536;
     let left = text.ceil_char_boundary(hit.start.saturating_sub(SIDE));
     let right = text.floor_char_boundary(hit.end + SIDE);
     let start = text[left..hit.start]
         .rmatch_indices('\n')
-        .nth(2)
+        .nth(lines)
         .map_or(left, |(i, _)| left + i + 1);
     let end = text[hit.end..right]
         .match_indices('\n')
-        .nth(2)
+        .nth(lines)
         .map_or(right, |(i, _)| hit.end + i);
     (start != 0 || !matches!(&text[end..], "" | "\n")).then_some(start..end)
 }

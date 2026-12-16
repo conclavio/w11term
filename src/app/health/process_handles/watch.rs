@@ -11,6 +11,7 @@ pub(super) struct State {
     pending: Option<(Pending, u64)>,
     boot_id: Option<String>,
     last_slot: u64,
+    missed: u8,
     history: Option<Arc<DescriptorHistory>>,
     error: Option<String>,
 }
@@ -28,6 +29,7 @@ impl State {
 
     pub(super) fn pause(&mut self) {
         self.next = None;
+        self.missed = 0;
         self.pending = None;
     }
 
@@ -53,6 +55,7 @@ impl State {
             return;
         }
         self.boot_id = sample.boot_id.clone();
+        self.missed = 0;
         let skipped = slot
             .saturating_sub(self.last_slot)
             .min(HISTORY_SLOTS as u64) as usize;
@@ -67,13 +70,28 @@ impl State {
         self.last_slot = slot;
     }
 
-    pub(super) fn finish(&mut self, ticket: &Arc<()>, result: Result<DescriptorSample, String>) {
+    pub(super) fn finish(
+        &mut self,
+        ticket: &Arc<()>,
+        result: Result<Option<DescriptorSample>, String>,
+    ) {
         if let Some((_, slot)) = self
             .pending
             .take_if(|(pending, _)| Arc::ptr_eq(&pending.ticket, ticket))
         {
             match result {
-                Ok(sample) => self.record(slot, sample),
+                Ok(Some(sample)) => self.record(slot, sample),
+                Ok(None) => {
+                    // Preserve the last real reading for snapshots. The next
+                    // success rotates the skipped slots into the chart as gaps.
+                    self.missed += 1;
+                    if self.missed == 3 {
+                        self.fail(
+                            "Three consecutive descriptor samples timed out. Resume to try again."
+                                .into(),
+                        );
+                    }
+                }
                 Err(error) => self.fail(error),
             }
         }
@@ -123,10 +141,16 @@ impl State {
                 ));
                 views.push(KeyedView::new("watch-plot", plot));
             }
-        } else if running {
+        } else if running && self.missed == 0 {
             views.push(KeyedView::new(
                 "watch-loading",
                 caption("Reading descriptor count…"),
+            ));
+        }
+        if self.missed > 0 {
+            views.push(KeyedView::new(
+                "watch-missed",
+                caption("Descriptor sample timed out · Waiting for the next reading"),
             ));
         }
         if let Some(error) = &self.error {
@@ -237,7 +261,8 @@ impl TerminalApp {
             },
             slot,
         ));
-        watch.next = Some(origin + Duration::from_secs((slot + 1) * interval));
+        let next = origin + Duration::from_secs((slot + 1) * interval);
+        watch.next = Some(next);
         let rejected = dispatch(Action::CountSample(
             ticket.clone(),
             Err("Descriptor count worker is unavailable".into()),
@@ -247,7 +272,7 @@ impl TerminalApp {
                 dispatch(Action::CountSample(
                     ticket,
                     target
-                        .process_descriptor_count_blocking(pid, started, canceled)
+                        .descriptor_watch_slot_blocking(pid, started, next, canceled)
                         .map_err(|error| format!("{error:#}")),
                 ))
             },
@@ -330,7 +355,7 @@ mod tests {
             panel
                 .finish_process_handle_read(Action::CountSample(
                     stale.clone(),
-                    Ok(sample(99, true, "boot")),
+                    Ok(Some(sample(99, true, "boot"))),
                 ))
                 .is_none()
         );
@@ -357,7 +382,7 @@ mod tests {
             panel
                 .finish_process_handle_read(Action::CountSample(
                     count_ticket,
-                    Ok(sample(12, true, "boot")),
+                    Ok(Some(sample(12, true, "boot"))),
                 ))
                 .is_none()
         );
@@ -433,6 +458,53 @@ mod tests {
     }
 
     #[test]
+    fn live_watch_leaves_a_gap_for_timeouts_and_stops_on_repeated_misses_or_hard_errors() {
+        let mut watch = State::default();
+        watch.start(Some("boot"));
+        let finish = |state: &mut State, slot, result| {
+            let (_cancel, _canceled) = oneshot::channel();
+            let ticket = Arc::new(());
+            state.pending = Some((
+                Pending {
+                    ticket: ticket.clone(),
+                    _cancel,
+                },
+                slot,
+            ));
+            state.finish(&ticket, result);
+        };
+        finish(&mut watch, 0, Ok(Some(sample(4, true, "boot"))));
+        let before = watch.history().unwrap();
+        finish(&mut watch, 1, Ok(None));
+        assert_eq!(watch.missed, 1);
+        assert!(watch.next.is_some() && watch.pending.is_none());
+        assert!(Arc::ptr_eq(&before, &watch.history().unwrap()));
+        finish(&mut watch, 2, Ok(Some(sample(7, true, "boot"))));
+        let history = watch.history().unwrap();
+        assert_eq!(
+            &history.complete_counts()[HISTORY_SLOTS - 3..],
+            &[Some(4), None, Some(7)]
+        );
+        assert_eq!(before.latest().unwrap().usage.count, 4);
+        assert_eq!(watch.missed, 0);
+        finish(&mut watch, 3, Ok(None));
+        finish(&mut watch, 4, Ok(None));
+        assert!(watch.next.is_some());
+        finish(&mut watch, 5, Ok(None));
+        assert!(
+            watch.next.is_none() && watch.error.as_ref().unwrap().contains("Three consecutive")
+        );
+        watch.start(Some("boot"));
+        assert!(watch.error.is_none());
+        finish(&mut watch, 6, Ok(None));
+        assert_eq!(watch.missed, 1);
+        finish(&mut watch, 7, Err("PID reused".into()));
+        assert!(watch.next.is_none());
+        assert_eq!(watch.error.as_deref(), Some("PID reused"));
+        assert_eq!(watch.history().unwrap().latest().unwrap().usage.count, 7);
+    }
+
+    #[test]
     fn watch_stops_on_boot_change_and_discards_a_canceled_reply() {
         let mut watch = State::default();
         watch.record(0, sample(13, true, "before"));
@@ -453,7 +525,7 @@ mod tests {
             1,
         ));
         watch.pause();
-        watch.finish(&ticket, Ok(sample(14, true, "before")));
+        watch.finish(&ticket, Ok(Some(sample(14, true, "before"))));
         assert_eq!(watch.history().unwrap().latest().unwrap().usage.count, 13);
     }
 }

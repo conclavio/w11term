@@ -115,7 +115,9 @@ impl SyscallCaptureReport {
             "Syscall capture report has an invalid byte count"
         );
         match (report.stop_reason.as_str(), report.command_exit_status) {
-            ("command-exited", Some(_)) | ("stopped" | "time-limit", None) => {}
+            ("command-exited", Some(_)) if report.reviewed.options.target_pid.is_none() => {}
+            ("detached", None) if report.reviewed.options.target_pid.is_some() => {}
+            ("stopped" | "time-limit", None) => {}
             ("byte-budget", None) if report.bytes == maximum => {}
             _ => anyhow::bail!("Syscall capture report has an invalid capture outcome"),
         }

@@ -1792,6 +1792,29 @@ impl FileDrawer {
         }
     }
 
+    pub(super) fn back_message(&self, pane: u64) -> Option<Message> {
+        if self.entry_dialog_open() || self.filter_editing() || self.picking.is_some() {
+            return None;
+        }
+        let generation = self.generation;
+        let revision = self.listing_revision;
+        let direction = HistoryDirection::Back;
+        Some(Message::Files(if self.bookmarks.is_some() {
+            FileAction::Bookmarks(pane, generation, bookmarks::Action::Back)
+        } else if let Some(search) = &self.search {
+            FileAction::Search(pane, generation, find::Action::Back(search.serial))
+        } else if self
+            .history_target(generation, revision, direction)
+            .is_some()
+        {
+            FileAction::History(pane, generation, revision, direction)
+        } else if self.busy() {
+            return None;
+        } else {
+            FileAction::Close(pane)
+        }))
+    }
+
     fn history_target(
         &self,
         generation: u64,
@@ -4219,6 +4242,9 @@ impl TerminalApp {
             return;
         };
         let visible = self.tabs.active_id() == Some(id);
+        let covered = self
+            .active_drawer()
+            .is_some_and(|drawer| drawer != super::ActiveDrawer::Files);
         let review_busy = matches!(&action, Log(_, _, _, log_document::Action::ReviewEntry(..)))
             && self.openrouter_busy();
         let selected_document = match &action {
@@ -4243,11 +4269,7 @@ impl TerminalApp {
             return;
         };
         if visible
-            && (self.command_reference.open
-                || self.health.open
-                || self.diagnostics_open
-                || self.triage.open
-                || self.packet_capture.open)
+            && covered
             && matches!(
                 action,
                 Toggle
@@ -4264,8 +4286,10 @@ impl TerminalApp {
             self.command_reference.close();
             self.health.close(&mut self.diagnostic_control);
             self.diagnostics_open = false;
-            self.triage.open = false;
+            self.triage.set_open(false);
             self.packet_capture.open = false;
+            self.flame_graph.divider.cancel();
+            self.flame_graph.open = false;
             if matches!(action, Toggle) && tab.files.open {
                 return;
             }
@@ -6053,7 +6077,7 @@ impl TerminalApp {
                 self.keyboard.finish_drawer_edit();
             }
             if files_closed {
-                self.resume_compose_after_files(pane, connection_generation);
+                self.resume_health_after_files(pane, connection_generation);
             }
         }
         if let Some((profile, connection, path, text)) = dotfile_excerpt {
@@ -6160,7 +6184,7 @@ impl TerminalApp {
                 8
             }
             8 => {
-                self.history_smoke_verify_older();
+                self.history_smoke_verify_older(context);
                 self.update(
                     Message::History(super::command_history::Action::InPane(
                         pane,
@@ -6175,6 +6199,17 @@ impl TerminalApp {
             _ if files.busy() => step,
             1 => {
                 assert_eq!(files.directory.as_deref(), Some("/"), "{status}");
+                assert!(self.active_drawer() == Some(super::ActiveDrawer::Files));
+                for cover in [super::ActiveDrawer::Health, super::ActiveDrawer::FlameGraph] {
+                    self.health.open = cover == super::ActiveDrawer::Health;
+                    self.flame_graph.open = cover == super::ActiveDrawer::FlameGraph;
+                    assert!(self.active_drawer() == Some(cover));
+                    // A programmatic uncheck must not close the underlying drawer.
+                    self.update(Message::SetTitleFiles(pane, false), context);
+                    assert!(self.active_drawer() == Some(cover));
+                    self.update(Message::SetTitleFiles(pane, true), context);
+                    assert!(self.active_drawer() == Some(super::ActiveDrawer::Files));
+                }
                 self.update(super::tab_menu_message("Open files here".into()), context);
                 6
             }

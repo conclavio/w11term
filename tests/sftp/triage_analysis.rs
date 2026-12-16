@@ -52,9 +52,16 @@ fn native_triage_comparison_links_require_the_reviewed_pair_and_order() {
         };
         report["collection"]["samples"][5]["stdout"]["text"] =
             json!(format!("Device r/s %util\nprivate-volume 2 {busy}\n"));
-        report["collection"]["samples"][4]["stdout"]["text"] = json!(format!(
+        let mut processes = format!(
             "08:59:58 UID PID %CPU Command\n08:59:59 0 77 160.0 root worker\n08:59:59 1000 32 40.0 render worker\n09:00:01 1000 {reading} render worker\n09:00:02 0 77 150.0 root worker\n{appeared}"
-        ));
+        );
+        // Peak CPU puts these groups between root and render, making the
+        // cited process the first item on page two. Reuse the last interval.
+        for pid in 1000..1049 {
+            processes.push_str(&format!("09:00:02 1000 {pid} 110.0 helper-{pid}\n"));
+        }
+        assert!(processes.len() <= 16 * 1024);
+        report["collection"]["samples"][4]["stdout"]["text"] = json!(processes);
         fs::write(dir.join(filename), serde_json::to_vec(&report).unwrap()).unwrap();
     }
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
@@ -84,6 +91,7 @@ fn native_triage_comparison_links_require_the_reviewed_pair_and_order() {
             );
             for hidden in [
                 "root worker",
+                "helper-",
                 "private-",
                 "unrelated data",
                 "SHA256:fixture",
@@ -130,7 +138,32 @@ fn native_triage_sample_follows_the_reviewed_report() {
     let state = tempfile::tempdir().unwrap();
     let dir = state.path();
     fs::write(dir.join("profiles.json"), br#"{"profiles":{}}"#).unwrap();
-    let report = sample_report();
+    let mut report = sample_report();
+    for sample in report["collection"]["samples"].as_array_mut().unwrap() {
+        if sample["stdout"]["text"] == "unrelated data" {
+            sample["stdout"]["text"] = json!("");
+        }
+    }
+    report["collection"]["samples"][5]["stdout"]["text"] = json!("Device r/s %util\nsda 21 85.0\n");
+    // Each check fits the 16 KiB stream cap. Together they exceed the
+    // smallest analysis budget while fitting the fixture's 32 KiB POST cap.
+    let mut cores = String::from(
+        "09:00:00 CPU %usr %nice %sys %iowait %irq %soft %steal %guest %gnice %idle\n",
+    );
+    let mut workers = String::from("09:00:00 UID PID %usr %system %guest %wait %CPU CPU Command\n");
+    for cpu in 0..160 {
+        let (user, idle) = if cpu == 142 { (98, 0) } else { (1, 97) };
+        cores.push_str(&format!(
+            "09:00:01 {cpu} {user}.00 0.00 2.00 0.00 0.00 0.00 0.00 0.00 0.00 {idle}.00\n"
+        ));
+        let busy = if cpu == 142 { 98 } else { 0 };
+        workers.push_str(&format!(
+            "09:00:01 1000 {} {busy}.00 0.00 0.00 0.00 {busy}.00 {cpu} worker-{cpu}\n",
+            4000 + cpu
+        ));
+    }
+    report["collection"]["samples"][3]["stdout"]["text"] = json!(cores);
+    report["collection"]["samples"][4]["stdout"]["text"] = json!(workers);
     fs::write(
         dir.join("sample.json"),
         serde_json::to_vec(&report).unwrap(),
@@ -172,7 +205,18 @@ fn native_triage_sample_follows_the_reviewed_report() {
             assert!(
                 evidence.contains("uptime stdout excerpt") && evidence.contains("1: sample ready")
             );
-            assert!(!evidence.contains("first row"));
+            assert!(
+                evidence
+                    .contains("vmstat stdout excerpt\n1: first row\n2: [redacted]\n3: third row")
+            );
+            assert!(evidence.contains("vmstat stderr excerpt\n1: missing counter"));
+            assert!(evidence.contains("152: 09:00:01 150 1.00 0.00 2.00"));
+            assert!(evidence.contains("mpstat line 144: Peak busy time · 100.0% on CPU 142"));
+            assert!(evidence.contains("161: 09:00:01 1000 4159"));
+            assert!(!evidence.contains("[Some rows omitted]"));
+            assert!(
+                evidence.contains("iostat stdout excerpt\n1: Device r/s %util\n2: sda 21 85.0")
+            );
             assert_eq!(
                 messages[2],
                 json!({"role":"user","content":"What else should I check?"})
@@ -202,7 +246,91 @@ fn native_triage_sample_follows_the_reviewed_report() {
                 .to_string();
             write!(client,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len()).unwrap();
         }
+        listener
     });
     super::super::drive_gui("triage-analysis-ui.ps1", dir);
-    server.join().unwrap();
+    let listener = server.join().unwrap();
+    listener.set_nonblocking(true).unwrap();
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+}
+
+#[test]
+#[ignore = "reviews only the inspected triage rows against a loopback provider"]
+fn native_triage_visible_lines_start_a_scoped_analysis() {
+    let state = tempfile::tempdir().unwrap();
+    let dir = state.path();
+    fs::write(dir.join("profiles.json"), br#"{"profiles":{}}"#).unwrap();
+    let mut report = sample_report();
+    report["collection"]["samples"][2]["stdout"]["text"] =
+        json!("private-before\nqueue 2\nqueue 3\nqueue peak\nqueue 5\nqueue 6\nprivate-after");
+    fs::write(
+        dir.join("sample.json"),
+        serde_json::to_vec(&report).unwrap(),
+    )
+    .unwrap();
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    fs::write(
+        dir.join("port"),
+        listener.local_addr().unwrap().port().to_string(),
+    )
+    .unwrap();
+    let approval = dir.join("approved");
+    let server = std::thread::spawn(move || {
+        let (mut client, _) = listener.accept().unwrap();
+        assert!(approval.is_file(), "Sent before review");
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let (method, _, body) = receive(&mut client);
+        assert_eq!(method, "POST /api/v1/chat/completions HTTP/1.1");
+        let request: Value = serde_json::from_slice(&body).unwrap();
+        let messages = request["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 3);
+        assert_eq!(messages[2]["content"], "Did the queue recover?");
+        let evidence = messages[1]["content"].as_str().unwrap();
+        assert!(evidence.contains("vmstat stdout excerpt\n2: queue 2"));
+        let rows: Vec<_> = evidence
+            .lines()
+            .filter(|row| {
+                row.split_once(": ")
+                    .is_some_and(|(n, _)| n.parse::<usize>().is_ok())
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                "2: queue 2",
+                "3: queue 3",
+                "4: queue peak",
+                "5: queue 5",
+                "6: queue 6"
+            ]
+        );
+        let payload = request.to_string();
+        for hidden in [
+            "QUEUE PEAK",
+            "private-",
+            "SHA256:fixture",
+            "sample.json",
+            "missing counter",
+            "sample ready",
+            "unrelated data",
+        ] {
+            assert!(!payload.contains(hidden), "Unexpected evidence: {hidden}");
+        }
+        let answer = "Compare [vmstat:stdout:2] and [vmstat:stdout:7].";
+        let reply = json!({"choices":[{"message":{"content":answer}}]}).to_string();
+        write!(client,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len()).unwrap();
+        listener
+    });
+    super::super::drive_gui("triage-lines-analysis-ui.ps1", dir);
+    let listener = server.join().unwrap();
+    listener.set_nonblocking(true).unwrap();
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
 }

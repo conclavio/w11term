@@ -7,7 +7,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     io::{BufReader, Read, Seek},
     net::{IpAddr, SocketAddr},
     num::NonZeroU64,
@@ -171,6 +171,8 @@ impl PacketCaptureOptions {
 pub struct CaptureInterface {
     pub name: String,
     pub detail: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recommendation: Option<&'static str>,
 }
 
 #[derive(Serialize)]
@@ -183,7 +185,23 @@ fn parse_interfaces(bytes: &[u8]) -> CaptureInterfaces {
     let lines = String::from_utf8_lossy(bytes);
     let mut interfaces = Vec::new();
     let mut seen = HashSet::new();
+    let mut routes = Vec::new();
+    let mut counters = HashMap::new();
+    let mut truncated = false;
     for line in lines.lines() {
+        if let Some(name) = line.strip_prefix("route ") {
+            routes.push(name);
+            continue;
+        }
+        if let Some(stat) = line.strip_prefix("traffic ") {
+            let mut fields = stat.split_ascii_whitespace();
+            if let (Some(name), Some(rx), Some(tx)) = (fields.next(), fields.next(), fields.next())
+                && let (Ok(rx), Ok(tx)) = (rx.parse::<u64>(), tx.parse::<u64>())
+            {
+                counters.insert(name, rx.saturating_add(tx));
+            }
+            continue;
+        }
         let Some((index, entry)) = line.split_once('.') else {
             continue;
         };
@@ -204,19 +222,52 @@ fn parse_interfaces(bytes: &[u8]) -> CaptureInterfaces {
             continue;
         }
         if interfaces.len() == MAX_INTERFACES {
-            return CaptureInterfaces {
-                interfaces,
-                truncated: true,
-            };
+            truncated = true;
+            continue;
         }
         interfaces.push(CaptureInterface {
             name: name.into(),
             detail: crate::events::display_field(detail),
+            recommendation: None,
         });
+    }
+    let usable = |entry: &CaptureInterface| {
+        !matches!(entry.name.as_str(), "any" | "lo")
+            && ![
+                "Loopback",
+                "Pseudo-device",
+                "Disconnected",
+                "Down",
+                "Not up",
+            ]
+            .iter()
+            .any(|flag| entry.detail.contains(flag))
+    };
+    let best = routes
+        .iter()
+        .find_map(|name| {
+            interfaces
+                .iter()
+                .position(|entry| entry.name == *name && usable(entry))
+                .map(|index| (index, "default route"))
+        })
+        .or_else(|| {
+            interfaces
+                .iter()
+                .enumerate()
+                .filter(|(_, entry)| usable(entry) && entry.detail.contains("Up"))
+                .filter_map(|(i, entry)| counters.get(entry.name.as_str()).map(|&bytes| (i, bytes)))
+                .filter(|(_, bytes)| *bytes > 0)
+                .max_by_key(|(_, bytes)| *bytes)
+                .map(|(i, _)| (i, "most traffic since startup"))
+        });
+    if let Some((index, reason)) = best {
+        interfaces[..=index].rotate_right(1);
+        interfaces[0].recommendation = Some(reason);
     }
     CaptureInterfaces {
         interfaces,
-        truncated: false,
+        truncated,
     }
 }
 
@@ -1125,6 +1176,30 @@ mod tests {
         );
         assert_eq!(list.interfaces[1].detail, "(Pseudo-device) [Up, Running]");
         assert!(!list.interfaces[4].detail.contains('\x1b'));
+    }
+
+    #[test]
+    fn default_route_wins_over_traffic_but_only_for_a_usable_capture_device() {
+        let devices = "1.any (Pseudo-device) [Up]\n2.lo [Up, Loopback]\n3.veth0 [Up]\n4.eth0 [Up, Running]\n5.old [Down]\n";
+        let stats =
+            "traffic lo 90000 1\ntraffic veth0 5 160\ntraffic eth0 60 80\ntraffic old 999 999\n";
+        let listing =
+            |routes: &str| parse_interfaces(format!("{devices}{routes}{stats}").as_bytes());
+        let routed = listing("route old\nroute eth0\nroute veth0\n");
+        assert_eq!(routed.interfaces[0].name, "eth0");
+        assert_eq!(routed.interfaces[0].recommendation, Some("default route"));
+        let traffic = listing("route any\nroute nonexistent\n");
+        assert_eq!(traffic.interfaces[0].name, "veth0");
+        assert_eq!(
+            traffic.interfaces[0].recommendation,
+            Some("most traffic since startup")
+        );
+        assert!(
+            parse_interfaces(devices.as_bytes())
+                .interfaces
+                .iter()
+                .all(|item| item.recommendation.is_none())
+        );
     }
 
     #[test]

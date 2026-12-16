@@ -819,13 +819,15 @@ impl ProfileStore {
         })
     }
 
+    /// Return the exact catalog committed under the write lock. Another
+    /// window can rename or remove this profile immediately after the save.
     pub fn save_local(
         &self,
         original: Option<&LocalProfileSnapshot>,
         name: &str,
         shell: &crate::options::LocalOptions,
-    ) -> Result<()> {
-        self.write_local(original, name, shell, false).map(|_| ())
+    ) -> Result<Profiles> {
+        self.write_local(original, name, shell, false)
     }
 
     pub fn add_local_to_catalog(
@@ -833,7 +835,7 @@ impl ProfileStore {
         name: &str,
         shell: &crate::options::LocalOptions,
     ) -> Result<Profiles> {
-        self.write_local(None, name, shell, false)
+        self.save_local(None, name, shell)
     }
 
     pub fn duplicate_local(
@@ -841,9 +843,8 @@ impl ProfileStore {
         source: &LocalProfileSnapshot,
         name: &str,
         shell: &crate::options::LocalOptions,
-    ) -> Result<()> {
+    ) -> Result<Profiles> {
         self.write_local(Some(source), name, shell, true)
-            .map(|_| ())
     }
 
     pub fn remove_local(&self, base: &LocalProfileSnapshot) -> Result<Profiles> {
@@ -1066,7 +1067,8 @@ impl ProfileStore {
         name: &str,
         options: &SshOptions,
     ) -> Result<()> {
-        self.write(None, name, options, Some(&base.options), Some(base))
+        let isolated = base.isolated_copy(options);
+        self.write(None, name, &isolated, Some(&base.options), Some(base))
             .map(|_| ())
     }
 
@@ -1158,6 +1160,7 @@ impl ProfileStore {
                 object.remove("certificate");
             }
             object.remove("agent_fingerprint");
+            object.remove("credential_ref");
             if options.agent_pipe.is_none() {
                 object.remove("agent_pipe");
             }
@@ -1290,15 +1293,7 @@ impl ProfileStore {
             &Profiles,
         ) -> Result<CatalogEdit>,
     ) -> Result<Profiles> {
-        let parent = self
-            .path
-            .parent()
-            .context("Configuration has no parent directory")?;
-        let before = match std::fs::read(&self.path) {
-            Ok(bytes) => Some(bytes),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-            Err(error) => return Err(error.into()),
-        };
+        let before = self.catalog_bytes()?;
         let bytes = before.as_deref().unwrap_or(br#"{"profiles":{}}"#);
         let catalog = crate::options::parse_profiles(bytes, &self.path)?;
         let mut document: serde_json::Value =
@@ -1363,22 +1358,52 @@ impl ProfileStore {
         if let Some(edit) = edit.roster_defaults {
             patch_roster_defaults(fields, edit)?;
         }
+        self.commit_catalog(
+            &document,
+            before.as_deref(),
+            crate::stored_json::wait_before_retry,
+        )
+    }
+
+    fn catalog_bytes(&self) -> Result<Option<Vec<u8>>> {
+        match std::fs::read(&self.path) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    fn commit_catalog(
+        &self,
+        document: &serde_json::Value,
+        before: Option<&[u8]>,
+        wait: impl FnMut(std::time::Duration),
+    ) -> Result<Profiles> {
+        let parent = self
+            .path
+            .parent()
+            .context("Configuration has no parent directory")?;
         // Return the catalog from the exact document being committed.
-        let result = crate::options::parse_profiles(&serde_json::to_vec(&document)?, &self.path)?;
+        let result = crate::options::parse_profiles(&serde_json::to_vec(document)?, &self.path)?;
         let mut file = tempfile::NamedTempFile::new_in(parent)?;
-        serde_json::to_writer_pretty(&mut file, &document)?;
+        serde_json::to_writer_pretty(&mut file, document)?;
         file.write_all(b"\n")?;
         file.as_file().sync_all()?;
-        let current = match std::fs::read(&self.path) {
-            Ok(bytes) => Some(bytes),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-            Err(error) => return Err(error.into()),
-        };
-        ensure!(
-            current == before,
-            "Profiles changed while saving; try again"
-        );
-        file.persist(&self.path).context("Saving profiles")?;
+        // Editors outside w11term don't take the catalog lock. Check the
+        // original bytes again even when a reader only briefly held the file.
+        crate::stored_json::persist_with_retry(
+            file,
+            &self.path,
+            "profiles",
+            || {
+                ensure!(
+                    self.catalog_bytes()?.as_deref() == before,
+                    "Profiles changed while saving; try again"
+                );
+                Ok(())
+            },
+            wait,
+        )?;
         Ok(result)
     }
 }
@@ -2110,6 +2135,44 @@ mod order_tests {
     }
 
     #[test]
+    fn profile_save_retries_a_blocked_replace_only_while_the_catalog_is_unchanged() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows::Win32::Storage::FileSystem::FILE_SHARE_READ;
+
+        for changed in [false, true] {
+            let (_dir, store) = fixture();
+            let _lock = store.lock().unwrap();
+            let original = std::fs::read(store.path()).unwrap();
+            let mut updated = disk(&store);
+            updated[STARTUP_PROFILE] = json!("Alpha");
+            let mut reader = Some(
+                std::fs::OpenOptions::new()
+                    .read(true)
+                    .share_mode(FILE_SHARE_READ.0)
+                    .open(store.path())
+                    .unwrap(),
+            );
+            let external = br#"{"profiles":{},"external":true}"#;
+            let result = store.commit_catalog(&updated, Some(&original), |_| {
+                assert_eq!(std::fs::read(store.path()).unwrap(), original);
+                drop(reader.take());
+                if changed {
+                    std::fs::write(store.path(), external).unwrap();
+                }
+            });
+            assert!(reader.is_none(), "the open reader must trigger a retry");
+            if changed {
+                let error = result.unwrap_err().to_string();
+                assert!(error.contains("Profiles changed while saving"), "{error}");
+                assert_eq!(std::fs::read(store.path()).unwrap(), external);
+            } else {
+                assert_eq!(result.unwrap().startup_profile.as_deref(), Some("Alpha"));
+                assert_eq!(disk(&store), updated);
+            }
+        }
+    }
+
+    #[test]
     fn picker_pin_checks_only_the_offered_profile_and_pin_before_writing() {
         let (_dir, store) = fixture();
         let original = store.catalog().unwrap();
@@ -2291,13 +2354,12 @@ mod order_tests {
         }
         let mut edited = source.options.clone();
         edited.args.push("-new".into());
-        store.duplicate_local(&source, &copy, &edited).unwrap();
+        let catalog = store.duplicate_local(&source, &copy, &edited).unwrap();
         let document = disk(&store);
         assert_eq!(document["profiles"]["Lima"], local);
         let mut expected_copy = local;
         expected_copy["args"] = json!(["two words", "-new"]);
         assert_eq!(document["profiles"][&copy], expected_copy);
-        let catalog = store.catalog().unwrap();
         assert_eq!(catalog.copy_name("Lima"), "Lima copy 2");
         assert_eq!(catalog.profile_order.last(), Some(&copy));
 
@@ -2313,6 +2375,25 @@ mod order_tests {
         assert!(!catalog.profile_order.contains(&copy));
         assert!(catalog.local.contains_key("Lima"));
         assert!(store.inspect_local(&copy).is_err());
+    }
+
+    #[test]
+    fn local_save_returns_the_renamed_shell_even_if_another_window_removes_it() {
+        let (_dir, store) = fixture();
+        let mut doc = disk(&store);
+        doc["profiles"]["Lima"] = json!({"backend":"local", "executable":"bin/shell.exe"});
+        std::fs::write(store.path(), doc.to_string()).unwrap();
+        let source = store.inspect_local("Lima").unwrap();
+        let saved = store
+            .save_local(Some(&source), "Renamed", &source.options)
+            .unwrap();
+        let other = ProfileStore::new(store.path().to_owned()).unwrap();
+        let removed = other
+            .remove_local(&other.inspect_local("Renamed").unwrap())
+            .unwrap();
+        assert!(!removed.local.contains_key("Renamed"));
+        assert_eq!(saved.local.get("Renamed"), Some(&source.options));
+        assert!(!saved.local.contains_key("Lima"));
     }
 
     #[test]

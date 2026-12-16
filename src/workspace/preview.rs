@@ -48,6 +48,10 @@ fn preview_layout<'a>(root: &'a SavedLayout, profiles: &mut BTreeSet<&'a str>) -
         nodes.push(match node {
             SavedLayout::Leaf(pane) => {
                 profiles.extend(pane.source.ssh_profile());
+                let startup = match &pane.source {
+                    SavedSource::Startup { launch, .. } => Some(launch),
+                    _ => None,
+                };
                 // Saved source recipes contain authentication options, paths and
                 // startup commands. Only expose the fields listed here.
                 json!({
@@ -58,7 +62,9 @@ fn preview_layout<'a>(root: &'a SavedLayout, profiles: &mut BTreeSet<&'a str>) -
                     "source": {
                         "kind": source_kind(&pane.source),
                         "profile": pane.source.profile_name(),
-                        "startup": matches!(pane.source, SavedSource::Startup { .. }),
+                        "startup": startup.is_some(),
+                        "startup_command": startup.is_some_and(|launch| launch.has_command()),
+                        "startup_directory": startup.is_some_and(|launch| !launch.directory.is_empty()),
                         "durable": pane.source.session().is_some(),
                     },
                 })
@@ -108,6 +114,29 @@ mod tests {
         pane_layout::{Axis, Layout},
         workspace::SshStartup,
     };
+
+    #[test]
+    fn directory_only_and_command_only_previews_are_distinct() {
+        let ssh: SshOptions = serde_json::from_value(json!({
+            "host":"private.example.test", "user":"private-user", "auth":"none",
+        }))
+        .unwrap();
+        for (directory, command) in [("/private", ""), ("", "private-command"), ("/private", " ")] {
+            let layout = Workspace::capture([(&Layout::Leaf(1), 1)], 0, |_| {
+                Ok(SavedSource::Startup {
+                    connection: Box::new(SavedSource::SavedProfile("Build".into())),
+                    launch: SshStartup::new(&ssh, directory.into(), command.into())?,
+                })
+            })
+            .unwrap();
+            let preview = serde_json::to_value(WorkspacePreview::new("Ops", &layout)).unwrap();
+            let source = &preview["tabs"][0]["layout"][0]["source"];
+            assert_eq!(source["startup"], true);
+            assert_eq!(source["startup_directory"], !directory.is_empty());
+            assert_eq!(source["startup_command"], !command.is_empty());
+            assert!(!preview.to_string().contains("private"));
+        }
+    }
 
     #[test]
     fn workspace_preview_keeps_semantics_without_serializing_launch_details() {
@@ -175,20 +204,24 @@ mod tests {
             primary["layout"][1],
             json!({
                 "kind":"pane","slot":1,"pane_name":"Label 1","font_size":14.0,
-                "source":{"kind":"ssh","profile":null,"startup":true,"durable":false},
+                "source":{"kind":"ssh","profile":null,"startup":true,"durable":false,
+                    "startup_command":true,"startup_directory":true},
             })
         );
         assert_eq!(
             primary["layout"][3]["source"],
-            json!({"kind":"discovery","profile":"Fleet","startup":false,"durable":true})
+            json!({"kind":"discovery","profile":"Fleet","startup":false,"durable":true,
+                   "startup_command":false,"startup_directory":false})
         );
         assert_eq!(
             primary["layout"][4]["source"],
-            json!({"kind":"local","profile":"PowerShell","startup":false,"durable":false})
+            json!({"kind":"local","profile":"PowerShell","startup":false,"durable":false,
+                   "startup_command":false,"startup_directory":false})
         );
         assert_eq!(
             preview["tabs"][1]["layout"][0]["source"],
-            json!({"kind":"replay","profile":null,"startup":false,"durable":false})
+            json!({"kind":"replay","profile":null,"startup":false,"durable":false,
+                   "startup_command":false,"startup_directory":false})
         );
         let reply = preview.to_string();
         for excluded in ["private", "auth", "generation", "host_key"] {

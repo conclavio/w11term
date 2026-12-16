@@ -53,13 +53,17 @@ impl<T: DeserializeOwned + Serialize> Store<T> {
                 self.max_bytes / (1024 * 1024)
             );
             let encrypted = crate::keys::crypt(&plain, true)?;
-            let mut file = tempfile::NamedTempFile::new_in(directory)?;
-            crate::keys::current_user_acl(file.path())?;
+            let mut file = crate::control::security::private_tempfile(directory)?;
             file.write_all(self.magic)?;
             file.write_all(&encrypted)?;
             file.as_file().sync_all()?;
-            file.persist(path)
-                .with_context(|| format!("Saving Windows-protected {}", self.label))?;
+            crate::stored_json::persist_with_retry(
+                file,
+                path,
+                self.label,
+                || Ok(()),
+                std::thread::sleep,
+            )?;
             Ok(items)
         })
     }

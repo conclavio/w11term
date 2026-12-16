@@ -1,7 +1,7 @@
 use super::{
-    command_reference, cpu_profile, deployment_evidence, diagnostics, dotfile_profiles, dotfiles,
-    group_files, health, logs, packet_capture, sftp_folder_capture, sftp_folder_check,
-    syscall_capture, text_files, tool_bundles, triage, workspace_file,
+    analysis_usage, command_reference, cpu_profile, deployment_evidence, diagnostics,
+    dotfile_profiles, dotfiles, group_files, health, logs, packet_capture, sftp_folder_capture,
+    sftp_folder_check, syscall_capture, text_files, tool_bundles, triage, workspace_file,
 };
 use anyhow::{Context, Result, bail, ensure};
 use std::{
@@ -251,6 +251,7 @@ pub(super) fn run(args: &[String]) -> Option<ExitCode> {
         ));
     }
     let (help, command): (&str, OfflineCommand) = match verb.as_str() {
+        analysis_usage::VERB => (analysis_usage::HELP, analysis_usage::run),
         command_reference::VERB => (command_reference::HELP, command_reference::lookup),
         diagnostics::LIST_VERB => (diagnostics::LIST_HELP, diagnostics::list_saved),
         sftp_folder_check::SAVE_POLICY_VERB => (
@@ -319,6 +320,7 @@ pub(super) fn run(args: &[String]) -> Option<ExitCode> {
             syscall_capture::VERIFY_REPORT_HELP,
             syscall_capture::verify_report,
         ),
+        triage::SEARCH_VERB => (triage::SEARCH_HELP, triage::search_file),
         triage::COMPARE_VERB => (triage::COMPARE_HELP, triage::compare_files),
         triage::COMPARE_BATCHES_VERB => (triage::COMPARE_BATCHES_HELP, triage::compare_batches),
         triage::SAVE_SETTINGS_VERB => (triage::SAVE_SETTINGS_HELP, triage::save_settings),

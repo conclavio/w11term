@@ -1,5 +1,7 @@
 use super::*;
-use catalog::{COMMON, Key, LINUX, Loaded, PLATFORMS, PageSource, Platform, WINDOWS};
+#[cfg(test)]
+use catalog::WINDOWS;
+use catalog::{COMMON, Key, LINUX, Loaded, PLATFORMS, PageSource, Platform};
 use std::collections::VecDeque;
 use w11term::command_reference as catalog;
 use w11term::events::{
@@ -8,12 +10,14 @@ use w11term::events::{
 use w11term::sftp::{InstalledTools, Job, Operation, TransferCancel};
 
 mod command_line;
+pub(super) use command_line::{Lookup, ManualShell};
 pub(super) mod dotfiles;
 mod download;
 mod example;
 mod private_page;
 mod related;
 mod saved_pages;
+pub(super) mod setup_status;
 mod tool_install;
 mod tool_removal;
 
@@ -24,6 +28,8 @@ pub(super) const SELECTION: &str = "Look up selected command";
 
 pub enum Action {
     Open,
+    SetupStatus(ToolPane),
+    SetupRequest(ToolPane, setup_status::Request),
     Selection(Option<clipboard_paste::Origin>),
     Close,
     Query(String),
@@ -31,6 +37,7 @@ pub enum Action {
     ToggleSearchHelp,
     Platform(Option<usize>),
     Select(usize),
+    SelectLine(Arc<[Key]>, usize),
     Example(example::Action),
     Copy(String),
     Link(String),
@@ -39,6 +46,7 @@ pub enum Action {
     ListTools(ToolPane),
     ListedTools(Arc<()>, Result<InstalledTools, String>),
     ToolPage(Arc<()>, usize),
+    CopyShellLookup(Arc<()>, usize),
     Private(private_page::Action),
     SavedPage(saved_pages::Action),
     Related(related::Action),
@@ -47,13 +55,13 @@ pub enum Action {
     Dotfiles(dotfiles::Action),
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ToolPane {
-    pane: u64,
-    generation: u64,
+    pub(super) pane: u64,
+    pub(super) generation: u64,
 }
 
-fn run_pane_sftp_job(
+pub(super) fn run_pane_sftp_job(
     input: tokio::sync::mpsc::UnboundedSender<Command>,
     target: ToolPane,
     operation: Operation,
@@ -95,6 +103,65 @@ struct ToolLookup {
     result: Option<Result<InstalledTools, String>>,
 }
 
+#[test]
+fn shell_lookup_copy_is_bound_to_the_visible_tool_and_ssh_login() {
+    let pane = ToolPane {
+        pane: 7,
+        generation: 2,
+    };
+    let request = Arc::new(());
+    let mut panel = Panel {
+        open: true,
+        query: "rg".into(),
+        mode: SearchMode::PreferredExact,
+        tools: Some(ToolLookup {
+            pane,
+            request: request.clone(),
+            cancel: TransferCancel::default(),
+            result: Some(Ok(InstalledTools {
+                tools: vec![w11term::sftp::InstalledTool {
+                    name: "rg".into(),
+                    bundle: "linux".into(),
+                    path: "/home/ops/.local/bin/rg".into(),
+                }],
+                skipped_bundles: 0,
+            })),
+        }),
+        ..Panel::default()
+    };
+    let lookup = |panel: &Panel| panel.current_shell_lookup(Some(pane), &request, 0, LINUX);
+    assert_eq!(lookup(&panel).as_deref(), Some("type -a 'rg'"));
+    assert!(
+        panel
+            .current_shell_lookup(Some(pane), &Arc::new(()), 0, LINUX)
+            .is_none()
+    );
+    assert!(
+        panel
+            .current_shell_lookup(Some(pane), &request, 0, WINDOWS)
+            .is_none()
+    );
+    for other in [
+        None,
+        Some(ToolPane { pane: 8, ..pane }),
+        Some(ToolPane {
+            generation: 3,
+            ..pane
+        }),
+    ] {
+        assert!(
+            panel
+                .current_shell_lookup(other, &request, 0, LINUX)
+                .is_none()
+        );
+    }
+    panel.setup_status = true;
+    assert!(lookup(&panel).is_none());
+    panel.setup_status = false;
+    panel.query = "mdd".into();
+    assert!(lookup(&panel).is_none());
+}
+
 struct Search {
     query: String,
     mode: SearchMode,
@@ -109,6 +176,7 @@ enum SearchMode {
     Search,
     PreferredExact,
     Page(Key),
+    Line(Arc<[Key]>),
 }
 
 type ControlReply = tokio::sync::oneshot::Sender<Result<serde_json::Value, String>>;
@@ -122,6 +190,7 @@ struct ControlLookup {
 #[derive(Default)]
 pub(super) struct Panel {
     pub(super) open: bool,
+    setup_status: bool,
     loading: bool,
     library: Option<Loaded>,
     error: Option<String>,
@@ -148,9 +217,9 @@ pub(super) struct Panel {
     dotfiles: Option<dotfiles::Installer>,
 }
 
-fn pane_platform(source: Option<&Source>) -> Platform {
+fn pane_shell(source: Option<&Source>) -> ManualShell {
     match source {
-        Some(Source::Ssh(_)) => LINUX,
+        Some(Source::Ssh(_)) => ManualShell::Unix,
         Some(Source::Local(local))
             if local.wsl_distribution().is_some()
                 || local
@@ -159,10 +228,19 @@ fn pane_platform(source: Option<&Source>) -> Platform {
                     .and_then(|stem| stem.to_str())
                     .is_some_and(|stem| stem.eq_ignore_ascii_case("wsl")) =>
         {
-            LINUX
+            ManualShell::Unix
         }
-        Some(Source::Local(_)) => WINDOWS,
-        _ => COMMON,
+        Some(Source::Local(local))
+            if local.executable.file_name().is_some_and(|name| {
+                ["powershell", "powershell.exe", "pwsh", "pwsh.exe"]
+                    .iter()
+                    .any(|exe| name.eq_ignore_ascii_case(exe))
+            }) =>
+        {
+            ManualShell::PowerShell
+        }
+        Some(Source::Local(_)) => ManualShell::Windows,
+        _ => ManualShell::Other,
     }
 }
 
@@ -187,9 +265,56 @@ fn fuzzy_results(library: &catalog::Catalog, text: &str, preferred: Platform) ->
 }
 
 impl Panel {
+    pub(super) fn back_message(&self) -> Option<Message> {
+        if self.setup_status {
+            return Some(Message::CommandReference(Action::Open));
+        }
+        if let Some(installer) = &self.dotfiles {
+            return installer
+                .can_return_to_profile()
+                .then_some(Message::CommandReference(Action::Dotfiles(
+                    dotfiles::Action::Close,
+                )));
+        }
+        if let Some(installer) = &self.tool_install {
+            return installer.back_message();
+        }
+        if self.private_page.is_some() || self.tool_removal.is_some() || self.draft.is_some() {
+            return None;
+        }
+        Some(Message::CommandReference(
+            if self.related_history.is_empty() {
+                Action::Close
+            } else {
+                Action::Related(related::Action::Back)
+            },
+        ))
+    }
+
     pub(super) fn close(&mut self) {
+        self.setup_status = false;
         self.cancel_control_lookup();
+        if let Some(installer) = &mut self.tool_install {
+            installer.cancel_download(None);
+        }
+        if self
+            .dotfiles
+            .as_ref()
+            .is_some_and(dotfiles::Installer::can_return_to_profile)
+        {
+            self.dotfiles = None;
+        }
+        if self
+            .tool_install
+            .as_ref()
+            .is_some_and(tool_install::Installer::can_return_to_profile)
+        {
+            self.tool_install = None;
+        }
         let was_open = std::mem::take(&mut self.open);
+        if let Some(draft) = &mut self.draft {
+            draft.pending_manual = None;
+        }
         if was_open && let Some(editor) = &mut self.private_page {
             editor.suspend_input();
         }
@@ -205,7 +330,8 @@ impl Panel {
     }
 
     pub(super) fn subpanel_open(&self) -> bool {
-        self.private_page.is_some()
+        self.setup_status
+            || self.private_page.is_some()
             || self.tool_install.is_some()
             || self.tool_removal.is_some()
             || self.dotfiles.is_some()
@@ -215,11 +341,85 @@ impl Panel {
         self.subpanel_open() || self.draft.is_some()
     }
 
+    pub(super) fn reviewing_dotfiles(&self, id: TabId) -> bool {
+        self.dotfiles
+            .as_ref()
+            .and_then(dotfiles::Installer::draft_target)
+            .is_some_and(|(_, draft)| draft.id == id)
+    }
+
+    pub(super) fn reviewing_setup(&self, id: TabId) -> bool {
+        self.reviewing_dotfiles(id)
+            || self
+                .tool_install
+                .as_ref()
+                .and_then(tool_install::Installer::draft_target)
+                .is_some_and(|(_, draft)| draft.id == id)
+    }
+
+    pub(super) fn can_review_dotfiles(&self, id: TabId, target: ToolPane) -> bool {
+        !self.has_work()
+            || (self.open
+                && self.draft.is_none()
+                && self
+                    .dotfiles
+                    .as_ref()
+                    .is_some_and(|installer| installer.can_refresh(id, target)))
+    }
+
+    pub(super) fn can_review_tools(&self, id: TabId, target: ToolPane) -> bool {
+        !self.has_work()
+            || (self.open
+                && self.draft.is_none()
+                && self
+                    .tool_install
+                    .as_ref()
+                    .is_some_and(|installer| installer.can_refresh(id, target)))
+    }
+
     fn displayed_page<'a>(&'a self, results: &'a [Key]) -> Option<&'a Key> {
         self.draft
             .as_ref()
             .map(|draft| &draft.page)
             .or_else(|| results.get(self.selected).or_else(|| results.first()))
+    }
+
+    fn managed_command<'a>(
+        &'a self,
+        selected: Option<&'a Key>,
+        preferred: Platform,
+    ) -> Option<&'a str> {
+        match selected {
+            Some(key) if matches!(key.platform, LINUX | COMMON) => Some(key.name.as_str()),
+            None if self.mode == SearchMode::PreferredExact && preferred == LINUX => {
+                Some(self.query.as_str())
+            }
+            _ => None,
+        }
+    }
+
+    fn current_shell_lookup(
+        &self,
+        pane: Option<ToolPane>,
+        request: &Arc<()>,
+        index: usize,
+        auto: Platform,
+    ) -> Option<String> {
+        if !self.open || self.subpanel_open() {
+            return None;
+        }
+        let lookup = self.tools.as_ref()?;
+        if Some(lookup.pane) != pane || !Arc::ptr_eq(&lookup.request, request) {
+            return None;
+        }
+        let tool = lookup.result.as_ref()?.as_ref().ok()?.tools.get(index)?;
+        let preferred = self.platform.unwrap_or(auto);
+        let results = self.results(preferred);
+        let command = self.managed_command(self.displayed_page(&results), preferred)?;
+        if command != tool.name {
+            return None;
+        }
+        tool.shell_lookup()
     }
 
     fn set_query(&mut self, text: String) -> bool {
@@ -268,20 +468,58 @@ impl Panel {
         let Some(lookup) = self.command_lookup.take() else {
             return;
         };
-        let Some(key) = self
-            .library
-            .as_ref()
-            .and_then(|library| lookup.resolve(&library.catalog))
-        else {
+        let Some(library) = &self.library else { return };
+        let keys = lookup.resolve(&library.catalog);
+        let Some(first) = keys.first() else { return };
+        self.set_query(first.name.clone());
+        self.mode = if keys.len() == 1 {
+            SearchMode::Page(first.clone())
+        } else {
+            SearchMode::Line(keys.into())
+        };
+        self.selected = 0;
+    }
+
+    fn refresh_line(&mut self) {
+        let (SearchMode::Line(keys), Some(library)) = (&self.mode, &self.library) else {
             return;
         };
-        self.set_query(key.name.clone());
-        self.mode = SearchMode::Page(key);
-        self.selected = 0;
+        let remaining = keys
+            .iter()
+            .filter(|key| library.catalog.page(key).is_some())
+            .cloned()
+            .collect::<Vec<_>>();
+        let current = remaining.iter().position(|key| key.name == self.query);
+        self.selected = current.unwrap_or(0);
+        self.mode = match current {
+            None => SearchMode::PreferredExact,
+            Some(_) if remaining.len() == 1 => SearchMode::Page(remaining[0].clone()),
+            Some(_) => SearchMode::Line(remaining.into()),
+        };
+    }
+
+    fn select_line(&mut self, source: &Arc<[Key]>, index: usize) {
+        if self.open
+            && !self.has_work()
+            && self.selected != index
+            && let SearchMode::Line(current) = &self.mode
+            && Arc::ptr_eq(source, current)
+            && let Some(key) = current.get(index)
+        {
+            // Preserve the list while changing the exact query and page
+            // together, including the target for private page edits.
+            self.query.clone_from(&key.name);
+            self.selected = index;
+        }
     }
 
     fn results(&self, platform: Platform) -> std::cell::Ref<'_, [Key]> {
         let previous = self.cached.borrow();
+        // Do not expose an editable cached "git" page while the new
+        // catalog is still resolving a more specific "git log" request.
+        if self.loading && self.command_lookup.is_some() {
+            return std::cell::Ref::map(previous, |_| &[][..]);
+        }
         if previous.as_ref().is_none_or(|search| {
             search.query != self.query
                 || search.platform != platform
@@ -293,6 +531,7 @@ impl Panel {
                 .library
                 .as_ref()
                 .map(|loaded| match &self.mode {
+                    SearchMode::Line(keys) => keys.to_vec(),
                     SearchMode::Page(key) => loaded
                         .catalog
                         .page(key)
@@ -360,7 +599,7 @@ impl Panel {
     fn view(
         &self,
         auto: Platform,
-        origin: Option<clipboard_paste::Origin>,
+        destination: example::Destination,
         tool_pane: Option<ToolPane>,
         tool_sync: Option<&ToolBundleSyncReport>,
         dotfile_sync: Option<&DotfileSyncReport>,
@@ -428,6 +667,12 @@ impl Panel {
             pieces.push(KeyedView::new(
                 "installed-tools",
                 StackPanel::new().spacing(6.0).children((
+                    HyperlinkButton::new()
+                        .is_enabled(!self.has_work())
+                        .on_click(ctx.callback(move |_| {
+                            Message::CommandReference(Action::SetupStatus(target))
+                        }))
+                        .content(setup_status::LABEL),
                     Button::new()
                         .is_enabled(lookup.is_none_or(|lookup| lookup.result.is_some()))
                         .on_click(ctx.callback(move |_| {
@@ -479,7 +724,31 @@ impl Panel {
                     TextBlock::new().text("No matching command pages"),
                 ));
             }
-            if results.len() > 1 {
+            if let SearchMode::Line(keys) = &self.mode {
+                let source = keys.clone();
+                let labels = keys
+                    .iter()
+                    .map(|key| format!("{} · {}", key.name, key.platform.1));
+                pieces.push(KeyedView::new(
+                    "line-manuals",
+                    StackPanel::new().spacing(4.0).children((
+                        TextBlock::new().text("Manuals on this line"),
+                        ComboBox::new()
+                            .automation_name("Manuals on this line")
+                            .is_enabled(draft.is_none())
+                            .items_source(labels)
+                            .selected_index(self.selected)
+                            .on_selection_changed(ctx.callback(move |index: Option<usize>| {
+                                index.map_or(Message::ControlIdle, |index| {
+                                    Message::CommandReference(Action::SelectLine(
+                                        source.clone(),
+                                        index,
+                                    ))
+                                })
+                            })),
+                    )),
+                ));
+            } else if results.len() > 1 {
                 let result_labels = results.iter().filter_map(|key| {
                     let page = library.catalog.page(key)?;
                     Some(format!("{} · {}", page.title, key.platform.1))
@@ -565,22 +834,29 @@ impl Panel {
                     .content(label),
             ));
         }
-        if let Some(Ok(installed)) = lookup.and_then(|lookup| lookup.result.as_ref()) {
-            let command = match selected {
-                Some(key) if matches!(key.platform, LINUX | COMMON) => Some(key.name.as_str()),
-                None if self.mode == SearchMode::PreferredExact && preferred == LINUX => {
-                    Some(self.query.as_str())
-                }
-                _ => None,
-            };
-            for tool in installed
+        if let Some(lookup) = lookup
+            && let Some(Ok(installed)) = &lookup.result
+        {
+            let command = self.managed_command(selected, preferred);
+            for (index, tool) in installed
                 .tools
                 .iter()
-                .filter(|tool| Some(tool.name.as_str()) == command)
+                .enumerate()
+                .filter(|(_, tool)| Some(tool.name.as_str()) == command)
             {
                 let bundle = tool.bundle.clone();
                 let name = tool.name.clone();
                 let label = format!("Review removing {name} from {bundle}");
+                let check = tool.shell_lookup().map_or_else(View::empty, |line| {
+                    let request = lookup.request.clone();
+                    HyperlinkButton::new()
+                        .automation_name(format!("Copy shell lookup for {}", tool.name))
+                        .on_click(ctx.callback(move |_| {
+                            Message::CommandReference(Action::CopyShellLookup(request.clone(), index))
+                        }))
+                        .content(format!("Copy {line}"))
+                        .tooltip_with(title_tools::below("Run this in Bash, Zsh or Fish. Compare the first result with the launcher above."))
+                });
                 pieces.push(KeyedView::new(
                     format!("managed-launcher-{}", tool.bundle),
                     StackPanel::new().spacing(4.0).children((
@@ -589,6 +865,7 @@ impl Panel {
                             .text(&tool.path)
                             .text_wrapping(TextWrapping::Wrap)
                             .is_text_selection_enabled(true),
+                        check,
                         Button::new()
                             .on_click(ctx.callback(move |_| {
                                 Message::CommandReference(Action::ToolRemoval(
@@ -614,10 +891,11 @@ impl Panel {
                     .content(link.as_str()),
             ));
         }
+        let origin = destination.origin();
         if let Some(draft) = draft {
             pieces.push(KeyedView::new(
                 "draft",
-                draft.view(origin, &self.draft_field, &self.draft_option, ctx),
+                draft.view(destination, &self.draft_field, &self.draft_option, ctx),
             ));
         }
         if let (Some((page, _)), Some(key)) = (page, selected) {
@@ -837,8 +1115,8 @@ impl TerminalApp {
         let Page::Terminal(tab) = &self.tabs.get(self.tab_for_pane(pane)?)?.page else {
             return None;
         };
-        let platform = pane_platform(Some(&tab.source));
-        command_line::Lookup::new(text, platform, platform)
+        let shell = pane_shell(Some(&tab.source));
+        command_line::Lookup::new(text, shell, shell.platform())
             .filter(|_| !self.command_reference.has_work())
     }
 
@@ -848,6 +1126,18 @@ impl TerminalApp {
         ctx: &ComponentContext<Self>,
     ) {
         if self.command_reference.has_work() {
+            // A book click can arrive while an example is still being edited
+            // in a hidden panel. Bring it back before switching manuals.
+            self.command_reference_action(Action::Open, ctx);
+            let panel = &mut self.command_reference;
+            if !panel.subpanel_open()
+                && let Some(draft) = &mut panel.draft
+            {
+                let same_page = panel.library.as_ref().is_some_and(|library| {
+                    lookup.resolve(&library.catalog).as_slice() == std::slice::from_ref(&draft.page)
+                });
+                draft.pending_manual = (!same_page).then(|| Arc::new(lookup));
+            }
             return;
         }
         self.set_diagnostics_drawer(None);
@@ -956,6 +1246,18 @@ impl TerminalApp {
     }
 
     fn reference_tool_target(&self) -> Option<(ToolPane, &Session)> {
+        if let Some(installer) = &self.command_reference.tool_install
+            && let Some((target, draft)) = installer.draft_target()
+        {
+            let (current, session) = self.connected_tool_draft(draft.id, target)?;
+            return (current == *draft).then_some((target, session));
+        }
+        if let Some(installer) = &self.command_reference.dotfiles
+            && let Some((target, draft)) = installer.draft_target()
+        {
+            let (current, session) = self.connected_dotfile_draft(draft.id, target)?;
+            return (current == *draft).then_some((target, session));
+        }
         let Page::Terminal(live) = &self.tabs.active()?.page else {
             return None;
         };
@@ -974,7 +1276,11 @@ impl TerminalApp {
     }
 
     fn reference_platform(&self) -> Platform {
-        pane_platform(self.tabs.active().and_then(|tab| match &tab.page {
+        self.reference_shell().platform()
+    }
+
+    fn reference_shell(&self) -> ManualShell {
+        pane_shell(self.tabs.active().and_then(|tab| match &tab.page {
             Page::Terminal(live) => Some(&live.source),
             _ => None,
         }))
@@ -994,13 +1300,21 @@ impl TerminalApp {
         .then_some(origin)
     }
 
+    pub(super) fn reference_width(&self) -> f64 {
+        (self.workspace_width() * 0.38).clamp(245.0, 430.0)
+    }
+
     pub(super) fn with_command_reference(
         &self,
         content: View,
         ctx: &mut ViewContext<Self>,
     ) -> View {
-        let width = (self.workspace_width() * 0.38).clamp(245.0, 430.0);
-        let tools = self.reference_tool_target();
+        let width = self.reference_width();
+        let tools = if self.command_reference.setup_status {
+            None
+        } else {
+            self.reference_tool_target()
+        };
         let tool_sync =
             tools.and_then(|(target, session)| session.events.tool_bundle_sync(target.generation));
         let dotfile_sync =
@@ -1012,16 +1326,29 @@ impl TerminalApp {
                 KeyedView::new(
                     "reference",
                     Border::new()
+                        .automation_id(self.sidebar_focus_id("reference"))
                         .grid_column(1)
                         .background(Color::rgb(35, 35, 35))
-                        .content(self.command_reference.view(
-                            self.reference_platform(),
-                            self.reference_origin(),
-                            tools.map(|(target, _)| target),
-                            tool_sync.as_deref(),
-                            dotfile_sync.as_deref(),
-                            ctx,
-                        )),
+                        .content(if self.command_reference.setup_status {
+                            self.ssh_setup_view(ctx)
+                        } else {
+                            self.command_reference.view(
+                                self.reference_platform(),
+                                self.manual_review_target()
+                                    .map(example::Destination::Review)
+                                    .or_else(|| {
+                                        self.manual_example_target()
+                                            .map(example::Destination::Analysis)
+                                    })
+                                    .unwrap_or_else(|| {
+                                        example::Destination::Terminal(self.reference_origin())
+                                    }),
+                                tools.map(|(target, _)| target),
+                                tool_sync.as_deref(),
+                                dotfile_sync.as_deref(),
+                                ctx,
+                            )
+                        }),
                 ),
             ])
     }
@@ -1119,11 +1446,29 @@ impl TerminalApp {
         action: Action,
         ctx: &ComponentContext<Self>,
     ) {
+        match action {
+            Action::SetupRequest(target, request) => {
+                return self.ssh_setup_request(target, request, ctx);
+            }
+            Action::SetupStatus(target) => {
+                if self.ssh_setup_target() == Some(target) && !self.command_reference.has_work() {
+                    self.set_diagnostics_drawer(None);
+                    let panel = &mut self.command_reference;
+                    panel.cancel_control_lookup();
+                    panel.open = true;
+                    panel.setup_status = true;
+                }
+                return;
+            }
+            Action::Open => self.command_reference.setup_status = false,
+            _ => {}
+        }
         if matches!(action, Action::Selection(_)) && self.command_reference.has_work() {
             return;
         }
         let origin = self.reference_origin();
-        let auto = self.reference_platform();
+        let shell = self.reference_shell();
+        let auto = shell.platform();
         let tool_pane = self.reference_tool_target().map(|(target, _)| target);
         let selected = match action {
             Action::Selection(target) => target
@@ -1137,6 +1482,7 @@ impl TerminalApp {
         let owner = self.keyboard.hwnd().map(|window| window.0 as usize);
         let panel = &mut self.command_reference;
         match action {
+            Action::SetupStatus(_) | Action::SetupRequest(..) => unreachable!("handled above"),
             Action::Open | Action::Selection(_) => {
                 panel.cancel_control_lookup();
                 let was_open = panel.open;
@@ -1150,7 +1496,7 @@ impl TerminalApp {
                     panel.related_history.clear();
                     panel.fuzzy_search = false;
                     let lookup =
-                        command_line::Lookup::new(&text, auto, panel.platform.unwrap_or(auto));
+                        command_line::Lookup::new(&text, shell, panel.platform.unwrap_or(auto));
                     panel.set_query(text);
                     panel.mode = SearchMode::Search;
                     panel.selected = 0;
@@ -1194,14 +1540,19 @@ impl TerminalApp {
                     panel.related_history.clear();
                     panel.selected = 0;
                     panel.draft = None;
-                    if matches!(panel.mode, SearchMode::Page(_)) {
+                    if matches!(panel.mode, SearchMode::Page(_) | SearchMode::Line(_)) {
                         panel.mode = SearchMode::Search;
                     }
                 }
             }
             Action::Platform(_) => {}
+            Action::SelectLine(source, index) => panel.select_line(&source, index),
             Action::Select(index) => {
-                if panel.open && !panel.subpanel_open() && panel.selected != index {
+                if panel.open
+                    && !panel.subpanel_open()
+                    && panel.selected != index
+                    && !matches!(panel.mode, SearchMode::Line(_))
+                {
                     panel.selected = index;
                     panel.draft = None;
                 }
@@ -1229,6 +1580,13 @@ impl TerminalApp {
                     lookup.result = Some(result);
                 }
             }
+            Action::CopyShellLookup(request, index) => {
+                if let Some(text) = panel.current_shell_lookup(tool_pane, &request, index, auto) {
+                    panel.error = w11term::clipboard::write(&text)
+                        .err()
+                        .map(|err| format!("Copying the shell lookup: {err:#}"));
+                }
+            }
             Action::ToolPage(request, index) => {
                 if let Some(lookup) = panel.tools.as_ref()
                     && Some(lookup.pane) == tool_pane
@@ -1253,6 +1611,7 @@ impl TerminalApp {
                         panel.cached.replace(None);
                         if panel.draft.is_none() {
                             panel.selected = 0;
+                            panel.refresh_line();
                         }
                     }
                     Err(err) => {

@@ -41,6 +41,12 @@ pub enum Action {
     ZoomPane,
     RotateSplit,
     BalancePanes,
+    ArrangePanesGrid,
+    ArrangePanesColumns,
+    ArrangePanesRows,
+    ApplyWorkspaceLayout,
+    UndoPaneLayout,
+    RedoPaneLayout,
     ClosePane,
     MovePane,
     MovePaneToNewWindow,
@@ -92,6 +98,9 @@ pub enum Action {
     InspectCommand,
     CopyCommandInView,
     CopyCommandOutputInView,
+    LookupCommandInView,
+    SaveCommandOutputInView,
+    ExplainCommandInView,
     PreviousFailedCommand,
     NextFailedCommand,
     FindBookmark,
@@ -286,6 +295,48 @@ pub const BINDINGS: &[Binding] = &[
         BalancePanes,
         "balance_panes",
         "Balance panes",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
+        ArrangePanesGrid,
+        "arrange_panes_grid",
+        "Arrange panes in a grid",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
+        ArrangePanesColumns,
+        "arrange_panes_columns",
+        "Arrange panes in columns",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
+        ArrangePanesRows,
+        "arrange_panes_rows",
+        "Arrange panes in rows",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
+        ApplyWorkspaceLayout,
+        "apply_workspace_layout",
+        "Apply pane layout…",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
+        UndoPaneLayout,
+        "undo_pane_layout",
+        "Undo pane layout",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
+        RedoPaneLayout,
+        "redo_pane_layout",
+        "Redo pane layout",
         0,
         Mods::NONE,
     ),
@@ -581,6 +632,27 @@ pub const BINDINGS: &[Binding] = &[
         Mods::NONE,
     ),
     Binding::new(
+        ExplainCommandInView,
+        "explain_command_in_view",
+        "Explain command in view with OpenRouter",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
+        SaveCommandOutputInView,
+        "save_command_output_in_view",
+        "Save command output in view…",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
+        LookupCommandInView,
+        "lookup_command_in_view",
+        "Look up manual for command in view",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
         PreviousFailedCommand,
         "previous_failed_command",
         "Previous failed command",
@@ -756,6 +828,12 @@ impl Action {
                 | ZoomPane
                 | RotateSplit
                 | BalancePanes
+                | ArrangePanesGrid
+                | ArrangePanesColumns
+                | ArrangePanesRows
+                | ApplyWorkspaceLayout
+                | UndoPaneLayout
+                | RedoPaneLayout
                 | ClosePane
                 | MovePane
                 | MovePaneToNewWindow
@@ -777,6 +855,9 @@ impl Action {
                 | InspectCommand
                 | CopyCommandInView
                 | CopyCommandOutputInView
+                | LookupCommandInView
+                | SaveCommandOutputInView
+                | ExplainCommandInView
                 | PreviousFailedCommand
                 | NextFailedCommand
                 | FindBookmark
@@ -1102,6 +1183,9 @@ mod tests {
             InspectCommand,
             CopyCommandInView,
             CopyCommandOutputInView,
+            LookupCommandInView,
+            SaveCommandOutputInView,
+            ExplainCommandInView,
             PreviousFailedCommand,
             NextFailedCommand,
             FindBookmark,
@@ -1308,6 +1392,12 @@ mod tests {
             SwapPaneDown,
             RotateSplit,
             BalancePanes,
+            ArrangePanesGrid,
+            ArrangePanesColumns,
+            ArrangePanesRows,
+            ApplyWorkspaceLayout,
+            UndoPaneLayout,
+            RedoPaneLayout,
             ShowPaneAlerts,
             SplitRightInCurrentDirectory,
             SplitBelowInCurrentDirectory,

@@ -20,6 +20,14 @@ pub enum ToolBundlePreset {
     Custom(BTreeSet<String>),
 }
 
+/// Which executables to cache alongside the full built-in manifest.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BuiltinPreparation {
+    ManifestOnly,
+    Architecture(UtilityArchitecture),
+    Both,
+}
+
 impl ToolBundlePreset {
     pub const LABELS: [&str; 3] = ["Linux essentials", "Linux admin tools", "Custom tools"];
 
@@ -305,12 +313,58 @@ pub fn prepare_builtin_tool_bundle(
     preset: &ToolBundlePreset,
     cancelled: impl Fn() -> bool,
 ) -> Result<PathBuf> {
+    prepare_builtin_selection(preset, BuiltinPreparation::Both, cancelled).map(|(path, _)| path)
+}
+
+/// Return the managed path and SHA-256 of the exact built-in manifest bytes.
+/// The selected architecture limits downloads without changing the manifest.
+pub fn prepare_builtin_selection(
+    preset: &ToolBundlePreset,
+    preparation: BuiltinPreparation,
+    cancelled: impl Fn() -> bool,
+) -> Result<(PathBuf, String)> {
+    prepare_builtin_selection_with_progress(preset, preparation, cancelled, |_, _, _, _| {})
+}
+
+/// Report each selected build before reading its cache or downloading it.
+/// Manifest-only preparation does not select any builds.
+pub fn prepare_builtin_selection_with_progress(
+    preset: &ToolBundlePreset,
+    preparation: BuiltinPreparation,
+    cancelled: impl Fn() -> bool,
+    progress: impl FnMut(usize, usize, &str, UtilityArchitecture),
+) -> Result<(PathBuf, String)> {
     ensure!(!cancelled(), "Tool download cancelled");
-    let data = crate::keys::data_dir()?;
+    prepare_builtin_at(
+        &crate::keys::data_dir()?,
+        preset,
+        preparation,
+        &cancelled,
+        |bundle, architecture| {
+            fetch_tool_bundle_with_progress(bundle, architecture, &cancelled, progress)?;
+            Ok(())
+        },
+    )
+}
+
+fn prepare_builtin_at(
+    data: &Path,
+    preset: &ToolBundlePreset,
+    preparation: BuiltinPreparation,
+    cancelled: &dyn Fn() -> bool,
+    fetch: impl FnOnce(&UtilityBundle, Option<UtilityArchitecture>) -> Result<()>,
+) -> Result<(PathBuf, String)> {
     let bytes = preset.bytes()?;
-    let manifest = managed_builtin_manifest(&data, &bytes, preset)?;
+    ensure!(!cancelled(), "Tool download cancelled");
+    let manifest = managed_builtin_manifest(data, &bytes, preset)?;
+    ensure!(!cancelled(), "Tool download cancelled");
+    let architecture = match preparation {
+        BuiltinPreparation::ManifestOnly => return Ok(manifest),
+        BuiltinPreparation::Architecture(arch) => Some(arch),
+        BuiltinPreparation::Both => None,
+    };
     let bundle = serde_json::from_slice(&bytes).context("Reading the built-in tool bundle")?;
-    fetch_tool_bundle_cancellable(&bundle, None, cancelled)?;
+    fetch(&bundle, architecture)?;
     Ok(manifest)
 }
 
@@ -318,14 +372,14 @@ fn managed_builtin_manifest(
     data: &Path,
     bytes: &[u8],
     preset: &ToolBundlePreset,
-) -> Result<PathBuf> {
+) -> Result<(PathBuf, String)> {
     // Keep each app version's pins available to profiles that already reference them.
     let digest = digest_hex(Sha256::new_with_prefix(bytes));
-    let directory = data.join("tools").join("bundles").join(digest);
+    let directory = data.join("tools").join("bundles").join(&digest);
     std::fs::create_dir_all(&directory)?;
     let path = directory.join(preset.filename());
     write_builtin_manifest(&path, bytes, true, preset)?;
-    Ok(path)
+    Ok((path, digest))
 }
 
 fn write_builtin_manifest(
@@ -371,35 +425,57 @@ pub fn fetch_tool_bundle_cancellable(
     architecture: Option<UtilityArchitecture>,
     cancelled: impl Fn() -> bool,
 ) -> Result<Value> {
+    fetch_tool_bundle_with_progress(bundle, architecture, cancelled, |_, _, _, _| {})
+}
+
+/// Report the one-based index, selected build count, command and architecture
+/// before each build, including local and already cached executables.
+pub fn fetch_tool_bundle_with_progress(
+    bundle: &UtilityBundle,
+    architecture: Option<UtilityArchitecture>,
+    cancelled: impl Fn() -> bool,
+    progress: impl FnMut(usize, usize, &str, UtilityArchitecture),
+) -> Result<Value> {
     ensure!(!cancelled(), "Tool download cancelled");
-    let report = fetch_bundle_at(bundle, architecture, &cache_dir()?, |url, limit| {
-        crate::https::get(url, limit, &cancelled)
-    })?;
-    ensure!(!cancelled(), "Tool download cancelled");
-    Ok(report)
+    fetch_bundle_at(
+        bundle,
+        architecture,
+        &cache_dir()?,
+        &cancelled,
+        progress,
+        |url, limit| crate::https::get(url, limit, &cancelled),
+    )
 }
 
 fn fetch_bundle_at(
     bundle: &UtilityBundle,
     architecture: Option<UtilityArchitecture>,
     cache: &Path,
+    cancelled: &dyn Fn() -> bool,
+    mut progress: impl FnMut(usize, usize, &str, UtilityArchitecture),
     mut fetch: impl FnMut(&str, usize) -> Result<Vec<u8>>,
 ) -> Result<Value> {
     bundle.validate()?;
     let selected =
         |build: &UtilityBuild| architecture.is_none_or(|arch| build.architecture == arch);
+    let mut total = 0;
     for tool in &bundle.tools {
+        let count = tool.builds.iter().filter(|build| selected(build)).count();
         ensure!(
-            tool.builds.iter().any(selected),
+            count > 0,
             "No requested architecture build for {}",
             tool.name
         );
+        total += count;
     }
     let mut binary_remaining = MAX_LOCAL_BUILD_BYTES;
     let mut network_remaining = MAX_LOCAL_BUILD_BYTES as usize;
-    let mut reports = Vec::new();
+    let mut reports = Vec::with_capacity(total);
     for tool in &bundle.tools {
         for build in tool.builds.iter().filter(|build| selected(build)) {
+            ensure!(!cancelled(), "Tool download cancelled");
+            progress(reports.len() + 1, total, &tool.name, build.architecture);
+            ensure!(!cancelled(), "Tool download cancelled");
             let report = if let Some(download) = &build.download {
                 fetch_build(
                     build,
@@ -407,6 +483,7 @@ fn fetch_bundle_at(
                     cache,
                     &mut binary_remaining,
                     &mut network_remaining,
+                    cancelled,
                     &mut fetch,
                 )
             } else {
@@ -421,6 +498,7 @@ fn fetch_bundle_at(
             }));
         }
     }
+    ensure!(!cancelled(), "Tool download cancelled");
     Ok(json!({"bundle": bundle.name, "builds": reports}))
 }
 
@@ -430,19 +508,26 @@ fn fetch_build(
     cache: &Path,
     binary_remaining: &mut u64,
     network_remaining: &mut usize,
+    cancelled: &dyn Fn() -> bool,
     fetch: &mut impl FnMut(&str, usize) -> Result<Vec<u8>>,
 ) -> Result<(Verified, PathBuf, &'static str)> {
     let sha256 = normalize_sha256(&build.sha256)?;
     let path = cache.join(&sha256);
     let mut cache_budget = build::MAX_BINARY;
-    if let Ok(bytes) = build::read_pinned(&path, &sha256, &mut cache_budget) {
-        charge(&bytes, binary_remaining)?;
-        let checked = Verified::from_elf(build.architecture, &bytes, sha256)?;
-        return Ok((checked, path, "cached"));
+    match build::read_pinned(&path, &sha256, &mut cache_budget) {
+        Ok(bytes) => {
+            charge(&bytes, binary_remaining)?;
+            let checked = Verified::from_elf(build.architecture, &bytes, sha256)?;
+            return Ok((checked, path, "cached"));
+        }
+        Err(error) if build::replaceable_cache_error(&error) => {}
+        Err(error) => return Err(error).context("Reading the cached executable"),
     }
     let limit = MAX_RESOURCE.min(*network_remaining);
     ensure!(limit > 0, "Tool bundle exceeds its download budget");
+    ensure!(!cancelled(), "Tool download cancelled");
     let response = fetch(download.url(), limit)?;
+    ensure!(!cancelled(), "Tool download cancelled");
     ensure!(
         response.len() <= limit,
         "Tool bundle exceeds its download budget"
@@ -456,6 +541,7 @@ fn fetch_build(
     let mut staged = tempfile::NamedTempFile::new_in(cache)?;
     staged.write_all(&bytes)?;
     staged.as_file().sync_all()?;
+    ensure!(!cancelled(), "Tool download cancelled");
     if let Err(error) = staged.persist(&path) {
         // Another instance may already be using a validated copy of this digest.
         let mut cache_budget = build::MAX_BINARY;
@@ -483,20 +569,18 @@ mod tests {
     fn managed_starter_reuses_only_the_exact_builtin_manifest() {
         let data = tempfile::tempdir().unwrap();
         let preset = ToolBundlePreset::Essentials;
-        let path = managed_builtin_manifest(data.path(), STARTER_MANIFEST, &preset).unwrap();
-        assert_eq!(
-            path.parent().unwrap().file_name().unwrap(),
-            digest(STARTER_MANIFEST).as_str()
-        );
+        let (path, pin) = managed_builtin_manifest(data.path(), STARTER_MANIFEST, &preset).unwrap();
+        assert_eq!(pin, digest(STARTER_MANIFEST));
+        assert_eq!(path.parent().unwrap().file_name().unwrap(), pin.as_str());
         assert_eq!(std::fs::read(&path).unwrap(), STARTER_MANIFEST);
         assert_eq!(UtilityBundle::load(&path).unwrap().name, "linux-essentials");
         assert_eq!(
             managed_builtin_manifest(data.path(), STARTER_MANIFEST, &preset).unwrap(),
-            path
+            (path.clone(), pin)
         );
 
         let admin = ToolBundlePreset::Admin;
-        let expanded =
+        let (expanded, _) =
             managed_builtin_manifest(data.path(), &admin.bytes().unwrap(), &admin).unwrap();
         assert_ne!(path.parent(), expanded.parent());
         assert_eq!(std::fs::read(&path).unwrap(), STARTER_MANIFEST);
@@ -508,11 +592,73 @@ mod tests {
     }
 
     #[test]
+    fn preparation_scopes_fetches_without_filtering_the_saved_manifest() {
+        use BuiltinPreparation::{Architecture, Both, ManifestOnly};
+        use UtilityArchitecture::{Aarch64, X86_64};
+
+        let data = tempfile::tempdir().unwrap();
+        let preset = ToolBundlePreset::Custom(["rg".to_owned()].into());
+        let saved = prepare_builtin_at(data.path(), &preset, ManifestOnly, &|| false, |_, _| {
+            panic!("manifest-only preparation must stay offline")
+        })
+        .unwrap();
+        let bytes = preset.bytes().unwrap();
+        assert_eq!(std::fs::read(&saved.0).unwrap(), bytes.as_ref());
+        assert_eq!(saved.1, digest(&bytes));
+        assert!(!data.path().join("tools/cache").exists());
+        let expected = builtin_tool_bundle("rg").unwrap();
+        for (mode, target) in [
+            (Architecture(X86_64), Some(X86_64)),
+            (Architecture(Aarch64), Some(Aarch64)),
+            (Both, None),
+        ] {
+            let mut fetched = false;
+            let selection =
+                prepare_builtin_at(data.path(), &preset, mode, &|| false, |bundle, arch| {
+                    assert_eq!(arch, target);
+                    assert_eq!(bundle.tools, expected.tools);
+                    fetched = true;
+                    Ok(())
+                })
+                .unwrap();
+            assert!(fetched);
+            assert_eq!(selection, saved);
+            assert_eq!(std::fs::read(&saved.0).unwrap(), bytes.as_ref());
+        }
+    }
+
+    #[test]
+    fn cancelled_preparation_cannot_fetch_or_report_a_selection() {
+        let data = tempfile::tempdir().unwrap();
+        let preset = ToolBundlePreset::Essentials;
+        let run = |cancelled: &dyn Fn() -> bool| {
+            prepare_builtin_at(
+                data.path(),
+                &preset,
+                BuiltinPreparation::Both,
+                cancelled,
+                |_, _| panic!("cancelled preparation must stay offline"),
+            )
+            .unwrap_err()
+        };
+        assert!(run(&|| true).to_string().contains("cancelled"));
+        assert!(!data.path().join("tools").exists());
+
+        let path = data
+            .path()
+            .join("tools/bundles")
+            .join(digest(STARTER_MANIFEST))
+            .join(preset.filename());
+        assert!(run(&|| path.exists()).to_string().contains("cancelled"));
+        assert_eq!(std::fs::read(path).unwrap(), STARTER_MANIFEST);
+    }
+
+    #[test]
     fn managed_custom_choice_can_be_recognized_when_a_profile_is_reopened() {
         let data = tempfile::tempdir().unwrap();
         let preset = ToolBundlePreset::Custom(["mdd".to_owned(), "rg".to_owned()].into());
         let bytes = preset.bytes().unwrap();
-        let path = managed_builtin_manifest(data.path(), &bytes, &preset).unwrap();
+        let (path, _) = managed_builtin_manifest(data.path(), &bytes, &preset).unwrap();
         let name = path.file_name().unwrap();
         assert_eq!(name, "linux-tools-mdd,rg.json");
         assert_eq!(ToolBundlePreset::from_managed_path(&path), Some(preset));
@@ -568,6 +714,111 @@ mod tests {
         .unwrap()
     }
 
+    fn fetch_all(
+        bundle: &UtilityBundle,
+        cache: &Path,
+        fetch: impl FnMut(&str, usize) -> Result<Vec<u8>>,
+    ) -> Result<Value> {
+        fetch_bundle_at(bundle, None, cache, &|| false, |_, _, _, _| {}, fetch)
+    }
+
+    #[test]
+    fn progress_counts_selected_builds_including_cached_and_local_files() {
+        use UtilityArchitecture::{Aarch64, X86_64};
+
+        let cache = tempfile::tempdir().unwrap();
+        let bytes = x86_executable();
+        let pin = digest(&bytes);
+        std::fs::write(cache.path().join(&pin), &bytes).unwrap();
+        let mut bundle = raw_bundle(&pin);
+        let mut other = bundle.tools[0].builds[0].clone();
+        other.architecture = Aarch64;
+        bundle.tools[0].builds.insert(0, other);
+        let mut local = bundle.tools[0].builds[1].clone();
+        local.download = None;
+        local.path = cache.path().join("local");
+        std::fs::write(&local.path, &bytes).unwrap();
+        bundle.tools[0].builds.push(local);
+        let mut second = raw_bundle(&pin).tools.remove(0);
+        second.name = "jq".into();
+        bundle.tools.push(second);
+
+        let mut events = Vec::new();
+        let report = fetch_bundle_at(
+            &bundle,
+            Some(X86_64),
+            cache.path(),
+            &|| false,
+            |index, total, name, arch| events.push((index, total, name.to_owned(), arch)),
+            |_, _| panic!("selected builds must work offline"),
+        )
+        .unwrap();
+        assert_eq!(
+            events,
+            [
+                (1, 3, "rg".to_owned(), X86_64),
+                (2, 3, "rg".to_owned(), X86_64),
+                (3, 3, "jq".to_owned(), X86_64),
+            ]
+        );
+        assert_eq!(report["builds"][1]["status"], "local");
+    }
+
+    #[test]
+    fn cancellation_between_builds_keeps_the_first_entry_and_skips_a_cache_hit() {
+        let cache = tempfile::tempdir().unwrap();
+        let bytes = x86_executable();
+        let pin = digest(&bytes);
+        let path = cache.path().join(&pin);
+        let mut bundle = raw_bundle(&pin);
+        let mut next = bundle.tools[0].clone();
+        next.name = "jq".into();
+        bundle.tools.push(next);
+        let mut events = Vec::new();
+        let error = fetch_bundle_at(
+            &bundle,
+            None,
+            cache.path(),
+            &|| path.exists(),
+            |index, total, _, _| events.push((index, total)),
+            |_, _| Ok(bytes.clone()),
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("cancelled"));
+        assert_eq!(events, [(1, 2)]);
+        assert_eq!(std::fs::read(path).unwrap(), bytes);
+    }
+
+    #[test]
+    fn cancellation_during_fetch_or_staging_never_publishes_the_entry() {
+        let bytes = x86_executable();
+        let bundle = raw_bundle(&digest(&bytes));
+        for cancel_during_fetch in [true, false] {
+            let cache = tempfile::tempdir().unwrap();
+            let cancelled = std::cell::Cell::new(false);
+            let staged = || std::fs::read_dir(cache.path()).unwrap().next().is_some();
+            let error = fetch_bundle_at(
+                &bundle,
+                None,
+                cache.path(),
+                &|| cancelled.get() || staged(),
+                |_, _, _, _| {},
+                |_, _| {
+                    if cancel_during_fetch {
+                        // Cancellation must win over validating an incomplete response.
+                        cancelled.set(true);
+                        Ok(Vec::new())
+                    } else {
+                        Ok(bytes.clone())
+                    }
+                },
+            )
+            .unwrap_err();
+            assert!(format!("{error:#}").contains("cancelled"));
+            assert!(!staged());
+        }
+    }
+
     #[test]
     fn verified_cache_reuses_bytes_offline_and_replaces_only_after_revalidation() {
         let cache = tempfile::tempdir().unwrap();
@@ -575,7 +826,7 @@ mod tests {
         let sha256 = digest(&bytes);
         let bundle = raw_bundle(&sha256);
         let path = cache.path().join(&sha256);
-        let result = fetch_bundle_at(&bundle, None, cache.path(), |url, limit| {
+        let result = fetch_all(&bundle, cache.path(), |url, limit| {
             assert_eq!(url, "https://example.test/linux/rg");
             assert!(limit >= bytes.len());
             Ok(bytes.clone())
@@ -583,25 +834,35 @@ mod tests {
         .unwrap();
         assert_eq!(result["builds"][0]["status"], "downloaded");
         assert_eq!(std::fs::read(&path).unwrap(), bytes);
-        let cached = fetch_bundle_at(&bundle, None, cache.path(), |_, _| {
+        let cached = fetch_all(&bundle, cache.path(), |_, _| {
             panic!("cache must work offline")
         })
         .unwrap();
         assert_eq!(cached["builds"][0]["status"], "cached");
 
         std::fs::write(&path, b"bad cache").unwrap();
-        let failed = fetch_bundle_at(
-            &bundle,
-            None,
-            cache.path(),
-            |_, _| Ok(b"wrong pin".to_vec()),
-        )
-        .unwrap_err();
+        let failed =
+            fetch_all(&bundle, cache.path(), |_, _| Ok(b"wrong pin".to_vec())).unwrap_err();
         assert!(format!("{failed:#}").contains("Executable SHA-256"));
         assert_eq!(std::fs::read(&path).unwrap(), b"bad cache");
-        fetch_bundle_at(&bundle, None, cache.path(), |_, _| Ok(bytes.clone())).unwrap();
+        fetch_all(&bundle, cache.path(), |_, _| Ok(bytes.clone())).unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), bytes);
         assert_eq!(std::fs::read_dir(cache.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_blocked_cache_entry_never_triggers_a_download() {
+        let cache = tempfile::tempdir().unwrap();
+        let pin = digest(&x86_executable());
+        let bundle = raw_bundle(&pin);
+        let path = cache.path().join(pin);
+        std::fs::create_dir(&path).unwrap();
+        let error = fetch_all(&bundle, cache.path(), |_, _| {
+            panic!("a directory at the cache path cannot be repaired by downloading")
+        })
+        .unwrap_err();
+        assert!(format!("{error:#}").contains("Reading the cached executable"));
+        assert!(path.is_dir());
     }
 
     fn tar_fixture(entries: &[&str], binary: &[u8]) -> Vec<u8> {

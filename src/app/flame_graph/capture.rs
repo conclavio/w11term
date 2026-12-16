@@ -27,6 +27,8 @@ pub enum Action {
     RepeatReport,
     Settings(settings::Choice),
     Back,
+    EditDraft,
+    Processes(capture_process::Action),
     Edit(Field, String),
     Mode(usize),
     TargetMode(usize),
@@ -99,7 +101,9 @@ pub(super) struct Form {
     source: Option<(Connection, ProcessOrigin)>,
     expected_process: Option<(Connection, u64)>,
     original: Option<ProfileSource>,
-    pub review: Option<Review>,
+    pub(super) picker: Option<capture_process::Picker>,
+    review: Option<Review>,
+    pub(super) scroll_revision: u64,
 }
 
 impl Form {
@@ -113,7 +117,9 @@ impl Form {
             source: None,
             expected_process: None,
             original: None,
+            picker: None,
             review: None,
+            scroll_revision: 0,
         }
     }
 
@@ -164,7 +170,22 @@ impl Form {
         self.mode = mode;
         self.source = None;
         self.expected_process = None;
+        self.picker = None;
         self.review = None;
+        self.scroll_revision = self.scroll_revision.wrapping_add(1);
+    }
+
+    pub(super) fn back_action(&self) -> Action {
+        if self.review.is_some() || self.picker.is_some() {
+            Action::EditDraft
+        } else {
+            Action::Back
+        }
+    }
+
+    pub(super) fn reviewed(&mut self, review: Review) {
+        self.review = Some(review);
+        self.scroll_revision = self.scroll_revision.wrapping_add(1);
     }
 
     fn from_report(report: &CpuProfileCaptureReport, original: ProfileSource) -> Self {
@@ -278,8 +299,10 @@ impl Form {
 
     pub fn fields(
         &self,
+        bar: &mut Vec<KeyedView>,
         active: Option<Connection>,
         idle: bool,
+        width: f64,
         ctx: &ViewContext<TerminalApp>,
     ) -> Vec<KeyedView> {
         let input = |key, field, label, value: &str| {
@@ -297,14 +320,7 @@ impl Form {
                 )),
             )
         };
-        let mut fields = vec![KeyedView::new(
-            "capture-back",
-            Button::new()
-                .is_enabled(idle)
-                .on_click(ctx.callback(|_| send(Action::Back)))
-                .content("Back to flame graph"),
-        )];
-        fields.push(settings::controls(idle, ctx));
+        let mut fields = Vec::new();
         if self.source.is_none() {
             fields.push(KeyedView::new(
                 "target-mode",
@@ -325,7 +341,16 @@ impl Form {
                 fields.push(if self.health_start_ticks().is_some() {
                     text("pid", format!("Linux process ID: {pid}"))
                 } else {
-                    input("pid", Field::Pid, "Linux process ID", pid)
+                    capture_process::editor(
+                        pid,
+                        TextBox::new().is_enabled(idle).on_text_changed(
+                            ctx.callback(|value| send(Action::Edit(Field::Pid, value))),
+                        ),
+                        self.picker.as_ref().filter(|p| p.current(active)),
+                        idle && self.available(active),
+                        |action| send(Action::Processes(action)),
+                        ctx,
+                    )
                 });
                 !pid.trim().is_empty()
             }
@@ -352,7 +377,7 @@ impl Form {
                 !program.trim().is_empty()
             }
         };
-        fields.extend([
+        let sampling = [
             input(
                 "seconds",
                 Field::Seconds,
@@ -383,16 +408,69 @@ impl Form {
                         })),
                 )),
             ),
-            KeyedView::new(
-                "profile-review",
-                Button::new()
-                    .is_enabled(idle && self.available(active) && has_target)
-                    .on_click(ctx.callback(|_| send(Action::Review)))
-                    .content("Review CPU profile"),
-            ),
-        ]);
-        if !self.available(active) {
-            fields.push(text(
+            settings::controls(idle, ctx),
+        ];
+        let mut controls = if width >= 760.0 {
+            vec![KeyedView::new(
+                "capture-options",
+                Grid::new()
+                    .columns([GridLength::Star(3.0), GridLength::Star(2.0)])
+                    .column_spacing(18.0)
+                    .children((
+                        StackPanel::new().spacing(8.0).keyed_children(fields),
+                        StackPanel::new()
+                            .grid_column(1)
+                            .spacing(8.0)
+                            .keyed_children(sampling),
+                    )),
+            )]
+        } else {
+            fields.extend(sampling);
+            fields
+        };
+        let mut fields = Vec::new();
+        let available = self.available(active);
+        if idle {
+            let name = "Review CPU profile";
+            let review = Button::new()
+                .automation_name(name)
+                .is_enabled(available && has_target)
+                .on_click(ctx.callback(|_| send(Action::Review)))
+                .content(if self.review.is_some() {
+                    "Review"
+                } else {
+                    name
+                });
+            let mut actions = vec![KeyedView::new("profile-review", review)];
+            if let Some(review) = &self.review {
+                actions.push(KeyedView::new(
+                    "record",
+                    Button::new()
+                        .is_enabled(Some(review.connection) == active)
+                        .on_click(ctx.callback(|_| send(Action::Record)))
+                        .content("Record CPU profile"),
+                ));
+            }
+            bar.push(KeyedView::new(
+                "profile-actions",
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(6.0)
+                    .keyed_children(actions),
+            ));
+            if available && !has_target {
+                bar.push(text(
+                    "needed",
+                    if self.launches() {
+                        "Enter the executable to review."
+                    } else {
+                        "Enter the process ID to review."
+                    },
+                ));
+            }
+        }
+        if idle && !available {
+            bar.push(text(
                 "connection-needed",
                 if self.health_start_ticks().is_some() {
                     "Return to the SSH connection where you selected the process."
@@ -408,38 +486,28 @@ impl Form {
         if let Some(review) = &self.review {
             let ready = Some(review.connection) == active;
             review.plan.describe(&mut fields);
-            fields.extend([
-                KeyedView::new(
-                    "keep-raw",
-                    CheckBox::new()
-                        .is_enabled(idle)
-                        .is_checked(self.keep_raw)
-                        .on_is_checked_changed(
-                            ctx.callback(|checked| send(Action::KeepRaw(checked))),
-                        )
-                        .content("Keep raw perf recording"),
-                ),
-                KeyedView::new(
-                    "record",
-                    Button::new()
-                        .is_enabled(idle && ready)
-                        .on_click(ctx.callback(|_| send(Action::Record)))
-                        .content("Record CPU profile"),
-                ),
-            ]);
+            fields.push(KeyedView::new(
+                "keep-raw",
+                CheckBox::new()
+                    .is_enabled(idle)
+                    .is_checked(self.keep_raw)
+                    .on_is_checked_changed(ctx.callback(|checked| send(Action::KeepRaw(checked))))
+                    .content("Keep raw perf recording"),
+            ));
             if self.keep_raw {
                 fields.push(text("raw-destination", format!(
                     "Saves a .perf.data file next to the folded profile. The transfer can take up to {} additional seconds.",
                     w11term::ssh::PERF_DATA_TRANSFER_SECONDS,
                 )));
             }
-            if !ready {
-                fields.push(text(
+            if idle && available && !ready {
+                bar.push(text(
                     "review-stale",
                     "Return to the reviewed SSH connection or review the target again.",
                 ));
             }
         }
+        fields.append(&mut controls);
         fields
     }
 }
@@ -588,6 +656,9 @@ impl TerminalApp {
         if self.profile_connection() != Some(connection) || self.flame_graph.pending.is_some() {
             return;
         }
+        if matches!(origin, ProcessOrigin::Health { .. }) {
+            self.preserve_health_for_capture(health::Capture::Cpu);
+        }
         self.command_reference.close();
         self.set_diagnostics_drawer(Some(diagnostics::Drawer::FlameGraph));
         self.flame_graph.status = None;
@@ -623,6 +694,15 @@ impl TerminalApp {
                 }
             }
             Action::Settings(choice) => self.choose_cpu_settings(choice, ctx),
+            Action::Processes(action) => self.cpu_process_picker(action, ctx),
+            Action::EditDraft => {
+                if let Some(form) = &mut self.flame_graph.capture {
+                    form.picker = None;
+                    form.review = None;
+                    form.scroll_revision = form.scroll_revision.wrapping_add(1);
+                    self.flame_graph.status = None;
+                }
+            }
             Action::Back => {
                 self.flame_graph.status = None;
                 self.flame_graph.capture = None;
@@ -645,6 +725,7 @@ impl TerminalApp {
                         *current = value;
                         if matches!(field, Field::Pid) {
                             form.expected_process = None;
+                            form.picker = None;
                         }
                         form.review = None;
                         self.flame_graph.status = None;
@@ -666,6 +747,7 @@ impl TerminalApp {
                         TargetInput::Process(String::new())
                     };
                     form.expected_process = None;
+                    form.picker = None;
                     form.review = None;
                     self.flame_graph.status = None;
                 }
@@ -691,6 +773,66 @@ impl TerminalApp {
             Action::Review => self.review_cpu_capture(ctx),
             Action::Record => self.record_cpu_capture(ctx),
         }
+    }
+
+    fn cpu_process_picker(
+        &mut self,
+        action: capture_process::Action,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let Some(source) = self.profile_connection() else {
+            return;
+        };
+        let Some(form) = &mut self.flame_graph.capture else {
+            return;
+        };
+        if form.launches() || !form.available(Some(source)) || form.health_start_ticks().is_some() {
+            return;
+        }
+        if !matches!(action, capture_process::Action::Toggle) {
+            if let Some(picker) = &mut form.picker
+                && let Some((pid, started)) = picker.apply(Some(source), action)
+            {
+                form.target = TargetInput::Process(pid.to_string());
+                form.expected_process = Some((source, started));
+                form.picker = None;
+                form.review = None;
+                self.flame_graph.status = None;
+            }
+            return;
+        }
+        if form
+            .picker
+            .take()
+            .is_some_and(|picker| picker.current(Some(source)))
+        {
+            return;
+        }
+        form.review = None;
+        let Some(session) = self.triage_session() else {
+            return;
+        };
+        let target = match session.health_target(source.generation) {
+            Ok(target) => target,
+            Err(error) => {
+                self.flame_graph.status = Some(error.to_string());
+                return;
+            }
+        };
+        let ticket = self.flame_graph.begin("Reading Linux processes…");
+        let rejected = message(ViewerAction::Finished(
+            ticket.clone(),
+            Err("Process search worker unavailable".into()),
+        ));
+        ctx.spawn_background_with_rejection(
+            move |_| {
+                let result = capture_process::Picker::load(source, target)
+                    .map(|list| Some(Outcome::Processes(list)))
+                    .map_err(|error| format!("{error:#}"));
+                message(ViewerAction::Finished(ticket, result))
+            },
+            rejected,
+        );
     }
 
     fn review_cpu_capture(&mut self, ctx: &ComponentContext<Self>) {
@@ -723,6 +865,7 @@ impl TerminalApp {
         };
         if let Some(form) = &mut self.flame_graph.capture {
             form.review = None;
+            form.picker = None;
         }
         let ticket = self.flame_graph.begin("Reviewing the CPU profile target…");
         let rejected = message(ViewerAction::Finished(
@@ -824,12 +967,22 @@ impl TerminalApp {
             keep_raw,
             original,
         } = recording;
-        let (user, host, port) = match &review.plan {
-            ReviewedTarget::Process(plan) => (&plan.user, &plan.host, plan.port),
-            ReviewedTarget::Command(plan) => (&plan.user, &plan.host, plan.port),
+        let (user, host, port, limit) = match &review.plan {
+            ReviewedTarget::Process(plan) => {
+                (&plan.user, &plan.host, plan.port, plan.options.seconds)
+            }
+            ReviewedTarget::Command(plan) => {
+                (&plan.user, &plan.host, plan.port, plan.options.seconds)
+            }
         };
         let ticket = self.flame_graph.begin("Recording the CPU profile…");
-        self.flame_graph.activity = Some(diagnostics::Activity::start(&ticket, user, host, port));
+        self.flame_graph.activity = Some(diagnostics::Activity::start(
+            &ticket,
+            user,
+            host,
+            port,
+            Some(limit),
+        ));
         let stop = CaptureStop::default();
         self.flame_graph.stop = Some(stop.clone());
         let rejected = message(ViewerAction::Finished(
@@ -883,6 +1036,41 @@ impl TerminalApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn toolbar_back_leaves_a_review_before_leaving_a_cpu_draft() {
+        let connection = Connection {
+            pane: 8,
+            generation: 2,
+        };
+        let mut form = Form::from_process(
+            connection,
+            NonZeroU32::new(42).unwrap(),
+            ProcessOrigin::Triage,
+        );
+        assert!(matches!(form.back_action(), Action::Back));
+        let Options::Process(options) = form.options().unwrap() else {
+            unreachable!()
+        };
+        form.reviewed(Review {
+            connection,
+            plan: ReviewedTarget::Process(CpuProfilePlan {
+                connection_generation: 2,
+                user: "test".into(),
+                host: "example".into(),
+                port: 22,
+                host_key_fingerprint: String::new(),
+                process_name: "worker".into(),
+                process_start_ticks: 77,
+                options,
+                event: "cpu-clock",
+                deadline_seconds: 10,
+                max_recording_bytes: 1024,
+                max_stack_output_bytes: 512,
+            }),
+        });
+        assert!(matches!(form.back_action(), Action::EditDraft));
+    }
 
     #[test]
     fn approval_escapes_layout_controls_in_paths_and_argv_without_rewriting_the_launch() {

@@ -1352,6 +1352,49 @@ mod tests {
     }
 
     #[test]
+    fn shell_marker_setup_refreshes_after_publication_until_the_first_capture() {
+        use crate::events::{Inbox, ShellMarkerStatus::*};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = calls.clone();
+        let inbox = Inbox::new(move || {
+            counter.fetch_add(1, Ordering::Relaxed);
+        });
+        let (mut term, events) = watched_terminal();
+        events.command_stream(Some(1));
+        events.connect_inbox(1, "Loopback", &inbox);
+        inbox.acknowledge_wake();
+        let before = calls.load(Ordering::Relaxed);
+        let check = |expected, wakes: usize| {
+            assert_eq!(events.shell_marker_status(1), Some(expected));
+            events.publish_review_change();
+            let wake = inbox.acknowledge_wake();
+            assert!(!wake.flash_taskbar && !wake.watches_changed && wake.bells.is_empty());
+            assert_eq!(calls.load(Ordering::Relaxed), before + wakes);
+        };
+        term.advance_bytes(b"$ ");
+        check(Absent, 0);
+        events.observe_matched_shell_prompt();
+        check(RegexOnly, 1);
+        term.advance_bytes(b"\x1b]133;A\x07$ \x1b]133;B\x07");
+        assert_eq!(calls.load(Ordering::Relaxed), before + 1);
+        check(Prompt, 2);
+        term.advance_bytes(b"echo one\r\n\x1b]133;C\x07");
+        check(Command, 3);
+        term.advance_bytes(b"one\r\n\x1b]133;D;0\x07");
+        assert_eq!(term.command_history().len(), 1);
+        check(Command, 4);
+        term.advance_bytes(b"\x1b]133;A\x07$ \x1b]133;B\x07true\r\n\x1b]133;C\x07\x1b]133;D;0\x07");
+        check(Command, 4);
+        term.advance_bytes(b"\x1bc");
+        assert!(term.command_history().is_empty());
+        check(Reset, 5);
+        term.advance_bytes(b"\x1b]633;A\x07$ \x1b]633;B\x07");
+        check(Prompt, 6);
+    }
+
+    #[test]
     fn reviewed_command_refresh_is_deferred_coalesced_and_silent_for_ordinary_commands() {
         use crate::events::{Inbox, ShellPrompt};
         use std::sync::atomic::{AtomicUsize, Ordering};

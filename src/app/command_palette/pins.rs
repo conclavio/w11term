@@ -84,7 +84,15 @@ impl Row {
             CommandId::SaveLiveProfile(live_profile::Kind::Local, _) => "save_local_profile",
             CommandId::CopySshAddress(_) => "copy_ssh_address",
             CommandId::CopySshRoute(_) => "copy_verified_ssh_route",
+            CommandId::SshSetupStatus(_) => "ssh_setup_status",
+            CommandId::SetupSshProfile(_, _, profile_dotfiles::account::Section::Tools) => {
+                "setup_ssh_tools"
+            }
+            CommandId::SetupSshProfile(_, _, profile_dotfiles::account::Section::Dotfiles) => {
+                "setup_ssh_dotfiles"
+            }
             CommandId::QuickConnectSelection(_) => "quick_connect_selection",
+            CommandId::FindSelectedInHealth(_, item) => item.pin_key(),
             CommandId::FocusPreviousPane(_) => "focus_previous_pane",
             CommandId::FocusUnread(false, _) => "focus_next_unread",
             CommandId::FocusUnread(true, _) => "focus_previous_unread",
@@ -99,6 +107,8 @@ impl Row {
             CommandId::PaneImage(_, text_export::ImageDestination::File) => "save_pane_image",
             CommandId::ClearScrollback(_) => "clear_scrollback",
             CommandId::CommandInView(operation, _) => operation.action().binding().id,
+            CommandId::CommandReferenceInView(action) => action.identity(),
+            CommandId::CompareRunInView(target) => target.identity(),
             CommandId::ScrollMark(_, MarkAction::Toggle) => KeyAction::ToggleBookmark.binding().id,
             CommandId::ScrollMark(_, MarkAction::Bookmark(true)) => {
                 KeyAction::PreviousBookmark.binding().id
@@ -160,6 +170,14 @@ impl Row {
             CommandId::ReopenClosedPane(_) => "reopen_closed_pane",
             CommandId::RotateSplit(_) => "rotate_split",
             CommandId::BalancePanes(_) => "balance_panes",
+            CommandId::ArrangePanes(Arrangement::Grid, _) => "arrange_panes_grid",
+            CommandId::ArrangePanes(Arrangement::Columns, _) => "arrange_panes_columns",
+            CommandId::ArrangePanes(Arrangement::Rows, _) => "arrange_panes_rows",
+            CommandId::ApplyWorkspaceLayout(_) => KeyAction::ApplyWorkspaceLayout.binding().id,
+            CommandId::RestorePaneLayout(target) => match target.direction() {
+                LayoutDirection::Undo => KeyAction::UndoPaneLayout.binding().id,
+                LayoutDirection::Redo => KeyAction::RedoPaneLayout.binding().id,
+            },
             CommandId::OpenInDirectory(directory_split::Destination::Tab, _) => {
                 "new_tab_in_current_directory"
             }
@@ -305,6 +323,52 @@ mod tests {
                 label: "Rename pane…".into(),
             }],
             error: None,
+        }
+    }
+
+    #[test]
+    fn saved_layout_picker_pin_stays_bound_to_the_action_across_tabs() {
+        let mut tabs = Tabs::default();
+        let mut row = Row {
+            id: CommandId::Shortcut(Shortcut::ApplyWorkspaceLayout),
+            label: KeyAction::ApplyWorkspaceLayout.binding().label.into(),
+            chord: String::new(),
+            enabled: false,
+        };
+        let pin = Some((Kind::Action, "apply_workspace_layout"));
+        assert_eq!(row.pin_identity(), pin);
+        for axis in [Axis::Columns, Axis::Rows] {
+            let left = tabs.insert(());
+            tabs.split(left, (), axis).unwrap();
+            row.id = CommandId::ApplyWorkspaceLayout(tabs.pane_balance().unwrap());
+            row.enabled = true;
+            assert_eq!(row.pin_identity(), pin);
+        }
+    }
+
+    #[test]
+    fn pane_layout_pins_keep_their_direction_with_or_without_an_available_edit() {
+        let mut tabs = Tabs::default();
+        let left = tabs.insert(());
+        tabs.split(left, (), Axis::Columns).unwrap();
+        assert!(tabs.set_ratio(&[], 0.3));
+        let undo = tabs.pane_restore(LayoutDirection::Undo).unwrap();
+        assert!(tabs.balance_panes(undo.measure(6.0, |_, _| Some((160.0, 16.0))).unwrap()));
+        let redo = tabs.pane_restore(LayoutDirection::Redo).unwrap();
+        for (action, target, key) in [
+            (KeyAction::UndoPaneLayout, undo, "undo_pane_layout"),
+            (KeyAction::RedoPaneLayout, redo, "redo_pane_layout"),
+        ] {
+            let mut row = Row {
+                id: CommandId::Shortcut(Shortcut::from(action)),
+                label: action.binding().label.into(),
+                chord: String::new(),
+                enabled: false,
+            };
+            assert_eq!(row.pin_identity(), Some((Kind::Action, key)));
+            row.id = CommandId::RestorePaneLayout(target);
+            row.enabled = true;
+            assert_eq!(row.pin_identity(), Some((Kind::Action, key)));
         }
     }
 

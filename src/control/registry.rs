@@ -812,6 +812,53 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_disconnected_sftp_caller_cancels_without_using_command_capacity() {
+        let registry = Registry::default();
+        let (input, mut jobs) = mpsc::unbounded_channel();
+        registry.replace([Pane { input, ..pane(1) }]);
+        let request = Request::Sftp {
+            pane: 1,
+            timeout_seconds: 3600,
+            operation: crate::sftp::Operation::Stat {
+                path: "/example".into(),
+            },
+        };
+        assert!(uses_wait_capacity(&request));
+        assert!(uses_wait_capacity(&Request::LinuxTriage {
+            pane: 1,
+            stream_kib: None,
+            connection_generation: None,
+            output_file: None
+        }));
+        assert!(uses_wait_capacity(&Request::ListPacketInterfaces {
+            pane: 1
+        }));
+        assert!(!uses_wait_capacity(&Request::List));
+        assert!(!uses_wait_capacity(&Request::ClosePane { pane: 1 }));
+        assert!(!uses_wait_capacity(&Request::StopCpuProfile {
+            pane: 1,
+            connection_generation: 1.try_into().unwrap(),
+            job_id: "job".into()
+        }));
+        let (peer, mut pipe) = tokio::io::duplex(8);
+        let running = while_client_waits(&mut pipe, registry.execute(request, capture()));
+        tokio::pin!(running);
+        let job = tokio::select! {
+            msg = jobs.recv() => match msg.unwrap() {
+                Command::Sftp(job) => job,
+                _ => panic!("expected an SFTP job"),
+            },
+            _ = &mut running => panic!("request finished before dispatch"),
+        };
+        let cancel = job.cancel.unwrap();
+        assert!(!cancel.is_cancelled());
+        drop(peer);
+        assert!(running.await.is_none());
+        assert!(cancel.is_cancelled());
+        assert!(job.reply.is_closed());
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn local_forward_wait_rechecks_only_after_updates_and_keeps_the_generation() {
         use super::super::{LocalForwardOperation, LocalForwardReply, LocalForwardTarget};
         use std::num::NonZeroU64;
@@ -1769,6 +1816,267 @@ mod tests {
         assert_eq!(layout.await.unwrap().unwrap(), 2);
         assert_eq!(moved_tab.await.unwrap().unwrap(), 2);
         assert_eq!(rename.await.unwrap().unwrap(), 2);
+    }
+
+    #[test]
+    fn arrange_panes_requires_a_known_layout_and_forbids_activation() {
+        for layout in [
+            "grid",
+            "columns",
+            "rows",
+            "balance",
+            "main-left",
+            "main-top",
+        ] {
+            let value = json!({"verb":"arrange-panes","pane":5,"layout":layout});
+            let request: Request = serde_json::from_value(value.clone()).unwrap();
+            assert_eq!(serde_json::to_value(request).unwrap(), value);
+        }
+        for bad in [
+            json!({"verb":"arrange-panes","pane":5}),
+            json!({"verb":"arrange-panes","layout":"grid"}),
+            json!({"verb":"arrange-panes","pane":5,"layout":"diagonal"}),
+            json!({"verb":"arrange-panes","pane":5,"layout":"main_left"}),
+            json!({"verb":"arrange-panes","pane":5,"layout":"main-top","target_pane":42}),
+            json!({"verb":"arrange-panes","pane":5,"layout":"grid","activate":true}),
+        ] {
+            assert!(serde_json::from_value::<Request>(bad).is_err());
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn arrange_panes_follows_the_owner_and_drops_timed_out_edits() {
+        let source = Registry::default();
+        let target = source.register_window(2, None).unwrap();
+        let (tx, mut source_ui) = mpsc::unbounded_channel();
+        source.set_ui(move |request| tx.send(request).unwrap());
+        let (tx, mut target_ui) = mpsc::unbounded_channel();
+        target.set_ui(move |request| tx.send(request).unwrap());
+        let arrange = |pane| Request::ArrangePanes {
+            pane,
+            layout: PaneArrangement::Balance,
+        };
+        for (id, message) in [(0, "pane ID must be positive"), (5, "unknown pane 5")] {
+            let error = source.execute(arrange(id), capture()).await.unwrap_err();
+            assert_eq!(error.to_string(), message);
+        }
+
+        let pane = pane(5);
+        source.replace([pane.clone()]);
+        let (reply, response) = oneshot::channel();
+        source.post_pane_request(
+            5,
+            UiRequest::ArrangePanes {
+                pane: 5,
+                layout: PaneArrangement::Grid,
+                reply,
+            },
+        );
+        let queued = source_ui.try_recv().unwrap();
+        let moving = source.begin_transfer(&[5]).unwrap();
+        assert!(source.for_this_window(queued).is_none());
+        let error = target.execute(arrange(5), capture()).await.unwrap_err();
+        assert!(error.to_string().contains("arrange-panes timed out"));
+        target.replace([pane]);
+        source.replace([]);
+        drop(moving);
+
+        let request = target
+            .for_this_window(target_ui.try_recv().unwrap())
+            .unwrap();
+        let UiRequest::ArrangePanes {
+            pane: 5,
+            layout: PaneArrangement::Grid,
+            reply,
+        } = request
+        else {
+            panic!("expected the original grid request");
+        };
+        reply.send(Ok(json!(2))).unwrap();
+        assert_eq!(response.await.unwrap().unwrap(), 2);
+        assert!(target_ui.try_recv().is_err());
+        assert!(source_ui.try_recv().is_err());
+    }
+
+    #[test]
+    fn applying_saved_dividers_requires_an_explicit_tab_and_never_launches_or_activates() {
+        let wire = json!({"verb":"apply-workspace-layout","pane":5,"layout_revision":12,"name":"Desk","tab_index":0});
+        let request: Request = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(serde_json::to_value(request).unwrap(), wire);
+        for field in ["pane", "layout_revision", "name", "tab_index"] {
+            let mut missing = wire.clone();
+            missing.as_object_mut().unwrap().remove(field);
+            assert!(
+                serde_json::from_value::<Request>(missing).is_err(),
+                "{field}"
+            );
+        }
+        for field in ["activate", "skip_ssh_commands", "new_window"] {
+            let mut extra = wire.clone();
+            extra[field] = json!(true);
+            assert!(serde_json::from_value::<Request>(extra).is_err(), "{field}");
+        }
+    }
+
+    #[tokio::test]
+    async fn invalid_workspace_layout_selectors_fail_before_loading_the_catalog() {
+        let source = Registry::default();
+        source.set_ui(|_| panic!("invalid edit reached the window"));
+        for (pane, layout_revision, name, tab_index, message) in [
+            (0, 9, "Desk", 0, "pane ID"),
+            (2, 0, "Desk", 0, "revision"),
+            (
+                2,
+                9,
+                "Desk",
+                crate::workspace::MAX_WORKSPACE_TABS,
+                "tab index",
+            ),
+            (2, 9, " Desk", 0, "workspace name"),
+        ] {
+            let request = Request::ApplyWorkspaceLayout {
+                pane,
+                layout_revision,
+                name: name.into(),
+                tab_index,
+            };
+            let error = source.execute(request, capture()).await.unwrap_err();
+            assert!(error.to_string().contains(message), "{error:#}");
+        }
+    }
+
+    #[test]
+    fn layout_history_requests_require_a_revision_and_cannot_activate() {
+        for verb in ["undo-pane-layout", "redo-pane-layout"] {
+            let value = json!({"verb":verb, "pane":5, "layout_revision":u64::MAX});
+            let request: Request = serde_json::from_value(value.clone()).unwrap();
+            assert_eq!(serde_json::to_value(request).unwrap(), value);
+            for bad in [
+                json!({"verb":verb, "pane":5}),
+                json!({"verb":verb, "layout_revision":12}),
+                json!({"verb":verb, "pane":5, "layout_revision":-1}),
+                json!({"verb":verb, "pane":5, "layout_revision":12, "activate":true}),
+            ] {
+                assert!(serde_json::from_value::<Request>(bad).is_err());
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn copy_tab_layout_requires_both_snapshots_and_expires_without_an_edit() {
+        let source = Registry::default();
+        let (tx, mut queue) = mpsc::unbounded_channel();
+        source.set_ui(move |request| tx.send(request).unwrap());
+        source.replace([pane(5), pane(9)]);
+        let wire = json!({
+            "verb":"copy-tab-layout", "pane":5, "layout_revision":12,
+            "source_pane":9, "source_layout_revision":31
+        });
+        let parse = |value| serde_json::from_value::<Request>(value);
+        let request = parse(wire.clone()).unwrap();
+        assert_eq!(serde_json::to_value(request).unwrap(), wire);
+        for field in [
+            "pane",
+            "layout_revision",
+            "source_pane",
+            "source_layout_revision",
+        ] {
+            let mut invalid = wire.clone();
+            invalid.as_object_mut().unwrap().remove(field);
+            assert!(parse(invalid.clone()).is_err());
+            invalid[field] = json!(0);
+            let error = source
+                .execute(parse(invalid).unwrap(), capture())
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains("positive"), "{error:#}");
+        }
+        let mut invalid = wire.clone();
+        invalid["activate"] = json!(true);
+        assert!(parse(invalid).is_err());
+        let mut same = wire.clone();
+        same["source_pane"] = json!(5);
+        let error = source
+            .execute(parse(same).unwrap(), capture())
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("different tabs"));
+        assert!(queue.try_recv().is_err());
+        let error = source
+            .execute(parse(wire).unwrap(), capture())
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("copy-tab-layout timed out"));
+        let queued = queue.try_recv().unwrap();
+        assert!(matches!(
+            &queued,
+            UiRequest::CopyTabLayout {
+                pane: 5,
+                layout_revision: 12,
+                source_pane: 9,
+                source_layout_revision: 31,
+                ..
+            }
+        ));
+        assert!(source.for_this_window(queued).is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn layout_history_validates_then_follows_the_pane_without_replaying_expired_edits() {
+        for (verb, expected) in [
+            ("undo-pane-layout", LayoutDirection::Undo),
+            ("redo-pane-layout", LayoutDirection::Redo),
+        ] {
+            let request = |pane: u64, revision: u64| {
+                serde_json::from_value::<Request>(
+                    json!({"verb":verb, "pane":pane, "layout_revision":revision}),
+                )
+                .unwrap()
+            };
+            let source = Registry::default();
+            let target = source.register_window(2, None).unwrap();
+            let (tx, mut queue) = mpsc::unbounded_channel();
+            source.set_ui(move |request| tx.send(request).unwrap());
+            for (pane, revision, message) in [
+                (0, 12, "pane ID must be positive"),
+                (5, 0, "layout revision must be positive"),
+                (5, 12, "unknown pane 5"),
+            ] {
+                let error = source
+                    .execute(request(pane, revision), capture())
+                    .await
+                    .unwrap_err();
+                assert_eq!(error.to_string(), message);
+            }
+            let pane = pane(5);
+            source.replace([pane.clone()]);
+            let error = source.execute(request(5, 11), capture()).await.unwrap_err();
+            assert!(error.to_string().contains(&format!("{verb} timed out")));
+            assert!(source.for_this_window(queue.try_recv().unwrap()).is_none());
+
+            let moving = source.begin_transfer(&[5]).unwrap();
+            let error = source.execute(request(5, 12), capture()).await.unwrap_err();
+            assert!(error.to_string().contains("get-tab-layout"));
+            target.set_ui(move |request| {
+                let UiRequest::RestorePaneLayout {
+                    pane: 5,
+                    layout_revision: 13,
+                    direction,
+                    reply,
+                } = request
+                else {
+                    panic!("expected only the current layout revision");
+                };
+                assert_eq!(direction, expected);
+                reply.send(Ok(json!({"layout_revision":14}))).unwrap();
+            });
+            target.replace([pane]);
+            source.replace([]);
+            drop(moving);
+            let result = source.execute(request(5, 13), capture()).await.unwrap();
+            assert_eq!(result, json!({"layout_revision":14}));
+            assert!(queue.try_recv().is_err());
+        }
     }
 
     #[tokio::test]

@@ -29,6 +29,7 @@ try {
     Wait-Text $remote.id 'history-ready'
     Run-Palette 'Command history'
     $null = Wait-Until 'foreign report is selected first' { Find-Element "Selected, other-host$($dot)exit 0" $button }
+    if (Find-Element ('Set up for this SSH profile' + [char]0x2026) $button) { throw 'Populated history offered shell setup' }
     if (Find-Element $menu $button) { throw 'A foreign folder offered a new shell' }
     Invoke-Button (Wait-Until 'command with a working directory' { Find-Element "build-release$($dot)exit 0" $button })
     $null = Wait-Until 'directory at command start' {

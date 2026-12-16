@@ -4,6 +4,7 @@ use std::{fmt::Write as _, path::PathBuf};
 use w11term::syscall_trace::{self as trace, Filter, Group, Raw, Trace, TraceInput};
 
 mod capture;
+pub(super) use capture::ProcessDraft;
 mod compare;
 mod handles;
 mod report;
@@ -288,7 +289,68 @@ fn send(action: Action) -> Message {
     Message::SyscallView(action)
 }
 
+#[cfg(test)]
+mod navigation_tests {
+    use super::*;
+
+    #[test]
+    fn capture_takes_precedence_and_busy_trace_does_not_navigate() {
+        let mut page = PageState::default();
+        assert!(page.back_message(7, None).is_none());
+        let parent = || Some(Message::Health(health::Action::ReturnFromCapture));
+        assert!(matches!(
+            page.back_message(7, parent()),
+            Some(Message::Health(health::Action::ReturnFromCapture))
+        ));
+        page.descriptors.open = true;
+        page.capture.open = true;
+        assert!(matches!(
+            page.back_message(7, None),
+            Some(Message::SyscallView(Action::Capture(
+                capture::Action::Back(7)
+            )))
+        ));
+        assert!(matches!(
+            page.back_message(7, parent()),
+            Some(Message::Health(health::Action::ReturnFromCapture))
+        ));
+        page.pending = Some(Arc::new(()));
+        assert!(page.back_message(7, parent()).is_none());
+        assert!(page.back_message(7, None).is_none());
+        page.pending = None;
+        page.capture.open = false;
+        assert!(matches!(
+            page.back_message(7, parent()),
+            Some(Message::SyscallView(Action::Handles(
+                handles::Action::Switch(7)
+            )))
+        ));
+    }
+}
+
 impl PageState {
+    pub(super) fn back_message(&self, tab: TabId, parent: Option<Message>) -> Option<Message> {
+        if self.pending.is_some() {
+            return None;
+        }
+        let action = if self.capture.open {
+            let action = self.capture.back_action(tab);
+            if matches!(action, capture::Action::Back(_)) && parent.is_some() {
+                return parent;
+            }
+            Action::Capture(action)
+        } else if self.timing.open {
+            Action::Summary(summary::Action::Switch(tab))
+        } else if self.comparison.open {
+            Action::Compare(self.comparison.back_action(tab))
+        } else if self.descriptors.open {
+            Action::Handles(handles::Action::Switch(tab))
+        } else {
+            return parent;
+        };
+        Some(send(action))
+    }
+
     pub(super) fn diagnostics_activity(&self) -> Option<&diagnostics::Activity> {
         self.capture.activity.as_ref()
     }
@@ -356,32 +418,73 @@ impl PageState {
         &self,
         id: TabId,
         targets: Vec<capture::Candidate>,
-        attach_pair: Option<View>,
+        attachment: Option<View>,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         let idle = self.pending.is_none();
-        let mut header = vec![
-            KeyedView::new("title", TextBlock::new().text(LABEL).font_size(20.0)),
-            KeyedView::new(
+        let mut header = vec![KeyedView::new(
+            "title",
+            StackPanel::new()
+                .orientation(Orientation::Horizontal)
+                .spacing(6.0)
+                .children((
+                    if self.capture.open {
+                        let label = "Back to saved traces";
+                        title_tools::button(label)
+                            .is_enabled(idle)
+                            .on_click(ctx.callback(move |_| {
+                                send(Action::Capture(capture::Action::Back(id)))
+                            }))
+                            .content(FontIcon::new().glyph("\u{e72b}"))
+                            .tooltip_with(title_tools::below(label))
+                    } else {
+                        View::empty()
+                    },
+                    TextBlock::new()
+                        .text(LABEL)
+                        .font_size(20.0)
+                        .vertical_alignment(VerticalAlignment::Center),
+                    if self.capture.open {
+                        let label = "Open syscall trace…";
+                        title_tools::button(label)
+                            .is_enabled(idle)
+                            .on_click(ctx.callback(move |_| send(Action::Open(id))))
+                            .content(FontIcon::new().glyph("\u{e838}"))
+                            .tooltip_with(title_tools::below(label))
+                    } else {
+                        View::empty()
+                    },
+                )),
+        )];
+        if !self.capture.open {
+            header.push(KeyedView::new(
                 "open",
                 Button::new()
                     .is_enabled(idle)
                     .on_click(ctx.callback(move |_| send(Action::Open(id))))
                     .content("Open syscall trace…"),
-            ),
-        ];
+            ));
+        }
         if let Some(status) = &self.status {
             header.push(KeyedView::new(
                 "status",
-                TextBlock::new()
-                    .text(status)
-                    .text_wrapping(TextWrapping::Wrap),
+                ScrollViewer::new().max_height(74.0).content(
+                    TextBlock::new()
+                        .text(status)
+                        .text_wrapping(TextWrapping::Wrap),
+                ),
             ));
         }
-        header.push(self.capture.switch(id, idle, ctx));
         if self.capture.open {
             return self.capture.view(id, targets, header, idle, ctx);
         }
+        header.push(KeyedView::new(
+            "syscall-capture",
+            Button::new()
+                .is_enabled(idle)
+                .on_click(ctx.callback(move |_| send(Action::Capture(capture::Action::Open(id)))))
+                .content("Capture over SSH…"),
+        ));
         let Some(trace) = self.comparison.working().or(self.loaded.as_ref()) else {
             header.push(KeyedView::new(
                 "empty",
@@ -432,11 +535,22 @@ impl PageState {
             ));
         }
         if self.timing.open {
-            header.push(self.timing.switch(id, idle, ctx));
+            let back = self.timing.switch(id, idle, ctx);
+            if let Some(button) = attachment {
+                header.push(KeyedView::new(
+                    "slow-call-tools",
+                    StackPanel::new()
+                        .orientation(Orientation::Horizontal)
+                        .spacing(8.0)
+                        .keyed_children([back, KeyedView::new("attach-slow-calls", button)]),
+                ));
+            } else {
+                header.push(back);
+            }
             return self.timing.view(id, trace, header, idle, ctx);
         }
         if self.comparison.open {
-            return self.comparison.view(id, header, idle, attach_pair, ctx);
+            return self.comparison.view(id, header, idle, attachment, ctx);
         }
         if trace.file_count() == 1 {
             header.push(self.report.view(id, trace, idle, ctx));

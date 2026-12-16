@@ -19,8 +19,10 @@ fn native_webui_models_use_only_the_selected_connection_and_reviewed_messages() 
 
 fn serve(listener: TcpListener, root: &Path) {
     listener.set_nonblocking(true).unwrap();
-    let deadline = std::time::Instant::now() + Duration::from_secs(90);
     for step in 0_usize..=5 {
+        // Bound inactivity between approvals. This includes several full
+        // WinUI form changes and should not charge later steps for startup.
+        let deadline = std::time::Instant::now() + Duration::from_secs(90);
         let index = step.saturating_sub(1);
         let mut client = loop {
             match listener.accept() {
@@ -118,11 +120,19 @@ fn serve(listener: TcpListener, root: &Path) {
             } else {
                 "Review from another model"
             };
-            (
-                "application/json",
-                json!({"choices":[{"message":{"content":text},"finish_reason":"stop"}]})
-                    .to_string(),
-            )
+            let mut answer =
+                json!({"choices":[{"message":{"content":text},"finish_reason":"stop"}]});
+            if index == 1 {
+                // The first reply had no usage. This one omits total_tokens
+                // and supplies a cost that is not an OpenRouter charge.
+                answer["usage"] = json!({
+                    "prompt_tokens": 12,
+                    "prompt_tokens_details": {"cached_tokens": 3},
+                    "completion_tokens": 5,
+                    "cost": 0.42
+                });
+            }
+            ("application/json", answer.to_string())
         };
         write!(client,"HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",reply.len()).unwrap();
     }

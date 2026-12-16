@@ -1,11 +1,12 @@
 use super::*;
 use chrono::{DateTime, FixedOffset, Local};
 use std::{cmp::Ordering, num::NonZeroU32};
+use w11term::openrouter::Task as AnalysisTask;
 use w11term::ssh::health::{
     Target,
     process_io::{IoSnapshot, StorageSample},
     process_memory::{
-        CgroupMemory, LimitMargin, MemoryValue, ParentCoverage, ProcessMemory,
+        CgroupMemory, LimitMargin, MemoryValue, ParentCoverage, ProcessMemory, analysis,
         report::Report as MemoryReport,
     },
     process_threads::ThreadSnapshot,
@@ -17,6 +18,15 @@ mod threads;
 mod watch;
 
 const SAVE_MEMORY: &str = "Save process memory report…";
+
+fn review_memory_button(enabled: bool, action: Callback<()>) -> View {
+    saved::comparison_button(
+        "Review process memory with OpenRouter…",
+        "\u{e8f2}",
+        enabled,
+        action,
+    )
+}
 
 #[derive(Clone, Copy)]
 pub enum Kind {
@@ -69,11 +79,12 @@ pub enum Action {
     Refresh(Arc<()>),
     ExpandMemory(Arc<()>, MemorySection, bool),
     SaveMemory(Arc<()>),
+    ReviewMemory(Arc<()>, Arc<ProcessMemory>, bool),
     Filter(Arc<()>, String),
     Page(Arc<()>, usize),
     WatchStorage(Arc<()>, bool),
     SaveStorageHistory(Arc<()>),
-    StorageSample(Arc<()>, Result<StorageSample, String>),
+    StorageSample(Arc<()>, Result<Option<StorageSample>, String>),
     Loaded(Arc<()>, Result<Box<Reading>, String>),
 }
 
@@ -131,6 +142,10 @@ fn button(kind: Kind, owner: Arc<()>, ctx: &ViewContext<TerminalApp>) -> View {
 }
 
 impl Browser {
+    pub(super) fn back_action(&self) -> super::Action {
+        super::Action::ProcessInspection(Action::Back(self.visit.clone()))
+    }
+
     pub(super) fn labels(&self) -> (&'static str, &'static str) {
         self.kind.labels()
     }
@@ -219,7 +234,7 @@ impl Browser {
         }
     }
 
-    pub(super) fn view(&self, ctx: &ViewContext<TerminalApp>) -> Vec<KeyedView> {
+    pub(super) fn view(&self, can_review: bool, ctx: &ViewContext<TerminalApp>) -> Vec<KeyedView> {
         let visit = self.visit.clone();
         let mut views = vec![
             KeyedView::new(
@@ -254,7 +269,20 @@ impl Browser {
             views.extend(self.watch.view());
         }
         if let Some(reading) = &self.reading {
-            views.push(sample_time(reading.sampled_at));
+            let review = if let Details::Memory(memory) = &reading.details {
+                let visit = self.visit.clone();
+                let memory = memory.clone();
+                let stale = self.error.is_some();
+                Some(review_memory_button(
+                    can_review && self.pending.is_none(),
+                    ctx.callback(move |_| {
+                        dispatch(Action::ReviewMemory(visit.clone(), memory.clone(), stale))
+                    }),
+                ))
+            } else {
+                None
+            };
+            views.push(sample_time_with_action(reading.sampled_at, review));
             match &reading.details {
                 Details::Memory(counters) => {
                     views.extend(memory_rows(counters, self.memory_expanded, |section| {
@@ -273,15 +301,23 @@ impl Browser {
 }
 
 fn sample_time(sampled_at: DateTime<FixedOffset>) -> KeyedView {
-    KeyedView::new(
-        "sample-time",
-        caption(&format!(
-            "Sampled · {}",
-            sampled_at
-                .with_timezone(&Local)
-                .format("%Y-%m-%d %H:%M:%S %:z")
-        )),
-    )
+    sample_time_with_action(sampled_at, None)
+}
+
+fn sample_time_with_action(sampled_at: DateTime<FixedOffset>, action: Option<View>) -> KeyedView {
+    let label = caption(&format!(
+        "Sampled · {}",
+        sampled_at
+            .with_timezone(&Local)
+            .format("%Y-%m-%d %H:%M:%S %:z")
+    ));
+    let row = match action {
+        Some(button) => Grid::new()
+            .columns([GridLength::STAR, GridLength::Auto])
+            .children((label, Border::new().grid_column(1).content(button))),
+        None => label.into(),
+    };
+    KeyedView::new("sample-time", row)
 }
 
 fn memory_rows(
@@ -555,6 +591,30 @@ impl TerminalApp {
                     watch: watch::State::default(),
                 });
                 self.load_process_inspection(ctx);
+            }
+            return;
+        }
+        if let Action::ReviewMemory(visit, memory, stale) = action {
+            if let Some(current) = &self.health.process_inspection
+                && Arc::ptr_eq(&current.visit, &visit)
+                && current.pending.is_none()
+                && current.error.is_some() == stale
+                && current.matches_live(&self.health)
+                && let Some(Reading {
+                    details: Details::Memory(active),
+                    ..
+                }) = current.reading.as_deref()
+                && Arc::ptr_eq(active, &memory)
+                && self.health_log_session().is_some_and(|session| {
+                    session.pane_id == current.source.pane
+                        && session.ssh_connection_generation() == Some(current.source.generation)
+                })
+            {
+                self.review_detached_text(
+                    AnalysisTask::ProcessMemory,
+                    analysis::snapshot(&memory, stale),
+                    ctx,
+                );
             }
             return;
         }

@@ -12,6 +12,7 @@ pub(super) struct State {
     next: Option<Instant>,
     pending: Option<(Pending, u64)>,
     baseline: Option<(u64, StorageSample)>,
+    missed: u8,
     history: History,
     error: Option<String>,
 }
@@ -47,6 +48,7 @@ impl State {
             self.next = None;
             self.pending = None;
             self.baseline = None;
+            self.missed = 0;
         }
     }
 
@@ -75,7 +77,11 @@ impl State {
         self.error = Some(error);
     }
 
-    pub(super) fn finish(&mut self, ticket: &Arc<()>, result: Result<StorageSample, String>) {
+    pub(super) fn finish(
+        &mut self,
+        ticket: &Arc<()>,
+        result: Result<Option<StorageSample>, String>,
+    ) {
         let Some((_, slot)) = self
             .pending
             .take_if(|(pending, _)| Arc::ptr_eq(&pending.ticket, ticket))
@@ -83,15 +89,27 @@ impl State {
             return;
         };
         match result {
-            Ok(sample) => {
+            Ok(Some(sample)) => {
+                self.missed = 0;
                 let rates = self
                     .baseline
                     .as_ref()
                     .filter(|(before, _)| before.checked_add(1) == Some(slot))
                     .and_then(|(_, before)| sample.rates_since(before))
+                    .filter(|rates| rates.read.is_some() || rates.write.is_some())
                     .map(|rates| Observation::new(Local::now().fixed_offset(), rates));
                 self.history.observe(slot, rates);
                 self.baseline = Some((slot, sample));
+            }
+            Ok(None) => {
+                self.baseline = None;
+                self.history.observe(slot, None);
+                self.missed += 1;
+                if self.missed >= 3 {
+                    self.fail(
+                        "Three consecutive storage samples timed out. Resume to try again.".into(),
+                    );
+                }
             }
             Err(error) => self.fail(error),
         }
@@ -159,6 +177,11 @@ impl State {
                     "Latest · {}",
                     process_storage_history::rate_summary(reading)
                 )),
+            ));
+        } else if self.missed > 0 {
+            views.push(KeyedView::new(
+                "watch-timeout",
+                caption("Storage sample timed out · Waiting for a fresh baseline…"),
             ));
         } else if self.next.is_some() {
             views.push(KeyedView::new(
@@ -248,7 +271,8 @@ impl TerminalApp {
         let origin = *watch.origin.get_or_insert(now);
         let period = POLL.as_secs();
         let slot = now.duration_since(origin).as_secs() / period;
-        watch.next = Some(origin + Duration::from_secs((slot + 1) * period));
+        let next = origin + Duration::from_secs((slot + 1) * period);
+        watch.next = Some(next);
         let (cancel, canceled) = oneshot::channel();
         let ticket = Arc::new(());
         watch.pending = Some((
@@ -267,7 +291,7 @@ impl TerminalApp {
                 dispatch(Action::StorageSample(
                     ticket,
                     target
-                        .process_storage_sample_blocking(pid, started, canceled)
+                        .process_storage_watch_slot_blocking(pid, started, next, canceled)
                         .map_err(|error| format!("{error:#}")),
                 ))
             },
@@ -280,6 +304,60 @@ impl TerminalApp {
 mod tests {
     use super::*;
     use w11term::ssh::health::process_io::StorageInterval;
+
+    fn schedule(state: &mut State, slot: u64) -> Arc<()> {
+        let ticket = Arc::new(());
+        state.pending = Some((
+            Pending {
+                ticket: ticket.clone(),
+                _cancel: oneshot::channel().0,
+            },
+            slot,
+        ));
+        ticket
+    }
+
+    #[test]
+    fn timeouts_leave_gaps_and_only_three_in_a_row_stop_the_watch() {
+        let mut state = State::default();
+        state.set_running(true);
+        state.history.observe(
+            1,
+            Some(Observation::new(
+                Local::now().fixed_offset(),
+                StorageInterval {
+                    elapsed: POLL,
+                    read: Some(42),
+                    write: None,
+                },
+            )),
+        );
+        for slot in 2..=3 {
+            let ticket = schedule(&mut state, slot);
+            state.finish(&ticket, Ok(None));
+            assert!(state.next.is_some() && state.error.is_none());
+        }
+        assert!(
+            state.history.points[HISTORY_SLOTS - 2..]
+                .iter()
+                .all(Option::is_none)
+        );
+        assert!(state.can_save());
+        state.set_running(false);
+        state.set_running(true);
+        for slot in 4..=6 {
+            let ticket = schedule(&mut state, slot);
+            state.finish(&ticket, Ok(None));
+            assert_eq!(state.next.is_some(), slot < 6);
+        }
+        assert!(state.error.as_deref().unwrap().contains("timed out"));
+        assert!(state.can_save());
+        state.set_running(true);
+        let ticket = schedule(&mut state, 7);
+        state.finish(&ticket, Err("PID reused".into()));
+        assert_eq!(state.error.as_deref(), Some("PID reused"));
+        assert!(state.next.is_none());
+    }
 
     #[test]
     fn leaves_gaps_and_ages_out_old_measurements_as_slots_advance() {

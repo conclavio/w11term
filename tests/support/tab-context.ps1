@@ -17,6 +17,22 @@ public static class TabContextPointer {
         var name = new StringBuilder(256);
         return GetClassName(target, name, name.Capacity) > 0 && name.ToString() != "InputNonClientPointerSource";
     }
+    public static bool LeaveSidebarHover(IntPtr root, Point target, Point away) {
+        // A previous row's tooltip can cover this row indefinitely while
+        // the pointer stays on its owner. Move within the fixture, never
+        // click through a popup or dismiss another application's window.
+        var hit = WindowFromPhysicalPoint(target);
+        uint hitPid, rootPid;
+        Point cursor;
+        var name = new StringBuilder(256);
+        if (GetWindowThreadProcessId(hit, out hitPid) == 0 ||
+            GetWindowThreadProcessId(root, out rootPid) == 0 || hitPid != rootPid ||
+            GetClassName(hit, name, name.Capacity) == 0 ||
+            name.ToString() != "Microsoft.UI.Content.PopupWindowSiteBridge" ||
+            !GetPhysicalCursorPos(out cursor) || !IsClientTarget(root, cursor) ||
+            !IsClientTarget(root, away)) return false;
+        return SetPhysicalCursorPos(away.X, away.Y);
+    }
     public static string DescribeHit(Point point) {
         var hit = WindowFromPhysicalPoint(point);
         var root = GetAncestor(hit, 2);
@@ -60,7 +76,7 @@ function Open-Context([string]$Title, [string]$Action, [switch]$SidebarButton) {
     $priorHit = [TabContextPointer]::DescribeHit($point)
     # A pin can update the accessible name before WinUI moves the header
     # and dismisses the old flyout. Require two matching layout samples.
-    $layout = @{ Bounds = $null; Header = '' }
+    $layout = @{ Bounds = $null; Header = ''; Away = $null }
     $tabItems = [System.Windows.Automation.PropertyCondition]::new(
         [System.Windows.Automation.AutomationElement]::ControlTypeProperty, $tab)
     try {
@@ -103,7 +119,18 @@ function Open-Context([string]$Title, [string]$Action, [switch]$SidebarButton) {
                 if (!(Test-RetiredNativeProvider $_)) { throw }
                 return
             }
-            [TabContextPointer]::RightClick($window, $point)
+            if ([TabContextPointer]::RightClick($window, $point)) { return $true }
+            if ($SidebarButton -and $savedCursor -and !$layout.Away -and [FixtureMessages]::HasForegroundInput($window)) {
+                $client = $root.Current.BoundingRectangle
+                $away = New-Object TabContextPointer+Point
+                $away.X = [int]($client.Left + $client.Width * 0.75)
+                $away.Y = [int]($client.Top + $client.Height / 2)
+                if ([TabContextPointer]::LeaveSidebarHover($window, $point, $away)) {
+                    $layout.Away = $away
+                    $layout.Bounds = $null
+                }
+            }
+            return $false
         }
         Wait-Until "tab context menu item '$Action'" { Find-Element $Action $menu -Visible }
     } catch {
@@ -120,7 +147,8 @@ function Open-Context([string]$Title, [string]$Action, [switch]$SidebarButton) {
     } finally {
         $current = New-Object TabContextPointer+Point
         if ($savedCursor -and [TabContextPointer]::GetPhysicalCursorPos([ref]$current) -and
-            $current.X -eq $point.X -and $current.Y -eq $point.Y) {
+            (($current.X -eq $point.X -and $current.Y -eq $point.Y) -or
+             ($layout.Away -and $current.X -eq $layout.Away.X -and $current.Y -eq $layout.Away.Y))) {
             $null = [TabContextPointer]::SetPhysicalCursorPos($previous.X, $previous.Y)
         }
     }

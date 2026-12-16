@@ -158,15 +158,22 @@ impl RotationHover {
 }
 
 struct DividerDrag {
+    gesture: w11term::tabs::DividerGesture,
     path: Vec<bool>,
-    origin: f64,
+    start_position: f64,
+    start_ratio: f64,
     extent: f64,
 }
 
 impl DividerDrag {
     fn ratio(&self, position: f64) -> f64 {
+        // Reversing a drag must restore the exact ratio, even when a saved
+        // split is narrower than the normal pointer clamp.
+        if position == self.start_position {
+            return self.start_ratio;
+        }
         let min = (40.0 / self.extent).min(0.5);
-        ((position - self.origin) / self.extent).clamp(min, 1.0 - min)
+        (self.start_ratio + (position - self.start_position) / self.extent).clamp(min, 1.0 - min)
     }
 }
 
@@ -197,6 +204,21 @@ impl DividerState {
 
     pub(super) fn dragging(&self, epoch: u64, path: &[bool]) -> bool {
         self.active(epoch, path).is_some()
+    }
+
+    pub(super) fn resize<T>(
+        &mut self,
+        tabs: &mut Tabs<T>,
+        epoch: u64,
+        path: &[bool],
+        ratio: f64,
+    ) -> bool {
+        if self.epoch != epoch {
+            return false;
+        }
+        self.drag.as_mut().is_some_and(|drag| {
+            drag.path == path && tabs.drag_divider(path, ratio, &mut drag.gesture)
+        })
     }
 
     pub(super) fn end(&mut self, epoch: u64, path: &[bool]) {
@@ -321,6 +343,41 @@ fn rotation_extent(
         (f64::from(extent) * scale).round() + 2.0 * scale.floor(),
         (minimum_canvas(metrics, axis) * scale).ceil() + 2.0 * scale.ceil(),
     ))
+}
+
+fn fit_control_arrangement(
+    target: &PaneBalance,
+    entry: TabId,
+    layout: w11term::control::PaneArrangement,
+    divider: f64,
+    mut measure: impl FnMut(TabId, Axis) -> Option<(f64, f64)>,
+) -> anyhow::Result<BalancedPanes> {
+    use w11term::control::PaneArrangement as Requested;
+    let mut measured = true;
+    let extent = |id, axis| {
+        let sample = measure(id, axis);
+        measured &= sample.is_some();
+        sample
+    };
+    let plan = match layout {
+        Requested::Balance => target.fit(None, divider, extent),
+        Requested::Grid => target.fit(Some(Arrangement::Grid), divider, extent),
+        Requested::Columns => target.fit(Some(Arrangement::Columns), divider, extent),
+        Requested::Rows => target.fit(Some(Arrangement::Rows), divider, extent),
+        Requested::MainLeft | Requested::MainTop => {
+            let axis = if layout == Requested::MainLeft {
+                Axis::Columns
+            } else {
+                Axis::Rows
+            };
+            let template = target
+                .main_template(entry, axis)
+                .context("The requested pane cannot be promoted in this split")?;
+            template.measure(divider, extent)
+        }
+    };
+    anyhow::ensure!(measured, "The split is still being measured");
+    plan.context("The requested layout does not leave room for a cell in every pane")
 }
 
 impl TerminalApp {
@@ -561,7 +618,9 @@ impl TerminalApp {
                     measured.scale,
                 );
             }
-            if !matches!(window_mode, WindowGrid::Off) && initial_grid.get().is_some() {
+            if !matches!(window_mode, WindowGrid::Off)
+                && initial_grid.can_correct(matches!(window_mode, WindowGrid::WithDrawer))
+            {
                 use crate::window_state::GridCorrection;
                 let scale = measured.scale;
                 let pixels = (
@@ -655,7 +714,7 @@ impl TerminalApp {
         tab.surface
             .window_grid
             .set(match self.tabs.active_layout() {
-                Some(Layout::Leaf(_)) if tab.files.open => WindowGrid::WithDrawer,
+                Some(Layout::Leaf(_)) if self.active_drawer().is_some() => WindowGrid::WithDrawer,
                 Some(Layout::Leaf(_)) => WindowGrid::Terminal,
                 _ => WindowGrid::Off,
             });
@@ -820,6 +879,14 @@ impl TerminalApp {
                 ));
             }
         }
+        if active
+            && show_scrollbar
+            && !tab.find.open
+            && let Some(check) = tab.shell_check
+            && let Some(status) = check.view(tab, context)
+        {
+            layers.push(KeyedView::new("shell-check", status));
+        }
         let content = Grid::new().keyed_children(layers);
         if decorate {
             let color = if self.tabs.active_id() == Some(id) {
@@ -980,16 +1047,81 @@ impl TerminalApp {
         )
     }
 
-    pub(super) fn available_balance(&self) -> Option<PaneBalance> {
-        let target = self.tabs.pane_balance()?;
-        self.measure_balance(&target)?;
-        Some(target)
+    pub(super) fn measure_arrangements(&self, offers: &mut PaneArrangement) {
+        let Some(target) = self.tabs.pane_balance() else {
+            return;
+        };
+        offers.saved = Some(target.clone());
+        offers.undo = self.available_restore(&target, LayoutDirection::Undo);
+        offers.redo = self.available_restore(&target, LayoutDirection::Redo);
+        if self.measure_balance(&target, None).is_some() {
+            offers.balance = Some(target.clone());
+        }
+        // Two panes have the same grid and column arrangement.
+        let pair = matches!(target.layout(), Layout::Split { first, second, .. }
+            if matches!(**first, Layout::Leaf(_)) && matches!(**second, Layout::Leaf(_)));
+        for (preset, _) in PaneArrangement::PRESETS {
+            if !(pair && preset == Arrangement::Grid)
+                && self.measure_balance(&target, Some(preset)).is_some()
+            {
+                offers.presets.push((preset, target.clone()));
+            }
+        }
     }
 
-    pub(super) fn measure_balance(&self, target: &PaneBalance) -> Option<BalancedPanes> {
+    pub(super) fn measure_balance(
+        &self,
+        target: &PaneBalance,
+        preset: Option<Arrangement>,
+    ) -> Option<BalancedPanes> {
         let scale = self.split_scale()?;
-        target.measure(DIVIDER * f64::from(scale), |pane, axis| {
-            self.measured_extent(pane, axis, scale)
+        let divider = DIVIDER * f64::from(scale);
+        let measure = |pane, axis| self.measured_extent(pane, axis, scale);
+        match preset {
+            Some(preset) => target.measure_arrangement(preset, divider, measure),
+            None => target.measure(divider, measure),
+        }
+    }
+
+    pub(super) fn available_restore(
+        &self,
+        current: &PaneBalance,
+        direction: LayoutDirection,
+    ) -> Option<PaneRestore> {
+        let scale = self.split_scale()?;
+        self.tabs
+            .pane_restore_for(current, direction)
+            .filter(|target| {
+                target.fits(DIVIDER * f64::from(scale), |id, axis| {
+                    self.measured_extent(id, axis, scale)
+                })
+            })
+    }
+
+    pub(super) fn measure_template(
+        &self,
+        template: &w11term::tabs::PaneTemplate,
+    ) -> Option<BalancedPanes> {
+        let scale = self.split_scale()?;
+        template.measure(DIVIDER * f64::from(scale), |id, axis| {
+            self.measured_extent(id, axis, scale)
+        })
+    }
+
+    pub(super) fn template_measurements(
+        &self,
+        target: &PaneBalance,
+    ) -> Option<w11term::tabs::TemplateMeasurements> {
+        let scale = self.split_scale()?;
+        target.template_measurements(DIVIDER * f64::from(scale), |id, axis| {
+            self.measured_extent(id, axis, scale)
+        })
+    }
+
+    pub(super) fn measure_restore(&self, target: &PaneRestore) -> Option<BalancedPanes> {
+        let scale = self.split_scale()?;
+        target.measure(DIVIDER * f64::from(scale), |id, axis| {
+            self.measured_extent(id, axis, scale)
         })
     }
 
@@ -1006,6 +1138,184 @@ impl TerminalApp {
         layout.rotation_fits(id, DIVIDER * f64::from(scale), |pane, axis| {
             self.measured_extent(pane, axis, scale)
         })
+    }
+
+    pub(super) fn apply_pane_plan(&mut self, plan: BalancedPanes) -> bool {
+        let panes = plan.layout().leaves();
+        if !self.tabs.balance_panes(plan) {
+            return false;
+        }
+        self.rotation_hover = self.reset_balance_measurements(&panes);
+        for &id in &panes {
+            self.keyboard.leave_pane(id);
+        }
+        self.panes_rearranged(panes);
+        self.header.borrow_mut().take();
+        self.refresh_open_commands();
+        true
+    }
+
+    // Resolve the requested leaf and its tab together. A background pane
+    // within the selected tab can become the main pane without taking focus.
+    fn control_layout_tab(&self, pane: u64) -> anyhow::Result<(TabId, TabId)> {
+        let id = self
+            .tab_for_pane(pane)
+            .with_context(|| format!("unknown pane {pane}"))?;
+        let tab_id = self.tabs.group_id(id).context("The pane has no tab")?;
+        anyhow::ensure!(
+            self.tabs.active_group_id() == Some(tab_id) && !self.tabs.zoomed(),
+            "Select and unzoom the split tab before arranging its panes"
+        );
+        anyhow::ensure!(
+            self.incoming.is_none() && self.outgoing.is_none(),
+            "This window is busy moving a tab or pane"
+        );
+        Ok((id, tab_id))
+    }
+
+    fn reviewed_layout_tab(&self, pane: u64, revision: u64) -> anyhow::Result<TabId> {
+        let (_, tab_id) = self.control_layout_tab(pane)?;
+        // Compare and apply in one UI dispatch. A retry of a successful undo
+        // must fail even when a second, older undo is still available.
+        anyhow::ensure!(
+            self.tabs.layout_revision(tab_id) == Some(revision),
+            "The layout revision has changed. Read get-tab-layout again"
+        );
+        Ok(tab_id)
+    }
+
+    pub(super) fn control_copy_tab_layout(
+        &mut self,
+        pane: u64,
+        revision: u64,
+        source_pane: u64,
+        source_layout_revision: u64,
+    ) -> anyhow::Result<serde_json::Value> {
+        // Resolve both panes and check both revisions in one dispatch. The
+        // source can be hidden or zoomed. It never needs focus or measurement.
+        let tab_id = self.reviewed_layout_tab(pane, revision)?;
+        let source_tab_id = self
+            .tab_for_pane(source_pane)
+            .and_then(|id| self.tabs.group_id(id))
+            .context("Choose a source pane in the same window")?;
+        anyhow::ensure!(tab_id != source_tab_id, "Choose panes in different tabs");
+        anyhow::ensure!(
+            self.tabs.layout_revision(source_tab_id) == Some(source_layout_revision),
+            "The source layout revision has changed. Read get-tab-layout again"
+        );
+        let dividers = self
+            .tabs
+            .group_layout(source_tab_id)
+            .and_then(w11term::tabs::SavedDividers::from_live)
+            .context("Choose a source tab with a supported split layout")?;
+        let changed = self.apply_control_dividers(&dividers)?;
+        Ok(serde_json::json!({
+            "window_id": self.registry.window_id(), "tab_id": tab_id,
+            "pane": pane, "changed": changed, "layout_revision": self.tabs.layout_revision(tab_id),
+            "source_pane": source_pane, "source_tab_id": source_tab_id,
+            "source_layout_revision": source_layout_revision,
+        }))
+    }
+
+    pub(super) fn control_apply_workspace_layout(
+        &mut self,
+        pane: u64,
+        revision: u64,
+        name: &str,
+        tab_index: usize,
+        dividers: &w11term::tabs::SavedDividers,
+    ) -> anyhow::Result<serde_json::Value> {
+        let tab_id = self.reviewed_layout_tab(pane, revision)?;
+        let changed = self.apply_control_dividers(dividers)?;
+        Ok(serde_json::json!({
+            "window_id": self.registry.window_id(), "tab_id": tab_id,
+            "pane": pane, "name": name, "tab_index": tab_index, "changed": changed,
+            "layout_revision": self.tabs.layout_revision(tab_id),
+        }))
+    }
+
+    fn apply_control_dividers(
+        &mut self,
+        dividers: &w11term::tabs::SavedDividers,
+    ) -> anyhow::Result<bool> {
+        let template = self
+            .tabs
+            .pane_balance()
+            .and_then(|target| target.bind_dividers(dividers))
+            .context("The split tabs must have the same number of panes")?;
+        let plan = self
+            .measure_template(&template)
+            .context("Wait for the panes to be measured or enlarge the window to fit the layout")?;
+        let changed = !template.unchanged();
+        if changed {
+            anyhow::ensure!(
+                self.apply_pane_plan(plan),
+                "The split is no longer available"
+            );
+        }
+        Ok(changed)
+    }
+
+    pub(super) fn control_restore_pane_layout(
+        &mut self,
+        pane: u64,
+        direction: LayoutDirection,
+        revision: u64,
+    ) -> anyhow::Result<serde_json::Value> {
+        let tab_id = self.reviewed_layout_tab(pane, revision)?;
+        let action = match direction {
+            LayoutDirection::Undo => "undo",
+            LayoutDirection::Redo => "redo",
+        };
+        let target = self
+            .tabs
+            .pane_restore(direction)
+            .with_context(|| format!("There is no pane layout edit to {action}"))?;
+        let plan = self.measure_restore(&target).context(
+            "Wait for the panes to be measured or enlarge the window to fit the saved layout",
+        )?;
+        anyhow::ensure!(
+            self.apply_pane_plan(plan),
+            "The split is no longer available"
+        );
+        Ok(serde_json::json!({
+            "window_id": self.registry.window_id(), "tab_id": tab_id,
+            "pane": pane, "direction": action, "layout_revision": self.tabs.layout_revision(tab_id),
+        }))
+    }
+
+    pub(super) fn control_arrange_panes(
+        &mut self,
+        pane: u64,
+        layout: w11term::control::PaneArrangement,
+    ) -> anyhow::Result<serde_json::Value> {
+        let (entry, tab_id) = self.control_layout_tab(pane)?;
+        let target = self
+            .tabs
+            .pane_balance()
+            .context("The tab needs at least two panes")?;
+        let scale = self
+            .split_scale()
+            .context("The split is still being measured")?;
+        let plan = fit_control_arrangement(
+            &target,
+            entry,
+            layout,
+            DIVIDER * f64::from(scale),
+            |id, axis| self.measured_extent(id, axis, scale),
+        )?;
+        let changed = plan.layout() != target.layout();
+        if changed {
+            anyhow::ensure!(
+                self.apply_pane_plan(plan),
+                "The split is no longer available"
+            );
+        }
+        Ok(serde_json::json!({
+            "window_id": self.registry.window_id(), "tab_id": tab_id,
+            "pane": pane, "layout": layout, "changed": changed,
+            "layout_revision": self.tabs.layout_revision(tab_id),
+        }))
     }
 
     pub(super) fn control_resize_split(
@@ -1125,8 +1435,10 @@ impl TerminalApp {
             let (w, h) = self.layout_size(node)?;
             let extent = if *axis == Axis::Columns { w } else { h } - DIVIDER;
             (extent > 0.0).then(|| DividerDrag {
+                gesture: Default::default(),
                 path: path.to_vec(),
-                origin: position - extent * ratio,
+                start_position: position,
+                start_ratio: *ratio,
                 extent,
             })
         });
@@ -1136,6 +1448,43 @@ impl TerminalApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn control_main_layout_promotes_the_requested_leaf_and_preserves_focus_on_retry_and_undo() {
+        use w11term::control::PaneArrangement as Requested;
+        for (layout, axis) in [
+            (Requested::MainLeft, Axis::Columns),
+            (Requested::MainTop, Axis::Rows),
+        ] {
+            let mut tabs = Tabs::default();
+            let first = tabs.insert(());
+            let main = tabs.split(first, (), Axis::Columns).unwrap();
+            let focused = tabs.split(main, (), Axis::Rows).unwrap();
+            let original = tabs.pane_balance().unwrap();
+            let roomy = |_, _| Some((320.0, 20.0));
+            let fit = |target: &PaneBalance| {
+                fit_control_arrangement(target, main, layout, 9.0, roomy).unwrap()
+            };
+            assert!(fit_control_arrangement(&original, main, layout, 9.0, |_, _| None).is_err());
+            assert!(
+                fit_control_arrangement(&original, main, layout, 9.0, |_, _| Some((1.0, 1.0)))
+                    .is_err()
+            );
+            assert!(tabs.balance_panes(fit(&original)));
+            let arranged = tabs.pane_balance().unwrap();
+            assert!(
+                matches!(arranged.layout(), Layout::Split { axis: actual, first, .. }
+                if *actual == axis && **first == Layout::Leaf(main))
+            );
+            assert_eq!(arranged.layout().leaves(), [main, first, focused]);
+            assert_eq!(tabs.active_id(), Some(focused));
+            assert_eq!(fit(&arranged).layout(), arranged.layout());
+            let undo = tabs.pane_restore(LayoutDirection::Undo).unwrap();
+            assert!(tabs.balance_panes(undo.measure(9.0, roomy).unwrap()));
+            assert_eq!(tabs.pane_balance().unwrap(), original);
+            assert_eq!(tabs.active_id(), Some(focused));
+        }
+    }
 
     #[test]
     fn a_live_sidebar_offset_moves_the_ime_and_pointer_bounds_at_150_percent() {
@@ -1256,10 +1605,27 @@ mod tests {
     }
 
     #[test]
+    fn dragging_back_restores_exact_saved_divider_weights() {
+        for start_ratio in [0.41, 0.03] {
+            let drag = DividerDrag {
+                gesture: Default::default(),
+                path: vec![],
+                start_position: 564.0,
+                start_ratio,
+                extent: 1278.0,
+            };
+            assert_ne!(drag.ratio(660.0), start_ratio);
+            assert_eq!(drag.ratio(564.0), start_ratio);
+        }
+    }
+
+    #[test]
     fn dragging_uses_window_coordinates_and_requires_same_view_and_divider() {
         let drag = DividerDrag {
+            gesture: Default::default(),
             path: vec![true],
-            origin: 200.0,
+            start_position: 400.0,
+            start_ratio: 0.5,
             extent: 400.0,
         };
         assert_eq!(drag.ratio(450.0), 0.625);
@@ -1280,8 +1646,10 @@ mod tests {
         let path = [false];
         let make_drag = || {
             Some(DividerDrag {
+                gesture: Default::default(),
                 path: path.to_vec(),
-                origin: 20.0,
+                start_position: 80.0,
+                start_ratio: 0.5,
                 extent: 120.0,
             })
         };

@@ -33,8 +33,23 @@ pub(super) enum Panel {
     },
     Export {
         upload: Box<Upload>,
+        privacy: ExportPrivacy,
         ticket: Arc<()>,
     },
+}
+
+pub enum ExportPrivacy {
+    Original { addresses: usize },
+    Masked { original_title: String },
+}
+
+impl ExportPrivacy {
+    fn edit_title(&self, upload: &Upload) -> String {
+        match self {
+            Self::Original { .. } => upload.title().into(),
+            Self::Masked { original_title } => original_title.clone(),
+        }
+    }
 }
 
 pub enum Action {
@@ -48,6 +63,7 @@ pub enum Action {
     Append(Arc<()>),
     SaveAs,
     ReviewExport,
+    MaskExport(Arc<()>),
     Create(Arc<()>),
     OpenCreated(Arc<CreatedChat>),
     DismissCreated(Arc<CreatedChat>),
@@ -68,7 +84,7 @@ pub enum Action {
 }
 
 pub enum Change {
-    Reviewed(Box<Upload>),
+    Reviewed(Box<Upload>, ExportPrivacy),
     Questions(
         Vec<questions::Row>,
         Vec<openrouter::questions::Pin>,
@@ -167,7 +183,7 @@ impl PageState {
         else {
             return;
         };
-        if *current != position || !self.can_attach() {
+        if *current != position || self.quote_target().is_none() {
             return;
         }
         let Some((_, hit)) = search.passage(position) else {
@@ -197,7 +213,7 @@ impl PageState {
         else {
             return;
         };
-        if *current != position || !self.can_attach() {
+        if *current != position || self.quote_target().is_none() {
             return;
         }
         if let Some(text) = position.excerpt(entries, saved) {
@@ -208,7 +224,7 @@ impl PageState {
         }
     }
 
-    fn completed(&self) -> Option<Transcript> {
+    pub(super) fn completed(&self) -> Option<Transcript> {
         // Deliberately project only completed exchanges. The current question,
         // pending evidence, command, review and redaction undo buffer stay local.
         if self.turns.is_empty() {
@@ -230,14 +246,24 @@ impl PageState {
     }
 
     fn restore(&mut self, entry: Entry) {
+        let origin = entry.origin();
+        self.open_detached(entry.transcript);
+        self.fit_saved_context();
+        self.saved_origin = Some(origin);
+        self.status = Some(format!(
+            "Opened {} · Local copy · {} input limit",
+            approval_text_preview(&entry.title, 96),
+            self.input_limit.label()
+        ));
+    }
+
+    pub(super) fn open_detached(&mut self, transcript: Transcript) {
         self.switch_away();
         self.library = Panel::Closed;
-        self.show_settings = false;
+        self.set_settings_visible(false);
         self.source_tab = None;
         self.pane = None;
         self.question.clear();
-        self.saved_origin = Some(entry.origin());
-        let transcript = entry.transcript;
         self.task = Some(transcript.task);
         self.evidence = transcript.evidence.replace('\n', "\r");
         self.turns = transcript
@@ -251,10 +277,6 @@ impl PageState {
                 formatted: Default::default(),
             })
             .collect();
-        self.status = Some(format!(
-            "Opened {} · Local copy",
-            approval_text_preview(&entry.title, 96)
-        ));
     }
 
     pub(super) fn open_library(&mut self, id: TabId, ctx: &ComponentContext<TerminalApp>) {
@@ -287,9 +309,10 @@ impl PageState {
                     self.status = Some(status.into());
                 }
             }
-            Change::Reviewed(upload) => {
+            Change::Reviewed(upload, privacy) => {
                 self.library = Panel::Export {
                     upload,
+                    privacy,
                     ticket: Arc::new(()),
                 };
             }
@@ -440,26 +463,67 @@ impl PageState {
                 let Some(data) = self.completed() else { return };
                 let (ticket, _) = self.begin("Preparing the chat locally…", false);
                 run(ctx, id, ticket, move |_| {
-                    Ok(Outcome::Library(Change::Reviewed(Box::new(
-                        Upload::prepare(&title, data)?,
-                    ))))
+                    let addresses = redaction::chat_addresses(title.trim(), &data);
+                    Ok(Outcome::Library(Change::Reviewed(
+                        Box::new(Upload::prepare(&title, data)?),
+                        ExportPrivacy::Original { addresses },
+                    )))
+                });
+            }
+            (
+                Panel::Export {
+                    upload,
+                    ticket,
+                    privacy: ExportPrivacy::Original { addresses },
+                },
+                Action::MaskExport(key),
+            ) if *addresses > 0 && Arc::ptr_eq(ticket, &key) => {
+                let server = upload.server().clone();
+                let original_title = upload.title().to_owned();
+                let Some(mut data) = self.completed() else {
+                    return;
+                };
+                // Drop the previous review and authorization before doing work.
+                // Back or a failed transformation returns to the local name editor.
+                self.library = Panel::Name(original_title.clone());
+                let (ticket, _) = self.begin("Masking chat IPs locally…", false);
+                run(ctx, id, ticket, move |_| {
+                    let mut title = original_title.clone();
+                    redaction::mask_chat(&mut title, &mut data)?;
+                    let masked = Upload::prepare(&title, data)?;
+                    anyhow::ensure!(
+                        masked.server() == &server,
+                        "The Open WebUI connection changed. Review the destination again."
+                    );
+                    Ok(Outcome::Library(Change::Reviewed(
+                        Box::new(masked),
+                        ExportPrivacy::Masked { original_title },
+                    )))
                 });
             }
             (Panel::Export { ticket, .. }, Action::Create(key)) if Arc::ptr_eq(ticket, &key) => {
                 // Consume the review before dispatch. After a transport failure
                 // the server may already have created the chat.
-                let Panel::Export { upload, .. } = std::mem::take(&mut self.library) else {
+                let Panel::Export {
+                    upload, privacy, ..
+                } = std::mem::take(&mut self.library)
+                else {
                     return;
                 };
-                self.library = Panel::Name(upload.title().into());
+                self.library = Panel::Name(privacy.edit_title(&upload));
                 let (ticket, _) = self.begin("Creating a new Open WebUI chat…", false);
                 run(ctx, id, ticket, move |stopped| {
                     let chat = upload.submit(stopped)?;
                     Ok(Outcome::Library(Change::Created(Arc::new(chat))))
                 });
             }
-            (Panel::Export { upload, .. }, Action::Cancel) => {
-                self.library = Panel::Name(upload.title().into());
+            (
+                Panel::Export {
+                    upload, privacy, ..
+                },
+                Action::Cancel,
+            ) => {
+                self.library = Panel::Name(privacy.edit_title(upload));
                 self.status = None;
             }
             (Panel::Name(name), Action::Save) if !name.trim().is_empty() => {
@@ -678,25 +742,55 @@ impl PageState {
         }
         match &self.library {
             Panel::Questions(picker) => picker.fields(self, &mut fields, id, ctx),
-            Panel::Export { upload, ticket } => {
+            Panel::Export {
+                upload,
+                privacy,
+                ticket,
+            } => {
                 let ticket = ticket.clone();
                 let server = upload.server();
                 fields.extend([
                     line("destination", format!("{} · {}",approval_text_preview(&server.name,64),server.address)),
                     line("name",format!("New chat · {}",w11term::diagnostic_text::approval_multiline_text(upload.title()))),
                     line("retention","This creates a new chat on the displayed server. Its retention and access rules apply. Check the name, messages and model labels below for sensitive information. This action does not ask a model for a reply."),
-                    KeyedView::new("preview",ScrollViewer::new().max_height(380.0).content(
-                        TextBlock::new()
-                            .automation_id("open-webui-export-preview")
-                            .text(upload.preview())
-                            .text_wrapping(TextWrapping::Wrap)
-                            .is_text_selection_enabled(true),
-                    )),
-                    KeyedView::new("actions",StackPanel::new().orientation(Orientation::Horizontal).spacing(8.0).children((
-                        Button::new().is_enabled(idle).on_click(ctx.callback(move |_|event(id,Action::Create(ticket.clone()))))
-                            .content("Create new Open WebUI chat"),
-                        button("Back",true,||Action::Cancel),
-                    ))),
+                ]);
+                match privacy {
+                    ExportPrivacy::Original { addresses } if *addresses > 0 => {
+                        let key = ticket.clone();
+                        fields.push(line("chat_addresses",format!("Unmasked IP addresses in this chat ({addresses}). Check the title, messages and model IDs.")));
+                        fields.push(KeyedView::new("mask_chat", Button::new()
+                            .is_enabled(idle)
+                            .on_click(ctx.callback(move |_| event(id, Action::MaskExport(key.clone()))))
+                            .content("Mask chat IPs")));
+                    }
+                    ExportPrivacy::Masked { .. } => fields.push(line("chat_masked", "Masked recognized IP addresses in this copy only. Model IDs containing addresses are omitted. Check the new text before creating the chat.")),
+                    _ => (),
+                }
+                fields.extend([
+                    KeyedView::new(
+                        "preview",
+                        ScrollViewer::new()
+                            .max_height(380.0)
+                            .content(selectable_text(
+                                upload.preview(),
+                                "open-webui-export-preview",
+                            )),
+                    ),
+                    KeyedView::new(
+                        "actions",
+                        StackPanel::new()
+                            .orientation(Orientation::Horizontal)
+                            .spacing(8.0)
+                            .children((
+                                Button::new()
+                                    .is_enabled(idle)
+                                    .on_click(ctx.callback(move |_| {
+                                        event(id, Action::Create(ticket.clone()))
+                                    }))
+                                    .content("Create new Open WebUI chat"),
+                                button("Back", true, || Action::Cancel),
+                            )),
+                    ),
                 ]);
             }
             Panel::Update { plan, ticket } => {
@@ -850,7 +944,7 @@ impl PageState {
                     entries,
                     *position,
                     answer,
-                    self.can_attach().then_some(search),
+                    self.quote_target().map(|target| (search, target)),
                     id,
                     ctx,
                     &mut fields,
@@ -956,6 +1050,11 @@ fn row(
         "{task} · {count} {} · {time}",
         if count == 1 { "reply" } else { "replies" }
     );
+    if let Some(cost) = billing::recorded_cost(item.transcript.turns.iter().map(|turn| &turn.reply))
+    {
+        summary.push_str(" · ");
+        summary.push_str(&cost);
+    }
     if let Some(snippet) = snippet {
         summary.push('\n');
         summary.push_str(snippet);
@@ -1068,8 +1167,12 @@ mod tests {
         assert_eq!(page.turns[0].reply.text, "current");
         assert!(page.draft_text().starts_with("first\r雪"));
         assert!(!page.draft_text().contains("private"));
-        assert!(page.draft_text().len() <= openrouter::MAX_INPUT);
-        assert!(page.status.as_deref().unwrap().contains("16 KiB"));
+        // An imported draft may exceed the current review limit. Keep it
+        // intact so the user can edit or explicitly raise the limit.
+        assert_eq!(
+            page.draft_text().len(),
+            "first\r".len() + "雪".len() * openrouter::MAX_INPUT
+        );
         page.detach();
         page.attach_saved(position, SavedPart::Reply);
         assert!(page.attachment.is_none());
@@ -1145,6 +1248,60 @@ mod tests {
         );
         assert!(page.bound_to(42, 7) && page.review.is_none());
         assert_eq!(page.question, "Compare these readings");
+    }
+
+    #[test]
+    fn saved_analysis_fits_each_completed_input_and_counts_quoted_context() {
+        use openrouter::MAX_INPUT;
+        let reopen = |evidence: &str, question: &str, attachment: &str, replies: usize| {
+            let mut page = PageState::default();
+            page.restore(Entry {
+                id: 1,
+                title: "Measurements".into(),
+                saved_at: 0,
+                transcript: Transcript {
+                    task: Task::Viewport,
+                    evidence: evidence.into(),
+                    turns: (0..replies)
+                        .map(|_| Exchange {
+                            question: question.into(),
+                            attachment: Some(Attachment::Command(attachment.into())),
+                            reply: Reply {
+                                text: "answer".into(),
+                                model: None,
+                                truncated: false,
+                                usage: None,
+                            },
+                        })
+                        .collect(),
+                },
+            });
+            assert!(page.review.is_none() && page.pane.is_none());
+            assert_eq!(page.turns.len(), replies);
+            page
+        };
+        let exact = "x".repeat(MAX_INPUT);
+        let larger = format!("{exact}雪");
+        assert_eq!(
+            reopen(&exact, &exact, &exact, 1).input_limit.bytes(),
+            MAX_INPUT
+        );
+        for mut page in [
+            reopen(&larger, "why", "log", 1),
+            reopen("evidence", &larger, "log", 1),
+            reopen("evidence", "why", &larger, 1),
+            // Four fields fit individually and leave 52 bytes after the
+            // replies and evidence. The two attachment headers exceed that.
+            reopen("data", &exact, &exact[..MAX_INPUT - 34], 2),
+        ] {
+            assert_eq!(page.input_limit.bytes(), 512 * 1024);
+            page.question = "Why?".into();
+            assert!(page.context_usage().warning().is_none());
+        }
+        let full = reopen("data", &exact, &exact, 9);
+        assert_eq!(full.input_limit.bytes(), openrouter::HARD_INPUT);
+        assert!(full.context_usage().warning().is_some());
+        assert_eq!(full.turns[8].question, exact);
     }
 
     #[test]

@@ -20,7 +20,7 @@ use w11term::ssh::health::{
 use w11term::ssh::health::{
     ComposeDependencies, ComposeDependency, ComposeDependencyReplica, ComposeReplicaSummary,
 };
-use w11term::ssh::health::{ContainerFilesystemChange, FilesystemChangeKind};
+use w11term::ssh::health::{ContainerFilesystemChange, ContainerFilterState, FilesystemChangeKind};
 
 mod boots;
 mod compose_configuration;
@@ -41,6 +41,7 @@ mod docker_catalog;
 mod docker_disk_usage;
 mod docker_usage_poll;
 mod docker_usage_ranking;
+mod filter;
 mod history;
 mod inspection;
 mod log;
@@ -98,6 +99,133 @@ mod tests {
             LogSource::Host(scope, JournalFilter::default()),
             scope.label().into(),
         );
+    }
+
+    fn filtered_services(prefs: &mut ServicePreferences) -> Browser {
+        let mut browser = prefs.open(Kind::Systemd);
+        for edit in [
+            Action::Filter(browser.filter_ticket.clone(), "worker".into()),
+            Action::ServiceStatus(browser.visit.clone(), ServiceStatus::Running),
+            Action::ServiceOrder(browser.visit.clone(), ServiceOrder::Recent),
+        ] {
+            browser.edit_listing(edit, prefs);
+        }
+        browser
+    }
+
+    #[test]
+    fn live_service_controls_reopen_with_a_fresh_read_and_ignore_old_events() {
+        let mut prefs = ServicePreferences::default();
+        let mut first = filtered_services(&mut prefs);
+        let (_, mut canceled) = start_request(&mut first);
+        let stale_query = Action::Filter(first.filter_ticket.clone(), "stale".into());
+        let stale_order = Action::ServiceOrder(first.visit.clone(), ServiceOrder::Name);
+        drop(first);
+        assert!(matches!(
+            canceled.try_recv(),
+            Err(oneshot::error::TryRecvError::Closed)
+        ));
+        let mut next = prefs.open(Kind::Systemd);
+        next.edit_listing(stale_query, &mut prefs);
+        next.edit_listing(stale_order, &mut prefs);
+        assert_eq!(next.query, "worker");
+        assert!(next.service_status == ServiceStatus::Running);
+        assert!(next.service_order == ServiceOrder::Recent);
+        assert!(matches!(
+            next.next_request(),
+            Some(Request::Inventory(Kind::Systemd))
+        ));
+    }
+
+    #[test]
+    fn terminal_lookups_docker_and_interval_queries_do_not_replace_live_service_filters() {
+        let mut prefs = ServicePreferences::default();
+        let mut jump = filtered_services(&mut prefs);
+        jump.filter_selection("unit:other.service".into());
+        assert!(jump.service_status == ServiceStatus::All);
+        jump.edit_listing(
+            Action::ServiceOrder(jump.visit.clone(), ServiceOrder::Name),
+            &mut prefs,
+        );
+        let mut docker = prefs.open(Kind::Docker);
+        let range = LogRange::around_sample(chrono::Utc::now()).unwrap();
+        let mut history = LogDestination::Service.interval_browser(range, "Back to interval", None);
+        for other in [&mut docker, &mut history] {
+            assert!(other.query.is_empty());
+            other.edit_listing(
+                Action::Filter(other.filter_ticket.clone(), "different".into()),
+                &mut prefs,
+            );
+            assert_eq!(other.query, "different");
+        }
+        let next = prefs.open(Kind::Systemd);
+        assert_eq!(next.query, "worker");
+        assert!(next.service_status == ServiceStatus::Running);
+        assert!(next.service_order == ServiceOrder::Name);
+    }
+
+    #[test]
+    fn leaving_the_connection_or_closing_health_forgets_service_controls() {
+        let source = Connection {
+            pane: 1,
+            generation: 2,
+        };
+        for destination in [
+            Some(Connection { pane: 2, ..source }),
+            Some(Connection {
+                generation: 3,
+                ..source
+            }),
+            None,
+        ] {
+            let mut panel = Panel::default();
+            panel.select(Some(source), None);
+            panel.inventory = Some(filtered_services(&mut panel.service_preferences));
+            if destination.is_none() {
+                panel.close(&mut diagnostics::ControlOpen::default());
+                panel.select(Some(source), None);
+            } else {
+                panel.select(destination, None);
+                assert!(panel.inventory.as_ref().unwrap().query.is_empty());
+            }
+            let next = panel.service_preferences.open(Kind::Systemd);
+            assert!(next.query.is_empty());
+            assert!(next.service_status == ServiceStatus::All);
+            assert!(next.service_order == ServiceOrder::Failures);
+        }
+    }
+
+    #[test]
+    fn selected_timer_skips_the_services_read_and_preserves_the_list_on_back() {
+        let mut browser = Browser::new(Kind::Systemd);
+        browser.filter_selection("worker".into());
+        browser.filter_timer_selection("unit:backup.timer".into());
+        assert!(matches!(
+            browser.next_request(),
+            Some(Request::Timers {
+                include_installed: true
+            })
+        ));
+        browser.timers = None;
+        assert_eq!(browser.query, "worker");
+        let (list, mut canceled) = start_request(&mut browser);
+        assert!(matches!(
+            browser.pending.as_ref().unwrap().request,
+            Request::Inventory(Kind::Systemd)
+        ));
+        browser.filter_timer_selection("unit:other.timer".into());
+        assert!(matches!(
+            canceled.try_recv(),
+            Err(oneshot::error::TryRecvError::Closed)
+        ));
+        let (timers, _receiver) = start_request(&mut browser);
+        assert!(browser.finish_request(&list, true).is_none());
+        assert!(browser.finish_request(&timers, true).is_some());
+        browser.timers = None;
+        assert!(matches!(
+            browser.next_request(),
+            Some(Request::Inventory(Kind::Systemd))
+        ));
     }
 
     #[test]
@@ -486,7 +614,7 @@ pub enum Action {
     Open(Kind),
     Back,
     Refresh,
-    Filter(String),
+    Filter(Arc<()>, String),
     Page(usize),
     ComposeProjects(Arc<()>, compose_projects::Action),
     OpenComposeConfiguration(Arc<()>),
@@ -640,7 +768,29 @@ pub enum ServiceOrder {
     Name,
 }
 
+// Scope these controls to the current SSH connection. Reopening the list
+// always starts a new read with fresh callbacks, never cached service rows.
+#[derive(Default)]
+pub(super) struct ServicePreferences {
+    status: ServiceStatus,
+    order: ServiceOrder,
+    query: String,
+}
+
+impl ServicePreferences {
+    fn open(&self, kind: Kind) -> Browser {
+        let mut browser = Browser::new(kind);
+        if kind == Kind::Systemd {
+            browser.service_status = self.status;
+            browser.service_order = self.order;
+            browser.query.clone_from(&self.query);
+        }
+        browser
+    }
+}
+
 pub struct Row {
+    container_state: ContainerFilterState,
     service_status: ServiceStatus,
     started_us: Option<u64>,
     target: InventoryTarget,
@@ -898,6 +1048,7 @@ impl From<Service> for Row {
             status.push_str(&installed);
         }
         Self {
+            container_state: Default::default(),
             service_status,
             started_us,
             name: service.unit.name().into(),
@@ -911,6 +1062,7 @@ impl From<Service> for Row {
 
 impl From<Container> for Row {
     fn from(container: Container) -> Self {
+        let container_state = ContainerFilterState::from(&container);
         let running = container.state == "running";
         let needs_attention = container.needs_attention();
         let (status, description) = container.inventory_labels();
@@ -924,6 +1076,7 @@ impl From<Container> for Row {
                 needs_attention,
             });
         Self {
+            container_state,
             service_status: ServiceStatus::default(),
             started_us: None,
             name: container.name,
@@ -950,6 +1103,7 @@ pub(super) struct Browser {
     service_order: ServiceOrder,
     kind: Kind,
     visit: Arc<()>,
+    filter_ticket: Arc<()>,
     query: String,
     page: usize,
     rows: Vec<Row>,
@@ -1117,6 +1271,7 @@ impl Browser {
             service_order: ServiceOrder::default(),
             kind,
             visit: Arc::new(()),
+            filter_ticket: Arc::new(()),
             query: String::new(),
             page: 0,
             rows: Vec::new(),
@@ -1335,18 +1490,82 @@ impl Browser {
         *self = Self::new(self.kind);
     }
 
+    pub(super) fn filter_timer_selection(&mut self, query: String) {
+        if self.section() != Some(Section::Services) || self.action_review.is_some() {
+            return;
+        }
+        // The timer picker owns the next reply. Retire an in-flight list
+        // request and let Back reload it without losing the service filter.
+        if self.pending.take().is_some() {
+            self.started = false;
+        }
+        let mut picker = timers::Picker::new();
+        picker.update(timers::Action::Filter(query), false);
+        self.timers = Some(picker);
+    }
+
+    pub(super) fn filter_selection(&mut self, query: String) {
+        // Retain the current sort and any in-flight list read. A delayed edit
+        // from the previous search must not overwrite the new selection.
+        self.filter_ticket = Arc::new(());
+        self.service_status = ServiceStatus::All;
+        self.page = 0;
+        self.query = query;
+        self.update_matches();
+    }
+
+    fn edit_listing(&mut self, action: Action, preferences: &mut ServicePreferences) {
+        if !self.listing() || self.inspection.is_some() || self.timers.is_some() {
+            return;
+        }
+        // Remember only the edited control. A jump from terminal selection
+        // temporarily shows all states and an exact unit, even if the operator
+        // changes the sort there. Historical service searches stay independent.
+        let remember =
+            self.section() == Some(Section::Services) && self.interval_services.is_none();
+        let services = self.kind == Kind::Systemd && !self.lists_journal_services();
+        match action {
+            Action::Filter(ticket, query)
+                if Arc::ptr_eq(&self.filter_ticket, &ticket)
+                    && !self.shows_compose_index()
+                    && !self.shows_compose_services()
+                    && self.query != query =>
+            {
+                self.query = query;
+                if remember {
+                    preferences.query.clone_from(&self.query);
+                }
+            }
+            Action::ServiceStatus(visit, state)
+                if services && Arc::ptr_eq(&visit, &self.visit) && state != self.service_status =>
+            {
+                self.service_status = state;
+                if remember {
+                    preferences.status = state;
+                }
+            }
+            Action::ServiceOrder(visit, order)
+                if services && Arc::ptr_eq(&visit, &self.visit) && order != self.service_order =>
+            {
+                self.service_order = order;
+                if remember {
+                    preferences.order = order;
+                }
+            }
+            _ => return,
+        }
+        self.page = 0;
+        self.update_matches();
+    }
+
     fn update_matches(&mut self) {
         let current = self.kind == Kind::Systemd && !self.lists_journal_services();
-        let terms: Vec<_> = self
-            .query
-            .split_whitespace()
-            .map(str::to_lowercase)
-            .collect();
+        let filter = filter::Filter::new(self.kind, &self.query);
         self.matches = self
             .rows
             .iter()
             .enumerate()
-            .filter(|(_, row)| self.includes_row(row) && row.matches_terms(&terms))
+            .filter(|(_, row)| self.includes_row(row) && filter.matches(row))
             .filter(|(_, row)| !current || self.service_status.includes(row.service_status))
             .map(|(index, _)| index)
             .collect();
@@ -2757,6 +2976,7 @@ impl Browser {
                 body.push(KeyedView::new("journal-scan", caption(&status)));
             }
         }
+        let filter_ticket = self.filter_ticket.clone();
         body.push(KeyedView::new(
             "filter",
             TextBox::new()
@@ -2768,8 +2988,15 @@ impl Browser {
                     labels.filter
                 })
                 .automation_id(crate::input::HEALTH_INVENTORY_FILTER_TAG)
-                .placeholder_text(format!("Filter {}", labels.plural))
-                .on_text_changed(ctx.callback(|query| message(Action::Filter(query))))
+                .placeholder_text(match self.kind {
+                    Kind::Systemd => "Filter services or unit:ssh.service",
+                    Kind::Docker => "Filter by name:, id:, state:, health: or attention:",
+                })
+                .on_text_changed(
+                    ctx.callback(move |query| {
+                        message(Action::Filter(filter_ticket.clone(), query))
+                    }),
+                )
                 .text(&self.query),
         ));
         let pages = self.matches.len().div_ceil(PAGE).max(1);
@@ -3093,7 +3320,7 @@ impl TerminalApp {
         }
         if let Action::Open(kind) = action {
             if self.health.log_inspection.is_none() && self.health.command_logs.is_none() {
-                self.open_health_inventory(Browser::new(kind));
+                self.open_health_inventory(self.health.service_preferences.open(kind));
             }
             return;
         }
@@ -3370,17 +3597,8 @@ impl TerminalApp {
                 browser.started = false;
                 browser.action_review = None;
             }
-            Action::Filter(query)
-                if browser.inspection.is_none()
-                    && browser.timers.is_none()
-                    && browser.listing()
-                    && !browser.shows_compose_index()
-                    && !browser.shows_compose_services()
-                    && browser.query != query =>
-            {
-                browser.query = query;
-                browser.page = 0;
-                browser.update_matches();
+            Action::Filter(..) | Action::ServiceStatus(..) | Action::ServiceOrder(..) => {
+                browser.edit_listing(action, &mut self.health.service_preferences);
             }
             Action::Page(page)
                 if browser.inspection.is_none()
@@ -3646,26 +3864,6 @@ impl TerminalApp {
                     scope.label().into(),
                 );
             }
-            Action::ServiceStatus(ref visit, _) | Action::ServiceOrder(ref visit, _)
-                if Arc::ptr_eq(visit, &browser.visit)
-                    && browser.kind == Kind::Systemd
-                    && browser.listing()
-                    && browser.inspection.is_none()
-                    && browser.timers.is_none()
-                    && !browser.lists_journal_services() =>
-            {
-                match action {
-                    Action::ServiceStatus(_, state) if state != browser.service_status => {
-                        browser.service_status = state
-                    }
-                    Action::ServiceOrder(_, order) if order != browser.service_order => {
-                        browser.service_order = order
-                    }
-                    _ => return,
-                }
-                browser.page = 0;
-                browser.update_matches();
-            }
             Action::ServiceListing(visit, journal)
                 if Arc::ptr_eq(&visit, &browser.visit)
                     && browser.listing()
@@ -3782,7 +3980,22 @@ impl TerminalApp {
                     browser.error = None;
                 }
             }
-            Action::Document(visit, action) => {
+            Action::Document(visit, mut action) => {
+                if let log::Action::PopOut(title) = &mut action
+                    && let Some((source, name)) = &browser.selected
+                    && !matches!(source, LogSource::Host(..))
+                {
+                    // The detached window should remain identifiable after the
+                    // Health drawer moves to a different service or container.
+                    let name = w11term::diagnostic_text::approval_text_preview(name, 160);
+                    if !name.is_empty() {
+                        title.push_str(" · ");
+                        title.push_str(&name);
+                    }
+                    if let Some((pid, _)) = browser.process {
+                        title.push_str(&format!(" · PID {pid}"));
+                    }
+                }
                 if let Some(log) = browser.log.as_mut() {
                     log.update(&visit, action, ctx);
                 }
@@ -3846,6 +4059,7 @@ impl TerminalApp {
                                 .units
                                 .into_iter()
                                 .map(|unit| Row {
+                                    container_state: Default::default(),
                                     service_status: ServiceStatus::default(),
                                     started_us: None,
                                     name: unit.name().into(),
@@ -4143,7 +4357,7 @@ impl TerminalApp {
         } else {
             FileAction::Reveal(source.pane, source.generation, directory, None)
         };
-        self.show_files_from_compose(source, action, ctx);
+        self.show_files_from_health(source, action, ctx);
     }
 
     fn follow_health_log(&mut self, visit: &Arc<()>, ctx: &ComponentContext<Self>) {

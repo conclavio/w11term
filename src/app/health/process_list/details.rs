@@ -5,17 +5,26 @@ pub enum Action {
     Open(Arc<()>, u32, u64),
     Ranked(RankedTarget),
     Back(Arc<()>),
+    Refresh(Arc<()>),
     Loaded(Arc<()>, Result<Box<ProcessDetails>, String>),
     Browse(Arc<()>),
 }
 
 pub(in crate::app::health) struct Inspection {
     visit: Arc<()>,
-    source: Connection,
-    pid: NonZeroU32,
-    name: String,
+    target: ProcessTarget,
     pub(super) from_overview: bool,
     state: State,
+}
+
+// Retain the original identity even if the first read failed or the process
+// has since dropped out of the live ranking.
+#[derive(Clone)]
+struct ProcessTarget {
+    source: Connection,
+    pid: NonZeroU32,
+    started: u64,
+    name: String,
 }
 
 enum State {
@@ -29,12 +38,39 @@ fn dispatch(action: Action) -> Message {
 }
 
 impl Inspection {
+    pub(in crate::app::health) fn back_action(&self) -> super::Action {
+        super::Action::Details(Action::Back(self.visit.clone()))
+    }
+
     pub(in crate::app::health) fn source(&self) -> Connection {
-        self.source
+        self.target.source
     }
 
     pub(in crate::app::health) fn loading(&self) -> bool {
         matches!(self.state, State::Loading { .. })
+    }
+
+    pub(in crate::app::health) fn refresh_button(&self, ctx: &ViewContext<TerminalApp>) -> View {
+        let visit = self.visit.clone();
+        let label = "Refresh process details";
+        title_tools::button(label)
+            .grid_column(2)
+            .is_enabled(!self.loading())
+            .on_click(ctx.callback(move |_| dispatch(Action::Refresh(visit.clone()))))
+            .content(
+                FontIcon::new()
+                    .glyph("\u{e72c}")
+                    .tooltip_with(title_tools::below(label)),
+            )
+    }
+
+    fn finish(&mut self, visit: &Arc<()>, result: Result<Box<ProcessDetails>, String>) {
+        if self.loading() && Arc::ptr_eq(&self.visit, visit) {
+            self.state = match result {
+                Ok(details) => State::Ready(details),
+                Err(error) => State::Error(error),
+            };
+        }
     }
 
     pub(in crate::app::health) fn handle_identity(
@@ -43,7 +79,7 @@ impl Inspection {
     ) -> Option<(NonZeroU32, u64)> {
         match &self.state {
             State::Ready(details) if Arc::ptr_eq(&self.visit, owner) => {
-                Some((self.pid, details.started))
+                Some((self.target.pid, details.started))
             }
             _ => None,
         }
@@ -55,10 +91,10 @@ impl Inspection {
         ctx: &ViewContext<TerminalApp>,
     ) -> Vec<KeyedView> {
         let visit = self.visit.clone();
-        let title = if self.name.is_empty() {
-            format!("PID {}", self.pid)
+        let title = if self.target.name.is_empty() {
+            format!("PID {}", self.target.pid)
         } else {
-            format!("{} · PID {}", self.name, self.pid)
+            format!("{} · PID {}", self.target.name, self.target.pid)
         };
         let mut body = vec![
             KeyedView::new(
@@ -80,7 +116,10 @@ impl Inspection {
         let State::Ready(details) = &self.state else {
             let status = match &self.state {
                 State::Loading { .. } => "Reading process details…".into(),
-                State::Error(error) => diagnostics::safe_text(error),
+                State::Error(error) => format!(
+                    "{} · Refresh to retry this process",
+                    w11term::diagnostic_text::approval_text_preview(error, 240),
+                ),
                 State::Ready(_) => unreachable!(),
             };
             body.push(KeyedView::new("status", caption(&status)));
@@ -176,6 +215,23 @@ fn display_bytes(value: &[u8]) -> String {
     }
 }
 
+impl Panel {
+    fn process_refresh(&self, visit: &Arc<()>) -> Option<(ProcessTarget, bool)> {
+        let current = self.processes.as_ref()?.inspection()?;
+        (self.open
+            && self.connection == Some(current.source())
+            && self.saved.is_none()
+            && self.inventory.is_none()
+            && self.handles.is_none()
+            && self.process_inspection.is_none()
+            && self.log_inspection.is_none()
+            && self.trace_draft.is_none()
+            && !current.loading()
+            && Arc::ptr_eq(&current.visit, visit))
+        .then(|| (current.target.clone(), current.from_overview))
+    }
+}
+
 impl TerminalApp {
     pub(in crate::app::health) fn process_details_action(
         &mut self,
@@ -186,8 +242,13 @@ impl TerminalApp {
             Action::Open(visit, pid, started) => {
                 if let Some((pid, source, row)) = self.selected_health_process(&visit, pid, started)
                 {
-                    let name = row.name.clone();
-                    self.inspect_health_process(source, pid, started, name, ctx);
+                    let target = ProcessTarget {
+                        source,
+                        pid,
+                        started,
+                        name: row.name.clone(),
+                    };
+                    self.inspect_health_process(target, false, ctx);
                 }
             }
             Action::Ranked(target) => {
@@ -195,7 +256,18 @@ impl TerminalApp {
                     && let Some(pid) = NonZeroU32::new(row.pid)
                     && let Some(source) = self.health.connection
                 {
-                    self.inspect_health_process(source, pid, row.started, row.name.clone(), ctx);
+                    let target = ProcessTarget {
+                        source,
+                        pid,
+                        started: row.started,
+                        name: row.name.clone(),
+                    };
+                    self.inspect_health_process(target, true, ctx);
+                }
+            }
+            Action::Refresh(visit) => {
+                if let Some((target, from_overview)) = self.health.process_refresh(&visit) {
+                    self.inspect_health_process(target, from_overview, ctx);
                 }
             }
             Action::Back(visit) => {
@@ -217,12 +289,8 @@ impl TerminalApp {
                     .processes
                     .as_mut()
                     .and_then(|browser| browser.inspection.as_mut())
-                    && Arc::ptr_eq(&current.visit, &visit)
                 {
-                    current.state = match result {
-                        Ok(details) => State::Ready(details),
-                        Err(error) => State::Error(error),
-                    };
+                    current.finish(&visit, result);
                 }
             }
             Action::Browse(visit) => {
@@ -238,7 +306,7 @@ impl TerminalApp {
                 let State::Ready(details) = &current.state else {
                     return;
                 };
-                let source = current.source;
+                let source = current.source();
                 if let Some(directory) = details.files_directory()
                     && self.can_reveal_health_path(source)
                 {
@@ -255,12 +323,16 @@ impl TerminalApp {
 
     fn inspect_health_process(
         &mut self,
-        source: Connection,
-        pid: NonZeroU32,
-        started: u64,
-        name: String,
+        process: ProcessTarget,
+        from_overview: bool,
         ctx: &ComponentContext<Self>,
     ) {
+        let ProcessTarget {
+            source,
+            pid,
+            started,
+            ..
+        } = process;
         let Some(session) = self.triage_session() else {
             return;
         };
@@ -296,15 +368,12 @@ impl TerminalApp {
             }
             Err(error) => State::Error(format!("{error:#}")),
         };
-        let from_overview = self.health.processes.is_none();
         self.health
             .processes
             .get_or_insert_with(Browser::default)
             .inspection = Some(Inspection {
             visit,
-            source,
-            pid,
-            name,
+            target: process,
             from_overview,
             state,
         });
@@ -314,6 +383,81 @@ impl TerminalApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn loading_details(from_overview: bool) -> Inspection {
+        let (cancel, _) = oneshot::channel();
+        Inspection {
+            visit: Arc::new(()),
+            target: ProcessTarget {
+                source: Connection {
+                    pane: 3,
+                    generation: 5,
+                },
+                pid: NonZeroU32::new(42).unwrap(),
+                started: 7,
+                name: "worker".into(),
+            },
+            from_overview,
+            state: State::Loading { _cancel: cancel },
+        }
+    }
+
+    #[test]
+    fn detail_refresh_accepts_only_the_current_pending_read() {
+        let mut current = loading_details(false);
+        let old = Arc::new(());
+        current.finish(&old, Err("superseded".into()));
+        assert!(current.loading());
+        let visit = current.visit.clone();
+        current.finish(&visit, Err("process exited".into()));
+        current.finish(&visit, Err("duplicate".into()));
+        assert!(matches!(&current.state, State::Error(error) if error == "process exited"));
+        assert!(current.handle_identity(&visit).is_none());
+    }
+
+    #[test]
+    fn retry_after_a_failed_read_keeps_identity_and_back_destination_without_a_ranked_row() {
+        for from_overview in [false, true] {
+            let current = loading_details(from_overview);
+            let visit = current.visit.clone();
+            let source = current.source();
+            let mut panel = Panel {
+                open: true,
+                connection: Some(source),
+                processes: Some(Browser {
+                    inspection: Some(current),
+                    ..Browser::default()
+                }),
+                ..Panel::default()
+            };
+            assert!(panel.process_refresh(&visit).is_none());
+            let current = panel
+                .processes
+                .as_mut()
+                .unwrap()
+                .inspection
+                .as_mut()
+                .unwrap();
+            current.finish(&visit, Err("temporary failure".into()));
+            let (target, back) = panel.process_refresh(&visit).unwrap();
+            assert!(target.source == source);
+            assert_eq!((target.pid.get(), target.started), (42, 7));
+            assert_eq!(target.name, "worker");
+            assert_eq!(back, from_overview);
+            assert!(panel.process_refresh(&Arc::new(())).is_none());
+            for connection in [
+                None,
+                Some(Connection { pane: 4, ..source }),
+                Some(Connection {
+                    generation: 6,
+                    ..source
+                }),
+            ] {
+                panel.connection = connection;
+                assert!(panel.process_refresh(&visit).is_none());
+            }
+        }
+    }
 
     #[test]
     fn rank_targets_follow_the_process_not_the_row_or_recycled_pid() {

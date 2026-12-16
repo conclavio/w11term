@@ -13,6 +13,7 @@ mod known_hosts;
 mod local_forward;
 mod negotiation;
 mod sharing;
+mod shell;
 mod transport;
 pub(crate) mod triage;
 pub use authentication::{AdditionalSshAuthentication, SshKeySource, VerifiedSshAuthentication};
@@ -29,9 +30,10 @@ pub(crate) use sharing::{
     ConnectionOffer, LoginGate, NETWORK, SessionOpener, ShareSlot, Sharing, TransportWatch,
 };
 pub use sharing::{ConnectionShare, SshTransport, VerifiedSshPeer, VerifiedSshRoute};
+pub(crate) use shell::quote;
 pub(crate) use transport::{AttemptStopped, Handler, run_with_sharing};
 pub use transport::{
-    Event, run, run_configured, test_connection, test_connection_route,
+    Event, run, run_configured, test_connection, test_connection_home, test_connection_route,
     test_connection_with_progress,
 };
 pub use triage::capture_job::CaptureStop;
@@ -59,16 +61,17 @@ pub use triage::packet_capture::{
     open_capture_transport_in_wireshark, verify_packet_capture_report,
 };
 pub use triage::pidstat::{PidstatRow as TriagePidstatRow, parse as parse_triage_pidstat};
+pub use triage::reviewed::{ReviewedCheck, ReviewedProgress};
 pub use triage::syscall_capture::{
     Capture as SyscallCapture, Plan as SyscallCapturePlan, SyscallCaptureReport,
     SyscallCaptureReportReview, verify_syscall_capture_report,
 };
 pub use triage::{
     Delta as TriageDelta, Finding as TriageFinding, Plan as TriagePlan, Report as TriageReport,
-    Resource as TriageResource, SampleStatus as TriageSampleStatus, Target as TriageTarget,
-    TriageBatch, TriageBatchComparison, TriageBatchComparisonRow, TriageBatchOutcome,
-    TriageBatchStatus, TriageBatchTarget, TriageFleetBudgetIssue, TriageFleetBudgetLimit,
-    TriageFleetBudgetReport, TriageFleetBudgetRow,
+    Resource as TriageResource, SampleStatus as TriageSampleStatus,
+    StreamLimit as TriageStreamLimit, Target as TriageTarget, TriageBatch, TriageBatchComparison,
+    TriageBatchComparisonRow, TriageBatchOutcome, TriageBatchStatus, TriageBatchTarget,
+    TriageFleetBudgetIssue, TriageFleetBudgetLimit, TriageFleetBudgetReport, TriageFleetBudgetRow,
 };
 
 const SESSION_SETUP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);

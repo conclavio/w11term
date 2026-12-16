@@ -98,6 +98,11 @@ impl RequestedGrid {
     pub fn pane(&self) -> Option<w11term::tabs::TabId> {
         self.pane.get()
     }
+    // Only an explicit control request targets the current, partially
+    // covered viewport. Launch and profile dimensions are for a full pane.
+    pub fn can_correct(&self, with_drawer: bool) -> bool {
+        self.get().is_some() && (!with_drawer || self.pane().is_some())
+    }
     pub fn prepare_activation(&self, active: Option<w11term::tabs::TabId>, switched_tabs: bool) {
         // A completed control resize keeps its owner to guard against a late
         // startup restore. Drop that guard when leaving the pane. An unowned
@@ -183,6 +188,7 @@ pub struct Windows {
     drop_down_height: w11term::options::DropDownHeight,
     pub auto_hide: auto_hide::AutoHide,
     focus_mode: bool,
+    drawer_visible: bool,
 }
 
 fn is_topmost(hwnd: HWND) -> bool {
@@ -203,6 +209,7 @@ impl Windows {
             drop_down_height: Default::default(),
             auto_hide: Default::default(),
             focus_mode: false,
+            drawer_visible: false,
             grid: None,
         }
     }
@@ -213,16 +220,31 @@ impl Windows {
         self.focus_mode = !self.focus_mode;
         self.grid = None;
     }
+    pub fn set_drawer_visible(&mut self, visible: bool, request: &RequestedGrid) {
+        self.drawer_visible = visible;
+        // A resized window with a drawer has neither the previous full
+        // grid nor the narrow grid for its next launch. Keep native bounds.
+        if visible {
+            self.grid = None;
+            if request.get().is_some() && request.pane().is_none() {
+                // Invalidate any Geometry message already queued by the full pane.
+                request.set(None);
+            }
+        }
+    }
     pub fn observe_grid(&mut self, grid: Option<(usize, usize)>) {
-        // A compact viewport is larger than the one used by the next launch.
-        if !self.focus_mode && !self.fixed_layout() {
+        if !self.focus_mode && !self.drawer_visible && !self.fixed_layout() {
             self.grid = grid;
         }
     }
     pub fn restore_grid(&mut self, name: &str) -> Option<(usize, usize)> {
         let placement = self.profiles.get(name)?;
         let (cols, rows) = placement.cols.zip(placement.rows)?;
-        if self.focus_mode || !(1..=1000).contains(&cols) || !(1..=500).contains(&rows) {
+        if self.focus_mode
+            || self.drawer_visible
+            || !(1..=1000).contains(&cols)
+            || !(1..=500).contains(&rows)
+        {
             return None;
         }
         // Switching again before the first paint must save this profile's
@@ -297,6 +319,18 @@ impl Windows {
         self.save_placements(&dir, name)
     }
     fn save_placements(&mut self, dir: &std::path::Path, current: &str) -> Result<()> {
+        // Tab switches run on the UI thread. Only wait on transient sharing
+        // conflicts and keep each of the three retries short.
+        self.save_placements_waiting(dir, current, |delay| {
+            std::thread::sleep(delay.min(std::time::Duration::from_millis(2)))
+        })
+    }
+    fn save_placements_waiting(
+        &mut self,
+        dir: &std::path::Path,
+        current: &str,
+        wait: impl FnMut(std::time::Duration),
+    ) -> Result<()> {
         let lock = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
@@ -330,7 +364,8 @@ impl Windows {
         let mut f = tempfile::NamedTempFile::new_in(dir)?;
         serde_json::to_writer_pretty(&mut f, &latest)?;
         f.write_all(b"\n")?;
-        f.persist(path)?;
+        f.as_file().sync_all()?;
+        w11term::persist_stored_json(f, &path, "window placement", || Ok(()), wait)?;
         self.saved_profiles = latest.clone();
         self.profiles = latest;
         Ok(())
@@ -404,6 +439,56 @@ mod tests {
     }
 
     #[test]
+    fn temporary_drawers_discard_stale_grids_until_the_full_terminal_is_measured() {
+        let mut window = Windows::default();
+        let request = RequestedGrid::new(Some((140, 40)));
+        let epoch = request.epoch();
+        assert!(request.can_correct(false));
+        assert!(!request.can_correct(true));
+        window.observe_grid(Some((140, 40)));
+        window.set_drawer_visible(true, &request);
+        assert_ne!(request.epoch(), epoch);
+        assert_eq!(request.get(), None);
+        assert_eq!(
+            request.correction((88, 44), (880, 880, 96)),
+            GridCorrection::Publish
+        );
+        assert_eq!(window.grid, None);
+        window.observe_grid(Some((88, 44)));
+        assert_eq!(window.grid, None);
+        window.set_drawer_visible(false, &request);
+        assert!(!request.can_correct(false));
+        assert_eq!(window.grid, None);
+        window.observe_grid(Some((160, 44)));
+        assert_eq!(window.grid, Some((160, 44)));
+    }
+
+    #[test]
+    fn explicit_control_resize_still_targets_the_drawer_viewport() {
+        let mut window = Windows::default();
+        let request = RequestedGrid::default();
+        let epoch = request.set_for_pane(5, (90, 30));
+        window.set_drawer_visible(true, &request);
+        assert_eq!(request.epoch(), epoch);
+        assert!(request.can_correct(true));
+        assert_eq!(
+            request.correction((82, 30), (820, 600, 96)),
+            GridCorrection::Resize {
+                cols: 90,
+                rows: 30,
+                first: true
+            }
+        );
+        assert_eq!(
+            request.correction((90, 30), (900, 600, 96)),
+            GridCorrection::Publish
+        );
+        assert!(!request.can_correct(true));
+        assert_eq!(request.pane(), Some(5));
+        assert_eq!(window.grid, None);
+    }
+
+    #[test]
     fn grid_correction_rejects_minimized_and_invalid_extents() {
         let current = (1100.0, 780.0);
         let delta = (20.0, -30.0);
@@ -441,6 +526,56 @@ mod tests {
             corrected_client_extent(current, (919.6, 567.25), 1.5, delta, true),
             Some((919.6, 537.25))
         );
+    }
+
+    #[test]
+    fn temporary_reader_does_not_lose_the_full_window_when_leaving_health() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows::Win32::Storage::FileSystem::FILE_SHARE_READ;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("windows.json");
+        let mut windows = Windows::default();
+        windows.profiles.insert(
+            "ssh".into(),
+            Placement {
+                x: 32,
+                y: 40,
+                width: 880,
+                height: 560,
+                maximized: false,
+                cols: Some(86),
+                rows: Some(22),
+            },
+        );
+        windows.save_placements(dir.path(), "ssh").unwrap();
+        let mut reader = Some(
+            std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(FILE_SHARE_READ.0)
+                .open(&path)
+                .unwrap(),
+        );
+        let current = windows.profiles.get_mut("ssh").unwrap();
+        current.width = 920;
+        current.cols = None;
+        current.rows = None;
+        let mut waits = 0;
+        windows
+            .save_placements_waiting(dir.path(), "ssh", |_| {
+                waits += 1;
+                let old: BTreeMap<String, Placement> =
+                    serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+                assert_eq!(old["ssh"].cols, Some(86));
+                drop(reader.take());
+            })
+            .unwrap();
+        assert_eq!(waits, 1);
+        let saved: BTreeMap<String, Placement> =
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(saved["ssh"].width, 920);
+        assert_eq!((saved["ssh"].cols, saved["ssh"].rows), (None, None));
+        assert_eq!(windows.saved_profiles["ssh"].width, 920);
     }
 
     #[test]
@@ -580,6 +715,12 @@ mod tests {
         windows.observe_grid(Some((92, 24)));
         assert_eq!(windows.restore_grid("ssh"), Some((86, 22)));
         assert_eq!(windows.grid, Some((86, 22)));
+        let request = RequestedGrid::new(windows.grid);
+        windows.set_drawer_visible(true, &request);
+        assert_eq!(windows.restore_grid("ssh"), None);
+        assert_eq!(windows.grid, None);
+        windows.set_drawer_visible(false, &request);
+        assert_eq!(windows.restore_grid("ssh"), Some((86, 22)));
         windows.toggle_focus_mode();
         assert_eq!(windows.restore_grid("ssh"), None);
         assert_eq!(windows.grid, None);

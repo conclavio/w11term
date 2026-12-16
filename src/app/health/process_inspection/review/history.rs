@@ -18,7 +18,8 @@ pub struct Review {
     pub(super) baseline: super::recording_baseline::Picker,
     pub(super) peak_times: [Option<DateTime<FixedOffset>>; 3],
     pub(super) log_visit: Arc<()>,
-    selected: usize,
+    pub(super) selected: usize,
+    pinned: Option<usize>,
     pub(super) expanded: [bool; 3],
     pub(super) groups_expanded: bool,
 }
@@ -46,6 +47,7 @@ impl Review {
             peak_times,
             log_visit: Arc::new(()),
             selected,
+            pinned: None,
             expanded: [false; 3],
             groups_expanded: false,
         }
@@ -65,7 +67,73 @@ impl Review {
         }
     }
 
-    pub(super) fn view(&self, visit: &Arc<()>, ctx: &ViewContext<TerminalApp>) -> View {
+    pub(super) fn toggle_pin(&mut self, selected: usize, pinned: Option<usize>) {
+        if self.selected != selected || self.pinned != pinned || !self.baseline.idle() {
+            return;
+        }
+        if pinned.is_some() {
+            self.pinned = None;
+        } else if self.history.buckets()[selected].is_some() {
+            self.pinned = Some(selected);
+        }
+    }
+
+    pub(super) fn comparison_positions(&self) -> Option<[usize; 2]> {
+        let pinned = self.pinned?;
+        (self.baseline.idle()
+            && pinned != self.selected
+            && self.history.buckets()[self.selected].is_some())
+        .then_some([pinned, self.selected])
+    }
+
+    fn sample_controls(&self, visit: &Arc<()>, idle: bool, ctx: &ViewContext<TerminalApp>) -> View {
+        let selected = self.selected;
+        let pinned = self.pinned;
+        let (name, glyph) = if pinned.is_some() {
+            ("Clear memory sample baseline", "\u{e77a}")
+        } else {
+            ("Use memory sample as baseline", "\u{e718}")
+        };
+        let target = visit.clone();
+        let pin = saved::comparison_button(
+            name,
+            glyph,
+            idle && self.baseline.idle()
+                && (pinned.is_some() || self.history.buckets()[selected].is_some()),
+            ctx.callback(move |_| {
+                dispatch(Action::ToggleSamplePin(target.clone(), selected, pinned))
+            }),
+        );
+        let compare = if let Some(positions) = self.comparison_positions() {
+            let target = visit.clone();
+            saved::comparison_button(
+                "Compare memory samples",
+                "\u{e8ab}",
+                idle,
+                ctx.callback(move |_| dispatch(Action::CompareSamples(target.clone(), positions))),
+            )
+        } else {
+            View::empty()
+        };
+        StackPanel::new()
+            .orientation(Orientation::Horizontal)
+            .children((pin, compare))
+    }
+
+    pub(super) fn analysis(&self, index: usize) -> Option<String> {
+        if index != self.selected || !self.baseline.idle() {
+            return None;
+        }
+        self.history.analysis(index)
+    }
+
+    pub(super) fn view(
+        &self,
+        visit: &Arc<()>,
+        export_idle: bool,
+        can_review: bool,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> View {
         let source = self
             .path
             .as_ref()
@@ -154,22 +222,46 @@ impl Review {
                 format!("+{} s · {value}", index as u64 * HISTORY_INTERVAL.as_secs())
             })
             .collect();
+        let baseline_label = self
+            .pinned
+            .map(|index| format!("Baseline · {}", labels[index]));
         let selection_visit = visit.clone();
+        let selector = ComboBox::new()
+            .automation_name(SELECTOR)
+            .horizontal_alignment(HorizontalAlignment::Stretch)
+            .items_source(labels)
+            .selected_index(Some(self.selected))
+            .on_selection_changed(ctx.callback(move |index: Option<usize>| {
+                index.map_or(Message::ControlIdle, |index| {
+                    dispatch(Action::SelectSample(selection_visit.clone(), index))
+                })
+            }));
         rows.push(KeyedView::new(
             "sample-selector",
-            ComboBox::new()
-                .automation_name(SELECTOR)
-                .horizontal_alignment(HorizontalAlignment::Stretch)
-                .items_source(labels)
-                .selected_index(Some(self.selected))
-                .on_selection_changed(ctx.callback(move |index: Option<usize>| {
-                    index.map_or(Message::ControlIdle, |index| {
-                        dispatch(Action::SelectSample(selection_visit.clone(), index))
-                    })
-                })),
+            Grid::new()
+                .columns([GridLength::STAR, GridLength::Auto])
+                .children((
+                    selector,
+                    Border::new().grid_column(1).content(self.sample_controls(
+                        visit,
+                        export_idle,
+                        ctx,
+                    )),
+                )),
         ));
+        if let Some(label) = baseline_label {
+            rows.push(KeyedView::new("pinned-sample", caption(&label)));
+        }
         if let Some(report) = &self.history.buckets()[self.selected] {
-            rows.push(sample_time(report.sampled_at));
+            let target = visit.clone();
+            let selected = self.selected;
+            let review = saved::comparison_button(
+                "Review memory recording with OpenRouter…",
+                "\u{e8f2}",
+                export_idle && can_review && self.baseline.idle(),
+                ctx.callback(move |_| dispatch(Action::ReviewRecording(target.clone(), selected))),
+            );
+            rows.push(sample_time_with_action(report.sampled_at, Some(review)));
             rows.extend(memory_rows(&report.memory, self.expanded, |section| {
                 let visit = visit.clone();
                 ctx.callback(move |value| dispatch(Action::Expand(visit.clone(), section, value)))

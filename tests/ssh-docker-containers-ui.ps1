@@ -2,6 +2,7 @@
 param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+. (Join-Path $PSScriptRoot 'support/ssh-docker.ps1')
 . (Join-Path $PSScriptRoot 'support/ssh-log-follow.ps1')
 Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
 $env:W11TERM_EXPORT_SMOKE_DIR = $State
@@ -13,15 +14,6 @@ $release = Join-Path $fixture 'docker-release'
 $followTrace = Join-Path $fixture 'live-log-trace'
 $followOutput = Join-Path $fixture 'live-log-output'
 $dot = ' ' + [char]0xb7 + ' '
-
-function Click-Docker([string]$Name) {
-    $viewport = @{}
-    Invoke-Button (Wait-Until "enabled '$Name'" {
-        $item = Find-Element $Name $button -Visible
-        if ($item -and $item.Current.IsEnabled) { return $item }
-        Move-NativeControlIntoView (Find-Element $Name $button) $viewport
-    })
-}
 
 function Assert-LiveShell([string]$Marker) {
     $encoded = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("`r`n$Marker`r`n"))

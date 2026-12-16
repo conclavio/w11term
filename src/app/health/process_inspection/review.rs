@@ -1,7 +1,9 @@
 use super::*;
 use std::path::PathBuf;
 use w11term::diagnostic_history::Kind as DiagnosticKind;
-use w11term::ssh::health::process_memory::history::comparison::Comparison as HistoryComparison;
+use w11term::ssh::health::process_memory::history::{
+    History, comparison::Comparison as HistoryComparison,
+};
 
 mod compare;
 mod history;
@@ -19,8 +21,13 @@ pub enum ComparisonExport {
 pub enum Action {
     Loaded(Arc<()>, Result<Option<Box<Loaded>>, String>),
     Expand(Arc<()>, MemorySection, bool),
+    ReviewMemory(Arc<()>),
+    ReviewComparison(Arc<()>, Arc<()>),
+    ReviewRecording(Arc<()>, usize),
     ExpandGroups(Arc<()>, bool),
     SelectSample(Arc<()>, usize),
+    ToggleSamplePin(Arc<()>, usize, Option<usize>),
+    CompareSamples(Arc<()>, [usize; 2]),
     Compare(Arc<()>, compare::Action),
     CompareHistories(Arc<()>, history_comparison::Action),
     RecordingBaseline(recording_baseline::Action),
@@ -39,9 +46,26 @@ pub enum Loaded {
     HistoryPair(Box<history_comparison::Pair>),
 }
 
+impl Loaded {
+    fn return_recording(&self) -> Option<&recording_baseline::Recording> {
+        match self {
+            Self::Pair(pair) => match &pair.source {
+                compare::Source::Samples(source) => Some(source),
+                _ => None,
+            },
+            Self::HistoryPair(pair) => match &pair.source {
+                history_comparison::Source::Recording { return_to, .. } => Some(return_to),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+}
+
 enum Source {
     Single(PathBuf),
-    Pair(compare::Source),
+    Pair([PathBuf; 2]),
+    Archive(PathBuf),
     History(PathBuf),
     HistoryPair([PathBuf; 2]),
     HistoryArchive(PathBuf),
@@ -51,7 +75,7 @@ impl Source {
     fn title(&self) -> &'static str {
         match self {
             Self::Single(_) => TITLE,
-            Self::Pair(_) => compare::TITLE,
+            Self::Pair(_) | Self::Archive(_) => compare::TITLE,
             Self::History(_) => history::TITLE,
             Self::HistoryPair(_) | Self::HistoryArchive(_) => history_comparison::TITLE,
         }
@@ -65,6 +89,9 @@ impl Source {
                 expanded: [false; 3],
             }),
             Self::Pair(paths) => compare::Pair::open(paths).map(Box::new).map(Loaded::Pair),
+            Self::Archive(path) => compare::Pair::open_archive(path)
+                .map(Box::new)
+                .map(Loaded::Pair),
             Self::History(path) => history::Review::open(path).map(Loaded::History),
             Self::HistoryPair(paths) => history_comparison::Pair::open(paths)
                 .map(Box::new)
@@ -96,10 +123,7 @@ pub(in crate::app::health) enum State {
 }
 
 impl State {
-    pub(in crate::app::health) fn recording(
-        visit: Arc<()>,
-        history: Arc<w11term::ssh::health::process_memory::history::History>,
-    ) -> Self {
+    pub(in crate::app::health) fn recording(visit: Arc<()>, history: Arc<History>) -> Self {
         Self::Ready {
             visit,
             loaded: Box::new(Loaded::History(history::Review::new(history, None))),
@@ -144,6 +168,7 @@ impl State {
     pub(in crate::app::health) fn view(
         &self,
         export_idle: bool,
+        can_review: bool,
         session: Option<&Session>,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
@@ -189,6 +214,21 @@ impl State {
         } else {
             "Close saved SSH process memory"
         };
+        if let Self::Ready { visit, loaded } = self
+            && loaded.return_recording().is_some()
+        {
+            let label = match loaded.as_ref() {
+                Loaded::Pair(_) => "Back to memory samples",
+                _ => "Return to process memory recording",
+            };
+            let visit = visit.clone();
+            back = Some((
+                label,
+                ctx.callback(move |_| {
+                    recording_baseline::message(recording_baseline::Action::Back(visit.clone()))
+                }),
+            ));
+        }
         let body = match self {
             Self::Loading { .. } => caption("Opening saved SSH process memory…").into(),
             Self::Failed { error, .. } => caption(&diagnostics::safe_text(error)).into(),
@@ -198,6 +238,11 @@ impl State {
                     report,
                     expanded,
                 } => {
+                    let target = visit.clone();
+                    actions = Some(review_memory_button(
+                        export_idle && can_review,
+                        ctx.callback(move |_| dispatch(Action::ReviewMemory(target.clone()))),
+                    ));
                     let mut rows = metadata(&path.to_string_lossy(), report);
                     rows.extend(memory_rows(&report.memory, *expanded, |section| {
                         let visit = visit.clone();
@@ -209,22 +254,11 @@ impl State {
                 }
                 Loaded::Pair(pair) => {
                     actions = Some(pair.actions(visit, export_idle, ctx));
-                    pair.view(visit, ctx)
+                    pair.view(visit, export_idle && can_review, ctx)
                 }
-                Loaded::History(history) => history.view(visit, ctx),
+                Loaded::History(history) => history.view(visit, export_idle, can_review, ctx),
                 Loaded::HistoryPair(pair) => {
                     actions = Some(pair.actions(visit, export_idle, ctx));
-                    if matches!(pair.source, history_comparison::Source::Recording { .. }) {
-                        let visit = visit.clone();
-                        back = Some((
-                            "Return to process memory recording",
-                            ctx.callback(move |_| {
-                                recording_baseline::message(recording_baseline::Action::Back(
-                                    visit.clone(),
-                                ))
-                            }),
-                        ));
-                    }
                     pair.view(visit, export_idle, ctx)
                 }
             },
@@ -232,7 +266,7 @@ impl State {
         let body = if let Some(journal) = session
             .and_then(|session| self.journal_peaks(session))
             .and_then(|(visit, peaks)| {
-                saved_logs::peak_button(peak_logs::MENU, visit, peaks, export_idle, ctx)
+                saved_logs::peak_button(self.journal_menu(), visit, peaks, export_idle, ctx)
             }) {
             StackPanel::new().spacing(6.0).children((journal, body))
         } else {
@@ -310,7 +344,7 @@ impl TerminalApp {
         if self.health.snapshot_ticket().is_some() {
             return false;
         }
-        self.begin_saved_process_memory(Source::Pair(compare::Source::Files(paths)), ctx);
+        self.begin_saved_process_memory(Source::Pair(paths), ctx);
         true
     }
 
@@ -339,7 +373,7 @@ impl TerminalApp {
         path: PathBuf,
         ctx: &ComponentContext<Self>,
     ) {
-        self.begin_saved_process_memory(Source::Pair(compare::Source::Archive(path)), ctx);
+        self.begin_saved_process_memory(Source::Archive(path), ctx);
     }
 
     fn begin_saved_process_memory(&mut self, source: Source, ctx: &ComponentContext<Self>) {
@@ -372,6 +406,35 @@ impl TerminalApp {
         );
     }
 
+    pub(in crate::app) fn reviewed_memory_history(
+        &self,
+        expected: &Arc<()>,
+    ) -> Option<(&History, usize)> {
+        let saved::ViewState::ProcessMemory(State::Ready { visit, loaded }) =
+            self.health.saved.as_ref()?
+        else {
+            return None;
+        };
+        let Loaded::History(review) = loaded.as_ref() else {
+            return None;
+        };
+        (self.health.open && Arc::ptr_eq(visit, expected) && review.baseline.idle())
+            .then_some((review.history.as_ref(), review.selected))
+    }
+
+    pub(in crate::app) fn select_reviewed_memory(&mut self, expected: &Arc<()>, index: usize) {
+        if self
+            .reviewed_memory_history(expected)
+            .and_then(|(history, _)| history.buckets().get(index))
+            .is_some_and(Option::is_some)
+            && let Some(saved::ViewState::ProcessMemory(State::Ready { loaded, .. })) =
+                &mut self.health.saved
+            && let Loaded::History(review) = loaded.as_mut()
+        {
+            review.select(index);
+        }
+    }
+
     pub(in crate::app::health) fn process_memory_review_action(
         &mut self,
         action: Action,
@@ -401,6 +464,14 @@ impl TerminalApp {
             return;
         };
         match (action, loaded.as_mut()) {
+            (Action::ReviewMemory(visit), Loaded::Single { report, .. })
+                if self.health.open
+                    && self.export.pending.is_none()
+                    && Arc::ptr_eq(active, &visit) =>
+            {
+                let text = analysis::snapshot(&report.memory, report.stale);
+                self.review_detached_text(AnalysisTask::ProcessMemory, text, ctx);
+            }
             (Action::Expand(visit, section, value), Loaded::Single { expanded, .. })
                 if Arc::ptr_eq(active, &visit) =>
             {
@@ -416,10 +487,46 @@ impl TerminalApp {
             {
                 history.groups_expanded = value;
             }
+            (Action::ReviewRecording(visit, index), Loaded::History(history))
+                if self.health.open
+                    && self.export.pending.is_none()
+                    && Arc::ptr_eq(active, &visit) =>
+            {
+                if let Some(text) = history.analysis(index) {
+                    self.review_memory_recording(&visit, index, text, ctx);
+                }
+            }
             (Action::SelectSample(visit, index), Loaded::History(history))
                 if Arc::ptr_eq(active, &visit) =>
             {
                 history.select(index);
+            }
+            (Action::ToggleSamplePin(visit, selected, pinned), Loaded::History(history))
+                if self.health.open
+                    && self.export.pending.is_none()
+                    && Arc::ptr_eq(active, &visit) =>
+            {
+                history.toggle_pin(selected, pinned);
+            }
+            (Action::CompareSamples(visit, positions), Loaded::History(history))
+                if self.health.open
+                    && self.export.pending.is_none()
+                    && Arc::ptr_eq(active, &visit)
+                    && history.comparison_positions() == Some(positions) =>
+            {
+                if let Some(pair) = compare::Pair::samples(active, history, positions) {
+                    *active = Arc::new(());
+                    **loaded = Loaded::Pair(Box::new(pair));
+                }
+            }
+            (Action::ReviewComparison(visit, revision), Loaded::Pair(pair))
+                if self.health.open
+                    && self.export.pending.is_none()
+                    && Arc::ptr_eq(active, &visit) =>
+            {
+                if let Some(text) = pair.analysis(&revision) {
+                    self.review_detached_text(AnalysisTask::ProcessMemoryComparison, text, ctx);
+                }
             }
             (Action::Compare(visit, action), Loaded::Pair(pair)) if Arc::ptr_eq(active, &visit) => {
                 if pair.update(action)
@@ -595,6 +702,7 @@ impl TerminalApp {
                                 ctx,
                             );
                         }
+                        compare::Source::Samples(_) => {}
                         compare::Source::Archive(path) => self.remember_diagnostic(
                             DiagnosticKind::HealthProcessMemoryComparison,
                             [path.clone()],

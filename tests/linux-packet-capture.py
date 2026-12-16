@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import pwd
 import re
 import select
 import shlex
@@ -170,12 +171,63 @@ def live_ring(root, port, mount, *, stop_early=False):
                 capture.kill()
 
 
+def verify_termination(root, port, mount, helpers):
+    # A recorder that flushes on TERM lets us check the supervisor is still
+    # holding its private directory while the recorder exits.
+    recorder = helpers / "tcpdump"
+    recorder.write_text("""#!/usr/bin/env python3
+import os
+from pathlib import Path
+import signal
+import sys
+import time
+
+def finish(signum, frame):
+    time.sleep(0.15)
+    assert Path(os.environ["CAPTURE_WORK"]).is_dir()
+    Path("recorder-finished").touch()
+    sys.exit(0)
+
+signal.signal(signal.SIGTERM, finish)
+assert all(not Path(f"/proc/self/fd/{n}").exists() for n in (8, 9))
+Path("recorder-ready").touch()
+signal.pause()
+""")
+    recorder.chmod(0o700)
+    script = SCRIPT.replace("PATH=/usr/sbin:", f"PATH={shlex.quote(str(helpers))}:/usr/sbin:", 1)
+    job = uuid.uuid4().hex
+    work = root / f"w11term-pcap-{job}"
+    with subprocess.Popen(
+        run("capture", root, port, mount=mount, job=job, script=script, slots=2, seconds=15),
+        env={**os.environ, "CAPTURE_WORK": str(work)}, stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    ) as proc:
+        wait_for_file(root / "recorder-ready")
+        proc.terminate()
+        proc.wait(timeout=5)
+        output, error = proc.communicate(timeout=5)
+        assert proc.returncode and not output, (output, error)
+    assert (root / "recorder-finished").is_file() and not work.exists()
+
+
 def smoke():
     with tempfile.TemporaryDirectory(prefix="w11term packet ", dir="/dev/shm") as directory:
         root = Path(directory)
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as receiver:
             receiver.bind(("127.0.0.1", 0))
             port = receiver.getsockname()[1]
+            # An existing lock with unsafe permissions must fail at review.
+            home = root / "home"
+            home.mkdir(mode=0o700)
+            guard = home / f".w11term-pcap-lock-{os.geteuid()}"
+            guard.mkdir()
+            guard.chmod(0o755)
+            script = 'getent() { echo "fixture:x:$EUID:0::$PWD/home:/bin/bash"; }\n' + SCRIPT
+            bad_lock = subprocess.run(run("inspect", root, port, script=script),
+                                      capture_output=True, timeout=8)
+            assert bad_lock.returncode == 2 and b"lock directory is unavailable" in bad_lock.stderr
+            guard.rmdir()
+            home.rmdir()
             devices = subprocess.run(run("interfaces", root, port), capture_output=True, check=True, timeout=8)
             assert re.search(rb"^\d+\.lo(?:\s|$)", devices.stdout, re.MULTILINE), devices.stdout
             assert not list(root.glob("w11term-pcap-*"))
@@ -184,6 +236,9 @@ def smoke():
             preflight = subprocess.run(run("inspect", root, port), capture_output=True, check=True, timeout=10)
             marker, kind, mount_id, resolved = preflight.stdout.decode().strip().split("\t")
             assert marker == "w11term-packet-plan-v1" and kind == "tmpfs" and resolved == str(root)
+            invalid = subprocess.run(run("capture", root, port, mount=mount_id, job="bad-job"),
+                                     input=b"", capture_output=True, timeout=5)
+            assert invalid.returncode == 2 and b"Invalid packet capture job" in invalid.stderr
             job = uuid.uuid4().hex
             work = root / f"w11term-pcap-{job}"
             done = threading.Event()
@@ -257,8 +312,12 @@ def smoke():
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   stderr=subprocess.PIPE) as capture:
                 wait_for_file(abandoned / "capture.pcap")
+                guard = Path(f"/proc/{capture.pid}/fd/9").resolve(strict=True)
+                assert guard.parent.samefile(pwd.getpwuid(os.geteuid()).pw_dir)
+                assert guard.stat().st_mode & 0o777 == 0o700
                 blocked = subprocess.run(run("capture", root, port, mount=mount_id, job=uuid.uuid4().hex),
-                                         input=b"", capture_output=True, timeout=4)
+                                         input=b"", capture_output=True, timeout=4,
+                                         env={**os.environ, "XDG_RUNTIME_DIR": str(root), "HOME": str(root)})
                 assert blocked.returncode == 2 and b"Another packet capture is active" in blocked.stderr, (
                     blocked.returncode, blocked.stdout, blocked.stderr, capture.poll(),
                 )
@@ -278,16 +337,18 @@ def smoke():
                 assert capture.returncode == 0 and b"0 packets captured" in err, (out, err)
                 assert not timed.exists()
 
-            # Exercise the low-capacity path without filling the runner's RAM.
-            tools = root / "fixtures"
-            tools.mkdir()
-            df = tools / "df"
-            df.write_text("#!/bin/sh\nprintf 'Avail\\n16\\n'\n")
-            df.chmod(0o700)
-            worker = SCRIPT.replace("PATH=/usr/sbin:", f"PATH={shlex.quote(str(tools))}:/usr/sbin:", 1)
-            low = subprocess.run(run("inspect", root, port, script=worker),
-                                 capture_output=True, timeout=5)
-            assert low.returncode != 0 and b"cannot meet the capture budget" in low.stderr
+            # Keep executable fixtures off /dev/shm, which may be mounted noexec.
+            with tempfile.TemporaryDirectory(prefix="w11term-packet-fixtures-") as directory:
+                tools = Path(directory)
+                verify_termination(root, port, mount_id, tools)
+                # Exercise the low-capacity path without filling the runner's RAM.
+                df = tools / "df"
+                df.write_text("#!/bin/sh\nprintf 'Avail\\n16\\n'\n")
+                df.chmod(0o700)
+                worker = SCRIPT.replace("PATH=/usr/sbin:", f"PATH={shlex.quote(str(tools))}:/usr/sbin:", 1)
+                low = subprocess.run(run("inspect", root, port, script=worker),
+                                     capture_output=True, timeout=5)
+                assert low.returncode != 0 and b"cannot meet the capture budget" in low.stderr
             live_ring(root, port, mount_id)
             live_ring(root, port, mount_id, stop_early=True)
             print("Real tcpdump rolled and reopened the retained packet files in capture order within 1 MiB.")

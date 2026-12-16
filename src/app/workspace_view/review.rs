@@ -35,23 +35,51 @@ pub(super) fn summarize(workspace: &Workspace) -> String {
         if index != 0 {
             summary.push('\n');
         }
-        let _ = write!(summary, "Tab {}", index + 1);
-        if let Some(title) = &tab.title {
-            let _ = write!(summary, " · {}", visible_text(title.as_str()));
-        }
-        if index == workspace.active_tab {
-            summary.push_str(" · Selected on open");
-        }
-        if tab.pinned {
-            summary.push_str(" · Pinned");
-        }
-        if let Some(color) = tab.tab_color {
-            let _ = write!(summary, " · Tab color {}", color.label());
-        }
-        summary.push('\n');
-        append_layout(&mut summary, &tab.layout, tab.focused, 2, "");
+        append_tab(
+            &mut summary,
+            tab,
+            index,
+            index == workspace.active_tab,
+            None,
+        );
     }
     summary
+}
+
+pub(super) fn selected_tab(index: usize, launch: &WorkspaceLaunch) -> String {
+    let mut summary = String::new();
+    append_tab(
+        &mut summary,
+        &launch.layout.tabs[0],
+        index,
+        false,
+        Some(&launch.sources),
+    );
+    summary
+}
+
+fn append_tab(
+    summary: &mut String,
+    tab: &w11term::workspace::WorkspaceTab,
+    index: usize,
+    selected: bool,
+    sources: Option<&BTreeMap<u64, Source>>,
+) {
+    let _ = write!(summary, "Tab {}", index + 1);
+    if let Some(title) = &tab.title {
+        let _ = write!(summary, " · {}", visible_text(title.as_str()));
+    }
+    if selected {
+        summary.push_str(" · Selected on open");
+    }
+    if tab.pinned {
+        summary.push_str(" · Pinned");
+    }
+    if let Some(color) = tab.tab_color {
+        let _ = write!(summary, " · Tab color {}", color.label());
+    }
+    summary.push('\n');
+    append_layout(summary, &tab.layout, tab.focused, 2, "", sources);
 }
 
 fn append_layout(
@@ -60,6 +88,7 @@ fn append_layout(
     focused: u64,
     indent: usize,
     placement: &str,
+    sources: Option<&BTreeMap<u64, Source>>,
 ) {
     let _ = write!(summary, "{:indent$}{placement}", "");
     match layout {
@@ -69,6 +98,11 @@ fn append_layout(
                 let _ = write!(summary, " · {}", visible_text(name.as_str()));
             }
             let _ = write!(summary, " · {}", visible_text(&describe(&pane.source)));
+            if pane.source.profile_name().is_some()
+                && let Some(Source::Ssh(ssh)) = sources.and_then(|map| map.get(&pane.slot))
+            {
+                let _ = write!(summary, " · {}", visible_text(&address(ssh)));
+            }
             if pane.slot == focused {
                 summary.push_str(" · Focused pane");
             }
@@ -88,13 +122,22 @@ fn append_layout(
                 Axis::Rows => ("Stacked", "top", "Top · ", "Bottom · "),
             };
             let _ = writeln!(summary, "{split} · {:.1}% {first_share}", ratio * 100.0);
-            append_layout(summary, first, focused, indent + 2, first_position);
-            append_layout(summary, second, focused, indent + 2, second_position);
+            append_layout(summary, first, focused, indent + 2, first_position, sources);
+            append_layout(
+                summary,
+                second,
+                focused,
+                indent + 2,
+                second_position,
+                sources,
+            );
         }
     }
 }
 
-fn describe(source: &SavedSource) -> String {
+pub(super) use crate::app::profile_query::display_address as address;
+
+pub(super) fn describe(source: &SavedSource) -> String {
     match source {
         SavedSource::SavedProfile(name) => format!("SSH profile {name}"),
         SavedSource::Discovery(name) => format!("Browse SSH sessions on {name}"),
@@ -117,7 +160,7 @@ fn describe(source: &SavedSource) -> String {
         SavedSource::TimedReplay(path) => format!("Replay with timing {}", path.display()),
         SavedSource::PausedReplay(path) => format!("Open paused replay {}", path.display()),
         SavedSource::ViewRecording(path) => format!("View recording {}", path.display()),
-        SavedSource::Ssh(ssh) => host_groups::ssh_address(&ssh.user, &ssh.host, ssh.port),
+        SavedSource::Ssh(ssh) => address(ssh),
         SavedSource::Startup { connection, launch } => {
             let mut text = describe(connection);
             if !launch.directory.is_empty() {

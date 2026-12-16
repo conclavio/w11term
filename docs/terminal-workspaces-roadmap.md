@@ -337,7 +337,7 @@ Allow one health sample in flight per transport. Collect small snapshots at a fi
 ### Health details
 
 - **CPU.** Expand the total into individual logical CPUs with utilization from two samples and a short history. Show a ranked list of processes by interval CPU usage on demand. Identify each row by process and PID and state that 100% represents one logical CPU so multithreaded processes can exceed it. Both the CPU and memory rankings open the live process inspector directly. Review a CPU profile from the inspected process, or open its systemd journal and return to the same details. The sidebar verifies the SSH connection and process start time before using the PID.
-- **Memory.** Expand into total, available, applications, cache and buffers, and swap. Keep the figures consistent with the kernel's available-memory estimate and label overlapping counters. Rank processes by resident memory and mark that shared pages can appear under multiple processes.
+- **Memory.** Expand into total, available, applications, cache and buffers, and swap. Keep the figures consistent with the kernel's available-memory estimate and label overlapping counters. Rank processes by resident memory and mark that shared pages can appear under multiple processes. A live process memory reading or saved report can start a detached, editable analysis of measured counters and cgroup pressure. Identifiers and paths stay local. A pair of reports can be reviewed in display order with the current changes filter and per-endpoint cgroup aliases. Within one recording, pin a reading and compare another measured sample locally. Save the pair as a comparison, or inspect the system or kernel journal between those observations on the matching active SSH session. Recording reviews include the scheduled timeline and the selected reading’s detailed counters, with gaps and early stops marked. Cited samples select the original measured reading while that recording remains open. The same conversation can include another reading’s detailed counters after review.
 - **Disk.** List all mountpoints reported for the SSH session, including filesystem type and capacity when available. Expand a mountpoint to request a cancellable, depth-limited size scan in that filesystem and rank the largest immediate directories. Follow a selected directory deeper on demand. Keep scans off the refresh timer, bound their elapsed time and output, and show partial results when a path is slow or unreadable.
 - **Disk I/O.** Show Linux block-device read and write rates, busy time, and current requests in flight. Use the Health sample interval and start a new baseline when a device changes or its counters reset. Browse mountpoints by the kernel-reported device number and reuse the directory size scan with the mount identity checked on the server. Open the host-wide storage process ranking on demand and report counter access, sample coverage, and PID continuity.
 - **Network.** Show receive and transmit rates, errors, and drops for each interface over the latest comparable sample interval. Keep loopback, bridges, and physical interfaces separate so shared traffic can be inspected at each layer. Open a packet capture draft for the selected interface and retain its SSH connection through review.
@@ -366,7 +366,7 @@ Use an eight-CPU sample with two busy CPUs and verify the collapsed average and 
 
 Add optional Windows-side OpenRouter settings. Store the user’s API key with Windows credential protection, load the model catalog, and let the user choose a model. Show the destination and chosen model before sending, expose available provider privacy controls such as Zero Data Retention routing, and give a clear error when the requested routing policy cannot be met. Show token usage when the service returns it. [OpenRouter model catalog](https://openrouter.ai/docs/api/api-reference/models/get-models) · [OpenRouter data controls](https://openrouter.ai/docs/guides/get-started/sovereign-ai)
 
-- **Explain terminal output.** Start from selected text or the visible pane the user chooses to share. Show an editable preview of the outgoing excerpt and let the user remove secret values or sensitive paths. Keep terminal text and diagnostic artifacts as quoted evidence. Remote output can contain instructions intended for the model, so keep command execution outside the model’s capabilities.
+- **Explain terminal output.** Start from selected text, the visible pane, the last command or the earlier completed command in view. Preserve each preview independently and share only the chosen one. Show an editable preview of the outgoing excerpt and let the user remove secret values or sensitive paths. Keep terminal text and diagnostic artifacts as quoted evidence. Remote output can contain instructions intended for the model, so keep command execution outside the model’s capabilities.
 - **Draft a Bash command.** Accept a description of the task and show the suggested command, its assumptions, and expected effects. Offer copy or insertion into an editable command line. The user decides whether and where to submit it.
 - **Review a performance report.** The analysis opens beside the local report. Review findings and one sample, then attach another check to a follow-up with the paperclip. **Cited evidence** opens the original output or error row with surrounding context for references matched to the reviewed material. The model can flag anomalies and missing measurements. The user checks its interpretation against the local report.
 
@@ -389,6 +389,8 @@ The [Open WebUI chat API](https://docs.openwebui.com/reference/api/chats/) retur
 Use a single SSH profile to bring your shell setup and tools to a Linux account. Under **Settings → Edit profile**, configure **SSH dotfiles** for prompt and shell startup fragments and **SSH tools** for your pinned executables. Review and approve each bundle for the remote account. On an ordinary SSH connect or reconnect, w11term syncs the approved dotfiles first and then syncs the tools over SFTP before starting the shell. Each step reports its own outcome. A skipped sync still lets the shell open. [SSH dotfile sync](../CONTROL.md#sync-dotfiles-on-ssh-connect) · [SSH tool sync](../CONTROL.md#sync-a-tool-bundle-on-ssh-connect)
 
 The SSH dotfiles editor can create a bundle locally or revise an existing bundle in a new file. It edits Bash and Zsh startup fragments and their shared environment, plus two separate Fish fragments. Choosing the new file leaves the profile's saved approval in place until the new selection is approved and saved.
+
+Choose **Reuse…** in an empty SSH dotfiles or tools editor to use another profile’s local bundle on a new host. Each target retains its own SSH account, startup settings and approval. The chooser uses the saved profiles without scanning local directories or signing in.
 
 **Import shell fragment** appends an existing local shell file to the selected editor section for review before saving a bundle. [Import local dotfiles](../CONTROL.md#sync-dotfiles-on-ssh-connect)
 
@@ -436,9 +438,19 @@ Fill named values and choose flag spellings in a manual example. A repeated plac
 
 Look up a retained command from **Command history**. Use the source pane's platform and the longest matching command prefix so an invocation such as `git log -5` opens its subcommand manual beside the recorded output.
 
+Use the book icon in an analysis reply or **Review command** to check a suggested line against the offline manual. A detached analysis can look up a command without linking an SSH pane. [Review a suggestion](../CONTROL.md#review-terminal-text-with-openrouter)
+
+From the example editor, **Ask…** opens a detached analysis for the current command. The manual and local edit stay in the reference panel. The operator can redact the copy and add a question before [reviewing it](../CONTROL.md#offline-command-reference). **Attach example** adds the same kind of excerpt to a terminal question or follow-up for comparison. It preserves the question and clears any prior approval.
+
+An SSH command review also accepts an edited Linux or common example as a replacement for the full line, with one level of undo. Applying or undoing an example invalidates queued actions for the previous line. The operator still decides separately whether to insert it at the original prompt.
+
 Look up a manual directly from a result in **Find command history…**. The manual opens beside the highlighted capture, and **Back to search results** restores the search.
 
 **Look up selected command** applies the same command matching to highlighted shell text and honors the platform dropdown. Selections without an exact manual stay available for task search.
+
+**Manuals on this line** lists distinct matching pages for a simple Linux or PowerShell pipeline or chain from selected text, command history or an analysis. Check each command without sending the line to a shell.
+
+Windows includes short PowerShell manuals for inspecting processes, services and event logs and working with pipeline objects. The side panel and offline CLI use these pages when there is no matching private or tldr page.
 
 Follow a **See also** link to another offline manual. Links prefer the chosen platform and fall back to Common. **Back to previous manual** restores the previous page and search result.
 
@@ -451,6 +463,8 @@ Use `open-command-reference` over the control pipe to open an offline manual in 
 ## Managed SSH utilities
 
 Open **Settings → Edit profile → SSH tools** to choose a preset, select individual tools, or build a bundle from local Linux executables. **Linux essentials** includes `rg`, `jq`, `dust`, and `hyperfine`. **Linux admin tools** also includes `bandwhich`, `diskwatch`, `mdd` (mddog), `ncdu`, and `netwatch`. The Windows manifest records the binary’s SHA-256 for each build. Preset manifests also identify the upstream artifacts. [Bundle downloads and presets](../CONTROL.md#download-a-pinned-ssh-tool-bundle)
+
+For a new host, choose **Select manifest only** from the arrow beside **Download**, then **Review on SSH…** to identify the server’s architecture. **Download missing Linux builds** caches the required tools on Windows and checks the installation plan again. The same menu can prepare x86-64 or ARM64 ahead of time. All three options preserve the full preset manifest.
 
 Use **More → Command reference → Install SSH tools** on a connected pane to review, install, or restore a bundle. The preview selects an x86-64 or ARM64 build for the verified Linux account and shows compatibility information, destinations, and conflicts. The installer transfers and verifies the chosen executables over the existing SFTP connection, then publishes them under the account’s home with launchers in `~/.local/bin` by default. User-owned launchers are preserved. Retained versions support rollback. Selecting an installed command shows its launcher path and bundle name beside the reference page for that pane. [Reviewed install and rollback](../CONTROL.md#install-or-roll-back-a-reviewed-ssh-tool-bundle)
 

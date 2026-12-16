@@ -63,6 +63,11 @@ pub struct Upload {
 }
 
 impl Upload {
+    /// Only these reported model labels are part of a chat export.
+    pub fn includes_model(label: &str) -> bool {
+        !label.is_empty() && label.len() <= 256 && !label.chars().any(char::is_control)
+    }
+
     pub fn prepare(title: &str, data: Transcript) -> Result<Self> {
         let server =
             configured()?.context("Set up Open WebUI history under Model settings first.")?;
@@ -117,10 +122,7 @@ impl Upload {
                 total <= 512 * 1024,
                 "This conversation exceeds the 512 KiB chat limit."
             );
-            let model = exchange
-                .reply
-                .model
-                .filter(|s| !s.is_empty() && s.len() <= 256 && !s.chars().any(char::is_control));
+            let model = exchange.reply.model.filter(|s| Self::includes_model(s));
             if let Some(name) = &model
                 && !models.contains(name)
             {
@@ -258,9 +260,15 @@ mod tests {
 
     #[test]
     fn reviewed_copy_round_trips_as_one_new_chat_path() {
-        let (server, data) = sample();
+        let (server, mut data) = sample();
+        data.turns[0].reply.usage = Some(crate::openrouter::Usage {
+            provider: Some(crate::openrouter::ledger::Provider::OpenAI),
+            returned_model_differs: true,
+            ..Default::default()
+        });
         let export = Upload::build(server, "CPU review", data).unwrap();
         let mut request: Value = serde_json::from_slice(&export.body).unwrap();
+        assert!(!request.to_string().contains("returned_model_differs"));
         assert_eq!(request["chat"]["title"], "CPU review");
         assert_eq!(request["chat"]["models"], json!(["example/model"]));
         assert!(request.get("id").is_none() && request["chat"].get("id").is_none());

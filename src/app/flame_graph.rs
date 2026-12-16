@@ -31,6 +31,7 @@ pub enum Action {
     Capture(capture::Action),
     Stop(Arc<()>),
     Graph(Arc<()>, GraphAction),
+    Resize(u64, sidebar_resize::Motion),
     ReviewProfile(Arc<()>, usize),
     Hotspots(Arc<()>, hotspots::Action),
     Finished(Arc<()>, Result<Option<Outcome>, String>),
@@ -44,6 +45,7 @@ pub enum GraphAction {
     Up,
     Depth(usize),
     Hover(Option<usize>),
+    PerfOutput(bool),
 }
 
 pub enum Outcome {
@@ -57,6 +59,7 @@ pub enum Outcome {
     ComparisonSymbols(Arc<SymbolComparison>),
     ComparisonCallPaths(compare::call_paths::Results),
     ComparisonReport(ProfileSide, report::Verified),
+    Processes(capture_process::Picker),
     Reviewed(Box<capture::Review>),
     Destination(Box<capture::Recording>),
     Captured(Arc<Profile>, PathBuf, Box<CapturedProfile>),
@@ -156,6 +159,7 @@ struct Loaded {
     search: Arc<Search>,
     current_match: Option<usize>,
     hotspots: hotspots::ViewState,
+    perf_expanded: bool,
 }
 
 struct Inspection {
@@ -167,6 +171,8 @@ struct Inspection {
 #[derive(Default)]
 pub(super) struct Panel {
     pub open: bool,
+    pub(super) divider: sidebar_resize::Divider,
+    height: Option<u16>,
     pub(super) activity: Option<diagnostics::Activity>,
     loaded: Option<Loaded>,
     comparison: Option<compare::ViewState>,
@@ -182,6 +188,49 @@ fn message(action: Action) -> Message {
 }
 
 impl Panel {
+    fn height_limits(window: f64) -> (f64, f64) {
+        // Leave the tab bar and a strip of terminal visible even on a short desktop.
+        let usable = (window - 48.0 - sidebar_resize::THICKNESS).max(0.0);
+        let max = usable - (usable * 0.30).min(140.0);
+        (max.min(250.0), max)
+    }
+
+    fn dock_height(&self, window: f64) -> f64 {
+        let (min, max) = Self::height_limits(window);
+        self.divider
+            .preview()
+            .or(self.height.map(f64::from))
+            .unwrap_or_else(|| (window * 0.5).clamp(320.0, 600.0))
+            .clamp(min, max)
+    }
+
+    pub(super) fn back_message(&self, parent: Option<Message>) -> Message {
+        if self.pending.is_none() {
+            if let Some(form) = &self.capture {
+                let action = form.back_action();
+                if matches!(action, capture::Action::Back)
+                    && let Some(parent) = parent
+                {
+                    return parent;
+                }
+                return message(Action::Capture(action));
+            }
+            if let Some(source) = self.visible_graph().filter(|source| source.hotspots.open) {
+                return message(Action::Hotspots(
+                    source.ticket.clone(),
+                    source.hotspots.back_action(),
+                ));
+            }
+            if self.inspection.is_some() {
+                return message(Action::ReturnToComparison);
+            }
+            if let Some(comparison) = &self.comparison {
+                return message(Action::Compare(comparison.back_action()));
+            }
+        }
+        parent.unwrap_or(Message::Diagnostics(diagnostics::Action::Open))
+    }
+
     fn begin(&mut self, status: &str) -> Arc<()> {
         let ticket = Arc::new(());
         self.pending = Some(ticket.clone());
@@ -289,22 +338,60 @@ impl Panel {
     fn view(
         &self,
         window_height: f64,
+        width: f64,
         active: Option<Connection>,
         export_idle: bool,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         let send = |action: fn() -> Action| ctx.callback(move |_| message(action()));
         let idle = self.pending.is_none();
-        let mut fields = vec![KeyedView::new(
-            "header",
-            diagnostics::header(LABEL, "Close CPU flame graph", send(|| Action::Close), ctx),
-        )];
+        let back = if idle && self.capture.is_some() {
+            Some((
+                "Back to flame graph",
+                send(|| Action::Capture(capture::Action::Back)),
+            ))
+        } else if idle
+            && self.inspection.is_some()
+            && !self
+                .visible_graph()
+                .is_some_and(|graph| graph.hotspots.open)
+        {
+            Some(("Back to comparison", send(|| Action::ReturnToComparison)))
+        } else {
+            None
+        };
+        let heading = diagnostics::capture_header(
+            LABEL,
+            "Close CPU flame graph",
+            send(|| Action::Close),
+            back,
+            ctx,
+        );
+        let mut bar = Vec::new();
+        let mut fields = Vec::new();
         if let Some(status) = &self.status {
-            fields.push(text("status", status));
+            if self.capture.is_some() {
+                bar.push(KeyedView::new(
+                    "status",
+                    ScrollViewer::new().max_height(74.0).content(
+                        TextBlock::new()
+                            .text(status)
+                            .text_wrapping(TextWrapping::Wrap),
+                    ),
+                ));
+            } else {
+                fields.push(text("status", status));
+            }
+        }
+        if !idle && self.capture.is_some() {
+            bar.push(KeyedView::new(
+                "progress",
+                diagnostics::capture_progress("CPU capture progress", self.activity.as_ref()),
+            ));
         }
         if let Some((stop, ticket)) = self.stop.as_ref().zip(self.pending.as_ref()) {
             let ticket = ticket.clone();
-            fields.push(KeyedView::new(
+            bar.push(KeyedView::new(
                 "stop",
                 Button::new()
                     .is_enabled(!stop.is_requested())
@@ -313,27 +400,18 @@ impl Panel {
             ));
         }
         if let Some(capture) = &self.capture {
-            fields.extend(capture.fields(active, idle, ctx));
+            fields.extend(capture.fields(&mut bar, active, idle, width, ctx));
         } else if let Some(source) = self.visible_graph().filter(|graph| graph.hotspots.open) {
             fields.extend(source.hotspots.fields(source, idle, ctx));
         } else if let Some(inspection) = &self.inspection {
             let source = inspection.source.ticket.clone();
-            fields.extend([
-                KeyedView::new(
-                    "return-to-comparison",
-                    Button::new()
-                        .is_enabled(idle)
-                        .on_click(send(|| Action::ReturnToComparison))
-                        .content("Back to comparison"),
-                ),
-                KeyedView::new(
-                    "inspection-export",
-                    Button::new()
-                        .is_enabled(idle)
-                        .on_click(ctx.callback(move |_| message(Action::Export(source.clone()))))
-                        .content("Export SVG"),
-                ),
-            ]);
+            fields.extend([KeyedView::new(
+                "inspection-export",
+                Button::new()
+                    .is_enabled(idle)
+                    .on_click(ctx.callback(move |_| message(Action::Export(source.clone()))))
+                    .content("Export SVG"),
+            )]);
             if inspection.alternate.is_some() {
                 let switch = |side: ProfileSide| {
                     let source = inspection.source.ticket.clone();
@@ -361,7 +439,8 @@ impl Panel {
             fields.extend(comparison.fields(idle, export_idle, ctx));
         } else {
             let source = self.loaded.as_ref().map(|loaded| loaded.ticket.clone());
-            fields.push(KeyedView::new(
+            let mut actions = Vec::new();
+            actions.push(KeyedView::new(
                 "files",
                 StackPanel::new()
                     .orientation(Orientation::Horizontal)
@@ -381,7 +460,7 @@ impl Panel {
                             .content("Export SVG"),
                     )),
             ));
-            fields.push(KeyedView::new(
+            actions.push(KeyedView::new(
                 "capture",
                 Button::new()
                     .is_enabled(idle && active.is_some())
@@ -390,7 +469,7 @@ impl Panel {
             ));
             if let Some(loaded) = &self.loaded {
                 if loaded.capture.is_some() {
-                    fields.push(KeyedView::new(
+                    actions.push(KeyedView::new(
                         "repeat-profile",
                         Button::new()
                             .is_enabled(idle)
@@ -403,7 +482,7 @@ impl Panel {
                     .as_ref()
                     .is_some_and(|capture| capture.original.is_some())
                 {
-                    fields.push(KeyedView::new(
+                    actions.push(KeyedView::new(
                         "compare-repeat",
                         Button::new()
                             .is_enabled(idle)
@@ -411,15 +490,37 @@ impl Panel {
                             .content("Compare with original profile"),
                     ));
                 }
-                fields.push(KeyedView::new(
+                actions.push(KeyedView::new(
                     "compare",
                     Button::new()
                         .is_enabled(idle)
                         .on_click(send(|| Action::CompareFile))
                         .content("Compare profiles"),
                 ));
-                report::fields(loaded, idle, ctx, &mut fields);
+            }
+            let min_width = if self
+                .loaded
+                .as_ref()
+                .is_some_and(|source| source.capture.is_some())
+            {
+                980.0
+            } else {
+                600.0
+            };
+            fields.push(KeyedView::new(
+                "profile-actions",
+                StackPanel::new()
+                    .orientation(if width >= min_width {
+                        Orientation::Horizontal
+                    } else {
+                        Orientation::Vertical
+                    })
+                    .spacing(6.0)
+                    .keyed_children(actions),
+            ));
+            if let Some(loaded) = &self.loaded {
                 loaded.graph(window_height, idle, ctx, &mut fields);
+                report::fields(loaded, idle, ctx, &mut fields);
             } else if self.status.is_none() {
                 fields.push(text(
                     "empty",
@@ -427,11 +528,31 @@ impl Panel {
                 ));
             }
         }
-        ScrollViewer::new().content(
-            Border::new()
-                .padding(12.0)
-                .content(StackPanel::new().spacing(8.0).keyed_children(fields)),
-        )
+        let stage = self.capture.as_ref().map_or_else(
+            || "graph-body".to_owned(),
+            |form| format!("capture-body-{}", form.scroll_revision),
+        );
+        Grid::new()
+            .rows([GridLength::Auto, GridLength::STAR])
+            .keyed_children([
+                KeyedView::new(
+                    "heading",
+                    Border::new()
+                        .margin(Thickness::new(12., 8., 12., 0.))
+                        .content(StackPanel::new().spacing(5.0).children((
+                            heading,
+                            StackPanel::new().spacing(5.0).keyed_children(bar),
+                        ))),
+                ),
+                KeyedView::new(
+                    stage,
+                    ScrollViewer::new().grid_row(1).content(
+                        Border::new()
+                            .padding(12.0)
+                            .content(StackPanel::new().spacing(8.0).keyed_children(fields)),
+                    ),
+                ),
+            ])
     }
 }
 
@@ -505,6 +626,7 @@ impl Loaded {
             search,
             current_match: None,
             hotspots: hotspots::ViewState::default(),
+            perf_expanded: false,
         }
     }
 
@@ -514,7 +636,7 @@ impl Loaded {
     }
 
     fn visible_rows(window_height: f64) -> usize {
-        (((window_height - 285.0) / f64::from(ROW_HEIGHT)).floor() as usize).clamp(3, 50)
+        (((window_height - 185.0) / f64::from(ROW_HEIGHT)).floor() as usize).clamp(8, 50)
     }
 
     fn range(&self, window_height: f64) -> (Range, usize) {
@@ -590,6 +712,40 @@ impl Loaded {
                 )),
         ));
         fields.push(text("total", sample_count(total)));
+        let click_event = self.events();
+        let sender = ctx.sender();
+        let hover = self.plot.pointer();
+        let exit = self.plot.pointer();
+        let click = self.plot.pointer();
+        let hover_sender = sender.clone();
+        let hover_event = event.clone();
+        let exit_event = event.clone();
+        fields.push(KeyedView::new(
+            "plot",
+            Border::new()
+                .height(f64::from(range.height()))
+                .background(Color::rgb(26, 26, 28))
+                .automation_name("CPU flame graph chart")
+                .on_pointer_moved(move |pointer: PointerEventInfo| {
+                    if let Some(target) = hover(pointer.x, pointer.y, true) {
+                        hover_sender.send(hover_event(GraphAction::Hover(target)));
+                    }
+                })
+                .on_pointer_exited(move |_| {
+                    if let Some(target) = exit(-1.0, -1.0, true) {
+                        sender.send(exit_event(GraphAction::Hover(target)));
+                    }
+                })
+                .on_pointer_pressed(ctx.callback(move |pointer: PointerEventInfo| {
+                    if pointer.is_left_button_pressed
+                        && let Some(Some(frame)) = click(pointer.x, pointer.y, false)
+                    {
+                        return click_event(GraphAction::Zoom(frame));
+                    }
+                    Message::ControlIdle
+                }))
+                .content(self.plot.canvas(range, &self.search)),
+        ));
         let match_button = |next, label, column| {
             Button::new()
                 .grid_column(column)
@@ -690,39 +846,6 @@ impl Loaded {
             ));
         }
 
-        let sender = ctx.sender();
-        let hover = self.plot.pointer();
-        let exit = self.plot.pointer();
-        let click = self.plot.pointer();
-        let hover_sender = sender.clone();
-        let hover_event = event.clone();
-        let exit_event = event.clone();
-        fields.push(KeyedView::new(
-            "plot",
-            Border::new()
-                .height(f64::from(range.height()))
-                .background(Color::rgb(26, 26, 28))
-                .automation_name("CPU flame graph chart")
-                .on_pointer_moved(move |pointer: PointerEventInfo| {
-                    if let Some(target) = hover(pointer.x, pointer.y, true) {
-                        hover_sender.send(hover_event(GraphAction::Hover(target)));
-                    }
-                })
-                .on_pointer_exited(move |_| {
-                    if let Some(target) = exit(-1.0, -1.0, true) {
-                        sender.send(exit_event(GraphAction::Hover(target)));
-                    }
-                })
-                .on_pointer_pressed(ctx.callback(move |pointer: PointerEventInfo| {
-                    if pointer.is_left_button_pressed
-                        && let Some(Some(frame)) = click(pointer.x, pointer.y, false)
-                    {
-                        return event(GraphAction::Zoom(frame));
-                    }
-                    Message::ControlIdle
-                }))
-                .content(self.plot.canvas(range, &self.search)),
-        ));
         if self.zoom != 0 {
             fields.push(text("zoom", format!("Zoomed to {}", root.name)));
         }
@@ -768,16 +891,26 @@ impl Loaded {
             if !capture.diagnostics.is_empty() {
                 fields.push(KeyedView::new(
                     "perf-output",
-                    Expander::new().automation_name("Perf output").slots([
-                        SlotView::new(ExpanderSlot::Header, TextBlock::new().text("Perf output")),
-                        SlotView::new(
-                            ExpanderSlot::Content,
-                            TextBlock::new()
-                                .text(capture.diagnostics.join("\n"))
-                                .text_wrapping(TextWrapping::Wrap)
-                                .is_text_selection_enabled(true),
-                        ),
-                    ]),
+                    Expander::new()
+                        .automation_name("Perf output")
+                        .is_expanded(self.perf_expanded)
+                        .on_is_expanded_changed(ctx.callback({
+                            let toggle = self.events();
+                            move |value| toggle(GraphAction::PerfOutput(value))
+                        }))
+                        .slots([
+                            SlotView::new(
+                                ExpanderSlot::Header,
+                                TextBlock::new().text("Perf output"),
+                            ),
+                            SlotView::new(
+                                ExpanderSlot::Content,
+                                TextBlock::new()
+                                    .text(capture.diagnostics.join("\n"))
+                                    .text_wrapping(TextWrapping::Wrap)
+                                    .is_text_selection_enabled(true),
+                            ),
+                        ]),
                 ));
             }
         }
@@ -811,6 +944,7 @@ impl Loaded {
                 self.first_depth = depth.min(root.last_depth - root.depth);
                 self.hovered = None;
             }
+            GraphAction::PerfOutput(expanded) => self.perf_expanded = expanded,
             GraphAction::Hover(id) => {
                 self.hovered = id.filter(|&id| self.profile.has_frame(id));
             }
@@ -886,20 +1020,67 @@ impl TerminalApp {
                 .tabs
                 .active()
                 .is_some_and(|tab| matches!(tab.page, Page::OpenRouter(_)));
-        let fraction = if review_visible { 0.5 } else { 0.67 };
-        let width = (self.workspace_width() * fraction).clamp(275.0, 1100.0);
+        let full = self.diagnostics_window_is_empty();
+        let height = if full || review_visible {
+            self.window_height
+        } else {
+            self.flame_graph.dock_height(self.window_height)
+        };
+        let width = if review_visible {
+            (self.workspace_width() * 0.5).clamp(275.0, 1100.0)
+        } else {
+            self.workspace_width()
+        };
         let panel = self.flame_graph.view(
-            self.window_height,
+            height,
+            width,
             self.profile_connection(),
             self.export.pending.is_none(),
             ctx,
         );
-        self.diagnostics_layout(content, "flame-graph", panel, width)
+        if full || review_visible {
+            return self.diagnostics_layout(content, "flame-graph", panel, width);
+        }
+        let divider = self
+            .flame_graph
+            .divider
+            .bottom_view(ctx, |epoch, motion| message(Action::Resize(epoch, motion)));
+        Grid::new()
+            .rows([
+                GridLength::STAR,
+                GridLength::Pixel(sidebar_resize::THICKNESS),
+                GridLength::Pixel(height),
+            ])
+            .keyed_children([
+                KeyedView::new("terminal", Border::new().content(content)),
+                KeyedView::new("graph-divider", Border::new().grid_row(1).content(divider)),
+                KeyedView::new(
+                    "flame-graph",
+                    Border::new()
+                        .grid_row(2)
+                        .automation_id(self.sidebar_focus_id("flame-graph"))
+                        .background(Color::rgb(35, 35, 35))
+                        .content(panel),
+                ),
+            ])
     }
 
     pub(super) fn flame_graph_action(&mut self, action: Action, ctx: &ComponentContext<Self>) {
         let panel = &mut self.flame_graph;
         match action {
+            Action::Resize(epoch, motion) => {
+                if panel.open
+                    && let Some(height) = panel.divider.update(
+                        epoch,
+                        motion,
+                        sidebar_resize::Side::Bottom,
+                        panel.dock_height(self.window_height),
+                        Panel::height_limits(self.window_height),
+                    )
+                {
+                    panel.height = Some(height);
+                }
+            }
             Action::ReviewProfile(ticket, zoom) => {
                 if let Some(graph) = self.flame_graph.review_graph()
                     && Arc::ptr_eq(&ticket, &graph.ticket)
@@ -918,6 +1099,7 @@ impl TerminalApp {
                 self.set_diagnostics_drawer(Some(diagnostics::Drawer::FlameGraph));
             }
             Action::Close => {
+                panel.divider.cancel();
                 panel.open = false;
                 panel.inspection = None;
                 if let Some(loaded) = &mut panel.loaded {
@@ -1347,9 +1529,14 @@ impl TerminalApp {
                             );
                         }
                     }
+                    Ok(Some(Outcome::Processes(picker))) => {
+                        if let Some(form) = &mut panel.capture {
+                            form.picker = Some(picker);
+                        }
+                    }
                     Ok(Some(Outcome::Reviewed(review))) => {
                         if let Some(form) = &mut panel.capture {
-                            form.review = Some(*review);
+                            form.reviewed(*review);
                         }
                     }
                     Ok(Some(Outcome::Captured(profile, path, capture))) => {
@@ -1400,5 +1587,20 @@ impl TerminalApp {
             Action::Hotspots(ticket, action) => hotspots::update(panel, ticket, action, ctx),
             Action::Capture(action) => self.cpu_capture_action(action, ctx),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dock_uses_half_the_window_and_restores_a_preference_after_a_short_window() {
+        let mut panel = Panel::default();
+        assert_eq!(panel.dock_height(900.0), 450.0);
+        panel.height = Some(510);
+        assert!((200.0..230.0).contains(&panel.dock_height(360.0)));
+        assert_eq!(panel.dock_height(0.0), 0.0);
+        assert_eq!(panel.dock_height(900.0), 510.0);
     }
 }

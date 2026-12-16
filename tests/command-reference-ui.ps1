@@ -2,6 +2,7 @@
 param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+. (Join-Path $PSScriptRoot 'support/profile-controls.ps1')
 Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
 $verifyClipboard = $env:GITHUB_ACTIONS -ceq 'true' -and $env:RUNNER_ENVIRONMENT -ceq 'github-hosted'
 if ($verifyClipboard) {
@@ -35,6 +36,7 @@ function Click([string]$Name) {
     })
 }
 function Set-Field([string]$Name, [string]$Text) {
+    $null = Wait-ProfileControl $Name $edit
     $search = @{ scroll = $null }
     $null = Wait-Until "'$Name' accepts '$Text'" {
         try {
@@ -213,7 +215,8 @@ try {
     Wait-Focus $localPane
     Wait-Platform 'Auto (Windows)'
     $null = Wait-Until 'SSH launcher hidden on the PowerShell pane' {
-        (Find-Element 'rg') -and !(Find-Element '/.local/bin/rg')
+        (Find-Element 'rg') -and !(Find-Element '/.local/bin/rg') -and
+            !(Find-Element 'Copy shell lookup for rg')
     }
     $null = Control @('focus-pane','--pane',"$remotePane")
     Wait-Focus $remotePane
@@ -225,13 +228,32 @@ try {
         (Find-Element 'mdd') -and (Find-Element "Linux${dot}w11term manual") -and
             (Find-Element '/.local/bin/mdd') -and !(Find-Element '/.local/bin/rg')
     }
-    Click 'Install SSH tools'
+    $hyperlink = [System.Windows.Automation.ControlType]::Hyperlink
+    if ($verifyClipboard) {
+        $clipBefore = [FixtureClipboard]::GetClipboardSequenceNumber()
+    }
+    $null = Wait-ProfileControl 'Copy shell lookup for mdd' $hyperlink -Invoke
+    $null = Wait-Until 'copy just the selected command lookup with no newline' {
+        $copied = if ($verifyClipboard) {
+            [FixtureClipboard]::ReadNewText($clipBefore)
+        } else {
+            Read-ClipboardFixture
+        }
+        $copied -ceq "type -a 'mdd'"
+    }
+    if ([IO.File]::ReadAllText($wire)) { throw 'Copying a lookup sent input to SSH' }
+    $null = Wait-ProfileControl 'SSH setup status' $hyperlink -Invoke
+    $null = Wait-Until 'setup separates installed commands from PATH conflicts' {
+        (Find-Element $loginSummary) -and (Find-Element 'Managed PATH skipped') -and
+            (Find-Element 'Resolve the managed PATH conflict at /.bashrc') -and
+            (Find-Element 'Review PATH repair' $hyperlink)
+    }
+    $null = Wait-ProfileControl 'Review PATH repair' $hyperlink -Invoke
     $null = Wait-Until 'configured profile manifest offered' { Find-Element (Join-Path $State 'fleet.json') }
     $null = Wait-Until 'tool installation and blocked PATH are reported separately' {
         (Find-Element $loginSummary) -and (Find-Element 'Managed PATH skipped') -and
             (Find-Element 'Resolve the managed PATH conflict at /.bashrc')
     }
-    Click 'Review PATH repair'
     $null = Wait-Until 'reviewed repair identifies the edited startup block' {
         (Find-Element "Replace managed block in${dot}/.bashrc") -and
             (Find-Element 'The repaired PATH applies to new shells.')
@@ -534,6 +556,42 @@ try {
             $fingerprintField.GetCurrentPattern($value).Current.Value -ceq $originalProfile.host_key
     }
     if ([IO.File]::ReadAllText($profiles) -cne $beforeSave) { throw 'Opening review saved the draft automatically' }
+    Set-Field 'Tool bundle SFTP home' ''
+    Set-Field 'Tool bundle host-key fingerprint' 'wrong-key'
+    $null = Wait-Until 'the account helper refuses a different host key' {
+        $lookup = Find-Element 'Use connected SSH account for tools' $button
+        $lookup -and !$lookup.Current.IsEnabled
+    }
+    Set-Field 'Tool bundle SFTP home' 'relative/home'
+    Set-Field 'Tool bundle host-key fingerprint' $originalProfile.host_key
+    Click 'Review tool bundle'
+    $null = Wait-Until 'tool review highlights a relative SFTP home beside its explanation' {
+        $field = Find-Element 'Tool bundle SFTP home' $edit -Visible
+        $field -and $field.Current.HasKeyboardFocus -and (Find-Element 'Enter an absolute Linux home directory' -Visible)
+    }
+    Set-Field 'Tool bundle SFTP home' ''
+    $null = Wait-Until 'a matching host key and empty home direct local review to the connected login' {
+        $lookup = Find-Element 'Use connected SSH account for tools' $button
+        $review = Find-Element 'Review tool bundle' $button
+        $lookup -and $lookup.Current.IsEnabled -and $review -and !$review.Current.IsEnabled -and
+            !(Find-Element 'Enter an absolute Linux home directory')
+    }
+    Set-Field 'Tool bundle host-key fingerprint' ''
+    Click 'Use connected SSH account for tools'
+    $null = Wait-Until 'the tool editor gets the authenticated home and key and requires a new review' {
+        $review = Find-Element 'Review tool bundle' $button
+        $approve = Find-Element 'Approve tool sync' $button
+        $homeField = Find-Element 'Tool bundle SFTP home' $edit
+        $keyField = Find-Element 'Tool bundle host-key fingerprint' $edit
+        $review -and $review.Current.IsEnabled -and $approve -and !$approve.Current.IsEnabled -and
+            $homeField -and $keyField -and $homeField.GetCurrentPattern($value).Current.Value -ceq '/' -and
+            $keyField.GetCurrentPattern($value).Current.Value -ceq $originalProfile.host_key -and
+            !(Find-Element 'Use connected SSH account for tools' $button)
+    }
+    if ([IO.File]::ReadAllText($profiles) -cne $beforeSave -or [IO.File]::ReadAllText($selectorPath) -cne $unpaused) {
+        throw 'Tool account lookup changed the saved profile or active version'
+    }
+    Click 'Review tool bundle'
     Click 'Approve tool sync'
     $null = Wait-Until 'snapshot approved in the editor' { Find-Element 'Approved tool bundle: portable' }
     if ([IO.File]::ReadAllText($profiles) -cne $beforeSave) { throw 'Approving the draft persisted unsaved changes' }

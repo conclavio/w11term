@@ -211,7 +211,13 @@ try {
     $null = Wait-Until 'slowest read shows both source records' {
         $raw = Raw-Text $summaryId
         $raw -and $raw.Contains('<unfinished ...>') -and $raw.Contains('<... read resumed>') -and
-            $raw.Contains('Line 4') -and $raw.Contains('Line 6')
+            $raw.Contains('Line 4') -and $raw.Contains('Line 6') -and
+            ((Get-NativeTextLabels) -like 'read*2 of 2 calls timed*p50 0.002 ms*p95 0.003 ms*p99 0.003 ms')
+    }
+    Select-NativeComboItem 'Syscall summary sort' '95th percentile' -Close
+    $null = Wait-Until 'p95 ranking shows the measured value in the list' {
+        (Find-TraceGroup 'read*2 timed*p95 0.003 ms*max 0.003 ms') -and
+            (Find-TraceGroup 'openat*4 timed*p95 0.002 ms*max 0.002 ms')
     }
     Select-NativeComboItem 'Syscall summary sort' 'Error count' -Close
     $null = Wait-Until 'error ranking selects the call with most errors' {
@@ -676,7 +682,13 @@ try {
             (Find-Element "Failing${dot}summary failing.strace${dot}PID 77${dot}8 calls${dot}7 timed") -and
             (Find-Element "read${dot}Total duration +12.000 ms" $listItem) -and
             (Find-Element "Call delta +1${dot}Error delta +0${dot}Incomplete call delta +0") -and
-            (Find-Element 'Slowest call delta +4.000 ms')
+            (Find-Element 'Slowest call delta +4.000 ms') -and
+            (Find-Element "Working${dot}p50 2.000 ms${dot}p95 4.000 ms${dot}p99 4.000 ms") -and
+            (Find-Element "Failing${dot}p50 6.000 ms${dot}p95 8.000 ms${dot}p99 8.000 ms")
+    }
+    Select-NativeComboItem 'Syscall summary comparison sort' 'Change in 95th percentile' -Close
+    $null = Wait-Until 'comparison rows and selected details agree on the p95 change' {
+        (Find-Element "read${dot}p95 +4.000 ms" $listItem) -and (Find-Element 'p95 delta +4.000 ms')
     }
     Select-NativeComboItem 'Syscall summary comparison sort' 'Change in slowest call'
     $null = Wait-Until 'changing rank keeps the selected syscall and scopes' {
@@ -755,6 +767,7 @@ try {
     Click 'Apply summary filters'
     $null = Wait-Until 'incomplete timing coverage leaves the delta unavailable' {
         (Find-Element 'Total duration delta unavailable') -and
+            (Find-Element 'p95 delta unavailable') -and
             (Find-Element "Call delta +0${dot}Error delta -1${dot}Incomplete call delta +0")
     }
     Click 'Back to call comparison'

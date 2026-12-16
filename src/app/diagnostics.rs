@@ -6,7 +6,9 @@ pub(super) use w11term::diagnostic_text::{safe_text, ssh_endpoint};
 use w11term::options::DiagnosticLaunch;
 use w11term::syscall_trace::{Trace, TraceInput};
 
+mod capture_clock;
 mod deployment_package;
+pub(super) use capture_clock::progress as capture_progress;
 mod files;
 mod search;
 pub(super) use search::{DeploymentInput, HistorySearch, baseline_caption};
@@ -24,6 +26,7 @@ pub(super) enum Drawer {
 pub enum Action {
     Open,
     Close,
+    ResumeScratchpad(TabId, u64, Arc<()>),
     Recent(Arc<Entry>, RecentAction),
     RecentReady(Result<Catalog, String>),
     ReopenComparison(Arc<SavedComparison>),
@@ -145,6 +148,20 @@ struct ComparisonRow {
     menu: RefCell<Option<Menu>>,
 }
 
+// receive_catalog preserves the Arc when an unchanged item moves. Keep the
+// native control and its callback with that item across asynchronous edits.
+impl RecentRow {
+    fn key(&self) -> String {
+        format!("recent-{:p}", Arc::as_ptr(&self.entry))
+    }
+}
+
+impl ComparisonRow {
+    fn key(&self) -> String {
+        format!("saved-comparison-{:p}", Arc::as_ptr(&self.comparison))
+    }
+}
+
 #[derive(Clone, PartialEq, Eq)]
 enum BaselineMenu {
     Unavailable,
@@ -234,6 +251,13 @@ fn can_compare_history(before: &Artifact, after: &Artifact) -> bool {
         && after.packet_excerpt_pair().is_none()
 }
 
+pub(super) struct ScratchpadActivity {
+    pub(super) ticket: Arc<()>,
+    pub(super) pane: u64,
+    pub(super) finished: bool,
+    pub(super) summary: String,
+}
+
 pub(super) struct Activity {
     endpoint: String,
     state: ActivityState,
@@ -244,18 +268,26 @@ enum ActivityState {
         ticket: Arc<()>,
         stopping: bool,
         progress: Option<String>,
+        timing: Option<capture_clock::Timing>,
     },
     Finished(String),
 }
 
 impl Activity {
-    pub(super) fn start(ticket: &Arc<()>, user: &str, host: &str, port: u16) -> Self {
+    pub(super) fn start(
+        ticket: &Arc<()>,
+        user: &str,
+        host: &str,
+        port: u16,
+        capture_limit: Option<u8>,
+    ) -> Self {
         Self {
             endpoint: ssh_endpoint(user, host, port),
             state: ActivityState::Running {
                 ticket: ticket.clone(),
                 stopping: false,
                 progress: None,
+                timing: capture_limit.map(capture_clock::Timing::start),
             },
         }
     }
@@ -317,7 +349,18 @@ impl Activity {
 }
 
 fn overview_action(label: &str, name: &str, glyph: &str, action: Callback<()>) -> View {
+    overview_button(label, name, glyph, true, action)
+}
+
+fn overview_button(
+    label: &str,
+    name: &str,
+    glyph: &str,
+    enabled: bool,
+    action: Callback<()>,
+) -> View {
     Button::new()
+        .is_enabled(enabled)
         .style(ButtonStyle::Subtle)
         .automation_name(name)
         .horizontal_alignment(HorizontalAlignment::Stretch)
@@ -561,12 +604,37 @@ pub(super) fn header_with_action(
     back: Option<(&str, Callback<()>)>,
     ctx: &ViewContext<TerminalApp>,
 ) -> View {
-    let (back_name, back) = back.unwrap_or_else(|| {
-        (
-            "Return to diagnostics overview",
-            ctx.callback(|_| Message::Diagnostics(Action::Open)),
-        )
-    });
+    let heading = navigation_header(title, close_name, close, back, false, ctx);
+    match action {
+        Some(action) => StackPanel::new().spacing(4.0).children((heading, action)),
+        None => heading,
+    }
+}
+
+/// Back leaves the current comparison or draft. Home keeps it open so
+/// returning from history restores the exact filters and selections.
+pub(super) fn capture_header(
+    title: &str,
+    close_name: &str,
+    close: Callback<()>,
+    back: Option<(&str, Callback<()>)>,
+    ctx: &ViewContext<TerminalApp>,
+) -> View {
+    let nested = back.is_some();
+    navigation_header(title, close_name, close, back, nested, ctx)
+}
+
+fn navigation_header(
+    title: &str,
+    close_name: &str,
+    close: Callback<()>,
+    back: Option<(&str, Callback<()>)>,
+    show_overview: bool,
+    ctx: &ViewContext<TerminalApp>,
+) -> View {
+    const HOME: &str = "Return to diagnostics overview";
+    let overview = || ctx.callback(|_| Message::Diagnostics(Action::Open));
+    let (back_name, back) = back.unwrap_or_else(|| (HOME, overview()));
     // A long comparison toolbar can consume both Auto columns and leave
     // the wrapping title with zero width. Its height then starves the report.
     let nav = |name: &str, glyph: &str, callback: Callback<()>| {
@@ -580,7 +648,7 @@ pub(super) fn header_with_action(
                     .tooltip_with(title_tools::below(name)),
             )
     };
-    let heading = Grid::new()
+    Grid::new()
         .columns([GridLength::Auto, GridLength::STAR, GridLength::Auto])
         .column_spacing(4.0)
         .children((
@@ -594,14 +662,18 @@ pub(super) fn header_with_action(
                 .max_lines(2)
                 .text_trimming(TextTrimming::CharacterEllipsis)
                 .tooltip_with(title_tools::below(title)),
-            Border::new()
+            StackPanel::new()
                 .grid_column(2)
-                .content(nav(close_name, "\u{e8bb}", close)),
-        ));
-    match action {
-        Some(action) => StackPanel::new().spacing(4.0).children((heading, action)),
-        None => heading,
-    }
+                .orientation(Orientation::Horizontal)
+                .children((
+                    if show_overview {
+                        nav(HOME, "\u{e80f}", overview())
+                    } else {
+                        View::empty()
+                    },
+                    nav(close_name, "\u{e8bb}", close),
+                )),
+        ))
 }
 
 impl TerminalApp {
@@ -616,10 +688,24 @@ impl TerminalApp {
         }
         let kind = launch.kind();
         let comparison = launch.is_comparison();
-        let archive_side = match &launch {
-            DiagnosticLaunch::ArchivedHealthLog { side, .. } => Some(*side),
-            _ => None,
-        };
+        let mut receipt = serde_json::json!({
+            "window_id": self.registry.window_id(),
+            "kind": kind,
+            "comparison": comparison,
+        });
+        match &launch {
+            DiagnosticLaunch::ArchivedHealthLog { side, .. } => {
+                receipt["side"] = serde_json::json!(side)
+            }
+            DiagnosticLaunch::TriageAt { location, .. } => {
+                receipt["check"] = serde_json::json!(location.check);
+                if let Some(line) = location.line {
+                    receipt["stream"] = serde_json::json!(location.stream.as_str());
+                    receipt["line"] = serde_json::json!(line);
+                }
+            }
+            _ => {}
+        }
         let busy = self
             .diagnostic_control
             .0
@@ -632,19 +718,15 @@ impl TerminalApp {
             ));
             return;
         }
+        if let Some(reason) = self.triage.saved_open_blocker(kind) {
+            let _ = reply.send(Err(reason.into()));
+            return;
+        }
         self.launch_diagnostic(launch, ctx);
         let Some(ticket) = self.diagnostic_ticket(kind) else {
             let _ = reply.send(Err("The diagnostic viewer did not start loading".into()));
             return;
         };
-        let mut receipt = serde_json::json!({
-            "window_id": self.registry.window_id(),
-            "kind": kind,
-            "comparison": comparison,
-        });
-        if let Some(side) = archive_side {
-            receipt["side"] = serde_json::json!(side);
-        }
         self.diagnostic_control.0 = Some(PendingOpen {
             ticket,
             receipt,
@@ -659,6 +741,11 @@ impl TerminalApp {
     ) {
         match launch {
             DiagnosticLaunch::Open(artifact) => self.open_diagnostic_artifact(&artifact, ctx),
+            DiagnosticLaunch::TriageAt { path, location } => {
+                if self.prepare_saved_triage(Kind::TriageReport) {
+                    self.triage_action(triage::Action::OpenReportAt(path, location), ctx);
+                }
+            }
             DiagnosticLaunch::HealthLogAt { path, location } => {
                 self.open_saved_health_log(path, Some(location), ctx)
             }
@@ -767,7 +854,9 @@ impl TerminalApp {
             self.diagnostics_recent.bundle_job = None;
             self.close_deployment_package_preview();
         }
-        self.triage.open = drawer == Some(Drawer::Triage);
+        self.triage.set_open(drawer == Some(Drawer::Triage));
+        self.triage.profile_return = None;
+        self.flame_graph.divider.cancel();
         self.flame_graph.open = drawer == Some(Drawer::FlameGraph);
         self.packet_capture.open = drawer == Some(Drawer::PacketCapture);
     }
@@ -789,6 +878,26 @@ impl TerminalApp {
             }
             Action::Files(action) => self.diagnostic_files_action(action, ctx),
             Action::DeploymentPackage(action) => self.deployment_package_action(action, ctx),
+            Action::ResumeScratchpad(id, epoch, ticket)
+                if self.diagnostics_open
+                    && self.selection_epoch == epoch
+                    && self.picker.is_none()
+                    && self.switcher.is_none()
+                    && self.can_open_window_dialog() =>
+            {
+                let Some(Page::OpenRouter(page)) = self.tabs.get(id).map(|tab| &tab.page) else {
+                    return;
+                };
+                if page
+                    .scratchpad_activity()
+                    .is_some_and(|activity| Arc::ptr_eq(&ticket, &activity.ticket))
+                {
+                    self.set_diagnostics_drawer(None);
+                    self.tabs.select(id);
+                    self.sync_selection(ctx);
+                    self.activate(ctx);
+                }
+            }
             Action::ReopenComparison(comparison) if self.diagnostics_open => {
                 self.reopen_diagnostic_comparison(&comparison, ctx);
             }
@@ -1099,6 +1208,18 @@ impl TerminalApp {
         );
     }
 
+    fn prepare_saved_triage(&mut self, kind: Kind) -> bool {
+        if let Some(reason) = self.triage.saved_open_blocker(kind) {
+            self.export.status = Some(reason.into());
+            return false;
+        }
+        // Retire any pending PID lookup as well as an untouched inline form
+        // before dispatching the saved open through the triage action guard.
+        self.triage.trace = Default::default();
+        self.set_diagnostics_drawer(Some(Drawer::Triage));
+        true
+    }
+
     pub(super) fn open_diagnostic_artifact(
         &mut self,
         artifact: &Artifact,
@@ -1195,16 +1316,13 @@ impl TerminalApp {
             (Kind::HealthComparison, [path]) => {
                 self.open_archived_health_comparison(path.clone(), ctx)
             }
-            (Kind::TriageReport, [path]) => {
-                self.set_diagnostics_drawer(Some(Drawer::Triage));
+            (Kind::TriageReport, [path]) if self.prepare_saved_triage(artifact.kind) => {
                 self.triage_action(triage::Action::OpenReport(Some(path.clone())), ctx);
             }
-            (Kind::TriageBatch, [path]) => {
-                self.set_diagnostics_drawer(Some(Drawer::Triage));
+            (Kind::TriageBatch, [path]) if self.prepare_saved_triage(artifact.kind) => {
                 self.triage_action(triage::Action::OpenBatch(path.clone()), ctx);
             }
-            (Kind::TriageComparisonBundle, [path]) => {
-                self.set_diagnostics_drawer(Some(Drawer::Triage));
+            (Kind::TriageComparisonBundle, [path]) if self.prepare_saved_triage(artifact.kind) => {
                 self.triage_action(triage::Action::OpenBundle(path.clone()), ctx);
             }
             (Kind::CpuProfile, [path]) => {
@@ -1271,7 +1389,9 @@ impl TerminalApp {
                 DeploymentComparisonInput::Pair([before.clone(), after.clone()]),
                 ctx,
             ),
-            (Kind::TriageReport, [before], [after]) => {
+            (Kind::TriageReport, [before], [after])
+                if self.prepare_saved_triage(Kind::TriageReport) =>
+            {
                 self.compare_saved_triage_reports(before.clone(), after.clone(), ctx)
             }
             (Kind::HealthSnapshot, [before], [after]) => {
@@ -1385,6 +1505,15 @@ impl TerminalApp {
         self.sidebar_layout(content, key, panel, width, None)
     }
 
+    pub(super) fn sidebar_focus_id(&self, key: &str) -> String {
+        let pane = self
+            .tabs
+            .active()
+            .and_then(AppTab::pane_id)
+            .unwrap_or_default();
+        format!("w11term-{key}-{pane}")
+    }
+
     pub(super) fn sidebar_layout(
         &self,
         content: View,
@@ -1393,7 +1522,9 @@ impl TerminalApp {
         width: f64,
         divider: Option<(f64, View)>,
     ) -> View {
-        let frame = Border::new().background(Color::rgb(35, 35, 35));
+        let frame = Border::new()
+            .automation_id(self.sidebar_focus_id(key))
+            .background(Color::rgb(35, 35, 35));
         if self.diagnostics_window_is_empty() {
             return frame.content(panel);
         }
@@ -1550,7 +1681,7 @@ impl TerminalApp {
             "comparison-history-heading",
             TextBlock::new().text("Recent comparisons").font_size(16.0),
         )];
-        for (index, row) in recent.comparisons.iter().enumerate() {
+        for row in &recent.comparisons {
             let comparison = &row.comparison;
             let kind = match comparison.kind {
                 Kind::TriageReport => "Linux triage reports",
@@ -1620,16 +1751,17 @@ impl TerminalApp {
                 })
                 .clone();
             rows.push(KeyedView::new(
-                format!("saved-comparison-{index}"),
+                row.key(),
                 Grid::new()
                     .columns([GridLength::Star(1.0), GridLength::Auto])
                     .column_spacing(4.0)
                     .children((
                         StackPanel::new().children((
-                            overview_action(
+                            overview_button(
                                 kind,
                                 &format!("Reopen comparison {caption}"),
                                 "\u{e8ab}",
+                                !recent.pending,
                                 ctx.callback(move |_| {
                                     Message::Diagnostics(Action::ReopenComparison(open.clone()))
                                 }),
@@ -1655,11 +1787,10 @@ impl TerminalApp {
     fn diagnostics_stored_rows(&self, pinned: bool, ctx: &ViewContext<Self>) -> Vec<KeyedView> {
         let recent = &self.diagnostics_recent;
         let mut rows = Vec::new();
-        for (index, row) in recent
+        for row in recent
             .entries
             .iter()
-            .enumerate()
-            .filter(|(_, row)| row.entry.pinned == pinned)
+            .filter(|row| row.entry.pinned == pinned)
         {
             let entry = &row.entry;
             if rows.is_empty() {
@@ -1700,16 +1831,17 @@ impl TerminalApp {
                 ctx,
             );
             rows.push(KeyedView::new(
-                format!("recent-{index}"),
+                row.key(),
                 Grid::new()
                     .columns([GridLength::Star(1.0), GridLength::Auto])
                     .column_spacing(4.0)
                     .children((
                         StackPanel::new().children((
-                            overview_action(
+                            overview_button(
                                 &filename,
                                 &format!("Reopen {filename}"),
                                 "\u{e8a5}",
+                                !recent.pending,
                                 ctx.callback(move |_| {
                                     Message::Diagnostics(Action::Recent(
                                         open.clone(),
@@ -1739,6 +1871,9 @@ impl TerminalApp {
                     ),
                     overview_row_caption(&triage::display_output(&activity.endpoint)),
                     overview_row_caption(&triage::display_output(activity.summary())),
+                    Border::new()
+                        .margin(Thickness::new(32., 0., 0., 0.))
+                        .content(activity.clock()),
                 )),
             );
             (matches!(activity.state, ActivityState::Finished(_)), item)
@@ -1770,6 +1905,35 @@ impl TerminalApp {
             })
             .collect();
         for tab in self.tabs.entries() {
+            if let Page::OpenRouter(page) = &tab.value.page
+                && let Some(activity) = page.scratchpad_activity()
+            {
+                let id = tab.id;
+                let epoch = self.selection_epoch;
+                let ticket = activity.ticket;
+                rows.push((
+                    activity.finished,
+                    KeyedView::new(
+                        format!("activity-scratchpad-{id}"),
+                        StackPanel::new().children((
+                            overview_action(
+                                "SSH scratchpad",
+                                "Open SSH scratchpad activity",
+                                "\u{e917}",
+                                ctx.callback(move |_| {
+                                    Message::Diagnostics(Action::ResumeScratchpad(
+                                        id,
+                                        epoch,
+                                        ticket.clone(),
+                                    ))
+                                }),
+                            ),
+                            overview_row_caption(&format!("SSH pane {}", activity.pane)),
+                            overview_row_caption(&activity.summary),
+                        )),
+                    ),
+                ));
+            }
             if let Page::SyscallTrace(page) = &tab.value.page
                 && let Some(activity) = page.diagnostics_activity()
             {
@@ -1800,6 +1964,42 @@ mod tests {
     use super::*;
 
     #[test]
+    fn recent_buttons_follow_the_file_and_comparison_across_catalog_updates() {
+        let mut recent = Recent::default();
+        let catalog = || {
+            let mut catalog = Catalog::default();
+            for name in ["one", "two"] {
+                let paths = vec![format!("{name}.json").into()];
+                catalog.entries.push(Entry {
+                    artifact: Artifact {
+                        kind: Kind::TriageReport,
+                        paths: paths.clone(),
+                    },
+                    pinned: false,
+                    capture_report: None,
+                });
+                catalog.comparisons.push(SavedComparison {
+                    kind: Kind::TriageReport,
+                    sides: [vec!["baseline.json".into()], paths],
+                    capture_reports: [None, None],
+                });
+            }
+            catalog
+        };
+        recent.receive_catalog(Ok(catalog()));
+        let mut catalog = catalog();
+        let first = recent.entries[0].key();
+        let pair = recent.comparisons[0].key();
+        catalog.entries.reverse();
+        catalog.comparisons.reverse();
+        recent.receive_catalog(Ok(catalog));
+        assert_ne!(recent.entries[0].key(), first);
+        assert_ne!(recent.comparisons[0].key(), pair);
+        assert_eq!(recent.entries[1].key(), first);
+        assert_eq!(recent.comparisons[1].key(), pair);
+    }
+
+    #[test]
     fn a_history_refresh_preserves_feedback_from_an_independent_file_operation() {
         let saved = "Saved packet excerpt ZIP · shared.zip";
         let mut recent = Recent {
@@ -1825,7 +2025,7 @@ mod tests {
     #[test]
     fn activity_retains_original_endpoint_and_ignores_unrelated_completion() {
         let ticket = Arc::new(());
-        let mut activity = Activity::start(&ticket, "pilot", "2001:db8::1", 2222);
+        let mut activity = Activity::start(&ticket, "pilot", "2001:db8::1", 2222, None);
         assert_eq!(activity.endpoint, "pilot@[2001:db8::1]:2222");
         assert_eq!(activity.summary(), "Running");
         activity.record_progress(&Arc::new(()), "Unrelated".into());

@@ -1,6 +1,7 @@
 param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+. (Join-Path $PSScriptRoot 'support/profile-controls.ps1')
 Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
 
 $keyFolder = Join-Path $State 'other keys'
@@ -21,6 +22,12 @@ $value = [System.Windows.Automation.ValuePattern]::Pattern
 $dot = ' ' + [char]0xb7 + ' '
 $pickTitle = 'Choose SSH private key'
 $browseLabel = 'Browse for private key'
+
+function Read-SavedFixtureProfile {
+    # A save may still be replacing the catalog while UI automation polls it.
+    # Always obtain the profile before checking for a removed approval.
+    Wait-Until 'readable saved fixture profile' { (Read-AtomicFixtureJson $profiles).profiles.fixture }
+}
 
 function Click([string]$Name, $Type = $button) {
     Invoke-Button (Wait-Until "enabled '$Name' control" {
@@ -57,6 +64,20 @@ function File-Sha256([string]$Path) {
     } finally {
         $hash.Dispose()
     }
+}
+function Save-PinnedToolApproval([string]$BundleName, [string]$Digest) {
+    # UI Automation invocation can return before the draft is updated. A
+    # revision can reuse the same name, so wait for the exact pin as well.
+    $null = Wait-Until "review of the selected $BundleName manifest" {
+        Find-Element "Reviewed manifest SHA-256 $Digest"
+    }
+    Click 'Approve tool sync'
+    $null = Wait-Until "approval of the selected $BundleName manifest before saving" {
+        (Find-Element "Approved tool bundle: $BundleName") -and
+            (Find-Element "Pinned manifest SHA-256 $Digest") -and !(Find-Element 'Changes saved.')
+    }
+    Click 'Save profile changes'
+    $null = Wait-Until "profile editor confirms the $BundleName save" { Find-Element 'Changes saved.' }
 }
 function Test-ReviewedToolBuilds([string]$Body, [hashtable[]]$Builds) {
     $lines = @($Body -split '\r\n|\r|\n' | Where-Object { $_ -ne '' })
@@ -122,26 +143,86 @@ function Pick-LinuxExecutable([string]$Action, [string]$Name) {
     }
     $null = Wait-Until "accept '$Name' in the native picker" { [FixtureDialog]::ClickButton($dialog, 1) }
 }
-function Wait-DotfileControl([string]$Name, [System.Windows.Automation.ControlType]$Type) {
-    $search = @{ scroll = $null }
-    Wait-Until "visible dotfile control '$Name'" {
-        $control = Find-Element $Name $Type
-        if ($control -and $control.Current.IsEnabled) {
-            if (!$control.Current.IsOffscreen) { return $control }
-            Move-NativeControlIntoView $control $search
+function Assert-ToolBundleRows {
+    # Focus an edit just below the rows. WinUI then scrolls the owning form
+    # directly without stepping through every control above the bundle.
+    $homeField = Wait-Until 'the SFTP home after the two tool rows' { Find-Element 'Tool bundle SFTP home' $edit }
+    $homeField.SetFocus()
+    $rows = @(
+        [ordered]@{
+            'Browse for tool bundle' = $button
+            'Create bundle from local tools' = $button
+            'Revise selected tool bundle' = $button
         }
+        [ordered]@{
+            'Built-in Linux tool bundle' = [System.Windows.Automation.ControlType]::ComboBox
+            'Use Linux essentials' = $button
+            'Built-in tool options' = $button
+        }
+    )
+    $observed = @{ last = 'Waiting for SSH tools' }
+    $probe = {
+        try {
+            $section = Get-NativeExpanderElement 'SSH tools'
+            if (!$section) { $observed.last = 'Missing SSH tools section'; return }
+            $bounds = $section.Current.BoundingRectangle
+            $above = [double]::NegativeInfinity
+            foreach ($row in $rows) {
+                $previous = $null
+                $bottom = $above
+                foreach ($name in $row.Keys) {
+                    $observed.last = "Missing $name"
+                    $item = Find-Element $name $row[$name]
+                    if (!$item) { return }
+                    $info = $item.Current
+                    $box = $info.BoundingRectangle
+                    $observed.last = "$name bounds $box, enabled $($info.IsEnabled), offscreen $($info.IsOffscreen), section $bounds, previous $previous, row above ends at $above"
+                    if (!$info.IsEnabled -or $info.IsOffscreen) { return }
+                    if ($box.Width -le 0 -or $box.Height -le 0 -or $box.Top -lt $above -or
+                        $box.Left -lt ($bounds.Left - 2) -or $box.Right -gt ($bounds.Right + 2)) { return }
+                    if ($previous -and ($box.Left -lt $previous.Right -or
+                        $box.Top -ge $previous.Bottom -or $box.Bottom -le $previous.Top)) { return }
+                    $previous = $box
+                    $bottom = [Math]::Max($bottom, $box.Bottom)
+                }
+                $above = $bottom
+            }
+            return $true
+        } catch {
+            if (!(Test-RetiredNativeProvider $_)) { throw }
+            $observed.last = "UIA provider changed while reading $($observed.last)"
+        }
+    }
+    try {
+        $null = Wait-Until 'two tool rows within the SSH tools section' $probe
+    } catch {
+        throw "$_ ($($observed.last))"
+    }
+}
+function Assert-DotfileIssue([string]$Name, [string]$Hint) {
+    # Start with the approval action in view. From this point the app owns focus and scrolling.
+    Invoke-Button (Wait-ProfileControl 'Approve dotfiles sync' $button)
+    $null = Wait-Until "approval explains the problem with '$Name'" { Find-Element $Hint }
+    $null = Wait-Until "approval scrolls '$Name' into view" { Find-Element $Name $edit -Visible }
+    $null = Wait-Until "approval focuses '$Name'" {
+        $field = Find-Element $Name $edit -Visible
+        $field -and $field.Current.HasKeyboardFocus
+    }
+    $null = Wait-Until "the '$Name' hint is visible beside the focused input" {
+        $field = Find-Element $Name $edit -Visible
+        $field -and $field.Current.HasKeyboardFocus -and (Find-Element $Hint -Visible)
     }
 }
 function Dotfile-Fragment([string]$Name) {
-    (Wait-DotfileControl $Name $edit).GetCurrentPattern($value).Current.Value -replace '\r\n?', "`n"
+    (Wait-ProfileControl $Name $edit).GetCurrentPattern($value).Current.Value -replace '\r\n?', "`n"
 }
 function Set-DotfileFragment([string]$Name, [string]$Text) {
-    $field = Wait-DotfileControl $Name $edit
+    $field = Wait-ProfileControl $Name $edit
     $field.SetFocus()
     $field.GetCurrentPattern($value).SetValue($Text.Replace("`n", "`r"))
     $null = Wait-Until "the multiline dotfile fragment '$Name' is retained" { (Dotfile-Fragment $Name) -ceq $Text }
 }
-function Get-DotfileMenuAction([string]$TriggerName, [string]$ItemName) {
+function Get-BundleMenuAction([string]$TriggerName, [string]$ItemName) {
     $search = @{ scroll = $null; attemptedReveal = $false }
     Get-NativeMenuAction $TriggerName $ItemName -VisibleItem -Reveal {
         try {
@@ -167,7 +248,7 @@ function Get-DotfileMenuAction([string]$TriggerName, [string]$ItemName) {
 }
 function Import-ShellFragment([string]$Destination, [string]$Source) {
     $import = 'Import shell fragment'
-    Invoke-Button (Get-DotfileMenuAction $import $Destination)
+    Invoke-Button (Get-BundleMenuAction $import $Destination)
     $title = 'Choose a shell fragment file'
     $dialog = Wait-OwnedDialog $title
     if ($Source) {
@@ -183,10 +264,10 @@ function Import-ShellFragment([string]$Destination, [string]$Source) {
     }
 }
 function Add-ShellSetup([string]$Mode) {
-    Invoke-Button (Get-DotfileMenuAction 'Add shell setup' $Mode)
+    Invoke-Button (Get-BundleMenuAction 'Add shell setup' $Mode)
 }
 function Save-DotfilesBundle([string]$Action, [string]$Path) {
-    Invoke-Button (Wait-DotfileControl $Action $button)
+    Invoke-Button (Wait-ProfileControl $Action $button)
     $dialog = Wait-Until 'owned dotfiles bundle save dialog' { Find-OwnedDialog 'Save new dotfiles bundle' }
     $null = Wait-Until "enter a draft filename for '$Action'" {
         [FixtureDialog]::SetCommonDialogFilename($dialog, "$Path.draft")
@@ -243,7 +324,7 @@ try {
     if (![FixtureDialog]::SameFile($homeKey, (Key-Field).Current.Value)) { throw 'The profile editor did not use the selected path' }
     Click 'Save profile changes'
     $null = Wait-Until 'profile changes saved' { Find-Element 'Changes saved.' }
-    $saved = ([IO.File]::ReadAllText($profiles) | ConvertFrom-Json).profiles.fixture
+    $saved = (Read-SavedFixtureProfile)
     if ($saved.auth -cne 'identity' -or ![FixtureDialog]::SameFile($homeKey, $saved.identity)) {
         throw 'The profile did not save the selected identity path'
     }
@@ -255,10 +336,7 @@ try {
     $bundle = Join-Path $State $bundleName
     [IO.File]::WriteAllText($bundle, '{"version":2,"bash":"export EDITOR=vi"}')
     Set-NativeExpansion 'SSH dotfiles' $true
-    Click 'Approve dotfiles sync'
-    $null = Wait-Until 'fingerprint required' {
-        Find-Element 'Enter the verified SHA256 host-key fingerprint for this account'
-    }
+    Assert-DotfileIssue 'Dotfiles host-key fingerprint' 'Use a connected SSH account or run Test connection to get the server key.'
     Click 'Browse for dotfiles bundle'
     $bundleTitle = 'Choose dotfiles bundle'
     $bundleDialog = Wait-Until 'owned dotfiles bundle picker' { Find-OwnedDialog $bundleTitle }
@@ -268,9 +346,18 @@ try {
         $field = Find-Element 'Dotfiles bundle' $edit
         if ($field) { [FixtureDialog]::SameFile($bundle, $field.GetCurrentPattern($value).Current.Value) }
     }
-    $fingerprint = 'SHA256:' + ('A' * 43)
     Set-Field 'Remote SFTP home' '/home/test'
+    $null = Wait-Until 'a manual home offers verification of only the missing SSH key' {
+        $lookup = Find-Element 'Verify SSH host key' $button
+        $approve = Find-Element 'Approve dotfiles sync' $button
+        $lookup -and $lookup.Current.IsEnabled -and $approve -and !$approve.Current.IsEnabled -and
+            !(Find-Element 'Verify SSH account and home' $button)
+    }
+    Set-Field 'Remote SFTP home' ''
+    $fingerprint = 'SHA256:' + ('A' * 43)
     Set-Field 'Dotfiles host-key fingerprint' $fingerprint
+    Assert-DotfileIssue 'Remote SFTP home' 'Enter an absolute Linux home directory'
+    Set-Field 'Remote SFTP home' '/home/test'
     Click 'Approve dotfiles sync'
     $null = Wait-Until 'unsupported bundle rejected' {
         Find-Element 'Checking the dotfiles bundle: Unsupported dotfiles bundle version'
@@ -281,13 +368,13 @@ try {
     $null = Wait-Until 'approval for account and home' { Find-Element $approval }
     Click 'Save profile changes'
     $null = Wait-Until 'dotfiles approval saved' {
-        $dotfiles = ([IO.File]::ReadAllText($profiles) | ConvertFrom-Json).profiles.fixture.dotfiles
+        $dotfiles = (Read-SavedFixtureProfile).dotfiles
         $dotfiles.shell -ceq 'bash' -and $dotfiles.host -ceq 'example.test' -and
             $dotfiles.user -ceq 'test' -and $dotfiles.port -eq 22 -and
             $dotfiles.home -ceq '/home/test' -and $dotfiles.fingerprint -ceq $fingerprint -and
             [FixtureDialog]::SameFile($bundle, $dotfiles.bundle)
     }
-    Invoke-Button (Wait-DotfileControl 'Create dotfiles bundle' $button)
+    Invoke-Button (Wait-ProfileControl 'Create dotfiles bundle' $button)
     $shared = "export EDITOR=vi`nexport PAGER=less"
     $bash = "PS1='fleet> '`nalias ll='ls -l'"
     $zsh = "PROMPT='fleet%# '`nsetopt autocd"
@@ -310,7 +397,7 @@ try {
         $initial.bash -cne $bash -or $initial.zsh -cne $zsh -or $initial.fish -cne $fishDirectory) {
         throw 'The authored dotfiles did not preserve the original fragments and added Fish setup'
     }
-    Invoke-Button (Wait-DotfileControl 'Revise selected dotfiles bundle' $button)
+    Invoke-Button (Wait-ProfileControl 'Revise selected dotfiles bundle' $button)
     if ((Dotfile-Fragment 'Bash startup fragment') -cne $bash -or
         (Dotfile-Fragment 'Zsh startup fragment') -cne $zsh) {
         throw 'The revision editor did not load the complete multiline fragments'
@@ -354,25 +441,25 @@ try {
     $revision = Join-Path $State 'Revised dotfiles.json'
     Save-DotfilesBundle 'Save dotfiles revision' $revision
     $updated = [IO.File]::ReadAllText($revision) | ConvertFrom-Json
-    $approved = ([IO.File]::ReadAllText($profiles) | ConvertFrom-Json).profiles.fixture.dotfiles.bundle
+    $approved = (Read-SavedFixtureProfile).dotfiles.bundle
     if ($updated.environment -cne $shared -or $updated.bash -cne $revisedBash -or
         $updated.zsh -cne $zsh -or $updated.fish -cne $fishIntegration -or (File-Sha256 $created) -cne $originalHash -or
         (File-Sha256 $bashSource) -cne $importHash -or
         ![FixtureDialog]::SameFile($bundle, $approved)) {
         throw 'Revising a bundle changed its source, another fragment, or the saved approval'
     }
-    Invoke-Button (Wait-DotfileControl 'Approve dotfiles sync' $button)
+    Invoke-Button (Wait-ProfileControl 'Approve dotfiles sync' $button)
     $null = Wait-Until 'the revision has been approved' { Find-Element $approval }
     Click 'Save profile changes'
     $null = Wait-Until 'the saved profile uses the approved revision' {
-        $path = ([IO.File]::ReadAllText($profiles) | ConvertFrom-Json).profiles.fixture.dotfiles.bundle
+        $path = (Read-SavedFixtureProfile).dotfiles.bundle
         [FixtureDialog]::SameFile($revision, $path)
     }
     Click 'Disable dotfiles sync'
     $null = Wait-Until 'dotfiles sync disabled in the editor' { Find-Element 'Sync off' }
     Click 'Save profile changes'
     $null = Wait-Until 'dotfiles approval removed' {
-        !(([IO.File]::ReadAllText($profiles) | ConvertFrom-Json).profiles.fixture.dotfiles)
+        !((Read-SavedFixtureProfile).dotfiles)
     }
 
     Set-NativeExpansion 'SSH dotfiles' $false
@@ -405,6 +492,7 @@ try {
         $field = Find-Element 'Tool bundle manifest' $edit
         if ($field) { [FixtureDialog]::SameFile($toolBundle, $field.GetCurrentPattern($value).Current.Value) }
     }
+    Assert-ToolBundleRows
     $example = Join-Path $PSScriptRoot '../examples/tool-bundles/essentials.json'
     $starterDigest = File-Sha256 $example
     $starterDirectory = Join-Path $env:W11TERM_DATA_DIR "tools/bundles/$starterDigest"
@@ -435,13 +523,9 @@ try {
         @{ Architecture = 'ARM64'; Url = $archiveUrl; Digest = $downloadedToolPin
             Member = $archiveMember; ArchiveDigest = $archivePin }
     )
-    Click 'Approve tool sync'
-    $null = Wait-Until 'tool sync approved with a pinned manifest' {
-        (Find-Element 'Approved tool bundle: portable') -and (Find-Element "Pinned manifest SHA-256 $manifestHash")
-    }
-    Click 'Save profile changes'
+    Save-PinnedToolApproval 'portable' $manifestHash
     $null = Wait-Until 'tool approvals persisted' {
-        $tools = ([IO.File]::ReadAllText($profiles) | ConvertFrom-Json).profiles.fixture.tool_bundle
+        $tools = (Read-SavedFixtureProfile).tool_bundle
         $tools.name -ceq 'portable' -and $tools.bin_directory -ceq '.local/bin' -and
             $tools.manifest_sha256 -ceq $manifestHash -and
             $tools.host -ceq 'example.test' -and $tools.home -ceq '/home/test' -and
@@ -456,11 +540,9 @@ try {
     }
     Click 'Review tool bundle'
     $null = Wait-Until 'the Fish PATH approval has the same tool destination' { Find-Element $review }
-    Click 'Approve tool sync'
-    $null = Wait-Until 'Fish PATH approved for the tool bundle' { Find-Element 'Approved tool bundle: portable' }
-    Click 'Save profile changes'
+    Save-PinnedToolApproval 'portable' $manifestHash
     $null = Wait-Until 'Fish PATH approval persisted' {
-        $tools = ([IO.File]::ReadAllText($profiles) | ConvertFrom-Json).profiles.fixture.tool_bundle
+        $tools = (Read-SavedFixtureProfile).tool_bundle
         $tools.add_to_path.shell -ceq 'fish' -and $tools.add_to_path.fish_config_dir -ceq 'xdg settings/fish' -and
             $tools.bin_directory -ceq '.local/bin'
     }
@@ -468,7 +550,7 @@ try {
     $null = Wait-Until 'tool sync disabled' { Find-Element 'Tool sync off' }
     Click 'Save profile changes'
     $null = Wait-Until 'tool approvals removed' {
-        !(([IO.File]::ReadAllText($profiles) | ConvertFrom-Json).profiles.fixture.tool_bundle)
+        !((Read-SavedFixtureProfile).tool_bundle)
     }
 
     Select-ToolPreset 'Linux admin tools'
@@ -478,9 +560,10 @@ try {
     }
 
     Select-ToolPreset 'Custom tools'
-    $null = Wait-Until 'empty selection cannot start a download' {
+    $null = Wait-Until 'empty selection disables the download and preset options' {
         $use = Find-Element 'Use selected tools' $button
-        $use -and !$use.Current.IsEnabled
+        $options = Find-Element 'Built-in tool options' $button
+        $use -and !$use.Current.IsEnabled -and $options -and !$options.Current.IsEnabled
     }
     foreach ($tool in @('rg','jq','mdd')) {
         $check = Tool-Check $tool
@@ -488,8 +571,9 @@ try {
         $check.Toggle()
         $null = Wait-Until "tool '$tool' selected" { (Tool-Check $tool).Current.ToggleState -eq 'On' }
     }
-    $null = Wait-Until 'three-tool selection enables the download' {
-        (Find-Element 'Use selected tools' $button).Current.IsEnabled
+    $null = Wait-Until 'three-tool selection enables the download and preset options' {
+        (Find-Element 'Use selected tools' $button).Current.IsEnabled -and
+            (Find-Element 'Built-in tool options' $button).Current.IsEnabled
     }
     if (![FixtureDialog]::SameFile($toolBundle, (Find-Element 'Tool bundle manifest' $edit).GetCurrentPattern($value).Current.Value)) {
         throw 'Toggling the catalog selection prematurely changed the manifest'
@@ -517,7 +601,7 @@ try {
                 throw "Starter cache did not contain the pinned $($build.architecture) build"
             }
         }
-        if (([IO.File]::ReadAllText($profiles) | ConvertFrom-Json).profiles.fixture.tool_bundle) {
+        if ((Read-SavedFixtureProfile).tool_bundle) {
             throw 'Selecting the starter authorized deployment before review'
         }
         $cacheDirectory = Join-Path $env:W11TERM_DATA_DIR 'tools/cache/v1'
@@ -525,11 +609,12 @@ try {
         Click 'Review tool bundle'
         $review = 'linux-essentials ' + [char]0x2192 + ' test@example.test:22 ' + [char]0x00b7 + ' /home/test/.local/bin'
         $null = Wait-Until 'starter destination reviewed' { Find-Element $review }
-        Click 'Approve tool sync'
-        Click 'Save profile changes'
+        $selectedPin = File-Sha256 $selectedManifest
+        Save-PinnedToolApproval 'linux-essentials' $selectedPin
         $null = Wait-Until 'starter approval saved' {
-            $tools = ([IO.File]::ReadAllText($profiles) | ConvertFrom-Json).profiles.fixture.tool_bundle
+            $tools = (Read-SavedFixtureProfile).tool_bundle
             $tools.name -ceq 'linux-essentials' -and $tools.add_to_path.shell -ceq 'bash' -and
+                $tools.manifest_sha256 -ceq $selectedPin -and
                 [FixtureDialog]::SameFile($selectedManifest, $tools.bundle)
         }
 
@@ -546,6 +631,54 @@ try {
             if ((Tool-Check $tool).Current.ToggleState -ne 'On') { throw "Reopened profile lost $tool" }
         }
         if ((Tool-Check 'netwatch').Current.ToggleState -ne 'Off') { throw 'Reopened profile selected an omitted tool' }
+    } else {
+        $select = Get-BundleMenuAction 'Built-in tool options' 'Select manifest only'
+        $null = Wait-Until 'both architecture-specific downloads are offered' {
+            (Find-Element 'Download Linux x86-64 only' $menu -Visible) -and
+                (Find-Element 'Download Linux ARM64 only' $menu -Visible)
+        }
+        Invoke-Button $select
+        $selectedManifest = Wait-Until 'custom manifest selected without approval' {
+            $path = (Find-Element 'Tool bundle manifest' $edit).GetCurrentPattern($value).Current.Value
+            $approve = Find-Element 'Approve tool sync' $button
+            if ($approve -and !$approve.Current.IsEnabled -and [IO.File]::Exists($path) -and
+                ![FixtureDialog]::SameFile($toolBundle, $path)) { $path }
+        }
+        $starter = [IO.File]::ReadAllText($selectedManifest) | ConvertFrom-Json
+        if (($starter.tools.name -join ',') -cne 'rg,jq,mdd') {
+            throw 'Manifest-only selection did not preserve the chosen commands'
+        }
+        foreach ($tool in $starter.tools) {
+            if (($tool.builds.architecture -join ',') -cne 'x86_64,aarch64') {
+                throw "Manifest-only selection omitted a build for $($tool.name)"
+            }
+        }
+        $cacheDirectory = Join-Path $env:W11TERM_DATA_DIR 'tools/cache/v1'
+        if ([IO.Directory]::Exists($cacheDirectory) -and [IO.Directory]::GetFiles($cacheDirectory).Count) {
+            throw 'Manifest-only selection cached a Linux build'
+        }
+        if ((Read-SavedFixtureProfile).tool_bundle) {
+            throw 'Manifest-only selection authorized tool sync'
+        }
+
+        # A whitespace-only change preserves valid JSON but breaks the exact-byte pin.
+        $digest = File-Sha256 $selectedManifest
+        $managed = Join-Path $env:W11TERM_DATA_DIR "tools/bundles/$digest/linux-tools-jq,mdd,rg.json"
+        if (![FixtureDialog]::SameFile($managed, $selectedManifest)) {
+            throw 'The selected manifest is not the expected digest-addressed custom bundle'
+        }
+        $original = [IO.File]::ReadAllBytes($managed)
+        try {
+            [IO.File]::AppendAllText($managed, ' ')
+            Click 'Review tool bundle'
+            $null = Wait-Until 'local review rejects a changed built-in manifest' {
+                $approve = Find-Element 'Approve tool sync' $button
+                $approve -and !$approve.Current.IsEnabled -and
+                    (Find-Element 'The built-in manifest changed. Select the preset again.')
+            }
+        } finally {
+            [IO.File]::WriteAllBytes($managed, $original)
+        }
     }
 
     Click 'Create bundle from local tools'
@@ -577,13 +710,13 @@ try {
     Click 'Review tool bundle'
     $review = 'team-tools ' + [char]0x2192 + " test@example.test:22${dot}/home/test/.local/bin"
     $null = Wait-Until 'new local bundle was reviewed' { Find-Element $review }
-    Click 'Approve tool sync'
-    Click 'Save profile changes'
-    $null = Wait-Until 'local bundle approval saved to the profile' {
-        $tools = ([IO.File]::ReadAllText($profiles) | ConvertFrom-Json).profiles.fixture.tool_bundle
-        $tools.name -ceq 'team-tools' -and [FixtureDialog]::SameFile($created, $tools.bundle)
-    }
     $originalPin = File-Sha256 $created
+    Save-PinnedToolApproval 'team-tools' $originalPin
+    $null = Wait-Until 'local bundle approval saved to the profile' {
+        $tools = (Read-SavedFixtureProfile).tool_bundle
+        $tools.name -ceq 'team-tools' -and $tools.manifest_sha256 -ceq $originalPin -and
+            [FixtureDialog]::SameFile($created, $tools.bundle)
+    }
     Click 'Revise selected tool bundle'
     $null = Wait-Until 'both previous builds loaded' {
         (Find-Element "operator${dot}x86-64") -and (Find-Element "operator${dot}ARM64")
@@ -599,7 +732,7 @@ try {
         $field -and $approve -and !$approve.Current.IsEnabled -and
             [FixtureDialog]::SameFile($revision, $field.GetCurrentPattern($value).Current.Value)
     }
-    $tools = ([IO.File]::ReadAllText($profiles) | ConvertFrom-Json).profiles.fixture.tool_bundle
+    $tools = (Read-SavedFixtureProfile).tool_bundle
     if (![FixtureDialog]::SameFile($created, $tools.bundle) -or (File-Sha256 $created) -cne $originalPin) {
         throw 'Saving a revision changed the previously approved manifest or profile'
     }
@@ -616,11 +749,12 @@ try {
         @{ Architecture = 'x86-64'; File = (Join-Path $State 'operator-x64-next'); Digest = $replacementPin }
         @{ Architecture = 'ARM64'; File = (Join-Path $State 'operator-arm'); Digest = $retainedPin }
     )
-    Click 'Approve tool sync'
-    Click 'Save profile changes'
+    $revisionPin = File-Sha256 $revision
+    Save-PinnedToolApproval 'team-tools' $revisionPin
     $null = Wait-Until 'revision approval saved' {
-        $tools = ([IO.File]::ReadAllText($profiles) | ConvertFrom-Json).profiles.fixture.tool_bundle
-        [FixtureDialog]::SameFile($revision, $tools.bundle) -and $tools.manifest_sha256 -ceq (File-Sha256 $revision)
+        $tools = (Read-SavedFixtureProfile).tool_bundle
+        $tools.name -ceq 'team-tools' -and [FixtureDialog]::SameFile($revision, $tools.bundle) -and
+            $tools.manifest_sha256 -ceq $revisionPin
     }
     $checked = [System.Windows.Automation.ToggleState]::On
     $unchecked = [System.Windows.Automation.ToggleState]::Off
@@ -633,7 +767,7 @@ try {
     }
     Click 'Save profile changes'
     $null = Wait-Until 'follow-manifest approval is saved without a pin' {
-        $tools = ([IO.File]::ReadAllText($profiles) | ConvertFrom-Json).profiles.fixture.tool_bundle
+        $tools = (Read-SavedFixtureProfile).tool_bundle
         [FixtureDialog]::SameFile($revision, $tools.bundle) -and !$tools.manifest_sha256
     }
 } finally {

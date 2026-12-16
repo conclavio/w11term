@@ -51,12 +51,13 @@ pub use dotfiles::{
 };
 pub(crate) use utilities::sync_login_tools;
 pub use utilities::{
-    InstalledTool, InstalledTools, LocalUtilityBundle, LocalUtilityExecutable, RetainedToolVersion,
-    ToolArchitectureAudit, ToolBundlePreset, ToolBundleVersions, ToolCommandAudit,
-    ToolExecutableAudit, ToolExecutableSource, ToolExecutableStatus, UtilityArchitecture,
-    UtilityBuild, UtilityBundle, UtilityDownload, UtilityTool, builtin_tool_bundle,
-    builtin_tool_names, export_builtin_tool_bundle, fetch_tool_bundle,
-    fetch_tool_bundle_cancellable, prepare_builtin_tool_bundle,
+    BuiltinPreparation, InstalledTool, InstalledTools, LocalUtilityBundle, LocalUtilityExecutable,
+    RetainedToolVersion, ToolArchitectureAudit, ToolBundlePreset, ToolBundleVersions,
+    ToolCommandAudit, ToolExecutableAudit, ToolExecutableSource, ToolExecutableStatus,
+    UtilityArchitecture, UtilityBuild, UtilityBundle, UtilityDownload, UtilityTool,
+    builtin_tool_bundle, builtin_tool_names, export_builtin_tool_bundle, fetch_tool_bundle,
+    fetch_tool_bundle_cancellable, fetch_tool_bundle_with_progress, prepare_builtin_selection,
+    prepare_builtin_selection_with_progress, prepare_builtin_tool_bundle,
 };
 mod group_download;
 pub mod group_file_report;
@@ -144,6 +145,17 @@ pub(crate) fn digest_hex(digest: Sha256) -> String {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect()
+}
+
+pub(crate) async fn probe_account_home(opener: &SessionOpener) -> Result<String> {
+    let home = tokio::time::timeout(Duration::from_secs(12), async {
+        Engine::connect(opener).await?.dotfile_home().await
+    })
+    .await
+    .context("SFTP home lookup timed out")??;
+    // The profile editor trims user input. Never silently change a remote path.
+    ensure!(home.trim() == home, "The SFTP home ends in whitespace");
+    Ok(home)
 }
 
 pub(crate) async fn stage_diagnostic_download(
@@ -411,6 +423,13 @@ pub enum Operation {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         fish_config_dir: Option<String>,
         review: String,
+    },
+    #[serde(skip)]
+    IntegrateShell {
+        shell: DotfileShell,
+        zdotdir: Option<String>,
+        fish_config_dir: Option<String>,
+        review: Option<String>,
     },
     RepairDotfileHooks {
         shell: DotfileShell,
@@ -1005,6 +1024,9 @@ pub(crate) async fn run(
         } = job;
         if expected_generation.is_none() {
             let missing = match operation {
+                Operation::IntegrateShell { .. } => {
+                    Some("Shell integration needs its original SSH connection")
+                }
                 Operation::ReviewToolPath { .. } | Operation::ReviewInstalledToolPath { .. } => {
                     Some("The PATH review needs its original SSH connection")
                 }
@@ -1183,7 +1205,8 @@ pub(crate) async fn run(
                 },
                 Operation::Put { .. } => JobStage::Upload,
                 Operation::Get { resume: true, .. } => JobStage::ResumableDownload,
-                Operation::PreviewDotfiles { .. } => {
+                Operation::PreviewDotfiles { .. }
+                | Operation::IntegrateShell { review: None, .. } => {
                     JobStage::Checking("Dotfiles preview did not finish")
                 }
                 Operation::ListDotfileVersions { .. } => {
@@ -1220,7 +1243,10 @@ pub(crate) async fn run(
                 | Operation::ResumeToolBundleUpdates { .. } => {
                     JobStage::Checking("Tool bundle review did not finish")
                 }
-                Operation::ApplyDotfiles { .. } => JobStage::Checking(
+                Operation::ApplyDotfiles { .. }
+                | Operation::IntegrateShell {
+                    review: Some(_), ..
+                } => JobStage::Checking(
                     "Dotfiles installation did not finish. Preview again to check the active bundle.",
                 ),
                 Operation::RepairDotfileHooks { .. } => JobStage::Checking(
@@ -1436,6 +1462,12 @@ impl Engine {
         .context("SFTP subsystem request timed out")??;
         let mut raw = RawSftpSession::new(session.into_stream());
         let version = raw.init().await.context("initializing SFTP")?;
+        // The two-pane UI test deliberately withholds the first pane's READ
+        // reply while a second login and native folder picker complete.
+        #[cfg(feature = "ui-smoke")]
+        if std::env::var_os("W11TERM_TEST_HOLD_SFTP_READ").is_some() {
+            raw.set_timeout(90);
+        }
         ensure!(
             version.version == 3,
             "unsupported SFTP version {} (requires v3)",
@@ -2018,6 +2050,20 @@ impl Engine {
                     fish_config_dir.as_deref(),
                 )?;
                 self.apply_dotfiles(bundle, shell, directory, &review, stage)
+                    .await?
+            }
+            IntegrateShell {
+                shell,
+                zdotdir,
+                fish_config_dir,
+                review,
+            } => {
+                let directory = select_startup_directory(
+                    shell,
+                    zdotdir.as_deref(),
+                    fish_config_dir.as_deref(),
+                )?;
+                self.integrate_shell(shell, directory, review.as_deref(), stage)
                     .await?
             }
             RepairDotfileHooks {

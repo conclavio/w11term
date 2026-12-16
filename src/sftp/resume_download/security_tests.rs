@@ -13,6 +13,20 @@ use windows::{
 };
 
 #[test]
+fn secret_staging_files_are_private_before_the_first_write() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let saved = directory.path().join("credential");
+    let policy = CheckpointSecurity::new()?;
+    let mut staged = crate::control::security::private_tempfile(directory.path())?;
+    policy.verify(staged.as_file())?;
+    assert_eq!(staged.as_file().metadata()?.len(), 0);
+    staged.write_all(b"test")?;
+    drop(staged.persist_noclobber(&saved)?);
+    policy.verify(&fs::File::open(&saved)?)?;
+    Ok(())
+}
+
+#[test]
 fn retains_verified_windows_permissions_through_reopen_and_publish() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let destination = directory.path().join("received.bin");

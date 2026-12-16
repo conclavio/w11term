@@ -2,6 +2,7 @@
 param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
 
 $fixture = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
 $trace = Join-Path $fixture 'health-trace'
@@ -117,13 +118,25 @@ function Write-Snapshot([switch]$Second, [switch]$Cooled, [switch]$Replaced, [sw
     [IO.File]::WriteAllText((Join-Path $fixture 'health-sample'), ($lines -join "`n") + "`n")
 }
 
+function Show-HealthRow($Element, [hashtable]$Search) {
+    # Search from the top in fractions of a viewport. SmallIncrement can
+    # spend the entire timeout reaching the process table at high DPI.
+    if (!$Search.scroll -or !$Search.scroll.Current.VerticallyScrollable) {
+        Move-NativeControlIntoView $Element $Search
+        return
+    }
+    $view = $Search.scroll.Current
+    $next = $view.VerticalScrollPercent + [Math]::Max(1.0, $view.VerticalViewSize / 4.0)
+    $Search.scroll.SetScrollPercent(-1, [Math]::Min(100.0, $next))
+}
+
 function Click-Health([string]$Name) {
     $scroll = @{ scroll = $null }
     $null = Wait-Until "invoke enabled Health button '$Name'" {
         $element = Find-Element $Name $button
         if (!$element -or !$element.Current.IsEnabled) { return }
         if ($element.Current.IsOffscreen) {
-            Move-NativeControlIntoView $element $scroll
+            Show-HealthRow $element $scroll
             return
         }
         # A background sample can disable Refresh between IsEnabled and Invoke.
@@ -231,9 +244,15 @@ try {
     $waitingForTraffic = 'Waiting for comparable traffic samples' + [char]0x2026
     Click-Health 'Show history for eth0'
     $null = Wait-Until 'network history waits for comparable rates' { Find-Element $waitingForTraffic }
+    # Let the five-second sampler consume each new interval once. Racing it
+    # with manual Refresh can immediately replace the rates with zero deltas.
     Write-Snapshot -Second
-    Click-Health 'Refresh SSH Health'
     $null = Wait-Until 'the combined CPU usage uses two snapshots' { Find-Element '25%' }
+    # Keep the measured interval on screen while UI Automation walks the
+    # network, disk and pressure rows. A periodic sample of the exact same
+    # fixture uptime would clear all the rates before the checks finish.
+    Remove-Item -LiteralPath $release -ErrorAction Stop
+    [IO.File]::WriteAllText($mode, 'hold')
     $null = Wait-Until 'per-interface traffic distinguishes zero from reset and replacement' {
         (Find-Element "eth0${dot}RX 2.0 KiB/s${dot}TX 0 B/s") -and
             (Find-Element "lo${dot}$measuring") -and (Find-Element "veth0${dot}$measuring")
@@ -297,8 +316,6 @@ try {
     Set-NativeExpansion 'Pressure stalls' $false
     if (Get-ProcessProbes) { throw 'Health requested process data while CPU and Memory were collapsed' }
 
-    Remove-Item -LiteralPath $release -ErrorAction Stop
-    [IO.File]::WriteAllText($mode, 'hold')
     Set-NativeExpansion 'CPU' $true
     $null = Wait-Until 'expanding CPU requests process data' { Get-ProcessProbes | Select-Object -First 1 }
     Assert-LiveShell $remote 'shell-live-during-process-scan/'
@@ -316,7 +333,6 @@ try {
     }
     Write-ProcessSnapshot -Second
     Write-Snapshot -Cooled
-    Click-Health 'Refresh SSH Health'
     $null = Wait-Until 'the current CPU cools off while history retains the spike' {
         (Find-Element '0%') -and !(Find-Element '25%') -and
             (Find-Element "Total CPU history${dot}Peak 25%" -Visible) -and
@@ -353,14 +369,29 @@ try {
     $null = Wait-Until 'memory chart edges align' {
         Test-ChartEdges @("RAM used history$($dot)Peak 75%","Swap used history$($dot)Peak 75%","Major page faults history$($dot)Peak 20.000 faults/s")
     }
-    $memoryScroll = @{}
-    $null = Wait-Until 'memory ranks by reported RSS while CPU is collapsed' {
-        Move-NativeControlIntoView (Find-Element 'database') $memoryScroll
-        (Test-RankedRow '33' 'database' 'RSS' '500.0 MiB') -and
-            (Find-Element 'Resident memory includes shared pages')
+    $memoryScroll = @{ scroll = $null }
+    $inspectMemory = "Inspect memory process checker busy${dot}PID 42"
+    try {
+        $null = Wait-Until 'memory ranks by reported RSS while CPU is collapsed' {
+            # Reveal the second row button before measuring the first row.
+            # Its text can still be clipped when the first row enters view.
+            $row = Find-Element $inspectMemory $button
+            if (!$row) { return }
+            if ($row.Current.IsOffscreen) {
+                Show-HealthRow $row $memoryScroll
+                return
+            }
+            (Test-RankedRow '33' 'database' 'RSS' '500.0 MiB') -and
+                (Find-Element 'Resident memory includes shared pages')
+        }
+    } catch {
+        $cells = foreach ($label in 'PID','Name','RSS','33','database','500.0 MiB',$inspectMemory,'Resident memory includes shared pages') {
+            $item = Find-Element $label
+            if (!$item) { "$label missing" } else { "$label $($item.Current.BoundingRectangle) offscreen=$($item.Current.IsOffscreen)" }
+        }
+        throw "$_ Memory table at $($memoryScroll.scroll.Current.VerticalScrollPercent)%: $($cells -join ', ')"
     }
-    if ($memoryScroll.scroll) { $memoryScroll.scroll.SetScrollPercent(-1, 0) }
-    Click-Health "Inspect memory process checker busy${dot}PID 42"
+    Click-Health $inspectMemory
     [IO.File]::WriteAllText((Join-Path $fixture 'process-service-current-start'), '7')
     [IO.File]::WriteAllText((Join-Path $fixture 'services-mode'), 'sample')
     $serviceTrace = Join-Path $fixture 'services-trace'
@@ -438,6 +469,8 @@ try {
     $null = Wait-Until 'mount ID, device number and path reach the tool-only disk channel' {
         Get-Content -LiteralPath $diskTrace | Where-Object { $_ -match $rootScan }
     }
+    $browseScan = 'Open scanned directory in Files'
+    if (Find-Element $browseScan $button) { throw 'A pending disk scan offered an SFTP handoff' }
     Assert-LiveShell $remote 'shell-live-during-disk-scan/'
     [IO.File]::WriteAllText($diskMode, 'sample')
     [IO.File]::WriteAllText($diskRelease, '')
@@ -468,6 +501,21 @@ try {
     Click-Health 'Scan directory logs'
     $null = Wait-Until 'a partial child scan still shows finished directories' {
         (Find-Element 'Partial disk scan') -and (Find-Element 'Scan directory old' $button)
+    }
+    $beforeFiles = @(Get-Content -LiteralPath $diskTrace | Where-Object { $_ -match '^scan ' }).Count
+    Click-Health $browseScan
+    $null = Wait-Until 'Files lists the scanned directory under the mount with a space' {
+        (Find-Element 'disk-scan-note.txt') -and (Find-Element 'Close files' $button) -and
+            !(Find-Element 'Scan directory old' $button)
+    }
+    Assert-LiveShell $remote 'shell-live-during-scan-files/'
+    Click-Health 'Close files'
+    $null = Wait-Until 'closing Files restores the same partial scan and its parent navigation' {
+        (Find-Element 'Partial disk scan') -and (Find-Element 'Scan directory old' $button) -and
+            (Find-Element $browseScan $button) -and !(Find-Element 'Close files' $button)
+    }
+    if (@(Get-Content -LiteralPath $diskTrace | Where-Object { $_ -match '^scan ' }).Count -ne $beforeFiles) {
+        throw 'Browsing the scanned directory unnecessarily repeated the disk scan'
     }
     Click-Health 'Up'
     $null = Wait-Until 'Up rescans the parent on the same mount' {
@@ -563,6 +611,13 @@ try {
     $null = Wait-Until 'the selected identity is locked into a draft' {
         (Find-Element 'Linux process ID: 42') -and !(Find-Element 'Record CPU profile' $button)
     }
+    Click-Health 'Go back in active view'
+    $null = Wait-Until 'Back restores the inspected worker in SSH Health' {
+        (Find-Element '/usr/bin/worker') -and (Find-Element 'Profile this process' $button) -and
+            !(Find-Element 'Review CPU profile' $button)
+    }
+    Click-Health 'Profile this process'
+    $null = Wait-Until 'the same worker can be profiled again' { Find-Element 'Linux process ID: 42' }
     $duration = Find-Element 'Duration in seconds' ([System.Windows.Automation.ControlType]::Edit)
     $duration.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('2')
     Click-Health 'Review CPU profile'
@@ -577,6 +632,74 @@ try {
     }
     # Opening the capture drawer can leave just 21 columns for the shell.
     Assert-LiveShell $remote 'profile-live/'
+    Click-Health 'Close CPU flame graph'
+    [IO.File]::WriteAllText((Join-Path $fixture 'profile-start-ticks'), '7')
+    Run-Palette 'SSH Health'
+    $null = Wait-Until 'fresh overview for tracing' { Find-Element 'Memory' }
+    Set-NativeExpansion 'Memory' $true
+    Click-Health "Inspect memory process checker busy${dot}PID 42"
+    $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+    $bounds = $root.Current.BoundingRectangle
+    $tabItem = [System.Windows.Automation.ControlType]::TabItem
+    Click-Health 'Trace this process'
+    $saveTrace = 'Trace and save' + [char]0x2026
+    $null = Wait-Until 'trace draft is bound to the inspected process' {
+        (Find-Element 'Linux process ID: 42') -and !(Find-Element 'Syscall capture SSH pane') -and
+            !(Find-Element 'Syscall capture target') -and !(Find-Element $saveTrace $button)
+    }
+    Wait-Focus $remote
+    if ((Find-Element 'Syscall trace viewer' $tabItem) -or !$bounds.Equals($root.Current.BoundingRectangle)) {
+        throw 'The Health draft changed tabs or moved the outer window'
+    }
+    Assert-LiveShell $remote 'trace-draft/'
+    Click-Health 'Review syscall capture'
+    $null = Wait-Until 'reviewed trace can be captured' {
+        (Find-Element "PID 42${dot}/bin/sh") -and (Find-Element $saveTrace $button).Current.IsEnabled
+    }
+    Click-Health $saveTrace
+    $dialog = Wait-OwnedDialog 'Save syscall trace'
+    $null = Wait-Until 'cancel the trace destination' { [FixtureDialog]::ClickButton($dialog, 2) }
+    $null = Wait-Until 'cancel returns to the reviewed Health draft' {
+        (Find-Element $saveTrace $button).Current.IsEnabled -and !(Find-Element 'Syscall trace viewer' $tabItem)
+    }
+    if (Test-Path -LiteralPath (Join-Path $fixture 'syscall-started')) { throw 'Cancel started tracing' }
+    [IO.File]::WriteAllText((Join-Path $fixture 'profile-start-ticks'), '8')
+    Click-Health 'Review syscall capture'
+    $null = Wait-Until 'a recycled PID blocks tracing an unrelated process' {
+        (Find-Element 'This PID now belongs to a different process. Select a current process in SSH Health.') -and
+            !(Find-Element $saveTrace $button)
+    }
+    Click-Health 'Go back in active view'
+    Wait-Focus $remote
+    $null = Wait-Until 'Back dismisses the draft without opening a viewer' {
+        (Find-Element '/usr/bin/worker') -and (Find-Element 'Trace this process' $button) -and
+            !(Find-Element 'Syscall trace viewer' $tabItem)
+    }
+    [IO.File]::WriteAllText((Join-Path $fixture 'profile-start-ticks'), '7')
+    Click-Health 'Trace this process'
+    Click-Health 'Review syscall capture'
+    Click-Health $saveTrace
+    $dialog = Wait-OwnedDialog 'Save syscall trace'
+    $destination = Join-Path $State 'Health worker.strace'
+    $null = Wait-Until 'enter the trace output path' { [FixtureDialog]::SetFilename($dialog, $destination, 'syscall-trace.strace') }
+    $null = Wait-Until 'confirm the trace output path' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the viewer takes ownership of the approved job' {
+        (Test-Path -LiteralPath (Join-Path $fixture 'syscall-started')) -and
+            (Find-Element 'Stop syscall capture' $button -Visible)
+    }
+    Click-Health 'Stop syscall capture'
+    $null = Wait-Until 'the saved trace is open' {
+        (Test-Path -LiteralPath $destination) -and
+            (Get-NativeTextLabels | Where-Object { $_.StartsWith('Saved syscall trace') -and $_.Contains('Health worker.strace') })
+    }
+    Click-Health 'Go back in active view'
+    Wait-Focus $remote
+    $null = Wait-Until 'Back from results restores the Health inspection and keeps the viewer tab' {
+        (Find-Element '/usr/bin/worker') -and (Find-Element 'Trace this process' $button) -and
+            (Find-Element 'Syscall trace viewer' $tabItem)
+    }
+    if (!$bounds.Equals($root.Current.BoundingRectangle)) { throw 'The capture round trip changed the window' }
+    Assert-LiveShell $remote 'trace-return/'
 } catch {
     throw "$_ at $($_.ScriptStackTrace)"
 } finally {

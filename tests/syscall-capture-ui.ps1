@@ -136,6 +136,54 @@ try {
     $null = Control @('wait-ssh-connected','--pane',"$remote",'--timeout','15')
     Run-Palette 'Syscall trace viewer'
     Click ('Capture over SSH' + [char]0x2026)
+    Select-NativeComboItem 'Syscall capture target' 'Attach to PID'
+    Set-Field 'Linux process ID' '817'
+    Click 'Find Linux process'
+    $null = Wait-Until 'the running process search opens' { Find-Element 'Filter Linux processes' $edit }
+    Click 'Go back in active view'
+    $null = Wait-Until 'Back dismisses the search and keeps the typed PID' {
+        !(Find-Element 'Filter Linux processes') -and (Read-Field 'Linux process ID') -eq '817'
+    }
+    Click 'Find Linux process'
+    Click 'Next Linux processes'
+    $null = Wait-Until 'last page of trace targets' {
+        (Find-Element "Select PID 42${dot}worker" $button) -and !(Find-Element "Select PID 817${dot}daemon" $button)
+    }
+    Set-Field 'Filter Linux processes' '42'
+    $null = Wait-Until 'PID search excludes a different process' {
+        !(Find-Element 'Next Linux processes' $button) -and
+        !(Find-Element "Select PID 817${dot}daemon" $button) -and
+            (Find-Element "Select PID 42${dot}worker" $button)
+    }
+    Click "Select PID 42${dot}worker"
+    $null = Wait-Until 'picking the running process updates the trace draft' {
+        (Read-Field 'Linux process ID') -eq '42' -and !(Find-Element 'Filter Linux processes') -and
+            !(Find-Element $saveLabel $button)
+    }
+    Set-Field 'Time limit (seconds)' '7'
+    $null = Wait-Until 'review stays visible while editing the time limit' {
+        Find-Element 'Review syscall capture' $button -Visible
+    }
+    Click 'Review syscall capture'
+    $null = Wait-Until 'attach review is bounded and does not enable EXITKILL' {
+        $argsLine = Find-TraceText 'strace '
+        $argsLine -and $argsLine.Current.Name.Contains('"-p","42"') -and
+            !$argsLine.Current.Name.Contains('--kill-on-exit') -and
+            (Find-Element "PID 42${dot}/bin/sh" -Visible) -and (Find-TraceText '7 seconds') -and
+            (Find-Element $saveLabel $button -Visible)
+    }
+    Click 'Go back in active view'
+    $null = Wait-Until 'Back returns to the draft without losing the selected process or duration' {
+        !(Find-Element $saveLabel $button) -and (Read-Field 'Linux process ID') -eq '42' -and
+            (Read-Field 'Time limit (seconds)') -eq '7'
+    }
+    Click 'Review syscall capture'
+    $null = Wait-Until 'the same process can be reviewed again' { Find-Element $saveLabel $button -Visible }
+    if ([IO.File]::Exists($started)) { throw 'Review attached to the process' }
+    Select-NativeComboItem 'Syscall capture target' 'Launch program'
+    $null = Wait-Until 'switching modes invalidates the PID review' {
+        (Find-Element 'Linux executable' $edit) -and !(Find-Element $saveLabel $button)
+    }
     Set-Field 'Working directory (optional)' '/home/test'
     Set-Field 'Arguments (JSON array)' '["one argument","$literal","--flag"]'
     Set-Field 'Time limit (seconds)' '30'
@@ -237,6 +285,15 @@ try {
     $null = Wait-Until 'enter the trace output path' { [FixtureDialog]::SetFilename($dialog, $destination, 'syscall-trace.strace') }
     $null = Wait-Until 'confirm the trace output path' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'remote trace worker started' { [IO.File]::Exists($started) }
+    $null = Wait-Until 'the running trace has a visible progress indicator and Stop' {
+        (Find-Element 'Stop syscall capture' $button -Visible) -and
+            (Find-VisibleProgressBar 'Syscall capture progress') -and (Find-CaptureClock 30)
+    }
+    $firstClock = Find-CaptureClock 30
+    $null = Wait-Until 'the clock advances while the syscall trace is running' {
+        $clock = Find-CaptureClock 30
+        $clock -and $clock -cne $firstClock
+    }
     $null = Control @('focus-pane','--pane',"$local")
     Wait-Focus $local
     Run-Palette 'Diagnostics overview'

@@ -390,6 +390,7 @@ pub struct PaneInspection {
     pub ssh_transport: Option<Arc<ssh::SshTransport>>,
     pub ssh_connection: Option<crate::events::SshConnectionPhase>,
     pub ssh_interruption: Option<crate::events::SshInterruption>,
+    pub ssh_setup: Option<crate::events::ssh_setup::SshSetup>,
     pub ssh_progress: Option<Arc<ssh::ConnectionProgress>>,
 }
 
@@ -407,7 +408,10 @@ impl PaneInspection {
             .map_or((None, None, None), |(route, transport, watch)| {
                 (Some(route), Some(transport), Some(watch))
             });
-        let (ssh_connection, ssh_interruption) = events.ssh_inspection();
+        let (ssh_connection, ssh_interruption, ssh_setup) = events.ssh_inspection();
+        let ssh_setup = ssh_setup.filter(|setup| {
+            route.is_some() && setup.connection_generation == connection_generation
+        });
         let ssh_progress = match ssh_connection {
             Some(Connecting | Reconnecting { .. } | Failed(_)) => progress.cloned(),
             _ => None,
@@ -431,6 +435,7 @@ impl PaneInspection {
                 ssh_transport,
                 ssh_connection,
                 ssh_interruption,
+                ssh_setup,
                 ssh_progress,
             },
             transport_watch,
@@ -451,7 +456,7 @@ pub struct Session {
     ssh_connection: ssh::ShareSlot,
     direct_ssh_shell: bool,
     durable: Option<Arc<ssh::DurableControl>>,
-    shutdown_requested: std::sync::atomic::AtomicBool,
+    shutdown_requested: Arc<std::sync::atomic::AtomicBool>,
     worker: Option<thread::JoinHandle<()>>,
 }
 
@@ -482,6 +487,7 @@ struct Services {
     events: crate::events::Events,
     player: Arc<std::sync::RwLock<crate::options::PlayerOptions>>,
     notices: mpsc::Receiver<crate::sound::Notice>,
+    shutdown_requested: Arc<std::sync::atomic::AtomicBool>,
     live_frames: FrameStore,
     sharing: ssh::Sharing,
     durable: Option<Arc<ssh::DurableControl>>,
@@ -959,6 +965,8 @@ impl Session {
             permits,
             admitted_phase: crate::events::SshConnectionPhase::Connecting,
         });
+        let shutdown_requested = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let worker_shutdown = shutdown_requested.clone();
         let worker = thread::Builder::new()
             .name("terminal-session".into())
             .spawn(move || {
@@ -983,6 +991,7 @@ impl Session {
                             events: worker_events,
                             player: worker_player,
                             notices: notice_rx,
+                            shutdown_requested: worker_shutdown,
                             live_frames: worker_live_frames,
                             sharing,
                             replay_ready: initial_grid.is_some(),
@@ -1003,7 +1012,7 @@ impl Session {
             ssh_connection,
             direct_ssh_shell,
             durable,
-            shutdown_requested: std::sync::atomic::AtomicBool::new(false),
+            shutdown_requested,
             worker: Some(worker),
         }
     }
@@ -1052,6 +1061,7 @@ async fn run(
         events,
         player,
         mut notices,
+        shutdown_requested,
         live_frames,
         sharing,
         mut replay_ready,
@@ -1092,7 +1102,12 @@ async fn run(
         _ => String::new(),
     };
     let assets = crate::assets::Store::default();
-    let sounds = crate::sound::worker(player.clone(), assets.clone(), events.clone());
+    let sounds = crate::sound::worker(
+        player.clone(),
+        assets.clone(),
+        events.clone(),
+        shutdown_requested,
+    );
     let mut asset_task: Option<tokio::task::JoinHandle<()>> = None;
     let mut pending_pack = crate::assets::PendingPack::default();
     let mut status;
@@ -1376,7 +1391,7 @@ async fn run(
             },
             _=prompts.changed()=>{},
             Some(notice)=notices.recv()=>match notice {
-                crate::sound::Notice::Play(name)=>{if sounds.try_send(name).is_err(){events.push("sound-error",serde_json::json!({"reason":"audio queue full"}));}},
+                crate::sound::Notice::Play(name) => sounds.submit(name),
                 crate::sound::Notice::Pack(version)=> { pending_pack.announce(version); }
             },
             _ = async { if let Some(task)=asset_task.as_mut() { let _=task.await; } }, if asset_task.is_some() => { asset_task=None; },
@@ -2188,9 +2203,8 @@ async fn run(
                     if let Some(task) = asset_task.take() { task.abort(); }
                     pending_pack = Default::default();
                     while let Ok(notice) = notices.try_recv() {
-                        if let crate::sound::Notice::Play(name) = notice
-                            && sounds.try_send(name).is_err() {
-                            events.push("sound-error",serde_json::json!({"reason":"audio queue full"}));
+                        if let crate::sound::Notice::Play(name) = notice {
+                            sounds.submit(name);
                         }
                     }
                     if let Some(Err(error)) = joined {

@@ -15,6 +15,7 @@ pub(super) const HELP: &str = concat!(
     "--file PATH [--file PATH ...] [--compare-with PATH ...]\n",
     "Syscall capture reports: [--working-report PATH] [--failing-report PATH]\n",
     "CPU or packet capture reports: [--before-report PATH] [--after-report PATH]\n",
+    "Open one triage report with --kind triage-report [--check ID [--line N [--stream stdout|stderr]]].\n",
     "Open a Linux triage batch with --kind triage-batch and one --file PATH for its manifest.\n",
     "Open a single SSH log snapshot with --kind health-log [--line N | --at-time TIME].\n",
     "Open an archived log with --kind health-log-comparison --side before|after [--line N | --at-time TIME].",
@@ -145,6 +146,8 @@ pub(super) fn parse(mut args: impl Iterator<Item = String>) -> Result<Request> {
     let mut reports = [None, None];
     let mut capture_reports = [None, None];
     let mut side = None;
+    let mut check = None;
+    let mut stream = None;
     let mut line = None;
     let mut at_time = None;
     while let Some(flag) = args.next() {
@@ -165,6 +168,14 @@ pub(super) fn parse(mut args: impl Iterator<Item = String>) -> Result<Request> {
             }
             "--file" => paths.push(path::absolute(value()?)?),
             "--compare-with" => compare_with.push(path::absolute(value()?)?),
+            "--check" => {
+                ensure!(check.is_none(), "Specify --check only once");
+                check = Some(value()?);
+            }
+            "--stream" => {
+                ensure!(stream.is_none(), "Specify --stream only once");
+                stream = Some(value()?);
+            }
             "--side" => {
                 ensure!(side.is_none(), "Specify --side only once");
                 side = Some(value()?.parse()?);
@@ -201,7 +212,29 @@ pub(super) fn parse(mut args: impl Iterator<Item = String>) -> Result<Request> {
         kind != Kind::FileComparison || single,
         "Open a file or pane comparison with one --file PATH"
     );
-    if side.is_some() {
+    ensure!(
+        stream.is_none() || check.is_some(),
+        "--stream requires --check"
+    );
+    ensure!(
+        kind != Kind::TriageReport || line.is_none() || check.is_some(),
+        "Specify --check ID to select a line in a triage report"
+    );
+    if let Some(check) = &check {
+        ensure!(
+            kind == Kind::TriageReport && single,
+            "--check requires --kind triage-report with one --file PATH"
+        );
+        ensure!(
+            side.is_none() && at_time.is_none(),
+            "A triage check cannot be combined with --side or --at-time"
+        );
+        ensure!(
+            reports.iter().chain(&capture_reports).all(Option::is_none),
+            "Capture report paths cannot be combined with --check"
+        );
+        w11term::triage_search::Location::new(check, stream.as_deref(), line)?;
+    } else if side.is_some() {
         ensure!(
             kind == Kind::HealthLogComparison && single,
             "--side requires --kind health-log-comparison with one --file PATH"
@@ -223,6 +256,8 @@ pub(super) fn parse(mut args: impl Iterator<Item = String>) -> Result<Request> {
     Ok(Request::OpenDiagnostic {
         window_id: window.context("Provide --window ID from list-windows")?,
         artifact: Artifact { kind, paths },
+        check,
+        stream,
         side,
         line,
         at_time,
@@ -298,6 +333,83 @@ mod tests {
         for extra in [["--file", "other.json"], ["--compare-with", "other.json"]] {
             assert!(parse(base.into_iter().chain(extra).map(str::to_owned)).is_err());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn open_diagnostic_targets_one_check_or_original_output_line() -> Result<()> {
+        let request = |kind: &str, extra: &[&str]| {
+            parse(
+                [
+                    "--window",
+                    "7",
+                    "--kind",
+                    kind,
+                    "--file",
+                    "triage report.json",
+                ]
+                .into_iter()
+                .chain(extra.iter().copied())
+                .map(str::to_owned),
+            )
+        };
+        let kind = "triage-report";
+        let plain = serde_json::to_value(request(kind, &[])?)?;
+        assert!(plain.get("check").is_none() && plain.get("stream").is_none());
+        assert!(matches!(
+            serde_json::from_value::<Request>(plain)?,
+            Request::OpenDiagnostic {
+                check: None,
+                stream: None,
+                ..
+            }
+        ));
+        let sample = serde_json::to_value(request(kind, &["--check", "pidstat"])?)?;
+        assert_eq!(sample["check"], "pidstat");
+        assert!(sample.get("line").is_none() && sample.get("stream").is_none());
+        let stdout =
+            serde_json::to_value(request(kind, &["--line", "161", "--check", "pidstat"])?)?;
+        assert_eq!(stdout["line"], 161);
+        assert!(stdout.get("stream").is_none());
+        let stderr = serde_json::to_value(request(
+            kind,
+            &["--stream", "stderr", "--check", "vmstat", "--line", "3"],
+        )?)?;
+        assert_eq!(stderr["stream"], "stderr");
+        assert!(matches!(
+            serde_json::from_value::<Request>(stderr)?,
+            Request::OpenDiagnostic {
+                check: Some(check), stream: Some(stream), line: Some(line), ..
+            } if check == "vmstat" && stream == "stderr" && line.get() == 3
+        ));
+        for extra in [
+            &["--line", "1"][..],
+            &["--stream", "stderr"],
+            &["--check", "missing"],
+            &["--check", "top", "--check", "top"],
+            &["--check", "top", "--line", "0"],
+            &["--check", "top", "--stream", "stdout"],
+            &["--check", "top", "--line", "1", "--stream", "both"],
+            &[
+                "--check", "top", "--line", "1", "--stream", "stdout", "--stream", "stderr",
+            ],
+            &["--check", "top", "--file", "extra.json"],
+            &["--check", "top", "--compare-with", "after.json"],
+            &["--check", "top", "--before-report", "report.json"],
+            &["--check", "top", "--side", "before"],
+            &["--check", "top", "--at-time", "2026-11-01T09:20:00Z"],
+        ] {
+            assert!(request(kind, extra).is_err(), "{extra:?}");
+        }
+        for other in [
+            "health-log",
+            "health-log-comparison",
+            "triage-batch",
+            "triage-comparison-bundle",
+        ] {
+            assert!(request(other, &["--check", "pidstat"]).is_err());
+        }
+        assert!(request("health-log", &["--line", "2", "--stream", "stderr"]).is_err());
         Ok(())
     }
 
@@ -553,6 +665,8 @@ mod tests {
         let Request::OpenDiagnostic {
             window_id,
             artifact,
+            check: None,
+            stream: None,
             side: None,
             line: None,
             at_time: None,

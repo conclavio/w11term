@@ -48,6 +48,12 @@ try {
             $reviewButton -and $reviewButton.Current.IsEnabled -and !(Find-Element $save $button)
     }
     if ((Get-Item -LiteralPath $trace).Length -ne 0) { throw 'Opening the draft inspected the host' }
+    Click-Capture 'Go back in active view'
+    $null = Wait-Until 'Back restores the expanded Network section' {
+        (Find-Element 'Capture packets on lo' $button) -and (Find-Element 'Capture packets on eth0' $button)
+    }
+    Click-Capture 'Capture packets on lo'
+    $null = Wait-Until 'the original interface is ready again' { Find-Element $review $button }
 
     $null = Control @('focus-pane','--pane',"$other")
     Wait-Focus $other
@@ -114,6 +120,15 @@ try {
             !(Find-Element $save $button)
     }
     if ((Get-Item -LiteralPath $trace).Length -ne $before) { throw 'Preparing the socket triggered a review' }
+    Click-Capture 'Go back in active view'
+    $null = Wait-Until 'Back restores the socket list on the inspected process' {
+        (Find-Element 'Prepare packet capture for FD 7' $button) -and (Find-Element 'socket:[91]')
+    }
+    Click-Capture 'Prepare packet capture for FD 7'
+    $null = Wait-Until 'the same socket is ready for review' {
+        $filter = Find-Element 'Capture filter (optional)' $edit
+        $filter -and $filter.GetCurrentPattern($value).Current.Value -ceq $expected
+    }
     $null = Control @('focus-pane','--pane',"$other")
     Wait-Focus $other
     $field = Find-Element 'Linux network interface' $edit

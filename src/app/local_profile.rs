@@ -455,12 +455,17 @@ impl TerminalApp {
                         }
                         origin => self.store.save_local(origin.editing(), name, &shell),
                     }
-                }
-                .and_then(|_| self.store.catalog());
+                };
                 match result {
                     Ok(catalog) => {
                         let original = draft.origin.editing().map(|base| base.name.clone());
                         let name = draft.name.trim().to_owned();
+                        let Some(saved) = catalog.local.get(&name).cloned() else {
+                            draft.error =
+                                "The saved local profile is unavailable. Reopen the profile list."
+                                    .into();
+                            return;
+                        };
                         self.catalog = catalog;
                         if let Some(old) = original {
                             if self.default_profile.as_ref() == Some(&old)
@@ -468,8 +473,7 @@ impl TerminalApp {
                             {
                                 self.default_profile = Some(name.clone());
                                 self.default_label = name.clone();
-                                self.default_source =
-                                    Source::Local(self.catalog.local[&name].clone());
+                                self.default_source = Source::Local(saved);
                             }
                             let live: Vec<_> = self
                                 .tabs

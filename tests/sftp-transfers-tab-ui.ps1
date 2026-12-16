@@ -7,6 +7,7 @@ Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
 $env:W11TERM_SFTP_PICKER_SMOKE_DIR = Join-Path $State 'picker'
+$env:W11TERM_TEST_HOLD_SFTP_READ = '1'
 $env:W11TERM_EXPORT_SMOKE_DIR = $State
 $env:W11TERM_TEST_EXPLORER_TRACE = Join-Path $State 'closed-transfer-explorer.json'
 $profiles = Join-Path $State 'profiles.json'
@@ -281,7 +282,9 @@ try {
         throw "Unexpected stopped transfer report: $($stopped | ConvertTo-Json -Depth 8 -Compress)"
     }
     Click $savedAction
-    $trace = Wait-Until 'Explorer receives the file system path from the closed pane history' { Read-ExplorerTrace }
+    # Shell32 may wait for an Explorer instance on a private CI desktop.
+    # The fixture records the parsed item only after Shell32 returns.
+    $trace = Wait-Until 'Explorer receives the file system path from the closed pane history' { Read-ExplorerTrace } -TimeoutSeconds 65
     if ($trace.action -cne 'select' -or
         ![FixtureDialog]::SameDestination($betaLocal, $trace.path)) {
         throw "Closed history sent the wrong Explorer action or path: $($trace | ConvertTo-Json -Compress)"
@@ -289,7 +292,7 @@ try {
 } catch {
     $failure = $_
     $details = if ($window) {
-        try { (Get-TransferDetailLabels | Where-Object { $_ -match '^(Remote|Windows|Cancelled) | did not start$' }) -join ' | ' } catch { }
+        try { (Get-NativeTextLabels | Where-Object { $_ -match '^(Remote|Windows|Cancelled|Downloading|Failed) | did not start$| bytes$' }) -join ' | ' } catch { }
     }
     $alphaWire = if ($alphaTrace) { [Text.Encoding]::UTF8.GetString((Read-PeerTrace $alphaTrace)) }
     $betaWire = if ($betaTrace) { [Text.Encoding]::UTF8.GetString((Read-PeerTrace $betaTrace)) }

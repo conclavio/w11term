@@ -130,9 +130,11 @@ Add `--window-name TITLE` to `open`, `open-workspace`, or `move-tab` with `--new
 
 `list-workspaces` reads the saved workspace catalog and returns `workspaces` in name order. Each entry has `name`, `tab_count`, and `pane_count`.
 
-`get-workspace --name NAME [--window ID]` previews a saved workspace without opening it. The reply contains `name`, zero-based `active_tab`, ordered `tabs`, and sorted `required_ssh_profiles`. Each tab has its `title`, `pinned`, `color_override`, remembered `focused_slot`, and `layout`. The layout array follows the same split and child-index format as `get-tab-layout`, with saved `slot` values for pane leaves. Slots identify positions in a recipe and receive new live pane IDs on open.
+`get-workspace --name NAME [--window ID] [--tab-index N]` previews a saved workspace without opening it. The reply contains `name`, zero-based `active_tab`, ordered `tabs`, and sorted `required_ssh_profiles`. Each tab has its `title`, `pinned`, `color_override`, remembered `focused_slot`, and `layout`. The layout array follows the same split and child-index format as `get-tab-layout`, with saved `slot` values for pane leaves. Slots identify positions in a recipe and receive new live pane IDs on open.
 
-Pane leaves include `pane_name`, `font_size`, and a `source` with `kind`, the nullable `profile` name, and `startup` and `durable` flags. The preview omits connection settings, credential and recording paths, launch commands, and durable session identifiers. With `--window`, `profile_check` gives that `window_id` and its `missing_ssh_profiles`. This checks saved SSH profile names against the selected window's catalog. Without a window, `profile_check` is null. Direct pipe clients can send `{"verb":"get-workspace","name":"Fleet Ops","window_id":2}`.
+With `--tab-index N`, the preview includes just the requested tab and its profile requirements. `tab_index` echoes the original zero-based index, `active_tab` is 0 in the one-tab result, and slot IDs keep their saved values. An invalid index fails.
+
+Pane leaves include `pane_name`, `font_size`, and a `source` with `kind`, the nullable `profile` name, and `startup`, `startup_command`, `startup_directory` and `durable` flags. A workspace SSH recipe sets `startup` and one or both of `startup_command` and `startup_directory`. A directory alone opens an interactive shell. These flags describe the saved layout and exclude profile defaults and shell initialization. The preview omits connection settings, credential and recording paths, launch commands, and durable session identifiers. With `--window`, `profile_check` gives that `window_id` and its `missing_ssh_profiles`. This checks saved SSH profile names against the selected window's catalog. Without a window, `profile_check` is null. Direct pipe clients can send `{"verb":"get-workspace","name":"Fleet Ops","window_id":2}`.
 
 `rename-workspace --name OLD --to NEW` renames a recipe in the saved workspace catalog. The new name must be unused. The layout and workspace identity carry over, so the workspace switcher still recognizes an open window under the new name. The reply gives `old_name` and `name`. The command preserves live sessions and desktop focus. Direct pipe clients can send `{"verb":"rename-workspace","name":"Fleet Ops","new_name":"Production Ops"}`.
 
@@ -142,9 +144,11 @@ Direct pipe clients can send `{"verb":"repair-workspace","window_id":2,"name":"F
 
 `save-workspace --window ID --name NAME` saves the terminal tabs in that window as a new workspace and registers the window under the saved name for the workspace switcher. It captures the same pane launch recipes, split proportions, titles, and remembered selection as **Save workspace** in the GUI. Utility tabs are skipped. Saving keeps the current sessions, selection, and desktop focus in place. Existing names are rejected, and the reply includes `name`, `window_id`, `tab_count`, and `pane_count`. Direct pipe clients can send `{"verb":"save-workspace","window_id":2,"name":"Fleet Ops"}`.
 
-`open-workspace --window ID --name NAME` appends a fresh copy of a saved layout to the specified window. The existing selection stays in place by default. Pass `--activate` to select the saved tab and pane within that window while preserving desktop focus. Missing SSH profiles cause the entire request to fail before any tabs are added.
+`open-workspace --window ID --name NAME` appends a fresh copy of a saved layout to the specified window. The existing selection stays in place by default. Pass `--activate` to select the saved tab and pane within that window while preserving desktop focus. Missing SSH profiles in the requested tabs cause the entire request to fail before any tabs are added.
 
-`open-workspace --new-window --name NAME` opens a fresh copy in a new window of the same process and selects its saved pane while preserving desktop focus. The reply arrives after the new window has registered with the control pipe. The window has the usual saved workspace identity and can be found by the workspace switcher. For direct pipe clients, send `{"verb":"open-workspace-window","name":"Fleet Ops"}`.
+`open-workspace --new-window --name NAME` opens a fresh copy in a new window of the same process and selects its saved pane while preserving desktop focus. The reply arrives after the new window has registered with the control pipe. By default the window has the usual saved workspace identity and can be found by the workspace switcher. For direct pipe clients, send `{"verb":"open-workspace-window","name":"Fleet Ops"}`.
+
+Both opens accept `--tab-index N` and `--skip-ssh-commands`, together or separately. The first restores just that saved tab and its focused pane. The second opens ordinary SSH shells in the saved directories after validating the selected SSH destinations. Local programs, shell initialization and approved login sync still run. Neither option changes the catalog. A new window opened with either option stays out of **Switch workspace**. The reply echoes `tab_index` when supplied and includes `skip_ssh_commands` when either option is used. Direct pipe example `{"verb":"open-workspace","window_id":2,"name":"Fleet Ops","tab_index":1,"skip_ssh_commands":true}`.
 
 The reply contains `name`, `window_id`, and `tabs` in saved order. Each tab contains its new `tab_id` and `panes` (new pane IDs in layout order). `workspace_active_pane` identifies the saved active pane's new ID, and `active` reports whether the new workspace selection took effect in that window.
 
@@ -304,6 +308,9 @@ The `layout` array starts at index 0. A node of kind `pane` contains a live pane
   "focused_pane": 42,
   "selected": true,
   "zoomed": false,
+  "layout_revision": 18,
+  "can_undo": true,
+  "can_redo": false,
   "layout": [
     {"kind":"split","axis":"columns","ratio":0.375,"first":1,"second":2},
     {"kind":"pane","pane":42},
@@ -313,6 +320,56 @@ The `layout` array starts at index 0. A node of kind `pane` contains a live pane
 ```
 
 Direct pipe clients can send `{"verb":"get-tab-layout","pane":42}`.
+
+Use `copy-tab-layout` to apply the proportions of another open split tab in the same window. Choose one pane in each tab. Both tabs need the same pane count. The destination must be selected, unzoomed and large enough to fit the split. The source can be hidden or zoomed. The window can remain in the background.
+
+```powershell
+$destination = (& $ctl --pid 12345 get-tab-layout --pane 42 | ConvertFrom-Json).result
+$source = (& $ctl --pid 12345 get-tab-layout --pane 51 | ConvertFrom-Json).result
+& $ctl --pid 12345 copy-tab-layout --pane 42 --layout-revision $destination.layout_revision --source-pane 51 --source-layout-revision $source.layout_revision
+```
+
+Direct pipe clients can send `{"verb":"copy-tab-layout","pane":42,"layout_revision":18,"source_pane":51,"source_layout_revision":23}`. The reply includes `window_id`, `pane`, `tab_id`, `layout_revision`, `changed`, `source_pane`, `source_tab_id` and `source_layout_revision`.
+
+The window checks both revisions together before copying the divider directions and ratios. If either changed, inspect both tabs again before retrying. The destination retains its own pane order and focus. The source keeps its layout and history. An identical split returns `changed: false` without an undo entry. Otherwise, one `undo-pane-layout` restores the destination.
+
+Use `apply-workspace-layout --pane ID --layout-revision N --name NAME --tab-index INDEX` to arrange the running panes like a saved tab. The saved tab index is required and starts at 0, just as in `get-workspace`. The live and saved tabs must both be splits with the same number of panes. The live tab must be selected, unzoomed and large enough to fit the saved divider proportions. Its window can stay in the background.
+
+```powershell
+$tab = (& $ctl --pid 12345 get-tab-layout --pane 42 | ConvertFrom-Json).result
+& $ctl --pid 12345 apply-workspace-layout --pane 42 --layout-revision $tab.layout_revision --name Desk --tab-index 1
+```
+
+Direct pipe clients can send `{"verb":"apply-workspace-layout","pane":42,"layout_revision":18,"name":"Desk","tab_index":1}`. The reply includes `pane`, `window_id`, `tab_id`, `name`, `tab_index`, `changed` and the resulting `layout_revision`.
+
+The revision guards the live tab. The command reads the named workspace from disk at request time. It copies only the split directions and ratios, filling the left or upper branch first in live pane order. It keeps the focused shell and never starts sessions, runs startup commands or edits the workspace. Applying an identical layout with a current revision returns `changed: false` and preserves undo and redo history. A successful change takes one undo step.
+
+Use `undo-pane-layout` or `redo-pane-layout` to step through the same 32 edits as **Pane layout → Arrange panes**. Both take the pane ID and the `layout_revision` from the tab you just inspected. For example, this restores the previous layout only if the tab still has the same revision.
+
+```powershell
+$tab = (& $ctl --pid 12345 get-tab-layout --pane 42 | ConvertFrom-Json).result
+if ($tab.can_undo) {
+    & $ctl --pid 12345 undo-pane-layout --pane 42 --layout-revision $tab.layout_revision
+}
+```
+
+Direct pipe clients can send `{"verb":"undo-pane-layout","pane":42,"layout_revision":18}` or use `"redo-pane-layout"` with the current revision. The reply gives `pane`, `window_id`, `tab_id`, `direction` and the new `layout_revision`. Treat revisions as opaque positive integers scoped to one running process. A stale revision fails without consuming another edit, even if the tree looks identical again. After a timeout, read the layout before deciding whether another edit is appropriate.
+
+`can_undo` and `can_redo` describe what fits right now. Both are false for hidden or zoomed tabs and while moving panes or waiting for measurements. The window can be in the background. Restoring a layout keeps focus and running sessions in place. Adding or removing a pane clears that tab’s history. Starting a different edit after undo clears redo.
+
+`arrange-panes --pane ID --layout grid|columns|rows|balance|main-left|main-top` arranges the selected split tab in the window that owns the pane. Any pane in that tab can be the target. The window can stay in the background and the command preserves the focused pane. The tab must be unzoomed, with every pane measured and enough space for at least one cell in each pane.
+
+Use `grid` to fill rows from left to right in pane order, `columns` for a single row, or `rows` for a vertical stack. With two panes, `grid` gives the same result as `columns`. Use `balance` to even out divider positions while preserving the split tree.
+
+Use `main-left` to give the pane named by `--pane` 60% of the width and stack the remaining panes on the right. Use `main-top` for 60% of the height and a row underneath. The remaining panes keep their relative order and share the space equally, subject to divider widths and rounding. A script can enlarge a monitoring pane while you keep typing in a different shell.
+
+```powershell
+& $ctl --pid 12345 arrange-panes --pane 42 --layout grid
+& $ctl --pid 12345 arrange-panes --pane 42 --layout main-left
+& $ctl --pid 12345 get-tab-layout --pane 42
+```
+
+Direct pipe clients can send `{"verb":"arrange-panes","pane":42,"layout":"grid"}`. The reply includes `pane`, `window_id`, `tab_id`, `layout`, `changed` and `layout_revision`. An already-applied layout returns `changed: false` and keeps the same revision. A successful edit updates the split tree immediately. Use `list` to read the terminal dimensions once the panes have been measured again.
 
 `resize-split --pane ID --target-pane ID --percent N` sets the divider where the two panes' paths first diverge. The branch containing `--pane` gets `N` percent of that split's usable width or height and the opposite branch gets the rest. Decimal percentages between 0 and 100 are accepted when both branches have room for at least one cell per pane. Child divider weights stay in place.
 
@@ -549,6 +606,12 @@ The [static Explorer verbs](https://learn.microsoft.com/en-us/windows/win32/shel
 
 `command-reference QUERY` reads the bundled or cached catalog and private pages without connecting to a w11term instance. Exact lookup prefers the selected platform and falls back to Common. The default platform is Windows. Pass `--search` to match partial command names or task descriptions.
 
+For a local example, try `w11term-cli command-reference Get-Process --format text`. The Windows pages include examples for process memory, service status and recent event logs. The JSON `source` is `built-in` for a w11term supplement, `tldr` for a catalog page or `private` for a local override.
+
+To discuss an example, open **Command reference → Edit example → Ask…**. This prepares a separate analysis with the platform label and a copy of your single line. The model instructions identify an unexecuted example and ask about options, substitutions and side effects. The analysis has no link to the terminal. The page title, other examples, shell text and connection details stay out of this draft. Review and approve the request separately. Redacting or editing the analysis leaves the original example unchanged.
+
+When **Command reference** is beside an analysis, **Attach example** adds a copy to your first terminal question or a follow-up. Your question and terminal text stay editable separately. A blank follow-up offers **Compare example**. Attaching or removing the example requires another review. If the question already has an attachment, remove it first.
+
 `--format text` shows the manual and its examples, or a short list for a search. The default JSON includes `schema_version`, `query`, `preferred_platform`, `catalog_status`, and `matches`. Each match includes the command name, title, platform, source, description, documentation URL when present, related commands, and examples. A missing exact manual exits with code 1. A search without matches returns an empty array.
 
 ```powershell
@@ -660,6 +723,17 @@ Each peer's `initial_algorithms` reports `key_exchange`, `host_key`, `cipher`, a
 Each peer's `authentication` reports the completed user authentication. The `method` is `none`, `password`, `keyboard-interactive`, or `public-key`. With `public-key`, `source` is `file` or `agent`, and `key_fingerprint` identifies the accepted user key. An OpenSSH user certificate adds `certificate_authority_fingerprint`. The optional `additional_methods` array lists successful password or keyboard-interactive steps in order. These fields describe the authenticated transport and are shared by all panes that use it.
 
 While the pane has an active SSH transport, `inspect` reports `ssh_transport` with its numeric `id` and a sorted `pane_ids` list, including the inspected pane. Match it to `ssh_transport_id` in `list` to find other panes on the same authenticated connection across the process's windows. Independent logins have different IDs, even for the same profile. A fresh transport gets a new ID. These fields are omitted when the pane has no active SSH transport.
+
+For a connected SSH pane, `inspect` also reports `ssh_setup` for this pane’s current login. The snapshot uses local observations and sends nothing to the host. For example, this login updated the dotfiles, found the tool bundle current and skipped the managed PATH change.
+
+```json
+{"connection_generation":7,"dotfiles":{"status":"updated"},"tools":{"status":"current","path":"skipped"},"shell_markers":"command"}
+```
+
+- `connection_generation` matches the enclosing inspection. A reconnect starts a new set of results. Disconnected, local and replay panes omit `ssh_setup`.
+- `dotfiles.status` and `tools.status` describe login sync. Each can be `updated`, `current`, `held` (paused by a manual change), `skipped`, `unconfirmed` or `not-run` (an alternate startup path). An absent section means this login recorded no result for that bundle. Later manual installations do not change these outcomes.
+- `tools.path` reports `updated`, `current` or `skipped` when a managed PATH outcome was recorded. Inspect omits bundle names, file paths and diagnostic text from `ssh_setup`. For failure details, check the matching generation of the `dotfiles-sync` or `tool-bundle-sync` event.
+- `shell_markers` reports the strongest evidence since the shell’s last reset. Values are `absent`, `reset`, `regex-only`, `partial`, `prompt` and `command`. A prompt regex alone does not enable command history. `command` means the shell marked the start of command output. Use `wait-command` to verify completion. Panes without shell tracking omit this field.
 
 `mouse` contains the booleans `click`, `drag` and `motion`, and an `encoding` of `x10`, `utf8`, `sgr` or `sgr-pixels`. `keyboard.encoding` is `xterm`, `csi-u`, `win32` or `kitty`. `keyboard.flags` is the numeric kitty keyboard protocol bitmask, or zero for other encodings.
 
@@ -1692,7 +1766,7 @@ With **Notify for long commands** on, the same event also includes integer
 `duration_ms` for commands that ran for at least 10 seconds. If the one-shot
 watch is also armed, that completion produces a single event.
 
-A one-shot **Panes → Output notifications** watch adds `pane-output` with
+A one-shot **Panes → Notifications → Output notifications** watch adds `pane-output` with
 `{"connection":1}` on the next nonempty chunk, or `pane-quiet` with
 `{"connection":1,"seconds":10}` after the selected interval without terminal
 bytes. The connection number identifies the source generation. Neither event
@@ -2335,7 +2409,7 @@ Scripts use `sftp --pane ID export-dotfile-bundle SHA256 LOCAL.json --shell bash
 
 ### Sync dotfiles on SSH connect
 
-In **Settings → Edit profile → SSH dotfiles**, choose **Create dotfiles bundle** and fill in the fragments you want to manage. Use the shared environment for Bash and Zsh and the separate Fish environment and startup fields for Fish. **Save dotfiles bundle** writes a new local file and selects it in the profile. To change an existing bundle, select it and choose **Revise selected dotfiles bundle**. Save the revision to a new file. Profiles that use the original file continue to use it until you approve and save the revision for those profiles.
+In **Settings → Edit profile → SSH dotfiles**, choose **Create…** under **Dotfiles bundle** and fill in the fragments you want to manage. Use the shared environment for Bash and Zsh and the separate Fish environment and startup fields for Fish. **Save dotfiles bundle** writes a new local file and selects it in the profile. To change an existing bundle, select it and choose **Revise…**. Save the revision to a new file. Profiles that use the original file continue to use it until you approve and save the revision for those profiles. The two icons on the right open **Roll out to saved profiles** and **Review rollout receipt**. In a narrow editor, hover over each icon for its label.
 
 In either editor, **Import shell fragment** appends a local UTF-8 file to the section you choose, including extensionless files such as `.profile`, `.bashrc`, and `.zshrc`. It accepts a UTF-8 BOM and converts CRLF to LF. Review or edit the combined text before saving. Each combined fragment can be up to 16 KiB.
 
@@ -2369,9 +2443,39 @@ $comparison.result.shells
 
 From the full text preview of an SSH file, **Use in dotfiles editor** brings a snapshot into the connected profile's draft. It opens a new bundle draft if there is no editor open for that profile. Choose the first and last lines and use **Append SSH lines** to select the destination fragment. Select lines outside existing w11term startup blocks. Saving creates a local bundle. Using the bundle on login still requires profile approval and saving.
 
-Open **Settings → Edit profile → SSH dotfiles**. Choose the bundle and shell, then enter the account's SFTP home and verified SHA256 host-key fingerprint. The dotfiles fingerprint field can stay blank when the profile already has that fingerprint pinned. Review the displayed account and host, select **Approve dotfiles sync**, then save the profile. To stop syncing on future connects, select **Disable dotfiles sync** and save. Use the manual `switch-dotfiles` command to select `disabled` on the server as well.
+For just command history and directory tracking, open **Settings → Edit profile → SSH dotfiles**. With no bundle selected or approved, select your shell and choose **Set up Bash integration**, **Set up Zsh integration** or **Set up Fish integration**. The button creates a local JSON file under `shell-integration` beside the profiles file. It reuses an identical file, refuses a changed file, and selects **Pin approved dotfile version**. The draft can use a matching SSH connection to fill missing account details. Review the proposed script with **Preview locally**. Creating the preset changes only the local draft and bundle file.
 
-Use **Preview dotfile changes** to see the selected shell’s proposed digest and line changes. The preview compares with that shell’s currently approved local bundle when available. For a pinned approval, the old file must still match its pin. If the original cannot be verified, the preview shows the proposed fragments. Once you preview a bundle, approval checks that the selected shell still matches the previewed digest, even if you leave the pin checkbox clear.
+**Review on SSH…** and **Apply reviewed dotfiles** preserve verified managed settings with a built-in starter, including in the full profile editor. Login sync always uploads the selected local bundle. If you approve the starter alone, **Replace settings on login** confirms that the local script will replace the managed environment and prompt for the displayed account once you save the profile and reconnect. To keep your managed settings, choose **Cancel replacement**, review and apply the integration on SSH, then choose **Save installed bundle…** when offered.
+
+You can also start from **Command history → Review script…** on a direct writable SSH login with no dotfile sync. Choose the shell, then **Review Bash startup files…**, **Review Zsh startup files…**, or **Review Fish startup files…**. This uses a separate one-time draft even on a saved login. Reviewing the script this way leaves the clipboard and the current shell alone. If sync is enabled, edit the profile’s bundle instead.
+
+In **SSH setup** on an unsaved connection, choose a shell and select its **Review integration** action. For example, **Review Bash integration…** prepares the local bundle, fills the verified key and SFTP home and opens the startup plan on this login. Choosing a shell alone leaves the disk and server unchanged. To use your own bundle, browse for it first.
+
+With no bundle selected, **Check login shell** suggests the account’s default Bash, Zsh or Fish in either SSH setup or the full profile editor. It appears only with a matching live, writable SSH login. A previous connection test alone cannot run the check. It uses one separate SSH exec channel with a four-second limit and no terminal input. The command asks Linux for the login shell associated with the current user ID. Only a supported shell name or an unsupported result comes back. This can differ from a shell you started by hand. If the host denies exec, lacks `getent` or returns unexpected text, choose the shell manually. Changing the selection cancels any pending suggestion. The check performs no installation or SFTP review.
+
+If an active w11term version already exists for that shell, the built-in action verifies its fragments, keeps the environment and adds or updates just the shell integration block in the prompt. Review shows the resulting version. The local starter file contains only the built-in script. Apply checks both the starter and the remote version again. The shortcut stops if updates are paused, disabled or awaiting sync, if the active files fail verification, or if the hook block is ambiguous or too large. Check **Dotfile versions** or revise the source bundle in the full profile editor.
+
+After **Apply reviewed dotfiles**, **Save installed bundle…** appears when the installed version contains more than the starter. Choose a new Windows JSON file before opening a fresh shell or leaving the review. w11term reads the exact installed version again over SFTP, verifies its contents and refuses to overwrite an existing file. The managed environment and prompt may include secrets in plain text. Choose a private location. Cancelling leaves the starter selected.
+
+The new file is selected and pinned in the current draft. To use it at login, choose **Back to profile**. In compact SSH setup, choose **Show full profile**. Review the file and approve sync separately before saving the profile. Saving the bundle alone leaves sync off.
+
+If another drawer hides a dotfile or tool installation in progress, return to the original setup or profile tab and choose **Resume SSH review**. This brings the same review back so you can see progress or read the result. It does not repeat the installation.
+
+Selecting a manifest manually or using profile sync installs a complete bundle. If another profile already syncs this account, add the same setup to its bundle before reconnecting to keep the change.
+
+For a one-time installation, choose **Review on SSH…** beside the local preview. Choose the bundle and shell first. If the draft matches a verified SSH login, review can fill the missing server key and SFTP home for you. A different key or home blocks the installation. Editing the bundle while the home lookup runs cancels the pending review. The side panel checks the actual startup files on that login over SFTP. You can correct a field and choose **Review on SSH…** again without closing the panel. Changing only a startup directory keeps a checked version pin on the same bundle and shell. Check the account, home and changes, then choose **Apply reviewed dotfiles** to install them for new shells. **Back to profile** closes the review and keeps your edits. Applying sends no terminal input, leaves the running shell alone and does not save or enable profile sync. If an older bundle is already approved for login, update or disable that approval before reconnecting if you want to keep the one-time change.
+
+After a successful Apply, choose **Open fresh SSH shell** to try a new tab on the reviewed login. This requests the account’s default shell and leaves the original pane and unsaved editor open. The tab has no saved profile, automatic reconnect, bundle sync, startup directory override or new profile forwards. If the SSH server refuses another shell, w11term does not fall back to a new login. The server selects the shell and which startup files it reads. Run `echo marker-test` in the new tab to check command history.
+
+After a built-in shell setup, the fresh pane checks its own marker stream. A prompt or a command start alone cannot confirm history. Once a command with a recorded start and readable command text completes, choose **View history**. This reuses any existing history tab for the pane, preserving its search. The check hides in the alternate screen and during scrollback. It does not follow a new login or run a test command for you.
+
+With the **Dotfiles bundle** field empty, **Reuse…** lists saved SSH profiles that use this shell. Pick a profile to select its local file. The editor keeps the destination profile’s home, key, and startup directories. It checks any saved version against the selected fragments and defaults to pinning the reviewed content. The two profiles share a file, and each needs its own approval.
+
+For a custom setup, choose your own bundle and shell in **SSH dotfiles**. When both the key and home are missing, the account lookup appears beside **Approve dotfiles sync**. Fill those fields first, then approve separately. If the account is disconnected and **Remote SFTP home** is blank, choose **Verify SSH account and home** to sign in once and fill the verified host key and home directory. This asks SFTP to resolve its starting directory. It opens no shell and changes no remote files. If you already entered a home and the key is missing, **Verify SSH host key** signs in to fill just the key. It leaves your path unchanged and skips SFTP. If SFTP is unavailable, the verified key is still available and you can enter the home manually. With a matching SSH session in this window, **Use connected SSH account** uses the authenticated server key and asks SFTP for the home directory. It fills empty fields without approving or saving. When the home is already set or only **Test connection** has verified the server, **Use verified host key** fills just the key. To enter it manually, use the destination **Host key** from **More → Terminal → Terminal inspector**. Put that SHA256 value in **Dotfiles host-key fingerprint** below **Remote SFTP home**. This binds startup file changes to the intended server and account. The dotfiles fingerprint field can stay blank when the profile already has that fingerprint pinned. Review the displayed account and host, select **Approve dotfiles sync**, then save the profile. To stop syncing on future connects, select **Disable sync** and save. Use the manual `switch-dotfiles` command to select `disabled` on the server as well.
+
+Setting up both dotfiles and tools on a disconnected profile only requires one account check. In the second section, choose **Reuse verified SSH account** or **Reuse verified SSH account for tools** to fill the blank fields from that check. The result stays in the open draft until you change the connection or run another test. Each bundle still needs its own approval. A regular **Test connection** verifies the SSH login without requesting an SFTP home.
+
+Use **Preview locally** to see the selected shell’s proposed digest and line changes. The preview compares with that shell’s currently approved local bundle when available. For a pinned approval, the old file must still match its pin. If the original cannot be verified, the preview shows the proposed fragments. Once you preview a bundle, approval checks that the selected shell still matches the previewed digest, even if you leave the pin checkbox clear.
 
 Use `audit-dotfiles-profiles` to check all saved SSH profiles offline. It uses the normal profile catalog and resolves bundle paths beside that catalog. Use `--profiles PATH` for a different catalog or `--profile NAME` for one saved SSH profile. Entries in `result.profiles` report `matches-pin`, `pin-mismatch`, `follows-file`, `bundle-error`, `invalid-settings`, `disabled`, or `not-run`. The last status covers durable and RustMUSH profiles, which use their own shell startup. The report checks local files and configuration. The authenticated account, remote home, and startup hooks are checked on the SSH connection.
 
@@ -2447,11 +2551,13 @@ A reviewed manual switch holds the chosen bundle on later logins, including when
 
 ### Download a pinned SSH tool bundle
 
-In **Settings → Edit profile → SSH tools**, select a preset or pick individual utilities under **Custom tools**. Choose **Use selected tools** for a custom set. The download runs in the background and selects the prepared manifest when it finishes. Review the host and account, approve sync, and save the profile. Each selection and preset revision has its own local manifest, so earlier approvals keep their pins until you select and approve a new version.
+In **Settings → Edit profile → SSH tools**, select a preset or pick individual utilities under **Custom tools**. Choose **Download** to prepare Linux builds for both x86-64 and ARM64 on Windows. The arrow beside **Download** lets you choose a single architecture instead. The download runs in the background and selects the prepared manifest when it finishes. Choose **Review on SSH…** to install once, or review locally, approve sync and save the profile. Each selection and preset revision has its own local manifest, so earlier approvals keep their pins until you select and approve a new version.
 
-Choose **Create bundle from local tools** to build a manifest from raw Linux executables on Windows. Give the bundle and each command a name, then pick the local executable. You can add an x86-64 and an ARM64 build under the same command name. w11term detects the architecture and computes the SHA-256 pin. The launcher directory defaults to `.local/bin` under the remote home. Save to a new manifest file, then review and approve it in the profile. Keep the source executables at their saved locations so installation can verify the pins.
+If you don’t know which build a server needs, open the arrow and choose **Select manifest only**. This selects the full manifest on Windows without downloading any tools. With a matching SSH tab connected, choose **Review on SSH…** and inspect the proposed builds before choosing **Download missing Linux builds**. Each option uses the same manifest and checks its original bytes in local and connected reviews. Review and download never approve login sync.
 
-Choose **Revise selected tool bundle** to load the current manifest. Add or remove a build, or use **Replace** to pin a new local executable of the same architecture in the same fallback position. A revision keeps the other entries and their existing pins and download sources. **Save bundle revision** writes a separate manifest. Review and approve it, then save the profile to use the revision on connect.
+Below the manifest, choose **Create…** to build a manifest from raw Linux executables on Windows. Give the bundle and each command a name, then pick the local executable. You can add an x86-64 and an ARM64 build under the same command name. w11term detects the architecture and computes the SHA-256 pin. The launcher directory defaults to `.local/bin` under the remote home. Save to a new manifest file, then review and approve it in the profile. Keep the source executables at their saved locations so installation can verify the pins.
+
+Choose **Revise…** to load the current manifest. When the editor is narrow, the Browse, Create and Revise buttons show icons with tooltips. Add or remove a build, or use **Replace** to pin a new local executable of the same architecture in the same fallback position. A revision keeps the other entries and their existing pins and download sources. **Save bundle revision** writes a separate manifest. Review and approve it, then save the profile to use the revision on connect.
 
 **Linux essentials** includes `rg`, `jq`, `dust`, and `hyperfine`. **Linux admin tools** adds `bandwhich`, `diskwatch`, `mdd` (mddog), `ncdu`, and `netwatch`. The presets and custom selections share the `linux-essentials` bundle name and `.local/bin` launchers for updates and rollback. Profiles that connect to the same account update the same active set. Omitted launchers become dormant and can be restored by rollback. Linux `x86_64` and `aarch64` are supported. Omit `--architecture` to fetch both. Use manual preview and apply for a first transfer that needs more than the login sync deadline.
 
@@ -2504,9 +2610,15 @@ Use a downloaded bundle or keep the Linux executables on Windows and point a ver
 
 The preview uses the pane's verified SSH connection. A read-only SSH exec probe identifies Linux, architecture, home, and the exec environment's `PATH`. The preview checks the same home over SFTP, verifies local file hashes and ELF headers, and selects the first verified self-contained build for each command. For dynamic builds it reports the interpreter, linked libraries, and glibc requirements it could read, including a missing loader or insufficient glibc when detectable. The report shows planned destinations, directory and launcher conflicts, and executable files found earlier in the probed `PATH`. Interactive shell startup files can change that search order.
 
+A build reports `download_needed: true` when it matches this host and its cached executable is missing or differs from its SHA-256 pin. The flag is absent for a local path, a different architecture, an unreadable file or a verified executable that cannot run on this host.
+
 ### Install or roll back a reviewed SSH tool bundle
 
 From a connected SSH pane, open **More → Command reference → Install SSH tools**. Choose a Windows manifest or use the bundle from the pane's profile. Select **Review bundle** to see the resolved home, architecture, launcher paths, PATH status, and any blocking conflicts. **Install reviewed bundle** applies that review on the same connection. The installation runs alongside the SSH shell and uses the manual SFTP deadline.
+
+If a download can resolve every missing command, check the listed URLs, archive members and hashes, then choose **Download missing Linux builds**. This also works from **Review on SSH…** in the profile editor. w11term fetches only the first eligible build per missing command for this server’s architecture. It verifies the Windows cache and reviews the full bundle again on the same SSH connection. Editing the manifest invalidates the review. Downloading leaves remote files and profile settings alone. Confirm installation separately once the new review is ready.
+
+The progress line shows the current command, architecture and build number, including checks of cached files. **Cancel tool download** stops preparation or dismisses a pending SSH recheck. A late reply cannot authorize installation. Already verified files remain in the Windows cache for the next review. Leaving the installer also cancels a pending download.
 
 To repair an installed release, select the Windows manifest with the same bundle and executable pins. **Review bundle** identifies missing, changed, and non-executable files. **Repair from reviewed bundle** restores the verified Windows builds. Repairing the active release keeps its update policy. Repairing a retained release also activates it. A missing or invalid release manifest and unexpected file types block repair. Replacing an existing file requires OpenSSH atomic rename. Run a fresh review to continue after an interrupted repair.
 
@@ -2542,7 +2654,7 @@ $addition = (& $ctl --pid 12345 sftp --pane $pane preview-tool-bundle-add '.\Ext
 
 Direct pipe clients use `"op":"add-to-tool-bundle"` with a `bundle` object and include the returned `review` to apply the addition on the same SFTP connection.
 
-For a retained version, w11term can calculate the hashes on the verified SSH host using `head` and `sha256sum`. It checks the manifest and file metadata through SFTP and falls back to hashing the bytes over SFTP when the remote checksum command is unavailable.
+w11term keeps up to 32 SFTP writes in flight while uploading a tool. Before publishing a staged version or activating a retained one, it checks the manifest and file metadata through SFTP and verifies each executable against its approved SHA-256. It can calculate those hashes on the verified SSH host with `head` and `sha256sum`. When that command is unavailable or returns an unusable report, w11term reads the files over SFTP to calculate the hashes. A mismatched executable blocks activation.
 
 ```powershell
 $restore = (& $ctl --pid 12345 sftp --pane $pane preview-tool-bundle-rollback my-tools $previousSha256 | ConvertFrom-Json).result.sftp
@@ -2559,7 +2671,23 @@ For scripts, use `preview-tool-bundle-prune NAME SHA256` followed by `prune-tool
 
 ### Sync a tool bundle on SSH connect
 
-Open **Settings → Edit profile → SSH tools**. Browse for the bundle manifest and enter the remote SFTP home and verified SHA256 host-key fingerprint. A pinned profile fingerprint also works. Select **Manage Bash PATH**, **Manage Zsh PATH**, or **Manage Fish PATH** to append the launcher directory after the shell's existing PATH entries. Then select **Review tool bundle**, confirm the account and launcher directory, choose **Approve tool sync**, and save.
+Open **Settings → Edit profile → SSH tools**. Choose the manifest. If the editor offers an account lookup beside **Review locally**, use it first or enter the missing fields. Local review never signs in for you. With this account connected in the same window, **Use connected SSH account for tools** fills the server key and asks SFTP for the home directory. When disconnected, choose **Verify SSH account and home for tools** to sign in and read the SFTP home without launching a shell. A successful **Test connection** also lets you choose **Use verified host key for tools** and enter the home manually. A pinned profile fingerprint still works. Check the destination before review. Filling these fields does not install tools or approve changes. Select **Manage Bash PATH**, **Manage Zsh PATH**, or **Manage Fish PATH** to append the launcher directory after the shell's existing PATH entries. Then select **Review locally**, confirm the account and launcher directory, choose **Approve tool sync**, and save.
+
+With the manifest field empty, **Reuse…** lists tool bundles from other saved SSH profiles. The editor checks the saved tool bundle name, launcher directory and any pinned manifest hash in local and SSH reviews. A change as small as one extra space can invalidate a manifest pin. The new profile defaults to pinning the reviewed file and retains its own SSH account, home and PATH settings.
+
+From a writable direct SSH pane you can also choose **Set up SSH tools…** or **Set up SSH dotfiles…** in the command palette. These shortcuts reuse the selected pane’s connection. Finish existing profile edits before using a shortcut. On an unsaved login, **SSH setup** opens just the selected section using the authenticated route. The read-only **Verified SSH host key** comes from this login. You can select the fingerprint to copy it. Review checks the SFTP home automatically. **Show full profile** restores both editable fields with any values collected during review. The one-time draft omits forwarding, sync approvals and startup commands. Check the proposed changes before installing once. Finish the review before choosing **Close setup** or **Show full profile**. The full editor retains the account and your selected bundle and lets you name the profile and approve future sync. If the original session reconnects, return to the pane and open setup again.
+
+For tools on an unsaved login, choose a preset and select **Review on SSH…**. This creates or reuses a pinned Windows manifest and checks the connected Linux host. **Download missing Linux builds** fetches the missing builds for that architecture. Check the refreshed plan before choosing **Install reviewed bundle**. The menu beside **Review on SSH…** also lets you select the manifest alone or download builds for one or both architectures. To use a custom manifest, choose its file first. Clear the path to see the presets again.
+
+For a connected review, choose **Review on SSH…** with the matching writable SSH tab open. This fills missing account fields from the verified login, probes Linux on a separate channel, and checks the SFTP home. Check the architecture, executable hashes, launcher paths and conflicts. If the plan is ready, the full editor also enables **Approve tool sync** for that manifest. Choose **Back to profile**, check the sync and PATH settings, approve and save. A missing build or a conflict keeps the connected review from enabling approval. After editing the manifest or destination, review it again.
+
+For a one-time installation, **Install reviewed bundle** can replace the active release. It leaves the profile and startup files alone. An existing login sync policy can restore a different release later. **Back to profile** returns to your edits.
+
+After installation, **Manage PATH for new shells** starts with the draft’s shell and startup directory, or Bash if PATH setup was manual. Confirm that the shell actually uses that directory. Choose **Review PATH setup** to see the startup files for this installed release. Only **Apply reviewed PATH setup** writes those changes. You can also review removal of the managed blocks. Both actions leave profile sync settings unchanged. Changes take effect in new shells.
+
+Choose **Open fresh SSH shell** in the installer to try the tools in a new tab. If you reviewed PATH, choose **Back to tool installer** first. This requests the account’s default shell on the same authenticated connection. The profile editor and original shell stay open. w11term sends no test command and does not rerun profile setup. Choose a startup file that your default shell reads.
+
+If the manifest changes, review it again. Changing an approved name, launcher directory or pinned file requires local review and new approval. Switching SSH connections or editing the destination also requires a new SSH review.
 
 The review lists the commands and their available architectures. Expand a command to see each build's local path or download URL, executable SHA-256, and archive member and SHA-256 when applicable.
 
@@ -2659,7 +2787,7 @@ On an ordinary SSH connect or reconnect, w11term checks the verified endpoint an
 
 When the login PATH update is skipped, **Review PATH repair** checks the approved startup files over the current SSH connection. The review shows each file and the current and proposed text for any managed block it would replace. **Apply reviewed PATH repair** validates the review and writes the changes for new shells. Replacement requires one complete marker pair and preserves the text around it. Duplicate or incomplete marker pairs require manual correction.
 
-A manual rollback, addition, or removal pauses automatic bundle updates. To hold the current release, select it in **Bundle versions**, choose **Review update pause**, and then **Pause automatic updates**. The same release stays installed and future SSH logins skip sync for that bundle on the account. To re-enable sync, select the active release marked **Updates paused**, choose **Review update resumption**, and then **Resume automatic updates**. Approved profiles can sync the bundle on their next SSH connection. Use the manual installation flow to apply a specific bundle immediately. **Disable tool sync** stops automatic updates from that profile.
+A manual rollback, addition, or removal pauses automatic bundle updates. To hold the current release, select it in **Bundle versions**, choose **Review update pause**, and then **Pause automatic updates**. The same release stays installed and future SSH logins skip sync for that bundle on the account. To re-enable sync, select the active release marked **Updates paused**, choose **Review update resumption**, and then **Resume automatic updates**. Approved profiles can sync the bundle on their next SSH connection. Installing a different release manually or repairing the current one preserves the pause. This applies to the profile editor, Command reference and CLI. **Disable tool sync** stops automatic updates from that profile.
 
 For scripts, use `preview-tool-bundle-pause NAME SHA256` followed by `pause-tool-bundle-updates NAME SHA256 --review TOKEN`. The pause review applies to the reviewed active release and reports `automatic_sync_paused`. The corresponding resume commands are `preview-tool-bundle-resume` and `resume-tool-bundle-updates`.
 
@@ -2672,7 +2800,29 @@ $resume = (& $ctl --pid 12345 sftp --pane $pane preview-tool-bundle-resume my-to
 
 Open **More → SSH Health** or find **SSH Health** in the command palette while using a connected Linux SSH pane. The sidebar shows the verified endpoint, load averages, and uptime. Expand **CPU** for per-logical-CPU utilization, **Memory** for usage and swap, and **Disk** for the SSH session's mountpoints. CPU utilization appears after two readings. Local filesystem capacity appears when the host can report it.
 
+Select a single numeric PID in a Linux SSH terminal and choose **Find selected PID in SSH Health** in the command palette. The **Processes** view filters the current sample to that exact number. Clear the filter to see other processes. A number can be reused after a process exits, so check the row before choosing **Inspect**. The lookup sends no terminal input and starts no trace.
+
+To see what a supervisor started, select its numeric PID in the terminal and choose **Find children of selected PID in SSH Health**. You can also enter `ppid:42` in **Processes** to show the direct children of PID 42. Add words such as `ppid:42 worker` to narrow the results by name. The tree keeps ancestors visible for context and restores collapsed branches when you clear the filter. If a sample omits parent information, the filter shows the available coverage. Only a reported parent of zero matches `ppid:0`.
+
+In **Services**, type `unit:worker@blue.service` to match a complete systemd unit name. In **Containers**, use `name:web` for an exact Docker name or `id:a1b2` for a full ID or prefix. Names are case-sensitive. An ID prefix shows every match. Combine these filters with ordinary search words, such as `name:web running`. Filtering runs locally on the current list and stays in effect when you refresh it.
+
+If you use **Back** and reopen **Services** on the same SSH connection, Health fetches a fresh list and reapplies your search, status filter and sort order. Closing Health, changing panes or reconnecting resets these choices. Searches in the journal and in Containers stay separate.
+
+The following Docker filters work in **Containers**, including project and service views, and in live usage snapshots and recordings. Combine terms with spaces to require all of them. Type the field names in lowercase.
+
+| Search | Matches |
+| --- | --- |
+| `state:running` | The exact lifecycle state, independent of the image or container name |
+| `health:healthy` | Containers reporting healthy. Other values are `unhealthy`, `starting` and `none` (no health status shown) |
+| `attention:true` | Dead, restarting or unhealthy containers. Use `attention:false` for the rest |
+| `name:web id:A1B2` | The exact name and a case-insensitive hexadecimal ID prefix |
+| `state:running health:unhealthy nginx` | Running containers reporting unhealthy whose inventory text contains nginx |
+
+You can also select a service instance such as `worker@blue.service` or a 12- or 64-digit hexadecimal Docker ID on one visible terminal row. Choose **Find selected service in SSH Health** or **Find selected container in SSH Health** in the command palette. This opens the matching list with an editable filter. Service lookup includes stopped units and keeps your sort order. The selected text stays local. Opening logs, inspecting a row, and changing service state are separate actions.
+
 Select any row under **Top CPU processes** or **Top memory processes** to see that live process’s executable, owner, working directory and arguments. The row stays bound to the SSH pane, connection, PID and process start time. A refresh can change the order without changing the target. **Back to Health** restores the expanded charts. Opening the same inspector from **Processes** still returns to the filtered list.
+
+Use **Refresh process details** in the Health toolbar to take a new reading or retry a failed lookup. Health checks the original connection, PID and process start time on each read. If that PID now belongs to another process, return to the list to inspect it. Refresh keeps the same Back destination.
 
 From process details, **Open process service journal** checks the process start time while resolving its owning systemd system service and opens that unit’s journal. **Back to process details** restores the inspector, including after a failed lookup. If you arrived through **Inspect main process** in a service, return to that service to see its journal.
 
@@ -2681,6 +2831,8 @@ Health refreshes every five seconds on a separate channel of the pane's existing
 Expanding **CPU** or **Memory** also collects process details. Each ranking shows up to ten processes visible to the SSH account. CPU ranks activity between consecutive samples, where 100% is one logical CPU. Memory ranks reported resident memory, which can include pages shared by several processes. Closing both sections stops process collection. A limited scan labels its ranking as partial.
 
 In **Disk**, select a mount to scan its allocated space and rank the immediate directories by size. Select a directory to drill down one level, use **Up** to return to its parent, or choose **Mounts** to switch filesystems. Scans use Bash, GNU coreutils, and `findmnt` on the host. They use the SSH account's read access, stay on the selected filesystem, and run only on request. **Stop disk scan** cancels the request. When a time, output, or access limit interrupts the scan, completed directory results remain visible with a **Partial disk scan** label.
+
+After a complete or partial scan in **Disk** or **Disk I/O**, choose the folder icon **Open scanned directory in Files** to browse it over SFTP. Close Files to return to the same scan and continue navigating. This action is available when Files can use the exact remote path on the same SSH connection.
 
 ### Open SSH diagnostics
 
@@ -2716,6 +2868,8 @@ Use `w11term.exe` to launch directly into the corresponding offline viewer. Path
 ```powershell
 .\w11term.exe --open-cpu-profile '.\worker profile.folded'
 .\w11term.exe --open-triage-report '.\linux-triage.json'
+.\w11term.exe --open-triage-report '.\linux-triage.json' --check pidstat --line 161
+.\w11term.exe --open-triage-report '.\linux-triage.json' --check dmesg --stream stderr --line 1
 .\w11term.exe --open-health-snapshot '.\ssh-health.json'
 .\w11term.exe --open-packet-capture '.\capture.pcapng'
 .\w11term.exe --open-syscall-trace '.\run.321' --open-syscall-trace '.\run.322'
@@ -2786,7 +2940,13 @@ The versioned `w11term-ssh-process-memory-history-check` JSON includes the readi
 
 In a process memory history comparison, expand **Memory budgets** to enter peak and ending limits in bytes. Leave **Minimum peak samples per recording** blank to require every scheduled sample. Swapping Before and After recalculates the results with the same limits. Each reopened comparison starts with empty fields. **Save memory budget report…** writes the same JSON for passed, exceeded, and inconclusive results.
 
-In a process memory recording or comparison, **Journal around memory peak…** opens a five-minute system or kernel journal window centered on the recorded RSS, PSS, or private swap peak. A comparison lists the matching Before and After peaks separately. The menu requires an active SSH pane with the recorded host, account, and port. **Back to memory history** returns to the same recording or comparison.
+To compare two readings in a completed or saved recording, choose **Use memory sample as baseline**, select a different measured reading, then choose **Compare memory samples**. The pinned reading is Before, even if it happened later. Gaps cannot be compared. The comparison labels show the scheduled slot number and offset. Swap, filter, or save the displayed pair as a process memory comparison archive. **Back to memory samples** restores the original pin and selection.
+
+With an active SSH pane matching the recording’s host, account and port, **Journal between memory samples…** opens the system, kernel or service journal for the two observation times. The query includes both boundary seconds. It follows the recording order even if you reverse the comparison. The option stays hidden if the clock went backward between those samples, the range exceeds five minutes, or the reports were opened separately. **Back to memory history** returns to the comparison.
+
+In a process memory recording or comparison, **Journal around memory peak…** opens a five-minute system, kernel or service journal window centered on the recorded RSS, PSS, or private swap peak. A comparison lists the matching Before and After peaks separately. The menu requires an active SSH pane with the recorded host, account, and port. **Back to memory history** returns to the same recording or comparison.
+
+**Service journal** finds units in the newest 2,048 entries in the selected interval, including services that have since disappeared. Choose **Current services** to browse installed and loaded units while keeping the same time range.
 
 Add `--compare-with AFTER` to either command to compare two reports with `REPORT` as Before. A successful control reply includes `comparison: true`. Process bytes can be compared across different recorded identities. A cgroup delta requires the same recorded endpoint and the same cgroup or parent path. Unavailable readings and unlimited settings keep their own labels. Local memory events and reclaim counts remain cumulative totals.
 
@@ -2829,6 +2989,10 @@ In an existing window, use `w11term-cli open-diagnostic --window ID --kind healt
 For a Linux triage comparison bundle, use `open-diagnostic --window ID --kind triage-comparison-bundle --file PATH` or launch `w11term --open-triage-comparison PATH`. The control reply reports `comparison: true`.
 
 #### List and inspect systemd timers
+
+Select a timer instance such as `backup.timer` on a single row of a Linux SSH terminal and choose **Find selected timer in SSH Health** in the command palette. The timer list opens with an editable `unit:backup.timer` filter. The name stays on the client. The lookup reads the inventory without inspecting or running the timer.
+
+Use `unit:` for an exact, case-sensitive timer name. Other words match the name, activated units or file state without regard to case. Combine them to narrow the list, for example `unit:backup.timer disabled`. Clear the filter to see all available timers.
 
 Use `w11term-cli ssh-health-timers --pane ID` to read the loaded schedule and installed timer files on a connected Linux pane. Add `--loaded-only` for just the schedule. The reply includes the pane, verified SSH `endpoint`, `connection_generation`, and `timers`. Each timer provides its `unit`, `listed_in_schedule`, `inspectable`, `unit_file_state`, `next`, `last`, and configured `activates` when reported by the manager. `installed_complete` is true for a complete installed listing, false if only the loaded list could be retrieved, and null when you requested just the loaded list.
 
@@ -3304,7 +3468,7 @@ Use `ssh-docker-usage-snapshot` with an already connected SSH pane. The command 
 w11term-cli --pid 12345 ssh-docker-usage-snapshot --pane 7 --connection-generation 2 --compose-project edge --filter web --sort memory --output-file before.json
 ```
 
-Use `--compose-project` to restrict the capture to an exact project, and `--compose-service` with a project to select the service replicas. The optional case-insensitive `--filter` matches all terms against the same container inventory fields as Health. The requested scope must match between 1 and 32 containers. Containers that return no stats are present with a missing usage reading. The default order is CPU usage, with `memory` and `memory-limit` also available through `--sort`.
+Use `--compose-project` to restrict the capture to an exact project, and `--compose-service` with a project to select the service replicas. The optional `--filter` uses the [Health inventory filters](#view-ssh-health). Free text is case-insensitive. For example, `--filter "name:web state:running"` excludes `web-shadow`. The requested scope must match between 1 and 32 containers. Containers that return no stats are present with a missing usage reading. The default order is CPU usage, with `memory` and `memory-limit` also available through `--sort`.
 
 Without `--output-file`, the reply includes `result.snapshot`. Saving writes the same JSON format as **Save Docker usage snapshot…** to a new file and returns `result.snapshot_path`. Both replies include the pane and its connection generation. Direct control clients use `"verb":"ssh-docker-usage-snapshot"` with `pane`, optional `connection_generation`, `sort`, an absolute `output_file`, and an optional `scope` object with `filter`, `compose_project`, and `compose_service`. The wire sort values are `cpu`, `memory_used`, and `memory_limit`.
 
@@ -3325,6 +3489,8 @@ Use `--archive` to produce the same portable JSON as **Save reopenable Docker us
 ### Record Docker usage over time
 
 Use `ssh-docker-usage-record` on a connected pane with the same scope and sort options as a single snapshot. Specify a multiple of five seconds from 5 through 115. The recording schedules a sample at the start and every five seconds through the requested endpoint. It lists and matches the containers again at each sample, so replacements and disappearances remain visible as changes in full container IDs.
+
+A filter such as `--filter "state:running health:unhealthy"` tracks the containers that meet those conditions at each sample. To follow the same container through changes in health, use its full `id:` alone. To follow a replacement with the same name, use `name:` instead.
 
 ```powershell
 w11term-cli --pid 12345 ssh-docker-usage-record --pane 7 --seconds 30 --compose-project edge --output-file incident.json
@@ -3958,9 +4124,11 @@ $summary.packets
 & $ctl clip-packet-excerpts '.\pair.zip' --elapsed-ns '0:5000000000' --output-dir '.'
 ```
 
-Choose **List capture interfaces** to see the devices that tcpdump reports for the selected SSH connection. Selecting a device fills the editable interface field. You can also type a name directly. From the CLI, `w11term-cli [--pid PID] list-packet-interfaces --pane ID` returns device names, details, and the connection generation. [tcpdump device listing](https://github.com/the-tcpdump-group/tcpdump/blob/master/tcpdump.1.in)
+Opening **Packet capture** with an empty interface starts a read-only device lookup on the selected SSH connection. The suggested device appears first. w11term prefers a default route, then the active device with the highest combined receive and transmit byte count. These are cumulative counters. You can override the choice, refresh with **List capture interfaces**, or type a name if discovery is unavailable. Only **Capture and save…** starts recording after review and destination selection. The fixed action area keeps progress, Stop and errors visible. On completion the view returns to the packet count, size and saved path.
 
-Use a connected Linux SSH pane and review the interface, literal tcpdump filter, limits, and scratch location. Pass the same capture options and the returned connection generation and review ID to record. The host needs tcpdump, Bash, GNU coreutils, flock, the SSH SFTP subsystem, and permission to capture on the selected interface. [tcpdump manual](https://github.com/the-tcpdump-group/tcpdump/blob/master/tcpdump.1.in)
+From the CLI, `w11term-cli [--pid PID] list-packet-interfaces --pane ID` returns device names, details, an optional `recommendation` on the first entry, and the connection generation. [tcpdump device listing](https://github.com/the-tcpdump-group/tcpdump/blob/master/tcpdump.1.in)
+
+Use a connected Linux SSH pane and review the interface, literal tcpdump filter, limits, and scratch location. Pass the same capture options and the returned connection generation and review ID to record. The host needs tcpdump, Bash, GNU coreutils, flock, getent, the SSH SFTP subsystem, and permission to capture on the selected interface. The per-account lock uses a private directory in the home returned by `getent passwd`. The home must be a directory owned by the account, with no group or world write permission. Symlinked homes are unsupported. The first capture needs permission to create the lock directory. [tcpdump manual](https://github.com/the-tcpdump-group/tcpdump/blob/master/tcpdump.1.in)
 
 ```powershell
 $packetOptions = @('--pane', $pane, '--interface', 'lo', '--filter', 'udp port 4096', '--seconds', '10', '--max-mib', '8', '--tmpfs')
@@ -4001,11 +4169,20 @@ For original captures, pass `--before-report PATH` or `--after-report PATH` to v
 
 ### Capture Linux syscalls
 
-In the Windows app, open **More → Diagnostics → Syscall trace viewer → Capture over SSH…**. Select a connected SSH pane, enter a Linux executable and its arguments as a JSON array of strings, and choose a working directory, preset and limits. **Review syscall capture** verifies the endpoint and shows the resolved executable and exact strace arguments. **Trace and save…** asks for a new Windows file before starting. **Stop syscall capture** ends the launched command and saves the records collected so far. The viewer opens the verified trace automatically and shows the stop reason.
+In **More → Diagnostics → Syscall trace viewer → Capture over SSH…**, choose a connected Linux SSH pane and a trace target. Review stays at the top as you scroll. The reviewed target and limits appear first, with **Trace and save…** beside Review. While tracing, the progress bar and **Stop syscall capture** stay in view.
+
+- **Attach to PID** traces a running process for 1–60 seconds. Enter its Linux process ID or use **Find Linux process** beside the PID field to search the selected SSH pane by name or number. A selection also checks the process start time at review. Select a preset and limits, then choose **Review syscall capture**. Review reads the process identity without attaching. **Trace and save…** rechecks the executable and start time before attaching. Stop, timeout, the byte limit and disconnect detach the tracer. Tracing can slow the application and record sensitive data. Linux must permit tracing the target.
+- **Launch program** starts a new command with your executable, a JSON array of arguments and an optional working directory. Stop or a capture limit ends the launched workload.
+
+Both modes show the reviewed endpoint, executable and strace arguments before you choose a new Windows file. The viewer opens the verified trace automatically. **Repeat capture** keeps the preset and limits and asks for a fresh PID. Portable settings files apply to launched commands only.
+
+From a live SSH Health process or service Main PID, choose **Trace this process** to set up a trace in the Health sidebar. The draft keeps the original connection and PID fixed. Review checks the process start time against the Health reading. Select the process again after reconnecting or if the PID was reused. Adjust duration and filters, review, then choose **Trace and save…** and choose a destination. Cancel keeps the reviewed draft in Health. Confirming the destination opens a viewer tab with the running trace and Stop control. Back from results returns to the original process in Health.
+
+On the CLI, use `--attach-pid 4242 --seconds 10` in place of `--program`, `--arg` and `--directory` for both preview and capture. The global `--pid` still selects the Windows w11term instance. A natural detach reports `detached` without a command exit status.
 
 Use **Save settings…** to export the capture inputs to JSON. **Load settings…** restores those inputs from either a Windows export or a CLI settings file. Review the loaded setup on the selected SSH pane before starting a new trace.
 
-Use a connected Linux SSH pane with SFTP and a version of strace that supports `--kill-on-exit`. Review the working directory, executable identity, exact arguments, and capture bounds first. `--arg` can be repeated and each value is passed literally. The command runs as the remote SSH account with stdin, stdout, and stderr disconnected from the terminal.
+Use a connected Linux SSH pane with SFTP and strace. The per-account lock needs `flock`, `getent` and a home directory owned by the account without group or world write access. Symlinked homes are unsupported. The first capture needs permission to create the lock directory. Launch mode additionally requires `--kill-on-exit`. Review the working directory, executable identity, exact arguments, and capture bounds first. `--arg` can be repeated and each value is passed literally. The command runs as the remote SSH account with stdin, stdout, and stderr disconnected from the terminal.
 
 ```powershell
 $traceOptions = @('--pane','1','--program','/usr/bin/ls','--arg','-l','--arg','/tmp','--directory','/tmp','--filter','files','--seconds','15','--max-mib','4')
@@ -4051,7 +4228,19 @@ For a combined `strace -r` log, the viewer adds up the record deltas to show ela
 
 The viewer groups adjacent calls with the same process, syscall, resource, and outcome. Each group shows its count and available call duration. Select a group to review its original records, including the two lines for an unfinished and resumed call. Search by PID, name, resource, or errno, choose a filter, and select **Apply filters**. A missing absolute path is marked when the same process later succeeds on that path with the same syscall. The original error stays visible. w11term reads up to 64 MiB or one million records per selection. Very long lines are clipped in the preview and remain available in the source file. [strace manual](https://github.com/strace/strace/blob/master/doc/strace.1.in)
 
-Choose **Syscall timing summary** to rank syscalls by total recorded duration, slowest single call, call count, or error count. The summary starts with all processes. Enter a PID and choose **Apply summary PID** to inspect one process. Select a row for the slowest call's original records. The counts show how many calls had a duration and how many were incomplete. An unfinished call matched to a resume counts once. Recorded durations come from `strace -T` and can overlap across threads or processes.
+Choose **Syscall timing summary** to rank syscalls by total recorded duration, slowest single call, 95th percentile, call count, or error count. The summary starts with all processes. Enter a PID and choose **Apply summary PID** to inspect one process. Select a row for the slowest call's original records. The counts show how many calls had a duration and how many were incomplete. An unfinished call matched to a resume counts once. Recorded durations come from `strace -T` and can overlap across threads or processes.
+
+Select a syscall to see **p50**, **p95** and **p99** beside the slowest call. These values show how long the fastest 50%, 95% and 99% of timed calls took, respectively. For example, if 99 of 100 reads take 1 ms and one takes a second, p99 is 1 ms and the maximum is 1,000 ms. With fewer than 20 timed calls, p95 is always the maximum.
+
+Each percentile is the observed duration at the nearest rank, counting up from the shortest call and rounding the rank up. This includes timed errors. Unfinished and untimed calls stay in the call counts and are excluded from percentiles. Check the number of timed calls before comparing traces. Both summary commands include `p50_duration_ns`, `p95_duration_ns` and `p99_duration_ns` per syscall as decimal strings in nanoseconds, or `null` if no call was timed.
+
+Choose **Calls at or above p95** to inspect individual calls in trace order. This uses the PID you last applied to the summary and includes every call tied at the cutoff. Each row shows the recorded duration and result. Selecting a resumed call reveals both original records. **Back to timing summary** keeps the selected syscall, sort and page. **Back to syscall groups** returns to your earlier group selection.
+
+Choose **Review timing summary…** to open an editable model draft for one trace. The preview marks the selected syscall and includes the current page of up to 48 rows in rank order, plus totals for the applied scope. Change the sort or apply a PID before opening the draft to narrow the question. Process IDs, trace filenames, paths, commands and original records stay local. Check the syscall names and edit or redact the preview before sending. **Back to syscall viewer** returns to your selection.
+
+When a reply cites a row such as `[syscall:2]`, expand **Cited evidence** to select that syscall in the local timing summary. The viewer restores the reviewed sort and page. Only unique, unchanged rows in the approved draft can produce links. Applying a different PID or replacing the trace retires those links. Saved copies keep the text without access to the original records.
+
+For any syscall kept in the approved summary, open **Calls at or above p95** and choose **Attach slow calls to follow-up**. Review the current page of individual durations, relative start times when available, and outcomes. The selected call is marked. The attachment keeps the original citation number even after sorting. Process IDs, paths, arguments and raw results stay local. You can edit the attachment and question before approving a separate request.
 
 Use `inspect-syscall-trace` for the same summary offline. Repeat `--trace` for the files of a split run. In the JSON, durations are decimal strings in nanoseconds or `null` when unavailable. The slowest call includes one-based file positions in argument order and original line numbers. Add `--output-file` to save the report to a new file.
 
@@ -4063,6 +4252,8 @@ Run `compare-syscall-summaries` to compare aggregate counts and recorded duratio
 
 In the Windows syscall comparison, choose **Compare summaries** for the same view. Enter either PID or a syscall name, then choose **Apply summary filters**. Select a syscall to see counts, timing coverage, and deltas. **Open working slowest call** and **Open failing slowest call** open the original records in a separate tab. Close the evidence tab to return to the selected summary row. **Export summary comparison…** saves the same JSON as the CLI. **Back to call comparison** restores the detailed comparison.
 
+Choose **95th percentile** in the single trace or **Change in 95th percentile** in the comparison. Both CLI commands accept `--sort p95`. The single trace orders measured p95 from high to low. The comparison ranks by the size of the change and keeps its sign. A positive `p95_duration_delta_ns` means the failing run was slower at p95. If either side has no calls or any calls without timings, the delta is `null` and the row sorts after measured changes.
+
 Duration deltas use decimal nanosecond strings and are null when any recorded call in the row lacks timing. A syscall absent from one side has zero recorded total duration for that comparison and no maximum. Each side retains the timed-call count and original file and line positions for its slowest recorded call. Total duration can overlap across threads. The command runs offline and accepts `--output-file` to save a new JSON report.
 
 Syscalls with recorded error codes include `errno_changes`, ranked by the absolute count change for each errno. Each side gives the count and the file and line positions for the first record with that code. The `later_successes` count shows how many missing-path errors had a later matching success for the same syscall, absolute path, and process. The Windows **Errno breakdown** lets you select an error code and open its first original record on either side where it occurred. The aggregate `--max-error-increase` limit still checks the total error count per syscall.
@@ -4071,7 +4262,9 @@ Syscalls with recorded error codes include `errno_changes`, ranked by the absolu
 & $ctl compare-syscall-summaries --working '.\working.strace' --failing '.\failing.strace' --filter 'read' --sort total
 ```
 
-Add `--max-total-increase-ms`, `--max-slowest-increase-ms`, `--max-call-increase`, or `--max-error-increase` to check per-syscall increases in CI. Each limit is inclusive and applies to every selected syscall. Duration limits accept nonnegative milliseconds with up to six decimal places. Call and error limits accept nonnegative whole counts.
+Add `--max-total-increase-ms`, `--max-slowest-increase-ms`, `--max-p95-increase-ms`, `--max-call-increase`, or `--max-error-increase` to check per-syscall increases in CI. Each limit is inclusive and applies to every selected syscall. Duration limits accept nonnegative milliseconds with up to six decimal places. Call and error limits accept nonnegative whole counts.
+
+For example, `--max-p95-increase-ms read=3` allows a rise of up to 3 ms in the 95th percentile of reads. A faster maximum can still accompany a slower p95. An unavailable p95 delta makes this check inconclusive.
 
 Use `--max-errno-increase ERRNO=N` to check one error code per syscall. Repeat the option for different uppercase error codes. A selected syscall with no occurrences of that code on one side has a count of zero for that side. The report identifies each limit with `metric: "errno"` and its `errno` field. Combine these limits with the aggregate error limit and the same syscall and PID filters.
 
@@ -4367,7 +4560,9 @@ The direct request uses `verb: "ssh-process-storage-record"` with `pane`, `conne
 
 ### Read the journal around a process storage peak
 
-In a process storage history, completed recording, or comparison, choose **Journal around storage peak…** and select a read or write peak with its system or kernel journal. A comparison labels the eligible peaks Before or After. A peak needs a measured rate and an active SSH pane whose host, account, and port match the capture. The journal uses that pane's existing SSH connection on a separate channel.
+In a process storage history, completed recording, or comparison, choose **Journal around storage peak…** and select a read or write peak with its system, kernel or service journal. A comparison labels the eligible peaks Before or After. A peak needs a measured rate and an active SSH pane whose host, account, and port match the capture. The journal uses that pane's existing SSH connection on a separate channel.
+
+**Service journal** finds units in the newest 2,048 entries in the selected interval, including services that have since disappeared. Choose **Current services** to browse installed and loaded units while keeping the same time range.
 
 The viewer starts with a five-minute range centered on the peak sample's recorded time. Equal peaks use the newest sample. The displayed range uses the Windows machine's local time and offset. **Back to storage history** restores the original view and its budget inputs. Switching panes or disconnecting also returns you to the capture.
 
@@ -4407,6 +4602,12 @@ From an open report, focus a connected SSH pane for the same verified endpoint a
 
 Findings summarize observed CPU activity and runnable tasks, available memory and swapping, disk activity and queueing, network traffic and TCP errors, and kernel-log evidence. Peaks use the collected interval rows and exclude the first vmstat row and sar averages. Missing or denied samples appear under their resource. The same findings are saved in the JSON report and can be derived when opening an earlier capture. [Linux performance checklist](https://www.brendangregg.com/Articles/Netflix_Linux_Perf_Analysis_60s.pdf) · [iostat metrics](https://github.com/sysstat/sysstat/blob/master/man/iostat.in) · [sar metrics](https://github.com/sysstat/sysstat/blob/master/man/sar.in)
 
+In a single report, **CPU** shows the peak busy time, I/O wait, and steal time observed across logical CPUs. Select a peak to see its original `mpstat` row. Each peak can occur on a different CPU or in a different interval. Busy time excludes idle, I/O wait, and steal time. The analysis preview prioritizes these rows when space is limited.
+
+When you reopen a report, **Busy processes during triage** lists up to five PIDs by peak recorded CPU usage. Select a row to inspect the exact `pidstat` line with nearby readings. If no busy intervals were available, the table uses the `top` snapshot and labels the column **top CPU**. Opening a saved process stays local. Profiling and syscall tracing are available from the original live report.
+
+If **Disk** shows only device headers, select the finding to inspect the first table. The standard `iostat -z` option can omit inactive devices. A table without readings supplies no utilization measurement. The report distinguishes that case from an unrecognized format or a capture that reached its limit before recording a usable reading.
+
 Choose **Compare reports** to use the displayed report as **Before** and open a saved JSON report as **After**. The offline view shows changes in check status, sampling commands, and reported observations. Choose a change to see the two values and their source output lines or excerpts. Numeric deltas require matching sampling commands and complete output on both sides. Disk and interface deltas also require the same recorded endpoint and device name. Returning to the original report restores its sample selection.
 
 Linux triage shows collection and probe times in the viewing machine’s Windows time zone. **Windows local timestamps** also converts dated `dmesg` messages and clock times in `uptime`, `top`, `mpstat`, `pidstat`, and `sar` output when the date is known. Clear the checkbox to see the original probe output. Text comparison exports show local collection times and recognized observation times alongside the original, numbered evidence. Saved reports and JSON exports retain the recorded Unix times and source text. [dmesg timestamp formats](https://kernel.googlesource.com/pub/scm/utils/util-linux/util-linux/+/refs/tags/v2.41.1/sys-utils/dmesg.1.adoc)
@@ -4414,6 +4615,8 @@ Linux triage shows collection and probe times in the viewing machine’s Windows
 Choose **Swap reports** to reverse Before and After and recalculate the differences. The selected change and its source evidence stay in view. With the order reversed, **Back to report** opens the new Before report.
 
 Use **Filter comparisons** to find rows by name, probe, PID, UID, status, or displayed value. All words must match somewhere in the row, regardless of case or word order. **Changes only** keeps summary changes, one-sided observations, and paired observations with a reported delta. The selection stays in place while it still matches. Swapping reports keeps the filters. Text and JSON exports use the matching rows and include their source probe output. Use `--query TEXT` and `--changes-only` for the same filters in `compare-linux-triage`.
+
+When more than 50 rows match, use the arrows above the list to page through them. Changing pages selects the first row on the new page. Following a citation opens the page containing its source. Search and export cover all matching rows. The analysis preview starts with the selected row and can include matches from other pages within the preview limit.
 
 Choose **Disk devices** in the comparison view selector to see peak busy time, average queue depth, and average latency for each device with recorded `iostat` measurements. Select a measurement to see its paired source rows. The view includes unchanged readings and devices observed on one side only. Numeric deltas require a matching device name, endpoint, sampling recipe, and complete probes. Exports use the active view. Use `compare-linux-triage BEFORE AFTER --scope disks` to produce the same text or JSON offline. JSON adds `scope: "disks"` and each row names its device, metric, and whether the readings could be compared.
 
@@ -4482,14 +4685,80 @@ The settings file uses `schema_version: 1` and an `options.limits` array. Each e
 Review the verified SSH endpoint, fixed sample commands and limits, then pass the reviewed connection generation when collecting. Choose a new Windows file for the report.
 
 ```powershell
-$plan = (& $ctl --pid 12345 preview-linux-triage --pane $pane | ConvertFrom-Json).result.plan
+$plan = (& $ctl --pid 12345 preview-linux-triage --pane $pane --stream-kib 64 | ConvertFrom-Json).result.plan
 $plan
-& $ctl --pid 12345 linux-triage --pane $pane --connection-generation $plan.connection_generation --output-file '.\linux-triage.json'
+& $ctl --pid 12345 linux-triage --pane $pane --connection-generation $plan.connection_generation --stream-kib ($plan.max_bytes_per_stream / 1024) --output-file '.\linux-triage.json'
 $report = Get-Content -Raw '.\linux-triage.json' | ConvertFrom-Json
 $report.collection.samples | Select-Object id, status, exit_status
 ```
 
-The collector uses a sibling SSH channel with a 60-second client deadline and a 50-second remote collection deadline. It runs the ten checklist probes in parallel with Bash and GNU coreutils, captures up to 16 KiB per command per stream, and uses a private temporary directory. The report keeps the verified endpoint, commands, timing, output, and individual outcomes such as missing utilities or denied kernel logs. It marks streams that reached their byte limit and keeps the original bytes in base64 when they contain invalid UTF-8. [Linux Performance Analysis in 60,000 Milliseconds](https://www.brendangregg.com/Articles/Netflix_Linux_Perf_Analysis_60s.pdf)
+Use the same `--stream-kib` value on both commands. A preview makes no change to the pane. Each invocation defaults to 16 KiB. The supported values are `16`, `64` and `256`. The named pipe accepts the optional integer `stream_kib` on `linux-triage` and returns the plan's `max_bytes_per_stream` in bytes. Larger captures require a GUI version that supports this option.
+
+In the app, each new single-host review, including **Repeat and compare**, starts at **256 KiB** so a large process list has room to finish. Choose **16 KiB** or **64 KiB** before running to reduce the allowance for this capture. Each check has separate limits for standard output and standard error. Across all ten checks the maximum is 5 MiB at the default, 320 KiB at 16 KiB, or 1,280 KiB at 64 KiB. Fleet runs use 16 KiB per stream.
+
+When the initial draft needs shorter excerpts, a local hint gives the smallest **Input limit for this analysis** that can fit all captured nonblank rows, including line numbers and escaped text. If even 1024 KiB would be too small, the hint says so. A separate notice lists streams that reached the SSH capture limit. These hints stay outside the editable text and the provider request.
+
+The analysis input limit controls how much captured text fits in the draft. Raising it can include more of the recorded output. If a check reached its capture limit, only a fresh reading can supply missing data.
+
+Long samples have previous and next arrows above each stream. Each page displays up to 150 lines or 16 KiB of captured text. Switching samples starts at the first page. Saving a report, comparing captures and preparing an analysis all use the underlying sample, independent of the page on screen.
+
+The collector uses a sibling SSH channel with a 60-second client deadline and a 50-second remote collection deadline. It runs the ten checklist probes in parallel with Bash and GNU coreutils in a private temporary directory. The report keeps the verified endpoint, commands, timing, output, and individual outcomes such as missing utilities or denied kernel logs. It marks streams that reached their byte limit and keeps the original bytes in base64 when they contain invalid UTF-8. Saved JSON can be larger than the captured bytes. Use a matching or newer build to reopen large reports and comparisons. [Linux Performance Analysis in 60,000 Milliseconds](https://www.brendangregg.com/Articles/Netflix_Linux_Perf_Analysis_60s.pdf)
+
+#### Search a Linux performance report
+
+In a live or reopened report, choose **Find in triage report** beside **Triage samples**. Type part of a process name, PID or message. The arrows move through matching lines across all checks and wrap at each end. Each match shows its check, stream and original line number. The sample and page change automatically. The highlighted excerpt uses original output, even when the surrounding sample shows local timestamps.
+
+With the search field focused, use **Enter** for the next matching line and **Shift+Enter** for the previous one. The terminal’s next and previous match shortcuts also work here, including remapped shortcuts. The defaults are **F3** and **Shift+F3**. Press **Esc** to close search and keep the current page.
+
+While searching, narrow **All checks** to one check such as **pidstat** and **All output** to **stdout** or **stderr**. Both filters apply together and remain in place as you edit the query or inspect a result. Closing search resets them.
+
+Choose **Inspect triage match** beside a result to see the numbered line and up to two neighbors on each side. The preview keeps even a late match on a long row in view. Step through that stream with the arrows. **Back to triage search** returns to your query, match number and original page.
+
+Selecting another sample or paging manually also ends the search. Search stays local and does not filter the report saved to disk or the evidence prepared by **Review report with OpenRouter…**.
+
+After a reply about this report, use the paperclip beside the match count to attach just the highlighted excerpt to your follow-up. The paperclip beside **Triage samples** still attaches a broader sample. The shorter attachment includes the check, status, stream, original line number and displayed text. Changing the search leaves your draft intact. Edit or redact it before reviewing and sending. The conversation can still include evidence shared in previous requests.
+
+To start a new analysis with only the rows in the inspection view, choose **Review visible triage lines**. The editable draft includes the numbered excerpt and its check, stream and status. Changing the input limit cannot expand the excerpt into a full report. Add your question and review the text before sending. After a reply, use the paperclip to add another excerpt.
+
+For more context, choose **Inspect triage match**. In that view the paperclip attaches just the numbered rows on screen, including up to two lines on each side of the active row from that stream. Long rows keep the same visible excerpts. Moving to another row or going back leaves the staged text unchanged. The original local output may include values redacted from an earlier request. Check the new attachment before sending.
+
+Use `search-linux-triage` to search the captured output of all ten checks on Windows, with the GUI closed and no SSH connection. The search treats the query as literal text, ignores case and uses the original timestamps. Supply one nonblank line of up to 256 UTF-8 bytes. Each matching line appears once, in check order with standard output before standard error.
+
+```powershell
+$found = & $ctl search-linux-triage .\linux-triage.json --query 'permission denied' | ConvertFrom-Json
+$found.rows | Format-Table id, stream, line, excerpt, at_byte_limit
+```
+
+The JSON object contains `version`, `total`, `offset`, `limit` and `rows`. Use `--offset` to skip matching lines and `--limit` to request 1–500 rows at a time. The defaults are 0 and 50. An empty page succeeds. Line numbers start at 1 in each stream. Long lines show an excerpt around the first match. An ellipsis marks omitted text. Check `at_byte_limit` before assuming the whole stream was captured. Excerpts can contain private data.
+
+To narrow a search to one check or stream, use `--check ID` or `--stream stdout|stderr`. Both filters apply before counting and paging. Use `--query=TEXT` when the text begins with two dashes.
+
+```powershell
+& $ctl search-linux-triage .\linux-triage.json --check pidstat --stream stdout --query=--config
+```
+
+Open a specific match in its own Windows viewer using the same file. This reads the local report without starting a shell or reconnecting to the host.
+
+```powershell
+$row = $found.rows | Select-Object -First 1
+if ($row) {
+    .\w11term.exe --open-triage-report .\linux-triage.json --check $row.id --stream $row.stream --line $row.line
+}
+```
+
+Use `--check` alone to select an entire check. Adding `--line` highlights a one-based source line with its neighboring rows. The default stream is `stdout`. Use **Back to triage report** to return to the page containing that line. An absent line produces an error. These positions refer to the file as it exists when opened, so use the same unmodified report that you searched.
+
+In the source viewer, use **Previous source line** and **Next source line** to step through the same stream, including from a model citation. **Back to triage report** opens the page containing the selected row. The five-line preview shortens rows longer than 2,048 characters. The report retains all captured text.
+
+To show the match in a running window, pass the same fields to `open-diagnostic`. Use a window ID from `list-windows`.
+
+```powershell
+if ($row) {
+    & $ctl --pid 12345 open-diagnostic --window 1 --kind triage-report --file .\linux-triage.json --check $row.id --stream $row.stream --line $row.line
+}
+```
+
+The reply confirms the check, and includes the stream and line when a specific row was requested. An out-of-range line fails before replacing the report. The named pipe accepts `check`, `stream` and `line` on a single `triage-report` artifact.
 
 ### Collect Linux triage across SSH panes
 
@@ -4555,17 +4824,29 @@ Exit `2` means at least one verified pair exceeded a limit. Otherwise, exit `1` 
 
 ### Review terminal text with OpenRouter
 
-OpenRouter is the default for a new analysis tab. You can also [choose an Open WebUI model](#ask-an-open-webui-model) without an OpenRouter key. Check the destination before sending any reviewed material.
+OpenRouter is the initial default for a new analysis tab. You can also [use OpenAI directly](#use-openai-directly) or [choose an Open WebUI model](#ask-an-open-webui-model) without an OpenRouter key. Check the destination before sending any reviewed material.
+
+Switching providers changes only the current tab. To remember your choice, select **Model settings → Make default for new analyses**. New tabs use the saved provider and its preferred model, if set. The setting in `analysis-provider.json` records the provider and a connection revision, with no URL or API key. If you replace or forget that connection, you must choose a provider again before reviewing or sending a request. Choose **Use OpenRouter** and make it the default to switch back permanently.
 
 Open **Settings → OpenRouter assistance** to save an API key protected by Windows and enter a model ID. **Refresh model catalog** fetches the public model list and offers up to 512 distinct text models. Filter the downloaded list locally by name or ID using the command palette’s fuzzy search syntax. For example, `^provider/ !small` excludes small variants. Filtering leaves the chosen model and current review unchanged until you select a different model. The picker keeps the configured model when it appears in the catalog, and you can enter any valid model ID in **Model ID**. **Save OpenRouter settings** remembers the model and routing preference. Zero Data Retention routing is required by default, and each request asks OpenRouter to exclude providers that collect data. [OpenRouter routing and data collection](https://openrouter.ai/docs/guides/routing/provider-selection) · [Zero Data Retention](https://openrouter.ai/docs/guides/features/zdr)
 
-Open **More → OpenRouter → Draft a Bash command with OpenRouter** to describe a task, or select terminal text and choose **Explain selected text with OpenRouter**. To capture a pane without selecting text first, focus it and choose **Explain visible pane with OpenRouter** from **More → OpenRouter** or the command palette. This snapshots the text rows then on screen, including a scrolled view, with no offscreen history or images. Selection and pane previews omit text concealed by the terminal (SGR 8), preserving gaps between visible characters. Check the preview for any sensitive text that was printed visibly. In a Linux performance report, **Review report with OpenRouter…** starts with local findings and excerpts from the selected sample.
+Open **More → OpenRouter → Draft a Bash command with OpenRouter** to describe a task, or select terminal text and choose **Explain selected text with OpenRouter**. To capture a pane without selecting text first, focus it and choose **Explain visible pane with OpenRouter** from **More → OpenRouter** or the command palette. This snapshots the text rows then on screen, including a scrolled view, with no offscreen history or images. Selection and pane previews omit text concealed by the terminal (SGR 8), preserving gaps between visible characters. Check the preview for any sensitive text that was printed visibly.
 
-**Explain last command output with OpenRouter** uses the focused pane’s most recent completed shell integration block (OSC 133), even after it has scrolled away. A silent command with a reported exit status shows **No visible output was captured.** The same rule applies to follow-up attachments. A missing or expired capture stays unavailable. w11term never substitutes an older command or the current screen. Use **Command history → Explain output with OpenRouter…** for an older capture. Both paths start with output and exit status. **Include command line** inserts the recorded command into the editable draft. Review its arguments for credentials before sending.
+In a Linux performance report, **Review report with OpenRouter…** prepares an editable draft of up to 256 KiB by default with collection outcomes, local findings and numbered output from every check that returned data. Short checks leave more space for longer samples. The selected check gets extra room, and a large standard output cannot crowd out a short error. The preview marks capture limits and omitted rows. Review and redact identifiers in kernel messages, network readings and process names before sending. The client leaves out connection metadata, but command output itself can identify a machine.
+
+The preview shows when each command ran, in milliseconds from the start of collection. Missing or inconsistent times stay unknown. Two commands can overlap even if their peak readings occurred at different times. The analysis instructions ask for short, independent checks using available tools, with read-only alternatives when a utility was missing. Check each recommendation before running it.
+
+Choose **Input limit for this analysis** to shorten or expand an untouched report preview. The app rebuilds it from the same local capture, keeps your question and requests a fresh review. A higher limit can recover rows omitted from the preview. It cannot recover data the remote check never captured. Once you edit or redact the report, changing the limit keeps your text. Submitted inputs and attached samples also stay unchanged.
+
+**Explain last command output with OpenRouter** uses the focused pane’s most recent completed shell integration block (OSC 133), even after it has scrolled away. A silent command with a reported exit status shows **No visible output was captured.** The same rule applies to follow-up attachments. A missing or expired capture stays unavailable. w11term never substitutes an older command or the current screen. To review an older capture, scroll to it and choose **Explain command in view with OpenRouter** in the palette, or use **Command history → Explain output with OpenRouter…**. The palette follows the first visible output in scrollback and the latest visible completion at the live edge. If the target changes before the action runs, select it again. All three paths start with output and exit status. **Include command line** inserts the recorded command into the editable draft. Review its arguments for credentials before sending.
+
+**Input limit for this analysis** fits an untouched command preview or attached result to the selected size, including any quoted command line. Long captures keep the start or the area around your search hit, mark omissions and show the final rows. Raise the limit to recover more of that same capture while it is still available. A newer command cannot replace it. Filtered match pages, edited or redacted text and submitted requests stay fixed. If the draft no longer fits, shorten it or raise the limit before reviewing again.
 
 **Remove command line** takes the quoted command out of the draft, keeping your edited output and question. If you include it again, you get the version you removed, including any edits and redactions. This works for attached results too. Both actions clear approval. Close the redaction editor to use them. If manual edits make the boundary unclear, the shortcut disappears and you can edit the preview directly. Always check for arguments repeated in the output itself.
 
-Before the first answer, use **Visible pane** and **Last command output** above the preview to change sources. Each tab captures the original pane on first use. Switching back restores its frozen preview and edits, including any redactions and your choice to include the command. The question stays with both. Close the redaction editor before switching. Review the selected text again before sending. Only that preview and the shared question enter the request. The other preview is discarded when the answer arrives.
+Before the first answer, use **Visible pane** and **Last command output** above the preview to change sources. If you scrolled back to a different completed command before opening the analysis, **Command in view** offers that capture too. This preview stays tied to the original command even if more output arrives. Refresh leaves it unchanged if the capture is gone. Switching back restores its frozen preview and edits, including any redactions and your choice to include the command. The question stays with all previews. Close the redaction editor before switching. Review the selected text again before sending. Only that preview and the shared question enter the request. Other previews are discarded when the answer arrives.
+
+On a connected SSH or WSL shell with no command history, **Set up command history…** opens setup for that pane. Use **Back to analysis** to return to the same draft. The shortcut also appears when a follow-up has no command to attach. It leaves edited previews and questions on the client. A previously captured command preview stays available if the shell resets. Once the first command finishes, **Last command output** becomes available on the initial review.
 
 Use the circular arrow **Refresh analysis preview** to capture the original pane again or get its latest completed command. Your question and the other preview stay intact. If you edited the preview, redacted it, changed command inclusion or used **Edit evidence and start over**, choose **Keep current preview** to cancel or **Replace edits and redactions** to start fresh. The new capture can contain sensitive text again. Command arguments start out omitted. Check the preview and review the request again before sending. An unavailable capture leaves your text alone.
 
@@ -4575,9 +4856,25 @@ Use **Question or context** to explain what you were doing and what to investiga
 
 To ask about another check in the **same Linux performance report**, select a sample such as `vmstat` in the report beside the reply. Click the paperclip **Attach triage sample to follow-up**. The editable draft includes the check ID, status, exit code and numbered output and error excerpts. A selected finding brings the surrounding output into view. The draft marks capture limits, shortened lines and skipped rows. It omits the connection details, but the output can still contain sensitive data. Edit or redact the excerpt, then review and send the follow-up.
 
+If a check such as `top` hit the report’s stream limit, you can collect a fresh reading before sending your first question or during a follow-up. Open **Show source report** if the drawer is closed. Select the check in **Triage samples** and choose **Recheck in scratchpad**. Review the command, SSH account and **Input limit for this analysis** before choosing **Run on SSH**.
+
+The new reading uses the scratchpad limit (256 KiB per stream by default) and leaves the original report intact. It reflects the system at the time of the recheck. Choose **Include scratchpad results** to stage it for review. This shortcut requires the original live SSH connection and is unavailable on reports opened from disk.
+
+To compare with the original reading, choose **Keep report sample in scratchpad** beside the recheck action. It copies both captured streams from the current live report, including any text omitted or masked in the analysis. The copy starts unchecked. **View and edit** lets you remove sensitive text before you select it. It cannot run as a command. You can keep each sample once until you remove it.
+
+Check the original and the fresh reading, then choose **Compare**. For a matching built-in recheck, the report sample appears first even if you added it later. **Swap sides** reverses the comparison. The comparison uses your current edits and flags incomplete captures. Adding a sample or comparing the results makes no SSH or provider request.
+
+If you already ran several rechecks, check the finished results in the scratchpad. **Keep original** or **Keep N originals** retrieves the matching samples from the linked report without running any commands. Repeated checks share one original. Existing copies keep your edits. If there is too little room, make space for the entire group. New copies start unchecked because they can contain text you masked in the conversation.
+
+Under **Select scratchpad results**, choose **Select report pairs**. This selects up to three original samples and the latest finished recheck for each, prioritizing the most recent rechecks. The option appears only when a pair exists. Choose **Compare** to inspect the changes before attaching them.
+
+Pairs require an intact built-in recheck command. A custom command with similar text, a missing-tool replacement or an edited command header won’t be matched automatically. Edits to the output are preserved. **Select latest pairs** continues to compare repeated checks without including report samples.
+
 Changing the sample selector leaves an attached excerpt alone. **Remove triage sample** lets you choose another. Attaching a check keeps your question and clears any previous approval. The paperclip needs the original report open beside its analysis and an empty attachment slot. Reopening a file or loading a saved conversation does not reconnect the two.
 
-When a reply cites a numbered row such as `[vmstat:stdout:3]`, expand **Cited evidence** beneath the latest answer. Select a reference to inspect the original local row with up to two lines on either side. This can reveal values you removed before sending. It opens the local report without attaching anything or contacting the model. Use the paperclip for a separate, editable follow-up or **Back to triage report** to keep the cited check selected.
+When a reply cites a numbered row such as `[vmstat:stdout:3]`, expand **Cited evidence** beneath the latest answer. Select a reference to inspect the original local row with up to two lines on either side. This can reveal values you removed before sending. It opens the local report without attaching anything or contacting the model.
+
+In the numbered view, the paperclip attaches only the displayed rows from that stream. For example, inspecting a stderr citation leaves stdout out of the new attachment. Check the local values before sharing them. To include both streams, choose **Back to triage report** and use the paperclip beside **Triage samples**. Opening a saved report at a line from the CLI also offers **Review visible triage lines** to start a new draft from those rows.
 
 The list shows up to eight distinct references in reply order. A citation needs a matching sample, stream and line number in both the reviewed evidence and the original report. Standard output and standard error count separately. Removing a numbered row, editing its heading, changing the report, or receiving a reply without structured citations can leave a reference unavailable. A matching row does not establish that the model interpreted it correctly.
 
@@ -4651,6 +4948,18 @@ To ask about a different message, find it in the same comparison, expand the row
 
 The attachment option appears only for an additional row when no other attachment is pending. Rows from the initial draft and completed exchanges on this branch stay excluded even when you removed the message or line tags before sending. Only approved tags are eligible for links.
 
+In **SSH Health → Processes**, inspect a process and choose **Inspect process memory**. The review icon beside the sample time opens a separate analysis of the displayed counters. A saved process memory report has the same icon in its header. **Review process memory with OpenRouter…** uses the existing reading without polling the host. Check the preview, add a question and approve the request separately.
+
+The draft includes available resident and proportional memory, cgroup v2 measurements, the smallest observed limit margins, ancestor coverage, pressure averages and cumulative counts. A failed refresh marks the previous reading as stale. A single sample cannot tell you when an OOM kill happened or establish a leak. Host, account, PID, start tick, process name, arguments, paths, timestamps and raw probe text stay local. The analysis starts without a linked SSH pane.
+
+In a process memory comparison, choose **Review memory comparison with OpenRouter…** beside **Changes only**. The draft follows the current filter and the displayed Before and After sides, including collapsed sections. It includes the signed difference in sample times and flags stale readings and different recorded identities. The same cgroup path on two different endpoints gets different G numbers. Missing values appear as unknown. Long comparisons keep complete rows and report how many were omitted. The draft stays separate from the SSH connection.
+
+In a completed or saved **Process memory recording**, choose a measured sample, then **Review memory recording with OpenRouter…** beside its timestamp. The preview includes RSS, PSS, private swap and shared cgroup usage at each scheduled offset. G numbers distinguish cgroup paths within the recording. A question mark means a counter was unavailable. Missing samples and an early end are shown separately. Only the selected sample includes detailed limits, pressure and event counts. Selecting a gap hides the review action.
+
+Measured rows have `[sample:N]` tags numbered by scheduled position, including gaps in the count. Expand **Cited evidence** beneath a reply to select a matching reading in the open recording. Links require an unchanged, unique row in the approved request. Missing readings, invented tags, edited rows and duplicates have no links. Reopening the file starts a separate view. Selecting a citation preserves your draft and sends nothing.
+
+To ask about another reading, select it in Health or follow a citation. Choose **Attach memory sample** under the answer. The editable preview adds that sample’s tag, offset and counters. Switching readings leaves the preview intact. Use **Remove memory sample** to change your choice. Only readings whose timeline rows were approved unchanged and whose details are absent from this branch can be added. Choose **Review follow-up** and check the edited attachment before sending.
+
 In a saved SSH Health history or recording, expand **Inspect interval** and select a column with readings. Choose **Review interval with OpenRouter…** beside the baseline button. Pin a baseline to review a comparison instead. **Before** is always the pinned reference, even when you select an older interval. **Changes only** follows the viewer. Switching columns or chart sources leaves the current draft unchanged. Choose review again to start a draft with the new selections.
 
 By default, a comparison includes just the pinned baseline and selected interval. Check **Full range** to include the intervening columns in **Review full range with OpenRouter…** or **Attach full range**. The preview adds a chronological series for the plotted CPU, RAM, optional core and selected devices. Each row uses relative seconds, percentages and exact byte rates. A dash means that metric is missing. A gap means no sample was recorded. **Changes only** retains intermediate changes even if both endpoints look identical. Check the preview for sensitive values before sending. You can jump to a cited intermediate column under **Cited evidence**.
@@ -4693,21 +5002,300 @@ To follow up on one chart position, open **Compare host history…** for a host 
 
 A host keeps its original number. A host outside the initial excerpt gets the next number when you send its first attachment. Hostnames, SSH addresses, absolute times and probe errors stay local. Editing the evidence for one side of a host withholds readings from that side in later attachments. Editing the host heading withholds both sides. Choose **Back to watch comparison** to use a `[watch-point:N]` link and reopen the reviewed chart at its original position.
 
-Edit the preview to remove any details you want to keep local. **Redact text…** counts exact, case-sensitive matches in the current preview. **Replace all** substitutes `[redacted]` or your own text locally. **Undo redaction** restores the last change until you edit the preview, close the tool or start review. Canceling a pending replacement leaves earlier changes in place. Opening the tool clears any previous approval.
+Edit the preview to remove any details you want to keep local. **Redact text…** counts exact, case-sensitive matches in the current preview. To redact a question separately, choose **Question only** in **Redact in**. When a follow-up has no attachment, redaction targets just the question. Earlier messages and the approved capture stay unchanged. **Replace all** substitutes `[redacted]` or your own text locally. **Undo redaction** restores the last change until you change the target, edit either field, close the tool or start review. Canceling a pending replacement leaves earlier changes in place. Opening the tool clears any previous approval.
 
-When the preview contains recognizable IPv4 or IPv6 literals, **Mask IP addresses** replaces them locally with aliases like `ip-1`. Repeated addresses share an alias within that edit. Ports, prefix lengths, scope names and hostnames stay visible. Check the result for unusual formats and other identifying details before sending.
+Choose **All draft text** in **Redact in** to replace the same value in every editable part of the request at once. On a first question, that includes the terminal capture, any attached excerpt and your question. On a follow-up, it includes only the new attachment and question. Review the affected fields shown before you apply the edit. If a replacement would exceed 1 MiB in any field, all fields stay unchanged. **Undo redaction** restores the entire edit. Hidden command lines, alternate previews, earlier exchanges and the original source stay as they were.
 
-**Review OpenRouter request** shows the destination, model, privacy policy, evidence byte count and read-only text. Expand **Instructions to the model** to see the system message. Invisible formatting and literal backslashes appear as escapes. **Send reviewed request** submits that review. Changing the input, question, model or routing requires a new review. The evidence and each question can contain up to 16 KiB apiece.
+When the selected fields contain recognizable IPv4 or IPv6 literals, **Mask IP addresses** replaces them locally with aliases like `ip-1`. Repeated addresses share an alias within that edit, including across fields when you choose **All draft text**. Each edit uses a fresh mapping and skips aliases already present in the selected fields. Separate edits can assign the same alias to different addresses. Ports, prefix lengths, scope names and hostnames stay visible. Check the result for unusual formats and other identifying details before sending.
+
+**Review OpenRouter request** shows the destination, model, privacy policy, evidence byte count and read-only text. Expand **Instructions to the model** to see the system message. Invisible formatting and literal backslashes appear as escapes. **Send reviewed request** submits that review. Changing the input, question, model or routing requires a new review.
+
+Before sending, w11term checks the user and assistant messages in this request for recognizable IPv4 and IPv6 addresses. A notice beside Send counts distinct addresses in the editable draft and in earlier messages separately. It includes only the replies you kept. A second opinion reuses already reviewed text, so all addresses appear under earlier messages.
+
+**Mask draft IPs** returns to the editor and masks all editable fields together. You can undo the edit. Check the result and review again before sending. Earlier messages remain unchanged and can still include addresses. To exclude a prior exchange, use **Choose replies…** when available. To change the original capture, use **Edit evidence and start over**. The check is local and can miss unusual formats. Always review the text for other sensitive details.
+
+When the history contains recognizable addresses, choose **Make masked copy** to continue with a detached version of the conversation. One local edit covers the original input, all included exchanges and the pending question and attachment. It reserves existing aliases and gives each newly masked address one name throughout the copy. Check the result and review again before sending. A copy that exceeds the field or request limits leaves the original open.
+
+The original conversation and its unsent draft stay in **Recent analyses**. Its terminal and source links, saved copy, Open WebUI snapshot and omitted command line stay with it. The new conversation keeps your current model and has no live connections or approval to send. Save it separately to keep it after closing the tab.
 
 While OpenRouter answers, the analysis tab shows the latest lines as plain text. **Stop waiting** discards the preview and leaves the draft available. An interrupted stream never adds a partial answer to the conversation. A request already sent can still finish at OpenRouter.
 
 Replies render Markdown locally, including code, tables and lists. Links are inert and images are never fetched. Use the copy icon on a code block to copy just that block, without Markdown fences or a trailing line break. Internal line breaks stay intact, so review multi-line snippets before pasting into a shell. Copying writes to the clipboard only. **Copy response** copies the latest reply as Markdown. Token usage appears when available.
 
+Use the book icon beside a complete, single-line shell code block to [look up its manual offline](#offline-command-reference). Bash, Zsh, Fish and related shell blocks use Linux pages. PowerShell and batch blocks use Windows pages. Each command uses its longest matching subcommand page. For a simple Bash or PowerShell pipeline, **Manuals on this line** lets you switch between matching pages. For example, try `Get-ChildItem | Sort-Object Length | Out-String`. Batch blocks use the first command only. You can check the current line again after editing it in **Review command**. Looking up a manual keeps the question, edits and follow-up choice intact. It works without a linked shell and sends no input to the terminal or model.
+
+If you left an example unfinished, the book icon returns you to the editor. When you request a different manual, the editor shows the command name. **Discard & open** drops the edit and continues the lookup. Save the edit as a command first if you want to keep it. Closing the panel cancels the switch and keeps the edit.
+
+To try an alternative in **Review command**, open the book icon and choose **Edit example** on a Linux or common page. **Use in review** moves your edited line into the review. It replaces the entire command, including any pipeline. Your follow-up choice stays in place. **Undo example** restores the previous line until you start typing. Both actions stay local. Only **Insert without Enter** sends the line, after checking the original SSH connection and shell prompt again.
+
 For an analysis started from a direct SSH shell or [linked with command review](#compare-a-previous-analysis-with-a-live-ssh-pane), **Review command** opens an editable line and shows the destination pane, user, host and port. This action appears on single-line code blocks marked `sh`, `bash`, `zsh`, `fish` or `shell`. Read the entire suggestion, including pipes and chained commands. **Cancel** keeps the question. **Insert without Enter** sends up to 4,096 bytes to that pane using its paste mode and leaves you to press Enter in the shell. It does not use the clipboard or send the result to the model.
 
 Insertion requires a fresh OSC 133 input prompt on the same connection. A new prompt, typing into that prompt or reconnecting invalidates the review. Leave the alternate screen and turn off broadcast typing before reviewing. The SSH session checks the prompt again when it handles the request. If a shell lacks prompt markers, you can still inspect and copy a snippet.
 
-Use **Ask a follow-up** and **Review follow-up** to continue. Each reviewed request resends the frozen evidence and the previous questions and replies to the selected model. The live context count includes the original input, up to 12 prior replies with their questions and attachments, and your current draft, including attachment labels. The 64 KiB limit counts UTF-8 bytes after line ending conversion. It excludes system instructions and JSON. Provider token usage appears separately after a reply. The editor explains what to shorten if the context or any individual 16 KiB input exceeds its limit. **Edit evidence and start over** creates a new draft from the same evidence.
+#### Run a check in the SSH scratchpad
+
+You can collect evidence before asking a model anything. Open an analysis for a live SSH pane, selection, last command output, Linux triage report or log entry. Choose **New SSH scratchpad check** beside the question, review your command and run it on SSH. You can do this before entering an API key. Results stay local until you include them and approve a model request.
+
+For the first question, **Include scratchpad results** adds an editable copy beside the original evidence. Use **Edit terminal text** or **Edit triage report** to trim the original and **Edit excerpt** to return to the copy. **Remove scratchpad results** leaves the question and original evidence intact. The final request includes both inputs when the copy is attached.
+
+For a live journal or SFTP log, choose **Explain log entry** and then **Collect SSH Health** to check current memory or CPU pressure before your first request. You can also collect completed shell output or review a new SSH command. These actions use the original direct SSH connection. A log snapshot opened from disk stays detached even when an SSH pane is active.
+
+Choose **Include scratchpad results**, then switch between **Edit log excerpt** and **Edit scratchpad results** to check both copies. The log entry stays fixed as you browse other rows. Mention the time of the incident in your question if it differs from the time of the new reading.
+
+From a live SSH pane or its Linux performance report, open an analysis and ask for a diagnostic command. For example, ask how to check whether CPU pressure persists over two minutes. **Run in scratchpad** appears beside eligible code blocks marked `bash`, `sh`, `shell` or `zsh`. A report opened from disk cannot identify a live connection. For a saved analysis, [link the SSH pane](#compare-a-previous-analysis-with-a-live-ssh-pane) and enable command review first.
+
+1. Choose **Run in scratchpad** beside one block. If there are several different suggestions or one inside an earlier reply, **Choose checks…** beside **Ask a follow-up** gathers them from the current conversation. Replies appear newest first and checks keep their order within a reply. Repeated commands appear once, under their most recent reply. Truncated replies are skipped. Select up to three and choose **Review commands** to edit them together. Nothing runs yet. To write your own command, use **New SSH scratchpad check**. Verify the account, host, port and pane. Read and edit each full block, including redirects and chained commands. Each check can contain up to 32 lines and 4,096 UTF-8 bytes.
+
+   When you reopen **Choose checks…**, each previously run suggestion shows its latest matching scratchpad result number and exit status. Stopped and truncated results are marked. Only exact commands match, so running `uptime -p` leaves the original `uptime` suggestion unmarked. You can select a check again to get a fresh reading. Reopening the list starts with nothing selected.
+
+   For a longer list or a conversation with follow-ups, use **Filter suggested checks** to search the full command text, reply number or local result status. Try `exit 7` to locate a failed check. The list shows up to 20 matches per page in the original order. Changing the search or page keeps your selections and tells you how many are out of view. Clear the filter to see them again. **Review commands** always shows every selected command before you run anything.
+2. Choose **Run on SSH** to execute once with that account’s permissions. w11term checks the original connection again and opens a separate SSH channel. The command runs in a fresh shell with no terminal and closed standard input. Use explicit paths and noninteractive commands. Your interactive shell’s working directory and variables may differ.
+3. Follow elapsed time, byte counts and the latest lines of standard output and error below the reply. Once output arrives, **Keep partial** ends collection and saves the captured output locally. The result is marked partial and starts unchecked. Select it to include it in a follow-up. **Stop collecting** discards the sample. Both actions wait for the SSH worker before enabling another check. The remote process may continue running after either action or a timeout.
+4. When the check finishes, choose **View result** to jump to its output and exit status in the scratchpad. Until you choose it, you can keep reading the reply without losing your place. The selected input limit applies separately to each stream. If a stream exceeds the limit, the scratchpad keeps its beginning and up to 2 KiB of the most recent output, separated by `[Middle of stream omitted]`. Both ends and the marker fit within the same limit. This also applies to **Keep partial**. Collection ends after 180 seconds or on excessive output. The last received line may be incomplete. A missing exit status is marked explicitly.
+5. Keep up to 12 results from one connection. Edit or uncheck sensitive entries. **Include scratchpad results** copies the selected text into one editable follow-up attachment. If the combined text is too large, reduce the selection, raise the limit or choose **Include excerpts** to keep the beginning and end of long results with gaps marked. Raising the limit cannot recover output already discarded during collection.
+
+Scratchpad results stay in memory with the analysis. Editing or clearing the scratchpad leaves an already attached copy unchanged. Review the attachment and your question before sending. Only the submitted copy becomes part of the completed conversation and can appear in saved analyses or Open WebUI exports.
+
+While a check runs, switch to another tab in the same window and open **Diagnostics overview → Activity → SSH scratchpad** to return to the analysis. The row identifies the original SSH pane and shows elapsed time or progress for a group. After collection, it shows the result count and exit status while the scratchpad notice is available. Commands, captured output and remote error messages stay out of the overview. Returning to the analysis leaves the results local.
+
+With multiple results, use **Select scratchpad results** beside the count. **Select failed results** checks only commands with a recorded nonzero exit. **Select finished results** checks all completed readings, including those without an exit status. Both skip empty and partial results. Check a partial result individually if you want it. **Clear selection** unchecks every row while keeping the readings. Changing the selection leaves an existing draft attachment intact.
+
+Use the trash icon **Clean up scratchpad** to remove selected results, remove unselected results or clear the entire scratchpad. Check how many readings will remain before confirming. To keep only the most recent completed measurements, choose **Select latest per check**, then **Remove unselected results**. Check for partial or imported readings you want to keep first. Cleanup preserves your question and any attached copy, including edits to that copy.
+
+Each result shows its collection time in your Windows time zone and elapsed time. For SSH checks this includes channel setup and ends when that check finishes or you keep partial output. A fast check keeps its own time even if another check takes two minutes. Shell history shows the original command timing when available. These labels stay local and do not affect comparisons or attachments.
+
+Choose **View and edit** to give a reading a local name such as **Before restart** or **After restart**. The name stays on that result as you edit it or remove earlier rows. Clear the name to restore the automatic heading. Names are limited to 64 characters and stay out of the evidence, activity history and saved conversation.
+
+**Collect overlapping measurements.** For example, to compare CPU and process activity during the same slowdown, open **Run in scratchpad** on the first suggested check, then use the same icon on another shell block. You can also choose **Add check** and type a command. A selected block fills an empty row first. Remove any unwanted rows with the × beside each command.
+
+Choose **Collect SSH Health** beside **Collect shell output** to take one fresh reading on the source SSH connection. The scratchpad shows logical CPU count, load averages, available RAM, swap and Linux pressure stall averages. A single reading cannot measure CPU utilization. Missing pressure data is marked unavailable. The reading excludes process details, host identifiers and mount paths.
+
+Collect again within 30 seconds to see activity since the previous reading. **Local interval** can show total CPU utilization, the busiest logical CPU, swap rates, major page faults and the increase in OOM kills. The elapsed time comes from the remote host. The readings must be from the same connection and Linux boot. Missing or reset counters are omitted.
+
+For a fresh interval, open **View and edit** on an SSH Health result and choose **Measure 5 s**. w11term takes two new readings five seconds apart and adds one result. Your earlier edits stay intact. **Stop collecting** cancels the measurement, including the wait between readings. Collection stops after the second reading.
+
+Choose **Summaries only** to stage just the interval for review. Editing the reading removes that shortcut. Editing or deleting the most recent reading also clears its counters, so the next reading starts a new baseline.
+
+Use **View result** to edit it locally. To check for changes, collect again, select both readings and choose **Compare**. Only the copy you include and review can reach the model. **Stop collecting** cancels the probe. A reconnect discards a pending reading.
+
+Use **Collect shell output** beside **New SSH scratchpad check** to gather commands you already ran in the source SSH shell. The picker shows the last 64 completed commands recorded through OSC 133, newest first. Select the readings you want and choose **Add to scratchpad**. They appear in shell order with numbered output and exit status. You can edit them, search them and compare any two. Adding them runs nothing and sends nothing.
+
+Search by command or exit status, including abbreviations. **Failed only** shows known nonzero exits. The header counts selected commands hidden by the current filters. **Add to scratchpad** includes those selections too, so you can choose a successful retry and then find its failed predecessor.
+
+**Include command lines** is off each time the picker opens. Turn it on to include recorded arguments when available. The working directory metadata stays out of the copy. Check the output itself for sensitive values. A command already in the scratchpad cannot be imported twice. Removing its result makes the command available again while it remains in history. Imported text never becomes a runnable check.
+
+Use the library icon beside a check to **Choose a saved command**. Search by name or command text, then select a line to copy into that check. If the saved command changed in another window, review the updated list and choose again. **Back** keeps the draft as it was. **Undo replacement** restores the previous line until you edit the replacement.
+
+From an empty check with room for several results, tick up to three distinct saved commands. Search keeps your selections, even when it hides a row. Choose **Review** to fill the blank and add any remaining checks in selection order. If any selected name or command changed on disk, the whole selection resets and the draft stays intact.
+
+To keep a single-line check for later, open its library icon and choose **Save this check…**. Read the full command, enter a unique name, and choose **Save to commands**. Saved commands are stored in plain text on this device and can be reused across hosts. Remove any secrets first. Only the name and command line are saved. Saving leaves your review open and runs nothing.
+
+Check the destination and every command before choosing **Run 2 together** or **Run 3 together**. Until then nothing runs. A group requires distinct commands and enough space for every result. Each check runs independently on a separate SSH channel with its own shell, output and exit status. Use this for independent readings. Start times can differ slightly, and one command cannot rely on another having finished.
+
+For a live Linux triage report, choose **Recheck in scratchpad** on a sample, then **Add check ▾** to pick another report check. For example, start with `top` and add **Recheck vmstat 1 5** and **Recheck pidstat 1 5** to observe the same slowdown. The menu uses the built-in commands and offers substitutes for missing utilities. Choose **Custom command** for a blank row. You can edit or remove any check before running the group.
+
+**When a utility is missing.** During analysis of a live Linux triage report, select the missing check in **Triage samples**. If a substitute is available, choose **Review /proc/stat…**, **Review ps…** or the alternative shown beside the check. This opens an editable scratchpad draft even when the failed command produced no output. Commands you type or choose from a reply still start unchanged and offer a separate **Use** button.
+
+If the same report has other missing utilities, **Add check ▾** offers their substitutes alongside **Custom command**. For example, you can pair the CPU reading for a missing `mpstat` with disk and network readings for missing `iostat` and `sar`. The menu lists a shared substitute just once. Review up to three checks and choose **Run 2 together** or **Run 3 together**. Each row has its own **Undo replacement** until you edit it.
+
+The alternatives collect different measurements. For example, `/proc/stat` supplies two readings of cumulative counters in place of `mpstat`. The `ps` snapshot shows CPU averaged over process lifetimes in place of `pidstat` or `top`. **Undo replacement** restores the original command until you edit the replacement. Review the command and destination before choosing **Run on SSH**. Opening the draft, undoing or canceling sends nothing.
+
+**Local interval** appears above the raw output for recognized pairs of counter readings. It cites the original stdout line numbers. The summary and the raw lines are both editable, so you can keep just the measurements you want to share. Removing text is permanent for that result. Editing a row does not recalculate the summary. Failed, incomplete, truncated or ambiguous captures keep their raw output without an interval.
+
+Choose **Summaries only** to prepare an editable attachment containing the result numbers and local interval summaries. The commands and raw rows stay in your scratchpad. Review device and interface names before sending. Removing the attachment leaves the full results available. The button appears when every checked result has an interval and its original text is unchanged. Uncheck other results or use the regular include action to share your edits.
+
+The `/proc/stat` summary shows overall CPU usage and the busiest logical CPU during the interval. Busy time excludes idle, I/O wait and steal. Guest time is already included in user or nice time. A counter decrease or a changed set of CPUs suppresses the summary. See the [Linux CPU counters](https://www.kernel.org/doc/html/latest/filesystems/proc.html#miscellaneous-kernel-statistics-in-proc-stat) and [guest time accounting](https://github.com/torvalds/linux/blob/master/kernel/sched/cputime.c).
+
+The other paired checks show changes between the two readings. The elapsed time shown by the scratchpad includes SSH setup, so these summaries give counts over the interval.
+
+| Alternative | What the local interval shows |
+| --- | --- |
+| [`/proc/diskstats`](https://docs.kernel.org/admin-guide/iostats.html) | The device or partition with the most sectors read and written, plus completed read and write counts. Devices are kept separate because multiple layers can record the same I/O. |
+| [`/proc/vmstat`](https://github.com/torvalds/linux/blob/master/mm/vmstat.c) | Pages swapped in and out, major faults, and paging traffic in KiB. |
+| [`/proc/net/dev`](https://github.com/torvalds/linux/blob/master/net/core/net-procfs.c) | The interface with the most combined receive and transmit bytes, excluding `lo`. Both directions show byte, drop and error counts. |
+| [`/proc/net/snmp`](https://github.com/torvalds/linux/blob/master/net/ipv4/proc.c) | Incoming, outgoing and retransmitted TCP segments, plus TCP input errors. |
+
+Alternatives use the original report on the same SSH connection. Pasted output, saved reports, permission errors and timeouts cannot trigger them. The editor leaves pipelines, redirects and compound commands alone.
+
+All checks share a 180-second deadline. **Keep results so far** retains completed readings and stops collection for unfinished checks. Partial samples start unchecked. **Discard all** drops this group's results, including any that have finished. Either action can leave remote commands running. A channel failure leaves successful results intact. Results appear in review order, so you can edit, compare and include them individually.
+
+To sample again, choose **View and edit** and the circular arrow on the result. The review opens with the exact command you ran, including any edits you made before approving it. Check the destination and adjust the command as needed. **Run on SSH** collects a new result on the same connection and keeps the earlier sample. **Cancel** discards just the new review. A partial sample can still be running remotely, so check before repeating it.
+
+For another round of measurements, check two or three results and choose **Review 2 again** or **Review 3 again**. The commands reopen in scratchpad order, even if the checks originally ran separately. Editing output leaves the original command available. Editing or removing a selected command header disables reuse for the selection. Uncheck that row to use the others. The review requires the same SSH connection and room for every new result. Edit or remove duplicates, then choose **Run 2 together** or **Run 3 together** to collect fresh readings. Cancelling leaves the previous results and your draft question intact.
+
+You can repeat a group while its first readings are attached to a draft. For example, mask a hostname in the attachment, repeat the checks after a change, then choose **Add selected scratchpad results**. The new readings stay local until you add them. The edited first readings stay as you left them. Check the new output for the hostname too, then review the follow-up again before sending.
+
+You can edit the captured output and keep the repeat action. Removing or changing the command in the result permanently removes that action, even if you paste the text back. Use **New SSH scratchpad check** to start a fresh review instead.
+
+To compare two runs, check just those two results and choose **Compare**. For example, run `df -h` before and after freeing disk space. The preview starts in scratchpad order, except that a kept triage sample comes before its matching built-in recheck. A minus sign marks the first result and a plus sign marks the second. Each line number refers to its edited result.
+
+Use **Swap sides** to reverse the comparison. With multiple pairs, swapping reverses each pair and keeps your checkboxes and edits. The scratchpad stays in its original order. Editing a result or changing the source selection closes the comparison. Choose **Attach differences** to add the displayed comparison to your follow-up. Review the attachment and question before sending.
+
+After repeating a group, select both readings of each check and choose **Compare 2 pairs** or **Compare 3 pairs**. Each original command must occur exactly twice in the selection. The order of the second group can differ. Editing output keeps the pair available. Changing or removing a command from a result disables automatic matching for that result, even if you later paste the command back. You can still compare any two results explicitly.
+
+To isolate a counter or device, enter text in **Compare lines containing…** and choose **Apply comparison filter**. The comparison keeps whole lines containing that literal text on either side, ignoring case. Filtering runs before the limit on displayed changes, so a late difference can appear even if earlier messages filled the original preview. Row numbers still refer to each edited reading. Swapping sides preserves the filter and pair choices. **Clear comparison filter** restores the full comparison. Only the displayed comparison is attached. The filter field itself stays local.
+
+Under **Select scratchpad results**, choose **Select latest per check** for a current snapshot. This checks the newest completed reading of each distinct command, including commands you ran only once. If the last attempt was partial, the previous completed reading stays eligible. Review the selected results before attaching them.
+
+To see changes instead, choose **Select latest pairs**. This selects the two most recent completed readings of each repeated command. If more than three commands qualify, **Select latest 3 pairs** prioritizes the commands with the newest readings. Check the selection and choose **Compare**.
+
+Both options treat **SSH Health** as a separate check. For example, if you collected Health and ran the same command before and after a restart, **Select latest pairs** selects four readings. Choose **Compare 2 pairs** to see each change separately. Even after editing, a Health reading can only match another Health reading and cannot be run as a command.
+
+Command matching includes arguments and case. A finished check with a nonzero exit code qualifies. Partial results, empty readings, imported shell history and changed command headers are skipped. Changing the selection leaves existing attachments alone and runs nothing.
+
+Use the result numbers above the comparison to include or skip individual pairs. The preview and its byte count follow that selection. **Attach differences** needs at least one changed pair and a preview that fits the input limit. After a successful follow-up, the readings for skipped pairs stay checked for your next question.
+
+Comparison accepts up to 3 MiB and 200,000 line breaks per edited result. The preview marks partial captures, omitted lines and shortened lines. It shows up to 256 changed lines and 2,048 bytes of each line. When a single long line changes near the end, the preview skips part of the shared prefix to show the first difference. For example, you can see a changed value deep in a single line of JSON. Check the omission counts on both sides of the excerpt. When changed sections are too large to align individually, the preview warns that they can contain unchanged lines. Check the visible contents before sharing them.
+
+To extend an edited scratchpad attachment, check the extra results you want. **Add 2 results**, for example, appends two new readings in scratchpad order. Check the result numbers beside the button. w11term skips results already used in the attachment, including matches, summaries and comparisons. This keeps earlier edits and redactions in place. If the new readings would exceed the input limit, shorten or uncheck one, or raise the limit. The draft stays intact until the whole selection fits.
+
+For one result, open **View and edit** and choose **Add full result**. This appends that edited result alone, even if its checkbox is off. You can also add a different match from a result already represented in the attachment. Your question stays in place. Review the updated draft before sending.
+
+After a reply, w11term unchecks the results you included. New checks stay selected. You can check an earlier result again to reuse it. Edits and redactions made in the attachment apply only to that copy, so check the original before reusing it. Removing the attachment or canceling a request keeps your selection for another try.
+
+With two or more results, choose the magnifying glass in the **Scratchpad** heading to search all local readings, including unchecked ones. For just one reading, choose **View and edit** and the magnifying glass beside that result. Search matches literal text without regard to case. The arrows move between occurrences, skipping results without matches and wrapping at either end. The match number is within the current result.
+
+While either scratchpad search is open, **F3** and **Shift+F3** move between matches. **Ctrl+Shift+F** returns focus to that search box. These shortcuts follow your Find bindings. In the search box, **Enter** moves forward, **Shift+Enter** moves back and **Esc** closes the search. The result editor and question keep their normal typing behavior.
+
+Use **Scratchpad excerpt** to choose what to include. The choice stays in effect until you close the search.
+
+- **With context** shows the current match with up to two nearby lines on each side and marks omitted text.
+- **Line only** excludes neighboring lines. A very long line can be shortened around the current match.
+- **Matching lines** gathers whole matching lines from this one result, even when searching across results. It keeps the original line numbers and order. A line with several matches appears once. If the first matching line cannot fit, switch to **Line only** for a shorter excerpt.
+- **Matching lines in checked results** appears when searching across the scratchpad. For example, check two disk readings, search for the device name and compare the matching rows in a single preview. Each result keeps its own heading, line numbers and coverage warnings. Check or uncheck readings to update the preview. Return to a single-result mode to resume stepping through occurrences.
+
+Both matching-line modes use the remaining **Input limit for this analysis**, including any scratchpad text already in the draft, headings and separators. The default is 256 KiB. Checked results share the available space. Shorter readings leave room for longer ones. The preview marks omitted lines. If a result cannot fit even one matching row, raise the input limit or uncheck a reading before attaching. After attaching a partial preview, you can increase the limit to add more uncovered lines.
+
+When matches exceed the allowance, choose **Show last matching lines** to take the final matches from each reading. For example, use it to compare the latest errors across two long logs. Each excerpt keeps its original line numbers and order. The marker at the top identifies missing earlier lines. Clear the checkbox to return to the first matches. Lines already included in your draft stay excluded in either direction.
+
+**Attach match** or **Attach lines** copies only the numbered preview into the draft. With an existing scratchpad attachment, use **Add match** or **Add lines** to keep earlier edits. If the combined preview exceeds the input limit, uncheck a reading or raise the limit. Changing the preview leaves earlier attachments and the original readings untouched. Check the lines for sensitive information and review the question before sending.
+
+To compare several passages in one request, move to another match or search a different result. **Add match** appends the displayed preview to the current scratchpad attachment, keeping your edits and question. Partial and truncated captures carry a warning. If the combined attachment exceeds the selected input limit, shorten it or raise the limit. Adding a match clears any previous request approval.
+
+While this attachment is open, search skips lines already included from the same result. Masking or deleting a line in the draft keeps it out of subsequent overlapping excerpts, even when switching search modes. This applies to the whole line, including shortened lines. The scratchpad tracks line numbers locally, so the same text elsewhere can still appear. Check each new preview before sending.
+
+After **Include interval summaries only**, you can add the counter rows that explain a reading. Open the result, search for a counter, choose **Line only** and use **Add match**. Even with context enabled, the preview skips the summary you already included. Check the raw counters for details you may have masked in the summary.
+
+If you edit the source result after attaching an excerpt, its original line numbers may no longer apply. Full results, comparisons and copies with the middle omitted also have no reliable line mapping. To start over with one of those results, remove the attachment first. This clears the draft copy and its line history while keeping your scratchpad readings.
+
+#### Set the analysis limit and check costs
+
+**Input limit for this analysis** offers 16, 64, 256, 512 or 1,024 KiB. The default is 256 KiB per original input, question or attachment. Total context is four times the selected limit, or 1 MiB by default. Changing the limit requires a new review. If a draft exceeds the limit, you can edit it or raise the limit without discarding your work. Source-specific capture and import limits still apply.
+
+If a larger limit would fit the current draft, the warning offers the smallest one that covers both individual inputs and the full conversation. Choose **Use 512 KiB**, for example, to raise this analysis’s allowance. Check the refreshed preview before reviewing the request. A larger allowance can bring more source text into the preview. Nothing is sent automatically. If no choice can fit the draft, shorten the evidence or choose fewer replies.
+
+Opening a saved analysis selects the smallest limit of 256 KiB or more that fits its completed inputs and conversation. For example, a saved 300 KiB question reopens at 512 KiB. The original text stays intact. If the history still exceeds the maximum, choose fewer replies before continuing. Each new request needs your review.
+
+**Reply limit** starts at 4,096 tokens per response. For a long report or a model that spends much of the allowance on reasoning, choose 8,192 or 16,384 tokens. This setting applies to the current analysis, including follow-ups and second opinions. Recent analyses restore the setting in this window. New analyses start at 4,096.
+
+Changing the reply limit keeps your draft and clears the previous approval. Check the limit shown beside the model before sending. A higher maximum can increase cost. Some models allow fewer tokens or count the input and reply together. If a request used its allowance without returning any text, adjust the draft or limit and review it again. Each retry needs a separate Send and may incur another charge.
+
+Load the OpenRouter catalog to see the cost of using the full reply limit at the selected model’s output rate. This also works for a second opinion. The review separates output from input and request fees, and warns if output alone could consume the remaining monthly budget. Refreshing the catalog updates the comparison. Only returned charges count toward OpenRouter spending. [Details and limits](docs/analysis-pricing.md#before-sending).
+
+The limits count UTF-8 bytes after line ending conversion. The final review shows the total message text, split into conversation context and model instructions. Only the context counts toward the conversation limit. The breakdown counts the original input, questions and attachments (including their source labels), and the previous replies included in this request. JSON formatting and escaping are excluded. Models count tokens differently and may reject a request that fits here. Follow-ups resend selected history and can increase the charge. **Choose replies…** lets you reduce the history before sending.
+
+After a follow-up, **Current conversation** shows how many tokens went into requests and how many came back in replies. Input includes context sent again on later turns. Cached tokens count toward input and reasoning tokens count toward output. The split appears only when every reply in the current conversation reports consistent input and output counts. A total-only reply keeps the overall count without guessing the split.
+
+**Usage on this device** applies that same check separately to each period, provider and day. If an older reply lacks the breakdown, choose a more recent period or check the individual provider rows. The offline `analysis-usage` command includes `split_replies` in each set of totals. Treat `prompt_tokens` and `completion_tokens` as a complete breakdown only when `split_replies` equals the nonzero `replies` count.
+
+Open **Model settings → Usage on this device** for totals across providers and a breakdown by provider for this Windows user. OpenRouter reports charges. Direct OpenAI requests show estimates when model and usage information match the [local pricing rules](docs/analysis-pricing.md). Missing prices are listed as unpriced. Other compatible servers and Open WebUI can report tokens without a price. **Reset usage…** clears local totals after confirmation and leaves saved replies intact. Interrupted requests can still incur charges. Check your provider’s billing records for actual spend.
+
+With at least two priced replies, each provider shows the average cost per priced reply. Compare it with the previous period to see whether more replies or higher cost per reply drove a change in spending. An explicit free response counts toward the average. Unknown prices are excluded. The comparison marks partial coverage and leaves the change blank with a dash if either period lacks complete prices for that provider.
+
+Choose **Set monthly reminder** to see the remaining USD budget when reviewing a request, follow-up or second opinion. Enter an amount such as `25.00` and choose **Save reminder**. The comparison uses the local calendar month across all providers, even when you explore a different period. It adds reported charges and estimated costs and calls out unpriced replies. You can still send when you reach the target. The reminder is off by default. Choose **Edit monthly reminder → Turn off reminder** to disable it.
+
+Choose a **Usage period** to check **Today**, **Last 7 days**, **Last 30 days**, **This month** or **Last month**. The last 7 and 30 days include today. This month runs through today, and Last month covers the entire previous calendar month. Each reply keeps the local date on the Windows machine when it finished. **Refresh usage** keeps the selected period. Switch to **Since reset** to see every recorded reply, including entries from older builds without dates. This is the only view with a reset button, which clears all periods and keeps your reminder.
+
+Choose **Usage period → Custom dates** to enter a start and end date in `YYYY-MM-DD` format. The fields start with the last seven local dates. The panel updates as you edit and keeps both dates when refreshed. Invalid or expired dates show a message and hide the range totals. The monthly reminder still covers this month.
+
+For a period covering multiple dates with at least one recorded reply, expand **Daily usage**. Each column is one local day, oldest first. OpenRouter charges and OpenAI estimates share a dollar scale. Tokens and replies each use their own scale. A thin line means a reported zero, and a blank means there was no reading for that metric. Point to a day or choose its **Usage date** for exact amounts and counts, including any unpriced replies. The date picker starts on the latest day with activity.
+
+Expand **Compare with previous 7 days** under **Last 7 days** to see two weeks side by side. Other dated periods use the same number of days immediately before the selected range. The table shows the local dates and subtracts the previous value from the selected value. OpenRouter charges and OpenAI estimates stay separate. A dash means a value is unavailable. Partial totals show what was recorded, with no change calculated for incomplete figures. Resetting usage can remove earlier readings.
+
+**Input tokens** and **Output tokens** show whether larger requests or longer answers drove a change. Each period needs consistent counts for all its replies to show a breakdown. If only one period qualifies, you can see its counts with dashes in the other period and change columns.
+
+Use `w11term-cli analysis-usage` to read the same totals with the GUI open or closed. This offline command reads the current Windows user's usage ledger and, for `--budget` without an amount, the local reminder setting. It never contacts a provider, loads conversation content or resets counters.
+
+```powershell
+$usage = (& $ctl analysis-usage | ConvertFrom-Json).result
+$usage.totals
+$usage.providers | Format-Table provider, replies, total_tokens, charged_usd, estimated_usd, unpriced_replies
+$usage.providers | Format-Table provider, priced_replies, average_charged_usd, estimated_replies, average_estimated_usd
+
+$month = (& $ctl analysis-usage --period this-month | ConvertFrom-Json).result
+$month | Select-Object period, from, through, undated_replies
+$month.providers | Format-Table provider, replies, charged_usd, estimated_usd
+
+$check = (& $ctl analysis-usage --budget 25.00 | ConvertFrom-Json).result
+$check.budget | Format-List target_usd, counted_usd, remaining_usd, days_remaining, remaining_per_day_usd, over_usd, reached, unpriced_replies
+
+$week = (& $ctl analysis-usage --period last-7-days --daily | ConvertFrom-Json).result
+$week.daily | Format-Table date, replies, total_tokens, charged_usd, estimated_usd, unpriced_replies
+
+# Compare two adjacent weeks from a single local snapshot.
+$usage = (& $ctl analysis-usage --period last-7-days --compare | ConvertFrom-Json).result
+$usage.previous.totals, $usage.totals | Format-Table replies, charged_usd, estimated_usd, unpriced_replies
+
+$direct = (& $ctl analysis-usage --provider openai --period last-7-days --daily --compare | ConvertFrom-Json).result
+$direct.daily | Format-Table date, replies, prompt_tokens, completion_tokens, estimated_usd
+```
+
+Add `--compare` to a dated `--period` to receive a `previous` object with inclusive local dates `from` and `through`, `totals` and `providers`. The two ranges cover the same number of calendar days. For example, on March 10, `this-month` compares March 1–10 with the ten days ending on the last day of February. Add `--daily` to include daily rows in both ranges. The comparison requires both ranges to fit within the last 90 local dates, so `last-month` can be unavailable near the end of a long month. Neither `since-reset` nor `--budget` supports `--compare`.
+
+The optional `--period` accepts `since-reset`, `today`, `last-7-days`, `last-30-days`, `this-month` or `last-month`. When specified, the response also includes `period`, inclusive local dates `from` and `through` (`YYYY-MM-DD`, both null for `since-reset`), and the number of legacy `undated_replies` in scope. The default command keeps its original JSON fields.
+
+Use `--provider openrouter`, `--provider openai`, `--provider compatible` or `--provider webui` to match the provider filter in Model settings. The result identifies the selected `provider`. All totals, days, previous periods and undated counts cover just that provider. Each `providers` array contains one entry even on quiet days. With no date selection the filter applies to **Since reset**. Monthly reminders cover all providers, so use `--period this-month` for a single provider instead of combining the filter with `--budget`.
+
+With `--compare`, `spend_changes` lists each provider with at least one reply and complete prices in both periods. The array is empty when none qualify. Each entry identifies the `provider`, its `basis` (`charged` or `estimated`), `previous_replies` and `selected_replies`. To separate the two effects, w11term multiplies the previous total by the selected count, divides by the previous count, then rounds once to the nearest nanodollar, with ties rounded up. The difference from the previous total is `reply_count_effect_usd`. The difference from that intermediate amount to the selected total is `average_cost_effect_usd`. These signed decimal strings add up to `change_usd`, including when the two effects cancel each other out.
+
+Use `--budget 25.00` in place of `--period` for a one-time comparison against $25 this local calendar month. It accepts USD 0.01 through 999999.99 and leaves preferences unchanged. Omit the amount to read the saved reminder. The report includes `budget` (null when disabled). `counted_usd` adds reported charges and OpenAI estimates. `reached` includes equality. Both `remaining_usd` and `over_usd` have a floor of zero. Check `unpriced_replies` for missing amounts. This comparison excludes undated replies, and any reset clears earlier spend from it.
+
+`days_remaining` counts the local dates from `through` up to and including the last day of that month. `remaining_per_day_usd` splits the remaining amount evenly over those dates and rounds down to nine decimal places. It is zero at or above the target and null for a positive share below $0.000000001. The daily figure is advisory.
+
+Add `--daily` to any dated period or budget check to include a `daily` array. Each row has a `date` in `YYYY-MM-DD` format, the same fields as `totals` for the providers in scope, and its own `providers` array in the same order as the period report. Rows include empty days in calendar order. Daily rows require a dated range or budget because `since-reset` can include replies outside the retained daily history.
+
+For specific local calendar dates, use `--from` and `--through` together in place of `--period`. Both endpoints count. The result uses `period: custom` and includes the same provider totals, optional daily rows and optional comparison as a named period. The dates and any comparison must fit in the last 90 local dates, including today. Dates use the Windows time zone at completion, so a provider statement using another time zone can group charges differently.
+
+```powershell
+# Check the two most recent complete local days against the two days before them.
+$today = (Get-Date).Date
+$start = $today.AddDays(-2).ToString("yyyy-MM-dd")
+$end = $today.AddDays(-1).ToString("yyyy-MM-dd")
+$usage = (& $ctl analysis-usage --from $start --through $end --daily --compare | ConvertFrom-Json).result
+$usage.daily | Format-Table date, replies, charged_usd, estimated_usd, unpriced_replies
+```
+
+To check which provider accounted for a spike, choose the linked date beside **Daily peak**. Each chart opens its own highest recorded day, choosing the most recent date in a tie. The marker follows the selected date across all charts. You can also choose any **Usage date**. The table shows replies, tokens and costs by active provider. Point to a provider row for its average across two or more priced replies. Missing token counts and unpriced replies are marked separately. The CLI includes all four rows even on quiet days.
+
+```powershell
+$week = (& $ctl analysis-usage --period last-7-days --daily | ConvertFrom-Json).result
+$week.daily[-1].providers | Format-Table provider, replies, total_tokens, charged_usd, estimated_usd, unpriced_replies
+```
+
+Version 1 includes `totals` and a `providers` row for each of `OpenRouter`, `OpenAI`, `Compatible` and `WebUI`. The decimal strings `charged_usd` and `estimated_usd` are separate. A missing price is `null`, while a reported free reply counts as priced at zero. For integer arithmetic use `cost_usd_nanos` and `estimated_usd_nanos` in billionths of a US dollar. Check `unpriced_replies` and `unmetered_replies` for missing prices and token counts. A missing ledger returns zero counters. An unreadable ledger returns a JSON error on stderr and exit code 1.
+
+Each summary also includes `average_charged_usd` for OpenRouter and `average_estimated_usd` for OpenAI. Divide the respective total by `priced_replies` or `estimated_replies` to reproduce the mean. Amounts round once to nine decimal places, with ties rounded up. A mean is `null` when there are no applicable replies or when a positive mean would round to zero.
+
+To compare costs at the same volume, use `charged_per_million_tokens_usd` for OpenRouter or `estimated_per_million_tokens_usd` for OpenAI. Each divides the period's cost by total tokens and scales to one million. These figures include free replies and reflect the mix of input, output, caching and fees. A summary with mixed price sources, missing prices or token counts, zero total tokens or a positive rate too small to represent returns `null`. Use `--provider` or the individual provider rows for a breakdown.
+
+`average_tokens`, `average_input_tokens` and `average_output_tokens` are decimal strings in tokens per reply. Each uses the aggregate count divided by all replies in that summary, rounded to two places with ties up. The value is `null` for an empty summary, incomplete counts or a positive mean that would round to zero. Input and output require a consistent breakdown for every reply. Older records may still support `average_tokens`. The comparison in Model settings subtracts the displayed averages when both periods have data.
+
+```powershell
+$usage = (w11term-cli analysis-usage --period last-7-days --provider openrouter --compare | ConvertFrom-Json).result
+$usage.previous, $usage | ForEach-Object {
+    [pscustomobject]@{
+        From = $_.from
+        Through = $_.through
+        Replies = $_.totals.replies
+        InputPerReply = $_.totals.average_input_tokens
+        OutputPerReply = $_.totals.average_output_tokens
+    }
+} | Format-Table
+```
+
+#### Ask a follow-up
+
+Use **Ask a follow-up** and **Review follow-up** to continue. The live context count includes the original input, up to 12 prior replies with their questions and attachments, and your current draft, including attachment labels. The editor explains what to shorten when you reach a limit. **Edit evidence and start over** creates a new draft from the same evidence.
 
 With an attachment and an empty **Ask a follow-up** field, the editor suggests a question based on the type of evidence. **Review command result** asks what the output confirms or rules out and what read-only check might help next. **Review comparison** asks where two analyses disagree and what evidence could settle the question. Pane updates, selections, log entries, triage samples and saved evidence have their own questions.
 
@@ -4720,6 +5308,12 @@ If the full history exceeds either limit, the picker suggests the longest consec
 When the provider reports that it reached the reply length limit, **Review continuation** prepares a follow-up asking for the rest of the answer and a complete copy of any interrupted code block or table. Edit the question and review it again if needed. It requires **Send reviewed request**. Typing your own question restores the regular follow-up controls. Attaching evidence offers a question about that evidence instead. A reply marked incomplete has no **Review command** action, including when you revisit it later.
 
 Choose **Get a second opinion** beside the latest response to ask another model the same question. Enter a one-time model ID or choose one from the searchable catalog, then choose **Review second opinion**. A previously loaded catalog is available immediately. Use **Refresh model catalog** to fetch it. Filtering is local to the comparison and choosing a different model clears approval. The request includes the original input and the earlier exchanges still on this path, including the last question and its reviewed attachment. It excludes the answer you are checking, your unsent follow-up and staged evidence. The current privacy settings still apply. This is a separate, potentially billable request. Only **Send reviewed request** submits it.
+
+On **Compare answers**, **Both requests** adds the two replies and their inputs, including any context sent twice. Earlier requests are excluded. Two OpenRouter charges or two direct OpenAI estimates also show how much more or less the second request cost. Charges and estimates stay separate. Missing prices appear as unpriced.
+
+Choosing an answer keeps its usage on the active path. Both requests still count toward **Usage on this device**. Reopening a reply leaves the totals unchanged.
+
+If the review finds IP addresses, choose **Make masked copy** to keep the selected model and mask the conversation. The first answer uses the same aliases for comparison and stays local during the request. Your original conversation and unsent draft remain together in **Recent analyses**. Choose **Review second opinion** again to check the new text before sending.
 
 Compare both Markdown answers side by side. **Keep original answer** and **Use second answer** choose which one to continue with. The other answer goes into **Recent analyses** with its conversation. The draft, pane link and usual follow-up model stay in place. Neither side can insert a command while you compare.
 
@@ -4736,6 +5330,8 @@ From the terminal itself, choose **Attach reviewed command result to OpenRouter 
 Each conversation tracks its most recent insertion in the open tab. The link stays out of saved copies. Attaching keeps the current question and leaves the command line out until you choose **Include command line**. Nothing gets sent to the model until you review and approve.
 
 After running a check, choose **More → OpenRouter → Attach last command output to OpenRouter follow-up** or find it in the command palette. This returns you to the existing conversation and keeps your unsent question. The shortcut requires the same pane and connection, a completed reply and room for an attachment. If the command or conversation changes while you choose it, try again. You can also switch to the analysis tab and choose **Attach latest command output**.
+
+For an earlier result, return to the source pane and scroll to its output. **Attach command in view to OpenRouter follow-up** appears in the palette when the first visible completed command differs from the latest and the conversation can accept a result. It includes the captured block and exit status, even when some lines are offscreen. The command line remains optional. Attaching the block clears any prior approval and keeps your question. Review the new request before sending.
 
 For an earlier result, use **Choose output from command history** beside **Attach latest command output**. Search or select a capture and choose the paperclip, **Attach output to OpenRouter follow-up…**. Reopening history keeps your search and selection. For long output the excerpt includes the search match when available and the end of the capture. **Explain output with OpenRouter…** starts a new analysis.
 
@@ -4763,7 +5359,11 @@ To find a previous diagnosis, type a phrase such as `WQ_UNBOUND` in **Search rec
 
 Search runs on this PC over the original input, questions, attachments and replies in completed exchanges. It skips unsent text and makes no requests to a provider or to Open WebUI.
 
-To ask about a disagreement, preview the other answer in **Recent analyses**. Choose the paperclip beside **Open conversation** to attach the displayed reply to your current follow-up. It appears when the current conversation has a reply and no staged attachment. The editable excerpt contains up to the first 16 KiB of the displayed reply. The other conversation’s questions, attachments, model label and unsent edits stay behind. A reply can repeat private details, so check the quote before you send it. The provider sees it as untrusted commentary from a different analysis. Removing the source from the list leaves the staged text in place. Use **Remove recent reply** to discard the quote.
+Each row in **Recent analyses** and **Saved analyses** shows the charges and estimates recorded for its completed replies. **Unpriced** means the cost is unknown. A reported zero appears as **Charged $0.00**. Branches can share earlier replies, so adding the rows can count a charge twice. Use **Usage on this device** for spending across conversations.
+
+To ask about a disagreement, preview the other answer in **Recent analyses**. Choose the paperclip beside **Open conversation** to attach the displayed reply to your first question about a visible pane, selection or completed command, or to a follow-up. Finish or remove any pending attachment first. The editable excerpt contains up to the first 1 MiB of the displayed reply. The other conversation’s questions, attachments, model label and unsent edits stay behind. A reply can repeat private details, so check the quote before you send it. The provider sees it as untrusted commentary from a different analysis. Removing the source from the list leaves the staged text in place. Use **Remove recent reply** to discard the quote.
+
+When you find a phrase in a long reply, open the matching preview and choose **Quote matching lines**. This keeps the match and up to two nearby lines on either side. The excerpt labels the original line numbers and marks omitted text. The option appears only when it shortens a reply. Matches in questions, original inputs and attachments help you find the exchange and stay out of this quote.
 
 **Open conversation** restores the entire thread and its draft regardless of which reply you previewed. Use **Back to recent analyses** and **Back to analysis** to keep working on your active draft.
 
@@ -4791,15 +5391,15 @@ Select the pencil beside the title to **Rename saved analysis**. Enter a unique 
 
 Choose the history icon beside **Question or context** or **Ask a follow-up**. **Reuse a question** lists pinned questions first and searches submitted questions in the current conversation, **Recent analyses** in this tab and **Saved analyses** on this PC. It skips unpinned drafts, original inputs, attachments and replies. It never fetches Open WebUI history.
 
-Filter by question, pin name or saved title using command palette syntax. For example, `^why !disk` finds questions starting with why and excludes disk. The list shows each question once. Choose a result to review its full text and source. **Back to questions** keeps the filter and page.
+Filter by question, pin name or saved title using command palette syntax. For example, `^why !disk` finds questions starting with why and excludes disk. For questions over 256 KiB, use literal terms from anywhere in the text. The list shows each question once. Choose a result to review its full text and source. **Back to questions** keeps the filter and page.
 
-**Use question** fills an empty question field. **Append to question** adds a blank line and the chosen question after existing text. If the result exceeds 16 KiB, shorten your draft first. Neither action switches providers, attaches old evidence or sends anything. Check paths and names for the current system before you review and send.
+**Use question** fills an empty question field. **Append to question** adds a blank line and the chosen question after existing text. A submitted question stays available up to 1 MiB, even if you have since lowered the limit. If the combined text is too long, the preview shows the smallest limit that will fit. You can change **Input limit for this analysis** there. Above 1 MiB, shorten your draft first. Neither action switches providers, attaches old evidence or sends anything. Check paths and names for the current system before you review and send.
 
 ### Pin a reusable question
 
 Open **Reuse a question** and choose the star beside the search field. Start from a blank question or your current draft. To reuse wording from a conversation, preview a result first and choose its star. Give the question a short name, edit out host details and credentials, then choose **Save pinned question**. Your current draft stays unchanged. Nothing is sent.
 
-Keep up to 32 pins with distinct single-line names (up to 96 characters) and distinct questions (up to 16 KiB each). Only the name, question and a local ID go into `%LOCALAPPDATA%\w11term\analysis-questions.dpapi`, protected with Windows DPAPI for the current user. Pins survive restarts independently of saved analyses. Preview a pin and choose its filled star to edit it or confirm **Remove pin…**. Removing a pin leaves matching questions in past conversations searchable.
+Keep up to 32 pins with distinct single-line names (up to 96 characters) and distinct questions (up to 256 KiB each), within 1 MiB of serialized data. Only the name, question and a local ID go into `%LOCALAPPDATA%\w11term\analysis-questions.dpapi`, protected with Windows DPAPI for the current user. Pins survive restarts independently of saved analyses. Preview a pin and choose its filled star to edit it or confirm **Remove pin…**. Removing a pin leaves matching questions in past conversations searchable.
 
 ### Find a passage in the open analysis
 
@@ -4829,11 +5429,65 @@ Finish or remove a pending attachment before choosing **Unlink SSH pane**. Unlin
 
 ### Quote earlier analysis in a follow-up
 
-To compare with earlier work, open **Saved analyses** from a conversation with a completed reply and no pending attachment. Preview the saved analysis. Use the paperclip beside the reply counter, original input on the first exchange, or attached evidence to quote only that item. Your current question, completed exchanges and live pane link stay in place. The preview uses the first 16 KiB if the item is longer. Check the editable text for secrets and quoted details, or use **Remove saved excerpt**. Review the follow-up before sending. The model sees the kind of saved material you chose. The saved title, unselected fields and file metadata stay local.
+To compare with earlier work, open **Saved analyses** from a terminal draft or a conversation with a completed reply. Finish or remove any pending attachment first. Preview the saved analysis. Use the paperclip beside the reply counter, original input on the first exchange, or attached evidence to quote only that item. Your current question, completed exchanges and live pane link stay in place. The preview uses the first 1 MiB if the item is longer. Check the editable text for secrets and quoted details, or use **Remove saved excerpt**. For the first question, use **Edit terminal text** and **Edit excerpt** to check each source. Review the request before sending. The model sees the kind of saved material you chose. The saved title, unselected fields and file metadata stay local.
 
-For a long saved input, attachment or answer, enable **Search transcript text** and open the result with **Preview**. Choose **Quote matching lines** beside the matching passage. This attaches the match and up to two surrounding lines on each side, even if the phrase is beyond the first 16 KiB. Each side is limited to 1,536 bytes. The editable excerpt identifies its original lines and marks earlier or later omissions. The option appears only when it would shorten the item. A match in a question is for navigation only. Review and redact the excerpt before sending.
+For a long saved input, attachment or answer, enable **Search transcript text** and open the result with **Preview**. Choose **Quote matching lines** beside the matching passage. This attaches the match and up to two surrounding lines on each side. Each side is limited to 1,536 bytes. The editable excerpt identifies its original lines and marks earlier or later omissions. The option appears only when it would shorten the item. A match in a question is for navigation only. Review and redact the excerpt before sending.
 
 w11term encrypts the names and transcripts together using Windows user protection (DPAPI). The file defaults to `%LOCALAPPDATA%\w11term\openrouter-analyses.dpapi`. Keep up to 32 copies within 8 MiB of serialized data. The trash button asks before deleting a saved copy. Deletion leaves open conversations and recent analyses in memory.
+
+### Use OpenAI directly
+
+When the destination is the official OpenAI API, entering a known model ID shows its standard text rates from the [local pricing table](docs/analysis-pricing.md#check-a-model-before-sending). After **Refresh OpenAI models**, sort the list by **Lowest input rate** or **Lowest output rate**. Unknown rates sort last. Model selection and sending remain separate actions.
+
+Choose **Model settings → Use OpenAI**. Leave the API base at `https://api.openai.com/v1` for OpenAI or enter a trusted compatible server's API base, including its version path. A full URL ending in `/chat/completions` also works. HTTPS is required except for `http://127.0.0.1`. Enter the API key for that endpoint and choose **Save and use OpenAI**. You can enter a model ID here or choose **Refresh OpenAI models** after saving. Choose a text model that supports [Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create). The [models endpoint](https://developers.openai.com/api/reference/resources/models/methods/list) can also list models that serve other purposes.
+
+**Use OpenRouter** switches back for this analysis. **Use OpenAI** reloads your last direct connection. Each switch preserves the draft and clears its approval. Check the exact URL, model and messages before sending. Follow-ups can include replies from a different provider. Use **Choose replies…** to limit the history. The direct request uses `store: false` and a 4,096-token completion limit. The destination's retention rules apply. OpenRouter routing preferences stay with OpenRouter.
+
+**Edit OpenAI connection** lets you change the endpoint or replace the key. An unchanged URL can keep its saved key. Changing the URL clears the key field and requires a new entry. Windows protects this connection in its own `openai.dpapi` file. **Forget OpenAI connection** removes only that connection. If you changed the connection in another window, choose **Reload OpenAI connection** in Model settings, then review your draft again.
+
+### Read Open Terminal output
+
+Under **Model settings → Open Terminal output**, enter the base URL of the [Open Terminal service](https://docs.openwebui.com/features/open-terminal/). Include any path prefix. Use HTTPS or local HTTP on `127.0.0.1`. The optional key belongs to this service alone and stays in memory while the panel is open. Enter the session ID if the commands are scoped to a session. Leave it empty for the default session. Changing the URL clears the key and session ID.
+
+Check the label beside **List commands** before you connect. It shows whether the request will include an API key, a session ID, both or neither. The label reflects the fields you entered. The service checks them when you request the list.
+
+Only runs in that session with an empty user ID are visible here. Open Terminal [filters runs by both user and session](https://github.com/open-webui/open-terminal/blob/main/open_terminal/main.py#L1618-L1631). w11term connects directly without an Open WebUI user ID, so a command run on behalf of a named WebUI user can be absent even when the session ID matches.
+
+Choose **List commands**. The filter searches the complete command line, status and exit code locally. Try `journalctl running` or `build exit 1`. It accepts the command palette’s fuzzy matches and exclusions. Use the arrows to page through 12 results at a time. Filtering and paging make no requests. Choose a command to read its output. **Back** returns to the filtered list. **Refresh** updates the list and keeps the filter.
+
+These are [read-only requests](https://github.com/open-webui/open-terminal/blob/main/open_terminal/main.py) to `GET /execute` and `GET /execute/{id}/status?wait=0&tail=100`. Closing the panel discards the connection. The model cannot start commands, send input or open an SSH connection through this panel.
+
+For a running command, choose **Follow until finished** to refresh its output every three seconds while the tab is active. This is off by default. w11term skips checks while a read is pending and stops when the command finishes, an error occurs or a change conflicts with your edits. Choose **Stop following** to edit or attach the latest snapshot at any time. **Back** and **Close** also stop polling. The command keeps running on the server. Following never attaches output or sends it to a model.
+
+While viewing a run, **Refresh command output** reads another snapshot of that same command. If only its exit status changes, your edits stay in place. If the output changed after you edited it, choose **Keep edits** to retain the earlier snapshot and its status, or **Use latest output** to discard those edits. The latter can reveal text you removed. Check the refreshed output before attaching it. A failed refresh leaves the existing preview intact.
+
+The preview keeps the most recent output, identifies partial results and shows the status and exit code when available. Edit out sensitive text. The command is optional and initially excluded. **Use as evidence** attaches the edited text to an eligible first question or follow-up. Otherwise it starts a new draft and keeps your previous edits in **Recent analyses**. Review the evidence and model destination before sending. Connection details, log paths and process IDs are never added as metadata. They can still appear in the command or output itself.
+
+**Input limit for this analysis** counts the output, source label and optional command together. When your draft exceeds the limit, edit it, raise the limit or choose **Fit to limit**. **End only** keeps the latest output by default. Choose **Start only** to keep setup messages, or **Start and end** to show the setup and final result together with a gap marked in the middle. You can switch between these previews before choosing **Use as evidence**.
+
+Each preview uses your edited text. It cannot recover earlier output that the service omitted. The command is never shortened to make room. **Show full output** restores the complete edited draft. Changing the limit returns to the full draft and resets the excerpt choice to **End only**.
+
+For an error in the middle of a long run, choose **Find in Open Terminal output** or press **Ctrl+Shift+F** from the editable preview. Stop following first. Search uses the edited output only, ignores case and treats the phrase literally. In the search box, **Enter** and **Shift+Enter** step through occurrences in either direction. **Esc** or **Back** returns to the full edited text.
+
+**With context** shows up to two neighboring lines on either side. **Line only** narrows the excerpt to the matching line. Very long lines show a window around the hit. **Matching lines** gathers whole matching lines once each, in order, and marks if more were omitted at the current input limit. Choose **Show last matching lines** to fit the end of a long list of matches. Numbers refer to the edited output.
+
+**Use as evidence** stages the displayed excerpt, including the command only if you opted in before searching. Check the resulting draft before sending. No search or navigation action makes a network request.
+
+To collect several passages from this run, choose **Keep excerpt**, search for another phrase, then choose **Keep excerpt** again. The combined preview follows the order you kept them in. It includes the optional command once and skips previously kept lines even when surrounding context overlaps. The preview and separators share the same input allowance.
+
+**Undo last excerpt** makes its lines available again. **Use kept excerpts** stages only the combined preview. The current search match stays out until you keep it. **Back** or **Esc** clears the collection and returns to the edited snapshot.
+
+To compare different runs in this session, choose **Keep and browse** to save the edited output and return to the command list. If you kept excerpts in Find, only those excerpts go into the collection. Choose whether to include the command separately for each run. Refreshing the list preserves your choices. To replace a run, remove its copy first.
+
+Choose **Review kept outputs** to inspect or remove individual runs. Use the up and down arrows to put a baseline before a later reading. Each output moves with its header and any command you included, without contacting the server. Choose **Use kept outputs** to stage the collection in the order shown.
+
+With exactly two runs, choose **Compare outputs** to preview changed lines in the kept text. Minus lines come from the first run and plus lines from the second. Line numbers include headers and any commands you chose to keep. Large differences mark omissions and can include unchanged lines in sections that could not be aligned. **Back** restores both copies so you can change their order. **Use changes** stages only the displayed comparison for editing and review.
+
+To focus on one metric or message, enter a phrase in **Filter Open Terminal comparison** and choose **Apply output filter**. Matching is literal and ignores case. The comparison uses matching lines from both edited copies and keeps the original line numbers. Changing the filter disables **Use changes** until you apply it again or choose **Clear output filter**. The filter itself stays local.
+
+The input limit covers all headers, selected commands and the blank line between runs. Closing the importer discards the collection. Staging leaves the draft ready to review before you send it.
+
+The command list accepts up to 256 commands in 1 MiB. Each read or refresh accepts up to 100 chunks and 256 KiB of decoded output by default. For a larger run, choose **512 KiB** or **1024 KiB** under **Input limit for this analysis** on the command list or preview. Changing the limit makes no request. Read or refresh the output again when ready. Smaller limits still allow a 256 KiB local preview so you can use **Fit to limit**. The entire status response including JSON can be up to four times the decoded output allowance. An incompatible or oversized response stops the import.
 
 ### Ask an Open WebUI model
 
@@ -4855,6 +5509,8 @@ The star beside **Open WebUI model ID** saves that model for the next time you s
 
 ### Read Open WebUI chats
 
+For a fenced code block in an assistant reply, **Copy code** copies the block as plain text. **Quote this block** opens a preview of that block alone. Start a draft or attach the excerpt to an eligible question. **Cancel** returns to the search and checked messages you were looking at. Quoting code never inserts it in a shell or sends it to a model.
+
 In **Model settings** or **Saved analyses**, choose **Open WebUI history…**. Give the connection a name, enter the base server URL, then enter an Open WebUI API key that can read chats. Include any installation path before `/api/v1`. Use HTTPS, or an explicit loopback URL such as `http://127.0.0.1:3000` on this PC. A server redirect requires changing the URL and entering a fresh key.
 
 **Save Open WebUI connection** protects one connection in `%LOCALAPPDATA%\w11term\open-webui.dpapi` for the current Windows user. It makes no network request. **Browse chats** fetches titles. **Search chats** sends your search text to that server only when you click it. Choose a title to fetch the chat. The reader opens the active branch and displays user and assistant text. It skips tools, files and embedded media.
@@ -4871,13 +5527,15 @@ A path can contain at most 512 messages and 512 KiB of readable text. Malformed 
 
 Use **Find in this chat** to search the downloaded conversation on this PC. It matches a literal phrase up to 1 KiB, ignores case and starts at the newest occurrence. The arrows step through individual matches across pages and wrap at either end. **Show in chat** opens the page containing the result. Clearing the search restores the page you were browsing. The search phrase stays on this PC and the counter tells you how many checked messages are outside the current view.
 
-For a long message, **Quote excerpt** selects the current match with up to two lines on each side, limited to 1,536 bytes of context in either direction. The excerpt keeps the original line numbers and marks omitted text. The button appears when it would shorten the message. It replaces the selection for that message only and opens the selection review. Other checked messages stay included. **Use whole chat message** restores the complete text. The 16 KiB limit applies to the combined quote. You can still edit and redact it before sending.
+For a long message, **Quote excerpt** selects the current match with up to two lines on each side, limited to 1,536 bytes of context in either direction. The excerpt keeps the original line numbers and marks omitted text. The button appears when it would shorten the message. It replaces the selection for that message only and opens the selection review. Other checked messages stay included. **Use whole chat message** restores the complete text. The combined quote uses **Input limit for this analysis**, which defaults to 256 KiB. Raise or lower it in the chat reader without losing checked messages or excerpts. The same limit applies when quoting a code block. The 512 KiB import cap per chat branch still applies. You can still edit and redact it before sending.
 
 Select the count (for example, **3 of 15 selected**) to review every checked message in chronological order, including messages on other pages. The review shows plain text so you can see Markdown link destinations. Remove any message with its ×, or use **Clear selection** to start over. **Back to messages** returns to the same search match or page. These changes only affect your local quote.
 
-Check which messages to quote. **Draft with selected messages** starts an editable draft for the current provider with the selected text in chronological order. Your edits stay in **Recent analyses**. The last two messages are checked initially if they fit the 16 KiB limit. Selections persist across pages. Review the plain text carefully, including any Markdown destinations. Redact it as needed and add your question. The heading above the excerpt names the selected destination, including the connection name for Open WebUI. Switching providers in **Model settings** updates the heading and keeps the quote. Check the full destination address at review. Sending the new analysis requires **Send reviewed request** or **Send to Open WebUI**. It has no link to a terminal pane. Browsing or continuing here makes no changes to the server chat.
+Check which messages to quote. **Draft with selected messages** starts an editable draft for the current provider with the selected text in chronological order. Your edits stay in **Recent analyses**. Up to two recent messages are checked on opening a chat, starting with the newest and stopping at the selected input limit. A new draft keeps that limit. Selections persist across pages. Review the plain text carefully, including any Markdown destinations. Redact it as needed and add your question. The heading above the excerpt names the selected destination, including the connection name for Open WebUI. Switching providers in **Model settings** updates the heading and keeps the quote. Check the full destination address at review. Sending the new analysis requires **Send reviewed request** or **Send to Open WebUI**. It has no link to a terminal pane. Browsing or continuing here makes no changes to the server chat.
 
-To compare a past chat with your current analysis, open **Saved analyses → Open WebUI history…**, check the relevant messages and choose **Attach to follow-up**. This option appears after the first reply when no other attachment is staged. It keeps your unsent question, conversation and any live terminal link. Edit or redact the excerpt, or choose **Remove chat excerpt**. The request labels the excerpt as untrusted text from a separate conversation, with the checked messages in order. It omits the chat title, connection settings and identifiers. Review the excerpt and your question together before sending. The chat on the server stays unchanged.
+To check an earlier diagnosis against new terminal output, start with the visible pane, a selection or completed command output. Open **Open WebUI history…**, check the messages you need and choose **Attach to first question**. This keeps your original capture, command line choice and question. **Edit terminal text** and **Edit excerpt** switch between the two previews. The quote and terminal capture must each fit the selected analysis limit. Finish or cancel any pending redaction before switching. **Remove chat excerpt** keeps the terminal draft. Review both sources and the destination before sending.
+
+After the first reply, open **Saved analyses → Open WebUI history…**, check the relevant messages and choose **Attach to follow-up**. You can attach one excerpt per question. It keeps your unsent question, conversation and any live terminal link. Edit or redact the excerpt, or choose **Remove chat excerpt**. The request labels the excerpt as untrusted text from a separate conversation, with the checked messages in order. It omits the chat title, connection settings and identifiers. Review the excerpt and your question together before sending. The chat on the server stays unchanged.
 
 **Forget connection…** removes the local Open WebUI connection after confirmation. It leaves your OpenRouter key, saved local analyses and server chats intact.
 
@@ -4886,6 +5544,8 @@ To compare a past chat with your current analysis, open **Saved analyses → Ope
 Under a completed reply choose **Save analysis…** and give the copy a name. If the update screen appears, choose **Save as…** first. **Save protected copy** still writes only to this PC. To create a chat on the configured server instead, choose **Review Open WebUI copy…**. Your Open WebUI key must have permission to create chats.
 
 The review shows the server URL, name, completed questions, evidence, attachments, answers and reported model IDs. Submitted command lines and arguments can appear in this text. Check it carefully. Unsent drafts, alternate paths, undo buffers, provider keys and pane identifiers stay out of the transcript. The copy includes new message IDs and timestamps for the time of export. Message text is limited to 512 KiB.
+
+If the review finds IP addresses, **Mask chat IPs** replaces recognized addresses in the title and completed messages with consistent aliases. It omits model IDs containing addresses. The destination stays visible. Check the updated preview for other sensitive details, including hostnames. This edit applies only to the export. **Back** restores the original name and leaves the conversation and draft unchanged.
 
 **Back** discards the review. **Create new Open WebUI chat** submits that copy once to the displayed connection. It does not update a previous chat, ask a model to respond or save another copy on this PC. The server controls access and retention. If delivery is uncertain, check that server’s history before trying again.
 
@@ -4913,11 +5573,15 @@ Only the open tab holds the chat ID and message fingerprints. The link stays out
 
 ### Capture a Linux CPU profile
 
-In the Windows app, select a connected Linux SSH pane and open **More → Diagnostics → CPU flame graph → Capture from SSH**. Enter a PID, duration, frequency, and unwind mode. You can also choose a process under **Busy processes during triage** in the CPU findings. The list ranks processes by their peak reported `pidstat` interval CPU usage. When no positive interval rows are available, it ranks the observed `top` snapshot rows and labels their source. Choosing a process fills in its PID for review on the same SSH connection. [pidstat manual](https://github.com/sysstat/sysstat/blob/master/man/pidstat.in) · [Procps top manual](https://man7.org/linux/man-pages/man1/top.1.html)
+In the Windows app, select a connected Linux SSH pane and open **More → Diagnostics → CPU flame graph → Capture from SSH**. Enter a PID or use the search icon next to it. **Find Linux process** takes one SSH Health sample. Search by name or PID, or page through six results at a time in descending resident memory order. Filtering and paging reuse the same sample. Selecting a process fills in its PID and binds review to its start time and SSH connection. Set the duration, frequency, and unwind mode. You can also choose a process under **Busy processes during triage** in the CPU findings. The list ranks processes by their peak reported `pidstat` interval CPU usage. When no positive interval rows are available, it ranks the observed `top` snapshot rows and labels their source. Select a row to fill in its PID for review on the same SSH connection. Use the toolbar Back arrow to return to the same report and selected sample without running any probes again. [pidstat manual](https://github.com/sysstat/sysstat/blob/master/man/pidstat.in) · [Procps top manual](https://man7.org/linux/man-pages/man1/top.1.html)
+
+The trace icon beside each live row opens a timed **Syscall trace** draft in the same drawer. It reads one SSH Health sample from the original connection and checks the PID, exact process name and start time against the beginning of the report. If the process started during collection or its identity is uncertain, use **SSH Health → Processes** to select a current process. Saved reports have no live targets.
+
+Set **Time limit (seconds)** and choose **Review syscall capture**. Review checks the pinned process start time again. Confirm the executable and capture limits, then choose **Trace and save…** and a new file to start. The trace viewer opens after you choose a destination. The toolbar Back arrow returns from review to the draft and then to the report. After capture it can return from the viewer to the original connected report.
 
 From **SSH Health**, select a row under **Top CPU processes** or **Top memory processes**, open a PID in **Processes**, or choose **Inspect main process** in a systemd service. Once the details load, choose **Profile this process** beside the process name or main PID. The draft locks the PID to the inspected process. Review refuses a changed start time, even if Linux has assigned the same PID to a new process.
 
-Choose **Review CPU profile** to check the live process and verified SSH endpoint. Then choose **Record CPU profile** and a new local folded stacks file. Changes to the settings require a fresh review. Recording stays tied to the pane, connection, and process start time from review. The resulting file opens in the flame graph with the unresolved frame count and **Perf output**, when available.
+Choose **Review CPU profile** to check the live process and verified SSH endpoint. The review appears above the form, with the recording controls fixed at the top. Choose **Record CPU profile** and a new local folded stacks file. Progress and **Stop and save profile** stay visible while recording. Changes to the settings require a fresh review. Recording stays tied to the pane, connection, and process start time from review. The resulting file opens in the flame graph with the unresolved frame count and **Perf output**, when available.
 
 On a completed capture, choose **Save capture report…** to write a new JSON file beside the folded profile or at another destination. The report records the reviewed SSH endpoint, PID and start ticks or resolved command and literal arguments, sampling settings, stop or command outcome, and sample totals. It includes the original filenames, byte counts, and SHA-256 digests of the folded profile and any saved raw recording. Review the endpoint and command metadata before sharing the report.
 
@@ -4991,6 +5655,8 @@ The capture uses a sibling SSH exec channel, with up to 32 MiB for the temporary
 Captures use the flame graph viewer's limits of 16 MiB and 250,000 distinct call-tree frames. If folding exceeds either limit, w11term reports the error and preserves any requested, verified raw perf recording. The folded file and its capture report are only published for a completed fold.
 
 #### View and share the flame graph
+
+With a terminal open, **CPU flame graph** docks below it and keeps the terminal at its current width. Drag the divider up or down to adjust the height for this window. Expand **Perf output** below a capture to read profiler messages. It stays open as you search or zoom within that profile.
 
 Open **CPU flame graph** from **More** or the command palette, then choose **Open folded stacks**. The viewer reads local UTF-8 folded stacks from w11term and tools that use the same format. It works offline and accepts files up to 16 MiB.
 

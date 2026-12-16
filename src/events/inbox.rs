@@ -99,6 +99,7 @@ pub enum NoticeCategory {
 #[derive(Clone, Debug)]
 pub struct Notice {
     arrival: u64,
+    bell_count: u64,
     /// Original client event time. Ordering and identity use arrival IDs
     /// independently of clock changes and equal timestamps.
     pub received_at: chrono::DateTime<chrono::Utc>,
@@ -124,6 +125,7 @@ impl Notice {
 
 #[derive(Default)]
 struct NoticeDetails {
+    previous_bell: Option<u64>,
     category: NoticeCategory,
     received_at: Option<chrono::DateTime<chrono::Utc>>,
     matched_line: Option<(u64, crate::search::MatchLocation)>,
@@ -322,6 +324,7 @@ impl Inbox {
                     .ok()
                     .and_then(chrono::DateTime::from_timestamp_millis),
                 command: event.command,
+                previous_bell: event.previous_bell,
                 matched_line: event.matched_line,
                 saved_download: event.saved_download.clone(),
                 ..NoticeDetails::default()
@@ -535,11 +538,28 @@ impl Inbox {
         &self,
         target: NoticeTarget,
         source: Arc<str>,
-        message: String,
+        mut message: String,
         details: NoticeDetails,
         (effect, eviction): (Effect, Option<Arc<Notify>>),
     ) {
         let mut state = self.state.lock().unwrap();
+        let mut bell_count = 1;
+        if let (Some(sequence), NoticeTarget::Pane { pane, .. }) = (details.previous_bell, target) {
+            // Use the exact predecessor, even with other alerts interleaved.
+            // Give the new row a fresh arrival so stale actions cannot read it.
+            let previous = NoticeTarget::Pane { pane, sequence };
+            if let Some(i) = state
+                .rows
+                .iter()
+                .rposition(|row| row.unread && row.target == previous)
+                && let Some(row) = state.rows.remove(i)
+            {
+                bell_count = row.bell_count.saturating_add(1);
+                message = format!("Bell ×{bell_count}");
+                // Keep the newest live pulse. The renderer throttles outlines
+                // independently, and an earlier bell may have been invisible.
+            }
+        }
         if state.rows.len() == CAPACITY
             && let Some(eviction) = state.rows.pop_front().and_then(|notice| notice.eviction)
         {
@@ -547,6 +567,7 @@ impl Inbox {
         }
         state.rows.push_back(Notice {
             category: details.category,
+            bell_count,
             received_at: details.received_at.unwrap_or_else(chrono::Utc::now),
             arrival: {
                 static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -1109,6 +1130,46 @@ mod tests {
         assert_eq!(moved.received_at, first.received_at);
         assert_eq!(moved.arrival_id(), first.arrival_id());
         assert!(!moved.unread);
+    }
+
+    #[test]
+    fn bell_bursts_share_one_unread_row_per_pane_and_reset_on_quiet_or_reconnect() {
+        use std::time::Duration;
+        let inbox = Inbox::new(|| {});
+        let a = Events::default();
+        let b = Events::default();
+        a.connect_inbox(1, "ssh", &inbox);
+        b.connect_inbox(2, "ssh", &inbox);
+        let now = Instant::now();
+        assert!(a.ring_bell(now));
+        assert!(b.ring_bell(now));
+        assert_eq!(inbox.acknowledge_wake().bells.len(), 2);
+        for n in 1..19 {
+            assert!(!a.ring_bell(now + Duration::from_millis(n * 300)));
+        }
+        assert_eq!(inbox.unread_count(), 2);
+        assert_eq!(inbox.rows()[0].message, "Bell ×19");
+        assert_eq!(inbox.rows()[1].message, "Bell");
+        // The first pulse can arrive with visual bells disabled. A later
+        // bell in the same audio burst still reaches the renderer once.
+        let wake = inbox.acknowledge_wake();
+        assert_eq!(wake.bells.len(), 1);
+        assert_eq!(wake.bells[0].0, 1);
+        assert!(inbox.acknowledge_wake().bells.is_empty());
+        assert!(!inbox.mark_read(1, 1));
+        assert!(inbox.mark_read(1, 19));
+        let later = now + Duration::from_millis(5500);
+        assert!(!a.ring_bell(later));
+        assert_eq!(inbox.rows()[0].message, "Bell");
+        assert!(!inbox.rows()[1].unread);
+        inbox.clear();
+        assert!(!a.ring_bell(later));
+        assert_eq!(inbox.rows()[0].message, "Bell");
+        let quiet = later + Duration::from_secs(2);
+        assert!(a.ring_bell(quiet));
+        a.terminal_connected(2, false);
+        assert!(a.ring_bell(quiet));
+        assert_eq!(inbox.unread_count(), 3);
     }
 
     #[test]

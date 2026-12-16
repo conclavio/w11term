@@ -7,8 +7,10 @@ mod alert;
 mod fuzzy;
 mod profile;
 mod tab;
+mod workspace;
 pub use profile::ProfileState;
 pub use tab::TabState;
+pub use workspace::WorkspaceState;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Syntax {
@@ -17,6 +19,7 @@ enum Syntax {
     Tabs,
     Alerts,
     Profiles,
+    Workspaces,
 }
 
 #[derive(Clone, Copy)]
@@ -25,6 +28,7 @@ enum Subject<'a> {
     Tab(TabState),
     Alert(&'a crate::events::Notice),
     Profile(ProfileState<'a>),
+    Workspace(WorkspaceState),
 }
 
 type Rank = (usize, Reverse<i64>);
@@ -69,6 +73,7 @@ enum MatchMode {
     Alert(alert::Filter),
     Profile(profile::Filter),
     ProfileAddress(profile::AddressFilter),
+    Workspace(workspace::Filter),
 }
 
 #[derive(Clone, Copy)]
@@ -377,8 +382,10 @@ impl Term {
                 excluded,
             };
         }
-        if matches!(syntax, Syntax::Tabs | Syntax::Alerts | Syntax::Profiles)
-            && token.contains(&(':', false))
+        if matches!(
+            syntax,
+            Syntax::Tabs | Syntax::Alerts | Syntax::Profiles | Syntax::Workspaces
+        ) && token.contains(&(':', false))
             && !token.iter().any(|(_, escaped)| *escaped)
         {
             let text = token.iter().map(|&(c, _)| c).collect::<String>();
@@ -395,6 +402,7 @@ impl Term {
                 Syntax::Tabs => tab::Filter::parse(&text).map(MatchMode::Tab),
                 Syntax::Alerts => alert::Filter::parse(&text).map(MatchMode::Alert),
                 Syntax::Profiles => profile::Filter::parse(&text).map(MatchMode::Profile),
+                Syntax::Workspaces => workspace::Filter::parse(&text).map(MatchMode::Workspace),
                 _ => None,
             };
             if let Some(mode) = mode {
@@ -454,6 +462,11 @@ impl Term {
                 != self.excluded)
                 .then_some(Match::Constraint);
         }
+        if let MatchMode::Workspace(filter) = self.mode {
+            return (matches!(subject, Some(Subject::Workspace(state)) if filter.matches(state))
+                != self.excluded)
+                .then_some(Match::Constraint);
+        }
         if let MatchMode::Profile(filter) = self.mode {
             return (matches!(subject, Some(Subject::Profile(state)) if filter.matches(state))
                 != self.excluded)
@@ -509,6 +522,7 @@ impl MatchMode {
             Self::Whole => (field == text).then_some(0),
             Self::RunId(_)
             | Self::Tab(_)
+            | Self::Workspace(_)
             | Self::Alert(_)
             | Self::Profile(_)
             | Self::ProfileAddress(_) => None,

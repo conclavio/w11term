@@ -1,259 +1,558 @@
+//! Detached, immutable Health log reader. Keep the data alive without retaining
+//! a terminal, SSH connection or follow stream.
 use super::*;
+use filtered::Filtered;
+use history::Location;
+
+mod filtered;
+mod history;
+mod keys;
+#[cfg(test)]
+mod tests;
+mod view;
 
 const PAGE: usize = PAGE_LINES;
+type Rows = Vec<Row>;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Row {
+    line: usize,
+    text: String,
+    highlight: Option<std::ops::Range<usize>>,
+}
+
+impl Row {
+    fn new(
+        line: usize,
+        text: std::borrow::Cow<'_, str>,
+        hit: Option<std::ops::Range<usize>>,
+    ) -> Self {
+        let (text, highlight) = match hit {
+            Some(hit) => log_text::preview_match(text, hit),
+            None => (log_text::preview(text, None).into_owned(), None),
+        };
+        Self {
+            line,
+            text,
+            highlight,
+        }
+    }
+}
 
 #[derive(Clone)]
-struct Index(Arc<disk::Snapshot>);
-impl PartialEq for Index {
+struct Input(Arc<Source>);
+
+impl PartialEq for Input {
     fn eq(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
     }
 }
 
-#[derive(Clone, PartialEq)]
-struct Input {
+struct Source {
     title: String,
-    index: Option<Index>,
-    offset: usize,
-    lines: Arc<[Arc<str>]>,
-    first: usize,
-    focus: usize,
+    snapshot: Snapshot,
     timestamps: TimestampFormat,
-    shortened: bool,
+    first: usize,
+    focus: Option<usize>,
+    rows: Rows,
+}
+
+fn displayed(
+    first: usize,
+    lines: impl Iterator<Item = impl AsRef<str>>,
+    timestamps: TimestampFormat,
+    selected: Option<(usize, &Filtered)>,
+) -> Rows {
+    (first..)
+        .zip(lines.take(PAGE))
+        .map(|(i, line)| {
+            let text = timestamps.for_line(line.as_ref());
+            let hit = selected
+                .filter(|(row, _)| *row == i)
+                .and_then(|(_, filter)| filter.match_range(&text));
+            Row::new(i, text, hit)
+        })
+        .collect()
 }
 
 impl Document {
     pub(super) fn open_snapshot(&self, title: String, ctx: &ComponentContext<TerminalApp>) {
-        // Keep the immutable buffer alive without retaining a connection or follow stream.
-        let (lines, offset) = match &self.snapshot.lines {
-            Lines::InMemory(lines) => (lines.clone(), 0),
+        let Some(source) = self.popout_source(title) else {
+            return;
+        };
+        let _ = ctx.open_window(View::component::<Reader>(Input(source)));
+    }
+
+    fn popout_source(&self, title: String) -> Option<Arc<Source>> {
+        // Preserve the exact range in the drawer, including tail pages that
+        // don't start on a multiple of PAGE. Never seek on the UI thread.
+        let (first, rows) = match &self.snapshot.lines {
+            Lines::InMemory(lines) => (
+                self.first,
+                displayed(
+                    self.first,
+                    lines.iter().skip(self.first),
+                    self.timestamps,
+                    None,
+                ),
+            ),
             Lines::Indexed(_) => {
-                let Some(page) = &self.disk_page else { return };
+                let page = self.disk_page.as_ref()?;
                 (
-                    page.lines.iter().map(|s| Arc::from(s.as_str())).collect(),
                     page.first,
+                    displayed(page.first, page.lines.iter(), self.timestamps, None),
                 )
             }
         };
-        let _ = ctx.open_window(View::component::<Reader>(Input {
+        let focus = self
+            .highlighted_line()
+            .filter(|line| (first..first + rows.len()).contains(line));
+        Some(Arc::new(Source {
             title,
-            lines,
-            offset,
-            index: self.snapshot.index().cloned().map(Index),
-            first: self.snapshot.first,
-            focus: self.highlighted_line().unwrap_or(self.first),
+            snapshot: self.snapshot.clone(),
             timestamps: self.timestamps,
-            shortened: self.snapshot.shortened,
-        }));
+            first,
+            focus,
+            rows,
+        }))
+    }
+}
+
+struct Page {
+    // In context mode this is the match rank, not the first neighboring line.
+    // Otherwise it is the offset among results or retained lines.
+    first: usize,
+    rows: Rows,
+    filter: Option<Arc<Filtered>>,
+    context: Option<MatchContext>,
+    // Set only for an explicit jump. Commit focus and clear the filter
+    // together with the new page, never when the request starts.
+    destination: Option<usize>,
+}
+
+struct MatchContext {
+    line: usize,
+    // Remember the exact result page, including a non-aligned tail page.
+    return_to: usize,
+}
+
+enum Read {
+    Restore(Location),
+    Search(Query),
+    Matches(Arc<Filtered>, usize),
+    Context {
+        filter: Arc<Filtered>,
+        rank: usize,
+        return_to: usize,
+    },
+    Lines(usize),
+    Jump(Jump),
+}
+
+enum Jump {
+    Line(usize),
+    Time(DateTime<Utc>),
+}
+
+impl Jump {
+    fn page(
+        self,
+        lines: &Lines,
+        timestamps: TimestampFormat,
+        cancel: &TransferCancel,
+    ) -> anyhow::Result<Page> {
+        let (line, page) = match self {
+            Self::Line(line) => (line, None),
+            Self::Time(time) => lines.page_at_time(time, cancel)?,
+        };
+        let first = line.saturating_sub(log_text::LINE_CONTEXT);
+        let rows = match lines {
+            Lines::InMemory(lines) => displayed(first, lines.iter().skip(first), timestamps, None),
+            Lines::Indexed(index) => {
+                // The timestamp lookup already fetched the page while it held the index.
+                let page = match page {
+                    Some(page) => page,
+                    None => index.page(first, cancel)?,
+                };
+                displayed(page.first, page.lines.iter(), timestamps, None)
+            }
+        };
+        Ok(Page {
+            first,
+            rows,
+            filter: None,
+            context: None,
+            destination: Some(line),
+        })
+    }
+}
+
+impl Read {
+    fn run(
+        self,
+        lines: &Lines,
+        timestamps: TimestampFormat,
+        cancel: &TransferCancel,
+    ) -> anyhow::Result<Page> {
+        let (first, filter, context) = match self {
+            Self::Restore(location) => return location.read(lines, timestamps, cancel),
+            Self::Jump(jump) => return jump.page(lines, timestamps, cancel),
+            Self::Search(query) => (
+                0,
+                Some(Arc::new(Filtered::search(
+                    lines, &query, timestamps, cancel,
+                )?)),
+                None,
+            ),
+            Self::Matches(filter, rank) => (rank, Some(filter), None),
+            Self::Context {
+                filter,
+                rank,
+                return_to,
+            } => {
+                let line = filter
+                    .line_at(rank)
+                    .ok_or_else(|| anyhow::anyhow!("No such log match"))?;
+                (rank, Some(filter), Some(MatchContext { line, return_to }))
+            }
+            Self::Lines(first) => (first, None, None),
+        };
+        let rows = if let (Some(hits), None) = (&filter, &context) {
+            hits.page(lines, first, cancel)?
+        } else {
+            let selected = context
+                .as_ref()
+                .zip(filter.as_deref())
+                .map(|(ctx, hits)| (ctx.line, hits));
+            let start = selected.map_or(first, |(line, _)| {
+                line.saturating_sub(log_text::LINE_CONTEXT)
+            });
+            match lines {
+                Lines::InMemory(lines) => {
+                    displayed(start, lines.iter().skip(start), timestamps, selected)
+                }
+                Lines::Indexed(index) => displayed(
+                    start,
+                    index.page(start, cancel)?.lines.iter(),
+                    timestamps,
+                    selected,
+                ),
+            }
+        };
+        Ok(Page {
+            first,
+            rows,
+            filter,
+            context,
+            destination: None,
+        })
     }
 }
 
 struct Reader {
-    query: String,
-    page: usize,
+    keys: keys::Bindings,
+    source: Arc<Source>,
+    page: Page,
+    // Keep the previous unfiltered position when narrowing a search.
+    position: usize,
+    focus: Option<usize>,
+    query: Query,
     wrap: bool,
-    index: Option<Index>,
-    disk: Option<disk::Page>,
-    loading: bool,
+    jump: String,
+    history: History<Location>,
+    travel: Option<Travel>,
+    pending: Option<Pending>,
+    delay: Option<crate::ui_timer::RetryTimer>,
     error: Option<String>,
+    notice: Option<String>,
+    revision: u64,
 }
 
 enum Edit {
+    Shortcut(keys::Action),
     Filter(String),
+    Regex(bool),
+    MatchCase(bool),
+    Wrap(bool),
     Page(usize),
-    Wrap,
-    Loaded(Result<disk::Page, String>),
+    ToggleContext,
+    Destination(String),
+    Jump,
+    Restore(Travel),
+    Copy,
+    Search(Arc<()>),
+    Loaded(Arc<()>, Result<Page, String>),
+}
+
+impl Reader {
+    fn new(source: Arc<Source>) -> Self {
+        Self {
+            keys: keys::Bindings::default(),
+            page: Page {
+                first: source.first,
+                rows: source.rows.clone(),
+                filter: None,
+                context: None,
+                destination: None,
+            },
+            position: source.first,
+            focus: source.focus,
+            source,
+            query: Query::default(),
+            wrap: true,
+            jump: String::new(),
+            history: History::default(),
+            travel: None,
+            pending: None,
+            delay: None,
+            error: None,
+            notice: None,
+            revision: 0,
+        }
+    }
+
+    fn total(&self) -> usize {
+        self.page
+            .filter
+            .as_ref()
+            .map_or_else(|| self.source.snapshot.len(), |hits| hits.len())
+    }
+
+    fn ready(&self) -> bool {
+        self.pending.is_none() && self.error.is_none()
+    }
+
+    fn toggle_context(&self) -> Option<Read> {
+        let filter = self.page.filter.as_ref()?;
+        if !self.ready() || self.page.rows.is_empty() {
+            return None;
+        }
+        Some(match &self.page.context {
+            Some(context) => Read::Matches(filter.clone(), context.return_to),
+            None => Read::Context {
+                filter: filter.clone(),
+                rank: self.page.first,
+                return_to: self.page.first,
+            },
+        })
+    }
+
+    fn navigate(&self, first: usize) -> Option<Read> {
+        if !self.ready() || first >= self.total() || first == self.page.first {
+            return None;
+        }
+        Some(match (&self.page.filter, &self.page.context) {
+            (Some(filter), Some(context)) => Read::Context {
+                filter: filter.clone(),
+                rank: first,
+                return_to: context.return_to,
+            },
+            (Some(filter), None) => Read::Matches(filter.clone(), first),
+            (None, _) => Read::Lines(first),
+        })
+    }
+
+    fn current(&self, ticket: &Arc<()>) -> bool {
+        self.pending
+            .as_ref()
+            .is_some_and(|job| Arc::ptr_eq(ticket, &job.ticket))
+    }
+
+    fn prepare(&mut self) -> Arc<()> {
+        self.begin(None)
+    }
+
+    fn begin(&mut self, travel: Option<Travel>) -> Arc<()> {
+        self.travel = travel;
+        self.delay = None;
+        let ticket = Arc::new(());
+        self.pending = Some(Pending {
+            ticket: ticket.clone(),
+            cancel: TransferCancel::default(),
+        });
+        self.notice = None;
+        if travel.is_none() {
+            self.error = None;
+        }
+        ticket
+    }
+
+    fn refresh(&mut self, ctx: &ComponentContext<Self>) {
+        let ticket = self.prepare();
+        if self.query.text.is_empty() {
+            self.load(Read::Lines(self.position), ctx);
+            return;
+        }
+        // Debounce typing before asking the shared log index for a full scan.
+        let sender = ctx.sender();
+        self.delay = crate::ui_timer::RetryTimer::with_next_delay(180, move || {
+            sender.send(Edit::Search(ticket.clone()));
+            60_000
+        })
+        .ok();
+        if self.delay.is_none() {
+            self.load(Read::Search(self.query.clone()), ctx);
+        }
+    }
+
+    fn load(&mut self, read: Read, ctx: &ComponentContext<Self>) {
+        self.delay = None;
+        let Some(job) = &self.pending else { return };
+        let ticket = job.ticket.clone();
+        let cancel = job.cancel.clone();
+        let timestamps = self.source.timestamps;
+        let lines = self.source.snapshot.lines.clone();
+        let rejected = Edit::Loaded(
+            ticket.clone(),
+            Err("Log reader unavailable. Try again.".into()),
+        );
+        ctx.spawn_background_with_rejection(
+            move |_| {
+                Edit::Loaded(
+                    ticket,
+                    read.run(&lines, timestamps, &cancel)
+                        .map_err(|e| format!("{e:#}")),
+                )
+            },
+            rejected,
+        );
+    }
+
+    fn loaded(&mut self, ticket: Arc<()>, result: Result<Page, String>) {
+        if !self.current(&ticket) {
+            return;
+        }
+        self.pending = None;
+        let travel = self.travel.take();
+        match result {
+            Ok(page) => {
+                self.error = None;
+                if let Some(travel) = travel {
+                    self.arrive(travel, page);
+                } else {
+                    if page.filter.is_none() {
+                        self.position = page.first;
+                    }
+                    self.page = page;
+                }
+                self.revision = self.revision.wrapping_add(1);
+            }
+            Err(error) if travel.is_some() => self.notice = Some(error),
+            Err(error) => self.error = Some(error),
+        }
+    }
+
+    fn set_destination(&mut self, value: String) {
+        if self.jump == value {
+            return;
+        }
+        if self.travel.is_some() {
+            // Drop the cancel guard and reject a late reply for an edited time.
+            self.pending = None;
+            self.travel = None;
+        }
+        self.notice = None;
+        self.jump = value;
+    }
+
+    fn time_input(&self) -> bool {
+        self.jump.trim().contains(['-', ':', '['])
+    }
+
+    fn destination(&self) -> Result<Jump, String> {
+        if self.time_input() {
+            log_text::parse_time(&self.jump).map(Jump::Time)
+        } else {
+            self.jump_line().map(Jump::Line)
+        }
+    }
+
+    fn jump_line(&self) -> Result<usize, String> {
+        let snapshot = &self.source.snapshot;
+        log_text::line_index(&self.jump, snapshot.first, snapshot.len())
+    }
 }
 
 impl Component for Reader {
     type Input = Input;
     type Message = Edit;
     fn create(input: &Input, _: &ComponentContext<Self>) -> Self {
-        Self {
-            query: String::new(),
-            page: input.focus / PAGE,
-            wrap: true,
-            index: input.index.clone(),
-            disk: None,
-            loading: false,
-            error: None,
-        }
+        Self::new(input.0.clone())
     }
+
     fn update(&mut self, edit: Edit, ctx: &ComponentContext<Self>) {
+        let edit = if let Edit::Shortcut(action) = edit {
+            let Some(command) = self.shortcut(action) else {
+                return;
+            };
+            command
+        } else {
+            edit
+        };
         match edit {
-            Edit::Filter(query) if self.query != query => {
-                self.query = query;
-                self.page = 0;
+            Edit::Filter(text) if self.query.text != text => {
+                self.query.text = text;
+                self.refresh(ctx);
             }
-            Edit::Filter(_) => (),
-            Edit::Page(page) => {
-                if let Some(Index(index)) = self.index.clone() {
-                    if self.loading {
-                        return;
-                    }
-                    self.loading = true;
-                    self.error = None;
-                    ctx.spawn_background_with_rejection(
-                        move |_| {
-                            Edit::Loaded(
-                                index
-                                    .page(page, &TransferCancel::default())
-                                    .map_err(|e| e.to_string()),
-                            )
-                        },
-                        Edit::Loaded(Err("Log worker unavailable".into())),
-                    );
-                } else {
-                    self.page = page;
+            Edit::Regex(value) if self.query.regex != value => {
+                self.query.regex = value;
+                if !self.query.text.is_empty() {
+                    self.refresh(ctx);
                 }
             }
-            Edit::Loaded(result) => {
-                self.loading = false;
-                match result {
-                    Ok(page) => self.disk = Some(page),
-                    Err(e) => self.error = Some(e),
+            Edit::MatchCase(value) if self.query.match_case != value => {
+                self.query.match_case = value;
+                if !self.query.text.is_empty() {
+                    self.refresh(ctx);
                 }
             }
-            Edit::Wrap => self.wrap = !self.wrap,
+            Edit::Search(ticket) if self.delay.is_some() && self.current(&ticket) => {
+                self.load(Read::Search(self.query.clone()), ctx)
+            }
+            Edit::Loaded(ticket, result) => self.loaded(ticket, result),
+            Edit::Page(first) => {
+                if let Some(read) = self.navigate(first) {
+                    self.prepare();
+                    self.load(read, ctx);
+                }
+            }
+            Edit::ToggleContext if let Some(read) = self.toggle_context() => {
+                self.prepare();
+                self.load(read, ctx);
+            }
+            Edit::Destination(value) => self.set_destination(value),
+            Edit::Jump if self.pending.is_none() => match self.destination() {
+                Err(error) => self.notice = Some(error),
+                Ok(target) => {
+                    self.begin(Some(Travel::Visit));
+                    self.load(Read::Jump(target), ctx);
+                }
+            },
+            Edit::Restore(travel) => {
+                if let Some((_, read)) = self.begin_restore(travel) {
+                    self.load(read, ctx);
+                }
+            }
+            Edit::Copy if self.ready() && !self.page.rows.is_empty() => {
+                let text = self
+                    .page
+                    .rows
+                    .iter()
+                    .map(|row| row.text.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\r\n");
+                self.notice = Some(match w11term::clipboard::write(&text) {
+                    Ok(()) if self.page.rows.len() == 1 => "Copied the displayed line".into(),
+                    Ok(()) => format!("Copied {} displayed lines", self.page.rows.len()),
+                    Err(error) => format!("Could not copy this page. {error:#}"),
+                });
+            }
+            Edit::Wrap(value) => self.wrap = value,
+            _ => (),
         }
     }
-    fn view(&self, input: &Input, ctx: &mut ViewContext<Self>) -> View {
-        ctx.window_title(format!("w11term · {} · Snapshot", input.title));
-        ctx.window_visuals(
-            WindowVisuals::new()
-                .client_size(1080.0, 700.0)
-                .theme(WindowTheme::Dark),
-        );
-        let query = self.query.to_lowercase();
-        let offset = self.disk.as_ref().map_or(input.offset, |page| page.first);
-        let lines: Vec<&str> = if let Some(page) = &self.disk {
-            page.lines.iter().map(String::as_str).collect()
-        } else {
-            input.lines.iter().map(AsRef::as_ref).collect()
-        };
-        let matched: Vec<_> = lines
-            .into_iter()
-            .enumerate()
-            .filter(|(_, line)| query.is_empty() || line.to_lowercase().contains(&query))
-            .collect();
-        let pages = matched.len().div_ceil(PAGE);
-        let page = self.page.min(pages.saturating_sub(1));
-        let rows = matched
-            .iter()
-            .skip(page * PAGE)
-            .take(PAGE)
-            .map(|&(i, line)| {
-                (
-                    input.first + offset + i,
-                    log_text::preview(input.timestamps.for_line(line), None),
-                )
-            });
-        let text = log_text::numbered_view(
-            &input.title,
-            "ssh-inventory-log",
-            rows,
-            Some(input.first + input.focus),
-        )
-        .text_wrapping(if self.wrap {
-            TextWrapping::Wrap
-        } else {
-            TextWrapping::NoWrap
-        });
-        let step = |label: &'static str, target, enabled| {
-            Button::new()
-                .is_enabled(enabled)
-                .on_click(ctx.callback(move |_| Edit::Page(target)))
-                .content(label)
-        };
-        let (previous, next) = if let Some(Index(index)) = &self.index {
-            (
-                step(
-                    "Previous",
-                    offset.saturating_sub(PAGE),
-                    !self.loading && offset > 0,
-                ),
-                step(
-                    "Next",
-                    offset + PAGE,
-                    !self.loading && offset + PAGE < index.len,
-                ),
-            )
-        } else {
-            (
-                step("Previous", page.saturating_sub(1), page > 0),
-                step("Next", page + 1, page + 1 < pages),
-            )
-        };
-        let toolbar = Grid::new()
-            .columns([GridLength::STAR, GridLength::Auto])
-            .column_spacing(8.0)
-            .children((
-                TextBox::new()
-                    .automation_name("Filter log snapshot")
-                    .placeholder_text(if self.index.is_some() {
-                        "Filter this page"
-                    } else {
-                        "Filter lines"
-                    })
-                    .text(&self.query)
-                    .on_text_changed(ctx.callback(Edit::Filter)),
-                StackPanel::new()
-                    .grid_column(1)
-                    .orientation(Orientation::Horizontal)
-                    .spacing(8.0)
-                    .children((
-                        Button::new()
-                            .on_click(ctx.callback(|_| Edit::Wrap))
-                            .content(if self.wrap { "No wrap" } else { "Wrap" }),
-                        previous,
-                        next,
-                    )),
-            ));
-        let summary = if let Some(e) = &self.error {
-            e.clone()
-        } else if self.loading {
-            "Reading page…".into()
-        } else if let Some(Index(index)) = &self.index {
-            format!(
-                "{} · Snapshot · Lines {}–{} of {} · {} shown",
-                input.title,
-                input.first + offset + 1,
-                input.first + (offset + PAGE).min(index.len),
-                input.first + index.len,
-                matched.len()
-            )
-        } else {
-            format!(
-                "{} · Snapshot of retained lines · {} of {} lines · Page {} of {}{}",
-                input.title,
-                matched.len(),
-                input.lines.len(),
-                (page + 1).min(pages),
-                pages,
-                if input.shortened {
-                    " · Some lines shortened or omitted"
-                } else {
-                    ""
-                }
-            )
-        };
-        Grid::new()
-            .margin(Thickness::uniform(14.0))
-            .row_spacing(10.0)
-            .rows([GridLength::Auto, GridLength::STAR])
-            .children((
-                StackPanel::new()
-                    .spacing(8.0)
-                    .children((caption(&summary), toolbar)),
-                ScrollViewer::new()
-                    .grid_row(1)
-                    .horizontal_scroll_bar_visibility(if self.wrap {
-                        ScrollBarVisibility::Disabled
-                    } else {
-                        ScrollBarVisibility::Auto
-                    })
-                    .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
-                    .content(text),
-            ))
+
+    fn view(&self, _: &Input, ctx: &mut ViewContext<Self>) -> View {
+        self.reader_view(ctx)
     }
 }

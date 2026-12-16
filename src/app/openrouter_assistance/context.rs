@@ -1,5 +1,7 @@
 use super::*;
-use openrouter::{MAX_CONTEXT, MAX_HISTORY, MAX_INPUT};
+use openrouter::MAX_HISTORY;
+#[cfg(test)]
+use openrouter::{MAX_CONTEXT, MAX_INPUT};
 
 /// Use the same visible question for the editor, byte budget and review.
 /// All suggestions are local constants, independent of remote or model text.
@@ -26,6 +28,14 @@ impl PageState {
             Some(text) => text,
         };
         let (label, text) = match attachment {
+            Attachment::Scratchpad { .. } => (
+                "Compare scratchpad results",
+                "What do these checks tell us about the earlier findings? Identify any failed or incomplete checks and explain what is still uncertain.",
+            ),
+            Attachment::TerminalOutput { .. } => (
+                "Review Open Terminal output",
+                "What can we learn from this Open Terminal output? Compare it with the previous evidence without assuming the same environment.",
+            ),
             Attachment::Command(_) => (
                 "Review command result",
                 "What does this command result confirm or rule out? Update your diagnosis and suggest the next read-only check if needed.",
@@ -58,6 +68,10 @@ impl PageState {
                 "Compare log changes",
                 "How does this additional message change the diagnosis? Compare its frequency with the earlier evidence, accounting for the coverage of each log.",
             ),
+            Attachment::SyscallSamples { .. } => (
+                "Explain slow calls",
+                "How do these slow calls affect your interpretation of the timing summary? Consider the selected call, timing, outcomes and limits of this sample.",
+            ),
             Attachment::SyscallPair { .. } => (
                 "Compare syscall pairs",
                 "How does this evidence pair change the diagnosis? Compare the working and failing runs, and distinguish the earliest difference from later symptoms or successful fallbacks.",
@@ -65,6 +79,10 @@ impl PageState {
             Attachment::CpuProfile { .. } => (
                 "Compare call paths",
                 "How does this branch change the diagnosis? Compare self and inclusive samples across the two views without counting overlapping work twice.",
+            ),
+            Attachment::MemorySample { .. } => (
+                "Compare memory samples",
+                "What changed between the two readings? Compare process memory with the pressure and limits of each cgroup. Which conclusions depend on missing data?",
             ),
             Attachment::HealthInterval { .. } => (
                 "Compare intervals",
@@ -81,6 +99,10 @@ impl PageState {
             Attachment::LogEntry { .. } => (
                 "Review log entry",
                 "How does this log entry affect the diagnosis? Distinguish timing coincidences from evidence of a cause.",
+            ),
+            Attachment::ManualExample { .. } => (
+                "Compare example",
+                "How would this manual example apply here? Compare it with the earlier advice. Explain any changes needed for this system and flag side effects.",
             ),
             Attachment::RecentReply { .. }
             | Attachment::WebChat { .. }
@@ -116,7 +138,7 @@ impl PageState {
     }
 }
 
-fn input_bytes(text: &str) -> usize {
+pub(super) fn input_bytes(text: &str) -> usize {
     // Review converts CRLF and single CR to LF. Saved exchanges are already
     // in their outbound form, including any newlines in the model reply.
     text.len() - text.matches("\r\n").count()
@@ -131,22 +153,116 @@ impl Turn {
 }
 
 pub(super) struct Usage {
+    limit: openrouter::InputLimit,
     bytes: usize,
+    largest_input: usize,
     replies: usize,
     oversized: Option<&'static str>,
 }
 
 impl PageState {
+    pub(super) fn analysis_limits(
+        &self,
+        id: TabId,
+        ctx: &ViewContext<TerminalApp>,
+        enabled: bool,
+    ) -> View {
+        Grid::new()
+            .columns([GridLength::STAR, GridLength::STAR])
+            .column_spacing(12.0)
+            .children((
+                StackPanel::new().spacing(4.0).children((
+                    TextBlock::new().text("Input limit"),
+                    self.input_limit_picker(id, ctx, enabled),
+                )),
+                StackPanel::new()
+                    .grid_column(1)
+                    .children((self.reply_limit_control(id, ctx, enabled),)),
+            ))
+    }
+
+    pub(super) fn reply_limit_control(
+        &self,
+        id: TabId,
+        ctx: &ViewContext<TerminalApp>,
+        enabled: bool,
+    ) -> View {
+        let choices = openrouter::ReplyLimit::CHOICES;
+        let sequence = self.sequence;
+        let opinion = self.opinion.is_some();
+        StackPanel::new().spacing(4.0).children((
+            TextBlock::new().text("Reply limit"),
+            ComboBox::new().automation_name("Reply limit for this analysis")
+                .items_source(choices.map(|choice| choice.label()))
+                .selected_index(choices.iter().position(|&choice| choice == self.reply_limit))
+                .is_enabled(enabled && !self.redaction_pending())
+                .on_selection_changed(ctx.callback(move |index: Option<usize>| {
+                    message(super::Action::ReplyLimit(id, sequence, opinion, index))
+                })).tooltip_with(title_tools::below("Maximum tokens per reply, including reasoning. A higher limit can increase cost. The model may have a lower maximum.")),
+        ))
+    }
+
+    pub(super) fn input_limit_control(
+        &self,
+        id: TabId,
+        ctx: &ViewContext<TerminalApp>,
+        enabled: bool,
+    ) -> View {
+        StackPanel::new()
+            .orientation(Orientation::Horizontal)
+            .spacing(8.0)
+            .children((
+                TextBlock::new()
+                    .vertical_alignment(VerticalAlignment::Center)
+                    .text("Input limit for this analysis"),
+                self.input_limit_picker(id, ctx, enabled),
+            ))
+    }
+
+    fn input_limit_picker(&self, id: TabId, ctx: &ViewContext<TerminalApp>, enabled: bool) -> View {
+        let choices = openrouter::InputLimit::CHOICES;
+        let sequence = self.sequence;
+        ComboBox::new().automation_name("Input limit for this analysis")
+                .items_source(choices.map(|choice| choice.label()))
+                .selected_index(choices.iter().position(|&choice| choice == self.input_limit))
+                .is_enabled(enabled && !self.redaction_pending())
+                .on_selection_changed(ctx.callback(move |index: Option<usize>| {
+                    message(super::Action::InputLimit(id, sequence, index))
+                })).tooltip_with(title_tools::below("Per input, question or attachment, measured in UTF-8 bytes. The model may have a smaller token limit."))
+    }
+
     pub(super) fn context_usage(&self) -> Usage {
         self.projected_usage(&|_| true)
+    }
+
+    /// Saved transcripts contain completed text, not the original draft's
+    /// settings. Reuse the review byte accounting including attachment labels.
+    /// A history over the hard cap still opens intact with its usual warning.
+    pub(super) fn fit_saved_context(&mut self) {
+        for limit in openrouter::InputLimit::CHOICES {
+            if limit.bytes() < openrouter::MAX_INPUT {
+                continue;
+            }
+            self.input_limit = limit;
+            let usage = self.context_usage();
+            if usage.oversized.is_none() && usage.bytes <= limit.context() {
+                break;
+            }
+        }
     }
 
     fn projected_usage(&self, keep: &dyn Fn(usize) -> bool) -> Usage {
         let mut bytes = 0;
         let mut replies = 0;
         let mut last = None;
+        let mut largest_prior = 0;
         for (i, turn) in self.turns.iter().enumerate() {
             if keep(i) {
+                // Assistant answers count toward context, but only user
+                // questions and attachments have a per-input limit.
+                largest_prior = largest_prior
+                    .max(turn.question.len())
+                    .max(turn.attachment.as_deref().map_or(0, str::len));
                 bytes += turn.context_bytes();
                 replies += 1;
                 last = Some(turn);
@@ -163,39 +279,58 @@ impl PageState {
             .as_ref()
             .map_or(0, |text| text.quoted_bytes() - text.len() + extra);
         Usage {
+            limit: self.input_limit,
             bytes: evidence + bytes + question + quoted,
+            largest_input: evidence.max(question).max(extra).max(largest_prior),
             replies,
             oversized: [
                 (evidence, "original input"),
                 (question, "question"),
                 (extra, "attachment"),
+                (largest_prior, "previous exchange"),
             ]
             .into_iter()
-            .find(|(bytes, _)| *bytes > MAX_INPUT)
+            .find(|(bytes, _)| *bytes > self.input_limit.bytes())
             .map(|(_, label)| label),
         }
     }
 }
 
 impl Usage {
+    pub(super) fn fitting_limit(&self) -> Option<openrouter::InputLimit> {
+        if self.replies > MAX_HISTORY
+            || (self.oversized.is_none() && self.bytes <= self.limit.context())
+        {
+            return None;
+        }
+        openrouter::InputLimit::CHOICES
+            .into_iter()
+            .find(|limit| self.largest_input <= limit.bytes() && self.bytes <= limit.context())
+    }
+
     pub(super) fn caption(&self) -> String {
         format!(
-            "Context with original input · {} of {MAX_HISTORY} prior replies · {} bytes of 64 KiB",
-            self.replies, self.bytes
+            "Context with original input · {} of {MAX_HISTORY} prior replies · {} bytes of {} KiB",
+            self.replies,
+            self.bytes,
+            self.limit.context() / 1024
         )
     }
 
     pub(super) fn warning(&self) -> Option<String> {
-        if let Some(label) = self.oversized {
-            Some(format!(
-                "Shorten the {label} to 16 KiB to review this request."
-            ))
-        } else if self.replies > MAX_HISTORY {
+        if self.replies > MAX_HISTORY {
             Some("Too many replies. Choose fewer replies to continue.".into())
-        } else if self.bytes > MAX_CONTEXT {
+        } else if self.oversized == Some("previous exchange") {
+            Some("A previous question or attachment exceeds the input limit. You can choose fewer replies.".into())
+        } else if let Some(label) = self.oversized {
+            Some(format!(
+                "The {label} exceeds {}. You can shorten it before review.",
+                self.limit.label()
+            ))
+        } else if self.bytes > self.limit.context() {
             Some(format!(
                 "{} bytes over the context limit. Shorten the draft, keep fewer replies or start over.",
-                self.bytes - MAX_CONTEXT
+                self.bytes - self.limit.context()
             ))
         } else {
             None
@@ -319,7 +454,7 @@ impl Picker {
         // of the draft (including a possible continuation) stays constant.
         if usage.oversized.is_none() {
             for (i, turn) in page.turns.iter().enumerate() {
-                if usage.bytes <= MAX_CONTEXT && usage.replies <= MAX_HISTORY {
+                if usage.bytes <= usage.limit.context() && usage.replies <= MAX_HISTORY {
                     break;
                 }
                 if usage.replies == 1 {
@@ -558,6 +693,12 @@ mod tests {
                 "Review log entry",
             ),
             (
+                Attachment::MemorySample {
+                    memory_sample: "untrusted".into(),
+                },
+                "Compare memory samples",
+            ),
+            (
                 Attachment::HealthInterval {
                     health_interval: "untrusted".into(),
                 },
@@ -574,6 +715,12 @@ mod tests {
                     web_chat: "untrusted".into(),
                 },
                 "Review comparison",
+            ),
+            (
+                Attachment::ManualExample {
+                    manual_example: "untrusted".into(),
+                },
+                "Compare example",
             ),
             (
                 Attachment::RecentReply {
@@ -681,6 +828,62 @@ mod tests {
         assert_eq!(page.turns.len(), MAX_HISTORY + 1);
         page.question = "x".repeat(MAX_INPUT + 1);
         assert!(Picker::new(&page).suggested_start.is_none());
+    }
+
+    #[test]
+    fn offer_the_smallest_limit_that_fits_normalized_fields_and_retained_history() {
+        let [small, medium, default, large, maximum] = openrouter::InputLimit::CHOICES;
+        let mut page = PageState::default();
+        page.input_limit = small;
+        page.evidence = "é".repeat(small.bytes() / 2 - 1) + "\r\nx";
+        assert_eq!(page.context_usage().fitting_limit(), None);
+        page.evidence.push('x');
+        assert_eq!(page.context_usage().fitting_limit(), Some(medium));
+        page.question = "q".repeat(medium.bytes() + 1);
+        assert_eq!(page.context_usage().fitting_limit(), Some(default));
+        page.turns = vec![turn("ok")];
+        page.turns[0].attachment = Some(Attachment::Command("a".repeat(large.bytes())));
+        assert_eq!(page.context_usage().fitting_limit(), Some(large));
+        assert_eq!(
+            page.projected_usage(&|_| false).fitting_limit(),
+            Some(default)
+        );
+        page.attachment = Some(Attachment::Command("a".repeat(large.bytes() + 1)));
+        assert_eq!(page.context_usage().fitting_limit(), Some(maximum));
+        page.change_input_limit(maximum);
+        assert!(page.context_usage().warning().is_none());
+        page.question = "q".repeat(maximum.bytes() + 1);
+        assert_eq!(page.context_usage().fitting_limit(), None);
+        assert!(!page.context_usage().warning().unwrap().contains("raise"));
+    }
+
+    #[test]
+    fn fit_accounts_for_quoted_headers_and_suggested_questions_without_capping_answers() {
+        let [small, medium, default, _, maximum] = openrouter::InputLimit::CHOICES;
+        let mut page = PageState::default();
+        page.input_limit = small;
+        page.evidence = "original".into();
+        page.turns = vec![turn("")];
+        page.attachment = Some(Attachment::Command("x\r\ny".into()));
+        let fixed = page.context_usage().bytes;
+        assert!(fixed > page.evidence.len() + 3);
+        page.turns[0].reply.text = "r".repeat(small.context() - fixed);
+        assert_eq!(page.context_usage().fitting_limit(), None);
+        page.turns[0].reply.text.push('r');
+        assert_eq!(page.context_usage().fitting_limit(), Some(medium));
+        page.turns[0].reply.text = "r".repeat(medium.context() - fixed + 1);
+        assert_eq!(page.context_usage().fitting_limit(), Some(default));
+        page.turns[0].reply.text = "r".repeat(maximum.context());
+        assert_eq!(page.context_usage().fitting_limit(), None);
+        page.turns = (0..=MAX_HISTORY).map(|_| turn("x")).collect();
+        page.evidence = "e".repeat(small.bytes() + 1);
+        assert_eq!(page.context_usage().fitting_limit(), None);
+        assert!(
+            page.context_usage()
+                .warning()
+                .unwrap()
+                .contains("Too many replies")
+        );
     }
 
     #[test]

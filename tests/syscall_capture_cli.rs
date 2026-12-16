@@ -493,6 +493,7 @@ fn loads_only_bounded_versioned_syscall_options() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("trace settings.json");
     let options = SyscallOptions {
+        target_pid: None,
         program: "/bin/true".into(),
         arguments: vec!["\u{1}".repeat(8192 - "/bin/true".len())],
         directory: String::new(),

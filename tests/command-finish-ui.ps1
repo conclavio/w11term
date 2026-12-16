@@ -201,6 +201,7 @@ try {
     Invoke-Button (Wait-Until 'tab menu' { Find-Element 'Tab menu' })
     $submenu = Wait-Until 'Panes menu' { Find-Element 'Panes' ([System.Windows.Automation.ControlType]::MenuItem) }
     $submenu.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+    Expand-TabCategory 'Notifications'
     Invoke-Button (Wait-Until 'armed pane menu action' { Find-Element $cancel })
     Send-PeerOutput 'cancel-complete'
     Assert-CompletionCodes @(17)

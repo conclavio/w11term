@@ -213,8 +213,44 @@ fn line_parts(text: &str) -> (&str, &'static str) {
 }
 
 impl Difference {
+    fn preview_counts(before: usize, after: usize) -> (usize, usize) {
+        let removed = before.min(MAX_CHANGED_LINES - after.min(MAX_CHANGED_LINES / 2));
+        (removed, after.min(MAX_CHANGED_LINES - removed))
+    }
+
     pub(super) fn build(before: &str, after: &str) -> Self {
         Self::build_with(before, after, LineFormat::Output)
+    }
+
+    /// A single replaced line is unambiguous. If both previews would show
+    /// just the common prefix, keep some context around the first change.
+    pub(super) fn review_output(before: &str, after: &str) -> Self {
+        let mut diff = Self::build(before, after);
+        if let [old, new] = diff.changes.as_mut_slice()
+            && old.edit == Edit::Removed
+            && new.edit == Edit::Added
+            && old.line == new.line
+            && (old.omitted_bytes > 0 || new.omitted_bytes > 0)
+            && let Some(left) = before.split_inclusive('\n').nth(old.line - 1)
+            && let Some(right) = after.split_inclusive('\n').nth(new.line - 1)
+        {
+            let common = left
+                .bytes()
+                .zip(right.bytes())
+                .take_while(|(a, b)| a == b)
+                .count();
+            // A scalar starting just inside the limit may still be clipped.
+            if common >= MAX_LINE_BYTES - 3 {
+                let start = left.floor_char_boundary(common - MAX_LINE_BYTES / 4);
+                for (change, raw) in [(old, left), (new, right)] {
+                    let (visible, omitted) =
+                        LineFormat::Output.preview_line(change.line, &raw[start..]);
+                    change.text = format!("[{start} earlier bytes omitted] …{visible}");
+                    change.omitted_bytes = omitted;
+                }
+            }
+        }
+        diff
     }
 
     pub(super) fn compare_files(remote: &str, local: &str) -> Self {
@@ -230,12 +266,41 @@ impl Difference {
         if difference.unaligned {
             let before = sections.before().len();
             let after = sections.after().len();
-            let removed = before.min(MAX_CHANGED_LINES - after.min(MAX_CHANGED_LINES / 2));
-            let added = after.min(MAX_CHANGED_LINES - removed);
+            let (removed, added) = Self::preview_counts(before, after);
             difference.limited = removed < before || added < after;
             let _ = sections.visit_sources(removed, added, |edit, line, text| {
                 difference.push(edit, line, text, format)
             });
+        } else if matches!(format, LineFormat::Output)
+            && !sections.before().is_empty()
+            && !sections.after().is_empty()
+            && sections.before().len() + sections.after().len() > MAX_CHANGED_LINES
+        {
+            // Alignment can put hundreds of removals before the first addition.
+            // Keep positions only, then spend any unused quota on the other side.
+            let mut positions = Vec::new();
+            let (mut removed, mut added) = (0, 0);
+            let _: Result<(), std::convert::Infallible> = sections.visit(|edit, line, _| {
+                let count = match edit {
+                    Edit::Removed => &mut removed,
+                    Edit::Added => &mut added,
+                };
+                *count += 1;
+                if *count <= MAX_CHANGED_LINES {
+                    positions.push((edit, line, *count));
+                }
+                Ok(())
+            });
+            difference.limited = removed + added > MAX_CHANGED_LINES;
+            let (removed, added) = Self::preview_counts(removed, added);
+            for (edit, line, rank) in positions {
+                let source = match edit {
+                    Edit::Removed if rank <= removed => &sections.before,
+                    Edit::Added if rank <= added => &sections.after,
+                    _ => continue,
+                };
+                let _ = difference.push(edit, line, source[line - 1], format);
+            }
         } else {
             let _ = sections.visit(|edit, line, text| difference.push(edit, line, text, format));
         }
@@ -489,6 +554,48 @@ mod tests {
         assert_eq!(result.changes[0].line, 10_001);
         assert_eq!(result.changes[1].text, "end [no newline]");
         assert!(!result.unaligned && !result.limited);
+    }
+
+    #[test]
+    fn review_reveals_late_replacements_appends_and_changed_endings() {
+        let long = "雪".repeat(8000);
+        for (prefix, left, right) in [
+            ("x".repeat(MAX_LINE_BYTES - 1), "日", "星"),
+            (long.clone(), "was", "now"),
+            (long.clone(), "", "added"),
+        ] {
+            let diff = Difference::review_output(
+                &format!("same\r\n{prefix}{left}\r\n"),
+                &format!("same\r\n{prefix}{right}\r\n"),
+            );
+            for (row, suffix) in diff.changes.iter().zip([left, right]) {
+                assert_eq!(row.line, 2);
+                assert!(row.text.contains("earlier bytes omitted"));
+                assert!(row.text.ends_with(suffix));
+                assert_eq!(row.omitted_bytes, 0);
+            }
+            assert_eq!(diff.changes.len(), 2);
+            assert_ne!(diff.changes[0].text, diff.changes[1].text);
+        }
+        let diff = Difference::review_output(&long, &format!("{long}\r\n"));
+        assert!(diff.changes[0].text.ends_with(" [no newline]"));
+        assert!(diff.changes[1].text.ends_with('雪'));
+    }
+
+    #[test]
+    fn aligned_output_keeps_both_samples_and_lends_unused_rows_to_the_other_side() {
+        for (old, new, expected_old) in [(300, 300, 128), (300, 1, 255), (1, 300, 1)] {
+            let result = Difference::build(
+                &format!("shared\r\n{}end", "old\r\n".repeat(old)),
+                &format!("shared\r\n{}end", "new\r\n".repeat(new)),
+            );
+            assert!(!result.unaligned && result.limited);
+            assert_eq!(result.changes.len(), MAX_CHANGED_LINES);
+            assert_eq!(result.changes[expected_old - 1].line, expected_old + 1);
+            assert_eq!(result.changes[expected_old - 1].text, "old");
+            assert_eq!(result.changes[expected_old].line, 2);
+            assert_eq!(result.changes[expected_old].text, "new");
+        }
     }
 
     #[test]

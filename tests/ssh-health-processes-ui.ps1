@@ -3,6 +3,8 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
 . (Join-Path $PSScriptRoot 'support/ssh-log-follow.ps1')
+. (Join-Path $PSScriptRoot 'support/log-snapshot.ps1')
+. (Join-Path $PSScriptRoot 'support/profile-controls.ps1')
 Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
 $env:W11TERM_EXPORT_SMOKE_DIR = $State
 $env:W11TERM_HEALTH_PICKER_SMOKE_DIR = $State
@@ -11,8 +13,6 @@ $appearance | Add-Member -NotePropertyName ssh_health_width -NotePropertyValue 2
 [IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, ($appearance | ConvertTo-Json -Depth 8))
 
 $fixture = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
-$first = Join-Path $fixture 'health-process-sample'
-$second = Join-Path $fixture 'health-process-sample-second'
 $value = [System.Windows.Automation.ValuePattern]::Pattern
 $editType = [System.Windows.Automation.ControlType]::Edit
 $dot = ' ' + [char]0xb7 + ' '
@@ -20,25 +20,11 @@ $bootId = '90a364b8-a5d7-405f-8d04-920a94650d99'
 $rebootedId = 'b742b517-2a66-4036-8456-55dbe60a2bed'
 
 function Click-ProcessView([string]$Name) {
-    $scroll = @{ scroll = $null }
-    Invoke-Button (Wait-Until "enabled '$Name'" {
-        $item = Find-Element $Name $button
-        if (!$item -or !$item.Current.IsEnabled) { return }
-        if ($item.Current.IsOffscreen) { Move-NativeControlIntoView $item $scroll }
-        else { $item }
-    })
+    $null = Wait-ProfileControl $Name $button -Invoke
 }
 
 function Expand-ProcessView([string]$Name) {
-    $scroll = @{ scroll = $null }
-    $null = Wait-Until "'$Name' is in view" {
-        $item = Get-NativeExpanderElement $Name
-        if ($item -and $item.Current.IsOffscreen) {
-            Move-NativeControlIntoView $item $scroll
-        } elseif ($item) {
-            $item
-        }
-    }
+    $null = Wait-ProfileControl $Name
     Set-NativeExpansion $Name $true
 }
 
@@ -49,6 +35,45 @@ function Filter-Processes([string]$Query) {
         $entry = $field.GetCurrentPattern($value)
         if ($entry.Current.Value -ceq $Query) { return $true }
         $entry.SetValue($Query)
+    }
+}
+
+function Invoke-ServiceTimeJump([string]$Timestamp) {
+    $null = Wait-Until "jump to $Timestamp in the detached service journal" {
+        try {
+            $inputBox = Find-ReaderItem 'Log line number or timestamp'
+            if (!$inputBox) { return }
+            $entry = $inputBox.GetCurrentPattern($value)
+            if ($entry.Current.Value -cne $Timestamp) {
+                $entry.SetValue($Timestamp)
+                return
+            }
+            $go = Find-ReaderItem 'Go to time'
+            if ($go -and $go.Current.IsEnabled) {
+                Invoke-Button $go
+                $true
+            }
+        } catch {
+            if (!(Test-RetiredNativeProvider $_)) { throw }
+        }
+    }
+}
+
+function Wait-ServiceTimeDestination([int]$Line, [int]$Last, [string]$Message) {
+    $expected = (($Line - 2)..$Last) -join ','
+    $null = Wait-Until "line $Line with two earlier lines and cleared jump and filter fields" {
+        try {
+            $visible = Read-DisplayedHealthLog $readerWindow
+            if (!$visible) { return }
+            $rows = [regex]::Matches($visible, '(\d+)\s+\d{4}-\d\d-\d\dT') | ForEach-Object { $_.Groups[1].Value }
+            $filterBox = Find-ReaderItem 'Filter log snapshot'
+            $jumpBox = Find-ReaderItem 'Log line number or timestamp'
+            ($rows -join ',') -ceq $expected -and $visible -match "\b$Line\s+\S+ worker\[42\] $Message\b" -and
+                $filterBox -and $filterBox.GetCurrentPattern($value).Current.Value -ceq '' -and
+                $jumpBox -and $jumpBox.GetCurrentPattern($value).Current.Value -ceq ''
+        } catch {
+            if (!(Test-RetiredNativeProvider $_)) { throw }
+        }
     }
 }
 
@@ -231,6 +256,67 @@ function Compare-LiveMemoryRecording([string]$RecordingPath) {
     }
 }
 
+function Test-MemorySampleJournal([string]$Path) {
+    $history = [IO.File]::ReadAllText($Path) | ConvertFrom-Json
+    $first = [DateTimeOffset]::Parse($history.buckets[0].sampled_at)
+    $last = [DateTimeOffset]::Parse($history.buckets[1].sampled_at)
+    $from = $first.ToUnixTimeSeconds()
+    $to = $last.ToUnixTimeSeconds()
+    $journalMode = Join-Path $fixture 'log-history-mode'
+    $journalTrace = Join-Path $fixture 'log-history-trace'
+    [IO.File]::WriteAllText($journalTrace, '')
+    [IO.File]::WriteAllText($journalMode, 'journal-windows')
+    [IO.File]::WriteAllLines((Join-Path $fixture 'log-history-journal-windows'), @(
+        "--since=@$from --until=@${to}.999999 --system -- _TRANSPORT=kernel",
+        "--since=@$from --until=@${to}.999999 --system"
+    ))
+    $stamp = $last.UtcDateTime.ToString('yyyy-MM-ddTHH:mm:ss')
+    [IO.File]::WriteAllText((Join-Path $fixture 'log-history-journal-window-0'), "${stamp}+0000 sample kernel event`n")
+    [IO.File]::WriteAllText((Join-Path $fixture 'log-history-journal-window-1'), "${stamp}+0000 sample system event`n")
+
+    Select-NativeComboItem 'Process memory history sample' "+5 s${dot}RSS 8.0 MiB" -Close
+    Click-ProcessView 'Use memory sample as baseline'
+    $null = Wait-Until 'later memory sample pinned' { Find-Element "Baseline${dot}+5 s${dot}RSS 8.0 MiB" }
+    Select-NativeComboItem 'Process memory history sample' "+0 s${dot}RSS 4.0 MiB" -Close
+    Click-ProcessView 'Compare memory samples'
+    $menuName = 'Journal between memory samples' + [char]0x2026
+    $format = 'yyyy-MM-dd HH:mm:ss zzz'
+    $start = $first.ToLocalTime().ToString($format)
+    $end = $last.AddSeconds(1).ToLocalTime().ToString($format)
+    foreach ($scope in @('Kernel', 'System')) {
+        $scroll = @{ scroll = $null }
+        $reveal = {
+            $trigger = Find-Element $menuName $button
+            if ($trigger) { Move-NativeControlIntoView $trigger $scroll }
+        }.GetNewClosure()
+        Invoke-Button (Get-NativeMenuAction $menuName "Compared range${dot}$scope journal" -VisibleItem -Reveal $reveal)
+        $null = Wait-Until "$scope journal contains both sample seconds" {
+            (Find-Element "From $start${dot}Before $end") -and
+                (Find-Element "$scope journal${dot}historical range") -and
+                ((Read-DisplayedHealthLog $window) -like "*sample $scope event*")
+        }
+        Click-ProcessView 'Back to memory history'
+        $expected = if ($scope -eq 'Kernel') { 'Before 8.0 MiB*After 4.0 MiB*' } else { 'Before 4.0 MiB*After 8.0 MiB*' }
+        $null = Wait-Until 'return to the same ordered memory comparison' {
+            (Find-Element $menuName $button) -and ((Get-NativeTextLabels) -like $expected)
+        }
+        if ($scope -eq 'Kernel') {
+            Click-ProcessView 'Swap Before and After memory reports'
+            $null = Wait-Until 'the displayed samples swap' { (Get-NativeTextLabels) -like 'Before 4.0 MiB*After 8.0 MiB*' }
+        }
+    }
+    $journalCalls = @(Read-LiveLogTrace $journalTrace)
+    $interactiveChannel = [IO.File]::ReadAllText((Join-Path $fixture 'pty-trace')).Trim()
+    if ($journalCalls.Count -ne 2 -or ($journalCalls | Where-Object { $_.StartsWith("$interactiveChannel ") })) {
+        throw 'Expected a separate channel for each journal range'
+    }
+    [IO.File]::Delete($journalMode)
+    Click-ProcessView 'Back to memory samples'
+    $null = Wait-Until 'journal round trip keeps the selected sample and pin' {
+        (Find-Element '1.5 MiB') -and (Find-Element "Baseline${dot}+5 s${dot}RSS 8.0 MiB")
+    }
+}
+
 function Test-LiveMemoryRecording([uint64]$Pane, [string]$Path) {
     $record = 'Record process memory'
     $save = 'Save process memory recording' + [char]0x2026
@@ -276,6 +362,27 @@ function Test-LiveMemoryRecording([uint64]$Pane, [string]$Path) {
     }
     Select-NativeComboItem 'Process memory history sample' "+0 s${dot}RSS 4.0 MiB" -Close
     $null = Wait-Until 'the first live recording sample retains its proportional reading' { Find-Element '1.5 MiB' }
+    Click-ProcessView 'Use memory sample as baseline'
+    $null = Wait-Until 'pin the first measured reading on the completed recording' {
+        (Find-Element "Baseline${dot}+0 s${dot}RSS 4.0 MiB") -and !(Find-Element 'Compare memory samples' $button)
+    }
+    Select-NativeComboItem 'Process memory history sample' "+5 s${dot}RSS 8.0 MiB" -Close
+    Click-ProcessView 'Compare memory samples'
+    $null = Wait-Until 'compare the two live samples before saving' {
+        (Find-Element 'SSH process memory comparison') -and
+            (Find-Element "Sample 1${dot}+0 s") -and (Find-Element "Sample 2${dot}+5 s") -and
+            ((Get-NativeTextLabels) -like 'Before 4.0 MiB*After 8.0 MiB*')
+    }
+    Click-ProcessView 'Back to memory samples'
+    $null = Wait-Until 'return to the completed recording and preserve the baseline and selected reading' {
+        (Find-Element 'Current recording') -and (Find-Element '8.0 MiB') -and
+            (Find-Element "Baseline${dot}+0 s${dot}RSS 4.0 MiB")
+    }
+    Click-ProcessView 'Clear memory sample baseline'
+    Select-NativeComboItem 'Process memory history sample' "+0 s${dot}RSS 4.0 MiB" -Close
+    $null = Wait-Until 'the original live sample and history actions remain available' {
+        (Find-Element '1.5 MiB') -and (Find-Element 'Use memory sample as baseline' $button)
+    }
     Compare-LiveMemoryRecording $Path
     Click-ProcessView $save
     $dialog = Wait-OwnedDialog 'Save SSH process memory history'
@@ -303,6 +410,7 @@ function Test-LiveMemoryRecording([uint64]$Pane, [string]$Path) {
         $summary.resident.peak.seconds -ne 5 -or $summary.proportional.measured_buckets -ne 1) {
         throw 'The saved GUI recording did not round-trip through the offline CLI'
     }
+    Test-MemorySampleJournal $Path
 
     Click-ProcessView 'Return to SSH Health'
     $null = Wait-Until 'returning to Health restores the live memory inspector' {
@@ -582,6 +690,11 @@ try {
     $null = Wait-Until 'collapse hides both descendant levels' {
         (Find-Element '26 of 28 processes') -and !(Find-Element 'PID 222') -and !(Find-Element 'PID 124')
     }
+    Filter-Processes 'worker PPID:42'
+    $null = Wait-Until 'parent filtering reveals the direct child and its collapsed parent' {
+        (Find-Element "1 of 28 processes${dot}1 parent row") -and
+            (Find-Element 'PID 222') -and (Find-Element 'PID 42') -and !(Find-Element 'PID 124')
+    }
     Filter-Processes 'AUDIT late'
     $null = Wait-Until 'tree filtering reveals a matching descendant and keeps its ancestors' {
         (Find-Element "1 of 28 processes${dot}2 parent rows") -and
@@ -603,6 +716,11 @@ try {
         (Find-Element 'Late audit task') -and (Find-Element '2 / 2')
     }
 
+    Filter-Processes 'ppid:42'
+    $null = Wait-Until 'flat parent filtering finds only direct children across pages' {
+        (Find-Element '1 of 28 processes') -and (Find-Element 'PID 222') -and
+            !(Find-Element 'PID 42') -and !(Find-Element 'PID 124') -and !(Find-Element 'Next page' $button)
+    }
     Filter-Processes 'AUDIT late'
     $null = Wait-Until 'name filtering searches every page case-insensitively' {
         (Find-Element '1 of 28 processes') -and (Find-Element 'Late audit task') -and
@@ -626,22 +744,20 @@ try {
     $null = Control @('send-text','--pane',"$remote",'--no-paste','--base64',$payload)
     $null = Control @('wait-for-text','--pane',"$remote",'--timeout','3',$marker)
 
-    [IO.File]::Copy($second, $first, $true)
+    # Advance the fixture clock and counters on both manual and automatic polls.
+    Filter-Processes 'worker'
+    Select-NativeComboItem 'Process order' 'Major page faults' -Close
+    [IO.File]::WriteAllText((Join-Path $fixture 'advance-process-samples'), '')
     Click-ProcessView 'Refresh processes'
-    $null = Wait-Until 'refresh keeps the query and reports interval CPU and partial coverage' {
-        (Find-Element "CPU for PID 42${dot}160.0%") -and (Find-Element '1 of 28 processes') -and
+    $null = Wait-Until 'refresh reports interval CPU and ranks major faults in the filtered sample' {
+        $idle = Find-Element "Major page faults for PID 42${dot}0.000 faults/s"
+        $active = Find-Element "Major page faults for PID 222${dot}4.000 faults/s"
+        $idle -and $active -and $active.Current.BoundingRectangle.Top -lt $idle.Current.BoundingRectangle.Top -and
+            (Find-Element "CPU for PID 42${dot}160.0%") -and (Find-Element '2 of 28 processes') -and
             (Find-Element 'Partial process sample')
     }
     $field = Find-Element 'Filter processes'
-    if ($field.GetCurrentPattern($value).Current.Value -cne '42') { throw 'Refresh lost the query' }
-
-    Filter-Processes 'worker'
-    Select-NativeComboItem 'Process order' 'Major page faults' -Close
-    $null = Wait-Until 'major faults rank measured activity ahead of an idle process' {
-        $idle = Find-Element "Major page faults for PID 42${dot}0.000 faults/s"
-        $active = Find-Element "Major page faults for PID 222${dot}4.000 faults/s"
-        $idle -and $active -and $active.Current.BoundingRectangle.Top -lt $idle.Current.BoundingRectangle.Top
-    }
+    if ($field.GetCurrentPattern($value).Current.Value -cne 'worker') { throw 'Refresh lost the query' }
 
     Filter-Processes '444'
     $null = Wait-Until 'a replacement PID gets a new row without an inherited CPU reading' {
@@ -665,6 +781,17 @@ try {
     }
     Filter-Processes '42'
     Select-NativeComboItem 'Process order' 'Resident memory' -Close
+    # The first match is outside the 32-line tail. Search must use the
+    # entire snapshot, and clearing must restore the exact original range.
+    $journalRows = @('2026-07-01T00:00:00Z worker[42] INFO Starting service')
+    $journalRows += 1..38 | ForEach-Object {
+        $severity = if ($_ -eq 13) { 'WARNING Queue depth above threshold' }
+                    elseif ($_ -eq 15) { 'ERROR Retry budget exceeded' }
+                    else { "INFO Completed job $_" }
+        '2026-07-01T00:00:{0:00}Z worker[42] {1}' -f $_, $severity
+    }
+    $journalRows += '2026-07-01T00:00:39Z worker[42] INFO Confirmed worker service log'
+    [IO.File]::WriteAllText((Join-Path $fixture 'journal-output'), ($journalRows -join "`n") + "`n")
     Click-ProcessView 'Service journal for PID 42'
     $null = Wait-Until 'process lookup opens the exact service journal' {
         $log = Find-Element 'Service journal'
@@ -673,6 +800,60 @@ try {
             $text.Contains('Confirmed worker service log') -and
                 (Find-Element 'worker@demo.service') -and (Find-Element 'From PID 42')
         }
+    }
+    Click-ProcessView 'Pop out log snapshot'
+    $reader = Wait-LogSnapshot 'Service journal*worker@demo.service*PID 42' 'Confirmed worker service log'
+    try {
+        Assert-ReaderContrast $reader
+        $readerWindow = [IntPtr]$reader.Current.NativeWindowHandle
+        $tailPage = Read-DisplayedHealthLog $readerWindow
+        if ($tailPage -like '*Starting service*' -or $tailPage -notlike '*Completed job 8*') {
+            throw 'The service reader lost the exact tail of the drawer'
+        }
+        Set-ReaderFilter 'Starting service'
+        $null = Wait-Until 'service search includes lines outside the displayed tail' {
+            $found = Read-DisplayedHealthLog $readerWindow
+            $found -like '*Starting service*' -and $found -notlike '*Confirmed worker service log*'
+        }
+        Set-ReaderFilter ''
+        $null = Wait-Until 'clearing service search restores the same tail' {
+            (Read-DisplayedHealthLog $readerWindow) -ceq $tailPage
+        }
+        Set-ReaderFilter 'Queue depth above threshold'
+        $filtered = Wait-Until 'the service warning is isolated on its original line 14' {
+            $visible = Read-DisplayedHealthLog $readerWindow
+            if ($visible -match '^\s*14\s+' -and $visible -like '*Queue depth above threshold*' -and
+                $visible -notlike '*Retry budget exceeded*') { $visible }
+        }
+        $pastEnd = '2026-07-01T00:00:40Z'
+        Invoke-ServiceTimeJump $pastEnd
+        $null = Wait-Until 'no later timestamp preserves the filtered text and both fields' {
+            try {
+                $kind = [System.Windows.Automation.PropertyCondition]::new(
+                    [System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Text)
+                $notices = $reader.FindAll([System.Windows.Automation.TreeScope]::Descendants, $kind) |
+                    Where-Object { $_.Current.Name -like '*No timestamped entry at or after*Latest captured timestamp*' }
+                $filterBox = Find-ReaderItem 'Filter log snapshot'
+                $jumpBox = Find-ReaderItem 'Log line number or timestamp'
+                $notices -and (Read-DisplayedHealthLog $readerWindow) -ceq $filtered -and
+                    $filterBox -and $filterBox.GetCurrentPattern($value).Current.Value -ceq 'Queue depth above threshold' -and
+                    $jumpBox -and $jumpBox.GetCurrentPattern($value).Current.Value -ceq $pastEnd
+            } catch {
+                if (!(Test-RetiredNativeProvider $_)) { throw }
+            }
+        }
+        # Exercise wall-clock input without assuming this Windows machine's UTC offset.
+        $invariant = [Globalization.CultureInfo]::InvariantCulture
+        $localTarget = [DateTimeOffset]::Parse('2026-07-01T00:00:15Z', $invariant).ToLocalTime()
+        Invoke-ServiceTimeJump ($localTarget.ToString('yyyy-MM-dd HH:mm:ss', $invariant))
+        Wait-ServiceTimeDestination 16 40 'ERROR Retry budget exceeded'
+
+        # 03.250 seconds UTC falls between rows 4 and 5. Row 5 is outside
+        # the original tail and the first entry at or after the requested time.
+        Invoke-ServiceTimeJump '2026-07-01T05:30:03.250+05:30'
+        Wait-ServiceTimeDestination 5 34 'INFO Completed job 4'
+    } finally {
+        $reader.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
     }
     $journalMarker = 'shell-live-with-process-service-journal/'
     $journalPayload = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("$crlf$journalMarker$crlf"))
@@ -874,11 +1055,13 @@ try {
     [IO.File]::WriteAllText($watchFixture, '4')
     Click-ProcessView 'Watch descriptor count'
     $null = Wait-Until 'first count from the watch channel' { Find-Element "Latest watched count${dot}4" }
+    [IO.File]::WriteAllText((Join-Path $fixture 'skip-descriptor-count'), '')
     [IO.File]::WriteAllText($watchFixture, '7')
-    $null = Wait-Until 'descriptor history updated without refreshing the snapshot' {
-        (Find-Element "Latest watched count${dot}7") -and (Find-Element "Descriptor count history${dot}Peak 7") -and
+    $null = Wait-Until 'descriptor history recovers after an idle count channel without refreshing the snapshot' {
+        [IO.File]::Exists((Join-Path $fixture 'skipped-descriptor-count')) -and
+            (Find-Element "Latest watched count${dot}7") -and (Find-Element "Descriptor count history${dot}Peak 7") -and
             (Find-Element "Open descriptors${dot}4")
-    }
+    } 25
     Click-ProcessView 'Pause descriptor history'
     $null = Wait-Until 'paused descriptor history kept its most recent sample' {
         (Find-Element 'Resume descriptor history' $button) -and (Find-Element "Latest watched count${dot}7")
@@ -891,6 +1074,20 @@ try {
     $snapshot = Save-HandleReport 'snapshot'
     Assert-WindowsSampleTime $snapshot.current.sampled_at
     Assert-DescriptorHistory $snapshot.current.descriptor_history 7
+    $seenFour = $false
+    $gap = $false
+    $recovered = $false
+    foreach ($bucket in $snapshot.current.descriptor_history.buckets) {
+        if ($null -eq $bucket) {
+            if ($seenFour) { $gap = $true }
+        } elseif ($bucket.usage.count -eq 4) {
+            $seenFour = $true
+            $gap = $false
+        } elseif ($bucket.usage.count -eq 7 -and $gap) {
+            $recovered = $true
+        }
+    }
+    if (!$recovered) { throw 'Expected a missing descriptor sample between counts 4 and 7' }
     $check = & $Cli check-ssh-descriptor-history $recordPath (Join-Path $State 'snapshot.json') --max-peak-increase 3 | ConvertFrom-Json
     if ($LASTEXITCODE -ne 0 -or $check.outcome -ne 'passed' -or $check.minimum_observed_peak_increase -ne 3) {
         throw 'The CLI could not compare the background recording to a saved snapshot'
@@ -988,9 +1185,12 @@ try {
         (Find-Element '/work area') -and (Find-Element 'This path is unavailable in SSH Files') -and
             !(Find-Element 'Open working directory in Files' $button)
     }
-    Click-ProcessView 'Back to processes'
     [IO.File]::WriteAllText($detailsMode, 'same-directory')
-    Click-ProcessView 'Inspect PID 42'
+    Click-ProcessView 'Refresh process details'
+    $null = Wait-Until 'refresh rechecks the inspected PID and enables its newly accessible directory' {
+        (Find-Element 'Open working directory in Files' $button) -and
+            (Find-Element 'Back to processes' $button) -and !(Find-Element 'This path is unavailable in SSH Files')
+    }
     Click-ProcessView 'Open working directory in Files'
     $null = Wait-Until 'Files opens the literal working directory on the same SSH pane' {
         (Find-Element 'working-note.txt') -and !(Find-Element 'Back to processes' $button)
@@ -1018,7 +1218,31 @@ try {
     Run-Palette 'SSH Health'
     Click-ProcessView 'Processes'
     Filter-Processes '42'
-    Click-ProcessView 'Profile PID 42'
+    $captureScroll = @{ scroll = $null }
+    $revealCapture = {
+        $trigger = Find-Element 'Capture for PID 42' $button
+        if ($trigger) { Move-NativeControlIntoView $trigger $captureScroll }
+    }
+    $traceItem = Get-NativeMenuAction 'Capture for PID 42' ('Syscall trace' + [char]0x2026) -VisibleItem -Reveal $revealCapture
+    $sample = Wait-Until 'timestamp underneath the process menu' {
+        Get-NativeTextLabels | Where-Object { $_ -like 'Last sampled *' } | Select-Object -First 1
+    }
+    $null = Wait-Until 'a live sample arrives while the capture menu stays open' {
+        Get-NativeTextLabels | Where-Object { $_ -like 'Last sampled *' -and $_ -ne $sample }
+    }
+    Invoke-Button $traceItem
+    $null = Wait-Until 'the row opens a pinned syscall draft without starting it' {
+        (Find-Element 'Linux process ID: 42') -and (Find-Element 'Review syscall capture' $button) -and
+            !(Find-Element 'Syscall capture target') -and !(Find-Element ('Trace and save' + [char]0x2026) $button)
+    }
+    Click-ProcessView 'Go back in active view'
+    Wait-Focus $remote
+    $null = Wait-Until 'Back keeps the exact process filter' {
+        $field = Find-Element 'Filter processes' $editType
+        $field -and $field.GetCurrentPattern($value).Current.Value -ceq '42' -and (Find-Element 'Capture for PID 42' $button)
+    }
+    $captureScroll = @{ scroll = $null }
+    Invoke-Button (Get-NativeMenuAction 'Capture for PID 42' ('CPU profile' + [char]0x2026) -Reveal $revealCapture)
     $null = Wait-Until 'the selected PID is pinned in the flame graph form' {
         (Find-Element 'Linux process ID: 42') -and !(Find-Element 'Record CPU profile' $button)
     }

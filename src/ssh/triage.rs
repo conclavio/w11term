@@ -1,3 +1,4 @@
+pub(super) use super::quote;
 use super::{ConnectionShare, Endpoint, ShareSlot};
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -16,6 +17,9 @@ mod findings;
 mod log_streams;
 pub(crate) mod packet_capture;
 pub(super) mod pidstat;
+pub(super) mod reviewed;
+mod stream_limit;
+pub use stream_limit::StreamLimit;
 pub(crate) mod syscall_capture;
 pub(crate) use batch::{BATCH_SUMMARY_NAME, batch_report_name};
 pub use batch::{TriageBatch, TriageBatchOutcome, TriageBatchStatus, TriageBatchTarget};
@@ -27,13 +31,21 @@ pub(crate) use findings::{CpuRows, DiskRows, InterfaceRows, NamedPeaks, PeakRead
 pub use findings::{Delta, Finding, Metric, Resource};
 
 pub(crate) const DEADLINE: Duration = Duration::from_secs(60);
+// The SSH diagnostic channel's own stderr is separate from the probe files.
 const STREAM_BYTES: usize = 16 * 1024;
-const WIRE_BYTES: usize = PROBES.len() * 2 * (STREAM_BYTES.div_ceil(3) * 4) + 4096;
 const PROGRESS_PREFIX: &[u8] = b"w11term-triage-progress\t";
-const REPORT_BYTES: u64 = 3 * 1024 * 1024;
+// Each raw octet costs at most six JSON bytes (an escaped control) plus
+// base64 for non-UTF-8 streams. Leave 8 MiB for metadata and findings,
+// including four potentially full-length escaped device/interface names.
+pub(crate) const REPORT_BYTES: u64 =
+    (PROBES.len() * 2 * StreamLimit::MAX_BYTES * 8 + 8 * 1024 * 1024) as u64;
+const REPORT_TOO_LARGE: &str = "The Linux triage report exceeds the file size limit";
 const SUPERVISOR: &str = include_str!("triage-supervisor.sh");
 const WORKER: &str = include_str!("triage-worker.sh");
-const PROBES: [(&str, &str, &str); 10] = [
+// Keep the supervisor's utility search path and output conventions in a
+// fresh exec. Pipefail preserves dmesg's status through the tail pipeline.
+const RECHECK_PREFIX: &str = "/usr/bin/env -u BASH_ENV -u ENV -u POSIXLY_CORRECT PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C TZ=UTC bash -o pipefail -c ";
+pub(crate) const PROBES: [(&str, &str, &str); 10] = [
     ("uptime", "uptime", "Load and uptime snapshot"),
     ("dmesg", "dmesg -T | tail -n 50", "Recent kernel messages"),
     (
@@ -58,6 +70,7 @@ pub struct Target {
     link: ConnectionShare,
     lease: watch::Receiver<()>,
     generation: u64,
+    stream_limit: StreamLimit,
 }
 
 impl std::fmt::Debug for Target {
@@ -81,7 +94,13 @@ impl Target {
             link,
             lease,
             generation,
+            stream_limit: StreamLimit::default(),
         })
+    }
+
+    pub fn with_stream_limit(mut self, limit: StreamLimit) -> Self {
+        self.stream_limit = limit;
+        self
     }
 
     pub fn preview(&self) -> Plan {
@@ -93,7 +112,7 @@ impl Target {
             port,
             host_key_fingerprint: fingerprint.into(),
             deadline_seconds: DEADLINE.as_secs(),
-            max_bytes_per_stream: STREAM_BYTES,
+            max_bytes_per_stream: self.stream_limit.bytes(),
             probes: PROBES.map(|(id, command, sampling)| Probe {
                 id: id.into(),
                 command: command.into(),
@@ -118,14 +137,14 @@ impl Target {
         };
         self.run_diagnostic_to(
             "Linux triage",
-            command(),
+            command(self.stream_limit),
             DEADLINE,
-            WIRE_BYTES,
+            self.stream_limit.wire_bytes(),
             &mut stdout,
             stop,
         )
         .await?;
-        let collection = parse(&stdout.report)?;
+        let collection = parse(&stdout.report, self.stream_limit)?;
         Ok(Report {
             version: 1,
             target: plan,
@@ -293,6 +312,25 @@ pub struct Report {
 }
 
 impl Report {
+    /// Prepare a scratchpad draft from the local checklist only. The caller
+    /// must separately verify the live report, connection and user approval.
+    pub fn recheck_command(&self, index: usize) -> Option<String> {
+        let &(id, command, _) = PROBES.get(index)?;
+        let probe = self.target.probes.get(index)?;
+        let sample = self.collection.samples.get(index)?;
+        (sample.id == id && probe.id == id && probe.command == command)
+            .then(|| format!("{RECHECK_PREFIX}{}", quote(command)))
+    }
+
+    /// Keep result labels and missing-tool hints readable for an exact
+    /// built-in recheck. This is never used to reconstruct an exec request.
+    pub fn recheck_label(command: &str) -> Option<&'static str> {
+        let body = command.strip_prefix(RECHECK_PREFIX)?;
+        PROBES
+            .iter()
+            .find_map(|&(_, probe, _)| (body == quote(probe)).then_some(probe))
+    }
+
     pub fn pidstat_rows(&self) -> impl Iterator<Item = pidstat::PidstatRow<'_>> {
         let output = self
             .collection
@@ -308,16 +346,12 @@ impl Report {
     }
 
     fn read(file: File) -> Result<Self> {
-        ensure!(
-            file.metadata()?.is_file(),
-            "Choose a regular triage report file"
-        );
+        let metadata = file.metadata()?;
+        ensure!(metadata.is_file(), "Choose a regular triage report file");
+        ensure!(metadata.len() <= REPORT_BYTES, REPORT_TOO_LARGE);
         let mut bytes = Vec::new();
         file.take(REPORT_BYTES + 1).read_to_end(&mut bytes)?;
-        ensure!(
-            bytes.len() as u64 <= REPORT_BYTES,
-            "The triage report exceeds 3 MiB"
-        );
+        ensure!(bytes.len() as u64 <= REPORT_BYTES, REPORT_TOO_LARGE);
         let report: Self =
             serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes))
                 .context("Reading the Linux triage report")?;
@@ -325,7 +359,29 @@ impl Report {
     }
 
     pub(crate) fn validate_loaded(mut self) -> Result<Self> {
+        self.validate_storage()?;
+        self.findings = findings::summarize(&self.collection);
+        Ok(self)
+    }
+
+    pub(crate) fn validate_storage(&self) -> Result<()> {
         ensure!(self.version == 1, "Unsupported Linux triage report version");
+        let limit = StreamLimit::from_bytes(self.target.max_bytes_per_stream)
+            .context("Unsupported Linux triage stream size")?;
+        let valid_output = |output: &Output| {
+            if let Some(encoded) = &output.base64 {
+                // Check the original bytes as well as their lossy rendering.
+                Output::decode(encoded, limit).is_ok_and(|decoded| decoded.text == output.text)
+            } else {
+                // Historical v1 reports allowed 3x the 16 KiB limit for
+                // lossy text, even when the original bytes were absent.
+                let max_text = match limit {
+                    StreamLimit::Kib16 => limit.bytes() * 3,
+                    _ => limit.bytes(),
+                };
+                output.text.len() <= max_text
+            }
+        };
         ensure!(
             self.collection.samples.len() == PROBES.len()
                 && self
@@ -338,8 +394,8 @@ impl Report {
                         && probe.id == id
                         && probe.command.len() <= 256
                         && probe.sampling.len() <= 512
-                        && sample.stdout.text.len() <= STREAM_BYTES * 3
-                        && sample.stderr.text.len() <= STREAM_BYTES * 3)
+                        && valid_output(&sample.stdout)
+                        && valid_output(&sample.stderr))
                 && [
                     &self.target.host,
                     &self.target.user,
@@ -349,8 +405,7 @@ impl Report {
                 .all(|text| text.len() <= 4096),
             "The Linux triage report has invalid sample metadata or output"
         );
-        self.findings = findings::summarize(&self.collection);
-        Ok(self)
+        Ok(())
     }
 
     pub(crate) fn check_destination(path: &Path) -> Result<&Path> {
@@ -358,9 +413,20 @@ impl Report {
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
+        use std::io::Write as _;
+
         let directory = Self::check_destination(path)?;
+        self.validate_storage()?;
         let mut staged = tempfile::NamedTempFile::new_in(directory)?;
-        serde_json::to_writer_pretty(staged.as_file_mut(), self)?;
+        {
+            let mut output = crate::transcript::BoundedWriter::new(
+                staged.as_file_mut(),
+                REPORT_BYTES,
+                REPORT_TOO_LARGE,
+            );
+            serde_json::to_writer_pretty(&mut output, self)?;
+            output.flush()?;
+        }
         staged.as_file().sync_all()?;
         staged
             .persist_noclobber(path)
@@ -386,16 +452,13 @@ pub(crate) fn diagnostic_destination<'a>(path: &'a Path, artifact: &str) -> Resu
     Ok(parent)
 }
 
-fn command() -> String {
+fn command(limit: StreamLimit) -> String {
     format!(
-        "/bin/sh -c {} w11term-triage {}",
+        "/bin/sh -c {} w11term-triage {} {}",
         quote(SUPERVISOR),
-        quote(WORKER)
+        quote(WORKER),
+        limit.kib()
     )
-}
-
-pub(super) fn quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "'\\''"))
 }
 
 pub(super) async fn read_diagnostic(
@@ -662,19 +725,19 @@ pub struct Output {
 }
 
 impl Output {
-    fn decode(encoded: &str) -> Result<Self> {
+    fn decode(encoded: &str, limit: StreamLimit) -> Result<Self> {
         ensure!(
-            encoded.len() <= STREAM_BYTES.div_ceil(3) * 4,
+            encoded.len() <= limit.encoded_bytes(),
             "Triage sample exceeds its byte limit"
         );
         let bytes = STANDARD
             .decode(encoded)
             .context("Invalid base64 in remote triage sample")?;
         ensure!(
-            bytes.len() <= STREAM_BYTES,
+            bytes.len() <= limit.bytes(),
             "Triage sample exceeds its byte limit"
         );
-        let at_byte_limit = bytes.len() == STREAM_BYTES;
+        let at_byte_limit = bytes.len() == limit.bytes();
         let (text, base64) = match String::from_utf8(bytes) {
             Ok(text) => (text, None),
             Err(error) => (
@@ -700,7 +763,7 @@ fn number<T: std::str::FromStr>(field: &str) -> Result<Option<T>> {
         .map_err(|_| anyhow::anyhow!("Invalid timestamp or status in remote triage sample"))
 }
 
-fn parse(bytes: &[u8]) -> Result<Collection> {
+fn parse(bytes: &[u8], limit: StreamLimit) -> Result<Collection> {
     let mut lines = std::str::from_utf8(bytes)
         .context("Invalid remote triage framing")?
         .lines();
@@ -729,8 +792,8 @@ fn parse(bytes: &[u8]) -> Result<Collection> {
             bail!("Invalid remote triage sample");
         };
         ensure!(seen == id, "Unexpected remote triage sample {seen}");
-        let stdout = Output::decode(out)?;
-        let stderr = Output::decode(err)?;
+        let stdout = Output::decode(out, limit)?;
+        let stderr = Output::decode(err, limit)?;
         let exit_status = number(code)?;
         let status = match exit_status {
             Some(0) => SampleStatus::Ok,
@@ -777,6 +840,170 @@ fn parse(bytes: &[u8]) -> Result<Collection> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn report_fixture(limit: StreamLimit) -> Report {
+        let mut wire = String::from("w11term-linux-triage-v1\t10\t20\t0\n");
+        for (id, _, _) in PROBES {
+            wire.push_str(&format!("{id}\t10\t20\t0\t\t\n"));
+        }
+        wire.push_str("end\n");
+        Report {
+            version: 1,
+            target: Plan {
+                connection_generation: 1,
+                host: "host".into(),
+                user: "user".into(),
+                port: 22,
+                host_key_fingerprint: "SHA256:fixture".into(),
+                deadline_seconds: 60,
+                max_bytes_per_stream: limit.bytes(),
+                probes: PROBES.map(|(id, command, _)| Probe {
+                    id: id.into(),
+                    command: command.into(),
+                    sampling: "untrusted".into(),
+                }),
+            },
+            collection: parse(wire.as_bytes(), limit).unwrap(),
+            findings: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn report_locations_round_trip_search_hits_and_reject_missing_lines() {
+        use crate::triage_search::{Location, search};
+        use std::num::NonZeroUsize;
+
+        let mut report = report_fixture(StreamLimit::Kib16);
+        let sample = &mut report.collection.samples[4];
+        sample.stdout.text = "header\r\n\r\nworker\n".into();
+        sample.stderr.text = "worker warning".into();
+        let hits: Vec<_> = search(&report, "worker").unwrap().collect();
+        assert_eq!(hits.len(), 2);
+        for hit in hits {
+            let pos = Location::new("pidstat", Some(hit.stream()), NonZeroUsize::new(hit.line()))
+                .unwrap();
+            assert_eq!(pos.resolve(&report).unwrap(), hit.sample());
+        }
+        let stdout = |n| {
+            Location::new("pidstat", None, NonZeroUsize::new(n))
+                .unwrap()
+                .resolve(&report)
+        };
+        assert_eq!(stdout(2).unwrap(), 4);
+        assert!(stdout(4).is_err());
+        assert!(stdout(usize::MAX).is_err());
+        assert!(
+            Location::new("pidstat", Some("stderr"), NonZeroUsize::new(2))
+                .unwrap()
+                .resolve(&report)
+                .is_err()
+        );
+        assert_eq!(
+            Location::new("top", None, None)
+                .unwrap()
+                .resolve(&report)
+                .unwrap(),
+            9
+        );
+        assert!(
+            Location::new("top", None, NonZeroUsize::new(1))
+                .unwrap()
+                .resolve(&report)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn full_triage_streams_round_trip_through_reports_and_comparisons() {
+        use crate::triage_comparison::{Comparison, Filter};
+        use std::sync::Arc;
+
+        let directory = tempfile::tempdir().unwrap();
+        let limits = [StreamLimit::Kib64, StreamLimit::Kib256];
+        let reports = limits.map(|limit| {
+            let mut report = report_fixture(limit);
+            // A NUL escapes to six JSON bytes. One invalid byte also forces
+            // storage of the full original stream as base64.
+            let mut raw = vec![0; limit.bytes()];
+            raw[0] = 0xff;
+            let escaped = STANDARD.encode(&raw);
+            let invalid = STANDARD.encode(vec![0xff; limit.bytes()]);
+            for sample in &mut report.collection.samples {
+                sample.stdout = Output::decode(&escaped, limit).unwrap();
+                sample.stderr = Output::decode(&escaped, limit).unwrap();
+                sample.status = SampleStatus::OutputLimit;
+                sample.exit_status = Some(153);
+            }
+            report.collection.samples[0].stderr = Output::decode(&invalid, limit).unwrap();
+            let path = directory.path().join(format!("{}.json", limit.kib()));
+            report.save(&path).unwrap();
+            assert!(path.metadata().unwrap().len() > 3 * 1024 * 1024);
+            let loaded = Report::load(&path).unwrap();
+            assert_eq!(loaded.collection.samples.len(), PROBES.len());
+            for sample in &loaded.collection.samples {
+                assert!(sample.stdout.base64.as_ref() == Some(&escaped));
+                assert!(sample.stdout.at_byte_limit && sample.stderr.at_byte_limit);
+            }
+            assert!(loaded.collection.samples[0].stderr.base64.as_ref() == Some(&invalid));
+            Arc::new(loaded)
+        });
+        let path = directory.path().join("comparison.json");
+        Comparison::new(reports, [None, None])
+            .write_bundle(&Filter::default(), File::create(&path).unwrap())
+            .unwrap();
+        assert!(path.metadata().unwrap().len() > 16 * 1024 * 1024);
+        let (comparison, _) = Comparison::load_bundle(&path).unwrap();
+        for (report, limit) in comparison.reports().iter().zip(limits) {
+            assert_eq!(report.target.max_bytes_per_stream, limit.bytes());
+            let sample = &report.collection.samples[0];
+            assert_eq!(sample.stderr.text.len(), limit.bytes() * 3);
+            assert!(sample.stderr.base64.is_some());
+        }
+    }
+
+    #[test]
+    fn triage_storage_checks_both_streams_and_preserves_legacy_text() {
+        let mut legacy = report_fixture(StreamLimit::Kib16);
+        legacy.collection.samples[0].stdout.text = "x".repeat(3 * 16384);
+        assert!(legacy.validate_loaded().is_ok());
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("report.json");
+        let limit = StreamLimit::Kib64;
+        let mut report = report_fixture(limit);
+        report.target.max_bytes_per_stream = usize::MAX;
+        assert!(report.validate_storage().is_err());
+        report.target.max_bytes_per_stream = limit.bytes();
+        report.collection.samples[0].stderr.text = "x".repeat(limit.bytes() + 1);
+        assert!(report.save(&path).is_err());
+        assert!(!path.exists());
+        serde_json::to_writer(File::create(&path).unwrap(), &report).unwrap();
+        assert!(Report::load(&path).is_err());
+        report.collection.samples[0].stderr.text.clear();
+        report.collection.samples[0].stdout.base64 = Some(STANDARD.encode([0xff]));
+        assert!(report.validate_storage().is_err());
+        report.collection.samples[0].stdout.base64 = None;
+        report.collection.samples.pop();
+        assert!(report.validate_storage().is_err());
+    }
+
+    #[test]
+    fn triage_rechecks_are_reviewable_and_use_only_the_matching_builtin() {
+        let mut report = report_fixture(StreamLimit::default());
+        for (index, (_, probe, _)) in PROBES.iter().enumerate() {
+            let command = report.recheck_command(index).unwrap();
+            reviewed::ReviewedCheck::validate(&command).unwrap();
+            assert!(command.ends_with(&format!("bash -o pipefail -c '{probe}'")));
+            assert_eq!(Report::recheck_label(&command), Some(*probe));
+            assert!(Report::recheck_label(&format!("{command} extra")).is_none());
+        }
+        report.target.probes[0].command.push_str(" && other");
+        report.target.probes[1].id = "uptime".into();
+        report.collection.samples[2].id = "uptime".into();
+        for index in [0, 1, 2, PROBES.len()] {
+            assert!(report.recheck_command(index).is_none());
+        }
+    }
 
     #[test]
     fn process_recording_termination_uses_the_remote_status_through_context() {
@@ -844,15 +1071,16 @@ mod tests {
     #[test]
     fn triage_preserves_binary_evidence_and_rejects_oversized_streams() {
         let encoded = STANDARD.encode([0xff, b'\n']);
-        let output = Output::decode(&encoded).unwrap();
+        let limit = StreamLimit::default();
+        let output = Output::decode(&encoded, limit).unwrap();
         assert_eq!(output.base64.as_deref(), Some(encoded.as_str()));
         assert_eq!(output.text, "\u{fffd}\n");
         assert!(
-            Output::decode(&STANDARD.encode(vec![0; STREAM_BYTES]))
+            Output::decode(&STANDARD.encode(vec![0; STREAM_BYTES]), limit)
                 .unwrap()
                 .at_byte_limit
         );
-        assert!(Output::decode(&STANDARD.encode(vec![0; STREAM_BYTES + 1])).is_err());
-        assert!(parse(b"w11term-linux-triage-v1\t1000\t2000\t0\nend\n").is_err());
+        assert!(Output::decode(&STANDARD.encode(vec![0; STREAM_BYTES + 1]), limit).is_err());
+        assert!(parse(b"w11term-linux-triage-v1\t1000\t2000\t0\nend\n", limit).is_err());
     }
 }

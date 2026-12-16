@@ -108,6 +108,9 @@ function Review-VisibleSshPane {
     $approved = $edited.Replace("`r", "`n")
     $expectedSnapshot = $approved.Replace('\', '\\').Replace("`t", '\t').Replace($formatting, 'format=\u{200b}\u{e0061}')
     $byteCount = [Text.Encoding]::UTF8.GetByteCount($approved)
+    $questionBytes = [Text.Encoding]::UTF8.GetByteCount('Which endpoint is repeated?')
+    $dot = ' ' + [char]0xb7 + ' '
+    $breakdown = "$byteCount original input$dot$questionBytes questions and attachments$($dot)0 previous replies"
     Set-Field $preview $edited
     Set-Field 'Question or context (optional)' 'Which endpoint is repeated?'
     Confirm-NoRequest 4
@@ -118,7 +121,7 @@ function Review-VisibleSshPane {
             $actual = $field.Current.Name.Replace("`r`n", "`n").Replace("`r", "`n")
             $field.Current.ControlType -eq [System.Windows.Automation.ControlType]::Text -and
                 $actual -ceq $expectedSnapshot -and
-                (Find-Element 'Reviewed input') -and (Find-Element "$byteCount bytes of reviewed input") -and
+                (Find-Element 'Reviewed input') -and (Find-Element $breakdown) -and
                 (Find-Element 'Send reviewed request' $button)
         }
     }
@@ -275,7 +278,7 @@ function Review-CommandOutput {
     $null = Wait-Until 'original row and context open locally without disturbing the next draft' {
         (Find-Element ('Original output ' + [char]0xb7 + ' line 2')) -and
             (Read-NativeDocumentText (Find-Element 'Original command output')) -like '*1  probe failed*end*2  shared context*' -and
-            (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -ceq 'Keep this question' -and
+            (Read-AnalysisField 'Ask a follow-up') -ceq 'Keep this question' -and
             !(Find-Element 'Send reviewed request' $button)
     }
     Click 'Hide original output'
@@ -658,7 +661,7 @@ function Review-CpuComparison {
     $null = Wait-Until 'the original stack and drafts survive citation inspection' {
         (Find-Element $detail) -and
             (Find-Element 'Filter changed call stacks' $edit).GetCurrentPattern($value).Current.Value -ceq 'unapplied-cpu-filter' -and
-            (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -ceq 'Keep the question while checking both stacks'
+            (Read-AnalysisField 'Ask a follow-up') -ceq 'Keep the question while checking both stacks'
     }
     Set-Field 'Ask a follow-up' ''
     Set-Field 'Filter changed call stacks' 'cold'
@@ -792,7 +795,7 @@ function Review-PacketComparison {
         (Find-Element "Before interval${dot}1 packets${dot}58 captured bytes") -and
         (Find-Element "After interval${dot}0 packets${dot}0 captured bytes") -and
         (Find-Element 'Filter conversations' $edit).GetCurrentPattern($value).Current.Value -ceq '192.0.2.41' -and
-        (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -ceq 'Preserve this packet question'
+        (Read-AnalysisField 'Ask a follow-up') -ceq 'Preserve this packet question'
     }
     Click 'Swap captures'
     $null = Wait-Until 'swapping the source files retires the old chart references' {
@@ -882,7 +885,7 @@ function Review-LogComparison {
     Click 'Return to SSH log comparison'
     $null = Wait-Until 'the filtered log and draft survive inspection' {
         (Find-Element $lastLines) -and (Find-Element $page) -and
-            (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -eq 'Keep this question while inspecting the source'
+            (Read-AnalysisField 'Ask a follow-up') -eq 'Keep this question while inspecting the source'
     }
     Click 'Swap Before and After logs'
     $null = Wait-Until 'the sidebar changes capture order again' {
@@ -1201,7 +1204,7 @@ try {
     Click 'Preview question Why did this retry fail?'
     Click 'Use question'
     $null = Wait-Until 'only the question is drafted and the answer stays in place' {
-        (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -ceq 'Why did this retry fail?' -and
+        (Read-AnalysisField 'Ask a follow-up') -ceq 'Why did this retry fail?' -and
             (Find-Element 'attachment reviewed') -and !(Find-Element 'Send reviewed request' $button)
     }
     Click 'Review follow-up'
@@ -1210,7 +1213,7 @@ try {
     Click 'Preview question Which checks are read-only?'
     Click 'Append to question'
     $null = Wait-Until 'appending keeps text and clears the earlier approval' {
-        (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -like 'Why did this retry fail?*Which checks are read-only?' -and
+        (Read-AnalysisField 'Ask a follow-up') -like 'Why did this retry fail?*Which checks are read-only?' -and
             !(Find-Element 'Send reviewed request' $button)
     }
     Confirm-NoRequest 16
@@ -1246,7 +1249,7 @@ try {
             $text.Contains('[Excerpt from lines 5' + [char]0x2013 + '9]') -and
                 $text.Contains('[Earlier text omitted]') -and $text.Contains('[Later text omitted]') -and
                 $text.Contains('| 22 | 3 MiB |') -and $text -notmatch 'Exit status|probe failed|private retry' -and
-                (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -ceq 'Summarize the saved results' -and
+                (Read-AnalysisField 'Ask a follow-up') -ceq 'Summarize the saved results' -and
                 !(Find-Element 'Send reviewed request' $button)
         }
     }
@@ -1302,7 +1305,7 @@ try {
     Click 'Update saved copy'
     $null = Wait-Until 'a local update preserves the unsent question' {
         (Find-Element 'Saved analysis updated on this PC') -and
-            (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -ceq 'unsent-on-update'
+            (Read-AnalysisField 'Ask a follow-up') -ceq 'unsent-on-update'
     }
     Confirm-NoRequest 17
     Click 'Saved analyses'
@@ -1330,7 +1333,7 @@ try {
     Click 'Branch from reply 1'
     $null = Wait-Until 'the branch keeps the question and discards later replies and approval' {
         (Find-Element 'Branched from reply 1. The original is in Recent analyses.') -and
-            (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -ceq 'Investigate another cause' -and
+            (Read-AnalysisField 'Ask a follow-up') -ceq 'Investigate another cause' -and
             !(Find-Element 'Send reviewed request' $button) -and !(Find-Element 'saved results summarized') -and
             !(Find-Element 'Attached command output') -and !(Find-Element 'Attach latest command output' $button)
     }
@@ -1353,6 +1356,9 @@ try {
     if ((Find-Element 'late fixture reply') -or (Test-Path -LiteralPath $credential)) {
         throw 'Cancellation allowed a late response or the key was not removed'
     }
+} catch {
+    [Console]::Error.WriteLine($_.ScriptStackTrace)
+    throw
 } finally {
     Close-FixtureApp $app
 }

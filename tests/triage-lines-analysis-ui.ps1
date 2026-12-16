@@ -1,0 +1,66 @@
+param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
+      [Parameter(Mandatory)][string]$State)
+. (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+. (Join-Path $PSScriptRoot 'support/analysis.ps1')
+$edit = [System.Windows.Automation.ControlType]::Edit
+$value = [System.Windows.Automation.ValuePattern]::Pattern
+$providerKey = 'sk-or-v1-w11term-fixture'
+$env:W11TERM_OPENROUTER_FIXTURE_PORT = [IO.File]::ReadAllText((Join-Path $State 'port'))
+$dot = ' ' + [char]0xb7 + ' '
+$preview = 'OpenRouter request preview'
+
+$app = Start-Process -FilePath $Gui -ArgumentList @('--profiles', ('"' + $profiles + '"'), '--demo', '--cols', '150', '--rows', '40') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
+try {
+    $window = Wait-AnalysisWindow
+    $windowId = ((Control @('list-windows')).windows | Select-Object -First 1).window_id
+    $null = Control @('open-diagnostic','--window',"$windowId",'--kind','triage-report','--file',(Join-Path $State 'sample.json'))
+    Click 'Find in triage report'
+    Set-Field 'Search triage output' 'QUEUE PEAK'
+    $null = Wait-Until 'the middle row of the vmstat stream' {
+        Find-Element ('1 of 1' + $dot + 'vmstat' + $dot + 'stdout line 4')
+    }
+    Click 'Inspect triage match'
+    $null = Wait-Until 'inspect five rows before starting an analysis' {
+        (Find-Element '2: queue 2') -and (Find-Element '6: queue 6') -and !(Find-Element $preview $edit)
+    }
+    Click 'Review visible triage lines'
+    $draft = Wait-Until 'a draft from the selected stream' {
+        $text = Read-AnalysisField $preview
+        if ($text.Contains('vmstat stdout excerpt')) { $text }
+    }
+    $lines = $draft -split '\r\n?|\n' | Where-Object { $_ -match '^\d+: ' }
+    if (($lines -join '|') -cne '2: queue 2|3: queue 3|4: queue peak|5: queue 5|6: queue 6' -or
+        $draft -cmatch 'QUEUE PEAK|private-|SHA256:fixture|sample\.json|missing counter|sample ready|unrelated data') {
+        throw 'The initial draft must contain only the five inspected vmstat rows'
+    }
+    $limit = 'Input limit for this analysis'
+    $null = Select-NativeComboItem $limit '512 KiB' -Close
+    $null = Wait-Until 'raising the limit preserves the scoped draft' {
+        $box = Find-Element $limit ([System.Windows.Automation.ControlType]::ComboBox)
+        if (!$box) { return }
+        $selected = @($box.GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection())
+        $selected.Count -eq 1 -and $selected[0].Current.Name -ceq '512 KiB' -and
+            (Read-AnalysisField $preview) -ceq $draft
+    }
+    Set-MaskedKey
+    Click 'Save OpenRouter key'
+    $null = Wait-Until 'fixture key saved' { Find-Element 'OpenRouter API key saved' }
+    Set-Field 'OpenRouter model ID' 'fixture/model'
+    Set-Field 'Question or context (optional)' 'Did the queue recover?'
+    Click 'Review OpenRouter request'
+    $null = Wait-Until 'the scoped request awaits approval' { Find-Element 'Send reviewed request' $button }
+    [IO.File]::WriteAllText((Join-Path $State 'approved'), 'yes')
+    Click 'Send reviewed request'
+    $null = Wait-Until 'only the supplied citation is linked' {
+        Find-Element ('Cited evidence' + $dot + '1')
+    }
+    Set-NativeExpansion 'Cited evidence' $true
+    $inspect = 'Inspect vmstat' + $dot + 'stdout line 2'
+    $null = Wait-Until 'the omitted row cannot be opened from the response' {
+        (Find-Element $inspect $button) -and !(Find-Element ('Inspect vmstat' + $dot + 'stdout line 7') $button)
+    }
+    Click $inspect
+    $null = Wait-Until 'the supplied citation resolves to its original position' {
+        (Find-Element ('vmstat' + $dot + 'stdout line 2')) -and (Find-Element '2: queue 2')
+    }
+} finally { Close-FixtureApp $app }

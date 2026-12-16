@@ -8,11 +8,10 @@ use std::{
 };
 use windows::{
     Win32::{
-        Foundation::*,
-        Security::{Authorization::*, Cryptography::*, *},
-        System::Threading::{GetCurrentProcess, OpenProcessToken},
+        Foundation::{HLOCAL, LocalFree},
+        Security::Cryptography::*,
     },
-    core::{PCWSTR, PWSTR, w},
+    core::w,
 };
 use zeroize::{Zeroize, Zeroizing};
 
@@ -75,50 +74,39 @@ pub fn profile_file(profile: &str) -> String {
         &hash[..12]
     )
 }
-pub fn current_user_acl(path: &Path) -> Result<()> {
-    unsafe {
-        let mut token = HANDLE::default();
-        OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token)?;
-        let mut len = 0;
-        let _ = GetTokenInformation(token, TokenUser, None, 0, &mut len);
-        let mut buffer = vec![0usize; (len as usize).div_ceil(std::mem::size_of::<usize>())];
-        let result = GetTokenInformation(
-            token,
-            TokenUser,
-            Some(buffer.as_mut_ptr().cast()),
-            len,
-            &mut len,
+// DPAPI allocates the returned blob with LocalAlloc. Keep ownership through
+// the copy and wipe the allocation on every exit, including unwinding.
+struct ProtectedOutput(CRYPT_INTEGER_BLOB);
+
+impl ProtectedOutput {
+    fn copy(&self) -> Result<Zeroizing<Vec<u8>>> {
+        let len = self.0.cbData as usize;
+        if len == 0 {
+            return Ok(Zeroizing::new(Vec::new()));
+        }
+        ensure!(
+            !self.0.pbData.is_null() && len <= isize::MAX as usize,
+            "Invalid DPAPI output"
         );
-        let _ = CloseHandle(token);
-        result?;
-        let user = &*buffer.as_ptr().cast::<TOKEN_USER>();
-        let mut sid = PWSTR::null();
-        ConvertSidToStringSidW(user.User.Sid, &mut sid)?;
-        let sid_text = sid.to_string();
-        LocalFree(Some(HLOCAL(sid.0.cast())));
-        let sddl: Vec<u16> = format!("D:P(A;;FA;;;SY)(A;;FA;;;{})", sid_text?)
-            .encode_utf16()
-            .chain(Some(0))
-            .collect();
-        let mut descriptor = PSECURITY_DESCRIPTOR::default();
-        ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            PCWSTR(sddl.as_ptr()),
-            1,
-            &mut descriptor,
-            None,
-        )?;
-        let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
-        let result = SetFileSecurityW(
-            PCWSTR(wide.as_ptr()),
-            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
-            descriptor,
-        )
-        .ok();
-        LocalFree(Some(HLOCAL(descriptor.0)));
-        result.context("setting current-user private key ACL")
+        // The successful DPAPI call owns exactly cbData readable bytes.
+        let bytes = unsafe { std::slice::from_raw_parts(self.0.pbData, len) };
+        Ok(Zeroizing::new(bytes.to_vec()))
     }
 }
-use std::os::windows::ffi::OsStrExt;
+
+impl Drop for ProtectedOutput {
+    fn drop(&mut self) {
+        if !self.0.pbData.is_null() {
+            let len = self.0.cbData as usize;
+            unsafe {
+                if len <= isize::MAX as usize {
+                    std::slice::from_raw_parts_mut(self.0.pbData, len).zeroize();
+                }
+                LocalFree(Some(HLOCAL(self.0.pbData.cast())));
+            }
+        }
+    }
+}
 pub(crate) fn crypt(data: &[u8], protect: bool) -> Result<Zeroizing<Vec<u8>>> {
     ensure!(data.len() <= u32::MAX as usize, "DPAPI input too large");
     let input = CRYPT_INTEGER_BLOB {
@@ -149,11 +137,7 @@ pub(crate) fn crypt(data: &[u8], protect: bool) -> Result<Zeroizing<Vec<u8>>> {
             )
         }
         .context("Windows user-bound DPAPI")?;
-        let bytes = std::slice::from_raw_parts_mut(output.pbData, output.cbData as usize);
-        let result = Zeroizing::new(bytes.to_vec());
-        bytes.zeroize();
-        LocalFree(Some(HLOCAL(output.pbData.cast())));
-        Ok(result)
+        ProtectedOutput(output).copy()
     }
 }
 pub fn load(path: &Path) -> Result<PrivateKey> {
@@ -219,12 +203,12 @@ pub fn generate_in(directory: &Path, profile: &str) -> Result<DeviceKey> {
         key.set_comment(device.as_str());
         let plain = key.to_openssh(russh::keys::ssh_key::LineEnding::LF)?;
         let encrypted = crypt(plain.as_bytes(), true)?;
-        let mut file = tempfile::NamedTempFile::new_in(directory)?;
+        let mut file = crate::control::security::private_tempfile(directory)?;
         file.write_all(MAGIC)?;
         file.write_all(&encrypted)?;
         file.as_file().sync_all()?;
-        current_user_acl(file.path())?;
         file.persist_noclobber(&path)
+            .map_err(|error| error.error)
             .context("saving device key without replacing existing identities")?;
         key
     };
@@ -246,6 +230,15 @@ pub fn generate_in(directory: &Path, profile: &str) -> Result<DeviceKey> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn empty_or_inconsistent_dpapi_output_does_not_create_a_null_slice() {
+        let mut out = ProtectedOutput(CRYPT_INTEGER_BLOB::default());
+        assert!(out.copy().unwrap().is_empty());
+        out.0.cbData = 1;
+        assert!(out.copy().is_err());
+        let sealed = crypt(b"", true).unwrap();
+        assert!(crypt(&sealed, false).unwrap().is_empty());
+    }
     #[test]
     fn user_protected_ed25519_roundtrip_and_public_only_metadata() {
         let dir = tempfile::tempdir().unwrap();

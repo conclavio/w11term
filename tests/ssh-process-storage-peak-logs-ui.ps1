@@ -31,7 +31,7 @@ function Open-Peak([string]$Name, [string[]]$Unavailable, [string]$Source = 'Sys
     }.GetNewClosure()
     $choice = Get-NativeMenuAction $triggerName "$Name${dot}$Source" -VisibleItem -Reveal $reveal
     foreach ($peak in $Unavailable) {
-        foreach ($scope in 'System journal','Kernel journal') {
+        foreach ($scope in 'System journal','Kernel journal','Service journal') {
             $label = "$peak${dot}$scope"
             if (Find-Element $label $menuItem -Visible) { throw "The peak menu offered '$label' unexpectedly" }
         }
@@ -91,6 +91,25 @@ try {
     Assert-Journal '2026-01-01T00:05:00Z' '2026-01-01T00:10:00Z' 'kernel: block device timeout' 'Kernel journal'
     Back-ToStorage
     $null = Wait-Until 'the comparison remembers the expanded budget and its inputs' {
+        (Find-Element 'Budget exceeded') -and (Find-Element $script:peakMenu $button)
+    }
+
+    Open-Peak 'After write peak' $unavailable 'Service journal'
+    $retired = 'Journal for retired@disk.service'
+    $live = 'Journal for worker@demo.service'
+    $null = Wait-Until 'the selected peak window finds a retired service' {
+        (Find-Element $retired $button) -and !(Find-Element $live $button)
+    }
+    Select-NativeComboItem 'Service list' 'Current services' -Close
+    $null = Wait-Until 'the current inventory remains available on request' {
+        (Find-Element $live $button) -and !(Find-Element $retired $button)
+    }
+    Select-NativeComboItem 'Service list' 'Services in interval' -Close
+    Invoke-Button (Wait-Until 'return to the services at the peak' { Find-Element $retired $button })
+    Assert-Journal '2026-01-01T00:05:00Z' '2026-01-01T00:10:00Z' 'retired worker flushed writes' 'Service journal'
+    Invoke-Button (Wait-Until 'return to the service picker' { Find-Element 'Back to services' $button })
+    Back-ToStorage
+    $null = Wait-Until 'the service round trip keeps the peak budget comparison' {
         (Find-Element 'Budget exceeded') -and (Find-Element $script:peakMenu $button)
     }
 

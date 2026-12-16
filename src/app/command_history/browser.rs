@@ -128,6 +128,7 @@ impl Browser {
         }
         (text.len() <= w11term::openrouter::MAX_INPUT).then(|| Excerpt {
             text,
+            focus: None,
             offsets: self
                 .rows
                 .iter()
@@ -310,7 +311,13 @@ impl TerminalApp {
                     self.attach_to_follow_up(target, entry, Some(text), ctx);
                 }
             } else {
-                self.review_command_output(Some(id), (pane, link.generation), text, entry, ctx);
+                self.review_command_output(
+                    openrouter_assistance::CommandStart::History(id),
+                    (pane, link.generation),
+                    text,
+                    entry,
+                    ctx,
+                );
             }
             return;
         }

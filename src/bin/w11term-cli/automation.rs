@@ -10,7 +10,8 @@ use w11term::options::TabColor;
 use w11term::pane_layout::{Axis, Direction};
 use w11term::session::{ReplayAction, TextView};
 use w11term::tabs::TabTitle;
-pub const HELP: &str = "w11term-cli [--pid PID] inspect --pane ID\nw11term-cli [--pid PID] get-running-output --pane ID --start-token TOKEN\nw11term-cli [--pid PID] interrupt-command --pane ID --start-token TOKEN\nw11term-cli [--pid PID] wait-running-output --pane ID --start-token TOKEN [--regex] [--match-case] [--timeout SECONDS] [--] TEXT\nw11term-cli [--pid PID] playback --pane ID [--pause | --resume | --step]\nw11term-cli [--pid PID] find-text (--pane ID | --all-panes) [--regex] [--match-case] [--whole-word] [--newest-first] [--context N] [--occurrence N | --limit N [--offset N]] [--] TEXT\nw11term-cli [--pid PID] wait-for-activity --pane ID [--state working|paused|waiting|done|error] [--request permission|question|auth] [--after-activity N] [--connection-generation N] [--timeout SECONDS]\nw11term-cli [--pid PID] wait-for-text --pane ID [--regex] [--timeout SECONDS] [--connection-generation N] [--after-frame N] [--screenshot PATH] [--] TEXT\nw11term-cli [--pid PID] wait-ssh-connected --pane ID [--after-generation N] [--timeout SECONDS]\nw11term-cli [--pid PID] wait-ssh-disconnected --pane ID --connection-generation N [--timeout SECONDS]\nw11term-cli [--pid PID] wait-pane-exit --pane ID [--after-exit-token N] [--timeout SECONDS]\nw11term-cli [--pid PID] events --pane ID [--since CURSOR] [--kind KIND] [--timeout SECONDS]\nw11term-cli [--pid PID] resize --pane ID --cols N --rows N\nw11term-cli [--pid PID] open --profile NAME [--directory PATH] [--window ID|@NAME] [--cols N --rows N] [--activate]\nw11term-cli [--pid PID] open --profile NAME --new-window [--window-name TITLE] [--directory PATH] [--cols N --rows N]\nw11term-cli [--pid PID] close-pane --pane ID\nw11term-cli [--pid PID] split-pane --pane ID --profile NAME --axis columns|rows [--directory PATH] [--activate]\nw11term-cli [--pid PID] open-ssh-shell --pane ID --connection-generation N [--current-directory | --command-directory ID | --directory PATH] [--axis columns|rows] [--activate]\nw11term-cli [--pid PID] move-pane --pane ID --target-pane ID --direction left|right|up|down [--activate]\nw11term-cli [--pid PID] move-tab --pane ID (--window ID|@NAME [--activate] | --new-window [--window-name TITLE])\nw11term-cli [--pid PID] focus-pane --pane ID\nw11term-cli [--pid PID] zoom-pane --pane ID (--on | --off)\nw11term-cli [--pid PID] get-tab-layout --pane ID\nw11term-cli [--pid PID] resize-split --pane ID --target-pane ID --percent N\nw11term-cli [--pid PID] record --pane ID ([--timed] PATH | --stop)\nw11term-cli [--pid PID] save-text --pane ID [--screen | --viewport] [--connection-generation N] PATH [--overwrite]\nw11term-cli [--pid PID] find-command-output --pane ID [--connection-generation N [--id ID]] [--status all|failed|succeeded|unknown] [--regex] [--match-case] [--limit LINES] [--offset LINES] [--context N] [--] TEXT\nw11term-cli [--pid PID] list-commands --pane ID [--status all|failed|succeeded|unknown]\nw11term-cli [--pid PID] get-command --pane ID --id ID --connection-generation N [--output-file PATH [--overwrite]]\nw11term-cli [--pid PID] wait-command --pane ID --after-id ID --connection-generation N [--timeout SECONDS] [--command TEXT] [--require-success] [--output-file PATH [--overwrite]]\nw11term-cli [--pid PID] wait-command --pane ID --start-token TOKEN [--timeout SECONDS] [--require-success] [--output-file PATH [--overwrite]]\nw11term-cli [--pid PID] list-ssh-groups\nw11term-cli [--pid PID] list-saved-ssh-groups --window ID\nw11term-cli [--pid PID] open-ssh-group --window ID --name NAME\nw11term-cli [--pid PID] get-ssh-group-roster --window ID --tab ID\nw11term-cli [--pid PID] wait-ssh-group-ready --window ID --tab ID [--pane ID ...] [--timeout SECONDS]\nw11term-cli [--pid PID] submit-ssh-group-command --window ID --tab ID --pane ID [--pane ID ...] [--dry-run] [--canary PANE] [--parallel N] [--interval-ms MS] [--queue-expiry-ms MS] [--on-failure stop|continue] [--expect-output TEXT [--regex] [--match-case]] [--record-output PATH [--record-max-bytes BYTES]] [--] COMMAND\nw11term-cli [--pid PID] get-ssh-group-run --window ID --tab ID --run ID\nw11term-cli [--pid PID] get-ssh-group-retry-plan --window ID --tab ID --run ID\nw11term-cli [--pid PID] retry-ssh-group-run --window ID --tab ID --run ID --pane ID [--pane ID ...]\nw11term-cli [--pid PID] interrupt-ssh-group-command --window ID --tab ID --run ID --pane ID\nw11term-cli [--pid PID] ssh-group-queue --window ID --tab ID --run ID pause|resume|stop\nw11term-cli [--pid PID] ssh-group-queue --window ID --tab ID --run ID approve-canary --pane ID\nw11term-cli [--pid PID] ssh-group-queue --window ID --tab ID --run ID skip --pane ID\nw11term-cli [--pid PID] save-ssh-group-report --window ID --tab ID --run ID [--format json|text] [--overwrite] [--] PATH\nw11term-cli [--pid PID] wait-ssh-group-run --window ID --tab ID --run ID [--timeout SECONDS] [--require-success]\nw11term-cli [--pid PID] wait-ssh-group-approval --window ID --tab ID --run ID [--timeout SECONDS]\nw11term-cli [--pid PID] get-ssh-group-output --window ID --tab ID --run ID [--pane ID] [--after-line ID] [--limit LINES]\nw11term-cli [--pid PID] wait-ssh-group-output --window ID --tab ID --run ID [--pane ID] [--after-line ID] [--regex] [--match-case] [--timeout SECONDS] [--] TEXT\nw11term-cli [--pid PID] follow-ssh-group-output --window ID --tab ID --run ID [--pane ID] [--after-line ID] [--timeout SECONDS]\nw11term-cli [--pid PID] restart --pane ID --exit-token TOKEN\nw11term-cli [--pid PID] stop-ssh-attempt --pane ID --attempt-token TOKEN\nw11term-cli [--pid PID] retry-ssh-now --pane ID --retry-token TOKEN\nw11term-cli [--pid PID] disconnect-ssh-shell --pane ID --connection-generation N";
+use w11term::workspace::MAX_WORKSPACE_TABS;
+pub const HELP: &str = "w11term-cli [--pid PID] inspect --pane ID\nw11term-cli [--pid PID] get-running-output --pane ID --start-token TOKEN\nw11term-cli [--pid PID] interrupt-command --pane ID --start-token TOKEN\nw11term-cli [--pid PID] wait-running-output --pane ID --start-token TOKEN [--regex] [--match-case] [--timeout SECONDS] [--] TEXT\nw11term-cli [--pid PID] playback --pane ID [--pause | --resume | --step]\nw11term-cli [--pid PID] find-text (--pane ID | --all-panes) [--regex] [--match-case] [--whole-word] [--newest-first] [--context N] [--occurrence N | --limit N [--offset N]] [--] TEXT\nw11term-cli [--pid PID] wait-for-activity --pane ID [--state working|paused|waiting|done|error] [--request permission|question|auth] [--after-activity N] [--connection-generation N] [--timeout SECONDS]\nw11term-cli [--pid PID] wait-for-text --pane ID [--regex] [--timeout SECONDS] [--connection-generation N] [--after-frame N] [--screenshot PATH] [--] TEXT\nw11term-cli [--pid PID] wait-ssh-connected --pane ID [--after-generation N] [--timeout SECONDS]\nw11term-cli [--pid PID] wait-ssh-disconnected --pane ID --connection-generation N [--timeout SECONDS]\nw11term-cli [--pid PID] wait-pane-exit --pane ID [--after-exit-token N] [--timeout SECONDS]\nw11term-cli [--pid PID] events --pane ID [--since CURSOR] [--kind KIND] [--timeout SECONDS]\nw11term-cli [--pid PID] resize --pane ID --cols N --rows N\nw11term-cli [--pid PID] open --profile NAME [--directory PATH] [--window ID|@NAME] [--cols N --rows N] [--activate]\nw11term-cli [--pid PID] open --profile NAME --new-window [--window-name TITLE] [--directory PATH] [--cols N --rows N]\nw11term-cli [--pid PID] close-pane --pane ID\nw11term-cli [--pid PID] split-pane --pane ID --profile NAME --axis columns|rows [--directory PATH] [--activate]\nw11term-cli [--pid PID] open-ssh-shell --pane ID --connection-generation N [--current-directory | --command-directory ID | --directory PATH] [--axis columns|rows] [--activate]\nw11term-cli [--pid PID] move-pane --pane ID --target-pane ID --direction left|right|up|down [--activate]\nw11term-cli [--pid PID] move-tab --pane ID (--window ID|@NAME [--activate] | --new-window [--window-name TITLE])\nw11term-cli [--pid PID] focus-pane --pane ID\nw11term-cli [--pid PID] zoom-pane --pane ID (--on | --off)\nw11term-cli [--pid PID] get-tab-layout --pane ID\nw11term-cli [--pid PID] arrange-panes --pane ID --layout grid|columns|rows|balance|main-left|main-top\nw11term-cli [--pid PID] undo-pane-layout --pane ID --layout-revision N\nw11term-cli [--pid PID] redo-pane-layout --pane ID --layout-revision N\nw11term-cli [--pid PID] apply-workspace-layout --pane ID --layout-revision N --name NAME --tab-index INDEX\nw11term-cli [--pid PID] copy-tab-layout --pane ID --layout-revision N --source-pane ID --source-layout-revision N\nw11term-cli [--pid PID] resize-split --pane ID --target-pane ID --percent N\nw11term-cli [--pid PID] record --pane ID ([--timed] PATH | --stop)\nw11term-cli [--pid PID] save-text --pane ID [--screen | --viewport] [--connection-generation N] PATH [--overwrite]\nw11term-cli [--pid PID] find-command-output --pane ID [--connection-generation N [--id ID]] [--status all|failed|succeeded|unknown] [--regex] [--match-case] [--limit LINES] [--offset LINES] [--context N] [--] TEXT\nw11term-cli [--pid PID] list-commands --pane ID [--status all|failed|succeeded|unknown]\nw11term-cli [--pid PID] get-command --pane ID --id ID --connection-generation N [--output-file PATH [--overwrite]]\nw11term-cli [--pid PID] wait-command --pane ID --after-id ID --connection-generation N [--timeout SECONDS] [--command TEXT] [--require-success] [--output-file PATH [--overwrite]]\nw11term-cli [--pid PID] wait-command --pane ID --start-token TOKEN [--timeout SECONDS] [--require-success] [--output-file PATH [--overwrite]]\nw11term-cli [--pid PID] list-ssh-groups\nw11term-cli [--pid PID] list-saved-ssh-groups --window ID\nw11term-cli [--pid PID] open-ssh-group --window ID --name NAME\nw11term-cli [--pid PID] get-ssh-group-roster --window ID --tab ID\nw11term-cli [--pid PID] wait-ssh-group-ready --window ID --tab ID [--pane ID ...] [--timeout SECONDS]\nw11term-cli [--pid PID] submit-ssh-group-command --window ID --tab ID --pane ID [--pane ID ...] [--dry-run] [--canary PANE] [--parallel N] [--interval-ms MS] [--queue-expiry-ms MS] [--on-failure stop|continue] [--expect-output TEXT [--regex] [--match-case]] [--record-output PATH [--record-max-bytes BYTES]] [--] COMMAND\nw11term-cli [--pid PID] get-ssh-group-run --window ID --tab ID --run ID\nw11term-cli [--pid PID] get-ssh-group-retry-plan --window ID --tab ID --run ID\nw11term-cli [--pid PID] retry-ssh-group-run --window ID --tab ID --run ID --pane ID [--pane ID ...]\nw11term-cli [--pid PID] interrupt-ssh-group-command --window ID --tab ID --run ID --pane ID\nw11term-cli [--pid PID] ssh-group-queue --window ID --tab ID --run ID pause|resume|stop\nw11term-cli [--pid PID] ssh-group-queue --window ID --tab ID --run ID approve-canary --pane ID\nw11term-cli [--pid PID] ssh-group-queue --window ID --tab ID --run ID skip --pane ID\nw11term-cli [--pid PID] save-ssh-group-report --window ID --tab ID --run ID [--format json|text] [--overwrite] [--] PATH\nw11term-cli [--pid PID] wait-ssh-group-run --window ID --tab ID --run ID [--timeout SECONDS] [--require-success]\nw11term-cli [--pid PID] wait-ssh-group-approval --window ID --tab ID --run ID [--timeout SECONDS]\nw11term-cli [--pid PID] get-ssh-group-output --window ID --tab ID --run ID [--pane ID] [--after-line ID] [--limit LINES]\nw11term-cli [--pid PID] wait-ssh-group-output --window ID --tab ID --run ID [--pane ID] [--after-line ID] [--regex] [--match-case] [--timeout SECONDS] [--] TEXT\nw11term-cli [--pid PID] follow-ssh-group-output --window ID --tab ID --run ID [--pane ID] [--after-line ID] [--timeout SECONDS]\nw11term-cli [--pid PID] restart --pane ID --exit-token TOKEN\nw11term-cli [--pid PID] stop-ssh-attempt --pane ID --attempt-token TOKEN\nw11term-cli [--pid PID] retry-ssh-now --pane ID --retry-token TOKEN\nw11term-cli [--pid PID] disconnect-ssh-shell --pane ID --connection-generation N";
 pub(super) fn parse(
     verb: &str,
     args: impl Iterator<Item = String>,
@@ -34,11 +35,20 @@ pub(super) fn parse(
     );
     let process_diagnostic = process_recording || verb == "ssh-process-memory-snapshot";
     let group_health = verb == "ssh-group-health-snapshot";
+    let guarded_layout = matches!(
+        verb,
+        "undo-pane-layout" | "redo-pane-layout" | "apply-workspace-layout" | "copy-tab-layout"
+    );
+    let accepts_tab_index = matches!(
+        verb,
+        "get-workspace" | "open-workspace" | "apply-workspace-layout"
+    );
     let accepts_pane_list = matches!(
         verb,
         "submit-ssh-group-command" | "wait-ssh-group-ready" | "retry-ssh-group-run"
     );
     let accepts_single_pane = pane_wait
+        || guarded_layout
         || running_output
         || process_diagnostic
         || matches!(
@@ -52,6 +62,7 @@ pub(super) fn parse(
                 | "focus-pane"
                 | "zoom-pane"
                 | "get-tab-layout"
+                | "arrange-panes"
                 | "rename-pane"
                 | "resize-split"
                 | "resize"
@@ -128,6 +139,7 @@ pub(super) fn parse(
     let mut processes = false;
     let mut process_io = false;
     let mut recording_seconds = None;
+    let mut triage_limit = None;
     let mut oom_evidence_file = None;
     let mut process_pid = None;
     let mut process_start_ticks = None;
@@ -157,7 +169,13 @@ pub(super) fn parse(
     let mut new_name = None;
     let mut new_window = false;
     let mut window_name = None;
+    let mut tab_index = None;
+    let mut skip_ssh_commands = false;
     let mut axis = None;
+    let mut arrangement = None;
+    let mut layout_revision = None;
+    let mut source_pane = None;
+    let mut source_layout_revision = None;
     let mut shell_directory = None;
     let mut profile_directory = None;
     let mut target_pane = None;
@@ -173,9 +191,17 @@ pub(super) fn parse(
     while let Some(arg) = args.next() {
         let value = |args: &mut dyn Iterator<Item = String>| {
             args.next()
+                // A missing name must never swallow a restore restriction.
+                .filter(|value| {
+                    !accepts_tab_index
+                        || !matches!(value.as_str(), "--tab-index" | "--skip-ssh-commands")
+                })
                 .with_context(|| format!("{arg} requires a value"))
         };
         match arg.as_str() {
+            "--pid" if (verb == "arrange-panes" || guarded_layout) && pid.is_some() => {
+                bail!("specify --pid only once")
+            }
             "--pid" => pid = Some(value(&mut args)?.parse()?),
             "--pane" if accepts_pane_list => pane_ids.push(value(&mut args)?.parse()?),
             "--pane" if accepts_single_pane => {
@@ -314,6 +340,46 @@ pub(super) fn parse(
                     _ => bail!("--axis requires columns or rows"),
                 });
             }
+            "--layout-revision" if guarded_layout => {
+                ensure!(
+                    layout_revision.is_none(),
+                    "specify --layout-revision only once"
+                );
+                layout_revision = Some(
+                    value(&mut args)?
+                        .parse::<u64>()
+                        .context("--layout-revision requires a positive integer")?,
+                );
+            }
+            "--source-pane" | "--source-layout-revision" if verb == "copy-tab-layout" => {
+                let field = if arg == "--source-pane" {
+                    &mut source_pane
+                } else {
+                    &mut source_layout_revision
+                };
+                ensure!(field.is_none(), "specify {arg} only once");
+                *field = Some(
+                    value(&mut args)?
+                        .parse::<std::num::NonZeroU64>()
+                        .with_context(|| format!("{arg} requires a positive integer"))?
+                        .get(),
+                );
+            }
+            "--layout" if verb == "arrange-panes" => {
+                use w11term::control::PaneArrangement;
+                ensure!(arrangement.is_none(), "specify --layout only once");
+                arrangement = Some(match value(&mut args)?.as_str() {
+                    "grid" => PaneArrangement::Grid,
+                    "columns" => PaneArrangement::Columns,
+                    "rows" => PaneArrangement::Rows,
+                    "balance" => PaneArrangement::Balance,
+                    "main-left" => PaneArrangement::MainLeft,
+                    "main-top" => PaneArrangement::MainTop,
+                    _ => bail!(
+                        "--layout requires grid, columns, rows, balance, main-left, or main-top"
+                    ),
+                });
+            }
             "--target-pane" if matches!(verb, "move-pane" | "resize-split") => {
                 ensure!(target_pane.is_none(), "specify --target-pane only once");
                 target_pane = Some(value(&mut args)?.parse()?);
@@ -343,6 +409,7 @@ pub(super) fn parse(
                     verb,
                     "open-ssh-group"
                         | "open-workspace"
+                        | "apply-workspace-layout"
                         | "save-workspace"
                         | "get-workspace"
                         | "rename-workspace"
@@ -412,6 +479,22 @@ pub(super) fn parse(
             "--new-window" if matches!(verb, "open" | "open-workspace" | "move-tab") => {
                 ensure!(!new_window, "specify --new-window only once");
                 new_window = true;
+            }
+            "--tab-index" if accepts_tab_index => {
+                ensure!(tab_index.is_none(), "specify --tab-index only once");
+                let index = value(&mut args)?
+                    .parse::<usize>()
+                    .context("--tab-index requires a zero-based saved tab index")?;
+                ensure!(
+                    index < MAX_WORKSPACE_TABS,
+                    "--tab-index must be between 0 and {}",
+                    MAX_WORKSPACE_TABS - 1
+                );
+                tab_index = Some(index);
+            }
+            "--skip-ssh-commands" if verb == "open-workspace" => {
+                ensure!(!skip_ssh_commands, "specify --skip-ssh-commands only once");
+                skip_ssh_commands = true;
             }
             "--regex"
                 if matches!(
@@ -609,6 +692,16 @@ pub(super) fn parse(
             "--process-io" if verb == "ssh-health-snapshot" => {
                 ensure!(!process_io, "specify --process-io only once");
                 process_io = true;
+            }
+            "--stream-kib" if matches!(verb, "preview-linux-triage" | "linux-triage") => {
+                ensure!(triage_limit.is_none(), "specify --stream-kib only once");
+                let kib = value(&mut args)?
+                    .parse()
+                    .context("--stream-kib requires 16, 64 or 256")?;
+                triage_limit = Some(
+                    w11term::ssh::TriageStreamLimit::from_kib(kib)
+                        .context("--stream-kib requires 16, 64 or 256")?,
+                );
             }
             "--seconds" if verb == "ssh-health-record" || process_recording => {
                 ensure!(recording_seconds.is_none(), "specify --seconds only once");
@@ -957,6 +1050,7 @@ pub(super) fn parse(
                 .filter(|name| !name.trim().is_empty())
                 .context("provide a saved workspace name with --name")?,
             window_id,
+            tab_index,
         },
         "rename-workspace" => Request::RenameWorkspace {
             name: name
@@ -990,13 +1084,20 @@ pub(super) fn parse(
                     window_id.is_none() && !activate,
                     "--new-window cannot be combined with --window or --activate"
                 );
-                Request::OpenWorkspaceWindow { name, window_name }
+                Request::OpenWorkspaceWindow {
+                    name,
+                    window_name,
+                    tab_index,
+                    skip_ssh_commands,
+                }
             } else {
                 Request::OpenWorkspace {
                     window_id: window_id
                         .context("--window (from list-windows) or --new-window is required")?,
                     name,
                     activate,
+                    tab_index,
+                    skip_ssh_commands,
                 }
             }
         }
@@ -1126,6 +1227,57 @@ pub(super) fn parse(
                 .filter(|id| *id > 0)
                 .context("provide a positive --pane ID")?,
         },
+        "arrange-panes" => {
+            ensure!(pid != Some(0), "provide a positive --pid");
+            Request::ArrangePanes {
+                pane: pane
+                    .filter(|id| *id > 0)
+                    .context("provide a positive --pane ID")?,
+                layout: arrangement.context(
+                    "--layout grid, columns, rows, balance, main-left, or main-top is required",
+                )?,
+            }
+        }
+        _ if guarded_layout => {
+            ensure!(pid != Some(0), "provide a positive --pid");
+            let pane = pane
+                .filter(|id| *id > 0)
+                .context("provide a positive --pane ID")?;
+            let layout_revision = layout_revision
+                .filter(|revision| *revision > 0)
+                .context("provide a positive --layout-revision from get-tab-layout")?;
+            if verb == "apply-workspace-layout" {
+                let name = name.context("provide a saved workspace name with --name")?;
+                w11term::workspace::validate_name(&name)?;
+                Request::ApplyWorkspaceLayout {
+                    pane,
+                    layout_revision,
+                    name,
+                    tab_index: tab_index
+                        .context("provide a zero-based saved tab index with --tab-index")?,
+                }
+            } else if verb == "copy-tab-layout" {
+                let source_pane = source_pane.context("provide a --source-pane ID")?;
+                ensure!(source_pane != pane, "choose panes in two different tabs");
+                Request::CopyTabLayout {
+                    pane,
+                    layout_revision,
+                    source_pane,
+                    source_layout_revision: source_layout_revision
+                        .context("provide --source-layout-revision from get-tab-layout")?,
+                }
+            } else if verb == "undo-pane-layout" {
+                Request::UndoPaneLayout {
+                    pane,
+                    layout_revision,
+                }
+            } else {
+                Request::RedoPaneLayout {
+                    pane,
+                    layout_revision,
+                }
+            }
+        }
         "resize-split" => {
             let pane = pane
                 .filter(|id| *id > 0)
@@ -1359,6 +1511,9 @@ pub(super) fn parse(
             }
         }
         "preview-linux-triage" => Request::LinuxTriage {
+            stream_kib: triage_limit
+                .filter(|limit| *limit != Default::default())
+                .map(|limit| limit.kib()),
             pane: pane
                 .filter(|pane| *pane > 0)
                 .context("provide a positive --pane ID")?,
@@ -1366,6 +1521,9 @@ pub(super) fn parse(
             output_file: None,
         },
         "linux-triage" => Request::LinuxTriage {
+            stream_kib: triage_limit
+                .filter(|limit| *limit != Default::default())
+                .map(|limit| limit.kib()),
             pane: pane
                 .filter(|pane| *pane > 0)
                 .context("provide a positive --pane ID")?,
@@ -2301,16 +2459,65 @@ mod tests {
             invoke("preview-linux-triage", &[]).unwrap(),
             Request::LinuxTriage {
                 pane: 7,
+                stream_kib: None,
                 connection_generation: None,
                 output_file: None
             }
         ));
+        let legacy = invoke("preview-linux-triage", &[]).unwrap();
+        assert!(
+            serde_json::to_value(legacy)
+                .unwrap()
+                .get("stream_kib")
+                .is_none()
+        );
+        assert!(matches!(
+            invoke("preview-linux-triage", &["--stream-kib", "16"]).unwrap(),
+            Request::LinuxTriage {
+                stream_kib: None,
+                ..
+            }
+        ));
+        for kib in ["64", "256"] {
+            assert!(matches!(
+                invoke("preview-linux-triage", &["--stream-kib", kib]).unwrap(),
+                Request::LinuxTriage { stream_kib: Some(size), .. } if size.to_string() == kib));
+        }
+        for invalid in ["0", "17", "128", "16384", "-1", "large"] {
+            assert!(invoke("preview-linux-triage", &["--stream-kib", invalid]).is_err());
+        }
+        assert!(
+            invoke(
+                "preview-linux-triage",
+                &["--stream-kib", "16", "--stream-kib", "64"]
+            )
+            .is_err()
+        );
+        assert!(invoke("ssh-health-snapshot", &["--stream-kib", "64"]).is_err());
         assert!(invoke("linux-triage", &["--output-file", "triage.json"]).is_err());
         assert!(invoke("linux-triage", &["--connection-generation", "2"]).is_err());
         assert!(matches!(
             invoke("linux-triage", &["--connection-generation", "2", "--output-file", "triage.json"]).unwrap(),
-            Request::LinuxTriage { pane: 7, connection_generation: Some(generation), output_file: Some(path) }
+            Request::LinuxTriage { pane: 7, stream_kib: None, connection_generation: Some(generation), output_file: Some(path) }
                 if generation.get() == 2 && path.is_absolute()
+        ));
+        assert!(matches!(
+            invoke(
+                "linux-triage",
+                &[
+                    "--connection-generation",
+                    "2",
+                    "--stream-kib",
+                    "256",
+                    "--output-file",
+                    "triage.json"
+                ]
+            )
+            .unwrap(),
+            Request::LinuxTriage {
+                stream_kib: Some(256),
+                ..
+            }
         ));
     }
     #[test]

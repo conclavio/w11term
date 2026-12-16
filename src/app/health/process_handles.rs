@@ -29,7 +29,7 @@ pub enum Action {
     PathRead(Arc<()>, Result<HandleLocation, String>),
     Loaded(Arc<()>, Result<ProcessHandles, String>),
     WatchCount(Arc<()>, bool),
-    CountSample(Arc<()>, Result<DescriptorSample, String>),
+    CountSample(Arc<()>, Result<Option<DescriptorSample>, String>),
     SavedLoaded(Arc<()>, review::Source, Result<Option<Box<Report>>, String>),
     SwapSavedPair(Arc<()>),
     SaveSavedPair(Arc<()>),

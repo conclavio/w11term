@@ -3,6 +3,7 @@ use crate::events::DotfileSyncStatus;
 
 mod comparison;
 mod hooks;
+mod integration;
 mod snapshot;
 mod tool_path;
 use comparison::FragmentBaseline;
@@ -174,7 +175,7 @@ impl DotfileShell {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct DotfileBundle {
     pub version: u8,

@@ -23,6 +23,7 @@ mod kitty_notification;
 mod output_watch;
 mod running_output;
 mod ssh_attempt;
+pub mod ssh_setup;
 mod tool_bundle;
 pub use dotfile_sync::{DotfileSyncReport, DotfileSyncStatus};
 use group_command::GroupRun;
@@ -67,6 +68,8 @@ pub struct Event {
     saved_download: Option<SavedDownload>,
     #[serde(skip)]
     eviction: Option<Arc<Notify>>,
+    #[serde(skip)]
+    previous_bell: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -107,6 +110,7 @@ pub struct SftpTransferItem {
 
 #[derive(Default)]
 struct EventLinks {
+    previous_bell: Option<u64>,
     matched_line: Option<(u64, crate::search::MatchLocation)>,
     command: Option<CommandLink>,
     saved_download: Option<SavedDownload>,
@@ -251,6 +255,7 @@ pub(crate) struct PaneExit {
 #[derive(Debug, Default)]
 struct State {
     next: u64,
+    last_bell: Option<(Instant, u64)>,
     events: VecDeque<Event>,
     active_sftp_transfer: Option<TransferId>,
     recent_sftp_transfers: VecDeque<RecentSftpTransfer>,
@@ -296,7 +301,10 @@ struct CommandWatch {
     running: Option<RunningCommand>,
     prompt_command: Option<PromptCommand>,
     prompt: ShellPrompt,
+    // Prompt fallback stays disabled after a terminal reset on a marked stream.
     saw_markers: bool,
+    marker_status: ShellMarkerStatus,
+    saw_capture: bool,
 }
 
 #[derive(Debug)]
@@ -330,6 +338,25 @@ pub enum ShellPrompt {
     InUse,
 }
 
+/// Strongest command-history evidence observed on a shell since its last reset.
+/// Independent of input readiness. A marker doesn't guarantee retained output.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ShellMarkerStatus {
+    /// No semantic marker or matching prompt has been observed.
+    Absent,
+    /// The terminal cleared its capture state and has no new marker evidence.
+    Reset,
+    /// A configured regular expression matched, without any semantic markers.
+    RegexOnly,
+    /// A semantic marker arrived without a full prompt or command start.
+    Partial,
+    /// The shell marked a primary prompt and the start of command input.
+    Prompt,
+    /// The shell marked a command's transition to output.
+    Command,
+}
+
 impl CommandWatch {
     fn new(generation: u64) -> Self {
         Self {
@@ -347,10 +374,14 @@ impl CommandWatch {
             prompt_command: None,
             prompt: ShellPrompt::Unverified,
             saw_markers: false,
+            marker_status: ShellMarkerStatus::Absent,
+            saw_capture: false,
         }
     }
 
     fn reset(&mut self) {
+        self.marker_status = ShellMarkerStatus::Reset;
+        self.saw_capture = false;
         self.armed = None;
         self.running = None;
         self.reviewed_input = None;
@@ -372,6 +403,14 @@ impl CommandWatch {
             return;
         }
         self.saw_markers = true;
+        if matches!(marker, MarkEndOfInputAndStartOfOutput { .. }) {
+            self.marker_status = ShellMarkerStatus::Command;
+        } else if !matches!(
+            self.marker_status,
+            ShellMarkerStatus::Prompt | ShellMarkerStatus::Command
+        ) {
+            self.marker_status = ShellMarkerStatus::Partial;
+        }
         // Only the first command starting at the claimed prompt can match.
         // A redraw or cancellation must not carry this over to a later prompt.
         if !matches!(marker, MarkEndOfInputAndStartOfOutput { .. }) {
@@ -399,6 +438,9 @@ impl CommandWatch {
                 if self.prompt == ShellPrompt::Opening =>
             {
                 *serial += 1;
+                if self.marker_status != ShellMarkerStatus::Command {
+                    self.marker_status = ShellMarkerStatus::Prompt;
+                }
                 self.prompt = ShellPrompt::Ready(PromptToken {
                     connection: self.generation,
                     serial: *serial,
@@ -598,9 +640,19 @@ impl Events {
         self.state.lock().unwrap().ssh_connection_phase.clone()
     }
 
-    pub(crate) fn ssh_inspection(&self) -> (Option<SshConnectionPhase>, Option<SshInterruption>) {
+    pub(crate) fn ssh_inspection(
+        &self,
+    ) -> (
+        Option<SshConnectionPhase>,
+        Option<SshInterruption>,
+        Option<ssh_setup::SshSetup>,
+    ) {
         let state = self.state.lock().unwrap();
-        (state.ssh_connection_phase.clone(), state.ssh_interruption)
+        (
+            state.ssh_connection_phase.clone(),
+            state.ssh_interruption,
+            state.ssh_setup(),
+        )
     }
 
     pub fn ssh_disconnect_notifications(&self) -> bool {
@@ -652,6 +704,7 @@ impl Events {
             state.last_ssh_generation = generation;
         }
         if generation_changed {
+            state.last_bell = None;
             state.activity.connected();
         }
         let phase_changed =
@@ -905,6 +958,16 @@ impl Events {
         Some(self.state.lock().unwrap().command_watch.as_ref()?.prompt)
     }
 
+    /// Return None if the pane closed, reconnected, or is no longer a live shell.
+    pub fn shell_marker_status(&self, generation: u64) -> Option<ShellMarkerStatus> {
+        let state = self.state.lock().unwrap();
+        state
+            .command_watch
+            .as_ref()
+            .filter(|watch| watch.generation == generation)
+            .map(|watch| watch.marker_status)
+    }
+
     pub(crate) fn invalidate_shell_prompt(&self) {
         if let Some(watch) = &mut self.state.lock().unwrap().command_watch
             && matches!(
@@ -940,6 +1003,10 @@ impl Events {
         };
         if let Some(watch) = &mut state.command_watch {
             watch.prompt = ShellPrompt::Matched(token);
+            if watch.marker_status != ShellMarkerStatus::RegexOnly {
+                watch.marker_status = ShellMarkerStatus::RegexOnly;
+                self.review_changed.store(true, Ordering::Relaxed);
+            }
         }
         if let Some(run) = state.group_run.take() {
             run.prompt_returned();
@@ -1016,8 +1083,9 @@ impl Events {
         }
     }
 
-    // The parser sees OSC 133 before the corresponding frame is readable.
-    // Coalesce changes and refresh the owning window only after publication.
+    // The parser sees markers before the corresponding frame is readable.
+    // Coalesce changes to reviewed commands and command-history setup, then
+    // refresh the owning window only after publication.
     pub(crate) fn publish_review_change(&self) {
         if self.review_changed.load(Ordering::Relaxed)
             && self.review_changed.swap(false, Ordering::Relaxed)
@@ -1260,6 +1328,8 @@ impl Events {
             if watch.reviewed_input.is_some()
                 || !watch.reviewed_results.is_empty()
                 || watch.running.as_ref().is_some_and(|r| r.reviewed.is_some())
+                || watch.marker_status != ShellMarkerStatus::Reset
+                || watch.saw_capture
             {
                 self.review_changed.store(true, Ordering::Relaxed);
             }
@@ -1313,6 +1383,15 @@ impl Events {
             )
         {
             state.group_run = None;
+        }
+        // Move an open setup page to history on the first retained command.
+        // Later captures do not need a UI wake for this page.
+        if completed.is_some()
+            && let Some(watch) = &mut state.command_watch
+            && !watch.saw_capture
+        {
+            watch.saw_capture = true;
+            self.review_changed.store(true, Ordering::Relaxed);
         }
         if let Some(ended) = completed.as_ref().filter(|ended| ended.had_output_start)
             && let Some(token) = ended.command.start_token
@@ -1369,12 +1448,15 @@ impl Events {
         let Some(watch) = command_watch else {
             return;
         };
-        if watch.reviewed_input.is_some()
+        let previous_status = watch.marker_status;
+        let reviewing_input = watch.reviewed_input.is_some();
+        watch.observe_prompt(marker, next_prompt);
+        if previous_status != watch.marker_status
+            || reviewing_input
             || watch.running.as_ref().is_some_and(|r| r.reviewed.is_some())
         {
             self.review_changed.store(true, Ordering::Relaxed);
         }
-        watch.observe_prompt(marker, next_prompt);
         let (aid, exit_code) = match marker {
             MarkEndOfInputAndStartOfOutput { aid, .. } => {
                 let reviewed = watch.reviewed_input.take();
@@ -1540,6 +1622,28 @@ impl Events {
             }
             state.inbox = Some((pane, label, inbox.clone()));
         }
+    }
+
+    /// Keep every BEL in the journal. Only the first after a quiet interval
+    /// should enqueue audio. Link consecutive bells even across other events.
+    pub(crate) fn ring_bell(&self, now: Instant) -> bool {
+        let mut state = self.state.lock().unwrap();
+        let previous_bell = state.last_bell.and_then(|(at, sequence)| {
+            (now.saturating_duration_since(at) < Duration::from_secs(2)).then_some(sequence)
+        });
+        Self::append_locked(
+            &mut state,
+            "bell",
+            serde_json::json!({}),
+            EventLinks {
+                previous_bell,
+                ..EventLinks::default()
+            },
+        );
+        state.last_bell = Some((now, state.next));
+        drop(state);
+        self.changed.notify_waiters();
+        previous_bell.is_none()
     }
 
     pub fn push(&self, kind: &str, data: Value) {
@@ -1753,6 +1857,7 @@ impl Events {
             kind: kind.into(),
             data,
             command: links.command,
+            previous_bell: links.previous_bell,
             matched_line: links.matched_line,
             saved_download: links.saved_download,
             eviction,
@@ -2538,6 +2643,49 @@ mod tests {
         assert!(missed.lost);
         assert!(missed.events.is_empty());
         assert_eq!(missed.next, scanned.next);
+    }
+
+    #[test]
+    fn prompt_matching_is_distinct_from_observing_semantic_markers() {
+        use ShellMarkerStatus::{Absent, Command, Partial, Prompt, RegexOnly, Reset};
+        use wezterm_term::{FinalTermPromptKind, FinalTermSemanticPrompt::*};
+        let events = Events::default();
+        let emit = |marker| events.semantic_prompt_at(&marker, None, Instant::now());
+        let status = || events.shell_marker_status(7);
+        assert_eq!(status(), None);
+        events.command_stream(Some(7));
+        assert_eq!(status(), Some(Absent));
+        emit(FreshLine);
+        emit(StartPrompt(FinalTermPromptKind::RightSide));
+        assert_eq!(status(), Some(Absent));
+        events.observe_matched_shell_prompt();
+        assert_eq!(status(), Some(RegexOnly));
+        events.invalidate_shell_prompt();
+        assert_eq!(events.shell_prompt(), Some(ShellPrompt::InUse));
+        assert_eq!(status(), Some(RegexOnly));
+        emit(MarkEndOfPromptAndStartOfInputUntilNextMarker);
+        assert_eq!(status(), Some(Partial));
+        emit(StartPrompt(FinalTermPromptKind::Initial));
+        assert_eq!(status(), Some(Partial));
+        emit(MarkEndOfPromptAndStartOfInputUntilEndOfLine);
+        assert_eq!(status(), Some(Prompt));
+        events.invalidate_shell_prompt();
+        assert_eq!(status(), Some(Prompt));
+        events.reset_command_watch();
+        assert_eq!(status(), Some(Reset));
+        events.observe_matched_shell_prompt();
+        assert_eq!(status(), Some(Reset));
+        assert_eq!(events.shell_prompt(), Some(ShellPrompt::Unverified));
+        emit(MarkEndOfInputAndStartOfOutput {
+            aid: None,
+            command: None,
+        });
+        assert_eq!(status(), Some(Command));
+        events.command_stream(Some(8));
+        assert_eq!(status(), None);
+        assert_eq!(events.shell_marker_status(8), Some(Absent));
+        events.command_stream(None);
+        assert_eq!(events.shell_marker_status(8), None);
     }
 
     #[test]

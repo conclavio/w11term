@@ -5,11 +5,15 @@ pub use catalog::models;
 pub(crate) mod completions;
 pub use branches::{Branches, Summary, Version};
 mod connection;
+pub mod terminal;
 mod updates;
 mod upload;
 use anyhow::{Context, Result, bail, ensure};
 pub use completions::valid_model;
-pub use connection::{Profile, Server, configured, forget, profile, save, set_preference};
+pub use connection::{
+    Profile, Server, Startup, configured, forget, forget_openai, openai_profile, profile, save,
+    save_openai, set_preference,
+};
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 pub use updates::{ReadPosition, Updates};

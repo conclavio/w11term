@@ -8,13 +8,16 @@ use w11term::terminal::Snapshot;
 use wezterm_term::CompletedCommand;
 
 mod assistance;
-pub(super) use assistance::Excerpt;
+pub(super) use assistance::{Excerpt, comparison as comparison_excerpt};
 mod browser;
 mod compare;
 mod matching_lines;
 pub(super) mod navigation;
 mod pages;
+mod setup;
+mod visible;
 pub use compare::Request as CompareRequest;
+pub use visible::{ReferenceAction, RunComparison};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct OutputCapture {
@@ -30,6 +33,9 @@ pub enum ReferenceFile {
 
 pub(super) struct HistoryPage {
     pane: u64,
+    setup_menu: std::cell::OnceCell<Menu>,
+    setup_review: Option<setup::Review>,
+    setup_return: Option<openrouter_assistance::ConversationTarget>,
     selected: Option<(u64, u64)>, // Connection generation and command id.
     search: HistorySearch,
     show_search_help: bool,
@@ -47,6 +53,26 @@ pub(super) struct HistoryPage {
 }
 
 impl HistoryPage {
+    pub(super) fn back_message(&self, source_open: impl FnOnce(u64) -> bool) -> Option<Message> {
+        if self.save.is_some() {
+            return None;
+        }
+        let request = if let Some(review) = &self.setup_review {
+            review.back()
+        } else if let Some(panel) = &self.comparison {
+            HistoryAction::Compare(CompareRequest::Back(panel.request.clone()))
+        } else if self.window_search.is_some() {
+            HistoryAction::ReturnToWindowSearch
+        } else if let Some(target) = self.setup_return {
+            HistoryAction::ReturnToAnalysis(target)
+        } else if source_open(self.pane) {
+            HistoryAction::Return
+        } else {
+            return None;
+        };
+        Some(Message::History(Action::InPane(self.pane, request)))
+    }
+
     pub(super) fn shows_command(&self, pane: u64, link: CommandLink) -> bool {
         self.pane == pane
             && self.selected == Some((link.generation, link.id))
@@ -196,7 +222,16 @@ pub enum Action {
     },
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SetupAccount {
+    Saved(String),
+    OneTime,
+}
+
 pub enum HistoryAction {
+    Script(setup::Request),
+    ReturnToAnalysis(openrouter_assistance::ConversationTarget),
+    Setup(u64, SetupAccount),
     Preview(CommandLink, navigation::Request),
     OutputPage(pages::Change),
     Browse(browser::Action),
@@ -248,7 +283,7 @@ pub enum CopyPart {
 impl InView {
     fn copy_part(self) -> Option<CopyPart> {
         match self {
-            Self::Open => None,
+            Self::Open | Self::Manual | Self::Explain | Self::SaveOutput => None,
             Self::CopyCommand => Some(CopyPart::Command),
             Self::CopyOutput => Some(CopyPart::Output),
         }
@@ -256,8 +291,22 @@ impl InView {
 
     pub(super) fn target(self, frame: &Snapshot) -> Option<CommandLink> {
         let link = frame.command_in_view()?;
+        let entry = frame.command_for_link(link)?;
+        match self {
+            Self::Explain if !can_analyze(entry) => return None,
+            Self::SaveOutput if entry.output.is_err() => return None,
+            Self::Manual
+                if entry
+                    .command
+                    .as_deref()
+                    .is_none_or(|line| line.trim().is_empty()) =>
+            {
+                return None;
+            }
+            _ => {}
+        }
         if let Some(part) = self.copy_part() {
-            part.nonempty_text(frame.command_for_link(link)?)?;
+            part.nonempty_text(entry)?;
         }
         Some(link)
     }
@@ -679,14 +728,25 @@ pub(super) fn analysis_excerpt(
     entry: &CompletedCommand,
     hit: Option<Range<usize>>,
 ) -> Option<Excerpt> {
+    analysis_excerpt_with_budget(entry, hit, w11term::openrouter::MAX_INPUT)
+}
+
+pub(super) fn analysis_excerpt_with_budget(
+    entry: &CompletedCommand,
+    hit: Option<Range<usize>>,
+    budget: usize,
+) -> Option<Excerpt> {
     let output = entry.output.as_ref().ok()?;
     if output.trim().is_empty() {
-        return entry.exit_code.map(|code| Excerpt {
-            text: format!("Completed command · exit {code}\nNo visible output was captured."),
-            ..Default::default()
-        });
+        return entry
+            .exit_code
+            .map(|code| Excerpt {
+                text: format!("Completed command · exit {code}\nNo visible output was captured."),
+                ..Default::default()
+            })
+            .filter(|excerpt| excerpt.text.len() <= budget);
     }
-    Some(assistance::excerpt(output, &command_status(entry), hit))
+    assistance::excerpt_with_budget(output, &command_status(entry), hit, budget)
 }
 
 pub(super) fn command_status(entry: &CompletedCommand) -> String {
@@ -823,7 +883,7 @@ impl TerminalApp {
     }
 
     #[cfg(feature = "ui-smoke")]
-    pub(super) fn history_smoke_verify_older(&self) {
+    pub(super) fn history_smoke_verify_older(&mut self, ctx: &ComponentContext<Self>) {
         let Page::CommandHistory(page) = &self.tabs.active().unwrap().page else {
             panic!("expected history page")
         };
@@ -832,6 +892,28 @@ impl TerminalApp {
         assert_eq!(selected.command.as_deref(), Some("first"));
         assert_eq!(selected.output.as_deref(), Ok("first result\r\n"));
         assert_eq!(selected.exit_code, Some(0));
+        let pane = page.pane;
+        let id = self.tabs.active_id().unwrap();
+        let generation = frame.connection_generation;
+        self.history_script(id, pane, setup::Request::Open(generation), ctx);
+        assert!(matches!(&self.tabs.active().unwrap().page,
+            Page::CommandHistory(history) if history.setup_review.is_some()));
+        let capture = |id| OutputCapture {
+            pane,
+            link: CommandLink { generation, id },
+        };
+        self.start_history_comparison(
+            id,
+            capture(selected.id),
+            capture(frame.command_history.back().unwrap().id),
+            false,
+            ctx,
+        );
+        assert!(matches!(&self.tabs.active().unwrap().page,
+            Page::CommandHistory(history) if history.setup_review.is_none() && history.comparison.is_some()));
+        self.update(Message::Shortcut(Shortcut::NavigateBack), ctx);
+        assert!(matches!(&self.tabs.active().unwrap().page,
+            Page::CommandHistory(history) if history.comparison.is_none()));
     }
 
     pub(super) fn history_frame(&self, pane: u64) -> Option<Arc<Snapshot>> {
@@ -1062,6 +1144,9 @@ impl TerminalApp {
         let existing = self.history_tab_for_pane(pane);
         let page = Page::CommandHistory(HistoryPage {
             pane,
+            setup_menu: Default::default(),
+            setup_review: None,
+            setup_return: None,
             selected,
             search,
             show_search_help: false,
@@ -1105,7 +1190,12 @@ impl TerminalApp {
                     .history_attachment(history)
                     .filter(|(current, _, current_hit)| *current == target && *current_hit == hit)
                     .is_some_and(|(_, entry, _)| {
-                        self.attach_to_follow_up(target, &entry, analysis_excerpt(&entry, hit), ctx)
+                        self.attach_to_follow_up(
+                            target,
+                            &entry,
+                            analysis_excerpt_with_budget(&entry, hit, target.limit()),
+                            ctx,
+                        )
                     });
             if !staged
                 && let Some(Page::CommandHistory(view)) =
@@ -1117,6 +1207,30 @@ impl TerminalApp {
             return;
         }
         if let Action::InView(operation, target) = action {
+            if operation == InView::Explain {
+                if let Some((origin, link)) = target
+                    && self.can_start_analysis()
+                    && let Some((_, frame)) = self
+                        .openrouter_viewport()
+                        .filter(|(active, _)| *active == origin)
+                    && frame.command_in_view() == Some(link)
+                    && let Some(entry) = frame.command_for_link(link)
+                    && let Some(text) = analysis_excerpt(entry, None)
+                {
+                    self.review_command_output(
+                        openrouter_assistance::CommandStart::Terminal(&frame),
+                        (origin.pane, origin.connection),
+                        text,
+                        entry,
+                        ctx,
+                    );
+                } else {
+                    self.window_error = Some(
+                        "The command in view changed or analysis is busy. Choose the command again.".into(),
+                    );
+                }
+                return;
+            }
             if let Some((origin, link)) = target
                 && self.paste_origin() == Some(origin)
                 && link.generation == origin.connection
@@ -1126,7 +1240,25 @@ impl TerminalApp {
                 && !frame.alternate
                 && let Some(entry) = frame.command_for_link(link)
             {
-                if let Some(part) = operation.copy_part() {
+                if operation == InView::Manual {
+                    if frame.command_in_view() == Some(link)
+                        && let Some(line) = entry.command.as_deref()
+                        && let Some(lookup) = self.recorded_reference_query(origin.pane, line)
+                    {
+                        self.open_recorded_reference(lookup, ctx);
+                    } else {
+                        self.export.status = Some("No manual lookup is available for this command. Check the capture and any open example editor.".into());
+                    }
+                } else if operation == InView::SaveOutput {
+                    if frame.command_in_view() == Some(link)
+                        && let Ok(text) = &entry.output
+                    {
+                        self.export_command_output(origin.pane, link.id, text, ctx);
+                    } else {
+                        self.export.status =
+                            Some("The command in view changed or has no captured output.".into());
+                    }
+                } else if let Some(part) = operation.copy_part() {
                     let name = if operation == InView::CopyCommand {
                         "command"
                     } else {
@@ -1231,6 +1363,34 @@ impl TerminalApp {
         if source != pane {
             return;
         }
+        if let HistoryAction::Script(request) = action {
+            self.history_script(id, pane, request, ctx);
+            return;
+        }
+        if let HistoryAction::ReturnToAnalysis(target) = action {
+            if history.setup_return == Some(target) {
+                if let Some(tab) = self.history_return_tab(target) {
+                    self.tabs.select(tab);
+                    self.sync_selection(ctx);
+                    self.activate(ctx);
+                } else if let Some(Page::CommandHistory(view)) =
+                    self.tabs.get_mut(id).map(|tab| &mut tab.page)
+                {
+                    view.setup_return = None;
+                    view.feedback = "The original analysis changed or was closed.".into();
+                }
+            }
+            return;
+        }
+        if let HistoryAction::Setup(generation, account) = action {
+            if let Err(error) = self.history_shell_setup(pane, generation, &account, ctx)
+                && let Some(Page::CommandHistory(view)) =
+                    self.tabs.get_mut(id).map(|tab| &mut tab.page)
+            {
+                view.feedback = error.into();
+            }
+            return;
+        }
         if let HistoryAction::Preview(link, operation) = action {
             self.request_history_preview(id, Some(link), operation, ctx);
             return;
@@ -1287,7 +1447,10 @@ impl TerminalApp {
         }
         let previous_selection = page.selected;
         match action {
-            HistoryAction::Compare(_)
+            HistoryAction::Setup(..)
+            | HistoryAction::Script(_)
+            | HistoryAction::ReturnToAnalysis(_)
+            | HistoryAction::Compare(_)
             | HistoryAction::Preview(..)
             | HistoryAction::OutputPage(..)
             | HistoryAction::Browse(_)
@@ -1433,7 +1596,7 @@ impl TerminalApp {
                     && let Some(text) = analysis_excerpt(entry, page.preview_match(&frame, entry))
                 {
                     self.review_command_output(
-                        Some(id),
+                        openrouter_assistance::CommandStart::History(id),
                         (pane, frame.connection_generation),
                         text,
                         entry,
@@ -1542,6 +1705,9 @@ impl TerminalApp {
     }
 
     pub(super) fn history_view(&self, page: &HistoryPage, ctx: &ViewContext<Self>) -> View {
+        if let Some(review) = &page.setup_review {
+            return review.view(self, page.pane, ctx);
+        }
         if let Some(comparison) = &page.comparison {
             return self.history_comparison_view(page, comparison, ctx);
         }
@@ -1563,6 +1729,16 @@ impl TerminalApp {
                             ctx.callback(move |_| action(HistoryAction::ReturnToWindowSearch)),
                         )
                         .content("Back to search results")
+                } else if let Some(target) = page
+                    .setup_return
+                    .filter(|target| self.history_return_tab(*target).is_some())
+                {
+                    Button::new()
+                        .grid_column(1)
+                        .on_click(
+                            ctx.callback(move |_| action(HistoryAction::ReturnToAnalysis(target))),
+                        )
+                        .content("Back to analysis")
                 } else {
                     View::empty()
                 },
@@ -1573,6 +1749,13 @@ impl TerminalApp {
                 TextBlock::new().text("The source pane has closed"),
             ));
         };
+        if let Some(setup) = self.history_setup_view(page, &frame, ctx) {
+            return Grid::new()
+                .margin(16.0)
+                .row_spacing(14.0)
+                .rows([GridLength::Auto, GridLength::STAR])
+                .children((page_heading, setup));
+        }
         let generation = frame.connection_generation;
         let selected = selected_command(&frame, page.selected)
             .filter(|entry| page.search.includes(&frame, entry, page.status));
@@ -1764,14 +1947,8 @@ impl TerminalApp {
                         generation,
                         id: entry.id,
                     };
-                    let baseline = |success| {
-                        frame
-                            .previous_command_run(link, success)
-                            .filter(|entry| entry.output.is_ok())
-                            .map(|entry| entry.id)
-                    };
-                    let previous = baseline(false);
-                    let successful = baseline(true);
+                    let previous = visible::previous_id(&frame, link, false);
+                    let successful = visible::previous_id(&frame, link, true);
                     View::component::<CommandMenuButton>(CommandMenu {
                         kind: MenuKind::Earlier {
                             previous,
@@ -2053,10 +2230,12 @@ impl TerminalApp {
 mod tests {
     use super::*;
 
-    #[test]
-    fn shell_menu_requires_the_same_history_selection_and_connection() {
-        let mut page = HistoryPage {
+    fn history_page() -> HistoryPage {
+        HistoryPage {
             pane: 4,
+            setup_menu: Default::default(),
+            setup_review: None,
+            setup_return: None,
             selected: Some((7, 15)),
             search: HistorySearch::default(),
             show_search_help: false,
@@ -2071,7 +2250,22 @@ mod tests {
             save: None,
             showing: None,
             comparison: None,
-        };
+        }
+    }
+
+    #[test]
+    fn history_back_requires_a_live_source_pane() {
+        let page = history_page();
+        assert!(matches!(
+            page.back_message(|pane| pane == 4),
+            Some(Message::History(Action::InPane(4, HistoryAction::Return)))
+        ));
+        assert!(page.back_message(|_| false).is_none());
+    }
+
+    #[test]
+    fn shell_menu_requires_the_same_history_selection_and_connection() {
+        let mut page = history_page();
         let offered = CommandLink {
             generation: 7,
             id: 15,

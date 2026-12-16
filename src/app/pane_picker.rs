@@ -20,9 +20,11 @@ mod running_commands;
 mod running_interrupt;
 pub(in crate::app) use running_interrupt::Action as RunningInterruptAction;
 pub(in crate::app) use running_interrupt::Pending as PendingRunningInterrupt;
+mod saved_layouts;
 mod text_search;
 mod window_history;
 mod workspace_search;
+pub use saved_layouts::{LoadedLayouts, PaneLayoutChoice};
 pub use text_search::Action as TextAction;
 pub use text_search::RemoteReveal;
 pub use window_history::Action as WindowHistoryAction;
@@ -687,6 +689,7 @@ pub(super) struct Picker {
     saved_log_bookmarks: Option<Result<health::log_bookmarks::Lookup, String>>,
     diagnostic_baseline: Option<Arc<w11term::diagnostic_history::Entry>>,
     workspaces: workspace_search::State,
+    saved_layouts: saved_layouts::State,
     text: text_search::Results,
     window_history: window_history::Search,
     selected: usize,
@@ -1993,6 +1996,7 @@ impl TerminalApp {
                 );
                 self.saved_diagnostic_rows(query, scope)
             }
+            Mode::Commands(Search::PaneLayouts) => self.saved_layout_rows(query),
             Mode::Commands(command_palette::Search::Workspaces) => self
                 .picker
                 .as_ref()
@@ -2666,6 +2670,7 @@ impl TerminalApp {
             saved_log_bookmarks: None,
             diagnostic_baseline: None,
             workspaces: workspace_search::State::default(),
+            saved_layouts: saved_layouts::State::default(),
             text: text_search::Results::default(),
             window_history: window_history::Search::default(),
             selected,

@@ -129,7 +129,7 @@ impl Lines {
         &self,
         time: DateTime<Utc>,
         cancel: &TransferCancel,
-    ) -> anyhow::Result<PageRead> {
+    ) -> anyhow::Result<(usize, Option<disk::Page>)> {
         match self {
             Self::InMemory(lines) => {
                 let (line, _) = w11term::ssh::health::log_snapshot::time_lookup::find_in_lines(
@@ -137,14 +137,11 @@ impl Lines {
                     time,
                     cancel,
                 )?;
-                Ok(PageRead::TimeEntry { line, page: None })
+                Ok((line, None))
             }
             Self::Indexed(index) => {
                 let (line, page) = index.page_at_time(time, false, cancel)?;
-                Ok(PageRead::TimeEntry {
-                    line,
-                    page: Some(page),
-                })
+                Ok((line, Some(page)))
             }
         }
     }
@@ -1032,7 +1029,8 @@ impl Document {
                         self.pause_follow();
                         let lines = self.snapshot.lines.clone();
                         self.request_page(movement, ctx, move |cancel| {
-                            lines.page_at_time(time, cancel)
+                            let (line, page) = lines.page_at_time(time, cancel)?;
+                            Ok(PageRead::TimeEntry { line, page })
                         });
                     }
                     Err(error) => self.page_error = Some(error),

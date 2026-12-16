@@ -1,4 +1,5 @@
 use super::*;
+use file_drawer::markdown::{selectable_heading as question_text, selectable_text};
 use std::{
     fmt::Write as _,
     sync::atomic::{AtomicBool, Ordering},
@@ -14,18 +15,23 @@ use w11term::{
 };
 use zeroize::Zeroizing;
 
+mod billing;
 mod citations;
 mod command;
 mod context;
 mod cpu;
 pub(super) mod cpu_comparison;
+mod difference;
+mod direct;
 mod find;
 mod health_interval;
 mod library;
+mod line_search;
 mod link;
 pub(super) mod log_comparison;
 mod logs;
 mod matches;
+mod memory;
 mod models;
 mod opinion;
 mod output;
@@ -35,9 +41,14 @@ mod performance;
 mod provider;
 mod recent;
 mod redaction;
+mod scratchpad;
 mod source;
+mod startup;
 mod suggestion;
+mod terminal_output;
+pub(crate) use suggestion::ExampleReview;
 pub(super) mod syscalls;
+mod timings;
 pub(super) mod triage_changes;
 pub(super) mod watch;
 mod webui;
@@ -56,13 +67,28 @@ pub struct FollowUpTarget {
     conversation: ConversationTarget,
     command: u64,
 }
+
+impl FollowUpTarget {
+    pub(super) fn limit(&self) -> usize {
+        self.conversation.limit.bytes()
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ConversationTarget {
     origin: clipboard_paste::Origin,
     analysis: TabId,
     sequence: u64,
     turns: usize,
+    limit: openrouter::InputLimit,
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ManualTarget {
+    id: TabId,
+    sequence: u64,
+    turns: usize,
+}
+
 pub(super) const DRAFT: &str = "Draft a Bash command with OpenRouter";
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -78,10 +104,14 @@ pub enum Section {
 pub enum Action {
     ShowReport(TabId, u64, usize),
     InspectCitation(citations::Target),
-    AttachSample(performance::SampleTarget),
+    ReviewTriageLines(triage::VisibleLines),
+    AttachSample(performance::SampleTarget, Option<triage::VisibleLines>),
+    AttachTriageMatch(performance::MatchTarget),
     AttachInterval(health_interval::Target),
     RestoreInterval(health_interval::Target),
     InspectInterval(health_interval::Citation),
+    InspectMemory(memory::Citation),
+    AttachMemory(memory::Citation),
     InspectProcess(health_interval::ProcessCitation),
     AttachLog(logs::Target),
     AttachFromIntervalLog(logs::Target),
@@ -102,7 +132,9 @@ pub enum Action {
     AttachPacketRange(packets::Citation),
     AttachWatchPoint(watch::Target),
     InspectSyscall(syscalls::Citation),
+    InspectTiming(timings::Citation),
     AttachSyscall(syscalls::Target),
+    AttachSlowCalls(timings::Target),
     Opinion(TabId, opinion::Action),
     Context(TabId, context::Action),
     Find(TabId, find::Action),
@@ -116,16 +148,19 @@ pub enum Action {
     ExplainLast(CommandTarget),
     Source(TabId, u64, source::Request),
     AttachLast(FollowUpTarget),
+    AttachInView(FollowUpTarget),
     AttachReviewed(FollowUpTarget),
     AttachReviewedHere(FollowUpTarget),
     DismissReviewed(TabId, u64, w11term::events::PromptToken),
     AttachSelected(ConversationTarget),
     GoToPane(ConversationTarget),
+    SetupHistory(ConversationTarget),
     ChooseOutput(TabId, u64, u64),
     CommandLine(TabId, u64, bool),
     Attach(TabId, u64, u64),
     AttachViewport(TabId, u64, u64, u64, usize),
-    Detach(TabId),
+    Detach(TabId, u64),
+    SwitchExcerpt(TabId, u64),
     Question(TabId, u64, String),
     Restart(TabId),
     History(TabId),
@@ -133,11 +168,21 @@ pub enum Action {
     Branch(TabId, u64, usize),
     Expand(TabId, u64, Section, bool),
     Settings(TabId),
-    Key(TabId, String),
+    Key(TabId, Zeroizing<String>),
     SaveKey(TabId),
     RemoveKey(TabId),
     Model(TabId, String),
     WebModel(TabId, openrouter::webui::Server, String),
+    Direct(TabId, direct::Action),
+    Startup(TabId, startup::Edit),
+    Scratchpad(TabId, scratchpad::Edit),
+    Billing(TabId, billing::Action),
+    Budget(TabId, billing::Notice),
+    InputLimit(TabId, u64, Option<usize>),
+    FitInput(TabId, u64, openrouter::InputLimit),
+    ReplyLimit(TabId, u64, bool, Option<usize>),
+    ShowTerminalOutput(TabId, u64),
+    TerminalOutput(TabId, Arc<()>, terminal_output::Edit),
     UseRouter(TabId),
     Zdr(TabId, bool),
     SaveSettings(TabId),
@@ -148,9 +193,11 @@ pub enum Action {
         models::Change,
     ),
     Edit(TabId, u64, String),
-    Redact(TabId, redaction::Edit),
+    Redact(TabId, u64, redaction::Edit),
     Review(TabId),
     ReviewSuggested(TabId, u64, usize, context::SuggestedQuestion),
+    MaskDraft(TabId, Arc<()>),
+    MaskConversation(TabId, Arc<()>),
     Send(TabId, Arc<()>),
     Cancel(TabId),
     Copy(TabId),
@@ -161,13 +208,24 @@ pub enum Action {
 }
 
 pub enum Outcome {
+    Usage(
+        openrouter::ledger::Ledger,
+        Option<openrouter::ledger::budget::Setting>,
+    ),
+    Unrecorded(Reply),
+    Check(scratchpad::Completed),
+    Group(Vec<Result<scratchpad::Completed, String>>),
+    Startup(startup::Saved),
+    Direct(direct::Outcome),
+    TerminalOutput(terminal_output::Change),
     Inserted(suggestion::Target, bool),
     WebUi(webui::Change),
     Library(library::Change),
     Prepared {
+        startup: Option<Box<startup::Loaded>>,
         preferences: Option<Result<Preferences, String>>,
         saved_key: Option<Result<bool, String>>,
-        evidence: Result<String, &'static str>,
+        evidence: Result<(String, Option<usize>), &'static str>,
     },
     Key(bool),
     SettingsSaved,
@@ -194,22 +252,19 @@ fn preview_tail(text: &str) -> &str {
 
 struct ModelPicker {
     catalog: Arc<[Model]>,
+    order: models::Order,
+    minimum_context: u64,
     filter: String,
     control: ComboBox,
     ids: Arc<[String]>,
 }
 
 impl ModelPicker {
-    fn new(mut catalog: Vec<Model>) -> Self {
-        for model in &mut catalog {
-            model.name = approval_text_preview(&model.name, 120);
-        }
-        Self::from_catalog(catalog.into())
-    }
-
-    fn from_catalog(catalog: Arc<[Model]>) -> Self {
+    fn from_catalog(catalog: impl Into<Arc<[Model]>>) -> Self {
         let mut picker = Self {
-            catalog,
+            catalog: catalog.into(),
+            order: models::Order::Best,
+            minimum_context: 0,
             filter: String::new(),
             control: ComboBox::new(),
             ids: Arc::default(),
@@ -224,22 +279,21 @@ impl ModelPicker {
             .catalog
             .iter()
             .filter_map(|model| {
+                if model.facts.context_tokens.unwrap_or(0) < self.minimum_context {
+                    return None;
+                }
                 let fields = [(model.name.as_str(), true), (model.id.as_str(), true)];
                 let rank = query.rank_text_fields(fields.into_iter())?;
                 Some((rank, model))
             })
             .collect();
-        // Catalog order breaks ties, including when the filter is empty.
-        results.sort_by_key(|(rank, _)| *rank);
+        // Preserve fuzzy ranking and then catalog order within each value.
+        results.sort_by_key(|(rank, model)| (self.order.key(model), *rank));
         let mut labels = Vec::with_capacity(results.len());
         let mut ids = Vec::with_capacity(results.len());
-        for (_, Model { id, name }) in results {
-            labels.push(if name.is_empty() {
-                id.clone()
-            } else {
-                format!("{name} · {id}")
-            });
-            ids.push(id.clone());
+        for (_, model) in results {
+            labels.push(self.order.row(model));
+            ids.push(model.id.clone());
         }
         self.control = ComboBox::new().items_source(labels);
         // Each filtered list gets a new identity so callbacks from a previous
@@ -261,10 +315,21 @@ impl ModelPicker {
     }
 }
 
+pub(super) enum CommandStart<'a> {
+    History(TabId),
+    Terminal(&'a Snapshot),
+}
+
 enum Evidence {
     Saved,
-    Report(std::sync::Weak<TriageReport>, String),
+    Report {
+        report: Arc<TriageReport>,
+        origin: Option<(u64, u64)>,
+        selected: Option<usize>,
+        lines: Option<String>,
+    },
     Interval(std::sync::Weak<()>, health::IntervalReview, String),
+    Memory(std::sync::Weak<()>, usize, String),
     CpuProfile(Arc<w11term::cpu_profile::Profile>, usize),
     LogEntry {
         view: u64,
@@ -280,6 +345,7 @@ enum Evidence {
     Command {
         pane: (u64, u64),
         source: Option<TabId>,
+        scrollback: Option<source::Scrollback>,
         capture: output::Source,
         text: String,
         command: Option<command::Line>,
@@ -294,6 +360,11 @@ enum Evidence {
         capture: syscalls::Source,
         text: String,
     },
+    SyscallSummary {
+        source: TabId,
+        capture: timings::Source,
+        text: String,
+    },
     MissingSelection,
     Selection(tokio::sync::oneshot::Receiver<Result<String, &'static str>>),
     Viewport(Arc<Snapshot>),
@@ -301,8 +372,27 @@ enum Evidence {
 
 impl Evidence {
     fn read(self) -> Result<String, &'static str> {
-        match self {
+        self.prepare().map(|(text, _)| text)
+    }
+
+    // Save the full formatted size while building the draft. Never infer
+    // omissions by looking for marker strings in untrusted command output.
+    fn prepare(self) -> Result<(String, Option<usize>), &'static str> {
+        let text = match self {
             Self::Saved => Ok(String::new()),
+            Self::Report {
+                lines: Some(text), ..
+            } => Ok(text),
+            Self::Report {
+                report, selected, ..
+            } => {
+                let (text, bytes) = performance::report::build(
+                    &report,
+                    selected,
+                    openrouter::InputLimit::default(),
+                );
+                return Ok((text, Some(bytes)));
+            }
             Self::CpuProfile(profile, zoom) => profile
                 .review_excerpt(zoom)
                 .ok_or("That CPU profile frame is unavailable."),
@@ -313,10 +403,11 @@ impl Evidence {
             | Self::Watch(_, text)
             | Self::Packets(_, text)
             | Self::LogComparison(_, text)
-            | Self::Report(_, text)
             | Self::Interval(_, _, text)
+            | Self::Memory(_, _, text)
             | Self::Command { text, .. }
             | Self::Comparison { text, .. }
+            | Self::SyscallSummary { text, .. }
             | Self::Syscalls { text, .. } => Ok(text),
             Self::MissingSelection => {
                 Err("Select terminal text or paste an excerpt into the preview.")
@@ -332,7 +423,8 @@ impl Evidence {
                 }
                 Ok(text)
             }
-        }
+        }?;
+        Ok((text, None))
     }
 }
 
@@ -342,6 +434,7 @@ impl Evidence {
 enum CapturedOutput {
     Command(output::Source),
     Interval(health_interval::Source),
+    MemorySample(usize),
     HealthLog(logs::HealthLog),
     Cpu(cpu::Rows),
     Syscall(syscalls::Source),
@@ -363,7 +456,29 @@ struct Turn {
 struct Formatted {
     view: View,
     snippets: Vec<Arc<str>>,
+    checks: Vec<Arc<str>>,
     commands: Vec<Arc<str>>,
+}
+
+fn history_heading(reply: &Reply, number: usize) -> View {
+    StackPanel::new().spacing(4.0).children((
+        TextBlock::new()
+            .text(format!(
+                "Reply {number} · {}",
+                opinion::response_label(reply)
+            ))
+            .font_weight(FontWeight::SEMI_BOLD)
+            .text_wrapping(TextWrapping::Wrap),
+        if reply.truncated {
+            TextBlock::new()
+                .text("Reply limit reached. Commands in this answer may be incomplete.")
+                .text_wrapping(TextWrapping::Wrap)
+                .foreground(Color::rgb(245, 196, 115))
+                .into()
+        } else {
+            View::empty()
+        },
+    ))
 }
 
 impl Turn {
@@ -381,19 +496,26 @@ impl Turn {
                 SlotView::new(ExpanderSlot::Header, TextBlock::new().text(output.label())),
                 SlotView::new(
                     ExpanderSlot::Content,
-                    ScrollViewer::new().max_height(200.0).content(
-                        TextBlock::new()
-                            .text(w11term::diagnostic_text::approval_multiline_text(output))
-                            .text_wrapping(TextWrapping::Wrap)
-                            .is_text_selection_enabled(true),
-                    ),
+                    ScrollViewer::new()
+                        .max_height(200.0)
+                        .content(selectable_text(
+                            &w11term::diagnostic_text::approval_multiline_text(output),
+                            "",
+                        )),
                 ),
             ])
     }
 
-    fn answer(&self, id: TabId, ctx: &ViewContext<TerminalApp>, ssh: bool) -> View {
+    fn answer(
+        &self,
+        id: TabId,
+        ctx: &ViewContext<TerminalApp>,
+        ssh: bool,
+        checks_enabled: bool,
+    ) -> View {
         self.formatted
             .get_or_init(|| {
+                let mut checks = Vec::new();
                 let mut snippets = Vec::new();
                 let mut commands = Vec::new();
                 let view = file_drawer::markdown::Document::response(
@@ -417,6 +539,26 @@ impl Turn {
                                 .spacing(4.0)
                                 .children((
                                     review,
+                                    if checks_enabled
+                                        && !self.reply.truncated
+                                        && scratchpad::eligible(lang, code)
+                                    {
+                                        checks.push(snippet.clone());
+                                        scratchpad::run_button(id, ctx, snippet.clone())
+                                    } else {
+                                        View::empty()
+                                    },
+                                    if !self.reply.truncated {
+                                        suggestion::manual_button(
+                                            id,
+                                            ctx,
+                                            lang,
+                                            snippet.clone(),
+                                            None,
+                                        )
+                                    } else {
+                                        View::empty()
+                                    },
                                     title_tools::button(&label)
                                         .on_click(ctx.callback(move |_| {
                                             message(Action::CopyCode(id, snippet.clone()))
@@ -430,16 +572,11 @@ impl Turn {
                         )
                     },
                 )
-                .unwrap_or_else(|| {
-                    TextBlock::new()
-                        .text(&self.reply.text)
-                        .is_text_selection_enabled(true)
-                        .text_wrapping(TextWrapping::Wrap)
-                        .into()
-                });
+                .unwrap_or_else(|| selectable_text(&self.reply.text, ""));
                 Formatted {
                     view,
                     snippets,
+                    checks,
                     commands,
                 }
             })
@@ -450,6 +587,11 @@ impl Turn {
 
 #[derive(Default)]
 pub(super) struct PageState {
+    billing: billing::Panel,
+    reminder: Option<billing::Notice>,
+    input_limit: openrouter::InputLimit,
+    reply_limit: openrouter::ReplyLimit,
+    scratchpad: scratchpad::State,
     find: Option<Box<find::Panel>>,
     opinion: Option<Box<opinion::Panel>>,
     picker: Option<context::Picker>,
@@ -460,9 +602,15 @@ pub(super) struct PageState {
     created_chat: Option<webui::Snapshot>,
     saved_origin: Option<openrouter::saved::Origin>,
     report: std::sync::Weak<TriageReport>,
+    report_selection: Option<usize>,
+    // Only a draft built from the whole report can be regenerated when
+    // the input budget changes. A quote always keeps its original scope.
+    report_bytes: Option<usize>,
     health_history: std::sync::Weak<()>,
     interval_source: Option<health_interval::Source>,
+    memory_source: Option<memory::Source>,
     syscall_source: Option<syscalls::Source>,
+    timing_source: Option<timings::Source>,
     compared_logs: Option<log_comparison::Source>,
     cpu_comparison: Option<cpu_comparison::Source>,
     triage_changes: Option<triage_changes::Source>,
@@ -471,7 +619,8 @@ pub(super) struct PageState {
     cpu_source: Option<cpu::Source>,
     log_source: Option<u64>,
     output_source: Option<output::Source>,
-    alternate: Option<Box<source::Draft>>,
+    alternates: Vec<source::Draft>,
+    scrollback: Option<source::Scrollback>,
     comparison: Option<Arc<output::Comparison>>,
     last_result: u32,
     staged_output: Option<CapturedOutput>,
@@ -490,17 +639,24 @@ pub(super) struct PageState {
     prepare_result: bool,
     staged_review: bool,
     attachment: Option<Attachment>,
+    // A first question can have two separately editable sources.
+    edit_primary: bool,
     loaded: bool,
     task: Option<Task>,
     source_tab: Option<TabId>,
     prefs: Preferences,
     web_model: Option<Box<provider::WebModel>>,
+    default_provider: Arc<Option<openrouter::webui::Startup>>,
+    needs_provider: bool,
+    direct: direct::State,
+    terminal_output: Option<Box<terminal_output::Panel>>,
     model_picker: Option<ModelPicker>,
     key: Zeroizing<String>,
     saved_key: bool,
     evidence: String,
     redaction: Option<redaction::Editor>,
     review: Option<Review>,
+    addresses: redaction::Notice,
     command: Option<command::Line>,
     question: String,
     turns: Vec<Turn>,
@@ -534,14 +690,17 @@ impl TerminalApp {
         &mut self,
         report: &Arc<TriageReport>,
         preview_sample: Option<usize>,
+        lines: Option<String>,
         ctx: &ComponentContext<Self>,
     ) {
         self.show_openrouter(
             Task::Triage,
-            Evidence::Report(
-                Arc::downgrade(report),
-                triage_preview(report, preview_sample),
-            ),
+            Evidence::Report {
+                report: report.clone(),
+                origin: self.triage.scratchpad_source(report),
+                selected: preview_sample,
+                lines,
+            },
             ctx,
         );
     }
@@ -576,6 +735,12 @@ impl TerminalApp {
             };
             page.follow_up_target(tab.id, command)
         })
+    }
+
+    pub(super) fn scrollback_follow_up(&self) -> Option<FollowUpTarget> {
+        let (origin, frame) = self.openrouter_viewport()?;
+        let link = source::Scrollback::older(&frame, None)?.link;
+        self.follow_up_target(Some((origin, link.id)))
     }
 
     pub(super) fn reviewed_follow_up(&self) -> Option<FollowUpTarget> {
@@ -711,29 +876,42 @@ impl TerminalApp {
         self.activate(ctx);
     }
 
-    fn attach_from_terminal(&mut self, target: FollowUpTarget, ctx: &ComponentContext<Self>) {
+    fn attach_from_terminal(
+        &mut self,
+        target: FollowUpTarget,
+        in_view: bool,
+        ctx: &ComponentContext<Self>,
+    ) {
         // Recheck both ends against the menu invocation. Never substitute a
         // newer command or replace a draft in another conversation.
         let staged = self
             .openrouter_viewport()
             .filter(|(origin, _)| *origin == target.conversation.origin)
             .is_some_and(|(_, frame)| {
-                let Some(last) = frame
-                    .command_history
-                    .back()
-                    .filter(|entry| entry.id == target.command)
-                else {
-                    return false;
+                let entry = if in_view {
+                    frame
+                        .command_in_view()
+                        .and_then(|link| frame.command_for_link(link))
+                } else {
+                    frame.command_history.back()
                 };
-                self.attach_to_follow_up(
-                    target,
-                    last,
-                    command_history::analysis_excerpt(last, None),
-                    ctx,
-                )
+                entry
+                    .filter(|e| e.id == target.command)
+                    .is_some_and(|entry| {
+                        self.attach_to_follow_up(
+                            target,
+                            entry,
+                            command_history::analysis_excerpt_with_budget(
+                                entry,
+                                None,
+                                target.limit(),
+                            ),
+                            ctx,
+                        )
+                    })
             });
         if !staged {
-            self.window_error = Some("The command or conversation changed. Check the latest output and choose the follow-up again.".into());
+            self.window_error = Some("The command or conversation changed. Check the output and choose the follow-up again.".into());
         }
     }
 
@@ -770,19 +948,27 @@ impl TerminalApp {
 
     pub(super) fn review_command_output(
         &mut self,
-        source: Option<TabId>,
+        start: CommandStart<'_>,
         pane: (u64, u64),
         excerpt: command_history::Excerpt,
         entry: &wezterm_term::CompletedCommand,
         ctx: &ComponentContext<Self>,
     ) {
+        // The command and its alternate preview must come from the same frame.
+        let (source, scrollback) = match start {
+            CommandStart::History(tab) => (Some(tab), None),
+            CommandStart::Terminal(frame) => {
+                (None, source::Scrollback::older(frame, Some(entry.id)))
+            }
+        };
         let command = command::Line::from_capture(entry);
         self.show_openrouter(
             Task::CommandOutput,
             Evidence::Command {
                 pane,
                 source,
-                capture: output::Source::new(entry.id, excerpt.offsets),
+                scrollback,
+                capture: output::Source::new(entry.id, excerpt.offsets, excerpt.focus),
                 text: excerpt.text,
                 command,
             },
@@ -793,16 +979,39 @@ impl TerminalApp {
     pub(super) fn review_command_comparison(
         &mut self,
         source: TabId,
-        text: String,
-        captures: [command_history::OutputCapture; 2],
-        outputs: [&str; 2],
+        request: Arc<()>,
         ctx: &ComponentContext<Self>,
     ) {
+        let Some((text, capture)) =
+            self.comparison_preview(source, request, openrouter::InputLimit::default())
+        else {
+            return;
+        };
         self.show_openrouter(
             Task::CommandComparison,
             Evidence::Comparison {
                 source,
-                capture: Arc::new(output::Comparison::new(captures, outputs, &text)),
+                capture,
+                text,
+            },
+            ctx,
+        );
+    }
+
+    pub(super) fn review_syscall_summary(
+        &mut self,
+        source: TabId,
+        text: String,
+        summary: std::sync::Weak<w11term::syscall_trace::Summary>,
+        sort: w11term::syscall_trace::SummarySort,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let capture = timings::Source::new(summary, sort, &text);
+        self.show_openrouter(
+            Task::SyscallSummary,
+            Evidence::SyscallSummary {
+                source,
+                capture,
                 text,
             },
             ctx,
@@ -862,6 +1071,67 @@ impl TerminalApp {
             .entries()
             .iter()
             .any(|tab| matches!(&tab.value.page, Page::OpenRouter(page) if page.pending.is_some()))
+    }
+
+    pub(super) fn manual_example_target(&self) -> Option<ManualTarget> {
+        let id = self.tabs.active_id()?;
+        let Page::OpenRouter(page) = &self.tabs.get(id)?.page else {
+            return None;
+        };
+        if !page.conversation_visible() || page.quote_target().is_none() || page.prepare_result {
+            return None;
+        }
+        Some(ManualTarget {
+            id,
+            sequence: page.sequence,
+            turns: page.turns.len(),
+        })
+    }
+
+    pub(super) fn attach_manual_example(&mut self, target: ManualTarget, text: String) {
+        if self.manual_example_target() != Some(target)
+            || !self.can_open_window_dialog()
+            || self.picker.is_some()
+            || self.switcher.is_some()
+        {
+            return;
+        }
+        if let Some(page) = self.openrouter_page(target.id) {
+            page.stage_excerpt(Attachment::ManualExample {
+                manual_example: text,
+            });
+            self.command_reference.close();
+        }
+    }
+
+    pub(super) fn review_detached_text(
+        &mut self,
+        task: Task,
+        text: String,
+        ctx: &ComponentContext<Self>,
+    ) -> bool {
+        if !self.can_start_analysis() {
+            return false;
+        }
+        // No inherited terminal capture, SSH connection or command approval.
+        self.show_openrouter(task, Evidence::Text(text), ctx);
+        true
+    }
+
+    pub(super) fn can_start_analysis(&self) -> bool {
+        self.can_open_window_dialog() && self.picker.is_none() && self.switcher.is_none()
+            && !self.tabs.entries().iter().any(|tab| {
+                matches!(&tab.value.page, Page::OpenRouter(page)
+                    if !page.conversation_visible() || page.redaction_pending() || page.prepare_result)
+            })
+    }
+
+    pub(super) fn review_manual_example(
+        &mut self,
+        example: String,
+        ctx: &ComponentContext<Self>,
+    ) -> bool {
+        self.review_detached_text(Task::ManualExample, example, ctx)
     }
 
     pub(super) fn review_log_entry_with_openrouter(
@@ -932,6 +1202,11 @@ impl TerminalApp {
         mut evidence: Evidence,
         ctx: &ComponentContext<Self>,
     ) {
+        let scrollback = match &evidence {
+            Evidence::Viewport(frame) => source::Scrollback::older(frame, None),
+            Evidence::Command { scrollback, .. } => *scrollback,
+            _ => None,
+        };
         let pane = match &evidence {
             Evidence::LogEntry { pane, .. } => *pane,
             Evidence::Command { pane, .. } => Some(*pane),
@@ -981,13 +1256,7 @@ impl TerminalApp {
         else {
             return;
         };
-        page.suggestion = None;
-        page.find = None;
-        page.link_picker = None;
-        page.picker = None;
-        page.opinion = None;
-        page.web = None;
-        page.recent_panel = None;
+        page.dismiss_analysis_panels();
         if matches!(evidence, Evidence::Saved) {
             if page.loaded {
                 page.open_library(id, ctx);
@@ -999,6 +1268,7 @@ impl TerminalApp {
         }
         page.switch_away();
         page.pane = pane;
+        page.scrollback = scrollback;
         page.command = None;
         page.question.clear();
         page.task = Some(task);
@@ -1031,13 +1301,25 @@ impl TerminalApp {
                 page.log_source = Some(*view);
                 None
             }
+            Evidence::Memory(visit, selected, text) => {
+                page.memory_source =
+                    Some(memory::Source::new(std::mem::take(visit), *selected, text));
+                None
+            }
             Evidence::Interval(visit, selection, text) => {
                 page.health_history = std::mem::take(visit);
                 page.interval_source = Some(health_interval::Source::new(*selection, text));
                 None
             }
-            Evidence::Report(report, _) => {
-                page.report = std::mem::take(report);
+            Evidence::Report {
+                report,
+                origin,
+                selected,
+                ..
+            } => {
+                page.scratchpad.triage = *origin;
+                page.report = Arc::downgrade(report);
+                page.report_selection = *selected;
                 None
             }
             Evidence::Command {
@@ -1062,34 +1344,46 @@ impl TerminalApp {
                 page.syscall_source = Some(capture.clone());
                 Some(*source)
             }
+            Evidence::SyscallSummary {
+                source, capture, ..
+            } => {
+                page.timing_source = Some(capture.clone());
+                Some(*source)
+            }
             _ => None,
         };
         page.evidence.clear();
         page.redaction = None;
         let capture = matches!(
             evidence,
-            Evidence::Viewport(_) | Evidence::Selection(_) | Evidence::CpuProfile(..)
+            Evidence::Viewport(_)
+                | Evidence::Selection(_)
+                | Evidence::CpuProfile(..)
+                | Evidence::Report { .. }
         );
         let load_settings = !page.loaded;
         if !capture && !load_settings {
             page.set_evidence(evidence.read());
             return;
         }
-        let status = if task == Task::CpuProfile {
+        let status = if task == Task::Triage {
+            "Preparing Linux performance readings…"
+        } else if task == Task::CpuProfile {
             "Preparing the selected CPU call path…"
         } else if capture {
             "Preparing visible terminal text…"
         } else {
-            "Loading local OpenRouter settings…"
+            "Loading analysis settings…"
         };
         let (ticket, _) = page.begin(status, false);
         run(ctx, id, ticket, move |_| {
             Ok(Outcome::Prepared {
+                startup: load_settings.then(|| Box::new(startup::load())),
                 preferences: load_settings
                     .then(|| Preferences::load().map_err(|error| format!("{error:#}"))),
                 saved_key: load_settings
                     .then(|| openrouter::has_key().map_err(|error| format!("{error:#}"))),
-                evidence: evidence.read(),
+                evidence: evidence.prepare(),
             })
         });
     }
@@ -1164,6 +1458,44 @@ impl TerminalApp {
     }
 
     pub(super) fn openrouter_action(&mut self, action: Action, ctx: &ComponentContext<Self>) {
+        if let Action::Scratchpad(id, edit) = action {
+            self.scratchpad_action(id, edit, ctx);
+            return;
+        }
+        if let Action::FitInput(id, sequence, limit) = action {
+            // The draft can change between rendering the suggestion and a click.
+            if self.tabs.active_id() == Some(id)
+                && let Some(page) = self.openrouter_page(id)
+                && page.sequence == sequence
+                && page.conversation_visible()
+                && !page.redaction_pending()
+                && page.context_usage().fitting_limit() == Some(limit)
+            {
+                page.change_input_limit(limit);
+                self.resize_command_preview(id);
+            }
+            return;
+        }
+        if let Action::InputLimit(id, sequence, Some(index)) = action
+            && self.tabs.active_id() == Some(id)
+            && let Some(page) = self.openrouter_page(id)
+            && page.sequence == sequence
+            && page.pending.is_none()
+            && let Some(limit) = openrouter::InputLimit::CHOICES.get(index)
+            && page.input_limit != *limit
+        {
+            page.change_input_limit(*limit);
+            self.resize_command_preview(id);
+            return;
+        }
+        if !matches!(
+            action,
+            Action::Ready(..) | Action::Preview(..) | Action::Budget(..)
+        ) && matches!(self.tabs.active().map(|tab| &tab.page), Some(Page::OpenRouter(page))
+                if page.scratchpad.busy())
+        {
+            return;
+        }
         if let Action::Find(id, edit) = action {
             if self.tabs.active_id() == Some(id)
                 && self.can_open_window_dialog()
@@ -1175,7 +1507,7 @@ impl TerminalApp {
             }
             return;
         }
-        if !matches!(action, Action::Ready(..) | Action::Preview(..))
+        if !matches!(action, Action::Ready(..) | Action::Preview(..) | Action::Budget(..))
             && self.tabs.active().is_some_and(|tab| {
                 matches!(&tab.page, Page::OpenRouter(page)
                     if page.find.is_some() || (page.link_picker.is_some() && !matches!(action, Action::Link(..))))
@@ -1239,6 +1571,14 @@ impl TerminalApp {
                 self.restore_reviewed_interval(*target);
                 return;
             }
+            Action::AttachMemory(target) => {
+                self.attach_memory_sample(*target);
+                return;
+            }
+            Action::InspectMemory(citation) => {
+                self.inspect_memory_citation(*citation);
+                return;
+            }
             Action::InspectInterval(citation) => {
                 self.inspect_interval_citation(*citation);
                 return;
@@ -1287,6 +1627,14 @@ impl TerminalApp {
                 self.inspect_syscall_citation(*citation, ctx);
                 return;
             }
+            Action::InspectTiming(citation) => {
+                self.inspect_timing_citation(*citation, ctx);
+                return;
+            }
+            Action::AttachSlowCalls(target) => {
+                self.attach_slow_calls(target, ctx);
+                return;
+            }
             Action::AttachSyscall(target) => {
                 self.attach_syscall_pair(*target, ctx);
                 return;
@@ -1299,11 +1647,19 @@ impl TerminalApp {
                 self.attach_health_interval(*target);
                 return;
             }
-            Action::AttachSample(target) => {
-                self.attach_triage_sample(*target);
+            Action::ReviewTriageLines(target) => {
+                self.review_triage_lines(target, ctx);
                 return;
             }
-            Action::Suggestion(..) | Action::Find(..) => unreachable!(),
+            Action::AttachSample(target, lines) => {
+                self.attach_triage_sample(*target, lines.as_ref());
+                return;
+            }
+            Action::AttachTriageMatch(target) => {
+                self.attach_triage_match(target);
+                return;
+            }
+            Action::Suggestion(..) | Action::Find(..) | Action::Scratchpad(..) => unreachable!(),
             Action::OpenSaved => {
                 self.show_openrouter(Task::Draft, Evidence::Saved, ctx);
                 return;
@@ -1319,8 +1675,8 @@ impl TerminalApp {
                 self.show_openrouter(*task, evidence, ctx);
                 return;
             }
-            Action::AttachLast(target) => {
-                self.attach_from_terminal(*target, ctx);
+            Action::AttachLast(target) | Action::AttachInView(target) => {
+                self.attach_from_terminal(*target, matches!(action, Action::AttachInView(_)), ctx);
                 return;
             }
             Action::AttachReviewed(target) | Action::AttachReviewedHere(target) => {
@@ -1343,7 +1699,11 @@ impl TerminalApp {
                         self.attach_to_follow_up(
                             *target,
                             &entry,
-                            command_history::analysis_excerpt(&entry, None),
+                            command_history::analysis_excerpt_with_budget(
+                                &entry,
+                                None,
+                                target.limit(),
+                            ),
                             ctx,
                         )
                     });
@@ -1362,6 +1722,10 @@ impl TerminalApp {
             }
             Action::GoToPane(target) => {
                 self.go_to_analysis_pane(*target, ctx);
+                return;
+            }
+            Action::SetupHistory(target) => {
+                self.setup_history_from_analysis(*target, ctx);
                 return;
             }
             Action::Source(id, sequence, request) => {
@@ -1418,7 +1782,14 @@ impl TerminalApp {
                     return;
                 }
                 if !frame.command_history.back().is_some_and(|entry| {
-                    page.attach_output(entry, command_history::analysis_excerpt(entry, None))
+                    page.attach_output(
+                        entry,
+                        command_history::analysis_excerpt_with_budget(
+                            entry,
+                            None,
+                            page.input_limit.bytes(),
+                        ),
+                    )
                 }) {
                     page.status = Some(
                         "No captured result for the last command. Check shell integration and command history."
@@ -1435,7 +1806,7 @@ impl TerminalApp {
                     && let Some(text) = command_history::analysis_excerpt(last, None)
                 {
                     self.review_command_output(
-                        None,
+                        CommandStart::Terminal(&frame),
                         (target.pane, target.connection),
                         text,
                         last,
@@ -1474,16 +1845,26 @@ impl TerminalApp {
                 return;
             }
             Action::Ready(id, ..)
+            | Action::Budget(id, ..)
             | Action::Preview(id, ..)
             | Action::Context(id, _)
+            | Action::Billing(id, _)
+            | Action::InputLimit(id, ..)
+            | Action::FitInput(id, ..)
+            | Action::ReplyLimit(id, ..)
             | Action::Opinion(id, _)
             | Action::Library(id, _)
             | Action::WebUi(id, _)
+            | Action::Direct(id, _)
+            | Action::Startup(id, _)
+            | Action::ShowTerminalOutput(id, _)
+            | Action::TerminalOutput(id, ..)
             | Action::Question(id, ..)
             | Action::CommandLine(id, ..)
             | Action::DismissReviewed(id, ..)
             | Action::TrimLog(id, _)
-            | Action::Detach(id)
+            | Action::Detach(id, _)
+            | Action::SwitchExcerpt(id, _)
             | Action::Restart(id)
             | Action::Settings(id)
             | Action::History(id)
@@ -1500,9 +1881,11 @@ impl TerminalApp {
             | Action::SaveSettings(id)
             | Action::Catalog(id, ..)
             | Action::Edit(id, ..)
-            | Action::Redact(id, _)
+            | Action::Redact(id, ..)
             | Action::Review(id)
             | Action::ReviewSuggested(id, ..)
+            | Action::MaskDraft(id, _)
+            | Action::MaskConversation(id, _)
             | Action::Send(id, _)
             | Action::Cancel(id)
             | Action::CopyCode(id, _)
@@ -1511,15 +1894,24 @@ impl TerminalApp {
         if matches!(
             action,
             Action::Send(..)
+                | Action::ReplyLimit(..)
+                | Action::CommandLine(..)
+                | Action::MaskDraft(..)
+                | Action::MaskConversation(..)
                 | Action::UseRouter(_)
                 | Action::TrimLog(..)
                 | Action::Context(..)
+                | Action::Billing(..)
                 | Action::Opinion(..)
                 | Action::Catalog(..)
                 | Action::ReviewSuggested(..)
                 | Action::DismissReviewed(..)
                 | Action::Library(..)
                 | Action::WebUi(..)
+                | Action::Direct(..)
+                | Action::Startup(..)
+                | Action::ShowTerminalOutput(..)
+                | Action::TerminalOutput(..)
                 | Action::CopyCode(..)
                 | Action::Copy(_)
                 | Action::Recent(..)
@@ -1532,6 +1924,15 @@ impl TerminalApp {
             return;
         };
         match action {
+            Action::ReplyLimit(_, sequence, opinion, index) => {
+                if sequence == page.sequence
+                    && opinion == page.opinion.is_some()
+                    && let Some(limit) = index.and_then(|i| openrouter::ReplyLimit::CHOICES.get(i))
+                {
+                    page.change_reply_limit(*limit);
+                }
+            }
+            Action::Budget(_, notice) => page.accept_reminder(notice),
             Action::Preview(_, ticket, text) => {
                 if let Some(pending) = &mut page.pending
                     && Arc::ptr_eq(&ticket, &pending.ticket)
@@ -1563,11 +1964,20 @@ impl TerminalApp {
                     self.show_inserted_command(id, target, ctx);
                 }
             }
+            Action::TerminalOutput(_, owner, edit) => {
+                page.terminal_output_action(id, owner, edit, ctx)
+            }
+            _ if page.terminal_output.is_some() => (),
+            Action::ShowTerminalOutput(_, sequence) if sequence == page.sequence => {
+                page.open_terminal_output()
+            }
             Action::Recent(_, ticket, change) => page.recent_action(ticket, change),
             _ if page.recent_panel.is_some() => (),
             _ if page.suggestion.is_some() => (),
             Action::Catalog(_, owner, server, change)
-                if page.server() == server.as_ref()
+                if !page.needs_provider
+                    && page.server() == server.as_ref()
+                    && !page.direct.editing()
                     && page.web_model.as_ref().is_none_or(|active| active.current)
                     && page.pending.is_none()
                     && page.picker.is_none()
@@ -1575,7 +1985,9 @@ impl TerminalApp {
                     && matches!(page.library, library::Panel::Closed) =>
             {
                 if let Some(preferred) = page.catalog_change(owner, change) {
-                    let status = if server.is_some() {
+                    let status = if server.as_ref().is_some_and(|s| s.is_openai()) {
+                        "Fetching the OpenAI model catalog…"
+                    } else if server.is_some() {
                         "Fetching the Open WebUI model catalog…"
                     } else {
                         "Fetching the OpenRouter model catalog…"
@@ -1595,21 +2007,27 @@ impl TerminalApp {
                 }
             }
             Action::Opinion(_, action)
-                if page.pending.is_none()
+                if !page.needs_provider
+                    && page.pending.is_none()
                     && page.picker.is_none()
                     && page.web.is_none()
                     && matches!(page.library, library::Panel::Closed) =>
             {
+                let review_requested = matches!(action, opinion::Action::Review(_));
                 if page.opinion_action(action)
                     && let Some(review) = &page.review
                 {
                     page.apply(id, Action::Send(id, review.ticket()), ctx);
+                } else if review_requested {
+                    page.check_reminder(id, ctx);
                 }
             }
             _ if page.opinion.is_some()
                 && !matches!(
                     action,
-                    Action::Cancel(_) | Action::Expand(_, _, Section::Instructions, _)
+                    Action::Cancel(_)
+                        | Action::Expand(_, _, Section::Instructions, _)
+                        | Action::MaskConversation(..)
                 ) => {}
             Action::Context(_, change)
                 if page.pending.is_none()
@@ -1619,12 +2037,20 @@ impl TerminalApp {
                 page.context_action(change)
             }
             _ if page.picker.is_some() => (),
-            Action::WebUi(_, action) => page.web_action(id, action, ctx),
+            Action::WebUi(_, action) if !page.direct.editing() => page.web_action(id, action, ctx),
             _ if page.web.is_some() => (),
             Action::Library(_, change) if page.pending.is_none() => {
                 page.library_action(id, change, ctx)
             }
             _ if !matches!(page.library, library::Panel::Closed) => (),
+            Action::Direct(_, action) => page.direct_action(id, action, ctx),
+            Action::Startup(_, edit) => page.update_startup(id, edit, ctx),
+            Action::Billing(_, edit)
+                if page.show_settings && page.pending.is_none() && !page.direct.editing() =>
+            {
+                page.billing_action(id, edit, ctx)
+            }
+            _ if page.needs_provider && !matches!(action, Action::UseRouter(_)) => (),
             Action::Expand(_, sequence, section, open) if sequence == page.sequence => {
                 if open {
                     page.expanded.insert(section);
@@ -1635,12 +2061,7 @@ impl TerminalApp {
             Action::CopyCode(_, code) => {
                 // A queued click from an archived/replaced reply cannot write
                 // to the clipboard, even if its text happens to match.
-                if page
-                    .turns
-                    .iter()
-                    .filter_map(|turn| turn.formatted.get())
-                    .any(|reply| reply.snippets.iter().any(|s| Arc::ptr_eq(s, &code)))
-                {
+                if page.has_snippet(&code) {
                     page.status = Some(match w11term::clipboard::write(&display_safe(&code)) {
                         Ok(()) => "Copied code block".into(),
                         Err(error) => format!("{error:#}"),
@@ -1656,13 +2077,20 @@ impl TerminalApp {
                     cancel.store(true, Ordering::Release);
                     page.pending = None;
                     page.status = Some(
-                        if page.web_model.is_some() {
+                        if page.is_direct() {
+                            "Stopped waiting for the OpenAI endpoint."
+                        } else if page.web_model.is_some() {
                             "Stopped waiting for Open WebUI."
                         } else {
                             "Stopped waiting for OpenRouter."
                         }
                         .into(),
                     );
+                }
+            }
+            Action::CommandLine(_, sequence, include) if page.pending.is_none() => {
+                if page.change_command(sequence, include) {
+                    self.resize_command_preview(id);
                 }
             }
             action if page.pending.is_none() => page.apply(id, action, ctx),
@@ -1672,16 +2100,80 @@ impl TerminalApp {
 }
 
 impl PageState {
+    pub(super) fn back_source(&self) -> Option<TabId> {
+        self.source_tab
+    }
+
+    fn change_reply_limit(&mut self, limit: openrouter::ReplyLimit) {
+        if self.pending.is_some() || self.redaction_pending() || limit == self.reply_limit {
+            return;
+        }
+        self.reply_limit = limit;
+        self.review = None;
+        self.addresses = Default::default();
+        if let Some(panel) = self.opinion.as_mut() {
+            panel.reset_approval();
+        }
+    }
+
+    fn change_input_limit(&mut self, limit: openrouter::InputLimit) {
+        // A selection event can arrive after the redaction editor disables
+        // the combo. Keep the limit and its preview in sync.
+        if self.redaction_pending() {
+            return;
+        }
+        self.input_limit = limit;
+        self.scratchpad.changed_limit();
+        if let Some(panel) = &mut self.terminal_output {
+            panel.changed_limit();
+        }
+        if let Some(web) = &mut self.web {
+            web.changed_limit();
+        }
+        self.review = None;
+        self.status = None;
+        self.resize_report_preview();
+    }
+
     fn editable(&self) -> bool {
         self.turns.is_empty() || self.attachment.is_some()
     }
 
     fn draft_text(&self) -> &str {
-        self.attachment.as_deref().unwrap_or(&self.evidence)
+        if self.edit_primary {
+            &self.evidence
+        } else {
+            self.attachment.as_deref().unwrap_or(&self.evidence)
+        }
+    }
+
+    fn has_snippet(&self, code: &Arc<str>) -> bool {
+        self.turns
+            .iter()
+            .filter_map(|turn| turn.formatted.get())
+            .any(|reply| reply.snippets.iter().any(|s| Arc::ptr_eq(s, code)))
+    }
+
+    fn dismiss_analysis_panels(&mut self) {
+        self.scratchpad.dismiss();
+        // Saved analyses can open over an existing draft without switch_away.
+        // Retire the importer's credentials and callbacks before a library read.
+        self.terminal_output = None;
+        self.direct = direct::State::default();
+        self.key = Zeroizing::default();
+        self.suggestion = None;
+        self.find = None;
+        self.link_picker = None;
+        self.picker = None;
+        self.opinion = None;
+        self.web = None;
+        self.recent_panel = None;
     }
 
     fn conversation_visible(&self) -> bool {
         self.pending.is_none()
+            && !self.scratchpad.busy()
+            && self.terminal_output.is_none()
             && self.find.is_none()
             && self.link_picker.is_none()
             && matches!(self.library, library::Panel::Closed)
@@ -1696,8 +2188,63 @@ impl PageState {
         self.conversation_visible() && self.terminal() == Some((pane, generation))
     }
 
+    fn quote_target(&self) -> Option<&'static str> {
+        if self.can_attach() {
+            Some("follow-up")
+        } else if self.turns.is_empty()
+            && self.task.is_some_and(Task::accepts_initial_quote)
+            && !self.evidence.trim().is_empty()
+            && self.attachment.is_none()
+            && !self.redaction_pending()
+        {
+            Some("first question")
+        } else {
+            None
+        }
+    }
+
+    fn has_initial_quote(&self) -> bool {
+        self.turns.is_empty()
+            && self
+                .attachment
+                .as_ref()
+                .is_some_and(Attachment::is_analysis_quote)
+    }
+
+    fn editing_quote(&self) -> bool {
+        self.has_initial_quote() && !self.edit_primary
+    }
+
+    fn switch_excerpt(&mut self, sequence: u64) {
+        if self.sequence != sequence || !self.has_initial_quote() || self.redaction_pending() {
+            return;
+        }
+        self.sequence += 1;
+        self.review = None;
+        self.redaction = None;
+        self.edit_primary = !self.edit_primary;
+    }
+
+    fn remove_attachment(&mut self, sequence: u64) {
+        if self.sequence != sequence || self.attachment.is_none() || self.redaction_pending() {
+            return;
+        }
+        if self.has_initial_quote() {
+            // The command toggle and original capture still belong together.
+            self.scratchpad.finish_attachment(false);
+            self.sequence += 1;
+            self.edit_primary = false;
+            self.attachment = None;
+            self.redaction = None;
+            self.review = None;
+            self.status = None;
+        } else {
+            self.detach();
+        }
+    }
+
     fn can_attach(&self) -> bool {
-        !self.turns.is_empty() && self.attachment.is_none()
+        !self.turns.is_empty() && self.attachment.is_none() && !self.redaction_pending()
     }
 
     fn follow_up_target(&self, analysis: TabId, command: CommandTarget) -> Option<FollowUpTarget> {
@@ -1728,6 +2275,7 @@ impl PageState {
                 analysis,
                 sequence: self.sequence,
                 turns: self.turns.len(),
+                limit: self.input_limit,
             })
     }
 
@@ -1758,6 +2306,8 @@ impl PageState {
     }
 
     fn detach(&mut self) {
+        self.scratchpad.finish_attachment(false);
+        self.edit_primary = false;
         self.prepare_result = false;
         self.staged_review = false;
         self.staged_output = None;
@@ -1771,8 +2321,10 @@ impl PageState {
     fn start_quoted_analysis(&mut self, text: String) {
         self.web = None;
         self.library = library::Panel::Closed;
+        let limit = self.input_limit;
         self.switch_away();
-        self.show_settings = !self.can_submit() || self.selected_model().is_empty();
+        self.input_limit = limit;
+        self.set_settings_visible(!self.can_submit() || self.selected_model().is_empty());
         self.pane = None;
         self.source_tab = None;
         self.task = Some(Task::WebChat);
@@ -1790,8 +2342,19 @@ impl PageState {
         self.web = None;
         self.library = library::Panel::Closed;
         self.recent_panel = None;
-        self.show_settings = false;
-        self.detach();
+        // Local SSH checks can precede provider setup. Leave any unfinished
+        // model settings in place while the first question is being drafted.
+        if !self.turns.is_empty() || !matches!(excerpt, Attachment::Scratchpad { .. }) {
+            self.set_settings_visible(false);
+        }
+        if self.turns.is_empty() && excerpt.is_analysis_quote() {
+            self.sequence += 1;
+            self.review = None;
+            self.redaction = None;
+            self.edit_primary = false;
+        } else {
+            self.detach();
+        }
         *excerpt.text_mut() = self.prepare_text(&excerpt);
         self.attachment = Some(excerpt);
     }
@@ -1813,14 +2376,14 @@ impl PageState {
     fn prepare_text(&mut self, text: &str) -> String {
         // CRLF pairs can halve the byte count. Leave enough input to
         // fill the limit, including one UTF-8 character at the boundary.
-        let prefix = clip(text, 2 * openrouter::MAX_INPUT + 4);
+        let prefix = clip(text, 2 * openrouter::HARD_INPUT + 4);
         let clipped = prefix.len() < text.len();
         let text = display_safe(prefix)
             .replace("\r\n", "\r")
             .replace('\n', "\r");
-        self.status = (clipped || text.len() > openrouter::MAX_INPUT)
-            .then(|| "The preview includes the first 16 KiB of the selected evidence.".into());
-        clip(&text, openrouter::MAX_INPUT).to_owned()
+        self.status = (clipped || text.len() > openrouter::HARD_INPUT)
+            .then(|| "The preview includes the first 1024 KiB of the selected evidence.".into());
+        clip(&text, openrouter::HARD_INPUT).to_owned()
     }
 
     fn set_evidence(&mut self, evidence: Result<String, &'static str>) {
@@ -1857,19 +2420,47 @@ impl PageState {
             return;
         }
         self.status = None;
+        if result.is_err()
+            && let Some(panel) = &mut self.terminal_output
+        {
+            panel.stop_following();
+        }
+        if self.scratchpad.stopping() {
+            // The matching worker has released the SSH diagnostic lock. A
+            // completed result queued just before Stop must also be discarded.
+            let notice = if self.scratchpad.running_group() {
+                "Discarded this group. Remote commands may still be running."
+            } else {
+                "Stopped collecting. The remote command may still be running."
+            };
+            self.scratchpad.fail(notice.into());
+            return;
+        }
+        let unrecorded = matches!(result, Ok(Outcome::Unrecorded(_)));
         match result {
+            Ok(Outcome::Usage(ledger, setting)) => self.usage_loaded(ledger, setting),
+            Ok(Outcome::Check(done)) => self.scratchpad.finish(done),
+            Ok(Outcome::Group(checks)) => self.scratchpad.finish_group(checks),
+            Err(error) if self.scratchpad.busy() => self.scratchpad.fail(error),
+            Ok(Outcome::Startup(saved)) => self.finish_startup(saved),
             Ok(Outcome::Inserted(target, prepare)) => {
                 self.reviewed_prompt = Some(target.prompt);
                 self.prepare_result = prepare && self.can_attach();
             }
             Ok(Outcome::Library(change)) => self.finish_library(change),
             Ok(Outcome::WebUi(change)) => self.finish_web(change),
+            Ok(Outcome::Direct(change)) => self.direct_outcome(change),
+            Ok(Outcome::TerminalOutput(change)) => self.finish_terminal_output(change),
             Ok(Outcome::Prepared {
+                startup,
                 preferences,
                 saved_key,
                 evidence,
             }) => {
-                self.loaded = true;
+                let evidence = evidence.map(|(text, bytes)| {
+                    self.report_bytes = bytes;
+                    text
+                });
                 self.set_evidence(evidence);
                 if let Some(preferences) = preferences {
                     match preferences {
@@ -1881,11 +2472,17 @@ impl PageState {
                     match saved_key {
                         Ok(saved) => {
                             self.saved_key = saved;
-                            self.show_settings = !saved || self.prefs.model.is_empty();
+                            self.set_settings_visible(!saved || self.prefs.model.is_empty());
                         }
                         Err(error) => self.status = Some(error),
                     }
                 }
+                if !self.loaded
+                    && let Some(startup) = startup
+                {
+                    self.initialize_provider(*startup);
+                }
+                self.loaded = true;
             }
             Ok(Outcome::Key(saved)) => {
                 self.saved_key = saved;
@@ -1900,30 +2497,29 @@ impl PageState {
                 );
             }
             Ok(Outcome::SettingsSaved) => self.status = Some("OpenRouter settings saved".into()),
-            Ok(Outcome::Models(catalog)) => {
+            Ok(Outcome::Models(mut catalog)) => {
                 let count = catalog.models.len();
-                let provider = if self.web_model.is_some() {
-                    "Open WebUI"
-                } else {
-                    "OpenRouter"
-                };
+                let provider = self.server().map_or("OpenRouter", |s| s.provider());
                 self.status = Some(if catalog.shortened {
                     format!("Showing {count} {provider} models. Enter any other model ID manually.")
                 } else {
                     format!("Loaded {count} {provider} models")
                 });
-                let mut picker = ModelPicker::new(catalog.models);
+                for model in &mut catalog.models {
+                    model.name = approval_text_preview(&model.name, 120);
+                    if let Some(server) = self.server() {
+                        model.facts = server.openai_rates(&model.id).unwrap_or_default();
+                    }
+                }
+                let models: Arc<[Model]> = catalog.models.into();
                 let current = self
                     .web_model
                     .as_mut()
                     .map_or(&mut self.model_picker, |active| &mut active.picker);
                 if let Some(panel) = &mut self.opinion {
-                    panel.picker = Some(ModelPicker::from_catalog(picker.catalog.clone()));
-                    if let Some(previous) = current.as_ref() {
-                        picker.filter(previous.filter.clone());
-                    }
+                    ModelPicker::refresh(&mut panel.picker, models.clone());
                 }
-                *current = Some(picker);
+                ModelPicker::refresh(current, models);
             }
             Ok(Outcome::Captured(Ok(Attachment::CpuProfile { cpu_profile }))) => {
                 let rows = cpu::Rows::capture(&cpu_profile);
@@ -1942,19 +2538,28 @@ impl PageState {
             }
             Ok(Outcome::Captured(Err(error))) => self.status = Some(error.into()),
             Ok(Outcome::SourceViewport(capture)) => self.receive_viewport(capture),
-            Ok(Outcome::Reply(mut reply)) => {
+            Ok(Outcome::Reply(mut reply) | Outcome::Unrecorded(mut reply)) => {
+                if unrecorded {
+                    self.status = Some(
+                        "Reply received. Its usage could not be added to local totals.".into(),
+                    );
+                }
                 reply.text = display_safe(&reply.text);
                 if let Some(panel) = &mut self.opinion {
                     panel.receive(reply);
                     return;
                 }
+                if matches!(self.attachment, Some(Attachment::Scratchpad { .. })) {
+                    self.scratchpad.finish_attachment(true);
+                }
                 self.command = None;
-                self.alternate = None;
+                self.alternates.clear();
+                self.edit_primary = false;
                 if std::mem::take(&mut self.staged_review) {
                     self.reviewed_prompt = None;
                 }
                 self.input_edited = false;
-                self.show_settings = false;
+                self.set_settings_visible(false);
                 self.expanded.remove(&Section::SyscallAliases);
                 let output = self.commit_output();
                 self.turns.push(Turn {
@@ -1971,10 +2576,23 @@ impl PageState {
         }
     }
 
+    fn set_settings_visible(&mut self, visible: bool) {
+        if !visible {
+            self.billing = Default::default();
+            self.key = Zeroizing::default();
+            self.direct = direct::State::default();
+        }
+        self.show_settings = visible || self.needs_provider;
+    }
+
     fn apply(&mut self, id: TabId, action: Action, ctx: &ComponentContext<TerminalApp>) {
         match action {
-            Action::Key(_, value) if self.web_model.is_none() => self.key = Zeroizing::new(value),
-            Action::SaveKey(_) if self.web_model.is_none() => {
+            Action::Key(_, value)
+                if self.web_model.is_none() && self.show_settings && !self.direct.editing() =>
+            {
+                self.key = value
+            }
+            Action::SaveKey(_) if self.web_model.is_none() && !self.direct.editing() => {
                 let key = std::mem::take(&mut self.key);
                 self.review = None;
                 let (ticket, _) = self.begin("Protecting the OpenRouter key with Windows…", false);
@@ -1983,7 +2601,8 @@ impl PageState {
                     Ok(Outcome::Key(true))
                 });
             }
-            Action::RemoveKey(_) if self.web_model.is_none() => {
+            Action::RemoveKey(_) if self.web_model.is_none() && !self.direct.editing() => {
+                self.key = Zeroizing::default();
                 self.review = None;
                 let (ticket, _) = self.begin("Removing the saved OpenRouter key…", false);
                 run(ctx, id, ticket, |_| {
@@ -1991,12 +2610,17 @@ impl PageState {
                     Ok(Outcome::Key(false))
                 });
             }
-            Action::UseRouter(_) if self.web_model.is_some() && self.show_settings => {
+            Action::UseRouter(_)
+                if (self.web_model.is_some() || self.needs_provider)
+                    && self.show_settings
+                    && !self.direct.editing() =>
+            {
                 self.web_model = None;
+                self.needs_provider = false;
                 self.review = None;
                 self.status = None;
             }
-            Action::WebModel(_, server, model) => {
+            Action::WebModel(_, server, model) if !self.direct.editing() => {
                 if let Some(active) = &mut self.web_model
                     && active.server == server
                     && active.model != model
@@ -2006,14 +2630,18 @@ impl PageState {
                     self.review = None;
                 }
             }
-            Action::Model(_, model) if self.web_model.is_none() => self.set_model(model),
+            Action::Model(_, model) if self.web_model.is_none() && !self.direct.editing() => {
+                self.set_model(model)
+            }
             Action::Zdr(_, require)
-                if self.web_model.is_none() && self.prefs.require_zdr != require =>
+                if self.web_model.is_none()
+                    && !self.direct.editing()
+                    && self.prefs.require_zdr != require =>
             {
                 self.review = None;
                 self.prefs.require_zdr = require;
             }
-            Action::SaveSettings(_) if self.web_model.is_none() => {
+            Action::SaveSettings(_) if self.web_model.is_none() && !self.direct.editing() => {
                 let prefs = self.prefs.clone();
                 let (ticket, _) = self.begin("Saving OpenRouter settings…", false);
                 run(ctx, id, ticket, move |_| {
@@ -2022,7 +2650,7 @@ impl PageState {
                 });
             }
             Action::Settings(_) => {
-                self.show_settings = !self.show_settings;
+                self.set_settings_visible(!self.show_settings);
                 self.review = None;
             }
             Action::History(_) if !self.recent.is_empty() => {
@@ -2034,8 +2662,7 @@ impl PageState {
             Action::Question(_, sequence, question)
                 if sequence == self.sequence && self.question != question =>
             {
-                self.question = question;
-                self.review = None;
+                self.edit_question(question);
             }
             Action::DismissReviewed(_, sequence, prompt)
                 if self.sequence == sequence
@@ -2046,15 +2673,19 @@ impl PageState {
                 self.reviewed_prompt = None;
                 self.prepare_result = false;
             }
-            Action::Detach(_) if self.attachment.is_some() => self.detach(),
+            Action::Detach(_, sequence) => self.remove_attachment(sequence),
+            Action::SwitchExcerpt(_, sequence) => self.switch_excerpt(sequence),
             Action::TrimLog(_, trim) => self.trim_log(trim),
-            Action::CommandLine(_, sequence, include) => self.change_command(sequence, include),
             Action::Edit(_, sequence, evidence)
                 if sequence == self.sequence
                     && self.editable()
                     && self.draft_text() != evidence =>
             {
-                self.input_edited |= self.turns.is_empty();
+                let editing_quote = self.editing_quote();
+                if !editing_quote {
+                    self.freeze_command_preview();
+                }
+                self.input_edited |= self.turns.is_empty() && !editing_quote;
                 self.review = None;
                 if let Some(editor) = &mut self.redaction {
                     editor.clear_undo();
@@ -2062,13 +2693,22 @@ impl PageState {
                 let text = self
                     .attachment
                     .as_mut()
+                    .filter(|_| !self.edit_primary)
                     .map(Attachment::text_mut)
                     .unwrap_or(&mut self.evidence);
-                Self::track_command_edit(&mut self.command, text, &evidence);
+                if !editing_quote {
+                    Self::track_command_edit(&mut self.command, text, &evidence);
+                }
                 *text = evidence;
             }
-            Action::Redact(_, edit) if self.editable() => self.redact(edit),
-            Action::Review(_) | Action::ReviewSuggested(..) if !self.redaction_pending() => {
+            Action::Redact(_, sequence, edit)
+                if sequence == self.sequence && (self.editable() || self.has_question()) =>
+            {
+                self.redact(edit)
+            }
+            Action::Review(_) | Action::ReviewSuggested(..)
+                if !self.redaction_pending() && !self.direct.editing() =>
+            {
                 if let Action::ReviewSuggested(_, sequence, turns, suggested) = action
                     && !self.draft_suggested(sequence, turns, suggested)
                 {
@@ -2080,24 +2720,31 @@ impl PageState {
                 self.review = None;
                 let mut preferences = self.prefs.clone();
                 preferences.model = self.selected_model().to_owned();
-                let result = Review::prepare_via(
+                let result = Review::prepare_with_limit(
                     self.task.unwrap_or(Task::Draft),
                     preferences,
                     self.evidence.replace("\r\n", "\n").replace('\r', "\n"),
                     self.server().cloned(),
+                    self.input_limit,
                 )
                 .and_then(|review| {
-                    review.conversation(
+                    review.with_reply_limit(self.reply_limit).conversation(
                         self.turns.iter().map(Turn::parts),
                         &self.question.replace("\r\n", "\n").replace('\r', "\n"),
                         self.attachment.clone().map(Attachment::normalized).as_ref(),
                     )
                 });
                 match result {
-                    Ok(review) => self.review = Some(review),
+                    Ok(review) => {
+                        self.addresses = redaction::Notice::scan(&review, false);
+                        self.review = Some(review);
+                        self.check_reminder(id, ctx);
+                    }
                     Err(error) => self.status = Some(format!("{error:#}")),
                 }
             }
+            Action::MaskDraft(_, ticket) => self.mask_reviewed_draft(&ticket),
+            Action::MaskConversation(_, ticket) => self.mask_conversation(&ticket),
             Action::Send(_, ticket) => {
                 let Some(review) = self.take_review(&ticket) else {
                     return;
@@ -2120,14 +2767,24 @@ impl PageState {
                 })
                 .ok();
                 run(ctx, id, ticket, move |stopped| {
-                    review
+                    let provider = review.provider();
+                    let reply = review
                         .submit_with_preview(
                             || stopped() || cancel.load(Ordering::Acquire),
                             |text| {
                                 *latest.lock().unwrap() = Some(preview_tail(text).to_owned());
                             },
                         )
-                        .map(Outcome::Reply)
+                        .map_err(|error| billing::account_empty_answer(provider, error))?;
+                    // Account once, after the full reply, even if this tab goes
+                    // away before the completion can be delivered to the UI.
+                    Ok(
+                        if openrouter::ledger::record(provider, reply.usage.as_ref()).is_ok() {
+                            Outcome::Reply(reply)
+                        } else {
+                            Outcome::Unrecorded(reply)
+                        },
+                    )
                 });
             }
             Action::Copy(_) => {
@@ -2155,6 +2812,18 @@ impl PageState {
         }
     }
 
+    fn is_direct(&self) -> bool {
+        self.server().is_some_and(|server| server.is_openai())
+    }
+
+    fn assistance_title(&self) -> &'static str {
+        match self.server() {
+            Some(s) if s.is_openai() => "OpenAI assistance",
+            Some(_) => "Open WebUI assistance",
+            None => LABEL,
+        }
+    }
+
     fn settings_fields(
         &self,
         id: TabId,
@@ -2163,6 +2832,9 @@ impl PageState {
         fields: &mut Vec<KeyedView>,
     ) {
         let button = panel_button(id, ctx);
+        if self.direct_fields(id, ctx, idle, fields) {
+            return;
+        }
         if self.web_model.is_some() {
             return self.web_model_fields(id, ctx, idle, fields);
         }
@@ -2174,7 +2846,7 @@ impl PageState {
                     if self.saved_key {
                         "OpenRouter API key is stored with Windows protection"
                     } else {
-                        "Save an OpenRouter key or choose Use Open WebUI for this tab."
+                        "Save an OpenRouter key or choose OpenAI or Open WebUI for this tab."
                     },
                 ),
                 KeyedView::new(
@@ -2184,9 +2856,9 @@ impl PageState {
                         .password(self.key.as_str())
                         .is_enabled(idle)
                         .password_reveal_mode(PasswordRevealMode::Hidden)
-                        .on_password_changed(
-                            ctx.callback(move |value| message(Action::Key(id, value))),
-                        ),
+                        .on_password_changed(ctx.callback(move |value| {
+                            message(Action::Key(id, Zeroizing::new(value)))
+                        })),
                 ),
                 KeyedView::new(
                     "key-controls",
@@ -2267,6 +2939,11 @@ impl PageState {
             Some(active) if !active.current => {
                 "Choose a current connection before sharing quoted conversation text.".into()
             }
+            Some(active) if active.server.is_openai() => format!(
+                "Review quoted conversation text before sharing with {} · {}",
+                active.server.provider(),
+                active.server.address
+            ),
             Some(active) => format!(
                 "Review quoted conversation text before sharing with Open WebUI · {}",
                 approval_text_preview(&active.server.name, 64)
@@ -2276,7 +2953,7 @@ impl PageState {
     }
 
     fn evidence_label(&self) -> String {
-        if let Some(attachment) = &self.attachment {
+        if let Some(attachment) = self.attachment.as_ref().filter(|_| !self.edit_primary) {
             return match attachment {
                 Attachment::Viewport { .. } => {
                     "Pane snapshot · Check visible commands, arguments and prompts for secrets before sending."
@@ -2285,8 +2962,11 @@ impl PageState {
                     "Terminal selection · Review the selected text for secrets before sending."
                 }
                 Attachment::WebChat { .. } => return self.quoted_chat_label(),
+                Attachment::TerminalOutput { .. } => "Review Open Terminal output",
+                Attachment::Scratchpad { .. } => "Review scratchpad results before sending",
                 Attachment::Saved { .. }
                 | Attachment::SyscallPair { .. }
+                | Attachment::SyscallSamples { .. }
                 | Attachment::LogChange { .. }
                 | Attachment::CpuChange { .. }
                 | Attachment::TriageChange { .. }
@@ -2296,7 +2976,9 @@ impl PageState {
                 | Attachment::HealthLog { .. }
                 | Attachment::LogEntry { .. }
                 | Attachment::RecentReply { .. }
+                | Attachment::ManualExample { .. }
                 | Attachment::HealthInterval { .. }
+                | Attachment::MemorySample { .. }
                 | Attachment::TriageSample { .. } => attachment.label(),
                 Attachment::Command(_) => "Explain completed command output",
             }.into();
@@ -2305,12 +2987,17 @@ impl PageState {
             Task::Viewport => "Explain visible terminal output",
             Task::Explain => "Explain terminal output",
             Task::WebChat => return self.quoted_chat_label(),
+            Task::ManualExample => "Explain a manual example",
+            Task::ProcessMemory => "Review process memory",
+            Task::ProcessMemoryComparison => "Compare process memory",
+            Task::ProcessMemoryHistory => "Review process memory recording",
             Task::CommandOutput => "Explain completed command output",
             Task::CommandComparison => "Review command output differences",
             Task::Draft => "Describe the Bash task",
             Task::Triage => "Review Linux performance evidence",
             Task::TriageComparison => "Review Linux performance changes",
             Task::SyscallComparison => "Review syscall comparison evidence",
+            Task::SyscallSummary => "Review syscall timings",
             Task::CpuComparison => "Review CPU profile changes",
             Task::CpuProfile => "Review the selected CPU call path",
             Task::PacketComparison => "Review packet capture changes",
@@ -2331,17 +3018,20 @@ impl PageState {
         idle: bool,
         fields: &mut Vec<KeyedView>,
     ) {
-        let button = panel_button(id, ctx);
         if let Some(attachment) = &self.attachment {
             let label = match attachment {
                 Attachment::WebChat { .. } => "Remove chat excerpt",
+                Attachment::Scratchpad { .. } => "Remove scratchpad results",
                 Attachment::Saved { .. } => "Remove saved excerpt",
                 Attachment::RecentReply { .. } => "Remove recent reply",
+                Attachment::ManualExample { .. } => "Remove manual example",
                 Attachment::TriageSample { .. } => "Remove triage sample",
                 Attachment::HealthInterval { .. } => "Remove Health interval",
+                Attachment::MemorySample { .. } => "Remove memory sample",
                 Attachment::HealthLog { .. } => "Remove Health log excerpt",
                 Attachment::CpuProfile { .. } => "Remove CPU call path",
                 Attachment::SyscallPair { .. } => "Remove syscall evidence pair",
+                Attachment::SyscallSamples { .. } => "Remove slow calls",
                 Attachment::LogChange { .. } => "Remove log change",
                 Attachment::CpuChange { .. } => "Remove CPU change",
                 Attachment::TriageChange { .. } => "Remove triage change",
@@ -2349,12 +3039,40 @@ impl PageState {
                 Attachment::WatchPoint { .. } => "Remove watch readings",
                 _ => "Remove attached output",
             };
-            fields.push(KeyedView::new(
-                "attach",
-                button(label, idle, Action::Detach),
-            ));
-        } else if let Some((pane, generation)) = self.terminal().filter(|_| !self.turns.is_empty())
-        {
+            let sequence = self.sequence;
+            let remove = Button::new()
+                .is_enabled(idle && !self.redaction_pending())
+                .on_click(ctx.callback(move |_| message(Action::Detach(id, sequence))))
+                .content(label);
+            let controls = if self.has_initial_quote() {
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(8.0)
+                    .children((
+                        Button::new()
+                            .is_enabled(idle && !self.redaction_pending())
+                            .on_click(
+                                ctx.callback(move |_| message(Action::SwitchExcerpt(id, sequence))),
+                            )
+                            .content(if self.edit_primary && self.task == Some(Task::LogEntry) {
+                                "Edit scratchpad results"
+                            } else if self.edit_primary {
+                                "Edit excerpt"
+                            } else if self.task == Some(Task::Triage) {
+                                "Edit triage report"
+                            } else if self.task == Some(Task::LogEntry) {
+                                "Edit log excerpt"
+                            } else {
+                                "Edit terminal text"
+                            }),
+                        remove,
+                    ))
+            } else {
+                remove
+            };
+            fields.push(KeyedView::new("attach", controls));
+        } else if let Some((pane, generation)) = self.terminal().filter(|_| self.can_attach()) {
+            let setup = self.history_setup_target(id, app);
             let choose = "Choose output from command history";
             let snapshot = if self.linked.is_some() {
                 "Attach visible text from the linked pane"
@@ -2421,6 +3139,8 @@ impl PageState {
                             .tooltip_with(title_tools::below(latest)),
                     ),
                 )
+            } else if let Some(target) = setup {
+                (source::setup_button(target, ctx), View::empty())
             } else {
                 (
                     Button::new()
@@ -2432,13 +3152,15 @@ impl PageState {
             };
             let sequence = self.sequence;
             let turns = self.turns.len();
-            let control =
-                StackPanel::new()
-                    .orientation(Orientation::Horizontal)
-                    .spacing(4.0)
-                    .children((
-                        primary,
-                        alternate,
+            let control = StackPanel::new()
+                .orientation(Orientation::Horizontal)
+                .spacing(4.0)
+                .children((
+                    primary,
+                    alternate,
+                    if setup.is_some() {
+                        View::empty()
+                    } else {
                         title_tools::button(choose)
                             .is_enabled(idle)
                             .on_click(ctx.callback(move |_| {
@@ -2448,25 +3170,26 @@ impl PageState {
                                 FontIcon::new()
                                     .glyph("\u{e81c}")
                                     .tooltip_with(title_tools::below(choose)),
-                            ),
-                        title_tools::button(snapshot)
-                            .is_enabled(idle)
-                            .on_click(ctx.callback(move |_| {
-                                message(Action::AttachViewport(
-                                    id, pane, generation, sequence, turns,
-                                ))
-                            }))
-                            .content(
-                                FontIcon::new()
-                                    .glyph("\u{e722}")
-                                    .tooltip_with(title_tools::below(snapshot)),
-                            ),
-                    ));
+                            )
+                    },
+                    title_tools::button(snapshot)
+                        .is_enabled(idle)
+                        .on_click(ctx.callback(move |_| {
+                            message(Action::AttachViewport(
+                                id, pane, generation, sequence, turns,
+                            ))
+                        }))
+                        .content(
+                            FontIcon::new()
+                                .glyph("\u{e722}")
+                                .tooltip_with(title_tools::below(snapshot)),
+                        ),
+                ));
             fields.push(KeyedView::new("attach", control));
         }
         if self.editable() {
             let sequence = self.sequence;
-            let picker = self.source_picker(id, ctx, idle);
+            let picker = self.source_picker(id, app, ctx, idle);
             if let Some(picker) = picker {
                 fields.push(picker);
             } else {
@@ -2478,14 +3201,25 @@ impl PageState {
             if let Some(toggle) = self.command_toggle(id, ctx, idle) {
                 fields.push(toggle);
             }
+            if let Some(note) = self.triage_input_notice() {
+                fields.push(line("triage-input-notice", note));
+            }
             fields.push(KeyedView::new(
                 format!("evidence-{sequence}"),
                 TextBox::new()
-                    .automation_name(if self.web_model.is_some() {
-                        "Open WebUI request preview"
-                    } else {
-                        "OpenRouter request preview"
-                    })
+                    .automation_name(
+                        if !self.edit_primary
+                            && matches!(self.attachment, Some(Attachment::Scratchpad { .. }))
+                        {
+                            "Scratchpad results"
+                        } else if self.is_direct() {
+                            "OpenAI request preview"
+                        } else if self.web_model.is_some() {
+                            "Open WebUI request preview"
+                        } else {
+                            "OpenRouter request preview"
+                        },
+                    )
                     .height(170.0)
                     .accepts_return(true)
                     .text_wrapping(TextWrapping::Wrap)
@@ -2495,15 +3229,6 @@ impl PageState {
                         ctx.callback(move |text| message(Action::Edit(id, sequence, text))),
                     ),
             ));
-            if let Some(editor) = &self.redaction {
-                fields.push(editor.view(
-                    id,
-                    ctx,
-                    self.draft_text(),
-                    idle,
-                    self.relative_log_time(id, app),
-                ));
-            }
         }
     }
 
@@ -2520,10 +3245,12 @@ impl PageState {
         &self,
         id: TabId,
         ctx: &ViewContext<TerminalApp>,
-        ssh: bool,
+        app: &TerminalApp,
         idle: bool,
         fields: &mut Vec<KeyedView>,
     ) {
+        let ssh = app.suggestion_source(self.suggestion_pane()).is_some();
+        let checks = self.scratchpad.triage.is_some() || ssh;
         let button = panel_button(id, ctx);
         let task = self.task.unwrap_or(Task::Draft);
         if let Some(turn) = self.turns.last() {
@@ -2542,14 +3269,14 @@ impl PageState {
                         ),
                         SlotView::new(
                             ExpanderSlot::Content,
-                            ScrollViewer::new().max_height(200.0).content(
-                                TextBlock::new()
-                                    .text(w11term::diagnostic_text::approval_multiline_text(
+                            ScrollViewer::new()
+                                .max_height(200.0)
+                                .content(selectable_text(
+                                    &w11term::diagnostic_text::approval_multiline_text(
                                         &self.evidence.replace('\r', "\n"),
-                                    ))
-                                    .is_text_selection_enabled(true)
-                                    .text_wrapping(TextWrapping::Wrap),
-                            ),
+                                    ),
+                                    "",
+                                )),
                         ),
                     ]),
             ));
@@ -2564,20 +3291,19 @@ impl PageState {
                             KeyedView::new(
                                 i,
                                 StackPanel::new().spacing(6.0).children((
-                                    TextBlock::new()
-                                        .text(if turn.question.is_empty() {
-                                            task.purpose()
-                                        } else {
-                                            &turn.question
-                                        })
-                                        .font_weight(FontWeight::SEMI_BOLD)
-                                        .text_wrapping(TextWrapping::Wrap),
+                                    question_text(if turn.question.is_empty() {
+                                        task.purpose()
+                                    } else {
+                                        &turn.question
+                                    }),
                                     turn.attachment_view(self.expander(
                                         id,
                                         Section::Attachment(i),
                                         ctx,
                                     )),
-                                    turn.answer(id, ctx, ssh),
+                                    history_heading(&turn.reply, keep),
+                                    turn.answer(id, ctx, ssh, checks),
+                                    billing::usage_view(&turn.reply),
                                     Button::new()
                                         .style(ButtonStyle::Subtle)
                                         .is_enabled(idle)
@@ -2607,7 +3333,10 @@ impl PageState {
                 ));
             }
             if !question.is_empty() {
-                fields.push(line("asked", display_safe(question)));
+                fields.push(KeyedView::new(
+                    "asked",
+                    selectable_text(&display_safe(question), ""),
+                ));
             }
             if turn.attachment.is_some() {
                 fields.push(KeyedView::new(
@@ -2624,7 +3353,13 @@ impl PageState {
                 "reply-model",
                 self.reply_heading(id, ctx, reply, idle),
             ));
-            let response = turn.answer(id, ctx, ssh);
+            if reply.truncated {
+                fields.push(line(
+                    "truncated",
+                    "The model reached its reply limit. Commands may be incomplete. Review a continuation or ask your own follow-up.",
+                ));
+            }
+            let response = turn.answer(id, ctx, ssh, checks);
             fields.push(KeyedView::new(
                 "reply",
                 Border::new()
@@ -2633,26 +3368,9 @@ impl PageState {
                     .background(Color::rgb(35, 37, 41))
                     .content(response),
             ));
-            if reply.truncated {
-                fields.push(line(
-                    "truncated",
-                    "The model reached its reply limit. Commands may be incomplete. Review a continuation or ask your own follow-up.",
-                ));
-            }
-            if let Some(usage) = &reply.usage {
-                let mut pieces = Vec::new();
-                for (value, label) in [
-                    (usage.prompt_tokens, "input"),
-                    (usage.completion_tokens, "output"),
-                    (usage.total_tokens, "total"),
-                ] {
-                    if let Some(tokens) = value {
-                        pieces.push(format!("{tokens} {label}"));
-                    }
-                }
-                if !pieces.is_empty() {
-                    fields.push(line("usage", format!("Tokens {}", pieces.join(" · "))));
-                }
+            fields.push(KeyedView::new("usage", billing::usage_view(reply)));
+            if let Some(total) = billing::conversation(&self.turns) {
+                fields.push(line("path-cost", total));
             }
             fields.push(KeyedView::new(
                 "copy",
@@ -2674,13 +3392,13 @@ impl PageState {
         &self,
         id: TabId,
         ctx: &ViewContext<TerminalApp>,
+        app: &TerminalApp,
         idle: bool,
         fields: &mut Vec<KeyedView>,
     ) {
         let button = panel_button(id, ctx);
-        let task = self.task.unwrap_or(Task::Draft);
         let suggested = self.suggested_question(self.turns.last());
-        if task != Task::Draft || !self.turns.is_empty() {
+        if self.has_question() {
             let sequence = self.sequence;
             let label = if self.turns.is_empty() {
                 "Question or context (optional)"
@@ -2691,14 +3409,15 @@ impl PageState {
             fields.push(KeyedView::new(
                 "question-label",
                 Grid::new()
-                    .columns([GridLength::STAR, GridLength::Auto])
+                    .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
                     .children((
                         TextBlock::new()
                             .text(label)
                             .vertical_alignment(VerticalAlignment::Center)
                             .text_wrapping(TextWrapping::Wrap),
+                        self.custom_check_button(id, ctx, app, idle),
                         title_tools::button("Reuse a question")
-                            .grid_column(1)
+                            .grid_column(2)
                             .is_enabled(idle)
                             .on_click(ctx.callback(move |_| {
                                 message(Action::Library(
@@ -2741,12 +3460,42 @@ impl PageState {
             fields.push(line("scope", usage.caption()));
         }
         if let Some(reason) = &warning {
-            fields.push(line("context-warning", reason.clone()));
+            if let Some(limit) = usage.fitting_limit() {
+                let sequence = self.sequence;
+                fields.push(KeyedView::new(
+                    "context-fit",
+                    Grid::new()
+                        .columns([GridLength::STAR, GridLength::Auto])
+                        .column_spacing(8.0)
+                        .children((
+                            TextBlock::new()
+                                .text(reason)
+                                .text_wrapping(TextWrapping::Wrap)
+                                .vertical_alignment(VerticalAlignment::Center),
+                            Button::new()
+                                .grid_column(1)
+                                .is_enabled(idle && !self.redaction_pending())
+                                .on_click(ctx.callback(move |_| message(Action::FitInput(id, sequence, limit))))
+                                .content(format!("Use {}", limit.label()))
+                                .tooltip_with(title_tools::below("Raise the limit for this analysis to fit the current draft. Check the refreshed preview before sending.")),
+                        )),
+                ));
+            } else {
+                fields.push(line("context-warning", reason.clone()));
+            }
         }
         let pending = self.redaction_pending();
+        let sequence = self.sequence;
         let can_review = idle
+            && (!self.has_initial_quote()
+                || (!self.evidence.trim().is_empty()
+                    && self
+                        .attachment
+                        .as_deref()
+                        .is_some_and(|text| !text.trim().is_empty())))
             && !pending
             && warning.is_none()
+            && !self.direct.editing()
             && self
                 .web_model
                 .as_ref()
@@ -2775,7 +3524,9 @@ impl PageState {
                             .content(question.label)
                     } else {
                         button(
-                            if self.turns.is_empty() && self.web_model.is_some() {
+                            if self.turns.is_empty() && self.is_direct() {
+                                "Review OpenAI request"
+                            } else if self.turns.is_empty() && self.web_model.is_some() {
                                 "Review Open WebUI request"
                             } else if self.turns.is_empty() {
                                 "Review OpenRouter request"
@@ -2788,10 +3539,13 @@ impl PageState {
                             Action::Review,
                         )
                     },
-                    if self.editable() {
-                        button(redact, idle, |id| {
-                            Action::Redact(id, redaction::Edit::Toggle)
-                        })
+                    if self.editable() || self.redaction.is_some() || !self.question.is_empty() {
+                        Button::new()
+                            .is_enabled(idle)
+                            .on_click(ctx.callback(move |_| {
+                                message(Action::Redact(id, sequence, redaction::Edit::Toggle))
+                            }))
+                            .content(redact)
                     } else {
                         View::empty()
                     },
@@ -2808,6 +3562,7 @@ impl PageState {
         fields: &mut Vec<KeyedView>,
     ) {
         if let Some(review) = &self.review {
+            let bytes = review.message_bytes();
             fields.extend([
                 line(
                     "destination",
@@ -2815,8 +3570,25 @@ impl PageState {
                 ),
                 line("review-model", format!("Model {}", review.model())),
                 line(
+                    "review-reply-limit",
+                    format!(
+                        "Reply limit · {} including any reasoning tokens",
+                        review.reply_limit().label()
+                    ),
+                ),
+            ]);
+            if let Some(description) = self.reviewed_model_description(review) {
+                fields.push(line("review-catalog", description));
+            }
+            if let Some(preview) = self.output_preview(review) {
+                fields.push(line("review-output-cost", preview));
+            }
+            fields.extend([
+                line(
                     "review-privacy",
-                    if review.web_server().is_some() {
+                    if review.web_server().is_some_and(|s| s.is_openai()) {
+                        "Direct API request · The destination controls retention. OpenRouter routing and privacy settings do not apply."
+                    } else if review.web_server().is_some() {
                         "Open WebUI · The server controls routing, filters and retention. OpenRouter privacy settings do not apply."
                     } else if review.require_zdr() {
                         "Zero Data Retention required · Provider data collection denied"
@@ -2826,7 +3598,17 @@ impl PageState {
                 ),
                 line(
                     "review-bytes",
-                    format!("{} bytes of reviewed input", review.bytes()),
+                    format!(
+                        "{} bytes of message text · {} context · {} instructions",
+                        bytes.total(), bytes.context(), bytes.instructions
+                    ),
+                ),
+                line(
+                    "review-context-bytes",
+                    format!(
+                        "{} original input · {} questions and attachments · {} previous replies",
+                        bytes.input, bytes.questions, bytes.replies
+                    ),
                 ),
                 KeyedView::new(
                     "instructions",
@@ -2851,11 +3633,7 @@ impl PageState {
                 KeyedView::new(
                     "reviewed-input",
                     ScrollViewer::new().max_height(170.0).content(
-                        TextBlock::new()
-                            .automation_id("openrouter-reviewed-input")
-                            .text(review.preview())
-                            .text_wrapping(TextWrapping::Wrap)
-                            .is_text_selection_enabled(true),
+                        selectable_text(review.preview(), "openrouter-reviewed-input"),
                     ),
                 ),
             ]);
@@ -2863,19 +3641,24 @@ impl PageState {
             if !context.is_empty() {
                 fields.push(line(
                     "context-heading",
-                    "Questions and replies included in this request",
+                    if self.has_initial_quote() {
+                        "Excerpt and question included in this request"
+                    } else {
+                        "Questions and replies included in this request"
+                    },
                 ));
                 fields.push(KeyedView::new(
                     "context",
-                    ScrollViewer::new().max_height(200.0).content(
-                        TextBlock::new()
-                            .text(context)
-                            .text_wrapping(TextWrapping::Wrap)
-                            .is_text_selection_enabled(true),
-                    ),
+                    ScrollViewer::new()
+                        .max_height(200.0)
+                        .content(selectable_text(&context, "")),
                 ));
             }
-            let send_label = if review.web_server().is_some() {
+            fields.extend(self.addresses.view(id, ctx, review, idle));
+            if let Some(notice) = self.reminder_text(review) {
+                fields.push(line("review-budget", notice));
+            }
+            let send_label = if review.web_server().is_some_and(|s| !s.is_openai()) {
                 "Send to Open WebUI"
             } else {
                 "Send reviewed request"
@@ -2897,11 +3680,7 @@ impl PageState {
 
     fn heading(&self, id: TabId, app: &TerminalApp, ctx: &ViewContext<TerminalApp>) -> View {
         let heading = TextBlock::new()
-            .text(if self.web_model.is_some() {
-                "Open WebUI assistance"
-            } else {
-                LABEL
-            })
+            .text(self.assistance_title())
             .font_size(22.0)
             .vertical_alignment(VerticalAlignment::Center);
         let with_source = |heading: TextBlock, source: View| {
@@ -3029,13 +3808,20 @@ impl PageState {
         if let Some(draft) = &self.suggestion {
             return draft.view(id, ctx, app);
         }
+        if let Some(panel) = &self.terminal_output {
+            return panel.view(id, self, ctx, app.keyboard.find_tag());
+        }
         if let Some(web) = &self.web {
             return web.view(id, self, ctx);
         }
         if !matches!(self.library, library::Panel::Closed) {
             return self.library_view(id, ctx);
         }
-        let idle = self.pending.is_none() && self.loaded;
+        if self.needs_provider {
+            return self.choose_provider_view(id, ctx);
+        }
+        let idle = self.pending.is_none() && self.loaded && !self.scratchpad.busy();
+        self.scratchpad.focus_finder(ctx);
         let button = panel_button(id, ctx);
         if let Some(preview) = self.pending.as_ref().and_then(|p| p.preview.as_deref()) {
             let caption = if preview.is_empty() {
@@ -3050,11 +3836,7 @@ impl PageState {
                     .spacing(12.0)
                     .children((
                         TextBlock::new()
-                            .text(if self.web_model.is_some() {
-                                "Open WebUI assistance"
-                            } else {
-                                LABEL
-                            })
+                            .text(self.assistance_title())
                             .font_size(22.0),
                         StackPanel::new()
                             .orientation(Orientation::Horizontal)
@@ -3115,18 +3897,22 @@ impl PageState {
             fields.push(library::handoff(&chat.link, id, ctx));
         }
         self.settings_fields(id, ctx, idle, &mut fields);
+        if self.show_settings && self.loaded && !self.direct.editing() {
+            fields.push(self.startup_control(id, ctx, idle));
+            self.billing.fields(id, ctx, idle, &mut fields);
+        }
         fields.push(line("purpose", task.purpose()));
-        self.answer_fields(
-            id,
-            ctx,
-            app.suggestion_source(self.suggestion_pane()).is_some(),
-            idle,
-            &mut fields,
-        );
+        self.answer_fields(id, ctx, app, idle, &mut fields);
         self.citation_fields(id, app, ctx, &mut fields);
         self.syscall_alias_fields(id, app, ctx, &mut fields);
+        fields.push(KeyedView::new(
+            "input-limit",
+            self.analysis_limits(id, ctx, idle),
+        ));
+        self.scratchpad_fields(id, ctx, app, idle, &mut fields);
         self.evidence_fields(id, app, ctx, idle, &mut fields);
         fields.extend(app.packet_attachment_button(ctx));
+        fields.extend(app.memory_attachment_button(ctx));
         if let Some(target) = app.watch_target() {
             fields.push(target.button(ctx));
         }
@@ -3148,10 +3934,13 @@ impl PageState {
         if let Some(target) = app.log_attachment_target() {
             fields.push(target.button(ctx));
         }
-        self.question_fields(id, ctx, idle, &mut fields);
+        self.question_fields(id, ctx, app, idle, &mut fields);
+        if let Some(editor) = &self.redaction {
+            fields.push(editor.view(id, self, ctx, idle, self.relative_log_time(id, app)));
+        }
         if self.source_tab.is_some() {
             let label = match self.task {
-                Some(Task::SyscallComparison) => "Back to syscall viewer",
+                Some(Task::SyscallComparison | Task::SyscallSummary) => "Back to syscall viewer",
                 Some(Task::CommandComparison) => "Back to command differences",
                 _ => "Back to command history",
             };
@@ -3163,18 +3952,19 @@ impl PageState {
                 ),
             );
         }
-        if self.editable()
-            && (self.redaction.is_some()
-                || self.draft_text().contains("[redacted]")
-                || self.draft_text().contains("ip-"))
+        if self.redaction.is_some()
+            || [self.draft_text(), &self.question]
+                .iter()
+                .any(|text| text.contains("[redacted]") || text.contains("ip-"))
         {
-            fields.push(line("redaction-note","[redacted] hides text. ip-1, ip-2 and similar aliases replace addresses consistently. The model receives this explanation. Check your question for secrets too."));
+            fields.push(line("redaction-note","[redacted] hides text. IP aliases apply within one edit. The model receives this explanation. Check all fields for secrets."));
         }
         self.review_fields(id, ctx, idle, &mut fields);
-        if self
-            .pending
-            .as_ref()
-            .is_some_and(|pending| pending.cancel.is_some())
+        if !self.scratchpad.busy()
+            && self
+                .pending
+                .as_ref()
+                .is_some_and(|pending| pending.cancel.is_some())
         {
             fields.push(KeyedView::new(
                 "cancel",
@@ -3184,13 +3974,14 @@ impl PageState {
         if let Some(status) = &self.status {
             fields.push(line("status", status));
         }
-        ScrollViewer::new().content(
+        let body = ScrollViewer::new().content(
             StackPanel::new()
                 .spacing(8.0)
                 .margin(12.0)
                 .max_width(900.0)
                 .keyed_children(fields),
-        )
+        );
+        self.scratchpad.with_bar(id, ctx, body, self)
     }
 }
 
@@ -3229,13 +4020,8 @@ fn run(
 // Read-only answers never expose clipboard or SSH actions from a live turn.
 fn read_only_answer(answer: &str) -> View {
     let text = display_safe(answer);
-    file_drawer::markdown::Document::response(&text, &mut |_, _| None).unwrap_or_else(|| {
-        TextBlock::new()
-            .text(text)
-            .is_text_selection_enabled(true)
-            .text_wrapping(TextWrapping::Wrap)
-            .into()
-    })
+    file_drawer::markdown::Document::response(&text, &mut |_, _| None)
+        .unwrap_or_else(|| selectable_text(&text, ""))
 }
 
 fn line(key: &str, text: impl Into<String>) -> KeyedView {
@@ -3279,68 +4065,59 @@ pub(super) fn clip(text: &str, bytes: usize) -> &str {
 }
 
 pub(super) fn display_safe(text: &str) -> String {
-    text.chars().fold(String::new(), |mut buffer, c| {
-        if (c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
-            || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-        {
-            buffer.extend(c.escape_default());
-        } else {
-            buffer.push(c);
-        }
-        buffer
-    })
-}
-
-fn triage_preview(report: &TriageReport, selected: Option<usize>) -> String {
-    let mut text = String::from("Linux performance report\n\nChecks and their outcomes\n");
-    for (probe, sample) in report.target.probes.iter().zip(&report.collection.samples) {
-        let status = serde_json::to_string(&sample.status).unwrap_or_default();
-        let exit = sample
-            .exit_status
-            .map_or_else(|| "unavailable".into(), |code| code.to_string());
-        let _ = writeln!(
-            text,
-            "{}: {} · {} · Exit {exit}",
-            clip(&sample.id, 48),
-            clip(&probe.command, 180),
-            status.trim_matches('"')
-        );
-    }
-    text.push_str("\nLocally observed findings\n");
-    for finding in report.findings.iter().take(40) {
-        let reference = finding
-            .stdout_line
-            .map_or_else(String::new, |line| format!(" line {line}"));
-        let _ = writeln!(
-            text,
-            "{}{reference}: {} · {}",
-            clip(&finding.sample_id, 48),
-            clip(&finding.label, 100),
-            clip(&finding.value, 180)
-        );
-    }
-    if let Some(sample) = selected.and_then(|index| report.collection.samples.get(index)) {
-        for (stream, output) in [("stdout", &sample.stdout), ("stderr", &sample.stderr)] {
-            if output.text.is_empty() {
-                continue;
-            }
-            let _ = writeln!(text, "\n{} {stream} excerpt", clip(&sample.id, 48));
-            for (line, row) in clip(&output.text, 1500).lines().take(20).enumerate() {
-                let _ = writeln!(
-                    text,
-                    "{}: {}",
-                    line + 1,
-                    clip(row, 200).replace('\r', "\\r")
-                );
-            }
-        }
-    }
-    text
+    w11term::diagnostic_text::approval_reply_text(text)
 }
 
 #[cfg(test)]
 mod conversation_tests {
     use super::*;
+
+    #[test]
+    fn opening_saved_analyses_dismisses_the_importer_and_keeps_the_draft() {
+        let mut page = PageState::default();
+        page.loaded = true;
+        page.set_settings_visible(true);
+        page.question.push_str("Why did the build fail?");
+        page.open_terminal_output();
+        assert!(!page.conversation_visible() && page.terminal_output.is_some());
+        page.dismiss_analysis_panels();
+        assert!(page.terminal_output.is_none() && page.conversation_visible());
+        assert_eq!(page.question, "Why did the build fail?");
+    }
+
+    #[test]
+    fn closing_settings_forgets_an_unsaved_key() {
+        let mut page = PageState::default();
+        page.set_settings_visible(true);
+        page.key.push_str("test-value");
+        page.set_settings_visible(false);
+        page.set_settings_visible(true);
+        assert!(page.key.is_empty());
+    }
+
+    #[test]
+    fn model_text_and_copies_reveal_invisible_characters_without_reescaping() {
+        let plain = "雪 🙂\r\n\tC:\\example\\file\n";
+        assert_eq!(display_safe(plain), plain);
+        for c in [
+            '\0',
+            '\u{1b}',
+            '\u{ad}',
+            '\u{200b}',
+            '\u{2028}',
+            '\u{2029}',
+            '\u{202e}',
+            '\u{2060}',
+            '\u{fe0f}',
+            '\u{e0000}',
+            '\u{e0061}',
+            '\u{e007f}',
+        ] {
+            let shown = display_safe(&format!("before{c}after"));
+            assert_eq!(shown, format!("before{}after", c.escape_default()));
+            assert_eq!(display_safe(&shown), shown);
+        }
+    }
 
     #[test]
     fn preview_tracks_recent_lines_without_splitting_utf8() {
@@ -3399,12 +4176,15 @@ mod conversation_tests {
         page.finish(
             ticket,
             Ok(Outcome::Captured(Ok(Attachment::Viewport {
-                viewport: format!("new\r\n\u{202e}{}", "雪".repeat(6000)),
+                viewport: format!(
+                    "new\r\n\u{202e}{}",
+                    "雪".repeat(openrouter::HARD_INPUT / 3 + 1)
+                ),
             }))),
         );
         assert!(page.draft_text().starts_with("new\r\\u{202e}雪"));
-        assert!(page.draft_text().len() <= openrouter::MAX_INPUT);
-        assert!(page.status.as_ref().unwrap().contains("16 KiB"));
+        assert!(page.draft_text().len() <= openrouter::HARD_INPUT);
+        assert!(page.status.as_ref().unwrap().contains("1024 KiB"));
         assert!(page.command.is_none());
         page.detach();
         assert_eq!(page.draft_text(), "the initial evidence");
@@ -3550,20 +4330,23 @@ mod model_picker_tests {
         Model {
             id: id.into(),
             name: "Fixture".into(),
+            facts: Default::default(),
         }
     }
 
     #[test]
     fn model_search_matches_abbreviated_names_and_ids_and_ignores_stale_positions() {
-        let mut picker = ModelPicker::new(vec![
+        let mut picker = ModelPicker::from_catalog(vec![
             model("alpha/base"),
             Model {
                 id: "beta/large".into(),
                 name: "Nightly Build".into(),
+                facts: Default::default(),
             },
             Model {
                 id: "beta/small".into(),
                 name: "Nightly Build".into(),
+                facts: Default::default(),
             },
         ]);
         let unfiltered = picker.ids.clone();
@@ -3581,8 +4364,8 @@ mod model_picker_tests {
 
     #[test]
     fn model_picker_preserves_manual_ids_and_ignores_choices_from_an_old_catalog() {
-        let picker = ModelPicker::new(vec![model("alpha/first"), model("beta/second")]);
-        let previous = ModelPicker::new(vec![model("older/removed")]);
+        let picker = ModelPicker::from_catalog(vec![model("alpha/first"), model("beta/second")]);
+        let previous = ModelPicker::from_catalog(vec![model("older/removed")]);
 
         assert_eq!(picker.index_of("beta/second"), Some(1));
         assert_eq!(picker.index_of("manual/model"), None);

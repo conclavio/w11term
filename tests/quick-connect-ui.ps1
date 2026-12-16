@@ -530,7 +530,7 @@ try {
     Run-Palette 'Copy SSH address'
     $null = Wait-Until 'copy uses the read-only SSH pane rather than the terminal selection or draft' {
         [IO.File]::Exists($env:W11TERM_TEST_COPY_FILE) -and
-            [IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -ceq $endpoint
+            (Read-ClipboardFixture) -ceq $endpoint
     }
     if (@((Sessions)).Count -ne 1 -or ([IO.File]::ReadAllText($recentHistory) | ConvertFrom-Json).addresses.Count) {
         throw 'Copying the SSH address started a connection or changed Quick Connect history'

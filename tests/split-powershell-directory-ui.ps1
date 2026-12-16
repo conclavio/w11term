@@ -80,7 +80,7 @@ try {
     $childPid = Confirm-Directory $child.id 'right'
     if ($childPid -eq $parentPid) { throw 'Right split reused the parent PowerShell process' }
 
-    Invoke-TabMenuAction $below -Submenu 'Panes'
+    Invoke-TabMenuAction $below -Submenu 'Panes','Current directory'
     $lower = Wait-DirectoryChild $child 4 'below'
     $null = Control @('wait-for-text','--pane',"$($lower.id)",'--timeout','45','PS ')
     $lowerPid = Confirm-Directory $lower.id 'below'

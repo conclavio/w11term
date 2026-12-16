@@ -3,6 +3,8 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
 . (Join-Path $PSScriptRoot 'support/ssh-log-follow.ps1')
+. (Join-Path $PSScriptRoot 'support/log-snapshot.ps1')
+. (Join-Path $PSScriptRoot 'support/profile-controls.ps1')
 Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
 $env:W11TERM_EXPORT_SMOKE_DIR = $State
 
@@ -50,13 +52,37 @@ function Test-DisplayedBundle([string]$Expected) {
 }
 
 function Click-OomControl([string]$Name) {
-    $scroll = @{ scroll = $null }
-    Invoke-Button (Wait-Until "enabled '$Name'" {
-        $item = Find-Element $Name $button
-        if (!$item -or !$item.Current.IsEnabled) { return }
-        if ($item.Current.IsOffscreen) { Move-NativeControlIntoView $item $scroll }
-        else { $item }
-    })
+    $null = Wait-ProfileControl $Name $button -Invoke
+}
+
+function Wait-VictimRows([string]$Rows, [int]$Index = 0, [int]$Line = 0) {
+    Wait-Until "snapshot match $Index with original rows $Rows and filter 891" {
+        try {
+            $field = Find-ReaderItem 'Filter log snapshot'
+            if (!$field -or $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -cne '891') { return }
+            $visible = Read-DisplayedHealthLog $readerWindow
+            # Each page replaces the scroll viewport and its text provider.
+            if (!$visible) { return }
+            $numbers = [regex]::Matches([string]$visible, '(\d+)\s+kernel:') | ForEach-Object { $_.Groups[1].Value }
+            if (($numbers -join ',') -cne $Rows -or $visible -notlike '*pid=891*' -or
+                $visible -notlike '*Killed process 891*') { return }
+            if ($Index -eq 0) {
+                if ((Find-ReaderItem 'Show match context').Current.IsEnabled -and !(Find-ReaderItem 'Back to matches')) {
+                    return $visible
+                }
+                return
+            }
+            $prev = Find-ReaderItem 'Previous match'
+            $next = Find-ReaderItem 'Next match'
+            if ($prev -and $next -and $prev.Current.IsEnabled -eq ($Index -gt 1) -and
+                $next.Current.IsEnabled -eq ($Index -lt 2) -and (Find-ReaderItem 'Back to matches').Current.IsEnabled -and
+                !(Find-ReaderItem 'Show match context') -and (Find-ReaderItem "Match $Index of 2${dot}Line $Line")) {
+                return $visible
+            }
+        } catch {
+            if (!(Test-RetiredNativeProvider $_)) { throw }
+        }
+    }
 }
 
 function Save-OomEvidence([string]$Name) {
@@ -121,15 +147,57 @@ try {
             (Read-DisplayedHealthLog $window) -like '*Out of memory: Killed process 891*'
     }
     Click-OomControl 'Pop out log snapshot'
-    $reader = Wait-Until 'a separate kernel journal window with the same evidence' {
-        $byProcess = [System.Windows.Automation.PropertyCondition]::new(
-            [System.Windows.Automation.AutomationElement]::ProcessIdProperty, $app.Id)
-        $windows = [System.Windows.Automation.AutomationElement]::RootElement.FindAll(
-            [System.Windows.Automation.TreeScope]::Children, $byProcess)
-        foreach ($view in $windows) {
-            if ($view.Current.Name -like 'w11term *Kernel journal*Snapshot' -and
-                (Read-DisplayedHealthLog ([IntPtr]$view.Current.NativeWindowHandle)) -like '*Killed process 891*') { return $view }
-        }
+    $reader = Wait-LogSnapshot 'Kernel journal' 'Killed process 891'
+    Assert-ReaderContrast $reader
+    $readerWindow = [IntPtr]$reader.Current.NativeWindowHandle
+    # The oom-kill metadata and the victim log are lines 4 and 5. Each
+    # context view starts two original lines before the selected match.
+    Set-ReaderFilter '891'
+    $victims = Wait-VictimRows '4,5'
+    Invoke-Button (Find-ReaderItem 'Show match context')
+    $firstContext = Wait-VictimRows '2,3,4,5' 1 4
+    Invoke-Button (Find-ReaderItem 'Next match')
+    $null = Wait-VictimRows '3,4,5' 2 5
+    Invoke-Button (Find-ReaderItem 'Previous match')
+    if ((Wait-VictimRows '2,3,4,5' 1 4) -cne $firstContext) { throw 'Previous match lost the first context' }
+    Invoke-Button (Find-ReaderItem 'Back to matches')
+    if ((Wait-VictimRows '4,5') -cne $victims) { throw 'Back to matches changed the filtered log' }
+    Set-ReaderFilter 'Killed process 891'
+    $null = Wait-Until 'snapshot shows only the matching victim' {
+        $visible = Read-DisplayedHealthLog $readerWindow
+        $visible -like '*Killed process 891*' -and $visible -notlike '*memory: usage 49152kB*'
+    }
+    Set-ReaderFilter 'no-such-fixture-line'
+    $null = Wait-Until 'snapshot displays an explicit empty result' {
+        (Find-ReaderItem 'No matching lines') -and !(Read-DisplayedHealthLog $readerWindow)
+    }
+    Set-ReaderFilter ''
+    $null = Wait-Until 'clearing the snapshot filter restores the retained log' {
+        $visible = Read-DisplayedHealthLog $readerWindow
+        $visible -like '*memory: usage 49152kB*' -and $visible -like '*Killed process 891*' -and
+            !(Find-ReaderItem 'No matching lines')
+    }
+    $toggle = [System.Windows.Automation.TogglePattern]::Pattern
+    (Find-ReaderItem 'Regex').GetCurrentPattern($toggle).Toggle()
+    Set-ReaderFilter 'killed process 89[1]'
+    $null = Wait-Until 'regex search ignores case by default' {
+        (Read-DisplayedHealthLog $readerWindow) -like '*Killed process 891*'
+    }
+    (Find-ReaderItem 'Match case').GetCurrentPattern($toggle).Toggle()
+    $null = Wait-Until 'case-sensitive regex excludes the capital K' { Find-ReaderItem 'No matching lines' }
+    (Find-ReaderItem 'Log line number or timestamp').GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('5')
+    Invoke-Button (Wait-Until 'the reader accepts a line number' {
+        $go = Find-ReaderItem 'Go to line'
+        if ($go.Current.IsEnabled) { $go }
+    })
+    $null = Wait-Until 'line jump clears the filter and shows the requested original line' {
+        $visible = Read-DisplayedHealthLog $readerWindow
+        $visible -like '*Killed process 891*' -and $visible -notlike '*memory: usage 49152kB*' -and
+            (Find-ReaderItem 'First page').Current.IsEnabled
+    }
+    Invoke-Button (Find-ReaderItem 'First page')
+    $null = Wait-Until 'First page returns to the beginning' {
+        (Read-DisplayedHealthLog $readerWindow) -like '*memory: usage 49152kB*'
     }
     $reader.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
     $liveBundle = Save-OomEvidence 'live incident.w11oom'

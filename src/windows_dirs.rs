@@ -10,8 +10,9 @@ use windows::{
     Wdk::{
         Foundation::OBJECT_ATTRIBUTES,
         Storage::FileSystem::{
-            FILE_DIRECTORY_INFORMATION, FILE_NAMES_INFORMATION, FileDirectoryInformation,
-            FileNamesInformation, NtCreateFile, NtQueryDirectoryFile,
+            FILE_DIRECTORY_INFORMATION, FILE_MODE_INFORMATION, FILE_NAMES_INFORMATION,
+            FILE_SYNCHRONOUS_IO_NONALERT, FileDirectoryInformation, FileModeInformation,
+            FileNamesInformation, NtCreateFile, NtQueryDirectoryFile, NtQueryInformationFile,
         },
     },
     Win32::{
@@ -92,6 +93,32 @@ pub(crate) fn open_relative(
     Ok(unsafe { File::from_raw_handle(opened.0) })
 }
 
+// FileModeInformation queries the open file object's mode synchronously. Check
+// once before lending stack storage to native I/O. A Rust File can also wrap
+// an overlapped handle, where NtQueryDirectoryFile can return STATUS_PENDING.
+pub(crate) fn require_synchronous_io(file: &File) -> Result<()> {
+    let mut ios = IO_STATUS_BLOCK::default();
+    let mut mode = FILE_MODE_INFORMATION::default();
+    let status = unsafe {
+        NtQueryInformationFile(
+            HANDLE(file.as_raw_handle()),
+            &mut ios,
+            (&raw mut mode).cast(),
+            size_of::<FILE_MODE_INFORMATION>() as u32,
+            FileModeInformation,
+        )
+    };
+    if status != STATUS_SUCCESS {
+        return Err(
+            io::Error::from_raw_os_error(unsafe { RtlNtStatusToDosError(status) } as i32).into(),
+        );
+    }
+    if mode.Mode & FILE_SYNCHRONOUS_IO_NONALERT.0 == 0 {
+        bail!("Expected a synchronous non-alertable Windows handle");
+    }
+    Ok(())
+}
+
 pub(crate) fn names(dir: &File, mut visit: impl FnMut(&[u16]) -> Result<()>) -> Result<()> {
     #[repr(C, align(8))]
     struct Record {
@@ -103,6 +130,7 @@ pub(crate) fn names(dir: &File, mut visit: impl FnMut(&[u16]) -> Result<()>) -> 
     const {
         assert!(offset_of!(Record, name) == offset_of!(FILE_NAMES_INFORMATION, FileName));
     }
+    require_synchronous_io(dir)?;
     let mut record = Record {
         next: 0,
         index: 0,
@@ -201,6 +229,7 @@ pub(crate) fn entries(
                 == offset_of!(FILE_DIRECTORY_INFORMATION, FileNameLength)
         );
     }
+    require_synchronous_io(dir)?;
     let mut record = Record {
         header: RecordHeader::default(),
         name: [0; 256],
@@ -258,10 +287,44 @@ pub(crate) fn entries(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Read;
-    use windows::Wdk::Storage::FileSystem::{
-        FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_SYNCHRONOUS_IO_NONALERT,
-    };
+    use std::{io::Read, os::windows::fs::OpenOptionsExt};
+    use windows::Wdk::Storage::FileSystem::{FILE_NON_DIRECTORY_FILE, FILE_OPEN};
+
+    #[test]
+    fn enumeration_requires_synchronous_directory_handles() -> Result<()> {
+        let fixture = tempfile::tempdir()?;
+        std::fs::write(fixture.path().join("sample"), b"entry")?;
+        for overlapped in [false, true] {
+            let mut flags = FILE_FLAG_BACKUP_SEMANTICS;
+            if overlapped {
+                flags |= FILE_FLAG_OVERLAPPED;
+            }
+            let dir = File::options()
+                .read(true)
+                .custom_flags(flags.0)
+                .open(fixture.path())?;
+            let mut seen = Vec::new();
+            let by_name = names(&dir, |name| {
+                seen.push(String::from_utf16(name)?);
+                Ok(())
+            });
+            let by_entry = entries(&dir, |entry| {
+                seen.push(String::from_utf16(entry.name)?);
+                Ok(())
+            });
+            if overlapped {
+                for result in [by_name, by_entry] {
+                    assert!(result.unwrap_err().to_string().contains("synchronous"));
+                }
+                assert!(seen.is_empty());
+            } else {
+                by_name?;
+                by_entry?;
+                assert_eq!(seen, ["sample", "sample"]);
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn windows_timestamps_fit_the_sftp_v3_range() {

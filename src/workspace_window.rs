@@ -15,7 +15,10 @@ use std::{
 use w11term::{
     control,
     options::{Options, Source},
-    workspace::{Workspace, WorkspaceEntry, WorkspaceIdentity, WorkspaceLaunch, WorkspaceStore},
+    workspace::{
+        Workspace, WorkspaceEntry, WorkspaceIdentity, WorkspaceLaunch, WorkspaceSelection,
+        WorkspaceStore,
+    },
 };
 use windows::{
     Win32::{
@@ -26,7 +29,7 @@ use windows::{
 };
 
 pub struct Opening {
-    pub key: String,
+    pub key: Option<String>,
     pub layout: WorkspaceLaunch,
     registration_lock: RefCell<Option<File>>,
 }
@@ -53,7 +56,7 @@ impl Opening {
         );
         let layout = WorkspaceLaunch::resolve(entry.layout, profiles)?;
         Ok(Rc::new(Self {
-            key,
+            key: Some(key),
             layout,
             registration_lock: RefCell::new(Some(lock)),
         }))
@@ -101,6 +104,14 @@ pub fn prepare(mut options: Options) -> Result<Option<Launch>> {
 }
 
 fn prepare_workspace(options: &Options) -> Result<Option<Rc<Opening>>> {
+    if !options.workspace_selection.is_full() {
+        let name = options
+            .workspace
+            .as_deref()
+            .context("Missing workspace name")?;
+        return prepare_selected_copy(name, &options.profiles_path, options.workspace_selection)
+            .map(Some);
+    }
     let store = WorkspaceStore::open()?;
     let target = options
         .workspace_shortcut
@@ -143,6 +154,23 @@ fn prepare_workspace(options: &Options) -> Result<Option<Rc<Opening>>> {
     }
     let opening = Opening::load(&store, &name, &options.profiles_path, &identity, key, lock)?;
     Ok(Some(opening))
+}
+
+pub fn prepare_selected_copy(
+    name: &str,
+    profiles: &Path,
+    selection: WorkspaceSelection,
+) -> Result<Rc<Opening>> {
+    if selection.is_full() {
+        return prepare_copy(name, profiles);
+    }
+    // Switch workspace must find a complete restore, never a partial copy.
+    let layout = selection.resolve(WorkspaceStore::open()?.entry(name)?.layout, profiles)?;
+    Ok(Rc::new(Opening {
+        key: None,
+        layout,
+        registration_lock: RefCell::new(None),
+    }))
 }
 
 pub fn prepare_copy(name: &str, profiles: &Path) -> Result<Rc<Opening>> {

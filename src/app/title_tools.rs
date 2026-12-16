@@ -29,8 +29,8 @@ pub(super) const TOOLBAR_MODES: [(ToolbarMode, &str); 3] = [
 ];
 const DRAG_RESERVE: f64 = 28.0;
 const TAB_ACTIONS_WIDTH: f64 = 2.0 * BUTTON_WIDTH;
-const FULL_TOOLS_WIDTH: f64 = 4.0 * (BUTTON_WIDTH + GAP) + INBOX_WIDTH;
-const COMPACT_TOOLS_WIDTH: f64 = BUTTON_WIDTH + GAP + INBOX_WIDTH;
+const FULL_TOOLS_WIDTH: f64 = 5.0 * (BUTTON_WIDTH + GAP) + INBOX_WIDTH;
+const COMPACT_TOOLS_WIDTH: f64 = 2.0 * (BUTTON_WIDTH + GAP) + INBOX_WIDTH;
 const TAB_CHROME_RESERVE: f64 = 390.0;
 const MIN_TAB_STRIP_WIDTH: f64 = 140.0;
 
@@ -52,6 +52,10 @@ pub(super) struct Layout {
 }
 
 impl Layout {
+    pub(super) fn has_pane_tools(&self) -> bool {
+        self.tools != Tools::Hidden
+    }
+
     pub(super) fn caption_width(&self, tabs: usize, pinned: bool) -> u32 {
         // WinUI's equal-width tabs scroll at their minimum width. Leave room
         // for padding and the close button, all in device-independent pixels.
@@ -186,7 +190,7 @@ impl TerminalApp {
         )
     }
 
-    fn pane_layout_items(&self, arrangement: &PaneArrangement) -> Vec<MenuItem> {
+    pub(super) fn pane_layout_items(&self, arrangement: &PaneArrangement) -> Vec<MenuItem> {
         let mut items = Vec::from(self.split_items());
         items.push(self.pane_text_size_menu());
         if self.active_layout_is_split() {
@@ -195,7 +199,101 @@ impl TerminalApp {
             items.extend(self.split_arrangement_items(arrangement));
         }
         items.extend([MenuItem::separator("pane-name"), self.rename_pane_item()]);
+        if let Some(AppTab {
+            page: Page::Terminal(live),
+            ..
+        }) = self.tabs.active()
+        {
+            items.push(MenuItem::separator("pane-export"));
+            items.push(command_menu_item(
+                "save-scrollback",
+                text_export::SCROLLBACK_LABEL,
+                self.export.pending.is_none(),
+            ));
+            let can_capture =
+                self.export.pending.is_none() && !live.browsing_sessions() && !live.device_busy;
+            items.push(command_menu_item(
+                "copy-visible-text",
+                text_export::COPY_VIEWPORT_LABEL,
+                can_capture,
+            ));
+            items.push(match live.session.frames.load().copy_output_unavailable() {
+                Some(why) => MenuItem::disabled(
+                    "copy-last-output",
+                    format!("Copy last command output ({why})"),
+                ),
+                None => MenuItem::item("copy-last-output", "Copy last command output"),
+            });
+            items.push(command_menu_item(
+                "copy-pane-image",
+                text_export::COPY_PANE_IMAGE_LABEL,
+                can_capture,
+            ));
+            items.push(command_menu_item(
+                "save-pane-image",
+                text_export::SAVE_PANE_IMAGE_LABEL,
+                can_capture,
+            ));
+            let clear = KeyAction::ClearScrollback.binding();
+            items.push(self.binding_menu_enabled(
+                clear.id,
+                clear.label,
+                clear.action,
+                live.can_clear_scrollback,
+            ));
+        }
         items
+    }
+
+    /// Resolve again on activation. Cached title bars must never keep an
+    /// action bound to an earlier pane, connection or diagnostic visit.
+    pub(super) fn toolbar_back(&self) -> Option<Message> {
+        if self.picker.is_some() || self.switcher.is_some() || !self.can_open_window_dialog() {
+            return None;
+        }
+        match self.active_drawer() {
+            Some(ActiveDrawer::PacketCapture) => {
+                return Some(self.packet_capture.back_message(self.health_capture_back()));
+            }
+            Some(ActiveDrawer::FlameGraph) => {
+                let parent = self
+                    .health_capture_back()
+                    .or_else(|| self.triage_profile_back());
+                return Some(self.flame_graph.back_message(parent));
+            }
+            Some(ActiveDrawer::Triage) => {
+                if let Some(draft) = &self.triage.trace.draft {
+                    return draft.back_message();
+                }
+                return Some(self.triage.back_message());
+            }
+            Some(ActiveDrawer::Diagnostics) => {
+                return Some(Message::Diagnostics(diagnostics::Action::Close));
+            }
+            Some(ActiveDrawer::CommandReference) => return self.command_reference.back_message(),
+            Some(ActiveDrawer::Health) => return self.health_back_message(),
+            Some(ActiveDrawer::Files) | None => {}
+        }
+        let tab = self.tabs.active_id()?;
+        match &self.tabs.get(tab)?.page {
+            Page::Attention(page) => page.back_message(),
+            Page::SyscallTrace(page) => page.back_message(
+                tab,
+                self.health_capture_back()
+                    .or_else(|| self.triage_trace_back(tab)),
+            ),
+            Page::CommandHistory(page) => {
+                page.back_message(|pane| self.tab_for_pane(pane).is_some())
+            }
+            Page::OpenRouter(page) => page
+                .back_source()
+                .filter(|&source| self.tabs.get(source).is_some())
+                .map(|_| Message::OpenRouter(openrouter_assistance::Action::BackToSource(tab))),
+            Page::Terminal(live) if live.files.open => {
+                live.files.back_message(live.session.pane_id)
+            }
+            _ => None,
+        }
     }
 
     pub(super) fn title_tools(
@@ -213,7 +311,13 @@ impl TerminalApp {
             _ => None,
         });
         let ssh = live.filter(|live| matches!(live.source, Source::Ssh(_)));
-        let files_visible = !self.command_reference.open && ssh.is_some_and(|live| live.files.open);
+        let files_visible = self.active_drawer() == Some(ActiveDrawer::Files);
+        let back = button("Go back in active view")
+            .automation_id("w11term-title-back")
+            .is_enabled(self.toolbar_back().is_some())
+            .on_click(context.callback(|_| Message::Shortcut(Shortcut::NavigateBack)))
+            .content(FontIcon::new().glyph("\u{e72b}"))
+            .tooltip_with(below("Back"));
         let tools = StackPanel::new()
             .orientation(Orientation::Horizontal)
             .horizontal_alignment(HorizontalAlignment::Right)
@@ -254,6 +358,7 @@ impl TerminalApp {
                     menu_action,
                 ));
             return tools.keyed_children([
+                KeyedView::new("back", back),
                 KeyedView::new("compact", compact),
                 KeyedView::new("inbox", self.inbox_button(context)),
             ]);
@@ -310,6 +415,7 @@ impl TerminalApp {
             .tooltip_with(below(shortcut_hint(palette_binding)));
 
         tools.keyed_children([
+            KeyedView::new("back", back),
             KeyedView::new("files", files),
             KeyedView::new("panes", panes),
             KeyedView::new("find", find),
@@ -380,6 +486,22 @@ mod tests {
                     assert!(layout.content_width + TAB_ACTIONS_WIDTH + CAPTION_RESERVE <= width);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn back_arrow_fits_both_toolbars_at_150_percent() {
+        let width = 1680.0 / 1.5;
+        for (tabs, tools, buttons) in [(4, Tools::Full, 5), (8, Tools::Compact, 2)] {
+            let layout = Layout::new(width, tabs, TabWidth::Standard, ToolbarMode::Automatic);
+            assert_eq!(layout.tools, tools);
+            let occupied = layout.content_width
+                + CAPTION_RESERVE
+                + TAB_ACTIONS_WIDTH
+                + f64::from(buttons) * (BUTTON_WIDTH + GAP)
+                + INBOX_WIDTH;
+            assert_eq!(occupied, width);
+            assert!(layout.tab_width + DRAG_RESERVE <= layout.content_width);
         }
     }
 

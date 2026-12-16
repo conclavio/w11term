@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use w11term::events::CommandLink;
 
 mod comparison;
+mod resize;
 pub(super) use comparison::Comparison;
 
 #[derive(Clone)]
@@ -13,14 +14,17 @@ pub(super) struct Source {
     // Zero is the initial command. Positive numbers label follow-up results.
     ordinal: u32,
     offsets: Arc<BTreeMap<usize, usize>>,
+    // Original search hit for rebuilding an untouched command preview only.
+    focus: Option<usize>,
 }
 
 impl Source {
-    pub(super) fn new(id: u64, offsets: BTreeMap<usize, usize>) -> Self {
+    pub(super) fn new(id: u64, offsets: BTreeMap<usize, usize>, focus: Option<usize>) -> Self {
         Self {
             id,
             ordinal: 0,
             offsets: Arc::new(offsets),
+            focus,
         }
     }
 
@@ -31,13 +35,14 @@ impl Source {
             .replacen("Completed command", &format!("Result {ordinal}"), 1);
         Self {
             ordinal,
-            ..Self::new(id, std::mem::take(&mut excerpt.offsets))
+            ..Self::new(id, std::mem::take(&mut excerpt.offsets), excerpt.focus)
         }
     }
 
     // Intersect the original offsets with the approved body once, when the
     // response arrives. Edits to a draft must never activate new links.
     fn retain_reviewed(&mut self, evidence: &str) {
+        self.focus = None;
         let label = format!("Result {} · ", self.ordinal);
         let mut labeled = self.ordinal == 0;
         let mut body = false;
@@ -128,6 +133,9 @@ impl PageState {
             if let Some(source) = &mut self.cpu_source {
                 source.retain_reviewed(&self.evidence);
             }
+            if let Some(source) = &mut self.memory_source {
+                source.retain_reviewed(&self.evidence);
+            }
             if let Some(source) = &mut self.interval_source {
                 source.retain_reviewed(&self.evidence);
             }
@@ -147,6 +155,9 @@ impl PageState {
                 source.retain_reviewed(&self.evidence);
             }
             if let Some(source) = &mut self.syscall_source {
+                source.retain_reviewed(&self.evidence);
+            }
+            if let Some(source) = &mut self.timing_source {
                 source.retain_reviewed(&self.evidence);
             }
             if let Some(source) = &mut self.output_source {
@@ -184,6 +195,7 @@ impl PageState {
             (CapturedOutput::Syscall(source), Attachment::SyscallPair { syscall_pair }) => {
                 source.retain_reviewed(syscall_pair);
             }
+            (CapturedOutput::MemorySample(_), Attachment::MemorySample { .. }) => {}
             (CapturedOutput::Interval(source), Attachment::HealthInterval { health_interval }) => {
                 source.retain_reviewed(health_interval)
             }
@@ -209,6 +221,7 @@ impl PageState {
             .filter_map(|turn| match turn.output.as_ref()? {
                 CapturedOutput::Command(source) => Some(source),
                 CapturedOutput::Interval(_)
+                | CapturedOutput::MemorySample(_)
                 | CapturedOutput::Syscall(_)
                 | CapturedOutput::LogChange(_)
                 | CapturedOutput::CpuChange(_)
@@ -401,7 +414,11 @@ mod tests {
     fn links_only_exist_for_supplied_rows_left_in_the_reviewed_body() {
         let mut page = PageState::default();
         page.task = Some(Task::CommandOutput);
-        page.output_source = Some(Source::new(40, BTreeMap::from([(2, 30), (4, 51), (5, 88)])));
+        page.output_source = Some(Source::new(
+            40,
+            BTreeMap::from([(2, 30), (4, 51), (5, 88)]),
+            None,
+        ));
         page.evidence =
             "Command line (quoted)\r2: shell\rCaptured output\r3: extra\r4: [redacted]\r5: ok"
                 .into();
@@ -432,6 +449,7 @@ mod tests {
         let mut excerpt = command_history::Excerpt {
             text: "Completed command · exit 0\nCaptured output\n1: ok\n2: [redacted]".into(),
             offsets: BTreeMap::from([(1, 0), (2, 3)]),
+            focus: None,
         };
         page.staged_output = Some(CapturedOutput::Command(Source::result(
             id,
@@ -445,6 +463,72 @@ mod tests {
         page.cited_rows(text)
             .map(|(s, n, offset)| (s.id, n, offset))
             .collect()
+    }
+
+    #[test]
+    fn resizing_attached_results_preserves_the_search_hit_and_updates_reviewed_citations() {
+        let mut page = PageState::default();
+        page.task = Some(Task::Viewport);
+        finish(&mut page);
+        let start = "early\n".repeat(2200);
+        let hit = start.len();
+        let entry = wezterm_term::CompletedCommand {
+            id: 8,
+            start_token: None,
+            finished_at: std::time::Instant::now(),
+            timing: Default::default(),
+            command: Some("check --path 雪".into()),
+            reported_directory: None,
+            output: Ok(format!("{start}needle\n{}end", "later\n".repeat(2200))),
+            exit_code: Some(7),
+        };
+        let excerpt = command_history::analysis_excerpt(&entry, Some(hit..hit + 6));
+        assert!(page.attach_output(&entry, excerpt));
+        assert!(page.change_command(page.sequence, true));
+        page.change_input_limit(openrouter::InputLimit::CHOICES[0]);
+        page.fit_command_output(Some(&entry));
+        assert!(
+            page.draft_text()
+                .starts_with("Command line (quoted)\rcheck --path 雪\rResult 1 · exit 7")
+        );
+        assert!(page.draft_text().len() <= page.input_limit.bytes());
+        assert!(page.draft_text().contains("2201: needle"));
+        assert!(!page.draft_text().contains("1: early\r2: early"));
+        assert!(page.draft_text().ends_with("4402: end"));
+        page.change_input_limit(openrouter::InputLimit::default());
+        page.fit_command_output(Some(&entry));
+        assert!(page.draft_text().contains("\r1: early\r2: early"));
+        finish(&mut page);
+        assert_eq!(
+            linked(&page, "[result:1:1] [result:1:2201]"),
+            [(8, 1, 0), (8, 2201, hit)]
+        );
+    }
+
+    #[test]
+    fn unavailable_or_different_captures_cannot_replace_a_draft_and_edits_freeze_it() {
+        let mut page = PageState::default();
+        page.task = Some(Task::CommandOutput);
+        page.output_source = Some(Source::new(17, BTreeMap::new(), Some(0)));
+        page.evidence = "keep this".into();
+        let mut entry = wezterm_term::CompletedCommand {
+            id: 18,
+            start_token: None,
+            finished_at: std::time::Instant::now(),
+            timing: Default::default(),
+            command: None,
+            reported_directory: None,
+            output: Ok("private".into()),
+            exit_code: Some(0),
+        };
+        page.fit_command_output(None);
+        page.fit_command_output(Some(&entry));
+        assert_eq!(page.evidence, "keep this");
+        page.freeze_command_preview();
+        entry.id = 17;
+        page.fit_command_output(Some(&entry));
+        assert_eq!(page.evidence, "keep this");
+        assert_eq!(page.sequence, 0);
     }
 
     #[test]

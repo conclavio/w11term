@@ -18,6 +18,7 @@ if ($focusShortcut) {
 }
 $below = 'Split below in current directory'
 $button = [System.Windows.Automation.ControlType]::Button
+$scenarioFailure = $null
 
 function Send-To([int]$Pane, [string]$Text, [string]$Reply) {
     $null = Control @('send-text','--pane',"$Pane",'--no-paste',$Text)
@@ -59,7 +60,7 @@ try {
     if (@((Control @('list')).sessions).Count -ne 1) { throw 'Directory reports unexpectedly created a session' }
     Check-DirectoryActions $true $right
     if ($destination -eq 'below') {
-        Invoke-TabMenuAction 'Copy current directory' -Submenu 'Panes'
+        Invoke-TabMenuAction 'Copy current directory' -Submenu 'Panes','Current directory'
     } else {
         Run-Palette 'Copy current directory'
     }
@@ -74,7 +75,7 @@ try {
         Run-Palette $right
     } else {
         $command = if ($destination -eq 'tab') { 'New tab in current directory' } else { $below }
-        Invoke-TabMenuAction $command -Submenu 'Panes'
+        Invoke-TabMenuAction $command -Submenu 'Panes','Current directory'
     }
     $child = (Wait-DirectoryChild $original 2 $destination).id
     if ($focusShortcut -and !(Find-Element 'Exit focus mode' $button -Visible)) {
@@ -89,6 +90,14 @@ try {
     $childScreen = (Control @('get-text','--pane',"$child")).text
     if ($originalScreen.Contains('child-live') -or $originalScreen.Contains('workspace-command-started') -or
         $childScreen.Contains('parent-live') -or $childScreen.Contains('current-reported')) { throw 'The two SSH channels mixed output or input' }
+} catch {
+    $scenarioFailure = $_
+    throw
 } finally {
-    Close-FixtureApp $app
+    try { Close-FixtureApp $app } catch {
+        if ($scenarioFailure) {
+            throw "$scenarioFailure at $($scenarioFailure.ScriptStackTrace)`nGUI cleanup also failed: $_"
+        }
+        throw
+    }
 }

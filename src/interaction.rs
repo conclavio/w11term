@@ -131,7 +131,7 @@ impl Default for Interaction {
             tab_numbers: TabNumbers::default(),
             tab_sidebar: false,
             hide_top_tabs_with_sidebar: false,
-            restore_window_on_tab_switch: true,
+            restore_window_on_tab_switch: false,
             toolbar_mode: ToolbarMode::default(),
             application_tab_titles: false,
             scroll_to_zoom: true,

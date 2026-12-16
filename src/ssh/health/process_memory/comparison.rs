@@ -2,6 +2,7 @@ use super::{CgroupMemory, PROPORTIONAL, RESIDENT, measured, report::Report};
 use anyhow::{Context, Result};
 use std::{collections::BTreeMap, path::Path};
 
+mod analysis;
 mod archive;
 pub mod budget;
 mod export;
@@ -32,6 +33,27 @@ impl Comparison {
                 Report::open(after).context("Opening After process memory report")?,
             ],
         }))
+    }
+
+    /// Compare two measured slots in the user's chosen order. Scheduled
+    /// positions stay meaningful when a recording contains gaps.
+    pub fn from_recording(
+        history: &super::history::History,
+        [before, after]: [usize; 2],
+    ) -> Option<Self> {
+        if before == after {
+            return None;
+        }
+        let reading = |index: usize| history.buckets().get(index)?.clone();
+        let reports = [reading(before)?, reading(after)?];
+        let names = [before, after].map(|index| {
+            format!(
+                "Sample {} · +{} s",
+                index + 1,
+                index as u64 * crate::ssh::health::HISTORY_INTERVAL.as_secs(),
+            )
+        });
+        Some(Self::new(Archive { names, reports }))
     }
 
     pub fn open_archive(path: &Path) -> Result<Self> {
@@ -267,6 +289,97 @@ mod tests {
             names: ["before.json".into(), "after.json".into()],
             reports,
         })
+    }
+
+    #[test]
+    fn review_keeps_direction_omissions_and_scope_without_names_or_paths() -> Result<()> {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        let path = STANDARD.encode(b"/private.slice/tenant.service");
+        let fixed = format!(
+            "VmSwap\t0\ncgroup.path\t{path}\ncgroup.memory.max\tmax\n\
+            cgroup.parent\t1\ncgroup.parent.memory.current\t999\ncgroup.parent.memory.max\t1000\n\
+            cgroup.parents\tpartial"
+        );
+        let mut before = sample("private-host", 11, &format!("VmRSS\t20\nPss\t0\n{fixed}"))?;
+        before.stale = true;
+        let mut after = sample("other-host", 22, &format!("VmRSS\t30\n{fixed}"))?;
+        after.sampled_at += chrono::Duration::seconds(15);
+        let mut pair = comparison([before, after]);
+        let all = pair.analysis(false);
+        for visible in [
+            "Different endpoint",
+            "Before is stale",
+            "After minus Before = 15000 ms",
+            "VmRSS = 20480 B → 30720 B (+10240 B)",
+            "Pss = 0 B → unknown",
+            "path = G1 → G2",
+            "G3 1 B below threshold",
+            "G4 1 B below threshold",
+            "memory.current = G3 999 B → G4 999 B",
+            "VmSwap = 0 B → 0 B",
+        ] {
+            assert!(all.contains(visible), "{visible} missing from {all}");
+        }
+        for hidden in [
+            "private-host",
+            "private.slice",
+            "tenant.service",
+            "other-host",
+            &path,
+            "before.json",
+            "2026-12-02",
+        ] {
+            assert!(!all.contains(hidden), "exposed {hidden}");
+        }
+        pair.swap();
+        let changed = pair.analysis(true);
+        assert!(changed.contains("VmRSS = 30720 B → 20480 B (-10240 B)"));
+        assert!(changed.contains("Pss = unknown → 0 B"));
+        assert!(changed.contains("After is stale"));
+        assert!(changed.contains("After minus Before = -15000 ms"));
+        assert!(!changed.contains("VmSwap"));
+        Ok(())
+    }
+
+    #[test]
+    fn review_caps_deep_ancestor_lists_without_splitting_a_row_or_losing_local_events() -> Result<()>
+    {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        use std::fmt::Write;
+        let fields = |prefix: &str| {
+            let path = STANDARD.encode(format!("/private-{prefix}").repeat(33));
+            let mut fields = format!("VmRSS\t2\ncgroup.path\t{path}\ncgroup.event.oom_kill\t1");
+            for depth in 1..=32 {
+                write!(fields, "\ncgroup.parent\t{depth}").unwrap();
+                for metric in [
+                    "memory.current",
+                    "memory.peak",
+                    "memory.high",
+                    "memory.max",
+                    "memory.swap.current",
+                    "memory.swap.max",
+                ] {
+                    write!(fields, "\ncgroup.parent.{metric}\t{}", u64::MAX).unwrap();
+                }
+            }
+            fields.push_str("\ncgroup.parents\tpartial");
+            fields
+        };
+        let pair = comparison([
+            sample("host", 1, &fields("x"))?,
+            sample("host", 1, &fields("y"))?,
+        ]);
+        let text = pair.analysis(false);
+        assert!(text.len() <= crate::openrouter::MAX_INPUT);
+        assert!(text.contains("oom_kill = 1 → 1"));
+        assert!(!text.ends_with("additional rows omitted for length."));
+        let small = pair.analysis_with_limit(false, 16 * 1024);
+        assert!(small.len() <= 16 * 1024);
+        assert!(small.contains("oom_kill = 1 → 1"));
+        assert!(small.ends_with("additional rows omitted for length."));
+        assert!(text.starts_with(small.rsplit_once('\n').unwrap().0));
+        assert!(!text.contains("private-"));
+        Ok(())
     }
 
     #[test]

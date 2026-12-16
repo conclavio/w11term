@@ -94,7 +94,8 @@ pub(super) fn earlier_menu(
 }
 
 pub(super) struct Panel {
-    request: Arc<()>,
+    pub(super) request: Arc<()>,
+    back_to_search: bool,
     reference: OutputCapture,
     selected: OutputCapture,
     before: String,
@@ -103,6 +104,25 @@ pub(super) struct Panel {
 }
 
 impl TerminalApp {
+    // The analysis tab must never substitute a newer comparison in this tab.
+    pub(in crate::app) fn history_difference(
+        &self,
+        page: TabId,
+        request: &Arc<()>,
+    ) -> Option<(&text_diff::Difference, [OutputCapture; 2])> {
+        let Page::CommandHistory(history) = &self.tabs.get(page)?.page else {
+            return None;
+        };
+        let panel = history.comparison.as_ref()?;
+        if !Arc::ptr_eq(&panel.request, request) {
+            return None;
+        }
+        Some((
+            panel.result.as_ref()?.as_ref().ok()?,
+            [panel.reference, panel.selected],
+        ))
+    }
+
     pub(in crate::app) fn capture_output(
         &self,
         capture: OutputCapture,
@@ -187,7 +207,13 @@ impl TerminalApp {
                         id: previous.id,
                     },
                 };
-                self.start_history_comparison(page, reference, OutputCapture { pane, link }, ctx);
+                self.start_history_comparison(
+                    page,
+                    reference,
+                    OutputCapture { pane, link },
+                    history.window_search.is_some(),
+                    ctx,
+                );
             }
             Request::Show {
                 reference,
@@ -197,7 +223,13 @@ impl TerminalApp {
                 && history.comparison.is_none()
                 && self.history_reference == Some(reference) =>
             {
-                self.start_history_comparison(page, reference, capture, ctx);
+                self.start_history_comparison(
+                    page,
+                    reference,
+                    capture,
+                    history.window_search.is_some(),
+                    ctx,
+                );
             }
             Request::Back(request) => {
                 if let Some(history) = self.current_history_comparison(page, &request) {
@@ -205,36 +237,7 @@ impl TerminalApp {
                 }
             }
             Request::Review(request) => {
-                let Some(panel) = history
-                    .comparison
-                    .as_ref()
-                    .filter(|panel| Arc::ptr_eq(&panel.request, &request))
-                else {
-                    return;
-                };
-                let (Some(Ok(diff)), Some(before), Some(after)) = (
-                    panel.result.as_ref(),
-                    self.capture_output(panel.reference),
-                    self.capture_output(panel.selected),
-                ) else {
-                    return;
-                };
-                let (Ok(left), Ok(right)) = (&before.output, &after.output) else {
-                    return;
-                };
-                let text = assistance::comparison(
-                    diff,
-                    &command_status(&before),
-                    &command_status(&after),
-                    [left, right],
-                );
-                self.review_command_comparison(
-                    page,
-                    text,
-                    [panel.reference, panel.selected],
-                    [left, right],
-                    ctx,
-                );
+                self.review_command_comparison(page, request, ctx);
             }
             Request::Save(request) => self.save_history_comparison(page, &request, false, ctx),
             Request::SaveArchive(request) => {
@@ -244,11 +247,12 @@ impl TerminalApp {
         }
     }
 
-    fn start_history_comparison(
+    pub(super) fn start_history_comparison(
         &mut self,
         page: TabId,
         reference: OutputCapture,
         capture: OutputCapture,
+        back_to_search: bool,
         ctx: &ComponentContext<Self>,
     ) {
         let Some(before) = self.capture_output(reference) else {
@@ -260,6 +264,7 @@ impl TerminalApp {
         let request = Arc::new(());
         let panel = Panel {
             request: Arc::clone(&request),
+            back_to_search,
             reference,
             selected: capture,
             before: self.capture_heading(reference, &before),
@@ -269,6 +274,9 @@ impl TerminalApp {
         let Page::CommandHistory(history) = &mut self.tabs.get_mut(page).unwrap().page else {
             return;
         };
+        // A pane action can reuse a history tab currently showing the shell
+        // script. Only dismiss that review once both captures are available.
+        history.setup_review = None;
         history.comparison = Some(panel);
         let ready = move |result| {
             Message::History(Action::ComparisonReady {
@@ -506,7 +514,7 @@ impl TerminalApp {
                                 .font_size(24.0)
                                 .text_wrapping(TextWrapping::Wrap)
                                 .text("Command output differences"),
-                            if history.window_search.is_some() {
+                            if panel.back_to_search && history.window_search.is_some() {
                                 Button::new()
                                     .grid_column(1)
                                     .on_click(ctx.callback(move |_| {
@@ -517,7 +525,16 @@ impl TerminalApp {
                                     }))
                                     .content("Back to search results")
                             } else {
-                                View::empty()
+                                Button::new()
+                                    .grid_column(1)
+                                    .is_enabled(self.tab_for_pane(pane).is_some())
+                                    .on_click(ctx.callback(move |_| {
+                                        Message::History(Action::InPane(
+                                            pane,
+                                            HistoryAction::Return,
+                                        ))
+                                    }))
+                                    .content("Return to pane")
                             },
                         )),
                     TextBlock::new()

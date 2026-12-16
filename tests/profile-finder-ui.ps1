@@ -123,6 +123,12 @@ try {
         (Find-Element "Fleet 02${dot}ops@fleet-02.invalid:22    Via bastion.invalid" $button -Visible) -and
             !(Find-Element 'Next profiles' $button)
     }
+    $field.GetCurrentPattern($value).SetValue('fixture-hidden')
+    $null = Wait-Until 'hidden login text is absent from profile search' { Find-Element 'No matching profiles' }
+    $field.GetCurrentPattern($value).SetValue('fleet-04.invalid')
+    $null = Wait-Until 'a host match shows the masked login' {
+        Find-Element "Fleet 04${dot}SSH user@fleet-04.invalid:22" $button -Visible
+    }
     $field.GetCurrentPattern($value).SetValue('type:local auth:none')
     $null = Wait-Until 'local profiles cannot be matched as keyless SSH logins' {
         Find-Element 'No matching profiles'
@@ -201,7 +207,7 @@ try {
         $field -and $field.Current.HasKeyboardFocus -and
             $field.GetCurrentPattern($value).Current.Value -ceq 'fleet north' -and
             [IO.File]::Exists($env:W11TERM_TEST_COPY_FILE) -and
-            [IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -ceq "test@127.0.0.1:$port"
+            (Read-ClipboardFixture) -ceq "test@127.0.0.1:$port"
     }
     if (@((Control @('list')).sessions).Count -ne 1) { throw 'Copying an address opened a pane' }
     $catalog.profiles.'Fleet North'.port = $newPort
@@ -414,9 +420,13 @@ try {
     Run-Palette 'Settings'
     $filter = Wait-Until 'profile filter in Settings' { Find-Element 'Filter profiles' $edit -Visible }
     $filter.SetFocus()
-    $filter.GetCurrentPattern($value).SetValue('no matches here')
+    $filter.GetCurrentPattern($value).SetValue('fixture-hidden')
     $null = Wait-Until 'Settings reports no matching profiles' {
-        (Find-Element 'No profiles match this filter.') -and !(Find-Element 'Edit profile Fleet North' $button)
+        (Find-Element 'No profiles match this filter.') -and !(Find-Element 'Edit profile Fleet 04' $button)
+    }
+    $filter.GetCurrentPattern($value).SetValue('fleet-04.invalid')
+    $null = Wait-Until 'Settings shows the same masked address as the finder' {
+        (Find-Element "Fleet 04${dot}SSH user@fleet-04.invalid:22") -and (Find-Element 'Edit profile Fleet 04' $button)
     }
     $filter.GetCurrentPattern($value).SetValue('^palette pltpwsh ^local$')
     $null = Wait-Until 'Settings filters local profiles by name and kind' {

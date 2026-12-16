@@ -68,6 +68,7 @@ pub(super) enum Search {
     Tabs,
     Windows,
     Workspaces,
+    PaneLayouts,
     ClosedTabs,
     ReviewedDrafts,
     Alerts,
@@ -109,6 +110,7 @@ impl Search {
                 | Self::Tabs
                 | Self::Windows
                 | Self::Workspaces
+                | Self::PaneLayouts
                 | Self::ClosedTabs
                 | Self::ReviewedDrafts
                 | Self::Alerts
@@ -149,6 +151,7 @@ impl Search {
             Self::Tabs => "Search tabs",
             Self::Windows => "Search windows",
             Self::Workspaces => "Search workspaces",
+            Self::PaneLayouts => "Search pane layouts",
             Self::ClosedTabs => "Search closed tabs",
             Self::ReviewedDrafts => "Search unsaved drafts",
             Self::Alerts => "Search alerts",
@@ -226,6 +229,8 @@ impl Search {
             Self::Windows => "No matching windows",
             Self::Workspaces if query.trim().is_empty() => "No saved workspaces",
             Self::Workspaces => "No matching workspaces",
+            Self::PaneLayouts if query.trim().is_empty() => "No compatible pane layouts",
+            Self::PaneLayouts => "No matching pane layouts",
             Self::ClosedTabs if query.trim().is_empty() => "No recently closed tab layouts",
             Self::ClosedTabs => "No matching closed tabs",
             Self::ReviewedDrafts if query.trim().is_empty() => "No unsaved drafts in this window",
@@ -342,7 +347,14 @@ pub enum CommandId {
     SaveLiveProfile(live_profile::Kind, Option<clipboard_paste::Origin>),
     CopySshAddress(Option<clipboard_paste::Origin>),
     CopySshRoute(ssh_report::Target),
+    SshSetupStatus(command_reference::ToolPane),
+    SetupSshProfile(
+        clipboard_paste::Origin,
+        command_history::SetupAccount,
+        profile_dotfiles::account::Section,
+    ),
     QuickConnectSelection(Option<clipboard_paste::Origin>),
+    FindSelectedInHealth(clipboard_paste::Origin, health::Lookup),
     FocusPreviousPane(Option<previous_pane::Target>),
     FocusUnread(bool, Option<attention::FocusTarget>),
     FocusWaiting(bool, Option<attention::FocusTarget>),
@@ -354,12 +366,15 @@ pub enum CommandId {
     ExplainViewport(Option<clipboard_paste::Origin>),
     ExplainLast(Option<openrouter_assistance::CommandTarget>),
     AttachLast(Option<openrouter_assistance::FollowUpTarget>),
+    AttachInView(openrouter_assistance::FollowUpTarget),
     AttachReviewed(Option<openrouter_assistance::FollowUpTarget>),
     AttachSelected(Option<openrouter_assistance::ConversationTarget>),
     PaneImage(Option<u64>, text_export::ImageDestination),
     Recording(Option<recordings::Choice>),
     ClearScrollback(Option<u64>),
     ScrollMark(Option<clipboard_paste::Origin>, MarkAction),
+    CompareRunInView(command_history::RunComparison),
+    CommandReferenceInView(command_history::ReferenceAction),
     CommandInView(
         InView,
         Option<(clipboard_paste::Origin, w11term::events::CommandLink)>,
@@ -375,6 +390,7 @@ pub enum CommandId {
     CompareDiagnosticHistory,
     FindSavedCommands(SavedCommandTarget),
     SwitchWorkspace(String),
+    UsePaneLayout(Arc<pane_picker::PaneLayoutChoice>),
     OpenSavedManual(w11term::saved_reference_pages::Entry),
     OpenHistoryDiagnostic(Arc<w11term::diagnostic_history::Entry>),
     OpenSavedLogBookmark(w11term::ssh::health::log_snapshot::bookmarks::Target),
@@ -435,6 +451,9 @@ pub enum CommandId {
     SwapPanes(PaneSwap),
     RotateSplit(PaneRotation),
     BalancePanes(PaneBalance),
+    ArrangePanes(Arrangement, PaneBalance),
+    ApplyWorkspaceLayout(PaneBalance),
+    RestorePaneLayout(PaneRestore),
     OpenInDirectory(
         directory_split::Destination,
         Option<directory_split::Origin>,
@@ -784,7 +803,7 @@ pub(super) fn profile_results(
         {
             continue;
         }
-        let endpoint = profile.map(profile_query::address);
+        let endpoint = profile.map(profile_query::display_address);
         if matches!(destination, ProfileDestination::Jump { .. }) && endpoint.is_none() {
             continue;
         }
@@ -797,7 +816,11 @@ pub(super) fn profile_results(
                 (rank, folded_name != query, !folded_name.starts_with(&query)),
                 Row {
                     label: format!("{name}{PROFILE_SEPARATOR}{details}"),
-                    id: CommandId::LaunchProfile(destination, name.clone(), endpoint),
+                    id: CommandId::LaunchProfile(
+                        destination,
+                        name.clone(),
+                        profile.map(profile_query::address),
+                    ),
                     chord: pattern.profile_labels(state).join(" · "),
                     enabled: true,
                 },
@@ -1271,6 +1294,7 @@ impl TerminalApp {
                 directory_split.as_ref(),
                 previous,
                 recordings,
+                PaneMenu::Palette,
             ),
             false,
             &mut rows,
@@ -1393,6 +1417,17 @@ impl TerminalApp {
             chord: String::new(),
             enabled: self.copyable_ssh_address(origin).is_some(),
         });
+        if let Some((source, item)) = self.selected_health_item() {
+            let children = item.children();
+            for lookup in std::iter::once(item).chain(children) {
+                rows.push(Row {
+                    label: lookup.label().into(),
+                    id: CommandId::FindSelectedInHealth(source, lookup),
+                    chord: String::new(),
+                    enabled: true,
+                });
+            }
+        }
         if let Some(target) = self.ssh_route_target() {
             rows.push(Row {
                 id: CommandId::CopySshRoute(target),
@@ -1400,6 +1435,33 @@ impl TerminalApp {
                 chord: String::new(),
                 enabled: true,
             });
+        }
+        if let Some(target) = self.ssh_setup_target() {
+            rows.push(Row {
+                id: CommandId::SshSetupStatus(target),
+                label: command_reference::setup_status::LABEL.into(),
+                chord: String::new(),
+                enabled: !self.command_reference.has_work(),
+            });
+        }
+        if let Some(origin) = origin
+            && let Some(account) = self.setup_account(command_reference::ToolPane {
+                pane: origin.pane,
+                generation: origin.connection,
+            })
+        {
+            use profile_dotfiles::account::Section;
+            for (section, label) in [
+                (Section::Tools, "Set up SSH tools…"),
+                (Section::Dotfiles, "Set up SSH dotfiles…"),
+            ] {
+                rows.push(Row {
+                    id: CommandId::SetupSshProfile(origin, account.clone(), section),
+                    label: label.into(),
+                    chord: String::new(),
+                    enabled: true,
+                });
+            }
         }
         menu_rows(self.profile_items(), true, &mut rows);
         let can_review_group = self.check_saved_group_launch().is_ok();
@@ -1499,6 +1561,32 @@ impl TerminalApp {
             enabled: pane.is_some() && self.export.pending.is_none(),
         });
         let frame = live.map(|tab| tab.session.frames.load());
+        for action in self.command_reference_actions(origin, frame.as_deref()) {
+            rows.push(Row {
+                id: CommandId::CommandReferenceInView(action),
+                label: action.label().into(),
+                chord: String::new(),
+                enabled: true,
+            });
+        }
+        if let Some((origin, frame)) = origin.zip(frame.as_deref()) {
+            for target in command_history::RunComparison::choices(origin, frame) {
+                rows.push(Row {
+                    id: CommandId::CompareRunInView(target),
+                    label: target.label().into(),
+                    chord: String::new(),
+                    enabled: true,
+                });
+            }
+        }
+        if let Some(target) = self.scrollback_follow_up() {
+            rows.push(Row {
+                id: CommandId::AttachInView(target),
+                label: "Attach command in view to OpenRouter follow-up".into(),
+                chord: String::new(),
+                enabled: true,
+            });
+        }
         let document_origin = self.sftp_document_origin();
         for (view, label) in [
             (DocumentView::File, "Preview SFTP file…"),
@@ -1748,7 +1836,13 @@ impl TerminalApp {
             match shortcut {
                 Shortcut::CommandInView(operation, _) => {
                     let target = origin.zip(frame.as_ref().and_then(|f| operation.target(f)));
-                    row.enabled = target.is_some();
+                    row.enabled = target.is_some_and(|(source, link)| match operation {
+                        InView::SaveOutput => self.export.pending.is_none(),
+                        InView::Manual => {
+                            self.captured_reference_query(source.pane, link).is_some()
+                        }
+                        _ => true,
+                    });
                     row.id = CommandId::CommandInView(operation, target);
                 }
                 Shortcut::ToggleTabSidebar => {
@@ -1866,6 +1960,30 @@ impl TerminalApp {
                         row.id = CommandId::BalancePanes(target.clone());
                     } else {
                         row.enabled = false;
+                    }
+                }
+                Shortcut::ArrangePanes(preset) => {
+                    if let Some(target) = arrangement.preset(preset) {
+                        row.id = CommandId::ArrangePanes(preset, target.clone());
+                    } else {
+                        row.enabled = false;
+                    }
+                }
+                Shortcut::ApplyWorkspaceLayout => {
+                    row.enabled = arrangement.saved.is_some();
+                    if let Some(target) = &arrangement.saved {
+                        row.id = CommandId::ApplyWorkspaceLayout(target.clone());
+                    }
+                }
+                Shortcut::UndoPaneLayout | Shortcut::RedoPaneLayout => {
+                    let target = if shortcut == Shortcut::UndoPaneLayout {
+                        &arrangement.undo
+                    } else {
+                        &arrangement.redo
+                    };
+                    row.enabled = target.is_some();
+                    if let Some(target) = target {
+                        row.id = CommandId::RestorePaneLayout(target.clone());
                     }
                 }
                 Shortcut::FocusPane(dir) => {
@@ -2067,7 +2185,9 @@ impl TerminalApp {
         };
         if !matches!(
             id,
-            CommandId::SwitchWorkspace(_) | CommandId::ChooseDiagnosticBaseline(_)
+            CommandId::SwitchWorkspace(_)
+                | CommandId::UsePaneLayout(_)
+                | CommandId::ChooseDiagnosticBaseline(_)
         ) {
             self.close_picker(ctx);
         }
@@ -2129,6 +2249,7 @@ impl TerminalApp {
             CommandId::SwitchWorkspace(name) => {
                 return self.switch_workspace_from_picker(name, ctx);
             }
+            CommandId::UsePaneLayout(choice) => return self.use_saved_layout(choice, ctx),
             CommandId::OpenSavedManual(entry) => {
                 if let Some(lookup) = manual_lookup {
                     self.open_saved_manual_from_palette(lookup, entry);
@@ -2139,8 +2260,27 @@ impl TerminalApp {
             CommandId::SaveLiveProfile(kind, origin) => live_profile::open(kind, origin),
             CommandId::CopySshAddress(origin) => return self.copy_ssh_address(origin),
             CommandId::CopySshRoute(target) => return self.copy_ssh_route(target),
+            CommandId::SshSetupStatus(target) => {
+                Message::CommandReference(command_reference::Action::SetupStatus(target))
+            }
+            CommandId::SetupSshProfile(origin, account, section) => {
+                if self.paste_origin() == Some(origin) {
+                    let target = command_reference::ToolPane {
+                        pane: origin.pane,
+                        generation: origin.connection,
+                    };
+                    if let Err(error) = self.open_live_profile_setup(&account, target, section, ctx)
+                    {
+                        self.window_error = Some(error.into());
+                    }
+                }
+                return;
+            }
             CommandId::QuickConnectSelection(origin) => {
                 Message::QuickConnect(quick_connect::Action::FromSelection(origin))
+            }
+            CommandId::FindSelectedInHealth(origin, item) => {
+                return self.find_selected_in_health(origin, item, ctx);
             }
             CommandId::ReopenClosedTab(group) => Message::ReopenClosedTab(group),
             CommandId::ReopenTabFromHistory(group) => return self.reopen_closed_tab(group, ctx),
@@ -2269,7 +2409,10 @@ impl TerminalApp {
             CommandId::CloseTabs(offer) => offer.map_or(Message::ControlIdle, Message::CloseTabs),
             CommandId::SwapPanes(target) => Message::SwapPanes(target),
             CommandId::RotateSplit(target) => Message::RotateSplit(target),
-            CommandId::BalancePanes(target) => Message::BalancePanes(target),
+            CommandId::BalancePanes(target) => Message::BalancePanes(target, None),
+            CommandId::ArrangePanes(preset, target) => Message::BalancePanes(target, Some(preset)),
+            CommandId::ApplyWorkspaceLayout(target) => Message::ChoosePaneLayout(target),
+            CommandId::RestorePaneLayout(target) => Message::RestorePaneLayout(target),
             CommandId::SharedFolders(Some(pane)) => {
                 Message::FolderShare(folder_shares::Action::Open(pane))
             }
@@ -2294,6 +2437,9 @@ impl TerminalApp {
             CommandId::ExplainLast(target) => target.map_or(Message::ControlIdle, |target| {
                 Message::OpenRouter(openrouter_assistance::Action::ExplainLast(target))
             }),
+            CommandId::AttachInView(target) => {
+                Message::OpenRouter(openrouter_assistance::Action::AttachInView(target))
+            }
             CommandId::AttachLast(target) => target.map_or(Message::ControlIdle, |target| {
                 Message::OpenRouter(openrouter_assistance::Action::AttachLast(target))
             }),
@@ -2310,6 +2456,10 @@ impl TerminalApp {
                 pane.map_or(Message::ControlIdle, Message::ClearScrollback)
             }
             CommandId::ScrollMark(origin, action) => Message::ScrollMark(origin, action),
+            CommandId::CompareRunInView(target) => return self.compare_run_in_view(target, ctx),
+            CommandId::CommandReferenceInView(action) => {
+                return self.apply_command_reference(action, ctx);
+            }
             CommandId::CommandInView(operation, target) => {
                 Message::History(command_history::Action::InView(operation, target))
             }
@@ -2516,6 +2666,11 @@ impl TerminalApp {
                             (close_review::Draft::LocalProfile, Page::LocalProfile(form)) => {
                                 ("local profile", form.name())
                             }
+                            (close_review::Draft::Workspace, Page::Workspaces(page))
+                                if page.has_tab_changes() =>
+                            {
+                                ("workspace layout", "")
+                            }
                             _ => return None,
                         };
                         let index = headers.iter().position(|entry| entry.id == id)? + 1;
@@ -2622,14 +2777,24 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
                 "Combine a name with a profile or SSH address. :2222$ matches the SSH port.",
             ],
         ),
+        Search::PaneLayouts => (
+            "Apply a pane layout",
+            [
+                "Main pane gives the focused shell 60% of the width or height.",
+                "Start with is:preset, is:open or is:saved. Try is:preset left.",
+                "Borrow a split from an open or saved tab with the same pane count.",
+                "Enter applies the layout. Your sessions and keyboard focus stay in place.",
+                "Esc cancels. Undo pane layout restores your previous split.",
+            ],
+        ),
         Search::Workspaces => (
             "Workspace search syntax",
             [
-                "bcon matches Build console by letters in order.",
-                "'build matches a literal substring. 'logs' matches a whole word.",
-                r"^build matches the start of a name. ^build\ console$ matches the whole name.",
-                "!staging excludes a term. build | ops matches either term.",
-                "Combine names with SSH addresses. ^ops@ :2290$ matches an SSH user and port.",
+                "is:pinned, is:startup and is:split find pinned, startup and split layouts.",
+                "has:command finds SSH startup commands. has:missing finds missing SSH profiles.",
+                "bcon matches Build console. 'build matches a literal substring. 'logs' matches a whole word.",
+                r"^build\ console$ matches a whole name. ^ops@ :2290$ matches an SSH user and port.",
+                "is:split !has:missing excludes broken references. build | ops matches either name.",
             ],
         ),
         Search::CommandHistory => (
@@ -2976,10 +3141,11 @@ pub(super) fn page_layout<'a>(
             .and_then(|p| p.profile_action_status.as_deref()),
         _ => None,
     };
-    let workspace_status = app
-        .picker
-        .as_ref()
-        .and_then(pane_picker::Picker::workspace_status);
+    let workspace_status = app.picker.as_ref().and_then(|picker| {
+        picker
+            .workspace_status()
+            .or_else(|| picker.pane_layout_status())
+    });
     let header_height = match (pinned_count > 0, recent_count > 0) {
         (true, true) => 66.0,
         (true, false) | (false, true) => 44.0,
@@ -3061,6 +3227,7 @@ pub(super) fn view(
             | Search::Bookmarks(BookmarkScope::Window)
             | Search::Alerts
             | Search::Workspaces
+            | Search::PaneLayouts
             | Search::SavedManuals
             | Search::SavedSftpSearches(_)
             | Search::SavedLogBookmarks
@@ -3070,6 +3237,7 @@ pub(super) fn view(
         Search::Tabs
             | Search::Windows
             | Search::Workspaces
+            | Search::PaneLayouts
             | Search::ClosedTabs
             | Search::ReviewedDrafts
             | Search::Alerts
@@ -3098,6 +3266,7 @@ pub(super) fn view(
             Search::Tabs => "tab",
             Search::Windows => "window",
             Search::Workspaces => "workspace",
+            Search::PaneLayouts => "pane layout",
             Search::ClosedTabs => "closed tab",
             Search::Alerts => "alert",
             Search::RecentAddresses => "recent SSH address",
@@ -3297,6 +3466,7 @@ pub(super) fn view(
                         .as_deref()
                         .unwrap_or("Search by profile name or SSH address"),
                     Search::Workspaces => "Name, tab, pane, profile or SSH host",
+                    Search::PaneLayouts => "Search presets, open tabs or saved layouts",
                     Search::Alerts => "Search messages and sources · F6 marks read or unread",
                     Search::Tabs => tab_hint
                         .as_deref()
@@ -3319,6 +3489,7 @@ pub(super) fn view(
                     Search::TitleBar => "Cancel title bar settings",
                     Search::TabPosition(_) => "Cancel tab move",
                     Search::Workspaces => "Close workspace search",
+                    Search::PaneLayouts => "Cancel applying a pane layout",
                     Search::CommandHistory => "Close command history search",
                     Search::RunningCommands
                         if running
@@ -3445,7 +3616,7 @@ pub(super) fn view(
         };
         let [label_highlights, chord_highlights] =
             pattern.as_ref().map_or_else(Default::default, |query| {
-                if let CommandId::LaunchProfile(_, name, endpoint) = &row.id {
+                if let CommandId::LaunchProfile(_, name, _) = &row.id {
                     let mut state = query::ProfileState::new(&app.catalog, name);
                     state.open_panes = commands
                         .profile_panes
@@ -3455,7 +3626,10 @@ pub(super) fn view(
                     let [mut label, details] = query.profile_highlights(
                         state,
                         name,
-                        endpoint.as_deref().unwrap_or("Local"),
+                        row.label
+                            .strip_prefix(name)
+                            .and_then(|text| text.strip_prefix(PROFILE_SEPARATOR))
+                            .unwrap_or_default(),
                     );
                     let offset = name.len() + PROFILE_SEPARATOR.len();
                     label.extend(
@@ -3514,7 +3688,22 @@ pub(super) fn view(
             .on_click(ctx.callback(move |_| {
                 Message::PaletteChoose(id.clone(), pane_picker::CommandAction::Run)
             }));
-        let button = if mode == Search::RecentAddresses && !row.chord.is_empty() {
+        let button = if let CommandId::UsePaneLayout(choice) = &row.id {
+            button.content(
+                Grid::new()
+                    .columns([
+                        GridLength::Auto,
+                        GridLength::Star(3.0),
+                        GridLength::Star(2.0),
+                    ])
+                    .column_spacing(10.0)
+                    .children((
+                        choice.preview(),
+                        highlight::caption(&row.label, label_highlights, 1, trimming),
+                        highlight::caption(&row.chord, chord_highlights, 2, trimming),
+                    )),
+            )
+        } else if mode == Search::RecentAddresses && !row.chord.is_empty() {
             let target = row.id.clone();
             let profiles = Button::new()
                 .grid_column(1)
@@ -3740,6 +3929,7 @@ pub(super) fn view(
                             Search::ClosedTabs => "Previous closed tabs",
                             Search::ClosedPanes => "Previous closed panes",
                             Search::Workspaces => "Previous workspaces",
+                            Search::PaneLayouts => "Previous pane layouts",
                             Search::Profiles(_) => "Previous profiles",
                             _ => "Previous commands",
                         })
@@ -3757,6 +3947,7 @@ pub(super) fn view(
                             Search::ClosedTabs => "Next closed tabs",
                             Search::ClosedPanes => "Next closed panes",
                             Search::Workspaces => "Next workspaces",
+                            Search::PaneLayouts => "Next pane layouts",
                             Search::Profiles(_) => "Next profiles",
                             _ => "Next commands",
                         })
@@ -4370,6 +4561,29 @@ mod tests {
         login: Option<&profile_query::Login>,
     ) -> Vec<Row> {
         profile_results(catalog, destination, query, login, BTreeMap::new()).rows
+    }
+
+    #[test]
+    fn profile_results_only_search_the_displayed_address_but_keep_exact_identity() {
+        let mut catalog = Profiles::default();
+        let mut ssh = SshOptions::from_destination("ops@[2001:db8::8]:2222").unwrap();
+        ssh.user = "operator:fixture-hidden".into();
+        let address = profile_query::address(&ssh);
+        catalog.profiles.insert("Edge".into(), ssh);
+        catalog.profile_order.push("Edge".into());
+        let search = |q| profile_search_rows(&catalog, ProfileDestination::Tab, q, None);
+        assert!(search("fixture-hidden").is_empty());
+        assert!(search("user:operator").is_empty());
+        assert!(search("user:ssh").is_empty());
+        assert_eq!(search("host:2001:db8::8 port:2222").len(), 1);
+        let rows = search("2001:db8::8");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].label, "Edge · SSH user@[2001:db8::8]:2222");
+        assert!(rows[0].profile_address(&catalog).is_none());
+        assert_eq!(
+            rows[0].id,
+            CommandId::LaunchProfile(ProfileDestination::Tab, "Edge".into(), Some(address))
+        );
     }
 
     #[test]

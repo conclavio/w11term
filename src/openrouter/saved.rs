@@ -1,6 +1,6 @@
 //! Named, opt-in copies of completed analysis. No draft, credential, approval,
 //! connection identifier or provider routing setting is part of this format.
-use super::{Attachment, MAX_INPUT, Reply, Task, protected::Store};
+use super::{Attachment, HARD_INPUT, Reply, Task, protected::Store};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -215,20 +215,27 @@ fn validate(items: &[Entry]) -> Result<()> {
         ensure!(seen.insert(entry.id), "Duplicate saved analysis identifier");
         validate_title(&entry.title)?;
         let data = &entry.transcript;
+        // An explicit higher review limit belongs to the original request.
+        // Its completed fields must still reopen when the default is smaller.
         ensure!(
             (1..=13).contains(&data.turns.len())
                 && !data.evidence.trim().is_empty()
-                && data.evidence.len() <= MAX_INPUT,
+                && data.evidence.len() <= HARD_INPUT,
             "Incomplete or oversized saved analysis"
         );
         for turn in &data.turns {
             ensure!(
-                turn.question.len() <= MAX_INPUT
+                turn.question.len() <= HARD_INPUT
                     && turn
                         .attachment
                         .as_ref()
-                        .is_none_or(|a| a.len() <= MAX_INPUT && !a.trim().is_empty())
+                        .is_none_or(|a| a.len() <= HARD_INPUT && !a.trim().is_empty())
                     && !turn.reply.text.trim().is_empty()
+                    && turn
+                        .reply
+                        .model
+                        .as_deref()
+                        .is_none_or(super::webui::Upload::includes_model)
                     && turn.reply.text.len() <= 1024 * 1024,
                 "Invalid saved analysis turn"
             );
@@ -320,6 +327,41 @@ mod tests {
             },
         });
         data
+    }
+
+    #[test]
+    fn saved_estimates_keep_the_original_parts_and_leave_older_totals_alone() -> Result<()> {
+        use crate::openrouter::{Usage, ledger::Provider, parse_reply};
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("estimate.dpapi");
+        let mut data = sample();
+        let wire = br#"{
+            "model":"gpt-5-mini",
+            "choices":[{"message":{"content":"fixture"}}],
+            "usage":{"prompt_tokens":1000,"completion_tokens":10,
+                     "prompt_tokens_details":{"cached_tokens":400}}
+        }"#;
+        data.turns[0].reply = parse_reply(wire, Provider::OpenAI)?;
+        data.turns[1].reply.usage = Some(Usage {
+            provider: Some(Provider::OpenAI),
+            cost_usd_nanos: Some(123),
+            ..Default::default()
+        });
+        insert(&path, "Saved estimates".into(), data)?;
+        let entries = load(&path)?;
+        let turns = &entries[0].transcript.turns;
+        let usage = turns[0].reply.usage.as_ref().unwrap();
+        assert_eq!(usage.cost_usd_nanos, Some(180_000));
+        let parts = usage.estimate_breakdown().unwrap();
+        assert_eq!(parts.cache_savings(), Some(90_000));
+        assert_eq!(
+            (parts.input, parts.cache_read, parts.output),
+            (150_000, 10_000, 20_000)
+        );
+        let old = turns[1].reply.usage.as_ref().unwrap();
+        assert_eq!(old.cost_usd_nanos, Some(123));
+        assert!(old.estimate_breakdown().is_none());
+        Ok(())
     }
 
     #[test]
@@ -520,6 +562,57 @@ mod tests {
     }
 
     #[test]
+    fn reject_invalid_model_metadata_on_save_and_salvage_legacy_answers_on_load() {
+        let mut entry = Entry {
+            id: 1,
+            title: "t".into(),
+            saved_at: 0,
+            transcript: sample(),
+        };
+        for label in ["é".repeat(129), "untrusted\rlabel".into(), String::new()] {
+            entry.transcript.turns[0].reply.model = Some(label);
+            assert!(validate(std::slice::from_ref(&entry)).is_err());
+            let restored: Entry =
+                serde_json::from_value(serde_json::to_value(&entry).unwrap()).unwrap();
+            let reply = &restored.transcript.turns[0].reply;
+            assert_eq!(reply.text, "**First reply**");
+            assert!(reply.model.is_none());
+            assert!(validate(&[restored]).is_ok());
+        }
+    }
+
+    #[test]
+    fn protected_history_preserves_large_approved_fields_within_hard_limits() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("large.dpapi");
+        let mut transcript = sample();
+        transcript.evidence = "é".repeat(HARD_INPUT / 2);
+        transcript.turns[0].question = "q".repeat(HARD_INPUT);
+        transcript.turns[1].attachment = Some(Attachment::Scratchpad {
+            scratchpad: "x".repeat(HARD_INPUT),
+        });
+        insert(&path, "Large review".into(), transcript)?;
+        let mut entry = load(&path)?.remove(0);
+        assert_eq!(entry.transcript.evidence, "é".repeat(HARD_INPUT / 2));
+        assert_eq!(entry.transcript.turns[0].question.len(), HARD_INPUT);
+        assert_eq!(
+            entry.transcript.turns[1].attachment.as_ref().unwrap().len(),
+            HARD_INPUT
+        );
+        entry.transcript.turns[0].question.push('!');
+        assert!(validate(std::slice::from_ref(&entry)).is_err());
+        entry.transcript.turns[0].question.clear();
+        entry.transcript.turns[1]
+            .attachment
+            .as_mut()
+            .unwrap()
+            .text_mut()
+            .push('!');
+        assert!(validate(&[entry]).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn rejects_empty_turns_and_oversized_input() {
         let mut entry = Entry {
             id: 1,
@@ -527,7 +620,7 @@ mod tests {
             saved_at: 0,
             transcript: sample(),
         };
-        entry.transcript.evidence = "x".repeat(MAX_INPUT + 1);
+        entry.transcript.evidence = "x".repeat(HARD_INPUT + 1);
         assert!(validate(std::slice::from_ref(&entry)).is_err());
         entry.transcript.evidence = "ok".into();
         entry.transcript.turns.clear();

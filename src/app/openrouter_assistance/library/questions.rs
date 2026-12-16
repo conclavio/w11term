@@ -1,10 +1,18 @@
 //! Reuse submitted or explicitly pinned questions. Never promote the evidence, answer,
 //! attachments, or unsent text of a different draft into the next instruction.
 use super::*;
-use std::collections::HashSet;
+use std::{borrow::Cow, collections::HashSet};
 pub(super) mod pins;
 
 const PAGE: usize = 8;
+
+fn wire(text: &str) -> Cow<'_, str> {
+    if text.contains('\r') {
+        Cow::Owned(text.replace("\r\n", "\n").replace('\r', "\n"))
+    } else {
+        Cow::Borrowed(text)
+    }
+}
 
 pub struct Row {
     source: String,
@@ -13,9 +21,22 @@ pub struct Row {
 
 impl Row {
     fn new(source: String, text: &str) -> Option<Self> {
-        let text = text.replace("\r\n", "\n").replace('\r', "\n");
-        (!text.trim().is_empty() && text.len() <= openrouter::MAX_INPUT)
-            .then_some(Self { source, text })
+        // A question can have been submitted with a larger allowance than
+        // the current draft. Only insertion depends on the selected limit.
+        if text.len() > openrouter::HARD_INPUT * 2 {
+            return None;
+        }
+        let text = wire(text);
+        (text.len() <= openrouter::HARD_INPUT && !text.trim().is_empty()).then(|| Self {
+            source,
+            text: text.into_owned(),
+        })
+    }
+
+    fn combined_bytes(&self, draft: &str) -> usize {
+        // Count wire bytes without building a second copy for each redraw.
+        let normalized = draft.len() - draft.matches("\r\n").count();
+        self.text.len() + normalized + if draft.is_empty() { 0 } else { 2 }
     }
 }
 
@@ -83,9 +104,12 @@ impl Picker {
             .iter()
             .enumerate()
             .filter_map(|(index, row)| {
+                // Fuzzy fallback builds a position table for every letter.
+                // Larger questions still support literal terms anywhere.
+                let fuzzy = row.text.len() <= openrouter::MAX_INPUT;
                 query
                     .rank_text_fields(
-                        [(row.text.as_str(), true), (row.source.as_str(), false)].into_iter(),
+                        [(row.text.as_str(), fuzzy), (row.source.as_str(), false)].into_iter(),
                     )
                     .map(|rank| (rank, index))
             })
@@ -108,14 +132,17 @@ impl Picker {
         &self.matches[start..self.matches.len().min(start + PAGE)]
     }
 
-    fn composed(&self, draft: &str) -> Option<String> {
-        let text = &self.rows.get(self.preview?)?.text;
-        let mut result = draft.replace("\r\n", "\n").replace('\r', "\n");
+    fn composed(&self, draft: &str, limit: openrouter::InputLimit) -> Option<String> {
+        let row = self.rows.get(self.preview?)?;
+        if row.combined_bytes(draft) > limit.bytes() {
+            return None;
+        }
+        let mut result = wire(draft).into_owned();
         if !result.is_empty() {
             result.push_str("\n\n");
         }
-        result.push_str(text);
-        (result.len() <= openrouter::MAX_INPUT).then(|| result.replace('\n', "\r"))
+        result.push_str(&row.text);
+        Some(result.replace('\n', "\r"))
     }
 }
 
@@ -196,11 +223,10 @@ impl PageState {
                 picker.input = Arc::new(());
             }
             Edit::Insert(key) if Arc::ptr_eq(&key, &picker.ticket) => {
-                let Some(composed) = picker.composed(&self.question) else {
+                let Some(composed) = picker.composed(&self.question, self.input_limit) else {
                     return;
                 };
-                self.question = composed;
-                self.review = None;
+                self.edit_question(composed);
                 self.library = Panel::Closed;
                 self.status = Some("Question added to your draft. Review before sending.".into());
                 return;
@@ -237,7 +263,8 @@ impl Picker {
         };
         if let Some(index) = self.preview {
             let row = &self.rows[index];
-            let ready = self.composed(&page.question).is_some();
+            let required = row.combined_bytes(&page.question);
+            let ready = required <= page.input_limit.bytes();
             fields.push(KeyedView::new(
                 "origin",
                 Grid::new()
@@ -252,16 +279,36 @@ impl Picker {
                             .content(self.pin_button(page, id, ctx)),
                     )),
             ));
-            fields.push(line(
+            fields.push(KeyedView::new(
                 "body",
-                w11term::diagnostic_text::approval_multiline_text(&row.text),
+                ScrollViewer::new()
+                    .max_height(260.0)
+                    .content(selectable_text(
+                        &w11term::diagnostic_text::approval_multiline_text(&row.text),
+                        "analysis-question-preview",
+                    )),
             ));
+            let choices = openrouter::InputLimit::CHOICES;
+            if required > choices[0].bytes() && required <= openrouter::HARD_INPUT {
+                fields.push(KeyedView::new(
+                    "question-limit",
+                    page.input_limit_control(id, ctx, idle),
+                ));
+            }
             fields.push(line("hint", if !ready {
-                "The combined question exceeds 16 KiB. Shorten your draft before adding it."
+                if let Some(minimum) = choices.iter().find(|choice| required <= choice.bytes()) {
+                    if page.redaction_pending() {
+                        "Return to the analysis and apply or cancel the redaction before changing the input limit.".into()
+                    } else {
+                        format!("The question needs {required} bytes including your draft. Choose {} or more to use it.", minimum.label())
+                    }
+                } else {
+                    "The combined question exceeds 1024 KiB. Shorten your draft before adding it.".into()
+                }
             } else if page.question.is_empty() {
-                "Only the question will be copied. Check names, paths and arguments before sending."
+                "Only the question will be copied. Check names, paths and arguments before sending.".to_owned()
             } else {
-                "This adds the question after your existing text. Your evidence and attachments stay in place."
+                "This adds the question after your existing text. Your evidence and attachments stay in place.".to_owned()
             }));
             fields.push(KeyedView::new(
                 "actions",
@@ -488,20 +535,80 @@ mod tests {
     }
 
     #[test]
+    fn oversized_history_stays_searchable_and_requires_the_current_limit_at_insertion() {
+        let mut page = PageState::default();
+        let body = "é".repeat(openrouter::MAX_INPUT / 2);
+        page.turns.push(exchange(&format!("{body} recent-only")));
+        page.switch_away();
+        page.turns.push(exchange(&format!("{body} current-only")));
+        page.question = "existing\r\nnotes".into();
+        let mut panel = Picker::new(&page);
+        panel.loaded(vec![
+            Row::new("Saved · Node".into(), &format!("{body} saved-only")).unwrap(),
+        ]);
+        for (query, source) in [
+            ("recent-only", "Recent analysis"),
+            ("saved-only", "Saved · Node"),
+            ("current-only", "This conversation"),
+        ] {
+            panel.filter(query.into());
+            assert_eq!(panel.visible().len(), 1);
+            assert_eq!(panel.rows[panel.visible()[0]].source, source);
+        }
+        panel.preview = Some(panel.visible()[0]);
+        let ticket = panel.ticket.clone();
+        page.library = Panel::Questions(Box::new(panel));
+        page.edit_questions(Edit::Insert(ticket.clone()));
+        assert_eq!(page.question, "existing\r\nnotes");
+        page.change_input_limit(openrouter::InputLimit::CHOICES[3]);
+        page.edit_questions(Edit::Insert(ticket));
+        assert_eq!(
+            page.question,
+            format!("existing\rnotes\r\r{body} current-only")
+        );
+        assert!(matches!(page.library, Panel::Closed) && page.review.is_none());
+    }
+
+    #[test]
+    fn large_questions_are_checked_after_newline_conversion_and_never_clipped() {
+        let body = format!("{}\r\n雪", "x".repeat(openrouter::HARD_INPUT - 4));
+        assert!(Row::new("x".into(), &format!("{body}!")).is_none());
+        let row = Row::new("x".into(), &body).unwrap();
+        assert_eq!(row.combined_bytes(""), openrouter::HARD_INPUT);
+        assert_eq!(row.combined_bytes("a\r\nb"), openrouter::HARD_INPUT + 5);
+        let mut panel = Picker::new(&PageState::default());
+        panel.loaded(vec![row]);
+        panel.preview = Some(0);
+        let largest = openrouter::InputLimit::CHOICES[4];
+        assert_eq!(
+            panel.composed("", largest).unwrap(),
+            body.replace("\r\n", "\r")
+        );
+        assert!(panel.composed("a", largest).is_none());
+    }
+
+    #[test]
     fn no_truncation_at_the_wire_limit_and_line_endings_are_normalized() {
         let mut panel = Picker::new(&PageState::default());
         panel.loaded(vec![Row::new("x".into(), "雪\r\nx").unwrap()]);
         panel.preview = Some(0);
-        assert_eq!(panel.composed("").as_deref(), Some("雪\rx"));
-        assert!(
-            panel
-                .composed(&"a".repeat(openrouter::MAX_INPUT - 7))
-                .is_some()
+        assert_eq!(
+            panel.composed("", Default::default()).as_deref(),
+            Some("雪\rx")
         );
-        assert!(
-            panel
-                .composed(&"a".repeat(openrouter::MAX_INPUT - 6))
-                .is_none()
-        );
+        for limit in openrouter::InputLimit::CHOICES {
+            assert_eq!(
+                panel
+                    .composed(&"a".repeat(limit.bytes() - 7), limit)
+                    .unwrap()
+                    .len(),
+                limit.bytes()
+            );
+            assert!(
+                panel
+                    .composed(&"a".repeat(limit.bytes() - 6), limit)
+                    .is_none()
+            );
+        }
     }
 }

@@ -15,20 +15,28 @@ IDS = ["uptime", "dmesg", "vmstat", "mpstat", "pidstat", "iostat", "free", "sar-
 PROGRESS = "w11term-triage-progress\t"
 
 
-def collect(supervisor, worker):
+def collect(supervisor, worker, limit_kib=None):
+    args = ["/bin/sh", "-c", supervisor, "w11term-triage", worker]
+    if limit_kib is not None:
+        args.append(str(limit_kib))
+    clock_offset = time.time_ns() - time.monotonic_ns()
     completed = subprocess.run(
-        ["/bin/sh", "-c", supervisor, "w11term-triage", worker],
+        args,
         stdin=subprocess.DEVNULL,
         capture_output=True,
         check=True,
         timeout=60,
     )
-    status, reason, progress, checks = parse_report(completed.stdout)
+    # A VM clock correction during a short probe can move UNIX time backwards.
+    # Only allow a reversal the test process also saw against its monotonic clock.
+    step = clock_offset - (time.time_ns() - time.monotonic_ns())
+    allowance_ms = (step + 999_999) // 1_000_000 if step >= 1_000_000 else 0
+    status, reason, progress, checks = parse_report(completed.stdout, limit_kib or 16, allowance_ms)
     assert reason == [], reason
     return status, progress, checks
 
 
-def parse_report(output):
+def parse_report(output, limit_kib=16, allowance_ms=0):
     records = iter(output.decode("ascii").splitlines())
     progress = []
     marker = next(records)
@@ -38,13 +46,15 @@ def parse_report(output):
     *lines, end = records
     assert end == "end", output
     version, started, finished, status, *reason = marker.split("\t")
-    assert version == "w11term-linux-triage-v1" and int(started) <= int(finished), marker
+    assert version == "w11term-linux-triage-v1", marker
+    assert started.isdecimal() and finished.isdecimal(), marker
+    assert int(started) <= int(finished) + allowance_ms, (marker, allowance_ms)
     checks = {}
     for line in lines:
         name, _, _, code, out, err = line.split("\t")
         stdout = base64.b64decode(out, validate=True)
         stderr = base64.b64decode(err, validate=True)
-        assert max(len(stdout), len(stderr)) <= 16384, name
+        assert max(len(stdout), len(stderr)) <= limit_kib * 1024, name
         checks[name] = (code, stdout, stderr)
     assert list(checks) == IDS, checks
     assert len(progress) == len(set(progress)), progress
@@ -102,21 +112,51 @@ wait
             time.sleep(0.01)
 
 
+def interrupted_collection():
+    with tempfile.TemporaryDirectory() as temp:
+        marker = Path(temp) / "ready"
+        worker = f'printf "%s\\n" "$1" > {shlex.quote(str(marker))}; exec sleep 30'
+        for action in ("disconnect", "terminate"):
+            marker.unlink(missing_ok=True)
+            with subprocess.Popen(
+                ["/bin/sh", "-c", SUPERVISOR, "w11term-triage", worker],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            ) as child:
+                deadline = time.monotonic() + 5
+                while not marker.exists() or not marker.stat().st_size:
+                    assert child.poll() is None and time.monotonic() < deadline
+                    time.sleep(0.01)
+                if action == "terminate":
+                    child.terminate()
+                    child.wait(timeout=6)
+                output, error = child.communicate(timeout=6)
+                assert child.returncode and not output, (action, output, error)
+            scratch = Path(marker.read_text().strip())
+            assert scratch.name.startswith("w11term-triage.") and not scratch.exists(), scratch
+
+
 def output_limits(worker):
     # A writer that hits RLIMIT_FSIZE can take longer than the short deadline
     # below to exit. Give each stream the normal supervisor deadline.
     worker += """
-run_check free head -c 100000 /dev/zero &
-run_check dmesg bash -c 'exec head -c 100000 /dev/zero >&2' &
+run_check free head -c 300000 /dev/zero &
+run_check dmesg bash -c 'exec head -c 300000 /dev/zero >&2' &
 wait
 """
-    status, progress, checks = collect(SUPERVISOR, worker)
-    assert status == 0, status
-    assert set(progress) == {"free", "dmesg"}, progress
-    for name, stream in [("free", 1), ("dmesg", 2)]:
-        code = checks[name][0]
-        assert code not in ("-", "0"), (name, code)
-        assert checks[name][stream] == bytes(16384), (name, len(checks[name][stream]))
+    for limit in [None, 16, 64, 256]:
+        status, progress, checks = collect(SUPERVISOR, worker, limit)
+        assert status == 0, status
+        assert set(progress) == {"free", "dmesg"}, progress
+        for name, stream in [("free", 1), ("dmesg", 2)]:
+            code = checks[name][0]
+            assert code not in ("-", "0"), (name, code)
+            assert checks[name][stream] == bytes((limit or 16) * 1024), (name, limit)
+    for invalid in ["", "0", "128", "257", "unlimited", "64+1"]:
+        result = subprocess.run(
+            ["/bin/sh", "-c", SUPERVISOR, "w11term-triage", "exit 9", invalid],
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=5,
+        )
+        assert result.returncode == 2 and b"Invalid triage stream limit" in result.stderr
 
 
 def deadline(worker):
@@ -149,6 +189,7 @@ def main():
 
     workers = WORKER.split("run_check uptime uptime &", 1)[0]
     stop_collection(workers)
+    interrupted_collection()
     output_limits(workers)
     deadline(workers)
 

@@ -14,7 +14,7 @@ mod checkpoint_security;
 pub(super) struct ResumeDownload {
     pub(super) path: PathBuf,
     destination: PathBuf,
-    _parent: File,
+    parent: File,
 }
 
 #[cfg(test)]
@@ -67,21 +67,27 @@ impl ResumeDownload {
             Self {
                 path,
                 destination: parent.join(name),
-                _parent: pin,
+                parent: pin,
             },
             file,
         ))
     }
 
     pub(super) fn publish(self, file: File, overwrite: bool) -> Result<()> {
-        crate::local_files::rename_by_handle(&file, self.destination.as_os_str(), overwrite)
-            .with_context(|| {
+        let name = self
+            .destination
+            .file_name()
+            .and_then(|name| name.to_str())
+            .context("Resumable downloads require a Windows filename")?;
+        crate::local_files::rename_by_handle(&file, &self.parent, name, overwrite).with_context(
+            || {
                 format!(
                     "publishing {} (partial download kept at {})",
                     self.destination.display(),
                     self.path.display()
                 )
-            })
+            },
+        )
     }
 
     pub(super) fn discard(self, file: File) -> Result<()> {
@@ -126,6 +132,26 @@ mod tests {
             fs::read_to_string(dir.path().join("test 雪.bin:Zone.Identifier")).unwrap(),
             "[ZoneTransfer]\r\nZoneId=3\r\n"
         );
+    }
+
+    #[test]
+    fn resume_publication_uses_only_the_leaf_under_the_pinned_parent() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let selected = dir.path().join("selected");
+        let other = dir.path().join("other");
+        fs::create_dir(&selected)?;
+        fs::create_dir(&other)?;
+        let destination = selected.join("report.txt");
+        let (mut checkpoint, mut file) = ResumeDownload::open(&destination, &"a".repeat(64))?;
+        file.write_all(b"resumed")?;
+        // The retained path is for reporting. A stale prefix must never choose
+        // the publication directory, including when replacement is requested.
+        checkpoint.destination = other.join("report.txt");
+        fs::write(&checkpoint.destination, b"existing")?;
+        checkpoint.publish(file, true)?;
+        assert_eq!(fs::read(destination)?, b"resumed");
+        assert_eq!(fs::read(other.join("report.txt"))?, b"existing");
+        Ok(())
     }
 
     #[test]

@@ -5,9 +5,7 @@ use super::{
 };
 use crate::{
     diagnostic_text::approval_requires_escape,
-    ssh::{
-        ConnectionShare, NETWORK, durability::bounded_command, sharing::ShellChannel, triage::quote,
-    },
+    ssh::{ConnectionShare, NETWORK, durability::bounded_command, quote, sharing::ShellChannel},
 };
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -176,8 +174,8 @@ impl Remote {
     }
     fn command(&self, script: &str) -> String {
         format!(
-            "exec /bin/sh -c '{}' w11term {} {} {}",
-            script.replace('\'', "'\\''"),
+            "exec /bin/sh -c {} w11term {} {} {}",
+            quote(script),
             STANDARD.encode(&self.name),
             self.token,
             if self.writable { "rw" } else { "ro" }

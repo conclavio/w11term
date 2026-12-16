@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     borrow::Cow,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, OnceLock},
 };
 
 mod archive;
@@ -103,8 +103,34 @@ impl Change {
     }
 }
 
+/// Index each immutable stdout stream on its first evidence lookup. Exports
+/// request peaks in measurement order, often far from their capture order.
+#[derive(Default)]
+struct LineIndex {
+    starts: OnceLock<Vec<usize>>,
+}
+
+impl LineIndex {
+    fn get<'a>(&self, text: &'a str, line: usize) -> Option<&'a str> {
+        let row = line.checked_sub(1)?;
+        let starts = self.starts.get_or_init(|| {
+            let mut starts = Vec::new();
+            let mut offset = 0;
+            for row in text.split_inclusive('\n') {
+                starts.push(offset);
+                offset += row.len();
+            }
+            starts
+        });
+        let start = *starts.get(row)?;
+        let end = starts.get(line).copied().unwrap_or(text.len());
+        text.get(start..end).map(str::trim)
+    }
+}
+
 pub struct Comparison {
     reports: [Arc<TriageReport>; 2],
+    stdout_lines: Vec<[LineIndex; 2]>,
     paths: [Option<PathBuf>; 2],
     archive_names: [Option<String>; 2],
     scope: Scope,
@@ -119,6 +145,9 @@ impl Comparison {
     fn build(reports: [Arc<TriageReport>; 2], paths: [Option<PathBuf>; 2], scope: Scope) -> Self {
         let [before, after] = &reports;
         let same_target = before.target.same_endpoint(&after.target);
+        let stdout_lines = (0..before.target.probes.len())
+            .map(|_| Default::default())
+            .collect();
         if !scope.is_summary() {
             let changes = if scope == Scope::Processes {
                 processes::changes([before, after], same_target)
@@ -127,6 +156,7 @@ impl Comparison {
             };
             return Self {
                 reports,
+                stdout_lines,
                 paths,
                 archive_names: [None, None],
                 scope,
@@ -185,6 +215,7 @@ impl Comparison {
         }
         Self {
             reports,
+            stdout_lines,
             paths,
             archive_names: [None, None],
             scope,
@@ -348,6 +379,11 @@ impl Comparison {
             })
     }
 
+    fn stdout_line(&self, probe: usize, side: usize, line: usize) -> Option<&str> {
+        let text = &self.reports[side].collection.samples[probe].stdout.text;
+        self.stdout_lines[probe][side].get(text, line)
+    }
+
     pub fn observation_line(&self, change: &Change, side: usize) -> Option<(usize, &str)> {
         let report = &self.reports[side];
         let line = match &change.kind {
@@ -356,9 +392,7 @@ impl Comparison {
             Kind::Named(reading) => reading.line(side)?,
             Kind::Process(reading) => reading.peaks[side]?.line,
         };
-        let sample = &report.collection.samples[change.probe];
-        let text = sample.stdout.text.lines().nth(line.checked_sub(1)?)?;
-        Some((line, text.trim()))
+        Some((line, self.stdout_line(change.probe, side, line)?))
     }
 }
 
@@ -453,6 +487,19 @@ pub fn display_output(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn indexed_evidence_matches_trimmed_physical_lines_in_any_order() {
+        for text in ["", "\n", "\r\n\n", " β\t \r\n\n\tπ\n", " σ\rδ\n\tlast "] {
+            let lines = LineIndex::default();
+            let expected: Vec<_> = text.lines().map(str::trim).collect();
+            assert_eq!(lines.get(text, 0), None);
+            for i in (0..expected.len()).rev().chain(0..expected.len()) {
+                assert_eq!(lines.get(text, i + 1), Some(expected[i]));
+            }
+            assert_eq!(lines.get(text, expected.len() + 1), None);
+        }
+    }
 
     #[test]
     fn comparison_output_keeps_physical_lines_and_tabs() {

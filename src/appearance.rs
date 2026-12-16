@@ -1,4 +1,5 @@
 //! Curated terminal font choices and per-user appearance preferences.
+use crate::stored_json::wait_before_retry;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -10,7 +11,6 @@ use std::{
     time::Duration,
 };
 use windows::{
-    Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION},
     Win32::Graphics::DirectWrite::{
         DWRITE_FACTORY_TYPE_SHARED, DWriteCreateFactory, IDWriteFactory,
     },
@@ -163,7 +163,7 @@ impl Appearance {
     pub fn save_changes(&self, path: &Path, updated: &Self) -> Result<()> {
         let before = self.editable_fields()?;
         let after = updated.editable_fields()?;
-        let _lock = lock_settings(path, std::thread::sleep)?;
+        let _lock = lock_settings(path, wait_before_retry)?;
         let original = read_settings(path)?;
         let mut document = match original.as_deref() {
             Some(bytes) => {
@@ -186,7 +186,7 @@ impl Appearance {
         serde_json::to_writer_pretty(&mut file, &merged)?;
         file.write_all(b"\n")?;
         file.as_file().sync_all()?;
-        persist_settings(file, path, original.as_deref(), std::thread::sleep)
+        persist_settings(file, path, original.as_deref(), wait_before_retry)
     }
 
     fn editable_fields(&self) -> Result<Map<String, Value>> {
@@ -281,33 +281,24 @@ fn merge_fields(
 }
 
 fn persist_settings(
-    mut file: tempfile::NamedTempFile,
+    file: tempfile::NamedTempFile,
     path: &Path,
     original: Option<&[u8]>,
-    mut wait: impl FnMut(Duration),
+    wait: impl FnMut(Duration),
 ) -> Result<()> {
-    // Windows can report either code while another process has the destination
-    // open. Keep the synced replacement while the original bytes still match.
-    let mut delays_ms = [10, 25, 50].into_iter();
-    loop {
-        ensure!(
-            read_settings(path)?.as_deref() == original,
-            "Appearance settings changed while saving. Try again."
-        );
-        match file.persist(path) {
-            Ok(_) => return Ok(()),
-            Err(error) => {
-                let retryable = error.error.raw_os_error().is_some_and(|code| {
-                    code == ERROR_ACCESS_DENIED.0 as i32 || code == ERROR_SHARING_VIOLATION.0 as i32
-                });
-                let Some(delay) = delays_ms.next().filter(|_| retryable) else {
-                    return Err(error).context("Saving appearance settings");
-                };
-                file = error.file;
-                wait(Duration::from_millis(delay));
-            }
-        }
-    }
+    crate::stored_json::persist_with_retry(
+        file,
+        path,
+        "appearance settings",
+        || {
+            ensure!(
+                read_settings(path)?.as_deref() == original,
+                "Appearance settings changed while saving. Try again."
+            );
+            Ok(())
+        },
+        wait,
+    )
 }
 
 fn default_text_scale() -> f32 {
@@ -437,7 +428,7 @@ mod tests {
         assert_eq!(appearance.interaction.tab_width, TabWidth::Standard);
         assert_eq!(appearance.interaction.tab_numbers, TabNumbers::Duplicates);
         assert!(!appearance.interaction.tab_sidebar);
-        assert!(appearance.interaction.restore_window_on_tab_switch);
+        assert!(!appearance.interaction.restore_window_on_tab_switch);
         assert_eq!(appearance.interaction.toolbar_mode, ToolbarMode::Automatic);
         assert!(appearance.interaction.failed_command_marks);
         assert!(appearance.interaction.sticky_command_context);
@@ -449,7 +440,7 @@ mod tests {
         appearance.interaction.tab_width = TabWidth::Wide;
         appearance.interaction.tab_numbers = TabNumbers::Always;
         appearance.interaction.tab_sidebar = true;
-        appearance.interaction.restore_window_on_tab_switch = false;
+        appearance.interaction.restore_window_on_tab_switch = true;
         appearance.interaction.toolbar_mode = ToolbarMode::Minimal;
         appearance.interaction.failed_command_marks = false;
         appearance.interaction.sticky_command_context = false;
@@ -462,7 +453,7 @@ mod tests {
         assert_eq!(saved.interaction.tab_width, TabWidth::Wide);
         assert_eq!(saved.interaction.tab_numbers, TabNumbers::Always);
         assert!(saved.interaction.tab_sidebar);
-        assert!(!saved.interaction.restore_window_on_tab_switch);
+        assert!(saved.interaction.restore_window_on_tab_switch);
         assert_eq!(saved.interaction.toolbar_mode, ToolbarMode::Minimal);
         assert!(!saved.interaction.failed_command_marks);
         assert!(!saved.interaction.sticky_command_context);
@@ -473,6 +464,7 @@ mod tests {
         assert_eq!(raw["interaction"]["future"], 42);
         assert_eq!(raw["interaction"]["tabWidth"], "wide");
         assert_eq!(raw["interaction"]["tabNumbers"], "always");
+        assert_eq!(raw["interaction"]["restoreWindowOnTabSwitch"], true);
         assert_eq!(raw["interaction"]["multiLinePasteWarning"], false);
     }
 
