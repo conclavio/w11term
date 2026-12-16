@@ -79,6 +79,16 @@ function Test-ParallelChecks {
     Invoke-SuggestedCheck 1
     Wait-ParallelReview @($checks[0], 'df -h') $true
     Set-Field 'Scratchpad command 2' $checks[1]
+    $null = Wait-Until 'a missing tool offers a local per-CPU alternative' {
+        (Find-Element 'Use /proc/stat' $button) -and
+            ((Get-NativeTextLabels) -like 'Triage could not find mpstat.*')
+    }
+    Click 'Use /proc/stat'
+    $fallback = "grep '^cpu' /proc/stat && sleep 2 && grep '^cpu' /proc/stat"
+    Wait-ParallelReview @($checks[0], $fallback) $true
+    if ([IO.File]::ReadAllText($trace)) { throw 'Choosing an alternative launched an SSH command' }
+    Click 'Undo replacement'
+    Wait-ParallelReview @($checks[0], $checks[1]) $true
     Click 'Add check'
     Wait-ParallelReview @($checks[0], $checks[1], '') $false
     Set-Field 'Scratchpad command 3' $checks[2]

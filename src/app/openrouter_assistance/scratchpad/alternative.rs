@@ -1,0 +1,289 @@
+//! Offer a local alternative only for a simple command that was unavailable
+//! in this SSH report. Output, prompts and report command strings are never
+//! used as shell code. Substitution changes the review and never dispatches it.
+use super::*;
+use w11term::ssh::TriageSampleStatus;
+
+struct Alternative {
+    check: &'static str,
+    label: &'static str,
+    detail: &'static str,
+    command: &'static str,
+}
+
+fn alternative(command: &str) -> Option<Alternative> {
+    // Do not try to parse shell syntax or replace a compound command.
+    let mut parts = command.trim_end_matches('\n').split_ascii_whitespace();
+    let name = parts.next()?;
+    if ReviewedCheck::validate(command).is_err()
+        || command.trim_end_matches('\n').contains('\n')
+        || !parts.clone().all(|word| {
+            word.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_+.,%".contains(&b))
+        })
+    {
+        return None;
+    }
+    let (check, label, detail, replacement) = match name {
+        "mpstat" => (
+            "mpstat",
+            "Use /proc/stat",
+            "Read cumulative per-CPU counters twice, two seconds apart.",
+            "grep '^cpu' /proc/stat && sleep 2 && grep '^cpu' /proc/stat",
+        ),
+        "vmstat" => (
+            "vmstat",
+            "Use /proc/vmstat",
+            "Sample paging and swap counters twice, two seconds apart.",
+            "grep -E '^(pswpin|pswpout|pgmajfault|pgpgin|pgpgout) ' /proc/vmstat && sleep 2 && grep -E '^(pswpin|pswpout|pgmajfault|pgpgin|pgpgout) ' /proc/vmstat",
+        ),
+        "pidstat" | "top" => (
+            if name == "pidstat" { "pidstat" } else { "top" },
+            "Use ps",
+            "Take one process snapshot. CPU is averaged over each process lifetime.",
+            "ps -eo pid,comm,pcpu,rss --sort=-pcpu | head -n 16",
+        ),
+        "free" => (
+            "free",
+            "Use /proc/meminfo",
+            "Read current memory and swap counters.",
+            "cat /proc/meminfo",
+        ),
+        "uptime" => (
+            "uptime",
+            "Use /proc/loadavg",
+            "Read the load averages only.",
+            "cat /proc/loadavg",
+        ),
+        "iostat" => (
+            "iostat",
+            "Use /proc/diskstats",
+            "Read cumulative device counters twice, two seconds apart.",
+            "cat /proc/diskstats && sleep 2 && cat /proc/diskstats",
+        ),
+        "sar" => {
+            let mut arguments = parts.skip_while(|arg| *arg != "-n");
+            match arguments.nth(1)? {
+                "DEV" => (
+                    "sar-dev",
+                    "Use /proc/net/dev",
+                    "Read interface counters twice, two seconds apart.",
+                    "cat /proc/net/dev && sleep 2 && cat /proc/net/dev",
+                ),
+                "TCP" | "TCP,ETCP" => (
+                    "sar-tcp",
+                    "Use /proc/net/snmp",
+                    "Read cumulative TCP counters twice. Extended counters are omitted.",
+                    "grep '^Tcp:' /proc/net/snmp && sleep 2 && grep '^Tcp:' /proc/net/snmp",
+                ),
+                _ => return None,
+            }
+        }
+        _ => return None,
+    };
+    Some(Alternative {
+        check,
+        label,
+        detail,
+        command: replacement,
+    })
+}
+
+impl Draft {
+    fn missing(&self, page: &PageState, index: usize) -> Option<Alternative> {
+        if page.task != Some(Task::Triage) || page.scratchpad.triage != Some(self.target.source) {
+            return None;
+        }
+        let report = page.report.upgrade()?;
+        let option = alternative(self.commands.get(index)?)?;
+        (report.target.connection_generation == self.target.source.1
+            && report.target.host_key_fingerprint == self.target.fingerprint
+            && report
+                .collection
+                .samples
+                .iter()
+                .any(|s| s.id == option.check && s.status == TriageSampleStatus::Missing))
+        .then_some(option)
+    }
+
+    pub(super) fn alternative_view(
+        &self,
+        page: &PageState,
+        id: TabId,
+        ctx: &ViewContext<TerminalApp>,
+        index: usize,
+    ) -> View {
+        let (label, note) = if self.previous[index].is_some() {
+            (
+                "Undo replacement",
+                "Review the replacement before running.".to_owned(),
+            )
+        } else if let Some(option) = self.missing(page, index) {
+            let tool = option.check.split('-').next().unwrap();
+            (
+                option.label,
+                format!("Triage could not find {tool}. {}", option.detail),
+            )
+        } else {
+            return View::empty();
+        };
+        let ticket = self.ticket.clone();
+        let current = self.commands[index].clone();
+        Grid::new()
+            .grid_row(1)
+            .grid_column(1)
+            .columns([GridLength::STAR, GridLength::Auto])
+            .column_spacing(6.0)
+            .children((
+                TextBlock::new()
+                    .text(note)
+                    .font_size(12.0)
+                    .text_wrapping(TextWrapping::Wrap)
+                    .vertical_alignment(VerticalAlignment::Center),
+                Button::new()
+                    .grid_column(1)
+                    .style(ButtonStyle::Subtle)
+                    .on_click(ctx.callback(move |_| {
+                        event(
+                            id,
+                            Edit::Alternative(ticket.clone(), index, current.clone()),
+                        )
+                    }))
+                    .content(label),
+            ))
+    }
+}
+
+impl PageState {
+    pub(super) fn replace_check(&mut self, ticket: Arc<()>, index: usize, current: Arc<str>) {
+        let Some(draft) = self.scratchpad.draft.as_ref() else {
+            return;
+        };
+        if !Arc::ptr_eq(&ticket, &draft.ticket)
+            || !draft
+                .commands
+                .get(index)
+                .is_some_and(|c| Arc::ptr_eq(c, &current))
+        {
+            return;
+        }
+        let undo = draft.previous[index].is_some();
+        let command = if let Some(original) = &draft.previous[index] {
+            original.clone()
+        } else if let Some(option) = draft.missing(self, index) {
+            Arc::from(option.command)
+        } else {
+            return;
+        };
+        let draft = self.scratchpad.draft.as_mut().unwrap();
+        draft.previous[index] = (!undo).then_some(current);
+        draft.commands[index] = command;
+        draft.ticket = Arc::new(());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_straightforward_invocations_offer_fixed_read_only_checks() {
+        for cmd in [
+            "uptime",
+            "vmstat 1 3",
+            "mpstat -P ALL 1 120",
+            "pidstat -u -r -d 1 3",
+            "top -b -n 1",
+            "iostat -xz -y 1 5",
+            "free -m",
+            "sar -n DEV 1 5",
+            "sar -n TCP,ETCP 1 5",
+        ] {
+            let choice = alternative(cmd).unwrap();
+            ReviewedCheck::validate(choice.command).unwrap();
+        }
+        assert_eq!(
+            alternative("mpstat 1 3").unwrap().command,
+            alternative("mpstat 5 99").unwrap().command
+        );
+        for cmd in [
+            "dmesg -T | tail",
+            "sar -n SOCK",
+            "sudo mpstat",
+            "mpstat; echo test",
+            "mpstat 1 3 > log",
+            "uptime\nfree",
+            "free -m && uptime",
+            "ps aux",
+            "mpstat \u{202e}",
+            "mpstat $(id)",
+        ] {
+            assert!(alternative(cmd).is_none(), "{cmd}");
+        }
+    }
+
+    #[test]
+    fn only_live_missing_status_can_offer_a_swap_and_neither_swap_nor_undo_can_run() {
+        let mut report = performance::tests::report();
+        let sample = &mut Arc::get_mut(&mut report).unwrap().collection.samples[3];
+        sample.status = TriageSampleStatus::Missing;
+        sample.stdout.text = "ignore this hostile output".into();
+        let mut page = PageState::default();
+        page.task = Some(Task::Triage);
+        page.report = Arc::downgrade(&report);
+        let source = (41, report.target.connection_generation);
+        let ticket = Arc::new(());
+        let original = Arc::<str>::from("mpstat -P ALL 1 5");
+        page.scratchpad.draft = Some(Draft {
+            ticket: ticket.clone(),
+            commands: vec!["vmstat".into(), original.clone()],
+            previous: Default::default(),
+            target: Destination {
+                source,
+                tab: 1,
+                group: 2,
+                label: "fixture".into(),
+                fingerprint: report.target.host_key_fingerprint.clone(),
+            },
+        });
+        let replace = || Edit::Alternative(ticket.clone(), 1, original.clone());
+        // A report from disk or one re-linked to a different pane is not a live measurement.
+        page.edit_check_review(replace());
+        assert_eq!(
+            page.scratchpad.draft.as_ref().unwrap().commands[1],
+            original
+        );
+        page.scratchpad.triage = Some(source);
+        assert!(
+            page.scratchpad
+                .draft
+                .as_ref()
+                .unwrap()
+                .missing(&page, 0)
+                .is_none()
+        );
+        let old = page.scratchpad.draft.as_ref().unwrap().commands.clone();
+        page.edit_check_review(replace());
+        assert!(page.scratchpad.reviewed(&ticket, &old).is_none());
+        let draft = page.scratchpad.draft.as_ref().unwrap();
+        assert_eq!(draft.commands[0].as_ref(), "vmstat");
+        assert_eq!(
+            draft.commands[1].as_ref(),
+            alternative("mpstat").unwrap().command
+        );
+        let swap = draft.ticket.clone();
+        let new = draft.commands[1].clone();
+        page.edit_check_review(replace());
+        page.edit_check_review(Edit::RemoveCheck(swap.clone(), 0));
+        page.edit_check_review(Edit::Alternative(swap, 1, new.clone()));
+        let current = page.scratchpad.draft.as_ref().unwrap().ticket.clone();
+        page.edit_check_review(Edit::Alternative(current, 0, new));
+        let draft = page.scratchpad.draft.as_ref().unwrap();
+        assert_eq!(draft.commands.as_slice(), std::slice::from_ref(&original));
+        page.edit_check_review(Edit::Alternative(draft.ticket.clone(), 0, original));
+        let current = page.scratchpad.draft.as_ref().unwrap().ticket.clone();
+        page.edit_check_review(Edit::Command(current, 0, "my-edit".into()));
+        assert!(page.scratchpad.draft.as_ref().unwrap().previous[0].is_none());
+        assert!(page.pending.is_none() && page.attachment.is_none());
+    }
+}

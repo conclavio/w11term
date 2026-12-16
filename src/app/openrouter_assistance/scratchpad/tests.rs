@@ -236,6 +236,7 @@ fn run_requires_the_current_confirmation_command_and_capture_limit() {
                 fingerprint: "fixture".into(),
             },
             commands: vec![original.clone()],
+            previous: Default::default(),
         }),
         ..Default::default()
     };
@@ -287,6 +288,7 @@ fn group_run_requires_the_exact_order_and_current_review_of_every_command() {
             fingerprint: "fp".into(),
         },
         commands: vec![first.clone()],
+        previous: Default::default(),
     });
     let snapshot = |page: &PageState| {
         let draft = page.scratchpad.draft.as_ref().unwrap();

@@ -59,6 +59,7 @@ impl Draft {
             KeyedView::new(
                 index,
                 Grid::new()
+                    .rows([GridLength::Auto, GridLength::Auto])
                     .columns([GridLength::Auto, GridLength::STAR, GridLength::Auto])
                     .column_spacing(if group { 6.0 } else { 0.0 })
                     .children((
@@ -92,6 +93,7 @@ impl Draft {
                         } else {
                             View::empty()
                         },
+                        self.alternative_view(page, id, ctx, index),
                     )),
             )
         });
@@ -191,6 +193,9 @@ impl State {
 
 impl PageState {
     pub(super) fn edit_check_review(&mut self, edit: Edit) {
+        if let Edit::Alternative(ticket, index, current) = edit {
+            return self.replace_check(ticket, index, current);
+        }
         if matches!(edit, Edit::Review(_)) {
             // The Markdown buttons carry the identity of a rendered code block.
             // Never accept an arbitrary string from a callback as a suggestion.
@@ -214,6 +219,7 @@ impl PageState {
                     && command.as_ref() != value
                 {
                     *command = value.into();
+                    draft.previous[index] = None;
                 }
             }
             Edit::AddCheck(ticket) if Arc::ptr_eq(&ticket, &draft.ticket) => {
@@ -225,6 +231,8 @@ impl PageState {
                     && index < draft.commands.len() =>
             {
                 draft.commands.remove(index);
+                draft.previous[index] = None;
+                draft.previous[index..].rotate_left(1);
                 draft.ticket = Arc::new(());
             }
             Edit::Cancel(ticket) if Arc::ptr_eq(&ticket, &draft.ticket) => {

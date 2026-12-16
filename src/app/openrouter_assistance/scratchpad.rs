@@ -6,6 +6,7 @@ use w11term::{
     ssh::{ReviewedCheck, TriageTarget},
 };
 
+mod alternative;
 mod comparison;
 mod finder;
 mod progress;
@@ -55,6 +56,7 @@ struct Draft {
     ticket: Arc<()>,
     target: Destination,
     commands: Vec<Arc<str>>,
+    previous: [Option<Arc<str>>; ReviewedCheck::MAX_GROUP],
 }
 
 #[derive(PartialEq, Eq)]
@@ -82,6 +84,7 @@ pub enum Edit {
     },
     Command(Arc<()>, usize, String),
     AddCheck(Arc<()>),
+    Alternative(Arc<()>, usize, Arc<str>),
     RemoveCheck(Arc<()>, usize),
     Run(Arc<()>, Vec<Arc<str>>),
     Cancel(Arc<()>),
@@ -364,6 +367,7 @@ impl TerminalApp {
                         target,
                         ticket: Arc::new(()),
                         commands: vec![command],
+                        previous: Default::default(),
                     });
                 }
                 Err(reason) => state.fail(reason),
