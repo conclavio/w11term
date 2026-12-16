@@ -794,7 +794,7 @@ impl TerminalApp {
             self.triage.view(
                 active,
                 self.export.pending.is_none(),
-                self.attach_sample_button(ctx),
+                self.triage_sample_actions(ctx),
                 ctx,
             )
         };

@@ -35,6 +35,9 @@ const PROGRESS_PREFIX: &[u8] = b"w11term-triage-progress\t";
 const REPORT_BYTES: u64 = 3 * 1024 * 1024;
 const SUPERVISOR: &str = include_str!("triage-supervisor.sh");
 const WORKER: &str = include_str!("triage-worker.sh");
+// Keep the supervisor's utility search path and output conventions in a
+// fresh exec. Pipefail preserves dmesg's status through the tail pipeline.
+const RECHECK_PREFIX: &str = "/usr/bin/env -u BASH_ENV -u ENV -u POSIXLY_CORRECT PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C TZ=UTC bash -o pipefail -c ";
 const PROBES: [(&str, &str, &str); 10] = [
     ("uptime", "uptime", "Load and uptime snapshot"),
     ("dmesg", "dmesg -T | tail -n 50", "Recent kernel messages"),
@@ -295,6 +298,25 @@ pub struct Report {
 }
 
 impl Report {
+    /// Prepare a scratchpad draft from the local checklist only. The caller
+    /// must separately verify the live report, connection and user approval.
+    pub fn recheck_command(&self, index: usize) -> Option<String> {
+        let &(id, command, _) = PROBES.get(index)?;
+        let probe = self.target.probes.get(index)?;
+        let sample = self.collection.samples.get(index)?;
+        (sample.id == id && probe.id == id && probe.command == command)
+            .then(|| format!("{RECHECK_PREFIX}{}", quote(command)))
+    }
+
+    /// Keep result labels and missing-tool hints readable for an exact
+    /// built-in recheck. This is never used to reconstruct an exec request.
+    pub fn recheck_label(command: &str) -> Option<&'static str> {
+        let body = command.strip_prefix(RECHECK_PREFIX)?;
+        PROBES
+            .iter()
+            .find_map(|&(_, probe, _)| (body == quote(probe)).then_some(probe))
+    }
+
     pub fn pidstat_rows(&self) -> impl Iterator<Item = pidstat::PidstatRow<'_>> {
         let output = self
             .collection
@@ -775,6 +797,47 @@ fn parse(bytes: &[u8]) -> Result<Collection> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn triage_rechecks_are_reviewable_and_use_only_the_matching_builtin() {
+        let mut wire = String::from("w11term-linux-triage-v1\t10\t20\t0\n");
+        for (id, _, _) in PROBES {
+            wire.push_str(&format!("{id}\t10\t20\t0\t\t\n"));
+        }
+        wire.push_str("end\n");
+        let mut report = Report {
+            version: 1,
+            target: Plan {
+                connection_generation: 1,
+                host: "host".into(),
+                user: "user".into(),
+                port: 22,
+                host_key_fingerprint: "SHA256:fixture".into(),
+                deadline_seconds: 60,
+                max_bytes_per_stream: STREAM_BYTES,
+                probes: PROBES.map(|(id, command, _)| Probe {
+                    id: id.into(),
+                    command: command.into(),
+                    sampling: "untrusted".into(),
+                }),
+            },
+            collection: parse(wire.as_bytes()).unwrap(),
+            findings: Vec::new(),
+        };
+        for (index, (_, probe, _)) in PROBES.iter().enumerate() {
+            let command = report.recheck_command(index).unwrap();
+            reviewed::ReviewedCheck::validate(&command).unwrap();
+            assert!(command.ends_with(&format!("bash -o pipefail -c '{probe}'")));
+            assert_eq!(Report::recheck_label(&command), Some(*probe));
+            assert!(Report::recheck_label(&format!("{command} extra")).is_none());
+        }
+        report.target.probes[0].command.push_str(" && other");
+        report.target.probes[1].id = "uptime".into();
+        report.collection.samples[2].id = "uptime".into();
+        for index in [0, 1, 2, PROBES.len()] {
+            assert!(report.recheck_command(index).is_none());
+        }
+    }
 
     #[test]
     fn process_recording_termination_uses_the_remote_status_through_context() {

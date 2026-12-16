@@ -76,6 +76,7 @@ pub struct Completed {
 
 pub enum Edit {
     Review(Arc<str>),
+    RecheckSample(performance::SampleTarget, std::sync::Weak<TriageReport>),
     Recheck(Arc<()>, u64, Arc<()>),
     RecheckSelected(Arc<()>),
     Custom {
@@ -240,7 +241,11 @@ impl State {
 }
 
 impl TerminalApp {
-    fn check_destination(&self, source: Source) -> Result<(Destination, TriageTarget), String> {
+    fn check_destination(
+        &self,
+        source: Source,
+        report: Option<&TriageReport>,
+    ) -> Result<(Destination, TriageTarget), String> {
         let changed =
             "The SSH connection changed or closed. Review the check on a live connection.";
         let (tab, live) = self.suggestion_source(Some(source)).ok_or(changed)?;
@@ -260,7 +265,9 @@ impl TerminalApp {
         }
         let target = live.session.triage_target().map_err(|e| format!("{e:#}"))?;
         let plan = target.preview();
-        if plan.connection_generation != source.1 {
+        if plan.connection_generation != source.1
+            || report.is_some_and(|report| !report.target.same_endpoint(&plan))
+        {
             return Err(changed.into());
         }
         let endpoint = approval_multiline_text(&ssh_endpoint(&plan.user, &plan.host, plan.port));
@@ -314,13 +321,15 @@ impl TerminalApp {
                 let Some(bound) = page.scratchpad.reviewed(&ticket, &commands) else {
                     return;
                 };
-                let destination = self.check_destination(bound).and_then(|(current, target)| {
-                    if Some(bound) == source && current == draft.target {
-                        Ok(target)
-                    } else {
-                        Err("The command destination changed. Review it again.".into())
-                    }
-                });
+                let destination =
+                    self.check_destination(bound, None)
+                        .and_then(|(current, target)| {
+                            if Some(bound) == source && current == draft.target {
+                                Ok(target)
+                            } else {
+                                Err("The command destination changed. Review it again.".into())
+                            }
+                        });
                 let Some(page) = self.openrouter_page(id) else {
                     return;
                 };
@@ -339,12 +348,25 @@ impl TerminalApp {
         }
         if matches!(
             edit,
-            Edit::Review(_) | Edit::Custom { .. } | Edit::Recheck(..) | Edit::RecheckSelected(_)
+            Edit::Review(_)
+                | Edit::Custom { .. }
+                | Edit::Recheck(..)
+                | Edit::RecheckSelected(_)
+                | Edit::RecheckSample(..)
         ) {
-            let Some((source, commands)) = page.check_plan(edit) else {
-                return;
+            let (source, commands, report) = if let Edit::RecheckSample(target, owner) = edit {
+                let Some((report, source, command)) = self.triage_recheck(target, &owner) else {
+                    return;
+                };
+                (source, vec![Arc::from(command)], Some(report))
+            } else {
+                let Some((source, commands)) = page.check_plan(edit) else {
+                    return;
+                };
+                (source, commands, None)
             };
-            let destination = self.check_destination(source);
+            let close_report = report.is_some();
+            let destination = self.check_destination(source, report);
             let Some(page) = self.openrouter_page(id) else {
                 return;
             };
@@ -370,6 +392,9 @@ impl TerminalApp {
                         commands,
                         previous: Default::default(),
                     });
+                    if close_report {
+                        self.set_diagnostics_drawer(None);
+                    }
                 }
                 Err(reason) => state.fail(reason),
             }

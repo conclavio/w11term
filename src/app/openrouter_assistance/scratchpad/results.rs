@@ -49,7 +49,8 @@ impl Entry {
             .and_then(|line| line.strip_prefix(COMMAND))
             .filter(|command| !command.trim().is_empty())
             .unwrap_or("Edited check");
-        let preview = approval_text_preview(command, 100);
+        let preview =
+            approval_text_preview(TriageReport::recheck_label(command).unwrap_or(command), 100);
         if status == super::progress::PARTIAL {
             format!("Partial · {preview}")
         } else {

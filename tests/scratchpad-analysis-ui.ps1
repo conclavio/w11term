@@ -52,6 +52,44 @@ function Wait-ParallelReview([string[]]$Commands, [bool]$Enabled) {
     }
 }
 
+function Test-TriageRecheck {
+    $recheck = 'Recheck in scratchpad'
+    $selector = 'Triage samples'
+    $null = Wait-Until 'the report stays linked after the first answer' {
+        (Find-Element $recheck $button) -and (Find-Element $selector)
+    }
+    Set-Field 'Ask a follow-up' 'What changed in top?'
+    $null = Select-NativeComboItem $selector ('top ' + [char]0xb7 + ' Output limit') -Close
+    Click $recheck
+    $null = Wait-Until 'the top check opens in a separate editable draft' {
+        (Read-AnalysisField 'Scratchpad command').EndsWith("-c 'top -b -n 1 -w 120'") -and
+            (Find-Element 'Run on SSH' $button) -and !(Find-Element $selector)
+    }
+    Click 'Cancel'
+    $null = Wait-Until 'cancelling preserves the question' {
+        !(Find-Element 'Scratchpad command' $edit) -and (Find-Element 'Show source report' $button) -and
+            (Read-AnalysisField 'Ask a follow-up') -ceq 'What changed in top?'
+    }
+    Click 'Show source report'
+    Click $recheck
+    $null = Wait-Until 'the same check is still selected' {
+        (Read-AnalysisField 'Scratchpad command').EndsWith("-c 'top -b -n 1 -w 120'")
+    }
+    if ([IO.File]::ReadAllText($trace)) { throw 'Recheck opened a channel without approval' }
+    [IO.File]::WriteAllText((Join-Path $peer 'approve-recheck'), '')
+    Click 'Run on SSH'
+    $null = Wait-Until 'the new reading stays local' {
+        (Find-Element '1 result') -and (Find-Element $include $button) -and
+            !(Find-Element 'Scratchpad results' $edit) -and !(Find-Element $send $button)
+    }
+    Click $include
+    $null = Wait-Until 'the staged result contains rows past 16 KiB and preserves the question' {
+        $text = Read-AnalysisField 'Scratchpad results'
+        $text.IndexOf('end of fresh reading') -gt 16384 -and !$text.Contains('truncated row') -and
+            (Read-AnalysisField 'Ask a follow-up') -ceq 'What changed in top?' -and !(Find-Element $send $button)
+    }
+}
+
 function Test-ParallelChecks {
     Set-Field 'Ask a follow-up' 'Compare all three samples'
     Click 'New SSH scratchpad check'
@@ -241,6 +279,10 @@ try {
     Set-Field 'Question or context (optional)' 'What should I check?'
     Click 'Review OpenRouter request'
     Send-Reviewed 0
+    if ([IO.File]::Exists((Join-Path $peer 'scratchpad-recheck'))) {
+        Test-TriageRecheck
+        return
+    }
     if ([IO.File]::Exists((Join-Path $peer 'scratchpad-parallel'))) {
         Test-ParallelChecks
         return

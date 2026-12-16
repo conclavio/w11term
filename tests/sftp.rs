@@ -3747,6 +3747,24 @@ impl server::Handler for Peer {
         }
         #[cfg(feature = "ui-smoke")]
         if self.root.join("scratchpad-exec").is_file() {
+            if self.root.join("scratchpad-recheck").is_file() {
+                anyhow::ensure!(self.root.join("approve-recheck").is_file());
+                anyhow::ensure!(command.ends_with(b"-c 'top -b -n 1 -w 120'"));
+                writeln!(
+                    fs::OpenOptions::new()
+                        .append(true)
+                        .open(self.root.join("scratchpad-exec"))?,
+                    "{}",
+                    std::str::from_utf8(command)?
+                )?;
+                let fresh = "reading from top\n".repeat(1200) + "end of fresh reading";
+                s.channel_success(c)?;
+                s.data(c, fresh.into_bytes())?;
+                s.exit_status_request(c, 0)?;
+                s.eof(c)?;
+                s.close(c)?;
+                return Ok(());
+            }
             if self.root.join("scratchpad-parallel").is_file() {
                 return self.parallel_scratchpad_exec(c, command, s);
             }

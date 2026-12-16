@@ -13,6 +13,27 @@ pub struct SampleTarget {
     limit: usize,
     sample: usize,
     line: Option<Focus>,
+    source: Option<(u64, u64)>,
+}
+
+impl SampleTarget {
+    // Resolve the probe at click time. A stale native button must not follow a
+    // different report, selected sample, conversation or SSH generation.
+    fn recheck(
+        self,
+        owner: &std::sync::Weak<TriageReport>,
+        current: Self,
+        report: &Arc<TriageReport>,
+    ) -> Option<((u64, u64), String)> {
+        let source = self.source?;
+        if self != current
+            || !owner.ptr_eq(&Arc::downgrade(report))
+            || source.1 != report.target.connection_generation
+        {
+            return None;
+        }
+        Some((source, report.recheck_command(self.sample)?))
+    }
 }
 
 impl PageState {
@@ -77,7 +98,7 @@ impl TerminalApp {
         self.set_diagnostics_drawer(Some(diagnostics::Drawer::Triage));
     }
 
-    fn selected_triage_sample(&self) -> Option<(SampleTarget, &TriageReport)> {
+    fn selected_triage_sample(&self) -> Option<(SampleTarget, &Arc<TriageReport>)> {
         let Page::OpenRouter(page) = &self.tabs.active()?.page else {
             return None;
         };
@@ -93,24 +114,61 @@ impl TerminalApp {
                 limit: page.input_limit.bytes(),
                 sample,
                 line,
+                source: page.scratchpad.triage.filter(|&source| {
+                    self.triage.scratchpad_source(report) == Some(source)
+                        && report.target.connection_generation == source.1
+                }),
             },
             report,
         ))
     }
 
-    pub(in crate::app) fn attach_sample_button(&self, ctx: &ViewContext<Self>) -> View {
-        let Some((target, _)) = self.selected_triage_sample() else {
+    pub(in crate::app) fn triage_sample_actions(&self, ctx: &ViewContext<Self>) -> View {
+        let Some((target, report)) = self.selected_triage_sample() else {
             return View::empty();
         };
+        let recheck = if self
+            .suggestion_source(target.source)
+            .is_some_and(|(_, live)| !live.read_only.get())
+            && report.recheck_command(target.sample).is_some()
+        {
+            let owner = Arc::downgrade(report);
+            title_tools::button("Recheck in scratchpad")
+                .on_click(ctx.callback(move |_| {
+                    message(Action::Scratchpad(
+                        target.tab,
+                        scratchpad::Edit::RecheckSample(target, owner.clone()),
+                    ))
+                }))
+                .content(FontIcon::new().glyph("\u{e768}"))
+                .tooltip_with(title_tools::below(format!(
+                    "Review a fresh {} check with the scratchpad output limit",
+                    report.collection.samples[target.sample].id
+                )))
+        } else {
+            View::empty()
+        };
         let label = "Attach triage sample to follow-up";
-        title_tools::button(label)
+        StackPanel::new()
             .grid_column(1)
-            .on_click(ctx.callback(move |_| message(Action::AttachSample(target))))
-            .content(
-                FontIcon::new()
-                    .glyph("\u{e723}")
+            .orientation(Orientation::Horizontal)
+            .children((
+                recheck,
+                title_tools::button(label)
+                    .on_click(ctx.callback(move |_| message(Action::AttachSample(target))))
+                    .content(FontIcon::new().glyph("\u{e723}"))
                     .tooltip_with(title_tools::below(label)),
-            )
+            ))
+    }
+
+    pub(super) fn triage_recheck(
+        &self,
+        target: SampleTarget,
+        owner: &std::sync::Weak<TriageReport>,
+    ) -> Option<(&TriageReport, (u64, u64), String)> {
+        let (current, report) = self.selected_triage_sample()?;
+        let (source, command) = target.recheck(owner, current, report)?;
+        Some((report, source, command))
     }
 
     pub(super) fn attach_triage_sample(&mut self, target: SampleTarget) {
@@ -296,6 +354,83 @@ pub(super) mod tests {
                 "host_key_fingerprint": "private key", "deadline_seconds": 60, "max_bytes_per_stream": 16384, "probes": probes },
             "collection": {"started_unix_ms":1,"finished_unix_ms":2,"supervisor_status":0,"samples":samples}
         })).unwrap())
+    }
+
+    #[test]
+    fn rechecks_require_the_original_linked_sample_and_a_local_command() {
+        let mut original = report();
+        let data = Arc::get_mut(&mut original).unwrap();
+        data.target.probes[9].command = "top -b -n 1 -w 120".into();
+        data.collection.samples[9].stdout.text = "foreign shell text".into();
+        let owner = Arc::downgrade(&original);
+        let source = (19, original.target.connection_generation);
+        let target = SampleTarget {
+            tab: 7,
+            sequence: 2,
+            turns: 1,
+            limit: openrouter::MAX_INPUT,
+            sample: 9,
+            line: Some(Focus::Stdout(1)),
+            source: Some(source),
+        };
+        let (destination, command) = target.recheck(&owner, target, &original).unwrap();
+        assert_eq!(destination, source);
+        assert_eq!(
+            TriageReport::recheck_label(&command),
+            Some("top -b -n 1 -w 120")
+        );
+        assert!(!command.contains("foreign"));
+        assert!(
+            target
+                .recheck(&Arc::downgrade(&report()), target, &original)
+                .is_none()
+        );
+        for changed in [
+            SampleTarget {
+                sample: 0,
+                ..target
+            },
+            SampleTarget {
+                line: None,
+                ..target
+            },
+            SampleTarget {
+                sequence: 3,
+                ..target
+            },
+            SampleTarget { turns: 2, ..target },
+            SampleTarget {
+                limit: 16384,
+                ..target
+            },
+            SampleTarget {
+                source: Some((20, source.1)),
+                ..target
+            },
+        ] {
+            assert!(target.recheck(&owner, changed, &original).is_none());
+        }
+        for invalid in [
+            SampleTarget {
+                source: None,
+                ..target
+            },
+            SampleTarget {
+                source: Some((19, source.1 + 1)),
+                ..target
+            },
+            SampleTarget {
+                sample: 10,
+                ..target
+            },
+            // The test fixture gives the other probes valid IDs but foreign commands.
+            SampleTarget {
+                sample: 0,
+                ..target
+            },
+        ] {
+            assert!(invalid.recheck(&owner, invalid, &original).is_none());
+        }
     }
 
     #[test]

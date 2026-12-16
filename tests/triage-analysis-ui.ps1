@@ -72,6 +72,7 @@ try {
     $null = Wait-Until 'same report can provide another sample' {
         (Find-Element 'Check the counters') -and (Find-Element $attach $button)
     }
+    if (Find-Element 'Recheck in scratchpad' $button) { throw 'Imported report offered a live SSH command' }
     Set-Field 'Ask a follow-up' 'What changed?'
     Click 'Close performance triage'
     $null = Wait-Until 'closing the drawer leaves the source reachable' {

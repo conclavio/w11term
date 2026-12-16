@@ -12,6 +12,7 @@ struct Alternative {
 }
 
 fn alternative(command: &str) -> Option<Alternative> {
+    let command = TriageReport::recheck_label(command).unwrap_or(command);
     // Do not try to parse shell syntax or replace a compound command.
     let mut parts = command.trim_end_matches('\n').split_ascii_whitespace();
     let name = parts.next()?;

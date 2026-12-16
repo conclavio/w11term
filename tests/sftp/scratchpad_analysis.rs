@@ -9,16 +9,31 @@ use std::sync::{
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "runs reviewed scratchpad commands from live SSH triage and shares both outputs"]
 async fn native_triage_scratchpad_runs_reviewed_commands_and_shares_both_results() {
-    exercise(false).await;
+    exercise(Scenario::Single).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "holds three reviewed SSH checks open until all are running on the same connection"]
 async fn native_triage_scratchpad_overlaps_three_reviewed_checks() {
-    exercise(true).await;
+    exercise(Scenario::Parallel).await;
 }
 
-async fn exercise(parallel: bool) {
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "rechecks a truncated live triage sample through a reviewed SSH scratchpad command"]
+async fn native_triage_scratchpad_rechecks_a_truncated_sample() {
+    exercise(Scenario::Recheck).await;
+}
+
+enum Scenario {
+    Single,
+    Parallel,
+    Recheck,
+}
+
+async fn exercise(scenario: Scenario) {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    let parallel = matches!(scenario, Scenario::Parallel);
+    let recheck = matches!(scenario, Scenario::Recheck);
     let transports = Arc::new(AtomicUsize::new(0));
     let (Source::Ssh(ssh), remote, channels, server) =
         fixture_counting_accepts(false, 2, transports.clone()).await
@@ -26,7 +41,17 @@ async fn exercise(parallel: bool) {
         unreachable!()
     };
     let peer = remote.path();
-    fs::write(peer.join("triage-response"), TRIAGE_RESPONSE).unwrap();
+    let report = if recheck {
+        fs::write(peer.join("scratchpad-recheck"), []).unwrap();
+        let clipped = STANDARD.encode("truncated row 1\n".repeat(1024));
+        TRIAGE_RESPONSE.replace(
+            "top\t1000\t1010\t0\t\t",
+            &format!("top\t1000\t1010\t153\t{clipped}\t"),
+        )
+    } else {
+        TRIAGE_RESPONSE.to_owned()
+    };
+    fs::write(peer.join("triage-response"), report).unwrap();
     fs::write(peer.join("keyboard-input.bin"), []).unwrap();
     fs::write(peer.join("scratchpad-exec"), []).unwrap();
     if parallel {
@@ -41,7 +66,7 @@ async fn exercise(parallel: bool) {
         listener.local_addr().unwrap().port().to_string(),
     )
     .unwrap();
-    let provider = std::thread::spawn(move || serve(listener, &root, parallel));
+    let provider = std::thread::spawn(move || serve(listener, &root, parallel || recheck));
     drive_mixed_gui("scratchpad-analysis-ui.ps1", &ssh, state.path());
     let listener = provider.join().unwrap();
     assert_eq!(
@@ -49,7 +74,12 @@ async fn exercise(parallel: bool) {
         std::io::ErrorKind::WouldBlock
     );
     assert_eq!(transports.load(Ordering::Relaxed), 1);
-    if parallel {
+    if recheck {
+        assert_eq!(channels.load(Ordering::Relaxed), 3);
+        let trace = fs::read_to_string(peer.join("scratchpad-exec")).unwrap();
+        assert_eq!(trace.lines().count(), 1);
+        assert!(trace.ends_with("-c 'top -b -n 1 -w 120'\n"), "{trace}");
+    } else if parallel {
         // Interactive shell, triage and the three approved commands only.
         assert_eq!(channels.load(Ordering::Relaxed), 5);
         let trace = fs::read_to_string(peer.join("scratchpad-exec")).unwrap();
@@ -130,7 +160,7 @@ impl crate::Peer {
     }
 }
 
-fn serve(listener: TcpListener, root: &Path, parallel: bool) -> TcpListener {
+fn serve(listener: TcpListener, root: &Path, single_post: bool) -> TcpListener {
     const SUGGESTIONS: &str = concat!(
         "~~~bash\nuptime\n~~~\n\n",
         "~~~bash\ndf -h\n~~~\n\n",
@@ -142,7 +172,7 @@ fn serve(listener: TcpListener, root: &Path, parallel: bool) -> TcpListener {
     listener.set_nonblocking(true).unwrap();
     for (index, answer) in [suggestions.as_str(), "Combined results reviewed"]
         .iter()
-        .take(if parallel { 1 } else { 2 })
+        .take(if single_post { 1 } else { 2 })
         .enumerate()
     {
         let deadline = std::time::Instant::now() + Duration::from_secs(180);
