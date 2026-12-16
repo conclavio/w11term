@@ -388,10 +388,25 @@ function Test-TriageRecheck {
             !(Find-Element 'Scratchpad results' $edit) -and !(Find-Element $send $button)
     }
     $afterRun = [IO.File]::ReadAllText($trace)
+    $keepOriginals = 'Keep matching originals'
+    $null = Wait-Until 'the checked recheck offers its original without opening the report' {
+        (Find-Element $keepOriginals $button).Current.IsEnabled -and !(Find-Element $selector)
+    }
     Click 'Show source report'
     Click 'Keep report sample in scratchpad'
     $null = Wait-CheckBox 'Include scratchpad result 2' Off
     $null = Wait-CheckBox 'Include scratchpad result 1' On
+    $null = Wait-Until 'the manually kept sample cannot be imported twice' {
+        !(Find-Element $keepOriginals $button)
+    }
+    Click 'Remove scratchpad result 2'
+    $null = Wait-Until 'the removed original is available with the report closed' {
+        (Find-Element $keepOriginals $button).Current.IsEnabled -and !(Find-Element $selector)
+    }
+    Click $keepOriginals
+    $null = Wait-CheckBox 'Include scratchpad result 2' Off
+    $null = Wait-CheckBox 'Include scratchpad result 1' On
+    if ([IO.File]::ReadAllText($trace) -cne $afterRun) { throw 'Collecting matching originals ran another command' }
     Click 'Edit scratchpad result 2'
     $null = Wait-Until 'the original report is a separate local result and cannot run as a command' {
         $text = Read-AnalysisField 'Scratchpad result 2'

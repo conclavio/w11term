@@ -10,6 +10,7 @@ use w11term::{
 mod activity;
 mod alternative;
 pub(super) use alternative::recheck_hint;
+mod baselines;
 mod choices;
 mod comparison;
 mod finder;
@@ -116,6 +117,7 @@ pub enum Edit {
         std::sync::Weak<TriageReport>,
         Arc<()>,
     ),
+    KeepOriginals(baselines::Request),
     Recheck(Arc<()>, u64, Arc<()>),
     RecheckSelected(Arc<()>),
     Custom {
@@ -445,6 +447,9 @@ impl TerminalApp {
         if !page.conversation_visible() {
             return;
         }
+        if let Edit::KeepOriginals(request) = edit {
+            return self.keep_matching_originals(id, request);
+        }
         if let Edit::KeepSample(target, owner, revision) = edit {
             let Some((report, source, _)) = self.triage_recheck(target, &owner) else {
                 return;
@@ -467,20 +472,7 @@ impl TerminalApp {
             let Some(page) = self.openrouter_page(id) else {
                 return;
             };
-            page.review = None;
-            let pad = &mut page.scratchpad;
-            pad.dismiss();
-            pad.origin = Some(source);
-            pad.editing = None;
-            pad.notice = Some(Notice {
-                message: format!(
-                    "Result {} · Original report sample kept unchecked. Review the output before including it.",
-                    pad.results.entries.len() + 1
-                ),
-                ticket: entry.ticket.clone(),
-                anchor: Some(ElementRef::new()),
-            });
-            pad.results.entries.push(entry);
+            page.keep_originals(source, vec![entry]);
             self.set_diagnostics_drawer(None);
             return;
         }
@@ -577,27 +569,37 @@ impl PageState {
         source: Source,
         index: usize,
     ) -> Option<Arc<()>> {
-        let pad = &self.scratchpad;
-        if self.task != Some(Task::Triage)
-            || self.pending.is_some()
-            || self.redaction_pending()
-            || self.attachment.is_some()
-            || pad.triage != Some(source)
-            || source.1 != report.target.connection_generation
-            || pad.origin.is_some_and(|s| s != source)
-            || pad.busy()
-            || pad.removal.is_some()
-            || pad.comparison.is_some()
-            || pad.finder.is_some()
-            || pad.results.is_full()
-            || pad.results.contains_sample(index)
-        {
+        if !self.can_keep_baselines(report, source) || self.scratchpad.results.is_full() {
             return None;
         }
-        report.recheck_command(index)?;
+        self.missing_original(report, index)?;
+        Some(self.scratchpad.revision.clone())
+    }
+
+    fn can_keep_baselines(&self, report: &TriageReport, source: Source) -> bool {
+        let pad = &self.scratchpad;
+        self.task == Some(Task::Triage)
+            && self.pending.is_none()
+            && !self.redaction_pending()
+            && self.attachment.is_none()
+            && pad.triage == Some(source)
+            && source.1 == report.target.connection_generation
+            && pad.origin.is_none_or(|s| s == source)
+            && !pad.busy()
+            && pad.removal.is_none()
+            && pad.comparison.is_none()
+            && pad.finder.is_none()
+    }
+
+    fn missing_original(&self, report: &TriageReport, index: usize) -> Option<String> {
+        if self.scratchpad.results.contains_sample(index) {
+            return None;
+        }
         let sample = report.collection.samples.get(index)?;
-        (!sample.stdout.text.is_empty() || !sample.stderr.text.is_empty())
-            .then(|| pad.revision.clone())
+        if sample.stdout.text.is_empty() && sample.stderr.text.is_empty() {
+            return None;
+        }
+        report.recheck_command(index)
     }
 
     fn check_source(&self) -> Option<Source> {

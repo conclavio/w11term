@@ -4862,7 +4862,9 @@ To compare with the original reading, choose **Keep report sample in scratchpad*
 
 Check the original and the fresh reading, then choose **Compare**. For a matching built-in recheck, the report sample appears first even if you added it later. **Swap sides** reverses the comparison. The comparison uses your current edits and flags incomplete captures. Adding a sample or comparing the results makes no SSH or provider request.
 
-For several probes, keep each original sample and run the rechecks together. Under **Select scratchpad results**, choose **Select report pairs**. This selects up to three original samples and the latest finished recheck for each, prioritizing the most recent rechecks. The option appears only when a pair exists. Choose **Compare** to inspect the changes before attaching them.
+If you already ran several rechecks, check the finished results in the scratchpad. **Keep original** or **Keep N originals** retrieves the matching samples from the linked report without running any commands. Repeated checks share one original. Existing copies keep your edits. If there is too little room, make space for the entire group. New copies start unchecked because they can contain text you masked in the conversation.
+
+Under **Select scratchpad results**, choose **Select report pairs**. This selects up to three original samples and the latest finished recheck for each, prioritizing the most recent rechecks. The option appears only when a pair exists. Choose **Compare** to inspect the changes before attaching them.
 
 Pairs require an intact built-in recheck command. A custom command with similar text, a missing-tool replacement or an edited command header won’t be matched automatically. Edits to the output are preserved. **Select latest pairs** continues to compare repeated checks without including report samples.
 

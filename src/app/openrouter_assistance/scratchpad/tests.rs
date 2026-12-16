@@ -64,6 +64,103 @@ fn request_removal(page: &mut PageState, scope: results::Scope) -> Arc<()> {
 }
 
 #[test]
+fn matching_originals_are_distinct_local_and_preserve_prior_edits() {
+    let mut report = performance::tests::report();
+    let data = Arc::get_mut(&mut report).unwrap();
+    let source = (10, data.target.connection_generation);
+    let mut p = page();
+    for (index, command) in [
+        (0, "uptime"),
+        (2, "vmstat 1 5"),
+        (4, "pidstat 1 5"),
+        (6, "free -m"),
+        (9, "top -b -n 1 -w 120"),
+    ] {
+        data.target.probes[index].command = command.into();
+        capture_command(
+            &mut p,
+            source,
+            &data.recheck_command(index).unwrap(),
+            "fresh",
+        );
+    }
+    let latest = capture_command(
+        &mut p,
+        source,
+        &data.recheck_command(0).unwrap(),
+        "new reading",
+    );
+    p.report = Arc::downgrade(&report);
+    let plan = baselines::Request::plan(&p, &report, source).unwrap();
+    let entries = plan.prepare(&p, &report).unwrap();
+    assert_eq!(entries.len(), 5);
+    assert!(entries.iter().all(|e| !e.included && !e.can_recheck()));
+    let hidden = p.scratchpad.results.entries[3].ticket.clone();
+    p.edit_scratchpad(Edit::Select(hidden, false));
+    assert!(plan.prepare(&p, &report).is_none());
+    let first = results::Entry::report_sample(&report, 9).unwrap();
+    let old = first.ticket.clone();
+    p.keep_originals(source, vec![first]);
+    p.scratchpad.results.edit(&old, "masked original".into());
+    let revision = baselines::Request::plan(&p, &report, source).unwrap();
+    let items = revision.prepare(&p, &report).unwrap();
+    assert_eq!(items.len(), 3);
+    p.keep_originals(source, items);
+    let results = &p.scratchpad.results;
+    assert_eq!(results.entries[6].text, "masked original");
+    assert!(results.entries[6..].iter().all(|e| !e.included));
+    assert!(
+        results
+            .entries
+            .iter()
+            .any(|e| Arc::ptr_eq(&latest, &e.ticket) && e.included)
+    );
+    assert!(p.attachment.is_none() && p.pending.is_none() && p.review.is_none());
+    assert!(revision.prepare(&p, &report).is_none());
+    assert!(baselines::Request::plan(&p, &report, source).is_none());
+}
+
+#[test]
+fn matching_originals_require_live_intact_checks_and_room_for_the_whole_batch() {
+    let mut report = performance::tests::report();
+    let data = Arc::get_mut(&mut report).unwrap();
+    let source = (10, data.target.connection_generation);
+    let mut p = page();
+    for (index, command) in [(0, "uptime"), (2, "vmstat 1 5"), (6, "free -m")] {
+        data.target.probes[index].command = command.into();
+        capture_command(
+            &mut p,
+            source,
+            &data.recheck_command(index).unwrap(),
+            "fresh",
+        );
+    }
+    data.collection.samples[6].stdout.text.clear();
+    data.collection.samples[6].stderr.text.clear();
+    assert!(baselines::Request::plan(&p, &report, source).is_none());
+    p.report = Arc::downgrade(&report);
+    assert!(baselines::Request::plan(&p, &report, (10, source.1 + 1)).is_none());
+    let plan = baselines::Request::plan(&p, &report, source).unwrap();
+    assert_eq!(plan.prepare(&p, &report).unwrap().len(), 2);
+    assert!(plan.prepare(&p, &performance::tests::report()).is_none());
+    p.sequence += 1;
+    assert!(plan.prepare(&p, &report).is_none());
+    for _ in 3..results::MAX_CHECKS - 1 {
+        capture(&mut p, source, "similar plain command");
+    }
+    let full = baselines::Request::plan(&p, &report, source).unwrap();
+    assert!(full.prepare(&p, &report).is_none());
+    let first = p.scratchpad.results.entries[0].ticket.clone();
+    p.scratchpad
+        .results
+        .edit(&first, "Command · uptime\rchanged".into());
+    let plan = baselines::Request::plan(&p, &report, source).unwrap();
+    let one = plan.prepare(&p, &report).unwrap();
+    assert_eq!(one.len(), 1);
+    assert!(one[0].heading().contains("vmstat"));
+}
+
+#[test]
 fn report_pairs_are_original_first_even_if_imported_late_and_match_only_intact_probes() {
     let mut report = performance::tests::report();
     let data = Arc::get_mut(&mut report).unwrap();

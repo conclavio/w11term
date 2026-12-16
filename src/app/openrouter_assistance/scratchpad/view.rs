@@ -494,6 +494,9 @@ impl PageState {
             ));
         }
         let can_attach = self.can_attach_scratchpad();
+        if let Some(originals) = self.originals_control(app, id, ctx, idle) {
+            parts.push(KeyedView::new("matching-originals", originals));
+        }
         let selected = self.repeat_count();
         if pad.comparison.is_none() && (can_attach || selected.is_some()) {
             let version = pad.revision.clone();
