@@ -30,6 +30,14 @@ If a metered direct OpenAI reply reports a different model ID, the heading ident
 
 If the provider supplies usage without visible answer text, check the message in the review. It identifies when the returned model determined the estimate or had no local rate, even if the reply stopped at the output limit.
 
+## How much did caching change the estimate?
+
+For a priced direct OpenAI reply with cache reads or writes, look below the reply total. w11term compares the estimated input cost with the cost of the same prompt at the ordinary input rate for that request. Both sides use the same context tier.
+
+For example, if the whole prompt would cost $0.10 and ordinary input, cache reads and cache writes together cost $0.07, the reply shows a $0.03 saving. If writes outweigh the discount on reads, the reply shows the added cost. Output is independent of this comparison.
+
+The comparison adds nothing to the reply total, device history or monthly budget. Saved replies retain the original comparison. Older replies without a recorded baseline and OpenRouter replies show no comparison.
+
 ## Conversation and device totals
 
 When [OpenAI](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create) or [OpenRouter](https://openrouter.ai/blog/announcements/smarter-charts-inline-svgs-and-live-usage-accounting/) includes a reasoning token count, the reply shows it inside the output count. For example, **4,096 output (4,096 reasoning)** can explain why a request used its whole allowance before displaying an answer. The breakdown adds no extra tokens or cost. w11term keeps only the count from this field and ignores invalid counts.

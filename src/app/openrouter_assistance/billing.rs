@@ -76,6 +76,14 @@ fn estimate_line(usage: &openrouter::Usage) -> Option<String> {
     if parts.long_context {
         line.push("Long-context rates".into());
     }
+    if let Some(savings) = parts.cache_savings() {
+        let amount = usd_total(savings.unsigned_abs());
+        line.push(match savings {
+            0 => "Caching left estimated input cost unchanged".into(),
+            n if n > 0 => format!("Caching lowered estimated input cost by {amount}"),
+            _ => format!("Caching raised estimated input cost by {amount}"),
+        });
+    }
     Some(line.join(" · "))
 }
 
@@ -691,6 +699,7 @@ mod tests {
             cache_write: 100_000,
             output: 2_000_000,
             long_context: true,
+            input_without_cache: None,
         }));
         assert_eq!(
             estimate_line(&usage).as_deref(),
@@ -713,6 +722,39 @@ mod tests {
         );
         usage.estimate.as_mut().unwrap().output = u64::MAX;
         assert!(estimate_line(&usage).is_none());
+    }
+
+    #[test]
+    fn net_cache_comparison_excludes_output_and_preserves_the_reply_price() {
+        let mut usage = openrouter::Usage {
+            provider: Some(Provider::OpenAI),
+            cost_usd_nanos: Some(12_100_000),
+            estimate: Some(Box::new(openrouter::Estimate {
+                input: 10_000_000,
+                cache_read: 10_000,
+                cache_write: 90_000,
+                output: 2_000_000,
+                long_context: false,
+                input_without_cache: None,
+            })),
+            ..Default::default()
+        };
+        let original = price_for_usage(Some(&usage));
+        for (baseline, label) in [
+            (
+                10_200_000,
+                "Caching lowered estimated input cost by $0.0001",
+            ),
+            (
+                10_099_999,
+                "Caching raised estimated input cost by $0.000000001",
+            ),
+            (10_100_000, "Caching left estimated input cost unchanged"),
+        ] {
+            usage.estimate.as_mut().unwrap().input_without_cache = Some(baseline);
+            assert!(estimate_line(&usage).unwrap().ends_with(label));
+            assert_eq!(price_for_usage(Some(&usage)), original);
+        }
     }
 
     #[test]

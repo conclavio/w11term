@@ -353,6 +353,7 @@ mod tests {
         let usage = turns[0].reply.usage.as_ref().unwrap();
         assert_eq!(usage.cost_usd_nanos, Some(180_000));
         let parts = usage.estimate_breakdown().unwrap();
+        assert_eq!(parts.cache_savings(), Some(90_000));
         assert_eq!(
             (parts.input, parts.cache_read, parts.output),
             (150_000, 10_000, 20_000)

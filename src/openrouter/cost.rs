@@ -52,14 +52,31 @@ pub struct Estimate {
     pub cache_write: u64,
     pub output: u64,
     pub long_context: bool,
+    /// The same prompt at the ordinary rate applied to this request.
+    /// For comparison only. Exclude it from the charge and ledger.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_without_cache: Option<u64>,
 }
 
 impl Estimate {
-    fn total(&self) -> Option<u64> {
+    fn input_total(&self) -> Option<u64> {
         self.input
             .checked_add(self.cache_read)?
-            .checked_add(self.cache_write)?
-            .checked_add(self.output)
+            .checked_add(self.cache_write)
+    }
+
+    fn total(&self) -> Option<u64> {
+        self.input_total()?.checked_add(self.output)
+    }
+
+    /// Net savings in billionths of USD. A negative value is a premium
+    /// when cache writes cost more than the discount on reads.
+    pub fn cache_savings(&self) -> Option<i128> {
+        let baseline = self.input_without_cache?;
+        if baseline < self.input || (self.cache_read == 0 && self.cache_write == 0) {
+            return None;
+        }
+        Some(i128::from(baseline) - i128::from(self.input_total()?))
     }
 }
 
@@ -447,6 +464,11 @@ fn estimate(model: &str, usage: &Usage, writes: u64) -> Result<Estimate, Estimat
         cache_write: cost(writes, input * 5 / 4)?,
         output: cost(completion, output)?,
         long_context: long_output.is_some(),
+        input_without_cache: if cached > 0 || writes > 0 {
+            prompt.checked_mul(input)
+        } else {
+            None
+        },
     })
 }
 
@@ -818,11 +840,13 @@ mod tests {
         };
         let ordinary = estimate("gpt-5.4", &usage, 0).unwrap();
         assert_eq!(ordinary.total(), Some(677_000_000));
+        assert_eq!(ordinary.cache_savings(), Some(4_500_000));
         assert!(!ordinary.long_context);
         usage.prompt_tokens = Some(272_001);
         let long = estimate("gpt-5.4", &usage, 0).unwrap();
         assert!(long.long_context);
         assert_eq!(long.total(), Some(1_353_255_000));
+        assert_eq!(long.cache_savings(), Some(9_000_000));
         assert_eq!(
             estimate("gpt-4.1", &usage, 0).unwrap().total(),
             Some(541_802_000)
@@ -832,9 +856,42 @@ mod tests {
         let parts = estimate("gpt-5.6-sol", &usage, 1_000).unwrap();
         assert_eq!(parts.total(), Some(20_250_000));
         assert_eq!(parts.cache_write, 6_250_000);
+        assert_eq!(parts.input_without_cache, Some(25_000_000));
+        assert_eq!(parts.cache_savings(), Some(7_750_000));
         assert_eq!(
             estimate("gpt-5.6-sol", &usage, 3_001),
             Err(EstimateIssue::CacheCounts)
+        );
+    }
+
+    #[test]
+    fn cache_comparison_keeps_the_actual_price_and_requires_a_recorded_baseline() {
+        let mut usage = Usage {
+            prompt_tokens: Some(1_000),
+            completion_tokens: Some(100),
+            ..Usage::default()
+        };
+        let plain = estimate("gpt-6-sol", &usage, 0).unwrap();
+        assert_eq!(plain.total(), Some(3_000_000));
+        assert!(plain.input_without_cache.is_none());
+        let writes = estimate("gpt-6-sol", &usage, 100).unwrap();
+        assert_eq!(writes.total(), Some(3_050_000));
+        assert_eq!(writes.cache_savings(), Some(-50_000));
+        usage.cached_tokens = Some(25);
+        let even = estimate("gpt-6-sol", &usage, 90).unwrap();
+        assert_eq!(even.total(), plain.total());
+        assert_eq!(even.cache_savings(), Some(0));
+
+        let old: Estimate = serde_json::from_str(
+            r#"{"input":1800000,"cache_read":0,"cache_write":250000,"output":1000000,"long_context":false}"#,
+        )
+        .unwrap();
+        assert_eq!(old.total(), writes.total());
+        assert!(old.cache_savings().is_none());
+        assert!(
+            !serde_json::to_string(&old)
+                .unwrap()
+                .contains("input_without_cache")
         );
     }
 
