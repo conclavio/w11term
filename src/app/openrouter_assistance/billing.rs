@@ -36,7 +36,34 @@ pub(super) fn usage_view(reply: &Reply) -> View {
         TextBlock::new()
             .text(price(reply))
             .text_wrapping(TextWrapping::Wrap),
+        reply
+            .usage
+            .as_ref()
+            .and_then(estimate_line)
+            .map_or_else(View::empty, |line| {
+                TextBlock::new()
+                    .text(line)
+                    .font_size(12.0)
+                    .text_wrapping(TextWrapping::Wrap)
+                    .into()
+            }),
     ))
+}
+
+fn estimate_line(usage: &openrouter::Usage) -> Option<String> {
+    let parts = usage.estimate_breakdown()?;
+    let mut line = vec![format!("Uncached input {}", usd(parts.input))];
+    if parts.cache_read > 0 {
+        line.push(format!("Cache reads {}", usd(parts.cache_read)));
+    }
+    if parts.cache_write > 0 {
+        line.push(format!("Cache writes {}", usd(parts.cache_write)));
+    }
+    line.push(format!("Output {}", usd(parts.output)));
+    if parts.long_context {
+        line.push("Long-context rates".into());
+    }
+    Some(line.join(" · "))
 }
 
 fn price_for_usage(usage: Option<&openrouter::Usage>) -> String {
@@ -408,6 +435,44 @@ impl PageState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_show_the_original_breakdown_when_it_agrees_with_the_direct_estimate() {
+        let mut usage = openrouter::Usage {
+            provider: Some(Provider::OpenAI),
+            cost_usd_nanos: Some(12_100_001),
+            ..Default::default()
+        };
+        assert!(estimate_line(&usage).is_none());
+        usage.estimate = Some(Box::new(openrouter::Estimate {
+            input: 10_000_000,
+            cache_read: 1,
+            cache_write: 100_000,
+            output: 2_000_000,
+            long_context: true,
+        }));
+        assert_eq!(
+            estimate_line(&usage).as_deref(),
+            Some(
+                "Uncached input $0.01 · Cache reads $0.000000001 · Cache writes $0.0001 · Output $0.002 · Long-context rates"
+            )
+        );
+        usage.provider = Some(Provider::OpenRouter);
+        assert!(estimate_line(&usage).is_none());
+        usage.provider = Some(Provider::OpenAI);
+        usage.cost_usd_nanos = Some(12_000_000);
+        assert!(estimate_line(&usage).is_none());
+        let parts = usage.estimate.as_mut().unwrap();
+        parts.cache_read = 0;
+        parts.cache_write = 0;
+        parts.long_context = false;
+        assert_eq!(
+            estimate_line(&usage).as_deref(),
+            Some("Uncached input $0.01 · Output $0.002")
+        );
+        usage.estimate.as_mut().unwrap().output = u64::MAX;
+        assert!(estimate_line(&usage).is_none());
+    }
 
     #[test]
     fn empty_answer_reports_usage_and_suggests_a_higher_limit_only_for_truncation() {

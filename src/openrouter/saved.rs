@@ -330,6 +330,40 @@ mod tests {
     }
 
     #[test]
+    fn saved_estimates_keep_the_original_parts_and_leave_older_totals_alone() -> Result<()> {
+        use crate::openrouter::{Usage, ledger::Provider, parse_reply};
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("estimate.dpapi");
+        let mut data = sample();
+        let wire = br#"{
+            "model":"gpt-5-mini",
+            "choices":[{"message":{"content":"fixture"}}],
+            "usage":{"prompt_tokens":1000,"completion_tokens":10,
+                     "prompt_tokens_details":{"cached_tokens":400}}
+        }"#;
+        data.turns[0].reply = parse_reply(wire, Provider::OpenAI)?;
+        data.turns[1].reply.usage = Some(Usage {
+            provider: Some(Provider::OpenAI),
+            cost_usd_nanos: Some(123),
+            ..Default::default()
+        });
+        insert(&path, "Saved estimates".into(), data)?;
+        let entries = load(&path)?;
+        let turns = &entries[0].transcript.turns;
+        let usage = turns[0].reply.usage.as_ref().unwrap();
+        assert_eq!(usage.cost_usd_nanos, Some(180_000));
+        let parts = usage.estimate_breakdown().unwrap();
+        assert_eq!(
+            (parts.input, parts.cache_read, parts.output),
+            (150_000, 10_000, 20_000)
+        );
+        let old = turns[1].reply.usage.as_ref().unwrap();
+        assert_eq!(old.cost_usd_nanos, Some(123));
+        assert!(old.estimate_breakdown().is_none());
+        Ok(())
+    }
+
+    #[test]
     fn update_appends_only_to_an_unchanged_prefix_and_invalidates_stale_deletes() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("append.dpapi");

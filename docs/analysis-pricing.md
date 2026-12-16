@@ -42,6 +42,8 @@ The reminder does not predict the next request, block sending or enforce a provi
 
 ## OpenAI estimates
 
+For a new direct OpenAI estimate, the line below the total shows the separate costs of uncached input, cache reads, cache writes and output. Zero cache costs are omitted. **Long-context rates** indicates that the higher rates applied. Saved replies keep the amounts calculated when the answer arrived. Older replies with only a total remain unchanged. This breakdown stays with the reply and adds no data to device totals.
+
 The [local rate table](../src/openrouter/cost.rs) uses [standard text prices](https://developers.openai.com/api/docs/pricing.md) and individual model pages such as [GPT-5 mini](https://developers.openai.com/api/docs/models/gpt-5-mini). A missing or null service tier assumes standard rates. Any explicit tier other than `default`, an unlisted model or snapshot, missing input or output counts, or inconsistent cache counts leaves the price unknown.
 
 - Subtract cached reads and cache writes from prompt tokens before charging ordinary input. Missing cache counters count as zero. Apply the model's cached input price to reads and the [default 30-minute write price](https://developers.openai.com/api/docs/guides/prompt-caching) to supported writes.

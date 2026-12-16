@@ -223,6 +223,7 @@ fn bounded_retention_preserves_lifetime_totals_across_all_providers() {
             prompt_tokens: Some(high),
             completion_tokens: Some(0),
             cached_tokens: Some(high),
+            ..Usage::default()
         };
         for offset in 0..n {
             add(

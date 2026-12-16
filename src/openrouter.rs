@@ -12,7 +12,7 @@ use std::{
 use zeroize::Zeroizing;
 
 mod cost;
-pub use cost::Usage;
+pub use cost::{Estimate, Usage};
 pub mod ledger;
 mod protected;
 pub mod questions;

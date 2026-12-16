@@ -16,9 +16,38 @@ pub struct Usage {
     /// Reported by OpenRouter or estimated at OpenAI list prices, in billionths of USD.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost_usd_nanos: Option<u64>,
+    /// Snapshot on the reply only. Device totals remain aggregated by provider.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimate: Option<Box<Estimate>>,
+}
+
+/// Components of a direct OpenAI estimate in billionths of USD. Keep these
+/// with the original answer so a future price change cannot rewrite history.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Estimate {
+    pub input: u64,
+    pub cache_read: u64,
+    pub cache_write: u64,
+    pub output: u64,
+    pub long_context: bool,
+}
+
+impl Estimate {
+    fn total(&self) -> Option<u64> {
+        self.input
+            .checked_add(self.cache_read)?
+            .checked_add(self.cache_write)?
+            .checked_add(self.output)
+    }
 }
 
 impl Usage {
+    pub fn estimate_breakdown(&self) -> Option<&Estimate> {
+        let estimate = self.estimate.as_deref()?;
+        (self.provider == Some(Provider::OpenAI) && self.cost_usd_nanos? == estimate.total()?)
+            .then_some(estimate)
+    }
+
     pub fn tokens(&self) -> Option<u64> {
         self.total_tokens
             .or_else(|| self.prompt_tokens?.checked_add(self.completion_tokens?))
@@ -170,13 +199,21 @@ pub(super) fn finalize(
         cached_tokens: cached.filter(|_| !invalid_cache && !details.invalid),
         provider: Some(provider),
         cost_usd_nanos: None,
+        estimate: None,
     };
     result.cost_usd_nanos = match provider {
         // https://openrouter.ai/docs/guides/guides/usage-accounting
         // Account charge, not the upstream vendor's inference cost.
         Provider::OpenRouter => raw.cost.as_deref().and_then(|cost| nanos(cost.get())),
         Provider::OpenAI if !nonstandard && !details.invalid && !invalid_cache => {
-            model.and_then(|id| estimate(id, &result, writes))
+            if let Some(parts) = model.and_then(|id| estimate(id, &result, writes))
+                && let Some(total) = parts.total()
+            {
+                result.estimate = Some(Box::new(parts));
+                Some(total)
+            } else {
+                None
+            }
         }
         _ => None,
     };
@@ -222,7 +259,7 @@ fn nanos(raw: &str) -> Option<u64> {
 // https://developers.openai.com/api/docs/models/{id} for older models and snapshots.
 // Each triple is ordinary input, cached input and output in nanodollars per token.
 // Exact IDs only: a newer snapshot or similarly named fine-tune may cost differently.
-fn estimate(model: &str, usage: &Usage, writes: u64) -> Option<u64> {
+fn estimate(model: &str, usage: &Usage, writes: u64) -> Option<Estimate> {
     let prompt = usage.prompt_tokens?;
     let completion = usage.completion_tokens?;
     let cached = usage.cached_tokens.unwrap_or(0);
@@ -278,11 +315,13 @@ fn estimate(model: &str, usage: &Usage, writes: u64) -> Option<u64> {
     };
     // https://developers.openai.com/api/docs/guides/prompt-caching
     // Chat uses the default 30-minute write rate. Completion already includes reasoning.
-    ordinary
-        .checked_mul(input)?
-        .checked_add(cached.checked_mul(read)?)?
-        .checked_add(writes.checked_mul(input * 5 / 4)?)?
-        .checked_add(completion.checked_mul(output)?)
+    Some(Estimate {
+        input: ordinary.checked_mul(input)?,
+        cache_read: cached.checked_mul(read)?,
+        cache_write: writes.checked_mul(input * 5 / 4)?,
+        output: completion.checked_mul(output)?,
+        long_context: long,
+    })
 }
 
 #[cfg(test)]
@@ -405,7 +444,8 @@ mod tests {
         let wire = r#"{"prompt_tokens":1000,"completion_tokens":10,
             "prompt_tokens_details":{"cached_tokens":400},
             "completion_tokens_details":{"reasoning_tokens":8},
-            "cost":0.25,"provider":"OpenRouter","cost_usd_nanos":7}"#;
+            "cost":0.25,"provider":"OpenRouter","cost_usd_nanos":7,
+            "estimate":{"input":0,"cache_read":0,"cache_write":0,"output":7,"long_context":true}}"#;
         for (provider, expected) in [
             (Provider::OpenRouter, Some(250_000_000)),
             (Provider::OpenAI, Some(180_000)),
@@ -417,6 +457,20 @@ mod tests {
             assert_eq!(result.cached_tokens, Some(400));
             assert_eq!(result.provider, Some(provider));
             assert_eq!(result.cost_usd_nanos, expected);
+            assert_eq!(result.estimate.is_some(), provider == Provider::OpenAI);
+            if provider == Provider::OpenAI {
+                let parts = result.estimate_breakdown().unwrap();
+                assert_eq!(
+                    (
+                        parts.input,
+                        parts.cache_read,
+                        parts.cache_write,
+                        parts.output
+                    ),
+                    (150_000, 10_000, 0, 20_000)
+                );
+                assert!(!parts.long_context);
+            }
             let saved = serde_json::to_vec(&result).unwrap();
             assert_eq!(serde_json::from_slice::<Usage>(&saved).unwrap(), result);
         }
@@ -424,6 +478,7 @@ mod tests {
         assert_eq!(old.tokens(), Some(23));
         assert_eq!(old.provider, None);
         assert_eq!(old.cost_usd_nanos, None);
+        assert!(old.estimate_breakdown().is_none());
     }
 
     #[test]
@@ -434,13 +489,22 @@ mod tests {
             completion_tokens: Some(100),
             ..Usage::default()
         };
-        assert_eq!(estimate("gpt-5.4", &usage, 0), Some(677_000_000));
+        let ordinary = estimate("gpt-5.4", &usage, 0).unwrap();
+        assert_eq!(ordinary.total(), Some(677_000_000));
+        assert!(!ordinary.long_context);
         usage.prompt_tokens = Some(272_001);
-        assert_eq!(estimate("gpt-5.4", &usage, 0), Some(1_353_255_000));
-        assert_eq!(estimate("gpt-4.1", &usage, 0), Some(541_802_000));
+        let long = estimate("gpt-5.4", &usage, 0).unwrap();
+        assert!(long.long_context);
+        assert_eq!(long.total(), Some(1_353_255_000));
+        assert_eq!(
+            estimate("gpt-4.1", &usage, 0).unwrap().total(),
+            Some(541_802_000)
+        );
         // Writes and reads each replace ordinary input tokens.
         usage.prompt_tokens = Some(5_000);
-        assert_eq!(estimate("gpt-5.6-sol", &usage, 1_000), Some(20_250_000));
+        let parts = estimate("gpt-5.6-sol", &usage, 1_000).unwrap();
+        assert_eq!(parts.total(), Some(20_250_000));
+        assert_eq!(parts.cache_write, 6_250_000);
         assert_eq!(estimate("gpt-5.6-sol", &usage, 3_001), None);
     }
 
