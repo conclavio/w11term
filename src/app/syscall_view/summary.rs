@@ -1,6 +1,8 @@
 use super::*;
 use trace::{CallStats, Summary, SummarySort};
 
+mod tail;
+
 const ROWS: usize = 48;
 
 pub enum Action {
@@ -11,6 +13,7 @@ pub enum Action {
     Page(TabId, bool),
     Select(TabId, usize),
     Ready(TabId, Arc<()>, Result<Ranked, &'static str>),
+    Calls(TabId, tail::Action),
 }
 
 pub struct Ranked {
@@ -24,6 +27,7 @@ pub(super) struct ViewState {
     pub(super) open: bool,
     pid: String,
     ranked: Option<Ranked>,
+    tail: Option<tail::Calls>,
     page: usize,
     selected: usize,
 }
@@ -35,8 +39,12 @@ fn message(action: Action) -> Message {
 impl TerminalApp {
     pub(super) fn syscall_summary_action(&mut self, action: Action, ctx: &ComponentContext<Self>) {
         match action {
+            Action::Calls(tab, action) => self.timing_calls(tab, action, ctx),
             Action::Switch(tab) => {
                 if let Some(page) = self.syscall_page(tab).filter(|page| page.pending.is_none()) {
+                    if page.timing.tail.take().is_some() {
+                        return;
+                    }
                     page.timing.open = !page.timing.open;
                     if page.timing.open && page.timing.ranked.is_none() {
                         self.rank_syscalls(tab, None, SummarySort::Total, ctx);
@@ -118,7 +126,7 @@ impl TerminalApp {
 
     fn summary_input(&mut self, tab: TabId) -> Option<&mut PageState> {
         self.syscall_page(tab)
-            .filter(|page| page.timing.open && page.pending.is_none())
+            .filter(|page| page.timing.open && page.timing.tail.is_none() && page.pending.is_none())
     }
 
     fn rank_syscalls(
@@ -177,7 +185,9 @@ impl ViewState {
             Button::new()
                 .is_enabled(idle)
                 .on_click(ctx.callback(move |_| message(Action::Switch(tab))))
-                .content(if self.open {
+                .content(if self.tail.is_some() {
+                    "Back to timing summary"
+                } else if self.open {
                     "Back to syscall groups"
                 } else {
                     "Syscall timing summary"
@@ -193,6 +203,9 @@ impl ViewState {
         idle: bool,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
+        if let Some(calls) = &self.tail {
+            return calls.view(tab, trace, header, ctx);
+        }
         let sort = self
             .ranked
             .as_ref()
@@ -272,7 +285,7 @@ impl ViewState {
         ));
         let start = self.page * ROWS;
         let rows = &ranked.order[start..(start + ROWS).min(ranked.order.len())];
-        let selected = rows.get(self.selected).map(|&index| &summary.rows[index]);
+        let selected = self.selection().map(|(_, index)| &summary.rows[index]);
         let pages = ranked.order.len().div_ceil(ROWS).max(1);
         let list = ListView::new()
             .grid_row(1)
@@ -342,9 +355,11 @@ impl ViewState {
                         )),
                         list,
                     )),
-                Border::new()
-                    .grid_column(1)
-                    .content(slowest(trace, selected)),
+                Border::new().grid_column(1).content(slowest(
+                    trace,
+                    selected,
+                    self.calls_button(tab, idle, ctx),
+                )),
             ));
         Grid::new()
             .rows([GridLength::Auto, GridLength::Star(1.0)])
@@ -367,7 +382,7 @@ pub(super) fn distribution(timing: &trace::Timing) -> String {
     )
 }
 
-fn slowest(trace: &Trace, row: Option<&CallStats>) -> View {
+fn slowest(trace: &Trace, row: Option<&CallStats>, calls: View) -> View {
     let Some(row) = row else {
         return TextBlock::new()
             .text("No syscalls match this scope.")
@@ -387,7 +402,12 @@ fn slowest(trace: &Trace, row: Option<&CallStats>) -> View {
         append_raw(&mut original, trace, raw);
     }
     Grid::new()
-        .rows([GridLength::Auto, GridLength::Auto, GridLength::Star(1.0)])
+        .rows([
+            GridLength::Auto,
+            GridLength::Auto,
+            GridLength::Auto,
+            GridLength::Star(1.0),
+        ])
         .row_spacing(6.0)
         .children((
             TextBlock::new()
@@ -399,15 +419,16 @@ fn slowest(trace: &Trace, row: Option<&CallStats>) -> View {
                     distribution(timing)
                 ))
                 .text_wrapping(TextWrapping::Wrap),
+            calls,
             TextBlock::new()
-                .grid_row(1)
+                .grid_row(2)
                 .text(format!(
                     "Slowest recorded call · {} · {actor} · {} ms",
                     row.syscall,
                     millis(u128::from(timing.max_ns))
                 ))
                 .text_wrapping(TextWrapping::Wrap),
-            ScrollViewer::new().grid_row(2).content(
+            ScrollViewer::new().grid_row(3).content(
                 TextBlock::new()
                     .automation_id("syscall-summary-original-text")
                     .is_text_selection_enabled(true)

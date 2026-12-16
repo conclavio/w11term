@@ -100,6 +100,33 @@ pub struct Summary {
 }
 
 impl Trace {
+    /// Use a row in this trace's summary, before applying the display sort.
+    /// Return event indices in trace order, including all ties at the observed
+    /// percentile. A resumed call has one index and both original records.
+    pub fn calls_at_or_above_p95(&self, summary: &Summary, row: usize) -> Vec<usize> {
+        let Some(stats) = summary.rows.get(row) else {
+            return Vec::new();
+        };
+        let Some(cutoff) = stats.p95_duration_ns() else {
+            return Vec::new();
+        };
+        // A group can straddle the cutoff and include untimed calls.
+        self.events
+            .iter()
+            .enumerate()
+            .filter_map(|(index, event)| {
+                ((summary.pid.is_none() || event.pid == summary.pid)
+                    && event.name == stats.syscall
+                    && matches!(
+                        event.outcome,
+                        Outcome::Success | Outcome::ZeroRead | Outcome::Error
+                    )
+                    && event.duration.is_some_and(|ns| ns >= cutoff))
+                .then_some(index)
+            })
+            .collect()
+    }
+
     pub fn summarize(&self, pid: Option<u32>) -> Summary {
         let mut summary = Summary {
             pid,
@@ -372,6 +399,77 @@ struct SourceLine {
 mod tests {
     use super::*;
 
+    fn trace(records: &str) -> Trace {
+        Trace::parse(vec![Source {
+            path: "read.strace".into(),
+            pid: None,
+            bytes: records.as_bytes().to_vec(),
+        }])
+        .unwrap()
+    }
+
+    fn row(summary: &Summary, name: &str) -> usize {
+        summary
+            .rows
+            .iter()
+            .position(|row| row.syscall.as_ref() == name)
+            .unwrap()
+    }
+
+    #[test]
+    fn p95_matches_individual_calls_in_trace_order_for_the_applied_pid() {
+        let mut records = "30 read(3, \"a\", 1) = 1 <0.000002>\n".repeat(17);
+        records.push_str(concat!(
+            "30 read(3,  <unfinished ...>\n",
+            "31 read(3, \"x\", 1) = 1 <0.000006>\n",
+            "30 <... read resumed>\"b\", 1) = 1 <0.000003>\n",
+            "30 read(3, \"c\", 1) = 1 <0.000004>\n",
+            "30 read(3, \"\", 1) = -1 EIO (Input/output error) <0.000003>\n",
+            "30 pread64(3, \"d\", 1, 0) = 1 <0.000999>\n",
+            "30 read(3, \"e\", 1) = 1\n",
+            "30 read(3, \"\", 1) = ? <0.009999>\n",
+        ));
+        let trace = trace(&records);
+        // The first group includes seventeen faster calls and the resume.
+        assert_eq!(trace.groups()[0].range, 0..18);
+        let scoped = trace.summarize(Some(30));
+        let read = row(&scoped, "read");
+        assert_eq!(scoped.rows[read].p95_duration_ns(), Some(3_000));
+        let hits = trace.calls_at_or_above_p95(&scoped, read);
+        assert_eq!(hits, [17, 19, 20]);
+        let lines: Vec<_> = trace.events()[hits[0]]
+            .originals()
+            .map(|raw| raw.line)
+            .collect();
+        assert_eq!(lines, [18, 20]);
+        assert_eq!(trace.events()[hits[2]].outcome, Outcome::Error);
+        let all = trace.summarize(None);
+        assert_eq!(
+            trace.calls_at_or_above_p95(&all, row(&all, "read")),
+            [18, 19]
+        );
+    }
+
+    #[test]
+    fn p95_keeps_zero_duration_ties_and_omits_unmeasured_calls() {
+        let mut records = "read(3, \"\", 1) = 0 <0.000000>\n".repeat(65);
+        records.push_str("read(3, \"\", 1) = 0\nclose(3) = 0\n");
+        let trace = trace(&records);
+        let summary = trace.summarize(None);
+        let hits = trace.calls_at_or_above_p95(&summary, row(&summary, "read"));
+        assert!(hits.into_iter().eq(0..65));
+        assert!(
+            trace
+                .calls_at_or_above_p95(&summary, row(&summary, "close"))
+                .is_empty()
+        );
+        assert!(
+            trace
+                .calls_at_or_above_p95(&summary, summary.rows.len())
+                .is_empty()
+        );
+    }
+
     #[test]
     fn nearest_ranks_use_measured_values_even_for_ties_and_extremes() {
         assert_eq!(percentiles(&mut [0]), [0; 3]);
@@ -396,14 +494,7 @@ mod tests {
             "30 1700000000.000006 read(3, \"\", 1) = 0\n",
             "30 1700000000.000007 read(3,  <unfinished ...>\n",
         );
-        let trace = Arc::new(
-            Trace::parse(vec![Source {
-                path: "read.strace".into(),
-                pid: None,
-                bytes: records.as_bytes().to_vec(),
-            }])
-            .unwrap(),
-        );
+        let trace = Arc::new(trace(records));
         let summary = trace.summarize(Some(30));
         let read = summary
             .rows

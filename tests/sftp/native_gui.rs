@@ -77,6 +77,13 @@ fn native_syscall_trace_viewer_groups_calls_and_keeps_original_records() {
 }
 
 #[test]
+#[ignore = "opens individual calls at p95 and returns to the scoped syscall summary"]
+fn native_syscall_summary_opens_calls_at_p95() {
+    let state = tempfile::tempdir().unwrap();
+    drive_gui("syscall-tail-ui.ps1", state.path());
+}
+
+#[test]
 #[ignore = "opens saved command reference pages by platform across a real Windows restart"]
 fn native_saved_command_reference_pages_keep_their_platform_after_restart() {
     let state = tempfile::tempdir().unwrap();

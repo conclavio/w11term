@@ -4214,6 +4214,8 @@ Select a syscall to see **p50**, **p95** and **p99** beside the slowest call. Th
 
 Each percentile is the observed duration at the nearest rank, counting up from the shortest call and rounding the rank up. This includes timed errors. Unfinished and untimed calls stay in the call counts and are excluded from percentiles. Check the number of timed calls before comparing traces. Both summary commands include `p50_duration_ns`, `p95_duration_ns` and `p99_duration_ns` per syscall as decimal strings in nanoseconds, or `null` if no call was timed.
 
+Choose **Calls at or above p95** to inspect individual calls in trace order. This uses the PID you last applied to the summary and includes every call tied at the cutoff. Each row shows the recorded duration and result. Selecting a resumed call reveals both original records. **Back to timing summary** keeps the selected syscall, sort and page. **Back to syscall groups** returns to your earlier group selection.
+
 Use `inspect-syscall-trace` for the same summary offline. Repeat `--trace` for the files of a split run. In the JSON, durations are decimal strings in nanoseconds or `null` when unavailable. The slowest call includes one-based file positions in argument order and original line numbers. Add `--output-file` to save the report to a new file.
 
 ```powershell
