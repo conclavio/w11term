@@ -558,17 +558,34 @@ impl PageState {
                 } else {
                     "Include scratchpad results"
                 };
-                parts.push(KeyedView::new(
-                    "include",
-                    Button::new()
-                        .is_enabled(idle)
-                        .on_click(
-                            ctx.callback(move |_| {
-                                event(id, Edit::Include(version.clone(), excerpt))
-                            }),
-                        )
-                        .content(label),
-                ));
+                let include = Button::new()
+                    .is_enabled(idle)
+                    .on_click(
+                        ctx.callback(move |_| event(id, Edit::Include(version.clone(), excerpt))),
+                    )
+                    .content(label);
+                let buttons = if pad.results.intervals(self.input_limit.bytes()).is_some() {
+                    let revision = pad.revision.clone();
+                    StackPanel::new()
+                        .orientation(Orientation::Horizontal)
+                        .spacing(8.0)
+                        .children((
+                            include,
+                            Button::new()
+                                .automation_name("Include interval summaries only")
+                                .is_enabled(idle)
+                                .on_click(ctx.callback(move |_| {
+                                    event(id, Edit::IncludeIntervals(revision.clone()))
+                                }))
+                                .content("Summaries only")
+                                .tooltip_with(title_tools::below(
+                                    "Stage the selected interval summaries for review. Keep commands and raw counters local.",
+                                )),
+                        ))
+                } else {
+                    include
+                };
+                parts.push(KeyedView::new("include", buttons));
             }
         } else if self.redaction_pending() {
             parts.push(line(

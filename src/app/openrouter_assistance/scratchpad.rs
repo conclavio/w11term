@@ -149,6 +149,7 @@ pub enum Edit {
     ReviewRemoval(Arc<()>, results::Scope),
     FinishRemoval(Arc<()>, bool),
     Include(Arc<()>, bool),
+    IncludeIntervals(Arc<()>),
 }
 
 fn event(id: TabId, edit: Edit) -> Message {
@@ -793,6 +794,16 @@ impl PageState {
                     for ticket in tickets {
                         self.scratchpad.results.stage_match(&ticket);
                     }
+                }
+                return;
+            }
+            Edit::IncludeIntervals(version)
+                if Arc::ptr_eq(&version, &pad.revision) && can_attach =>
+            {
+                if let Some(scratchpad) = pad.results.intervals(self.input_limit.bytes()) {
+                    pad.dismiss();
+                    self.stage_excerpt(Attachment::Scratchpad { scratchpad });
+                    self.scratchpad.results.stage_selection();
                 }
                 return;
             }

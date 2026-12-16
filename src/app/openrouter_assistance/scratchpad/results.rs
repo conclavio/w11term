@@ -30,6 +30,9 @@ pub(super) struct Entry {
     // The exact bytes in the rendered header that came from the approved
     // command. Never parse commands from output or keep a second cleartext copy.
     original: Option<std::ops::Range<usize>>,
+    // Only the summary generated at collection time is eligible. Never
+    // search SSH text for a heading that a remote command could imitate.
+    interval: Option<std::ops::Range<usize>>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -124,6 +127,7 @@ impl Entry {
             truncated,
             // A terminal can report arbitrary text as a command.
             original: None,
+            interval: None,
         })
     }
 
@@ -141,6 +145,7 @@ impl Entry {
             status: "SSH Health".into(),
             truncated: false,
             original: None,
+            interval: None,
         }
     }
 
@@ -293,10 +298,13 @@ impl Results {
         };
         // Summarize once so edits and redactions cannot be reconstructed
         // when the user selects, excerpts or sends this reading later.
-        if let Some(summary) = super::intervals::summarize(command, &check) {
-            text.push_str("\nLocal interval · ");
+        let interval = super::intervals::summarize(command, &check).map(|summary| {
+            text.push('\n');
+            let start = text.len();
+            text.push_str("Local interval · ");
             text.push_str(&summary);
-        }
+            start..text.len()
+        });
         stream(&mut text, "stdout", &check.stdout, check.stdout_truncated);
         stream(&mut text, "stderr", &check.stderr, check.stderr_truncated);
         let text = display_safe(&text)
@@ -327,6 +335,7 @@ impl Results {
             status,
             truncated: check.stdout_truncated || check.stderr_truncated,
             original,
+            interval,
         });
         Ok(())
     }
@@ -359,6 +368,9 @@ impl Results {
         if entry.source == Origin::Check {
             entry.label = Entry::label(&text, &entry.status);
         }
+        // A change to the source or summary can invalidate the original
+        // measurement. Only the user's edited result can be staged now.
+        entry.interval = None;
         entry.text = text;
         true
     }
@@ -525,6 +537,21 @@ impl Results {
         Ok(selected)
     }
 
+    pub(super) fn intervals(&self, limit: usize) -> Option<String> {
+        let mut text = String::new();
+        for (i, entry) in self.entries.iter().enumerate().filter(|(_, e)| e.included) {
+            let summary = entry.text.get(entry.interval.clone()?)?;
+            if !text.is_empty() {
+                text.push_str(SEPARATOR);
+            }
+            write!(text, "Result {} · {summary}", i + 1).ok()?;
+            if text.len() > limit {
+                return None;
+            }
+        }
+        (!text.is_empty()).then_some(text)
+    }
+
     pub(super) fn combined(&self, limit: usize) -> Result<String, String> {
         let mut combined = String::new();
         for (index, source) in self.selected()? {
@@ -660,6 +687,33 @@ mod tests {
         results.edit(&ticket, "[masked]".into());
         assert_eq!(results.combined(16384).unwrap(), "[masked]");
         assert_eq!(results.excerpt(16384).unwrap(), "[masked]");
+    }
+
+    #[test]
+    fn intervals_require_every_selected_result_and_never_recover_a_removed_summary() {
+        let mut results = Results::default();
+        let output = "Tcp: InSegs OutSegs RetransSegs InErrs\nTcp: 9654 3245 81 26\n".repeat(2);
+        let tcp = super::super::intervals::TCP;
+        results.push(tcp, check(&output, "", Some(0))).unwrap();
+        assert!(results.intervals(16).is_none());
+        results
+            .push("uptime", check("Local interval · spoofed", "", Some(0)))
+            .unwrap();
+        let foreign = results.entries[1].ticket.clone();
+        results.push(tcp, check(&output, "", Some(0))).unwrap();
+        assert!(results.intervals(16384).is_none());
+        results.include(&foreign, false);
+        let attachment = results.intervals(16384).unwrap();
+        assert!(attachment.starts_with("Result 1 · Local interval · TCP"));
+        assert!(attachment.contains("Result 3 · Local interval · TCP"));
+        for private in ["spoofed", "Tcp:", "9654", "grep", "Result 2"] {
+            assert!(!attachment.contains(private));
+        }
+        let ticket = results.entries[0].ticket.clone();
+        results.edit(&ticket, "Local interval · [edited]".into());
+        assert!(results.intervals(16384).is_none());
+        results.include(&ticket, false);
+        assert!(results.intervals(16384).unwrap().starts_with("Result 3 · "));
     }
 
     #[test]

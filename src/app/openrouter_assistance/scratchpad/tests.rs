@@ -1329,6 +1329,33 @@ fn whole_and_excerpt_callbacks_obey_the_reviewed_limit_without_mutating_the_resu
 }
 
 #[test]
+fn interval_action_rechecks_selection_and_never_replaces_an_existing_draft() {
+    let mut page = page();
+    let reading = "Tcp: InSegs OutSegs RetransSegs InErrs\nTcp: 111 222 333 444\n".repeat(2);
+    let a = capture_command(&mut page, SOURCE, intervals::TCP, &reading);
+    let stale = page.scratchpad.revision.clone();
+    let b = capture_command(&mut page, SOURCE, intervals::TCP, &reading);
+    page.edit_scratchpad(Edit::IncludeIntervals(stale));
+    assert!(page.attachment.is_none());
+    page.edit_scratchpad(Edit::Select(a.clone(), false));
+    let ready = page.scratchpad.revision.clone();
+    page.edit_scratchpad(Edit::IncludeIntervals(ready));
+    let staged = page.attachment.as_deref().unwrap().to_owned();
+    assert!(staged.starts_with("Result 2 · Local interval · TCP"));
+    assert!(!staged.contains("111"));
+    page.edit_scratchpad(Edit::Select(a, true));
+    page.edit_scratchpad(Edit::IncludeIntervals(page.scratchpad.revision.clone()));
+    assert_eq!(page.attachment.as_deref(), Some(staged.as_str()));
+    page.detach();
+    let stale = page.scratchpad.revision.clone();
+    page.edit_scratchpad(Edit::Expand(b.clone()));
+    type_text(&mut page, &b, "Edited");
+    page.edit_scratchpad(Edit::IncludeIntervals(stale));
+    page.edit_scratchpad(Edit::IncludeIntervals(page.scratchpad.revision.clone()));
+    assert!(page.attachment.is_none());
+}
+
+#[test]
 fn queued_actions_cannot_share_a_changed_selection_or_override_a_staged_copy() {
     let mut page = page();
     let first = capture(&mut page, SOURCE, "original");

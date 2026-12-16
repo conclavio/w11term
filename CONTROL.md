@@ -5052,6 +5052,8 @@ The alternatives collect different measurements. For example, `/proc/stat` suppl
 
 **Local interval** appears above the raw output for recognized pairs of counter readings. It cites the original stdout line numbers. The summary and the raw lines are both editable, so you can keep just the measurements you want to share. Removing text is permanent for that result. Editing a row does not recalculate the summary. Failed, incomplete, truncated or ambiguous captures keep their raw output without an interval.
 
+Choose **Summaries only** to prepare an editable attachment containing the result numbers and local interval summaries. The commands and raw rows stay in your scratchpad. Review device and interface names before sending. Removing the attachment leaves the full results available. The button appears when every checked result has an interval and its original text is unchanged. Uncheck other results or use the regular include action to share your edits.
+
 The `/proc/stat` summary shows overall CPU usage and the busiest logical CPU during the interval. Busy time excludes idle, I/O wait and steal. Guest time is already included in user or nice time. A counter decrease or a changed set of CPUs suppresses the summary. See the [Linux CPU counters](https://www.kernel.org/doc/html/latest/filesystems/proc.html#miscellaneous-kernel-statistics-in-proc-stat) and [guest time accounting](https://github.com/torvalds/linux/blob/master/kernel/sched/cputime.c).
 
 The other paired checks show changes between the two readings. The elapsed time shown by the scratchpad includes SSH setup, so these summaries give counts over the interval.

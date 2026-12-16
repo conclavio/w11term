@@ -181,6 +181,18 @@ function Test-HealthScratchpad {
             !(Find-Element 'Scratchpad results' $edit) -and !(Find-Element $send $button)
     }
     $null = Wait-CheckBox 'Include scratchpad result 1' On
+    $summaries = 'Include interval summaries only'
+    Click $summaries
+    $null = Wait-Until 'the summary draft omits commands and raw counters' {
+        $draft = Read-AnalysisField 'Scratchpad results'
+        $draft.Contains("Result 1$dot$prefix") -and $draft.Contains('stdout lines') -and
+            $draft -notmatch 'cpu1 4321|13322|/proc/stat|grep|Command' -and
+            !(Find-Element $send $button)
+    }
+    Click 'Remove scratchpad results'
+    $null = Wait-Until 'removing a summary leaves the original reading available' {
+        !(Find-Element 'Scratchpad results' $edit) -and (Find-Element $summaries $button)
+    }
     Click 'Edit scratchpad result 1'
     $reading = Read-AnalysisField 'Scratchpad result 1'
     foreach ($expected in 'SSH Health snapshot','Load average','7.25','RAM available','Swap','CPU some','14.5','Memory full','I/O full') {
@@ -251,6 +263,9 @@ function Test-CounterScratchpad {
     }
     $masked = $reading.Substring($reading.IndexOf($prefix), $prefix.Length).Replace('CPU 1', 'CPU [masked]')
     Set-Field 'Scratchpad result 1' $masked
+    $null = Wait-Until 'an edited source cannot recreate the earlier summary' {
+        !(Find-Element $summaries $button) -and (Find-Element $include $button)
+    }
     Click $include
     $null = Wait-Until 'only the edited summary is staged' {
         (Read-AnalysisField 'Scratchpad results') -ceq $masked -and !(Find-Element $send $button)
