@@ -5113,6 +5113,8 @@ If you collected the current reading first and imported a baseline later, choose
 
 After repeating a group, select both readings of each check and choose **Compare 2 pairs** or **Compare 3 pairs**. Each original command must occur exactly twice in the selection. The order of the second group can differ. Editing output keeps the pair available. Changing or removing a command from a result disables automatic matching for that result, even if you later paste the command back. You can still compare any two results explicitly.
 
+To isolate a counter or device, enter text in **Compare lines containing…** and choose **Apply comparison filter**. The comparison keeps whole lines containing that literal text on either side, ignoring case. Filtering runs before the limit on displayed changes, so a late difference can appear even if earlier messages filled the original preview. Row numbers still refer to each edited reading. Swapping sides preserves the filter and pair choices. **Clear comparison filter** restores the full comparison. Only the displayed comparison is attached. The filter field itself stays local.
+
 Under **Select scratchpad results**, choose **Select latest per check** for a current snapshot. This checks the newest completed reading of each distinct command, including commands you ran only once. If the last attempt was partial, the previous completed reading stays eligible. Review the selected results before attaching them.
 
 To see changes instead, choose **Select latest pairs**. This selects the two most recent completed readings of each repeated command. If more than three commands qualify, **Select latest 3 pairs** prioritizes the commands with the newest readings. Check the selection and choose **Compare**.

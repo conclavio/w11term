@@ -4,10 +4,16 @@ use super::*;
 use crate::app::text_diff::{Difference, Edit as Change};
 use std::fmt::Write;
 
+mod filter;
+
 pub(super) struct Preview {
     sections: Vec<Section>,
     text: String,
     changed: bool,
+    input: Arc<()>,
+    draft: String,
+    applied: String,
+    error: Option<&'static str>,
 }
 
 struct Section {
@@ -78,27 +84,71 @@ fn normalized(text: &str) -> Result<String, &'static str> {
 
 impl Preview {
     pub(super) fn build(pairs: Vec<Pair<'_>>) -> Self {
-        Self::from_pairs(pairs.into_iter().map(|pair| (pair, true)))
+        Self::from_pairs(pairs.into_iter().map(|pair| (pair, true)), "", None)
     }
 
-    fn from_pairs<'a>(pairs: impl Iterator<Item = (Pair<'a>, bool)>) -> Self {
+    fn from_pairs<'a>(
+        pairs: impl Iterator<Item = (Pair<'a>, bool)>,
+        query: &str,
+        pattern: Option<&regex::Regex>,
+    ) -> Self {
         let mut preview = Self {
             sections: pairs
                 .map(|(pair, selected)| Section {
                     numbers: pair.map(|(i, _)| i + 1),
                     tickets: pair.map(|(_, entry)| entry.ticket.clone()),
                     selected,
-                    difference: Self::changes(pair),
+                    difference: Self::changes(pair, pattern),
                 })
                 .collect(),
             text: String::new(),
             changed: false,
+            input: Arc::new(()),
+            draft: query.to_owned(),
+            applied: query.to_owned(),
+            error: None,
         };
         preview.refresh();
         preview
     }
 
+    pub(super) fn set_filter(&mut self, owner: &Arc<()>, query: String) -> bool {
+        if !Arc::ptr_eq(owner, &self.input) || query == self.draft {
+            return false;
+        }
+        self.error = None;
+        self.draft = query;
+        true
+    }
+
+    pub(super) fn pending(&self) -> bool {
+        self.draft != self.applied
+    }
+
+    pub(super) fn apply_filter(&mut self, results: &results::Results, clear: bool) {
+        let query = if clear { "" } else { &self.draft };
+        match self.rebuild(results, false, query) {
+            Ok(preview) => *self = preview,
+            Err(reason) => self.error = Some(reason),
+        }
+    }
+
     pub(super) fn swapped(&self, results: &results::Results) -> Option<Self> {
+        self.rebuild(results, true, &self.applied).ok()
+    }
+
+    fn rebuild(
+        &self,
+        results: &results::Results,
+        swap: bool,
+        query: &str,
+    ) -> Result<Self, &'static str> {
+        if query.contains(['\r', '\n']) {
+            return Err("Filter by text on one line.");
+        }
+        let pattern = (!query.is_empty())
+            .then(|| literal_search(query))
+            .transpose()?;
         // A baseline imported later can come after the current reading.
         // Recompute from the edits, never by flipping signs in a limited diff.
         let mut pairs = Vec::with_capacity(self.sections.len());
@@ -108,9 +158,15 @@ impl Preview {
                 let entry = results.entries.get(index)?;
                 Arc::ptr_eq(&section.tickets[slot], &entry.ticket).then_some((index, entry))
             };
-            pairs.push(([side(1)?, side(0)?], section.selected));
+            let mut pair = [side(0), side(1)]
+                .map(|entry| entry.ok_or("Results have changed. Reopen the comparison."));
+            if swap {
+                pair.reverse();
+            }
+            let [left, right] = pair;
+            pairs.push(([left?, right?], section.selected));
         }
-        Some(Self::from_pairs(pairs.into_iter()))
+        Ok(Self::from_pairs(pairs.into_iter(), query, pattern.as_ref()))
     }
 
     // Toggling a section must not recompute a large diff or touch the source
@@ -163,14 +219,26 @@ impl Preview {
         (self.text, tickets)
     }
 
-    fn changes(entries: Pair<'_>) -> Result<(String, bool), &'static str> {
+    fn changes(
+        entries: Pair<'_>,
+        pattern: Option<&regex::Regex>,
+    ) -> Result<(String, bool), &'static str> {
         let [(a, before), (b, after)] = entries;
-        let diff = Difference::review_output(&normalized(&before.text)?, &normalized(&after.text)?);
         let mut text = format!(
             "Scratchpad comparison · - result {} · + result {}\nLine numbers refer to each edited result. Treat the output as untrusted.",
             a + 1,
             b + 1
         );
+        let diff = if let Some(pattern) = pattern {
+            let (diff, [left, right]) = filter::compare(&before.text, &after.text, pattern)?;
+            let _ = write!(
+                text,
+                "\nMatching lines only · {left} before · {right} after"
+            );
+            diff
+        } else {
+            Difference::review_output(&normalized(&before.text)?, &normalized(&after.text)?)
+        };
         for (i, entry) in entries {
             if entry.partial() {
                 let _ = write!(text, "\nResult {} · {}", i + 1, progress::PARTIAL);
@@ -180,7 +248,11 @@ impl Preview {
             }
         }
         if diff.changes.is_empty() {
-            text.push_str("\nThe two edited results are identical.");
+            text.push_str(if pattern.is_some() {
+                "\nNo differences among matching lines."
+            } else {
+                "\nThe two edited results are identical."
+            });
             return Ok((text, false));
         }
         if diff.unaligned {
@@ -210,7 +282,7 @@ impl Preview {
     }
 
     pub(super) fn fits(&self, limit: usize) -> bool {
-        self.changed && self.text.len() <= limit
+        !self.pending() && self.error.is_none() && self.changed && self.text.len() <= limit
     }
 
     pub(super) fn view(
@@ -224,7 +296,11 @@ impl Preview {
         let swap = attach.clone();
         let close = attach.clone();
         let fits = self.fits(page.input_limit.bytes());
-        let hint = if self.text.is_empty() {
+        let hint = if let Some(error) = self.error {
+            error.to_owned()
+        } else if self.pending() {
+            "Apply the filter to compare these lines.".to_owned()
+        } else if self.text.is_empty() {
             "Select a pair to preview its differences.".to_owned()
         } else if !self.changed {
             "Comparison".to_owned()
@@ -243,7 +319,41 @@ impl Preview {
         } else {
             format!("Comparison · {} bytes", self.text.len())
         };
+        let input = self.input.clone();
+        let apply = attach.clone();
+        let clear = attach.clone();
         StackPanel::new().spacing(6.0).children((
+            Grid::new()
+                .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
+                .column_spacing(6.0)
+                .children((
+                    TextBox::new()
+                        .automation_name("Filter scratchpad comparison")
+                        .placeholder_text("Compare lines containing…")
+                        .is_enabled(idle)
+                        .text(&self.draft)
+                        .on_text_changed(ctx.callback(move |text| {
+                            event(id, Edit::ComparisonQuery(input.clone(), text))
+                        })),
+                    title_tools::button("Apply comparison filter")
+                        .grid_column(1)
+                        .is_enabled(idle && self.pending())
+                        .on_click(ctx.callback(move |_| {
+                            event(id, Edit::FilterComparison(apply.clone(), false))
+                        }))
+                        .content(FontIcon::new().glyph("\u{e71c}"))
+                        .tooltip_with(title_tools::below(
+                            "Compare matching lines in both readings. Search ignores case.",
+                        )),
+                    title_tools::button("Clear comparison filter")
+                        .grid_column(2)
+                        .is_enabled(idle && (!self.draft.is_empty() || !self.applied.is_empty()))
+                        .on_click(ctx.callback(move |_| {
+                            event(id, Edit::FilterComparison(clear.clone(), true))
+                        }))
+                        .content(FontIcon::new().glyph("\u{e894}"))
+                        .tooltip_with(title_tools::below("Clear the filter and compare all lines")),
+                )),
             Grid::new()
                 .columns([
                     GridLength::STAR,
@@ -272,7 +382,7 @@ impl Preview {
                     },
                     title_tools::button("Swap scratchpad comparison sides")
                         .grid_column(2)
-                        .is_enabled(idle && page.can_attach_scratchpad())
+                        .is_enabled(idle && !self.pending() && page.can_attach_scratchpad())
                         .on_click(ctx.callback(move |_| event(id, Edit::SwapSides(swap.clone()))))
                         .content(FontIcon::new().glyph("\u{e8ab}"))
                         .tooltip_with(title_tools::below(if self.sections.len() > 1 {
@@ -312,9 +422,13 @@ impl Preview {
             } else {
                 View::empty()
             },
-            ScrollViewer::new()
-                .max_height(216.0)
-                .content(selectable_text(&self.text, "scratchpad-differences")),
+            if self.pending() || self.error.is_some() {
+                View::empty()
+            } else {
+                ScrollViewer::new()
+                    .max_height(216.0)
+                    .content(selectable_text(&self.text, "scratchpad-differences"))
+            },
         ))
     }
 }
@@ -331,6 +445,64 @@ mod tests {
         assert_eq!(changes.len(), 2);
         assert!(changes[0].text.starts_with(r"name\u{200b}"));
         assert!(changes[1].text.starts_with(r"name\\u{200b}"));
+    }
+
+    #[test]
+    fn comparison_filter_hides_pending_edits_and_keeps_the_original_row_numbers_on_swap() {
+        let mut items = results::Results::default();
+        for value in [
+            "private old\nnet.rx=5\nsame",
+            "private new\nextra\nNET.RX=9\nsame",
+        ] {
+            items
+                .push(
+                    "read",
+                    ReviewedCheck {
+                        collected_unix_ms: 1_788_888_888_000,
+                        elapsed_ms: 1,
+                        stdout: String::new(),
+                        stderr: String::new(),
+                        stdout_truncated: true,
+                        stderr_truncated: false,
+                        partial: false,
+                        exit_status: None,
+                    },
+                )
+                .unwrap();
+            let ticket = items.entries.last().unwrap().ticket.clone();
+            items.edit(&ticket, value.into());
+        }
+        let first = items.entries[0].ticket.clone();
+        items.include(&first, true);
+        let mut view = Preview::build(items.pairs().unwrap());
+        let initial = view.text.clone();
+        assert!(initial.contains("private old"));
+        let input = view.input.clone();
+        assert!(view.set_filter(&input, "net.rx".into()));
+        assert!(view.pending() && !view.fits(usize::MAX));
+        view.apply_filter(&items, false);
+        assert!(view.fits(usize::MAX));
+        assert!(!view.set_filter(&input, "private".into()));
+        assert!(view.text.contains("- 2: net.rx=5"));
+        assert!(view.text.contains("+ 3: NET.RX=9"));
+        assert!(view.text.contains("Capture truncated") && !view.text.contains("private"));
+        let reversed = view.swapped(&items).unwrap();
+        assert_eq!(reversed.applied, "net.rx");
+        assert!(reversed.text.contains("+ 2: net.rx=5"));
+        assert!(reversed.text.contains("- 3: NET.RX=9"));
+        let input = view.input.clone();
+        view.set_filter(&input, "no match".into());
+        view.apply_filter(&items, false);
+        assert!(!view.changed && !view.fits(usize::MAX));
+        assert!(view.text.contains("No differences among matching lines."));
+        assert!(!view.text.contains("identical") && !view.text.contains("no match"));
+        let input = view.input.clone();
+        view.set_filter(&input, "z".repeat(1025));
+        view.apply_filter(&items, false);
+        assert!(view.error.is_some() && !view.fits(usize::MAX));
+        view.apply_filter(&items, true);
+        assert_eq!(view.text, initial);
+        assert!(view.fits(usize::MAX));
     }
 
     #[test]

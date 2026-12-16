@@ -609,6 +609,31 @@ function Test-ParallelChecks {
         }
         $text
     }
+    Set-Field 'Filter scratchpad comparison' 'MEMORY-reading'
+    $null = Wait-Until 'pending filter cannot stage an older comparison' {
+        !(Find-Element 'Attach differences' $button) -and !(Read-ScratchpadPreview 'scratchpad-differences')
+    }
+    Click 'Apply comparison filter'
+    $null = Wait-Until 'only the matching measurements remain in the paired diff' {
+        $text = Read-ScratchpadPreview 'scratchpad-differences'
+        $text.Contains('Matching lines only') -and $text.Contains('memory-reading-before') -and
+            $text.Contains('memory-reading-after') -and $text -cnotmatch 'MEMORY-reading|core-reading|process-reading' -and
+            (Find-Element 'Attach differences' $button)
+    }
+    Click 'Swap scratchpad comparison sides'
+    $null = Wait-Until 'swapping sides keeps the active filter' {
+        $text = Read-ScratchpadPreview 'scratchpad-differences'
+        $text.Contains("- result 4 $dot + result 1") -and $text -match '(?m)^- \d+: memory-reading-after$' -and
+            $text -match '(?m)^\+ \d+: memory-reading-before$' -and $text -notmatch 'core-reading|process-reading'
+    }
+    Click 'Swap scratchpad comparison sides'
+    $null = Wait-Until 'original filtered order is back' {
+        (Read-ScratchpadPreview 'scratchpad-differences').Contains("- result 1 $dot + result 4")
+    }
+    Click 'Clear comparison filter'
+    $null = Wait-Until 'clearing the filter restores every original change' {
+        (Read-ScratchpadPreview 'scratchpad-differences') -ceq $diff
+    }
     (Wait-CheckBox 'Include scratchpad result 5' On).Toggle()
     $null = Wait-CheckBox 'Include scratchpad result 5' Off
     $null = Wait-Until 'an incomplete pair retires both the preview and its attachment action' {

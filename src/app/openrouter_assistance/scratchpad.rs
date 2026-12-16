@@ -143,6 +143,8 @@ pub enum Edit {
     AppendResult(Arc<()>, u64, [u8; 32]),
     AppendSelected(Arc<()>, [u8; 32]),
     Compare(Arc<()>),
+    ComparisonQuery(Arc<()>, String),
+    FilterComparison(Arc<()>, bool),
     SwapSides(Arc<()>),
     SelectPair(Arc<()>, usize, bool),
     CloseComparison(Arc<()>),
@@ -790,8 +792,26 @@ impl PageState {
                 }
                 return;
             }
+            Edit::ComparisonQuery(owner, query) => {
+                if let Some(preview) = &mut pad.comparison
+                    && preview.set_filter(&owner, query)
+                {
+                    // A queued Attach must never use the unfiltered differences.
+                    pad.revision = Arc::new(());
+                }
+                return;
+            }
+            Edit::FilterComparison(version, clear) if Arc::ptr_eq(&version, &pad.revision) => {
+                if let Some(preview) = &mut pad.comparison {
+                    preview.apply_filter(&pad.results, clear);
+                    pad.revision = Arc::new(());
+                }
+                return;
+            }
             Edit::SwapSides(version) if Arc::ptr_eq(&version, &pad.revision) && can_attach => {
-                if let Some(preview) = &pad.comparison {
+                if let Some(preview) = &pad.comparison
+                    && !preview.pending()
+                {
                     pad.comparison = preview.swapped(&pad.results);
                     pad.revision = Arc::new(());
                 }
