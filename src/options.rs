@@ -1469,10 +1469,31 @@ impl DiagnosticLaunch {
         })
     }
 
-    pub(crate) fn with_triage_location(
+    pub(crate) fn with_source_position(
         self,
-        location: crate::triage_search::Location,
+        check: Option<&str>,
+        stream: Option<&str>,
+        line: Option<NonZeroUsize>,
+        side: Option<LogSide>,
+        at_time: Option<&str>,
     ) -> Result<Self> {
+        if let Some(check) = check {
+            ensure!(
+                side.is_none() && at_time.is_none(),
+                "--check cannot be combined with --side or --at-time"
+            );
+            return self
+                .with_triage_location(crate::triage_search::Location::new(check, stream, line)?);
+        }
+        ensure!(stream.is_none(), "--stream requires --check");
+        ensure!(
+            self.kind() != DiagnosticKind::TriageReport || line.is_none(),
+            "Use --check ID to choose the Linux triage output for --line"
+        );
+        self.with_log_location(side, LogLocation::from_args(line, at_time)?)
+    }
+
+    fn with_triage_location(self, location: crate::triage_search::Location) -> Result<Self> {
         let Self::Open(Artifact {
             kind: DiagnosticKind::TriageReport,
             paths,
@@ -2019,27 +2040,14 @@ impl Options {
         );
         let diagnostic = diagnostic
             .map(|before| {
-                let launch =
-                    DiagnosticLaunch::from_paths(before, comparison_paths, capture_reports)?;
-                if let Some(check) = triage_check {
-                    ensure!(
-                        log_side.is_none() && log_time.is_none(),
-                        "--check cannot be combined with --side or --at-time"
-                    );
-                    return launch.with_triage_location(crate::triage_search::Location::new(
-                        &check,
+                DiagnosticLaunch::from_paths(before, comparison_paths, capture_reports)?
+                    .with_source_position(
+                        triage_check.as_deref(),
                         triage_stream.as_deref(),
                         source_line,
-                    )?);
-                }
-                ensure!(
-                    launch.kind() != DiagnosticKind::TriageReport || source_line.is_none(),
-                    "Use --check ID to choose the Linux triage output for --line"
-                );
-                launch.with_log_location(
-                    log_side,
-                    LogLocation::from_args(source_line, log_time.as_deref())?,
-                )
+                        log_side,
+                        log_time.as_deref(),
+                    )
             })
             .transpose()?
             .or_else(|| packet_excerpt_folder.map(DiagnosticLaunch::PacketExcerptFolder));

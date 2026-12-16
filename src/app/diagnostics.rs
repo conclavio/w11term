@@ -688,10 +688,24 @@ impl TerminalApp {
         }
         let kind = launch.kind();
         let comparison = launch.is_comparison();
-        let archive_side = match &launch {
-            DiagnosticLaunch::ArchivedHealthLog { side, .. } => Some(*side),
-            _ => None,
-        };
+        let mut receipt = serde_json::json!({
+            "window_id": self.registry.window_id(),
+            "kind": kind,
+            "comparison": comparison,
+        });
+        match &launch {
+            DiagnosticLaunch::ArchivedHealthLog { side, .. } => {
+                receipt["side"] = serde_json::json!(side)
+            }
+            DiagnosticLaunch::TriageAt { location, .. } => {
+                receipt["check"] = serde_json::json!(location.check);
+                if let Some(line) = location.line {
+                    receipt["stream"] = serde_json::json!(location.stream.as_str());
+                    receipt["line"] = serde_json::json!(line);
+                }
+            }
+            _ => {}
+        }
         let busy = self
             .diagnostic_control
             .0
@@ -713,14 +727,6 @@ impl TerminalApp {
             let _ = reply.send(Err("The diagnostic viewer did not start loading".into()));
             return;
         };
-        let mut receipt = serde_json::json!({
-            "window_id": self.registry.window_id(),
-            "kind": kind,
-            "comparison": comparison,
-        });
-        if let Some(side) = archive_side {
-            receipt["side"] = serde_json::json!(side);
-        }
         self.diagnostic_control.0 = Some(PendingOpen {
             ticket,
             receipt,

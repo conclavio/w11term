@@ -4692,6 +4692,16 @@ if ($row) {
 
 Use `--check` alone to select an entire check. Adding `--line` highlights a one-based source line with its neighboring rows. The default stream is `stdout`. Use **Back to triage report** to return to the page containing that line. An absent line produces an error. These positions refer to the file as it exists when opened, so use the same unmodified report that you searched.
 
+To show the match in a running window, pass the same fields to `open-diagnostic`. Use a window ID from `list-windows`.
+
+```powershell
+if ($row) {
+    & $ctl --pid 12345 open-diagnostic --window 1 --kind triage-report --file .\linux-triage.json --check $row.id --stream $row.stream --line $row.line
+}
+```
+
+The reply confirms the check, and includes the stream and line when a specific row was requested. An out-of-range line fails before replacing the report. The named pipe accepts `check`, `stream` and `line` on a single `triage-report` artifact.
+
 ### Collect Linux triage across SSH panes
 
 In an SSH group, check two to four connected hosts shown by the current roster filter and choose **Roster actions → Collect Linux triage…**. Review the endpoints and host keys in roster order, select an existing parent, and enter a name for the new batch folder. **Run triage** rechecks the reviewed hosts before opening separate SSH channels. You can switch back to a shell while the collection runs. Choose **Open saved batch** when it finishes to see reports and failures in Diagnostics.

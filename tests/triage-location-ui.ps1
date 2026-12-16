@@ -67,6 +67,35 @@ Test-TriageLaunch @('--check','vmstat') {
     $null = Wait-Until 'selecting a check without a line shows both streams' {
         (Find-Element 'vmstat selected') -and ((Get-NativeTextLabels) -like '*counter warning*missing counter*')
     }
+    $windowId = ((Control @('list-windows')).windows | Select-Object -First 1).window_id
+    $open = @('open-diagnostic','--window',"$windowId",'--kind','triage-report','--file',$file)
+    $foreground = [FixtureMessages]::GetForegroundWindow()
+    $receipt = Control ($open + @('--check',$row.id,'--line',"$($row.line)"))
+    if ($receipt.window_id -ne $windowId -or $receipt.kind -cne 'triage-report' -or $receipt.comparison -or
+        $receipt.check -cne 'pidstat' -or $receipt.stream -cne 'stdout' -or $receipt.line -ne 161) {
+        throw 'Control did not confirm the exact requested source position'
+    }
+    $null = Wait-Until 'existing window opens the selected search result' {
+        (Find-Element "pidstat${dot}stdout line 161") -and (Find-Element '161: PID 4161 worker-161')
+    }
+    $receipt = Control ($open + @('--check','vmstat','--stream','stderr','--line','2'))
+    if ($receipt.check -cne 'vmstat' -or $receipt.stream -cne 'stderr' -or $receipt.line -ne 2) {
+        throw 'Control did not confirm the error stream'
+    }
+    $null = Wait-Until 'existing window switched to the error stream' { Find-Element '2: missing counter' }
+    $invalid = & $Cli --pid $app.Id @open --check pidstat --line 162 | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 1 -or $invalid.ok -or $invalid.error -notlike '*has no line 162*') {
+        throw 'Out-of-range control target was not rejected'
+    }
+    if (!(Find-Element '2: missing counter')) { throw 'Invalid line displaced the selected source' }
+    $receipt = Control ($open + @('--check','vmstat'))
+    if ($receipt.check -cne 'vmstat' -or $receipt.line -or $receipt.stream) {
+        throw 'An entire sample reported an incorrect stream or row'
+    }
+    $null = Wait-Until 'control can return to a whole check' { Find-Element 'vmstat selected' }
+    if ($foreground -ne $window -and [FixtureMessages]::GetForegroundWindow() -eq $window) {
+        throw 'Opening a diagnostic activated the viewer'
+    }
 }
 
 Test-TriageLaunch @('--check','vmstat','--line','2','--stream','stderr') {

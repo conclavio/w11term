@@ -928,6 +928,10 @@ pub enum Request {
         window_id: WindowId,
         artifact: Artifact,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        check: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stream: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         side: Option<crate::ssh::health::log_snapshot::archive::Side>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         line: Option<std::num::NonZeroUsize>,
@@ -3531,6 +3535,8 @@ impl Registry {
             Request::OpenDiagnostic {
                 window_id,
                 artifact,
+                check,
+                stream,
                 side,
                 line,
                 at_time,
@@ -3547,10 +3553,13 @@ impl Registry {
                         syscall: [working_report, failing_report],
                         capture: [before_report, after_report],
                     },
-                )?
-                .with_log_location(
+                )?;
+                let launch = launch.with_source_position(
+                    check.as_deref(),
+                    stream.as_deref(),
+                    line,
                     side,
-                    crate::options::LogLocation::from_args(line, at_time.as_deref())?,
+                    at_time.as_deref(),
                 )?;
                 let ui = self.window_ui(window_id)?;
                 let (reply, response) = oneshot::channel();
