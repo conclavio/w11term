@@ -4673,6 +4673,12 @@ $found.rows | Format-Table id, stream, line, excerpt, at_byte_limit
 
 The JSON object contains `version`, `total`, `offset`, `limit` and `rows`. Use `--offset` to skip matching lines and `--limit` to request 1–500 rows at a time. The defaults are 0 and 50. An empty page succeeds. Line numbers start at 1 in each stream. Long lines show an excerpt around the first match. An ellipsis marks omitted text. Check `at_byte_limit` before assuming the whole stream was captured. Excerpts can contain private data.
 
+To narrow a search to one check or stream, use `--check ID` or `--stream stdout|stderr`. Both filters apply before counting and paging. Use `--query=TEXT` when the text begins with two dashes.
+
+```powershell
+& $ctl search-linux-triage .\linux-triage.json --check pidstat --stream stdout --query=--config
+```
+
 ### Collect Linux triage across SSH panes
 
 In an SSH group, check two to four connected hosts shown by the current roster filter and choose **Roster actions → Collect Linux triage…**. Review the endpoints and host keys in roster order, select an existing parent, and enter a name for the new batch folder. **Run triage** rechecks the reviewed hosts before opening separate SSH channels. You can switch back to a shell while the collection runs. Choose **Open saved batch** when it finishes to see reports and failures in Diagnostics.

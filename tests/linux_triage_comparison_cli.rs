@@ -155,6 +155,42 @@ fn offline_search_pages_matching_lines_across_samples_and_streams() {
 }
 
 #[test]
+fn offline_search_scopes_the_count_and_page_before_returning_literal_flags() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut report = fixture(false);
+    let samples = report["collection"]["samples"].as_array_mut().unwrap();
+    for sample in samples {
+        sample["stdout"]["text"] = json!("unrelated --config=/local");
+        sample["stderr"]["text"] = json!("--config=first\n--CONFIG=second");
+    }
+    fs::write(
+        dir.path().join("report"),
+        serde_json::to_vec(&report).unwrap(),
+    )
+    .unwrap();
+    let run = |options: &[&str]| {
+        let output = cli(dir.path())
+            .args(["search-linux-triage", "report", "--query=--config="])
+            .args(options)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    assert_eq!(run(&[])["total"], 30);
+    assert_eq!(run(&["--stream", "stdout"])["total"], 10);
+    assert_eq!(run(&["--check", "pidstat"])["total"], 3);
+    let page = run(&[
+        "--check", "pidstat", "--stream", "stderr", "--offset", "1", "--limit", "1",
+    ]);
+    assert_eq!(page["total"], 2);
+    assert_eq!(
+        page["rows"],
+        json!([{"id":"pidstat","stream":"stderr","line":2,"excerpt":"--CONFIG=second","at_byte_limit":false}])
+    );
+}
+
+#[test]
 fn offline_search_has_help_and_returns_json_errors_for_bad_options_or_reports() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path();
@@ -187,6 +223,17 @@ fn offline_search_has_help_and_returns_json_errors_for_bad_options_or_reports() 
         &["report", "--query", &long],
         &["report", "--query", "a\nb"],
         &["report", "--query", "x", "--query", "y"],
+        &["report", "--query=", "--stream", "stdout"],
+        &["report", "--query", "x", "--query=--config"],
+        &["report", "--query=--config", "--query", "x"],
+        &["report", "--query", "x", "--stream", "both"],
+        &["report", "--query", "x", "--check", "missing"],
+        &[
+            "report", "--query", "x", "--stream", "stderr", "--stream", "stdout",
+        ],
+        &[
+            "report", "--query", "x", "--check", "pidstat", "--check", "top",
+        ],
         &["report", "--query", "x", "--limit", "0"],
         &["report", "--query", "x", "--limit", "501"],
         &["report", "--query", "x", "--offset", "-1"],

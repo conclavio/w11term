@@ -21,8 +21,10 @@ pub(super) const MANY_HELP: &str = concat!(
 );
 pub(super) const SEARCH_VERB: &str = "search-linux-triage";
 pub(super) const SEARCH_HELP: &str = concat!(
-    "w11term-cli search-linux-triage REPORT --query TEXT [--offset N] [--limit N]\n",
+    "w11term-cli search-linux-triage REPORT --query TEXT [--check ID] [--stream stdout|stderr]\n",
+    "  [--offset N] [--limit N]\n",
     "Search one saved report offline. Use a case-insensitive literal up to 256 UTF-8 bytes on one line.\n",
+    "Use --query=--config for a literal starting with two dashes. Check IDs include pidstat and dmesg.\n",
     "Offset skips matching lines (default 0). Limit sets the page size (1 to 500, default 50).\n",
     "Results include one-based source line numbers in stdout or stderr."
 );
@@ -118,10 +120,18 @@ pub(super) fn search_file(args: &[String], stdout: &mut dyn Write) -> Result<()>
         .filter(|(path, _)| !path.is_empty() && !path.starts_with("--"))
         .context("Provide a saved Linux triage report")?;
     let (mut query, mut offset, mut limit) = (None, None, None);
+    let (mut check, mut stream) = (None, None);
     let mut args = options.iter().map(String::as_str);
     while let Some(flag) = args.next() {
+        if let Some(value) = flag.strip_prefix("--query=") {
+            ensure!(query.is_none(), "specify --query only once");
+            query = Some(value);
+            continue;
+        }
         let target = match flag {
             "--query" => &mut query,
+            "--check" => &mut check,
+            "--stream" => &mut stream,
             "--offset" => &mut offset,
             "--limit" => &mut limit,
             _ => bail!("unknown option {flag} for {SEARCH_VERB}"),
@@ -134,6 +144,10 @@ pub(super) fn search_file(args: &[String], stdout: &mut dyn Write) -> Result<()>
         );
     }
     let query = query.context("Provide --query TEXT")?;
+    ensure!(
+        matches!(stream, None | Some("stdout" | "stderr")),
+        "Use --stream stdout or --stream stderr"
+    );
     let offset = offset
         .unwrap_or("0")
         .parse::<usize>()
@@ -145,14 +159,28 @@ pub(super) fn search_file(args: &[String], stdout: &mut dyn Write) -> Result<()>
     ensure!((1..=500).contains(&limit), "--limit must be 1 to 500");
     let report = TriageReport::load(Path::new(file))
         .with_context(|| format!("Reading the Linux triage report {file}"))?;
+    let samples = &report.collection.samples;
+    let selected = check
+        .map(|id| {
+            samples
+                .iter()
+                .position(|sample| sample.id == id)
+                .context("Unknown --check ID in this report. Try pidstat or dmesg.")
+        })
+        .transpose()?;
     let mut rows = Vec::new();
     let mut total = 0usize;
     for hit in w11term::triage_search::search(&report, query)? {
+        if selected.is_some_and(|index| index != hit.sample())
+            || stream.is_some_and(|name| name != hit.stream())
+        {
+            continue;
+        }
         total += 1;
         if total <= offset || rows.len() == limit {
             continue;
         }
-        let sample = &report.collection.samples[hit.sample()];
+        let sample = &samples[hit.sample()];
         let stream = if hit.stream() == "stdout" {
             &sample.stdout
         } else {
