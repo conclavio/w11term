@@ -180,12 +180,29 @@ try {
             !$quoted.Contains('Previous text') -and !$quoted.Contains('Unrelated postscript') -and
             !(Find-Element 'Send reviewed request' $button)
     }
+    Click 'Edit terminal text'
+    $null = Wait-Until 'the matching-line quote kept the original evidence available' {
+        (Read-Preview) -ceq 'later output'
+    }
+    $large = [IO.File]::ReadAllText((Join-Path $State 'large-input.txt'))
+    Set-Field $preview ($large.Replace("`n", "`r"))
     Set-Field $question 'Check 198.51.100.10'
     Click 'Review OpenRouter request'
     [IO.File]::WriteAllText((Join-Path $State 'first-model-approved'), '')
     Click 'Send reviewed request'
     $null = Wait-Until 'first model reply can be compared' { Find-Element 'Get a second opinion' $button }
     Set-Field 'Ask a follow-up' 'Private new draft'
+    Click 'Find in analysis'
+    Set-Field 'Find in analysis' 'review-tail'
+    $null = Wait-Until 'analysis search renders the original and reaches the final line past 192 KiB' {
+        $labels = Get-NativeTextLabels
+        ($labels -like 'Match 1 of 1*Original input*Line 3') -and
+            ($labels -like '*review-head*') -and ($labels -like '*review-tail*')
+    }
+    Click 'Close analysis search'
+    $null = Wait-Until 'search preserved the unsent question' {
+        (Read-AnalysisField 'Ask a follow-up') -ceq 'Private new draft'
+    }
     Click 'Get a second opinion'
     Set-Field 'Second opinion model ID' 'fixture/second'
     Click 'Review second opinion'
@@ -210,13 +227,16 @@ try {
     Set-Field 'Analysis name' 'Export 203.0.113.19'
     Click ('Review Open WebUI copy' + [char]0x2026)
     $null = Wait-Until 'both unique addresses are identified before export' {
+        $labels = Get-NativeTextLabels
         (Find-Element 'Mask chat IPs' $button) -and
-            ((Get-NativeTextLabels) -like 'Unmasked IP addresses in this chat (2).*')
+            ($labels -like 'Unmasked IP addresses in this chat (2).*') -and
+            ($labels -like '*review-head*') -and ($labels -like '*review-tail*')
     }
     Click 'Mask chat IPs'
     $null = Wait-Until 'the title and reply use the same alias and the model label is gone' {
         $labels = Get-NativeTextLabels
         ($labels -like 'New chat*Export ip-2') -and ($labels -like '*Second model ip-1 via ip-2*') -and
+            ($labels -like '*review-head*') -and ($labels -like '*review-tail*') -and
             !($labels -like '*192.0.2.55*') -and !($labels -like '*203.0.113.19*') -and
             !(Find-Element 'Mask chat IPs' $button)
     }

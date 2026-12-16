@@ -22,6 +22,9 @@ fn native_webui_history_requires_explicit_selection_and_a_separate_review() {
 fn native_webui_initial_quote_keeps_only_reviewed_sources() {
     let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join("profiles.json"), br#"{"profiles":{}}"#).unwrap();
+    // Exercise a single long line in search results and the chat export review.
+    let evidence = format!("review-head\n{}\nreview-tail", "z".repeat(192 * 1024));
+    fs::write(dir.path().join("large-input.txt"), &evidence).unwrap();
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     fs::write(
         dir.path().join("port"),
@@ -127,13 +130,14 @@ fn native_webui_initial_quote_keeps_only_reviewed_sources() {
         ] {
             let mut client = next_request(&listener, method);
             assert!(root.join(approval).is_file());
-            let (request, headers, body) = receive(&mut client);
+            let (request, headers, body) = receive_with_limit(&mut client, 256 * 1024);
             assert_eq!(request, method);
             assert!(headers.contains("authorization: bearer w11term-fixture-key\r\n"));
             let request: Value = serde_json::from_slice(&body).unwrap();
             assert_eq!(request["model"], model);
             let messages = request["messages"].as_array().unwrap();
             assert_eq!(messages.len(), 4);
+            assert!(messages[1]["content"].as_str() == Some(evidence.as_str()));
             assert_eq!(messages[3], json!({"role":"user","content":question}));
             for hidden in ["Original model", "Private new draft", "203.0.113.19"] {
                 assert!(!request.to_string().contains(hidden));
@@ -152,7 +156,7 @@ fn native_webui_initial_quote_keeps_only_reviewed_sources() {
         let create = "POST /local/api/v1/chats/new HTTP/1.1";
         let mut client = next_request(&listener, create);
         assert!(root.join("export-approved").is_file());
-        let (request, headers, body) = receive(&mut client);
+        let (request, headers, body) = receive_with_limit(&mut client, 256 * 1024);
         assert_eq!(request, create);
         assert!(headers.contains("authorization: bearer webui-test-7\r\n"));
         let export: Value = serde_json::from_slice(&body).unwrap();
@@ -165,6 +169,7 @@ fn native_webui_initial_quote_keeps_only_reviewed_sources() {
         assert_eq!(reply["content"], "Second model ip-1 via ip-2");
         assert!(reply.get("model").is_none());
         let input = &messages[reply["parentId"].as_str().unwrap()];
+        assert!(input["content"].as_str().unwrap().contains(&evidence));
         assert!(input["content"].as_str().unwrap().contains("Check ip-1"));
         assert_eq!(input["models"], json!([]));
         for hidden in [

@@ -894,6 +894,10 @@ pub(super) fn peak_process_reply(state: &Path) -> std::thread::JoinHandle<()> {
 }
 
 fn receive(client: &mut TcpStream) -> (String, String, Vec<u8>) {
+    receive_with_limit(client, 32 * 1024)
+}
+
+fn receive_with_limit(client: &mut TcpStream, max_bytes: usize) -> (String, String, Vec<u8>) {
     let mut request = BufReader::new(client);
     let mut method = String::new();
     request.read_line(&mut method).unwrap();
@@ -911,7 +915,7 @@ fn receive(client: &mut TcpStream) -> (String, String, Vec<u8>) {
         .lines()
         .find_map(|header| header.strip_prefix("content-length: "))
         .map_or(0, |len| len.parse().unwrap());
-    assert!(len <= 32 * 1024);
+    assert!(len <= max_bytes);
     let mut body = vec![0; len];
     request.read_exact(&mut body).unwrap();
     (method.trim_end().into(), headers, body)

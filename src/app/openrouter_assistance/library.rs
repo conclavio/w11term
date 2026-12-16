@@ -767,13 +767,12 @@ impl PageState {
                 fields.extend([
                     KeyedView::new(
                         "preview",
-                        ScrollViewer::new().max_height(380.0).content(
-                            TextBlock::new()
-                                .automation_id("open-webui-export-preview")
-                                .text(upload.preview())
-                                .text_wrapping(TextWrapping::Wrap)
-                                .is_text_selection_enabled(true),
-                        ),
+                        ScrollViewer::new()
+                            .max_height(380.0)
+                            .content(selectable_text(
+                                upload.preview(),
+                                "open-webui-export-preview",
+                            )),
                     ),
                     KeyedView::new(
                         "actions",

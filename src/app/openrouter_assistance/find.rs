@@ -238,11 +238,7 @@ impl Panel {
             let content = if matches!(part, Part::Reply(_)) {
                 read_only_answer(&text)
             } else {
-                TextBlock::new()
-                    .text(approval_multiline_text(&text))
-                    .text_wrapping(TextWrapping::Wrap)
-                    .is_text_selection_enabled(true)
-                    .into()
+                selectable_text(&approval_multiline_text(&text), "")
             };
             StackPanel::new().spacing(10.0).children((
                 TextBlock::new()
@@ -423,6 +419,35 @@ mod tests {
         assert!(page.conversation_visible());
         assert_eq!(page.question, "unsent [io]");
         assert_eq!(page.attachment.as_deref(), Some("private [io]"));
+    }
+
+    #[test]
+    fn long_search_results_keep_the_original_match_and_refresh_the_displayed_message() {
+        let mut page = conversation();
+        let prefix = "雪".repeat(80_000);
+        page.evidence = format!("{prefix} evidence-needle");
+        page.turns[0].question = format!("{}question-needle", "row\r\n".repeat(500));
+        page.turns[0].attachment = Some(Attachment::Scratchpad {
+            scratchpad: format!("{prefix} scratchpad-needle"),
+        });
+        let ticket = open(&mut page);
+        page.find_action(Action::Text(ticket, "needle".into()));
+        for (source, line, expected) in [
+            ("Attachment 1", 1, "scratchpad-needle"),
+            ("Question 1", 501, "question-needle"),
+            ("Original input", 1, "evidence-needle"),
+        ] {
+            let panel = page.find.as_ref().unwrap();
+            assert!(panel.body.get().is_none());
+            let (status, _, _) = panel.result(&page);
+            assert!(status.ends_with(&format!("{source} · Line {line}")));
+            assert!(panel.body.get().is_some());
+            let quote = page.matched_quote(panel.search.current().unwrap()).unwrap();
+            assert!(quote.contains(expected) && quote.contains("[Earlier text omitted]"));
+            assert!(quote.len() < 4096);
+            let revision = panel.search.revision.clone();
+            page.find_action(Action::Step(revision, false));
+        }
     }
 
     #[test]
