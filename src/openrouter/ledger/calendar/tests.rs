@@ -46,6 +46,132 @@ fn comparisons_are_adjacent_calendar_days_and_never_include_pruned_dates() {
 }
 
 #[test]
+fn token_breakdown_coverage_is_local_to_the_provider_and_period() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("usage.dpapi");
+    let first = date("2026-10-01");
+    let today = date("2026-10-02");
+    let router = Provider::OpenRouter;
+    let full = Usage {
+        provider: Some(router),
+        prompt_tokens: Some(12),
+        completion_tokens: Some(8),
+        cost_usd_nanos: Some(321),
+        ..Default::default()
+    };
+    record_on(&path, router, Some(&full), first)?;
+    record_on(&path, router, Some(&full), today)?;
+    let partial = Usage {
+        total_tokens: Some(7),
+        ..Default::default()
+    };
+    record_on(&path, Provider::Compatible, Some(&partial), today)?;
+    let report = Ledger(STORE.load(&path)?).report_on(Period::Last7Days, today);
+    assert_eq!(report.totals.total_tokens, 47);
+    assert_eq!(report.totals.split_replies, 2);
+    assert!(!report.totals.has_token_breakdown());
+    assert!(report.provider(router).has_token_breakdown());
+    assert_eq!(report.provider(router).cost_usd_nanos, 642);
+    assert!(
+        report
+            .day_provider(today, router)
+            .unwrap()
+            .has_token_breakdown()
+    );
+    assert!(report.daily[5].1.has_token_breakdown());
+    assert!(!report.daily[6].1.has_token_breakdown());
+    assert!(!report.daily[0].1.has_token_breakdown());
+    Ok(())
+}
+
+#[test]
+fn legacy_token_sums_do_not_establish_component_coverage() -> Result<()> {
+    let router = Provider::OpenRouter;
+    let mut row = provider_row(router);
+    let old = date("2026-12-01");
+    let today = date("2026-12-02");
+    let usage = Usage {
+        provider: Some(router),
+        prompt_tokens: Some(20),
+        completion_tokens: Some(2),
+        cost_usd_nanos: Some(123),
+        ..Default::default()
+    };
+    let one = Totals::one(router, Some(&usage));
+    add(&mut row, old, one);
+    let mut legacy = serde_json::to_value(row)?;
+    legacy["totals"]
+        .as_object_mut()
+        .unwrap()
+        .remove("split_replies");
+    legacy["calendar"]["days"][0]["totals"]
+        .as_object_mut()
+        .unwrap()
+        .remove("split_replies");
+    let mut row: Row = serde_json::from_value(legacy)?;
+    validate(std::slice::from_ref(&row))?;
+    add(&mut row, today, one);
+    validate(std::slice::from_ref(&row))?;
+    let updated = Ledger(vec![row]);
+    assert_eq!(updated.totals().cost_usd_nanos, 246);
+    assert_eq!(updated.totals().total_tokens, 44);
+    assert!(!updated.totals().has_token_breakdown());
+    assert!(
+        !updated
+            .report_on(Period::Today, old)
+            .totals
+            .has_token_breakdown()
+    );
+    assert!(
+        updated
+            .report_on(Period::Today, today)
+            .totals
+            .has_token_breakdown()
+    );
+    Ok(())
+}
+
+#[test]
+fn inconsistent_token_components_never_certify_a_breakdown() {
+    let router = Provider::OpenRouter;
+    let one = |input, output, total_tokens| {
+        Totals::one(
+            router,
+            Some(&Usage {
+                prompt_tokens: Some(input),
+                completion_tokens: Some(output),
+                total_tokens,
+                ..Default::default()
+            }),
+        )
+    };
+    let a = one(10, 2, Some(11));
+    let b = one(10, 2, Some(13));
+    assert_eq!(a.add(b).unwrap().split_replies, 0);
+    assert_eq!(one(u64::MAX, 1, None).split_replies, 0);
+    assert_eq!(one(u64::MAX, 1, Some(0)).split_replies, 0);
+    assert!(
+        validate_totals(
+            Totals {
+                split_replies: 1,
+                ..a
+            },
+            router
+        )
+        .is_err()
+    );
+    let mut row = provider_row(router);
+    add(&mut row, date("2026-10-01"), one(10, 2, None));
+    row.totals.split_replies = 0;
+    assert!(validate(std::slice::from_ref(&row)).is_err());
+    row.totals.split_replies = 2;
+    assert!(validate(std::slice::from_ref(&row)).is_err());
+    row.totals.split_replies = 1;
+    row.calendar.as_mut().unwrap().days[0].totals.split_replies = 0;
+    assert!(validate(std::slice::from_ref(&row)).is_err());
+}
+
+#[test]
 fn previous_period_keeps_free_estimated_and_unknown_replies_separate() {
     let mut router = provider_row(Provider::OpenRouter);
     router.totals.replies = 3; // Legacy replies with no calendar date.

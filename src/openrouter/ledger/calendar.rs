@@ -129,6 +129,8 @@ impl Calendar {
                 && dated.priced_replies <= all.priced_replies
                 && dated.estimated_replies <= all.estimated_replies
                 && dated.token_replies <= all.token_replies
+                && dated.split_replies <= all.split_replies
+                && dated.replies - dated.split_replies <= all.replies - all.split_replies
                 && dated.cost_usd_nanos <= all.cost_usd_nanos
                 && dated.estimated_usd_nanos <= all.estimated_usd_nanos
                 && dated.total_tokens <= all.total_tokens

@@ -169,29 +169,10 @@ pub(super) fn conversation(turns: &[Turn]) -> Option<String> {
     if totals.token_replies == 0 && totals.priced_replies + totals.estimated_replies == 0 {
         return None;
     }
-    // Check each reply. Discrepancies in older saved turns can cancel out
-    // across a conversation, making the aggregate alone look complete.
-    let split = totals.total_tokens > 0
-        && turns.iter().all(|turn| {
-            let Some(usage) = &turn.reply.usage else {
-                return false;
-            };
-            let (Some(input), Some(output)) = (usage.prompt_tokens, usage.completion_tokens) else {
-                return false;
-            };
-            input
-                .checked_add(output)
-                .is_some_and(|n| usage.tokens() == Some(n))
-        });
-    Some(usage_caption("Current conversation", totals, split))
+    Some(caption("Current conversation", totals))
 }
 
 fn caption(label: &str, totals: Totals) -> String {
-    // Device counters do not retain the coverage of each token component.
-    usage_caption(label, totals, false)
-}
-
-fn usage_caption(label: &str, totals: Totals, split: bool) -> String {
     let count = totals.replies;
     let mut pieces = vec![
         label.into(),
@@ -203,7 +184,7 @@ fn usage_caption(label: &str, totals: Totals, split: bool) -> String {
         // Only show a subset when the two counters cover the same replies.
         if missing > 0 {
             pieces.push(format!("{} known tokens", totals.total_tokens));
-        } else if split {
+        } else if totals.total_tokens > 0 && totals.has_token_breakdown() {
             pieces.push(format!(
                 "{} tokens ({} input, {} output)",
                 totals.total_tokens, totals.prompt_tokens, totals.completion_tokens
@@ -833,7 +814,7 @@ mod tests {
         replies[1].usage.as_mut().unwrap().completion_tokens = Some(1);
         assert_eq!(
             caption("All", Totals::conversation(&replies).unwrap()),
-            "All · 2 replies · 1006 tokens · 900 cached · 2 unpriced"
+            "All · 2 replies · 1006 tokens (1005 input, 1 output) · 900 cached · 2 unpriced"
         );
     }
 

@@ -49,6 +49,10 @@ pub struct Totals {
     pub estimated_replies: u64,
     pub estimated_usd_nanos: u64,
     pub token_replies: u64,
+    /// Replies whose input and output were both known and added up to the
+    /// total. Older records cannot establish this from aggregate sums.
+    #[serde(default)]
+    pub split_replies: u64,
     pub total_tokens: u64,
     pub prompt_tokens: u64,
     pub completion_tokens: u64,
@@ -77,6 +81,10 @@ impl Totals {
         self.replies.saturating_sub(self.token_replies)
     }
 
+    pub fn has_token_breakdown(self) -> bool {
+        self.replies > 0 && self.split_replies == self.replies
+    }
+
     fn one(provider: Provider, usage: Option<&Usage>) -> Self {
         Self::from_usage(Some(provider), usage)
     }
@@ -95,6 +103,12 @@ impl Totals {
         if let Some(tokens) = usage.tokens() {
             row.token_replies = 1;
             row.total_tokens = tokens;
+            // Two inconsistent replies can have matching aggregate counts.
+            if let (Some(input), Some(output)) = (usage.prompt_tokens, usage.completion_tokens)
+                && input.checked_add(output) == Some(tokens)
+            {
+                row.split_replies = 1;
+            }
         }
         if let Some(provider) = provider
             && usage.provider == Some(provider)
@@ -124,6 +138,7 @@ impl Totals {
             estimated_replies: sum(self.estimated_replies, other.estimated_replies)?,
             estimated_usd_nanos: sum(self.estimated_usd_nanos, other.estimated_usd_nanos)?,
             token_replies: sum(self.token_replies, other.token_replies)?,
+            split_replies: sum(self.split_replies, other.split_replies)?,
             total_tokens: sum(self.total_tokens, other.total_tokens)?,
             prompt_tokens: sum(self.prompt_tokens, other.prompt_tokens)?,
             completion_tokens: sum(self.completion_tokens, other.completion_tokens)?,
@@ -164,6 +179,9 @@ fn validate_totals(t: Totals, provider: Provider) -> Result<()> {
     ensure!(
         t.replies > 0
             && t.token_replies <= t.replies
+            && t.split_replies <= t.token_replies
+            && (!t.has_token_breakdown()
+                || t.prompt_tokens.checked_add(t.completion_tokens) == Some(t.total_tokens))
             && (t.token_replies > 0 || t.total_tokens == 0)
             && t.priced_replies <= t.replies
             && t.estimated_replies <= t.replies - t.priced_replies

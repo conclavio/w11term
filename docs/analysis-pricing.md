@@ -44,6 +44,10 @@ When inspecting a reply in **Earlier replies**, **Recent analyses**, **Saved ana
 
 The Windows user’s DPAPI-protected usage file holds provider totals since reset and up to 90 local days of provider summaries. Each completion prunes older daily summaries while keeping their contributions to **Since reset**. The file omits individual request times, models, hosts, keys and conversation content. Existing totals from builds that recorded no dates stay under **Since reset**. The date filters show only replies recorded with a date.
 
+The local summaries also count how many replies supplied both input and output counts consistent with their token total. A report of 100 tokens with 80 input and 20 output includes any cached input in the 80. If one provider reports only a total, other providers can still show their own breakdown. Earlier summaries retain their charges and totals but cannot establish whether every reply included both counts.
+
+Update the GUI and CLI together. Once a new reply writes the additional counter, older builds that reject unfamiliar ledger fields cannot read the updated usage file.
+
 ## Monthly reminder
 
 In **Model settings → Usage on this device**, choose **Set monthly reminder** and enter a USD target. The amount is shared by all analysis tabs on this Windows account. Windows protects it separately in `analysis-budget.dpapi`. Changing the target leaves usage intact. Clearing usage restarts the comparison at zero with the same target.

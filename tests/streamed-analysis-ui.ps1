@@ -52,7 +52,9 @@ function Assert-DeviceUsage([int]$Replies) {
     $prefix = "OpenRouter $([char]0xb7) $Replies replies"
     $null = Wait-Until "one charge per completed reply across $Replies replies" {
         foreach ($label in Get-NativeTextLabels) {
-            if ($label.Contains($prefix) -and $label.Contains('$0.022345')) { return $true }
+            if (!$label.Contains($prefix) -or !$label.Contains('$0.022345')) { continue }
+            if ($Replies -eq 2) { return $label.Contains('100 tokens (80 input, 20 output)') }
+            return !$label.Contains(' input, ')
         }
     }
 }
@@ -77,7 +79,10 @@ function Wait-UsagePeriod([string]$Expected) {
 
 function Assert-UsageRow($Row, [int]$Replies, [int]$Tokens, [int]$CostNanos, [int]$Unpriced = 0) {
     $charged = if ($Replies -gt $Unpriced) { '0.022345000' }
+    # Only the first two replies in this fixture include both token counts.
+    $splitReplies = [Math]::Min($Replies, 2)
     if ($Row.replies -ne $Replies -or $Row.priced_replies -ne ($Replies - $Unpriced) -or
+        $Row.split_replies -ne $splitReplies -or
         $Row.total_tokens -ne $Tokens -or $Row.cost_usd_nanos -ne $CostNanos -or
         $Row.charged_usd -cne $charged -or $null -ne $Row.estimated_usd -or
         $Row.estimated_replies -ne 0 -or $Row.estimated_usd_nanos -ne 0 -or $Row.unpriced_replies -ne $Unpriced) {
