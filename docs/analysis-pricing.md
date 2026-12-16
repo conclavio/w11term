@@ -48,6 +48,8 @@ In **Model settings → Usage on this device**, choose **Set monthly reminder** 
 
 When you review a request, w11term checks the local files in the background. The line above Send shows recorded spend through the displayed local date. It includes OpenRouter charges and direct OpenAI estimates, with separate labels for each. Replies without a price and older entries without dates are excluded. A missing price can make the remaining amount look too high.
 
+For direct OpenAI requests with a known output price, the reminder flags when a reply at the selected token limit could use up the remaining amount on output alone. It says when this only applies at the long-context rate. Input and cache costs are extra. A shorter answer can cost less. The comparison leaves the recorded totals unchanged.
+
 The reminder does not predict the next request, block sending or enforce a provider spending limit. Review again for a fresh snapshot after another window finishes a request or the local month changes. You can also use `w11term-cli analysis-usage --budget` to check the saved target or `--budget 25.00` to try a different amount once.
 
 ## OpenAI estimates

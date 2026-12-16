@@ -4,13 +4,23 @@ use super::*;
 
 const UNAVAILABLE: &str = "Monthly budget unavailable. Refresh usage in Model settings.";
 
-fn summary(target: Target, ledger: &Ledger) -> String {
+fn summary(target: Target, ledger: &Ledger, output: Option<(u64, Option<u64>)>) -> String {
     let month = ledger.report(Period::ThisMonth);
     let date = month.through.expect("ThisMonth has an end date");
     let mut label = describe(target, month.totals);
     label.push_str(&format!(" · Local month through {date}"));
     if month.undated_replies > 0 {
         label.push_str(&format!(" · {} undated excluded", month.undated_replies));
+    }
+    let remaining = target.compare(month.totals).remaining;
+    if remaining > 0
+        && let Some((standard, long)) = output
+    {
+        if standard >= remaining {
+            label.push_str(" · At the reply limit, output alone could use the remaining budget.");
+        } else if long.is_some_and(|cost| cost >= remaining) {
+            label.push_str(" · With long context, output alone at the reply limit could use the remaining budget.");
+        }
     }
     label
 }
@@ -46,11 +56,11 @@ fn describe(target: Target, totals: Totals) -> String {
     label
 }
 
-fn read() -> anyhow::Result<Option<String>> {
+fn read(output: Option<(u64, Option<u64>)>) -> anyhow::Result<Option<String>> {
     let Some(target) = Setting::load()?.target() else {
         return Ok(None);
     };
-    Ok(Some(summary(target, &ledger::load()?)))
+    Ok(Some(summary(target, &ledger::load()?, output)))
 }
 
 pub struct Notice {
@@ -74,11 +84,17 @@ impl PageState {
             return;
         }
         self.reminder = None;
+        let output = review.output_cost_scenario();
         let ready =
             move |ticket, text| message(super::super::Action::Budget(id, Notice { ticket, text }));
         let rejected = ready(ticket.clone(), Some(UNAVAILABLE.into()));
         ctx.spawn_background_with_rejection(
-            move |_| ready(ticket, read().unwrap_or_else(|_| Some(UNAVAILABLE.into()))),
+            move |_| {
+                ready(
+                    ticket,
+                    read(output).unwrap_or_else(|_| Some(UNAVAILABLE.into())),
+                )
+            },
             rejected,
         );
     }
@@ -115,7 +131,9 @@ impl PageState {
             self.reminder = Some(Notice {
                 ticket: review.ticket(),
                 text: match setting {
-                    Some(setting) => setting.target().map(|target| summary(target, &ledger)),
+                    Some(setting) => setting
+                        .target()
+                        .map(|target| summary(target, &ledger, review.output_cost_scenario())),
                     None => Some(UNAVAILABLE.into()),
                 },
             });
@@ -139,7 +157,7 @@ impl Panel {
         };
         let current = setting.target();
         if let Some(target) = current {
-            fields.push(line("monthly-status", summary(target, ledger)));
+            fields.push(line("monthly-status", summary(target, ledger, None)));
         }
         if self.confirm {
             return;
@@ -216,6 +234,27 @@ impl Panel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn warn_only_when_output_at_the_reviewed_limit_could_exhaust_the_balance() {
+        let ledger = Ledger::default();
+        let target: Target = "0.05".parse().unwrap();
+        let remaining = target.nanos();
+        let caption = |cost| summary(target, &ledger, cost);
+        let plain = caption(None);
+        assert!(!plain.contains("reply limit"));
+        assert_eq!(caption(Some((remaining - 1, None))), plain);
+        assert_eq!(caption(Some((1, Some(remaining - 1)))), plain);
+        let long = caption(Some((remaining - 1, Some(remaining))));
+        assert!(long.contains("With long context") && long.contains("remaining budget"));
+        for standard in [remaining, remaining + 1] {
+            let warning = caption(Some((standard, Some(standard + 1))));
+            assert!(
+                warning.contains("At the reply limit") && !warning.contains("With long context")
+            );
+        }
+        assert_eq!(ledger.totals(), Totals::default());
+    }
 
     #[test]
     fn advisory_separates_estimates_and_missing_prices_at_the_threshold() {
