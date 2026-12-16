@@ -1,0 +1,111 @@
+//! Inventory searches stay local, including explicit identity filters.
+use super::{Kind, Row};
+
+enum Identity<'a> {
+    Unit(&'a str),
+    Name(&'a str),
+    ContainerId(String),
+}
+
+pub(super) struct Filter<'a> {
+    identities: Vec<Identity<'a>>,
+    words: Vec<String>,
+}
+
+impl<'a> Filter<'a> {
+    pub(super) fn new(kind: Kind, query: &'a str) -> Self {
+        let mut identities = Vec::new();
+        let mut words = Vec::new();
+        for term in query.split_whitespace() {
+            match (kind, term.split_once(':')) {
+                (Kind::Systemd, Some(("unit", unit))) => identities.push(Identity::Unit(unit)),
+                (Kind::Docker, Some(("name", name))) => identities.push(Identity::Name(name)),
+                (Kind::Docker, Some(("id", id))) => {
+                    identities.push(Identity::ContainerId(id.to_ascii_lowercase()))
+                }
+                _ => words.push(term.to_lowercase()),
+            }
+        }
+        Self { identities, words }
+    }
+
+    pub(super) fn matches(&self, row: &Row) -> bool {
+        self.identities.iter().all(|identity| match identity {
+            Identity::Unit(unit) => row.target.id() == *unit,
+            Identity::Name(name) => row.name == *name,
+            Identity::ContainerId(id) => !id.is_empty() && row.target.id().starts_with(id),
+        }) && row.matches_terms(&self.words)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{Browser, ContainerId, InventoryTarget, ServiceStatus, ServiceUnit};
+    use super::*;
+
+    fn row(name: &str, target: InventoryTarget) -> Row {
+        Row {
+            service_status: ServiceStatus::default(),
+            started_us: None,
+            target,
+            name: name.into(),
+            status: "Running".into(),
+            description: "worker@blue.service image:latest".into(),
+            compose: None,
+        }
+    }
+
+    fn service(name: &str) -> Row {
+        row(
+            name,
+            InventoryTarget::Service(ServiceUnit::parse_instance(name).unwrap()),
+        )
+    }
+
+    fn container(name: &str, prefix: &str) -> Row {
+        let id = ContainerId::parse(format!("{prefix:0<64}")).unwrap();
+        row(name, InventoryTarget::Container(id))
+    }
+
+    #[test]
+    fn exact_unit_ignores_description_case_variants_and_prefixes_across_refresh() {
+        let mut browser = Browser::new(Kind::Systemd);
+        browser.query = "unit:worker@blue.service RUNNING".into();
+        browser.set_rows(vec![
+            service("old-worker@blue.service"),
+            service("worker@blue.service"),
+            service("Worker@blue.service"),
+            service("other.service"),
+        ]);
+        assert_eq!(browser.matches, [1]);
+        browser.set_rows(vec![service("other.service")]);
+        assert!(browser.matches.is_empty());
+        browser.query = "Worker@Blue".into();
+        browser.update_matches();
+        assert_eq!(browser.matches, [0]);
+    }
+
+    #[test]
+    fn docker_prefix_keeps_all_collisions_and_combines_with_exact_name_and_free_text() {
+        let mut browser = Browser::new(Kind::Docker);
+        browser.query = "id:A1B2".into();
+        browser.set_rows(vec![
+            container("web", "a1b2c"),
+            container("web-shadow", "a1b2d"),
+            container("Web", "fa1b2"),
+        ]);
+        assert_eq!(browser.matches, [0, 1]);
+        for (query, expected) in [
+            ("id:a1b2 name:web IMAGE:latest", &[0][..]),
+            ("name:Web", &[2][..]),
+            ("id:a1b2 name:Web", &[][..]),
+            ("id:", &[][..]),
+            ("name:web stopped", &[][..]),
+            ("", &[0, 1, 2][..]),
+        ] {
+            browser.query = query.into();
+            browser.update_matches();
+            assert_eq!(browser.matches, expected, "{query}");
+        }
+    }
+}

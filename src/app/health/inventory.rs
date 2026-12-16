@@ -41,6 +41,7 @@ mod docker_catalog;
 mod docker_disk_usage;
 mod docker_usage_poll;
 mod docker_usage_ranking;
+mod filter;
 mod history;
 mod inspection;
 mod log;
@@ -1337,16 +1338,12 @@ impl Browser {
 
     fn update_matches(&mut self) {
         let current = self.kind == Kind::Systemd && !self.lists_journal_services();
-        let terms: Vec<_> = self
-            .query
-            .split_whitespace()
-            .map(str::to_lowercase)
-            .collect();
+        let filter = filter::Filter::new(self.kind, &self.query);
         self.matches = self
             .rows
             .iter()
             .enumerate()
-            .filter(|(_, row)| self.includes_row(row) && row.matches_terms(&terms))
+            .filter(|(_, row)| self.includes_row(row) && filter.matches(row))
             .filter(|(_, row)| !current || self.service_status.includes(row.service_status))
             .map(|(index, _)| index)
             .collect();
@@ -2768,7 +2765,10 @@ impl Browser {
                     labels.filter
                 })
                 .automation_id(crate::input::HEALTH_INVENTORY_FILTER_TAG)
-                .placeholder_text(format!("Filter {}", labels.plural))
+                .placeholder_text(match self.kind {
+                    Kind::Systemd => "Filter services or unit:ssh.service",
+                    Kind::Docker => "Filter containers, id:… or name:…",
+                })
                 .on_text_changed(ctx.callback(|query| message(Action::Filter(query))))
                 .text(&self.query),
         ));
