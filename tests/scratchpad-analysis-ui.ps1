@@ -370,6 +370,15 @@ function Test-ParallelChecks {
     $null = Wait-Until 'reselecting the missing reading restores the same three pairs on request' {
         (Read-ScratchpadPreview 'scratchpad-differences') -ceq $diff -and !(Find-Element 'Scratchpad results' $edit)
     }
+    (Wait-CheckBox 'Compare results 2 and 5' On).Toggle()
+    $null = Wait-CheckBox 'Compare results 2 and 5' Off
+    $diff = Wait-Until 'only the memory and process pairs remain in the exact preview' {
+        $text = Read-ScratchpadPreview 'scratchpad-differences'
+        if ($text -notmatch 'core-reading|result [25]' -and $text.Contains("1 $dot + result 4") -and
+            $text.Contains("3 $dot + result 6") -and $text.Contains('memory-reading-before') -and
+            $text.Contains('process-reading-after') -and (Find-Element 'Attach differences' $button)) { $text }
+    }
+    foreach ($n in 1..6) { $null = Wait-CheckBox "Include scratchpad result $n" On }
     Click 'Attach differences'
     $null = Wait-Until 'only the reviewed paired differences are staged with the original question' {
         ((Read-AnalysisField 'Scratchpad results') -replace '\r\n?', "`n") -ceq $diff -and

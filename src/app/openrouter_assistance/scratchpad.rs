@@ -117,6 +117,7 @@ pub enum Edit {
     CloseFind(Arc<()>),
     AttachMatch(Arc<()>, Arc<()>, Option<[u8; 32]>),
     Compare(Arc<()>),
+    SelectPair(Arc<()>, usize, bool),
     CloseComparison(Arc<()>),
     AttachChanges(Arc<()>),
     Text(Arc<()>, u64, String),
@@ -656,6 +657,14 @@ impl PageState {
                 }
                 return;
             }
+            Edit::SelectPair(version, index, selected) if Arc::ptr_eq(&version, &pad.revision) => {
+                if let Some(preview) = &mut pad.comparison
+                    && preview.select(index, selected)
+                {
+                    pad.revision = Arc::new(());
+                }
+                return;
+            }
             Edit::CloseComparison(version) if Arc::ptr_eq(&version, &pad.revision) => {
                 pad.invalidate_results();
                 return;
@@ -666,10 +675,12 @@ impl PageState {
                     .as_ref()
                     .is_some_and(|preview| preview.fits(self.input_limit.bytes()))
                 {
-                    let scratchpad = pad.comparison.take().unwrap().into_text();
+                    let (scratchpad, tickets) = pad.comparison.take().unwrap().into_attachment();
                     pad.dismiss();
                     self.stage_excerpt(Attachment::Scratchpad { scratchpad });
-                    self.scratchpad.results.stage_selection();
+                    for ticket in tickets {
+                        self.scratchpad.results.stage_match(&ticket);
+                    }
                 }
                 return;
             }

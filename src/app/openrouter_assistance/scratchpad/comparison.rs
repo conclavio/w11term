@@ -5,8 +5,16 @@ use crate::app::text_diff::{Difference, Edit as Change};
 use std::fmt::Write;
 
 pub(super) struct Preview {
+    sections: Vec<Section>,
     text: String,
     changed: bool,
+}
+
+struct Section {
+    numbers: [usize; 2],
+    tickets: [Arc<()>; 2],
+    selected: bool,
+    difference: Result<(String, bool), &'static str>,
 }
 
 type Pair<'a> = [(usize, &'a results::Entry); 2];
@@ -72,27 +80,70 @@ fn normalized(text: &str) -> Result<String, &'static str> {
 impl Preview {
     pub(super) fn build(pairs: Vec<Pair<'_>>) -> Self {
         let mut preview = Self {
+            sections: pairs
+                .into_iter()
+                .map(|pair| Section {
+                    numbers: pair.map(|(i, _)| i + 1),
+                    tickets: pair.map(|(_, entry)| entry.ticket.clone()),
+                    selected: true,
+                    difference: Self::changes(pair),
+                })
+                .collect(),
             text: String::new(),
             changed: false,
         };
-        for pair in pairs {
-            match Self::changes(pair) {
+        preview.refresh();
+        preview
+    }
+
+    // Toggling a section must not recompute a large diff or touch the source
+    // checkboxes. Rebuild only the exact text the attachment will contain.
+    fn refresh(&mut self) {
+        self.text.clear();
+        self.changed = false;
+        for section in self.sections.iter().filter(|s| s.selected) {
+            match &section.difference {
                 Ok((text, changed)) => {
-                    if !preview.text.is_empty() {
-                        preview.text.push_str("\n\n");
+                    if !self.text.is_empty() {
+                        self.text.push_str("\n\n");
                     }
-                    preview.text.push_str(&text);
-                    preview.changed |= changed;
+                    self.text.push_str(text);
+                    self.changed |= changed;
                 }
                 Err(message) => {
-                    return Self {
-                        text: message.into(),
-                        changed: false,
-                    };
+                    let [a, b] = section.numbers;
+                    self.text = format!("Results {a} and {b} · {message}");
+                    self.changed = false;
+                    return;
                 }
             }
         }
-        preview
+    }
+
+    pub(super) fn select(&mut self, index: usize, selected: bool) -> bool {
+        if self.sections.len() < 2 {
+            return false;
+        }
+        let Some(section) = self
+            .sections
+            .get_mut(index)
+            .filter(|s| s.selected != selected)
+        else {
+            return false;
+        };
+        section.selected = selected;
+        self.refresh();
+        true
+    }
+
+    pub(super) fn into_attachment(self) -> (String, Vec<Arc<()>>) {
+        let tickets = self
+            .sections
+            .into_iter()
+            .filter(|section| section.selected)
+            .flat_map(|section| section.tickets)
+            .collect();
+        (self.text, tickets)
     }
 
     fn changes(entries: Pair<'_>) -> Result<(String, bool), &'static str> {
@@ -145,10 +196,6 @@ impl Preview {
         self.changed && self.text.len() <= limit
     }
 
-    pub(super) fn into_text(self) -> String {
-        self.text
-    }
-
     pub(super) fn view(
         &self,
         page: &PageState,
@@ -159,10 +206,17 @@ impl Preview {
         let attach = page.scratchpad.revision.clone();
         let close = attach.clone();
         let fits = self.fits(page.input_limit.bytes());
-        let hint = if !self.changed {
+        let hint = if self.text.is_empty() {
+            "Select a pair to preview its differences.".to_owned()
+        } else if !self.changed {
             "Comparison".to_owned()
         } else if !page.can_attach_scratchpad() {
             "Finish the existing attachment or redaction to attach changes.".to_owned()
+        } else if !fits && self.sections.len() > 1 {
+            format!(
+                "{} bytes · Choose fewer pairs or raise the input limit.",
+                self.text.len()
+            )
         } else if !fits {
             format!(
                 "{} bytes · Raise the input limit or shorten the results to attach.",
@@ -202,6 +256,29 @@ impl Preview {
                         .content(FontIcon::new().glyph("\u{e8bb}"))
                         .tooltip_with(title_tools::below("Close scratchpad comparison")),
                 )),
+            if self.sections.len() > 1 {
+                let buttons = self.sections.iter().enumerate().map(|(index, section)| {
+                    let [a, b] = section.numbers;
+                    let revision = page.scratchpad.revision.clone();
+                    KeyedView::new(
+                        index,
+                        CheckBox::new()
+                            .automation_name(format!("Compare results {a} and {b}"))
+                            .is_enabled(idle)
+                            .is_checked(section.selected)
+                            .on_is_checked_changed(ctx.callback(move |checked| {
+                                event(id, Edit::SelectPair(revision.clone(), index, checked))
+                            }))
+                            .content(format!("{a} ↔ {b}")),
+                    )
+                });
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(12.0)
+                    .keyed_children(buttons)
+            } else {
+                View::empty()
+            },
             ScrollViewer::new()
                 .max_height(216.0)
                 .content(selectable_text(&self.text, "scratchpad-differences")),

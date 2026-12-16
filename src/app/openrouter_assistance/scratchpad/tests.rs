@@ -644,6 +644,81 @@ fn pairs_follow_the_original_command_even_when_the_second_group_is_reordered() {
 }
 
 #[test]
+fn comparison_only_retires_the_pairs_that_were_attached() {
+    let mut page = page();
+    for reading in ["early", "late"] {
+        for command in ["swap", "cpu", "disk"] {
+            capture_command(&mut page, SOURCE, command, &format!("{command}-{reading}"));
+        }
+    }
+    page.edit_scratchpad(Edit::Compare(page.scratchpad.revision.clone()));
+    let all = page.scratchpad.revision.clone();
+    page.edit_scratchpad(Edit::SelectPair(all.clone(), 1, false));
+    page.edit_scratchpad(Edit::SelectPair(all.clone(), 2, false));
+    page.edit_scratchpad(Edit::AttachChanges(all));
+    assert!(page.attachment.is_none());
+    assert!(page.scratchpad.results.entries.iter().all(|e| e.included));
+    page.edit_scratchpad(Edit::AttachChanges(page.scratchpad.revision.clone()));
+    let text = page.attachment.as_deref().unwrap();
+    assert!(text.contains("swap-early") && text.contains("disk-late"));
+    assert!(!text.contains("cpu") && !text.contains("result 5"));
+    assert_eq!(text.matches("Scratchpad comparison").count(), 2);
+    page.scratchpad.finish_attachment(true);
+    assert_eq!(
+        page.scratchpad
+            .results
+            .entries
+            .iter()
+            .map(|e| e.included)
+            .collect::<Vec<_>>(),
+        [false, true, false, false, true, false]
+    );
+}
+
+#[test]
+fn pair_selection_rechecks_size_and_requires_an_actual_change() {
+    let mut page = page();
+    page.input_limit = InputLimit::CHOICES[0];
+    for reading in ["first", "second"] {
+        capture_command(
+            &mut page,
+            SOURCE,
+            "large",
+            &format!("{reading} {}\n", "x".repeat(250)).repeat(500),
+        );
+        capture_command(&mut page, SOURCE, "small", reading);
+        capture_command(&mut page, SOURCE, "static", "unchanged");
+    }
+    page.edit_scratchpad(Edit::Compare(page.scratchpad.revision.clone()));
+    let fits = |p: &PageState| {
+        p.scratchpad
+            .comparison
+            .as_ref()
+            .unwrap()
+            .fits(p.input_limit.bytes())
+    };
+    let set = |p: &mut PageState, index, selected| {
+        p.edit_scratchpad(Edit::SelectPair(
+            p.scratchpad.revision.clone(),
+            index,
+            selected,
+        ))
+    };
+    assert!(!fits(&page));
+    set(&mut page, 0, false);
+    assert!(fits(&page));
+    set(&mut page, 1, false);
+    assert!(!fits(&page));
+    set(&mut page, 2, false);
+    page.edit_scratchpad(Edit::AttachChanges(page.scratchpad.revision.clone()));
+    assert!(page.attachment.is_none());
+    set(&mut page, 1, true);
+    page.edit_scratchpad(Edit::AttachChanges(page.scratchpad.revision.clone()));
+    let text = page.attachment.as_deref().unwrap();
+    assert!(text.contains("- result 2 · + result 5") && !text.contains("identical"));
+}
+
+#[test]
 fn paired_comparisons_reject_ambiguous_commands_and_forged_headers() {
     let mut page = page();
     for cmd in ["df", "df", "df", "free"] {
@@ -669,7 +744,7 @@ fn paired_comparisons_reject_ambiguous_commands_and_forged_headers() {
     let partial = results.entries[3].ticket.clone();
     assert!(results.pairs().is_none());
     results.include(&partial, true);
-    let preview = comparison::Preview::build(results.pairs().unwrap()).into_text();
+    let (preview, _) = comparison::Preview::build(results.pairs().unwrap()).into_attachment();
     assert!(preview.contains(progress::PARTIAL));
     assert!(preview.contains("Result 4 · Capture truncated"));
     let first = results.entries[0].ticket.clone();
