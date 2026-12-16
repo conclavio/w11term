@@ -174,6 +174,7 @@ pub enum Action {
     Billing(TabId, billing::Action),
     Budget(TabId, billing::Notice),
     InputLimit(TabId, u64, Option<usize>),
+    FitInput(TabId, u64, openrouter::InputLimit),
     ReplyLimit(TabId, u64, bool, Option<usize>),
     ShowTerminalOutput(TabId, u64),
     TerminalOutput(TabId, Arc<()>, terminal_output::Edit),
@@ -1424,6 +1425,20 @@ impl TerminalApp {
             self.scratchpad_action(id, edit, ctx);
             return;
         }
+        if let Action::FitInput(id, sequence, limit) = action {
+            // The draft can change between rendering the suggestion and a click.
+            if self.tabs.active_id() == Some(id)
+                && let Some(page) = self.openrouter_page(id)
+                && page.sequence == sequence
+                && page.conversation_visible()
+                && !page.redaction_pending()
+                && page.context_usage().fitting_limit() == Some(limit)
+            {
+                page.change_input_limit(limit);
+                self.resize_command_preview(id);
+            }
+            return;
+        }
         if let Action::InputLimit(id, sequence, Some(index)) = action
             && self.tabs.active_id() == Some(id)
             && let Some(page) = self.openrouter_page(id)
@@ -1790,6 +1805,7 @@ impl TerminalApp {
             | Action::Context(id, _)
             | Action::Billing(id, _)
             | Action::InputLimit(id, ..)
+            | Action::FitInput(id, ..)
             | Action::ReplyLimit(id, ..)
             | Action::Opinion(id, _)
             | Action::Library(id, _)
@@ -3389,7 +3405,29 @@ impl PageState {
             fields.push(line("scope", usage.caption()));
         }
         if let Some(reason) = &warning {
-            fields.push(line("context-warning", reason.clone()));
+            if let Some(limit) = usage.fitting_limit() {
+                let sequence = self.sequence;
+                fields.push(KeyedView::new(
+                    "context-fit",
+                    Grid::new()
+                        .columns([GridLength::STAR, GridLength::Auto])
+                        .column_spacing(8.0)
+                        .children((
+                            TextBlock::new()
+                                .text(reason)
+                                .text_wrapping(TextWrapping::Wrap)
+                                .vertical_alignment(VerticalAlignment::Center),
+                            Button::new()
+                                .grid_column(1)
+                                .is_enabled(idle && !self.redaction_pending())
+                                .on_click(ctx.callback(move |_| message(Action::FitInput(id, sequence, limit))))
+                                .content(format!("Use {}", limit.label()))
+                                .tooltip_with(title_tools::below("Raise the limit for this analysis to fit the current draft. Check the refreshed preview before sending.")),
+                        )),
+                ));
+            } else {
+                fields.push(line("context-warning", reason.clone()));
+            }
         }
         let pending = self.redaction_pending();
         let sequence = self.sequence;

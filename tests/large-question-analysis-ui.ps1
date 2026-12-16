@@ -22,9 +22,20 @@ try {
     Click 'Save OpenRouter key'
     $null = Wait-Until 'fixture key saved' { Find-Element 'OpenRouter API key saved' }
     Set-Field 'OpenRouter model ID' 'fixture/model'
-    $null = Select-NativeComboItem $limit '512 KiB' -Close
     Set-Field 'OpenRouter request preview' 'short sample'
     Set-Field 'Question or context (optional)' $large
+    $null = Wait-Until 'the smallest fitting limit is offered for the large question' {
+        (Find-Element 'Use 512 KiB' $button) -and
+            !(Find-Element 'Review OpenRouter request' $button).Current.IsEnabled -and
+            !(Find-Element 'Use 1024 KiB' $button)
+    }
+    Click 'Use 512 KiB'
+    $null = Wait-Until 'raising the allowance preserves every byte and leaves approval to the user' {
+        !(Find-Element 'Use 512 KiB' $button) -and
+            (Read-AnalysisField 'Question or context (optional)') -ceq $large -and
+            (Find-Element 'Review OpenRouter request' $button).Current.IsEnabled -and
+            !(Find-Element 'Send reviewed request' $button)
+    }
     Click 'Review OpenRouter request'
     $review = Wait-Until 'the approval counts the large question separately from the short sample' {
         $labels = Get-NativeTextLabels
@@ -45,6 +56,9 @@ try {
     $null = Wait-Until 'the entire question reached the fixture' { Find-Element 'Large question received' }
     $null = Select-NativeComboItem $limit '256 KiB' -Close
     Set-Field 'Ask a follow-up' 'Compare with this'
+    $null = Wait-Until 'a prior question can independently require a larger limit' {
+        (Find-Element 'Use 512 KiB' $button) -and !(Find-Element 'Review follow-up' $button).Current.IsEnabled
+    }
     Click 'Reuse a question'
     Set-Field 'Search questions' 'end-of-sample'
     Click ('Preview question ' + $large.Substring(0,127) + [char]0x2026)

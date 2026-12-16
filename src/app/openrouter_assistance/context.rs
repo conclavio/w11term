@@ -151,6 +151,7 @@ impl Turn {
 pub(super) struct Usage {
     limit: openrouter::InputLimit,
     bytes: usize,
+    largest_input: usize,
     replies: usize,
     oversized: Option<&'static str>,
 }
@@ -250,17 +251,14 @@ impl PageState {
         let mut bytes = 0;
         let mut replies = 0;
         let mut last = None;
-        let mut oversized_history = None;
+        let mut largest_prior = 0;
         for (i, turn) in self.turns.iter().enumerate() {
             if keep(i) {
-                if turn.question.len() > self.input_limit.bytes()
-                    || turn
-                        .attachment
-                        .as_ref()
-                        .is_some_and(|a| a.len() > self.input_limit.bytes())
-                {
-                    oversized_history = Some("previous exchange");
-                }
+                // Assistant answers count toward context, but only user
+                // questions and attachments have a per-input limit.
+                largest_prior = largest_prior
+                    .max(turn.question.len())
+                    .max(turn.attachment.as_deref().map_or(0, str::len));
                 bytes += turn.context_bytes();
                 replies += 1;
                 last = Some(turn);
@@ -279,21 +277,33 @@ impl PageState {
         Usage {
             limit: self.input_limit,
             bytes: evidence + bytes + question + quoted,
+            largest_input: evidence.max(question).max(extra).max(largest_prior),
             replies,
             oversized: [
                 (evidence, "original input"),
                 (question, "question"),
                 (extra, "attachment"),
+                (largest_prior, "previous exchange"),
             ]
             .into_iter()
             .find(|(bytes, _)| *bytes > self.input_limit.bytes())
-            .map(|(_, label)| label)
-            .or(oversized_history),
+            .map(|(_, label)| label),
         }
     }
 }
 
 impl Usage {
+    pub(super) fn fitting_limit(&self) -> Option<openrouter::InputLimit> {
+        if self.replies > MAX_HISTORY
+            || (self.oversized.is_none() && self.bytes <= self.limit.context())
+        {
+            return None;
+        }
+        openrouter::InputLimit::CHOICES
+            .into_iter()
+            .find(|limit| self.largest_input <= limit.bytes() && self.bytes <= limit.context())
+    }
+
     pub(super) fn caption(&self) -> String {
         format!(
             "Context with original input · {} of {MAX_HISTORY} prior replies · {} bytes of {} KiB",
@@ -304,15 +314,15 @@ impl Usage {
     }
 
     pub(super) fn warning(&self) -> Option<String> {
-        if self.oversized == Some("previous exchange") {
-            Some("A previous question or attachment is too large. Choose fewer replies or raise the input limit.".into())
+        if self.replies > MAX_HISTORY {
+            Some("Too many replies. Choose fewer replies to continue.".into())
+        } else if self.oversized == Some("previous exchange") {
+            Some("A previous question or attachment exceeds the input limit. You can choose fewer replies.".into())
         } else if let Some(label) = self.oversized {
             Some(format!(
-                "Shorten the {label} to {} or raise the input limit to review this request.",
+                "The {label} exceeds {}. You can shorten it before review.",
                 self.limit.label()
             ))
-        } else if self.replies > MAX_HISTORY {
-            Some("Too many replies. Choose fewer replies to continue.".into())
         } else if self.bytes > self.limit.context() {
             Some(format!(
                 "{} bytes over the context limit. Shorten the draft, keep fewer replies or start over.",
@@ -814,6 +824,62 @@ mod tests {
         assert_eq!(page.turns.len(), MAX_HISTORY + 1);
         page.question = "x".repeat(MAX_INPUT + 1);
         assert!(Picker::new(&page).suggested_start.is_none());
+    }
+
+    #[test]
+    fn offer_the_smallest_limit_that_fits_normalized_fields_and_retained_history() {
+        let [small, medium, default, large, maximum] = openrouter::InputLimit::CHOICES;
+        let mut page = PageState::default();
+        page.input_limit = small;
+        page.evidence = "é".repeat(small.bytes() / 2 - 1) + "\r\nx";
+        assert_eq!(page.context_usage().fitting_limit(), None);
+        page.evidence.push('x');
+        assert_eq!(page.context_usage().fitting_limit(), Some(medium));
+        page.question = "q".repeat(medium.bytes() + 1);
+        assert_eq!(page.context_usage().fitting_limit(), Some(default));
+        page.turns = vec![turn("ok")];
+        page.turns[0].attachment = Some(Attachment::Command("a".repeat(large.bytes())));
+        assert_eq!(page.context_usage().fitting_limit(), Some(large));
+        assert_eq!(
+            page.projected_usage(&|_| false).fitting_limit(),
+            Some(default)
+        );
+        page.attachment = Some(Attachment::Command("a".repeat(large.bytes() + 1)));
+        assert_eq!(page.context_usage().fitting_limit(), Some(maximum));
+        page.change_input_limit(maximum);
+        assert!(page.context_usage().warning().is_none());
+        page.question = "q".repeat(maximum.bytes() + 1);
+        assert_eq!(page.context_usage().fitting_limit(), None);
+        assert!(!page.context_usage().warning().unwrap().contains("raise"));
+    }
+
+    #[test]
+    fn fit_accounts_for_quoted_headers_and_suggested_questions_without_capping_answers() {
+        let [small, medium, default, _, maximum] = openrouter::InputLimit::CHOICES;
+        let mut page = PageState::default();
+        page.input_limit = small;
+        page.evidence = "original".into();
+        page.turns = vec![turn("")];
+        page.attachment = Some(Attachment::Command("x\r\ny".into()));
+        let fixed = page.context_usage().bytes;
+        assert!(fixed > page.evidence.len() + 3);
+        page.turns[0].reply.text = "r".repeat(small.context() - fixed);
+        assert_eq!(page.context_usage().fitting_limit(), None);
+        page.turns[0].reply.text.push('r');
+        assert_eq!(page.context_usage().fitting_limit(), Some(medium));
+        page.turns[0].reply.text = "r".repeat(medium.context() - fixed + 1);
+        assert_eq!(page.context_usage().fitting_limit(), Some(default));
+        page.turns[0].reply.text = "r".repeat(maximum.context());
+        assert_eq!(page.context_usage().fitting_limit(), None);
+        page.turns = (0..=MAX_HISTORY).map(|_| turn("x")).collect();
+        page.evidence = "e".repeat(small.bytes() + 1);
+        assert_eq!(page.context_usage().fitting_limit(), None);
+        assert!(
+            page.context_usage()
+                .warning()
+                .unwrap()
+                .contains("Too many replies")
+        );
     }
 
     #[test]
