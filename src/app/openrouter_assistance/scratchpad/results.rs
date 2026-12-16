@@ -45,28 +45,15 @@ enum Staged {
 pub enum Group {
     Finished,
     Failed,
+    LatestPairs,
     None,
 }
 
-impl Group {
-    pub(super) const OPTIONS: [(Self, &'static str); 3] = [
-        (Self::Finished, "Select finished results"),
-        (Self::Failed, "Select failed results"),
-        (Self::None, "Clear selection"),
-    ];
-
-    fn includes(self, entry: &Entry) -> bool {
-        !entry.partial()
-            && !entry.text.trim().is_empty()
-            && match self {
-                Self::Finished => true,
-                Self::Failed => entry.failed,
-                Self::None => false,
-            }
-    }
-}
-
 impl Entry {
+    fn finished(&self) -> bool {
+        !self.partial() && !self.text.trim().is_empty()
+    }
+
     pub(super) fn capture(
         entry: &wezterm_term::CompletedCommand,
         include_lines: bool,
@@ -310,20 +297,84 @@ impl Results {
             .is_some_and(|entry| entry.set_included(included))
     }
 
-    pub(super) fn can_select(&self, group: Group) -> bool {
-        match group {
-            Group::None => self.entries.iter().any(|e| e.included),
-            _ => self.entries.iter().any(|e| group.includes(e)),
+    // Process at most MAX_CHECKS entries, newest first. Rank each pair by
+    // its newer reading even if its predecessor is far back in the list.
+    fn latest_pairs(&self) -> Vec<[usize; 2]> {
+        let mut readings: Vec<(Arc<str>, usize, Option<usize>)> = Vec::new();
+        for (index, entry) in self.entries.iter().enumerate().rev() {
+            if !entry.finished() {
+                continue;
+            }
+            // Match approved commands just like Results::pairs(). Never use
+            // local names, imported shell text or a restored command header.
+            let Some(command) = entry.command() else {
+                continue;
+            };
+            if let Some((_, _, earlier)) = readings.iter_mut().find(|(key, ..)| *key == command) {
+                earlier.get_or_insert(index);
+            } else {
+                readings.push((command, index, None));
+            }
         }
+        readings
+            .into_iter()
+            .filter_map(|(_, latest, previous)| Some([previous?, latest]))
+            .collect()
+    }
+
+    pub(super) fn selection_options(&self) -> [(Group, &'static str, bool); 4] {
+        let count = self.latest_pairs().len();
+        let pairs = if count > ReviewedCheck::MAX_GROUP {
+            "Select latest 3 pairs"
+        } else {
+            "Select latest pairs"
+        };
+        [
+            (
+                Group::Finished,
+                "Select finished results",
+                self.entries.iter().any(Entry::finished),
+            ),
+            (
+                Group::Failed,
+                "Select failed results",
+                self.entries.iter().any(|e| e.finished() && e.failed),
+            ),
+            (Group::LatestPairs, pairs, count > 0),
+            (
+                Group::None,
+                "Clear selection",
+                self.entries.iter().any(|e| e.included),
+            ),
+        ]
     }
 
     pub(super) fn select_group(&mut self, group: Group) -> bool {
-        if !self.can_select(group) {
+        let mut selected = [false; MAX_CHECKS];
+        match group {
+            Group::LatestPairs => {
+                for [before, after] in self
+                    .latest_pairs()
+                    .into_iter()
+                    .take(ReviewedCheck::MAX_GROUP)
+                {
+                    selected[before] = true;
+                    selected[after] = true;
+                }
+            }
+            Group::Finished | Group::Failed => {
+                for (flag, entry) in selected.iter_mut().zip(&self.entries) {
+                    *flag = entry.finished() && (matches!(group, Group::Finished) || entry.failed);
+                }
+            }
+            Group::None => {}
+        }
+        if !matches!(group, Group::None) && !selected.contains(&true) {
             return false;
         }
         let mut changed = false;
-        for entry in &mut self.entries {
-            changed |= entry.set_included(group.includes(entry));
+        for (entry, included) in self.entries.iter_mut().zip(selected) {
+            changed |= entry.set_included(included);
         }
         changed
     }
@@ -467,6 +518,53 @@ mod tests {
             stderr_truncated: false,
             partial: false,
             exit_status,
+        }
+    }
+
+    #[test]
+    fn latest_pairs_use_exact_approved_headers_and_finished_samples_only() {
+        let mut results = Results::default();
+        for cmd in ["df -h", "df -H", "df -h", "df -h", "df -H"] {
+            results.push(cmd, check("old", "", Some(0))).unwrap();
+        }
+        let ticket = results.entries[3].ticket.clone();
+        let old = results.entries[3].text.clone();
+        results.edit(&ticket, "masked".into());
+        results.edit(&ticket, old);
+        let mut partial = check("partial", "", None);
+        partial.partial = true;
+        results.push("df -h", partial).unwrap();
+        results.push("df -H", check("", "error", Some(7))).unwrap();
+        results.push("uptime", check("df -H", "", None)).unwrap();
+        for entry in &mut results.entries {
+            entry.local_name = "same label".into();
+        }
+        let output = results.entries[2].text.replace("old", "new");
+        results.edit(&results.entries[2].ticket.clone(), output);
+        assert_eq!(results.latest_pairs(), [[4, 6], [0, 2]]);
+        assert!(results.select_group(Group::LatestPairs));
+        let pairs = results.pairs().unwrap();
+        assert_eq!(pairs[0].map(|(index, _)| index), [0, 2]);
+        assert_eq!(pairs[1].map(|(index, _)| index), [4, 6]);
+    }
+
+    #[test]
+    fn rank_pairs_by_the_latest_reading_and_limit_selection_to_three() {
+        let mut results = Results::default();
+        for cmd in ["a", "b", "c", "d", "b", "d", "c", "a", "e"] {
+            results.push(cmd, check("", "", Some(0))).unwrap();
+        }
+        assert_eq!(results.latest_pairs(), [[0, 7], [2, 6], [3, 5], [1, 4]]);
+        assert!(
+            results
+                .selection_options()
+                .iter()
+                .any(|(_, label, enabled)| { *label == "Select latest 3 pairs" && *enabled })
+        );
+        assert!(results.select_group(Group::LatestPairs));
+        assert_eq!(results.pairs().unwrap().len(), 3);
+        for (i, item) in results.entries.iter().enumerate() {
+            assert_eq!(item.included, !matches!(i, 1 | 4 | 8));
         }
     }
 

@@ -17,14 +17,12 @@ impl State {
             return previous.menu.clone();
         }
         let version = self.revision.clone();
+        let options = self.results.selection_options();
         let menu = Menu::new(
-            results::Group::OPTIONS.map(|(group, label)| {
-                command_menu_item(label, label, self.results.can_select(group))
-            }),
+            options.map(|(_, label, enabled)| command_menu_item(label, label, enabled)),
             ctx.callback(move |choice: String| {
-                let Some((group, _)) = results::Group::OPTIONS
-                    .into_iter()
-                    .find(|(_, name)| *name == choice)
+                let Some((group, _, true)) =
+                    options.into_iter().find(|(_, name, _)| *name == choice)
                 else {
                     return Message::ControlIdle;
                 };
@@ -213,7 +211,7 @@ impl PageState {
                             .is_enabled(idle)
                             .content(FontIcon::new().glyph("\u{e762}").tooltip_with(
                                 title_tools::below(
-                                    "Select finished or failed results, or clear the selection",
+                                    "Select finished results, failures or latest pairs, or clear the selection",
                                 ),
                             ))
                             .menu(pad.selection_menu(id, ctx))

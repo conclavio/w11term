@@ -22,6 +22,26 @@ fn command(id: u64, text: &str) -> Arc<CompletedCommand> {
 }
 
 #[test]
+fn imported_shell_lines_cannot_form_automatic_pairs() {
+    let mut pad = State::default();
+    for id in [1, 2] {
+        let entry = results::Entry::capture(&command(id, "same"), true, 4096).unwrap();
+        pad.results.entries.push(entry);
+    }
+    assert!(!pad.results.select_group(results::Group::LatestPairs));
+    assert!(
+        pad.results
+            .selection_options()
+            .iter()
+            .any(|(group, _, enabled)| {
+                matches!(group, results::Group::LatestPairs) && !enabled
+            })
+    );
+    // Explicit comparison of two imported readings remains available.
+    assert!(pad.results.pairs().is_some());
+}
+
+#[test]
 fn filter_on_recorded_command_and_exit_without_matching_output_or_unknown_exits() {
     let pad = State::default();
     let mut history = Captures::from([command(1, "secret"), command(2, ""), command(3, "secret")]);

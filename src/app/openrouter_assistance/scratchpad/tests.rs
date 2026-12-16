@@ -757,6 +757,31 @@ fn a_late_change_survives_staging_without_the_common_prefix_or_tail() {
 }
 
 #[test]
+fn selecting_latest_pairs_rejects_stale_actions_and_keeps_the_staged_copy() {
+    let mut page = page();
+    let select = |p: &PageState| {
+        Edit::SelectGroup(p.scratchpad.revision.clone(), results::Group::LatestPairs)
+    };
+    capture(&mut page, SOURCE, "first");
+    capture_command(&mut page, SOURCE, "free", "other");
+    page.edit_scratchpad(select(&page));
+    assert!(page.scratchpad.results.entries.iter().all(|e| e.included));
+    let stale = select(&page);
+    capture(&mut page, SOURCE, "second");
+    capture(&mut page, SOURCE, "third");
+    page.edit_scratchpad(stale);
+    assert!(page.scratchpad.results.entries.iter().all(|e| e.included));
+    include(&mut page, false);
+    let copy = page.draft_text().to_owned();
+    assert!(copy.contains("other"));
+    page.edit_scratchpad(select(&page));
+    let pair = page.scratchpad.results.pairs().unwrap()[0];
+    assert_eq!(pair.map(|(index, _)| index), [2, 3]);
+    assert_eq!(page.draft_text(), copy);
+    assert!(page.scratchpad.comparison.is_none());
+}
+
+#[test]
 fn pairs_follow_the_original_command_even_when_the_second_group_is_reordered() {
     let mut page = page();
     let first = capture_command(&mut page, SOURCE, "df -h", "secret\ncommon");

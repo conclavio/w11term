@@ -343,6 +343,34 @@ function Test-ParallelChecks {
             !(Find-Element 'Scratchpad results' $edit) -and !(Find-Element $send $button)
     }
     foreach ($n in 1..6) { $null = Wait-CheckBox "Include scratchpad result $n" On }
+    $beforePairs = [IO.File]::ReadAllText($trace)
+    # The six results sit below a long reply. Walk back from the bottom in
+    # overlapping pages rather than restarting at the top on each action.
+    function Invoke-ScratchpadPreset([string]$Preset) {
+        $name = 'Select scratchpad results'
+        $trigger = Wait-Until 'scratchpad selection menu' { Find-Element $name $button }
+        if ($trigger.Current.IsOffscreen) {
+            $scroll = Wait-Until 'scrollable scratchpad' { Find-NativeVerticalScroll $trigger }
+            $scroll.SetScrollPercent(-1, 100)
+            $null = Wait-Until 'scratchpad selection menu in the viewport' {
+                if (!$trigger.Current.IsOffscreen) { return $true }
+                $view = $scroll.Current.VerticalViewSize
+                $percent = $scroll.Current.VerticalScrollPercent
+                $script:diagnostic = "menu=$($trigger.Current.BoundingRectangle) scroll=$percent view=$view"
+                if ($view -gt 0 -and $view -lt 100 -and $percent -gt 0) {
+                    $step = 75.0 * $view / (100 - $view)
+                    $scroll.SetScrollPercent(-1, [Math]::Max(0.0, $percent - $step))
+                }
+            } -TimeoutSeconds 45
+        }
+        Invoke-Button (Get-NativeMenuAction $name $Preset)
+    }
+    Invoke-ScratchpadPreset 'Clear selection'
+    foreach ($n in 1..6) { $null = Wait-CheckBox "Include scratchpad result $n" Off }
+    Invoke-ScratchpadPreset 'Select latest pairs'
+    foreach ($n in 1..6) { $null = Wait-CheckBox "Include scratchpad result $n" On }
+    if ([IO.File]::ReadAllText($trace) -cne $beforePairs -or (Find-Element 'Scratchpad results' $edit) -or
+        (Find-Element $send $button)) { throw 'Selecting latest pairs must only change the local selection' }
     Click $compare
     $dot = [char]0xb7
     $diff = Wait-Until 'each check is compared to its own repeat, excluding unchanged stdout and stderr' {
