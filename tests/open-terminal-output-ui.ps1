@@ -46,8 +46,19 @@ try {
 
     Click 'Open Terminal output'
     Set-Field 'Open Terminal URL' $base
+    $null = Wait-Until 'the address change has reset the previous credential scope' {
+        $list = Find-Element 'List commands' $button
+        $list -and $list.Current.IsEnabled
+    }
     Set-Field 'Open Terminal session ID' 'session-123'
     Set-MaskedKey 'Open Terminal API key' 'terminal-only-key'
+    # List also supports anonymous access. Wait for the input queue to process
+    # the final fixture character before invoking it via another UIA channel.
+    $null = Press-FocusedKey 0x09
+    $null = Wait-Until 'keyboard focus moved beyond the Open Terminal key' {
+        $field = Find-Element 'Open Terminal API key' $edit
+        $field -and !$field.Current.HasKeyboardFocus
+    }
     [IO.File]::WriteAllText((Join-Path $State 'list'), '')
     Click 'List commands'
     $row = 'Read output for command 30'
