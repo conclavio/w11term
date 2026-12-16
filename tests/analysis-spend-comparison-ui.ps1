@@ -26,6 +26,14 @@ $filtered = (& $Cli analysis-usage --period last-7-days --provider openrouter --
 if ($LASTEXITCODE -or $filtered.spend_changes.Count -ne 1 -or $filtered.spend_changes[0].provider -cne 'OpenRouter') {
     throw 'Comparison ignored the provider filter'
 }
+if ($filtered.previous.totals.charged_per_million_tokens_usd -cne '3333.333333333' -or
+    $filtered.totals.charged_per_million_tokens_usd -cne '2500.000000000' -or
+    $report.providers[1].estimated_per_million_tokens_usd -cne '2500.000000000' -or
+    @($filtered.daily | Where-Object charged_per_million_tokens_usd -CEQ '2500.000000000').Count -ne 1 -or
+    $null -ne $report.previous.totals.charged_per_million_tokens_usd -or
+    $null -ne $report.previous.totals.estimated_per_million_tokens_usd) {
+    throw 'Effective costs must weight all tokens, include free usage and separate providers'
+}
 if ($null -ne $report.totals.average_tokens -or
     $report.previous.totals.average_tokens -cne '76.67' -or
     $filtered.previous.totals.average_input_tokens -cne '100.00' -or
@@ -51,13 +59,16 @@ try {
     $estimate = 'OpenAI estimates +$0.05*previous average ' + $less + '$0.10*average cost +$0.15'
     $null = Wait-Until 'charges and estimates have independent explanations' {
         $labels = Get-NativeTextLabels
-        ($labels -like $charge) -and ($labels -like $estimate) -and ($labels -contains 'Unpriced replies')
+        ($labels -like $charge) -and ($labels -like $estimate) -and ($labels -contains 'Unpriced replies') -and
+            ($labels -contains 'OpenRouter per 1M tokens') -and ($labels -contains 'OpenAI est. per 1M tokens') -and
+            ($labels -contains ($less + '$833.333333333')) -and ($labels -contains '+$681.818181818')
     }
     Select-NativeComboItem 'Usage provider' 'OpenRouter' -Close
     Set-NativeExpansion 'Compare with previous 7 days' $true
     $null = Wait-Until 'the selected provider has the same explanation' {
         $labels = Get-NativeTextLabels
         ($labels -like $charge) -and !($labels -like $estimate) -and !($labels -contains 'Unpriced replies') -and
+            ($labels -contains 'OpenRouter per 1M tokens') -and !($labels -contains 'OpenAI est. per 1M tokens') -and
             ($labels -contains 'Tokens per reply') -and ($labels -contains 'Input per reply') -and
             ($labels -contains 'Output per reply') -and ($labels -contains '80.00') -and
             ($labels -contains ($less + '20.00'))

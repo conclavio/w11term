@@ -5270,6 +5270,8 @@ Version 1 includes `totals` and a `providers` row for each of `OpenRouter`, `Ope
 
 Each summary also includes `average_charged_usd` for OpenRouter and `average_estimated_usd` for OpenAI. Divide the respective total by `priced_replies` or `estimated_replies` to reproduce the mean. Amounts round once to nine decimal places, with ties rounded up. A mean is `null` when there are no applicable replies or when a positive mean would round to zero.
 
+To compare costs at the same volume, use `charged_per_million_tokens_usd` for OpenRouter or `estimated_per_million_tokens_usd` for OpenAI. Each divides the period's cost by total tokens and scales to one million. These figures include free replies and reflect the mix of input, output, caching and fees. A summary with mixed price sources, missing prices or token counts, zero total tokens or a positive rate too small to represent returns `null`. Use `--provider` or the individual provider rows for a breakdown.
+
 `average_tokens`, `average_input_tokens` and `average_output_tokens` are decimal strings in tokens per reply. Each uses the aggregate count divided by all replies in that summary, rounded to two places with ties up. The value is `null` for an empty summary, incomplete counts or a positive mean that would round to zero. Input and output require a consistent breakdown for every reply. Older records may still support `average_tokens`. The comparison in Model settings subtracts the displayed averages when both periods have data.
 
 ```powershell

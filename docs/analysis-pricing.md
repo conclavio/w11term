@@ -98,6 +98,10 @@ To see whether requests grew, select a provider and compare **Input per reply** 
 
 The comparison keeps OpenRouter charges and OpenAI estimates separate. Each provider needs at least one reply and complete prices in both periods. The app omits the explanation when both effects are zero.
 
+**Per 1M tokens** compares recorded cost at the same token volume. For example, $0.10 over 100,000 tokens works out to $1.00 per million. If another 100,000 tokens were free, the combined rate would be $0.50. The blend reflects input and output mix, caching and any fees included in the price. It can change even when a model's published rates stay the same.
+
+Each period needs a positive token total and complete token counts and prices for the provider. The comparison skips a row when both periods were free. In `w11term-cli analysis-usage --period last-7-days --compare --daily`, check `charged_per_million_tokens_usd` for OpenRouter or `estimated_per_million_tokens_usd` for direct OpenAI. These decimal strings are rounded to the nearest billionth of a dollar. Mixed providers, missing data and positive amounts too small to represent give `null`. Use the provider rows or select one with `--provider`.
+
 **Model settings → Usage on this device** and [`w11term-cli analysis-usage --period`](../CONTROL.md#set-the-analysis-limit-and-check-costs) use the same daily totals. w11term assigns the local Windows date at completion, so a request that crosses midnight counts on the following day. Traveling or changing the Windows time zone leaves the dates of earlier replies intact. A provider’s billing period can use a different time zone.
 
 The Windows user’s DPAPI-protected usage file holds provider totals since reset and up to 90 local days of provider summaries. Each completion prunes older daily summaries while keeping their contributions to **Since reset**. The file omits individual request times, models, hosts, keys and conversation content. Existing totals from builds that recorded no dates stay under **Since reset**. The date filters show only replies recorded with a date.

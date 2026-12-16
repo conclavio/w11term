@@ -112,6 +112,25 @@ fn average_price(provider: Provider, totals: Totals) -> Reading {
     })
 }
 
+fn effective_rate_row(provider: Provider, [before, after]: [Totals; 2]) -> Option<[String; 4]> {
+    let label = match provider {
+        Provider::OpenRouter => "OpenRouter per 1M tokens",
+        Provider::OpenAI => "OpenAI est. per 1M tokens",
+        _ => return None,
+    };
+    let a = before.per_million_tokens_nanos(provider)?;
+    let b = after.per_million_tokens_nanos(provider)?;
+    if a == 0 && b == 0 {
+        return None;
+    }
+    Some([
+        label.into(),
+        usd_total(a),
+        usd_total(b),
+        format!("{}{}", change_sign(a, b), usd_total(b.abs_diff(a))),
+    ])
+}
+
 fn rows(reports: [&ledger::Report; 2]) -> Vec<[String; 4]> {
     let count = |n: u64| n.to_string();
     let totals = reports.map(|r| r.totals);
@@ -142,6 +161,9 @@ fn rows(reports: [&ledger::Report; 2]) -> Vec<[String; 4]> {
                     "OpenAI est. per reply"
                 };
                 rows.push(cells(label, means, usd));
+            }
+            if let Some(row) = effective_rate_row(provider, usage) {
+                rows.push(row);
             }
         }
     }
@@ -236,7 +258,7 @@ fn table(previous: &ledger::Report, selected: &ledger::Report) -> View {
         details(Provider::OpenAI),
         StackPanel::new().spacing(1.0).keyed_children(fields),
         TextBlock::new().font_size(12.0)
-            .text("Change is selected minus previous. A dash means a value is unavailable. Price averages include free replies and exclude unknown prices. Tokens per reply require complete counts. Partial values omit missing data. Today is still in progress.")
+            .text("Change is selected minus previous. A dash means a value is unavailable. Price averages include free replies and exclude unknown prices. Cost per 1M tokens blends input, output, caching and fees. Tokens per reply require complete counts. Partial values omit missing data. Today is still in progress.")
             .text_wrapping(TextWrapping::Wrap),
     ))
 }
@@ -310,6 +332,54 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    #[test]
+    fn compare_effective_prices_only_with_two_usable_periods() {
+        let before = Totals {
+            replies: 2,
+            priced_replies: 2,
+            token_replies: 2,
+            total_tokens: 100_000,
+            cost_usd_nanos: 100_000_000,
+            ..Default::default()
+        };
+        let after = Totals {
+            total_tokens: 200_000,
+            ..before
+        };
+        let free = Totals {
+            cost_usd_nanos: 0,
+            ..after
+        };
+        let row = |a, b| effective_rate_row(Provider::OpenRouter, [a, b]);
+        assert_eq!(
+            row(before, after).unwrap(),
+            ["OpenRouter per 1M tokens", "$1.00", "$0.50", "−$0.50"]
+        );
+        assert_eq!(row(free, before).unwrap()[3], "+$1.00");
+        assert_eq!(row(free, free), None);
+        assert_eq!(
+            row(
+                Totals {
+                    priced_replies: 1,
+                    ..before
+                },
+                after
+            ),
+            None
+        );
+        assert_eq!(
+            row(
+                before,
+                Totals {
+                    token_replies: 1,
+                    ..after
+                }
+            ),
+            None
+        );
+        assert_eq!(effective_rate_row(Provider::OpenAI, [before, after]), None);
     }
 
     #[test]

@@ -31,7 +31,10 @@ Reported charges and OpenAI estimates are separate. No GUI or network required.
 average_charged_usd and average_estimated_usd each use only replies with that price.
 Free replies count. average_tokens, average_input_tokens and average_output_tokens
 are per reply, rounded to hundredths, and require complete counts for that metric.
-A missing average or a positive one that rounds to zero is null.";
+A missing average or a positive one that rounds to zero is null.
+charged_per_million_tokens_usd and estimated_per_million_tokens_usd blend the
+recorded costs over total tokens. Each requires a positive token total and
+complete coverage by that price type and token counts. Otherwise it is null.";
 
 fn dollars(n: u128) -> String {
     format!("{}.{:09}", n / 1_000_000_000, n % 1_000_000_000)
@@ -86,6 +89,8 @@ struct Summary {
     estimated_usd: Option<String>,
     average_charged_usd: Option<String>,
     average_estimated_usd: Option<String>,
+    charged_per_million_tokens_usd: Option<String>,
+    estimated_per_million_tokens_usd: Option<String>,
     average_tokens: Option<String>,
     average_input_tokens: Option<String>,
     average_output_tokens: Option<String>,
@@ -104,6 +109,12 @@ impl From<Totals> for Summary {
                 .then(|| dollars(totals.estimated_usd_nanos.into())),
             average_charged_usd: totals.average_charge_nanos().map(|n| dollars(n.into())),
             average_estimated_usd: totals.average_estimate_nanos().map(|n| dollars(n.into())),
+            charged_per_million_tokens_usd: totals
+                .per_million_tokens_nanos(Provider::OpenRouter)
+                .map(dollars),
+            estimated_per_million_tokens_usd: totals
+                .per_million_tokens_nanos(Provider::OpenAI)
+                .map(dollars),
             average_tokens: totals.average_tokens().map(|n| n.to_string()),
             average_input_tokens: totals.average_input_tokens().map(|n| n.to_string()),
             average_output_tokens: totals.average_output_tokens().map(|n| n.to_string()),
@@ -418,6 +429,39 @@ mod tests {
         assert_eq!(tiny.charged_usd.as_deref(), Some("0.000000001"));
         assert!(tiny.average_charged_usd.is_none());
         assert!(tiny.average_estimated_usd.is_none());
+    }
+
+    #[test]
+    fn effective_rates_use_decimal_strings_and_never_pool_charges_with_estimates() {
+        let mut totals = Totals {
+            replies: 2,
+            priced_replies: 2,
+            token_replies: 2,
+            total_tokens: 120,
+            cost_usd_nanos: 400_000_000,
+            ..Default::default()
+        };
+        let read = |totals| serde_json::to_value(Summary::from(totals)).unwrap();
+        let charged = read(totals);
+        assert_eq!(charged["charged_per_million_tokens_usd"], "3333.333333333");
+        assert_eq!(
+            charged.get("estimated_per_million_tokens_usd"),
+            Some(&serde_json::Value::Null)
+        );
+        totals.priced_replies = 1;
+        totals.estimated_replies = 1;
+        let mixed = read(totals);
+        assert!(mixed["charged_per_million_tokens_usd"].is_null());
+        assert!(mixed["estimated_per_million_tokens_usd"].is_null());
+        totals.priced_replies = 0;
+        totals.cost_usd_nanos = 0;
+        totals.estimated_replies = 2;
+        let free = read(totals);
+        assert_eq!(free["estimated_per_million_tokens_usd"], "0.000000000");
+        assert_eq!(
+            free.get("charged_per_million_tokens_usd"),
+            Some(&serde_json::Value::Null)
+        );
     }
 
     #[test]
