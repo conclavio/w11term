@@ -17,7 +17,7 @@ $trace = Join-Path $State 'tied reads.strace'
 # Poll ranks ahead of read so returning to the first syscall would be incorrect.
 [IO.File]::WriteAllText($trace, @'
 501 1740000000.000000 poll([], 0, 1) = 0 <0.001000>
-501 1740000000.001000 read(3, "a", 1) = 1 <0.000002>
+501 1740000000.001000 read(3</tmp/private-file>, "private-buffer", 14) = 14 <0.000002>
 501 1740000000.002000 read(3,  <unfinished ...>
 502 1740000000.002100 read(9, "x", 1) = 1 <0.000100>
 501 1740000000.003000 <... read resumed>"b", 1) = 1 <0.000003>
@@ -67,6 +67,34 @@ try {
     }
     # Editing the field does not change the applied scope until Apply.
     Set-Field 'Summary PID' '503'
+    Click ('Review timing summary' + [char]0x2026)
+    $preview = Wait-Until 'editable scoped timing review before any approval' {
+        $field = Find-Element 'OpenRouter request preview' $edit
+        if ($field -and $field.Current.IsEnabled) {
+            $text = $field.GetCurrentPattern($value).Current.Value
+            if ($text -and $text.StartsWith('Linux syscall timing summary')) { $text }
+        }
+    }
+    $rows = @($preview -split '[\r\n]+' | Where-Object { $_.StartsWith('[syscall:') })
+    if (!$preview.Contains('One process') -or !$preview.Contains('95th percentile') -or
+        $rows.Count -ne 2 -or !$rows[0].StartsWith('[syscall:1] poll') -or
+        !$rows[1].StartsWith('[syscall:2] read') -or !$rows[1].Contains($dot + 'selected') -or
+        !$rows[1].Contains('3 calls' + $dot + '3 timed' + $dot + '0 errors' + $dot + '0 incomplete') -or
+        !$rows[1].Contains('p95 0.003 ms')) {
+        throw 'Timing preview lost the applied scope, ranking, selected call or timing coverage'
+    }
+    if ($preview -match '\b50[123]\b|1740000000|tied reads\.strace|private-file|private-buffer|read\(|poll\(|\bwrite\b') {
+        throw 'Timing preview included a PID, source detail or a call outside the applied scope'
+    }
+    if (Find-Element 'Send reviewed request' $button) { throw 'Opening timing evidence approved a request' }
+    Set-Field 'OpenRouter request preview' 'Only the text I choose to keep'
+    Click 'Back to syscall viewer'
+    $null = Wait-Until 'return to selected read with the applied scope and pending PID intact' {
+        $item = Find-TraceGroup $ranking
+        $item -and $item.GetCurrentPattern($select).Current.IsSelected -and
+            (Find-Element 'Summary PID' $edit).GetCurrentPattern($value).Current.Value -eq '503' -and
+            (Get-NativeTextLabels) -like "PID 501${dot}4 calls${dot}4 timed*"
+    }
     Click 'Calls at or above p95'
     $title = "read${dot}PID 501${dot}2 of 3 timed calls at or above p95${dot}0.003 ms"
     $second = Wait-Until 'two ties in trace order with both source records of the first' {

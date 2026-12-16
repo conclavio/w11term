@@ -1,6 +1,7 @@
 use super::*;
 use trace::{CallStats, Summary, SummarySort};
 
+mod review;
 mod tail;
 
 const ROWS: usize = 48;
@@ -14,6 +15,7 @@ pub enum Action {
     Select(TabId, usize),
     Ready(TabId, Arc<()>, Result<Ranked, &'static str>),
     Calls(TabId, tail::Action),
+    Review(TabId, review::Target),
 }
 
 pub struct Ranked {
@@ -39,6 +41,7 @@ fn message(action: Action) -> Message {
 impl TerminalApp {
     pub(super) fn syscall_summary_action(&mut self, action: Action, ctx: &ComponentContext<Self>) {
         match action {
+            Action::Review(tab, target) => self.open_timing_review(tab, target, ctx),
             Action::Calls(tab, action) => self.timing_calls(tab, action, ctx),
             Action::Switch(tab) => {
                 if let Some(page) = self.syscall_page(tab).filter(|page| page.pending.is_none()) {
@@ -266,16 +269,23 @@ impl ViewState {
         };
         header.push(KeyedView::new(
             "timing-counts",
-            TextBlock::new()
-                .text(format!(
-                    "{scope} · {} calls · {} timed · {} errors · {} incomplete · {} other events",
-                    summary.calls,
-                    summary.timed_calls,
-                    summary.errors,
-                    summary.incomplete_calls,
-                    summary.other_events
-                ))
-                .text_wrapping(TextWrapping::Wrap),
+            Grid::new()
+                .columns([GridLength::STAR, GridLength::Auto])
+                .column_spacing(8.0)
+                .children((
+                    TextBlock::new()
+                        .vertical_alignment(VerticalAlignment::Center)
+                        .text(format!(
+                            "{scope} · {} calls · {} timed · {} errors · {} incomplete · {} other events",
+                            summary.calls,
+                            summary.timed_calls,
+                            summary.errors,
+                            summary.incomplete_calls,
+                            summary.other_events
+                        ))
+                        .text_wrapping(TextWrapping::Wrap),
+                    self.timing_review_button(tab, idle, ctx),
+                )),
         ));
         header.push(KeyedView::new(
             "timing-coverage",

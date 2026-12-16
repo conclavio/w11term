@@ -4216,6 +4216,8 @@ Each percentile is the observed duration at the nearest rank, counting up from t
 
 Choose **Calls at or above p95** to inspect individual calls in trace order. This uses the PID you last applied to the summary and includes every call tied at the cutoff. Each row shows the recorded duration and result. Selecting a resumed call reveals both original records. **Back to timing summary** keeps the selected syscall, sort and page. **Back to syscall groups** returns to your earlier group selection.
 
+Choose **Review timing summary…** to open an editable model draft for one trace. The preview marks the selected syscall and includes the current page of up to 48 rows in rank order, plus totals for the applied scope. Change the sort or apply a PID before opening the draft to narrow the question. Process IDs, trace filenames, paths, commands and original records stay local. Check the syscall names and edit or redact the preview before sending. **Back to syscall viewer** returns to your selection.
+
 Use `inspect-syscall-trace` for the same summary offline. Repeat `--trace` for the files of a split run. In the JSON, durations are decimal strings in nanoseconds or `null` when unavailable. The slowest call includes one-based file positions in argument order and original line numbers. Add `--output-file` to save the report to a new file.
 
 ```powershell

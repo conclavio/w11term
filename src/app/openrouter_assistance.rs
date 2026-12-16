@@ -359,6 +359,10 @@ enum Evidence {
         capture: syscalls::Source,
         text: String,
     },
+    SyscallSummary {
+        source: TabId,
+        text: String,
+    },
     MissingSelection,
     Selection(tokio::sync::oneshot::Receiver<Result<String, &'static str>>),
     Viewport(Arc<Snapshot>),
@@ -401,6 +405,7 @@ impl Evidence {
             | Self::Memory(_, _, text)
             | Self::Command { text, .. }
             | Self::Comparison { text, .. }
+            | Self::SyscallSummary { text, .. }
             | Self::Syscalls { text, .. } => Ok(text),
             Self::MissingSelection => {
                 Err("Select terminal text or paste an excerpt into the preview.")
@@ -987,6 +992,19 @@ impl TerminalApp {
         );
     }
 
+    pub(super) fn review_syscall_summary(
+        &mut self,
+        source: TabId,
+        text: String,
+        ctx: &ComponentContext<Self>,
+    ) {
+        self.show_openrouter(
+            Task::SyscallSummary,
+            Evidence::SyscallSummary { source, text },
+            ctx,
+        );
+    }
+
     pub(super) fn review_syscall_comparison_with_openrouter(
         &mut self,
         source: TabId,
@@ -1313,6 +1331,7 @@ impl TerminalApp {
                 page.syscall_source = Some(capture.clone());
                 Some(*source)
             }
+            Evidence::SyscallSummary { source, .. } => Some(*source),
             _ => None,
         };
         page.evidence.clear();
@@ -2948,6 +2967,7 @@ impl PageState {
             Task::Triage => "Review Linux performance evidence",
             Task::TriageComparison => "Review Linux performance changes",
             Task::SyscallComparison => "Review syscall comparison evidence",
+            Task::SyscallSummary => "Review syscall timings",
             Task::CpuComparison => "Review CPU profile changes",
             Task::CpuProfile => "Review the selected CPU call path",
             Task::PacketComparison => "Review packet capture changes",
@@ -3882,7 +3902,7 @@ impl PageState {
         }
         if self.source_tab.is_some() {
             let label = match self.task {
-                Some(Task::SyscallComparison) => "Back to syscall viewer",
+                Some(Task::SyscallComparison | Task::SyscallSummary) => "Back to syscall viewer",
                 Some(Task::CommandComparison) => "Back to command differences",
                 _ => "Back to command history",
             };
