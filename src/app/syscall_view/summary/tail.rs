@@ -48,6 +48,37 @@ impl ViewState {
 }
 
 impl TerminalApp {
+    pub(in crate::app) fn slow_calls_selection(
+        &self,
+        tab: TabId,
+        owner: &Weak<Summary>,
+    ) -> Option<(&str, Arc<()>, usize)> {
+        if !self.timing_review_live(tab, owner) {
+            return None;
+        }
+        let Page::SyscallTrace(page) = &self.tabs.get(tab)?.page else {
+            return None;
+        };
+        let calls = page.timing.tail.as_ref()?;
+        let (summary, row) = page.timing.selection()?;
+        Some((
+            &summary.rows.get(row)?.syscall,
+            calls.revision.clone(),
+            calls.selected,
+        ))
+    }
+
+    pub(in crate::app) fn slow_calls_excerpt(&self, tab: TabId, rank: usize) -> Option<String> {
+        let Page::SyscallTrace(page) = &self.tabs.get(tab)?.page else {
+            return None;
+        };
+        let (summary, row) = page.timing.selection()?;
+        page.timing
+            .tail
+            .as_ref()?
+            .excerpt(page.loaded.as_ref()?, summary, row, rank)
+    }
+
     pub(super) fn timing_calls(
         &mut self,
         tab: TabId,
@@ -150,6 +181,45 @@ impl Calls {
     fn rows(&self) -> &[usize] {
         let start = self.page * ROWS;
         &self.indices[start..(start + ROWS).min(self.indices.len())]
+    }
+
+    // Construct only from typed fields. The displayed title, error text and
+    // original trace records can all contain process or resource identities.
+    fn excerpt(&self, trace: &Trace, summary: &Summary, row: usize, rank: usize) -> Option<String> {
+        let stat = summary.rows.get(row)?;
+        let timing = stat.timing.as_ref()?;
+        let scope = if summary.pid.is_some() {
+            "One process"
+        } else {
+            "All processes"
+        };
+        let mut text = format!(
+            "[syscall:{rank}] {} · {scope} · {} of {} timed calls at or above p95 ({} µs), including ties · Page {} of {}",
+            stat.syscall,
+            self.indices.len(),
+            timing.calls,
+            micros(timing.p95_duration_ns),
+            self.page + 1,
+            self.indices.len().div_ceil(ROWS)
+        );
+        for (offset, &index) in self.rows().iter().enumerate() {
+            let call = trace.events().get(index)?;
+            write!(
+                text,
+                "\n{} · {} µs · {}",
+                self.page * ROWS + offset + 1,
+                micros(call.duration?),
+                call.outcome.label()
+            )
+            .ok()?;
+            if let Some(at) = trace.relative_start(index) {
+                write!(text, " · start +{} µs", micros(at)).ok()?;
+            }
+            if offset == self.selected {
+                text.push_str(" · selected");
+            }
+        }
+        Some(text)
     }
 
     pub(super) fn view(
@@ -257,5 +327,33 @@ impl Calls {
                         ),
                     )),
             ))
+    }
+}
+
+fn micros(ns: u64) -> String {
+    format!("{}.{:03}", ns / 1000, ns % 1000)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slow_call_evidence_is_paged_and_excludes_raw_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("private-recording.strace");
+        let records = "43872 read(3</tmp/secret>, \"payload\", 7) = -1 EIO (reason) <0.000000001>\n"
+            .repeat(ROWS + 2) + "92467 read(3, \"\", 2) = 0 <1.0>\n";
+        std::fs::write(&file, records).unwrap();
+        let trace = Trace::open(vec![file]).unwrap();
+        let summary = trace.summarize(Some(43872));
+        let mut calls = Calls::new(&trace, &summary, 0).unwrap();
+        calls.page = 1;
+        calls.selected = 1;
+        let text = calls.excerpt(&trace, &summary, 0, 7).unwrap();
+        assert_eq!(
+            text,
+            "[syscall:7] read · One process · 50 of 50 timed calls at or above p95 (0.001 µs), including ties · Page 2 of 2\n49 · 0.001 µs · Error\n50 · 0.001 µs · Error · selected"
+        );
     }
 }

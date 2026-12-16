@@ -132,6 +132,7 @@ pub enum Action {
     InspectSyscall(syscalls::Citation),
     InspectTiming(timings::Citation),
     AttachSyscall(syscalls::Target),
+    AttachSlowCalls(timings::Target),
     Opinion(TabId, opinion::Action),
     Context(TabId, context::Action),
     Find(TabId, find::Action),
@@ -1629,6 +1630,10 @@ impl TerminalApp {
                 self.inspect_timing_citation(*citation, ctx);
                 return;
             }
+            Action::AttachSlowCalls(target) => {
+                self.attach_slow_calls(target, ctx);
+                return;
+            }
             Action::AttachSyscall(target) => {
                 self.attach_syscall_pair(*target, ctx);
                 return;
@@ -2957,6 +2962,7 @@ impl PageState {
                 Attachment::Scratchpad { .. } => "Review scratchpad results before sending",
                 Attachment::Saved { .. }
                 | Attachment::SyscallPair { .. }
+                | Attachment::SyscallSamples { .. }
                 | Attachment::LogChange { .. }
                 | Attachment::CpuChange { .. }
                 | Attachment::TriageChange { .. }
@@ -3021,6 +3027,7 @@ impl PageState {
                 Attachment::HealthLog { .. } => "Remove Health log excerpt",
                 Attachment::CpuProfile { .. } => "Remove CPU call path",
                 Attachment::SyscallPair { .. } => "Remove syscall evidence pair",
+                Attachment::SyscallSamples { .. } => "Remove slow calls",
                 Attachment::LogChange { .. } => "Remove log change",
                 Attachment::CpuChange { .. } => "Remove CPU change",
                 Attachment::TriageChange { .. } => "Remove triage change",

@@ -4220,6 +4220,8 @@ Choose **Review timing summary…** to open an editable model draft for one trac
 
 When a reply cites a row such as `[syscall:2]`, expand **Cited evidence** to select that syscall in the local timing summary. The viewer restores the reviewed sort and page. Only unique, unchanged rows in the approved draft can produce links. Applying a different PID or replacing the trace retires those links. Saved copies keep the text without access to the original records.
 
+For any syscall kept in the approved summary, open **Calls at or above p95** and choose **Attach slow calls to follow-up**. Review the current page of individual durations, relative start times when available, and outcomes. The selected call is marked. The attachment keeps the original citation number even after sorting. Process IDs, paths, arguments and raw results stay local. You can edit the attachment and question before approving a separate request.
+
 Use `inspect-syscall-trace` for the same summary offline. Repeat `--trace` for the files of a split run. In the JSON, durations are decimal strings in nanoseconds or `null` when unavailable. The slowest call includes one-based file positions in argument order and original line numbers. Add `--output-file` to save the report to a new file.
 
 ```powershell

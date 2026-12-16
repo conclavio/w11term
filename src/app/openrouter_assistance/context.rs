@@ -68,6 +68,10 @@ impl PageState {
                 "Compare log changes",
                 "How does this additional message change the diagnosis? Compare its frequency with the earlier evidence, accounting for the coverage of each log.",
             ),
+            Attachment::SyscallSamples { .. } => (
+                "Explain slow calls",
+                "How do these slow calls affect your interpretation of the timing summary? Consider the selected call, timing, outcomes and limits of this sample.",
+            ),
             Attachment::SyscallPair { .. } => (
                 "Compare syscall pairs",
                 "How does this evidence pair change the diagnosis? Compare the working and failing runs, and distinguish the earliest difference from later symptoms or successful fallbacks.",

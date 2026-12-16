@@ -139,6 +139,7 @@ fn native_timing_citations_select_only_reviewed_syscalls() {
     )
     .unwrap();
     let approval = dir.join("approved");
+    let follow_up = dir.join("approved-follow-up");
     let server = std::thread::spawn(move || {
         let (mut client, _) = listener.accept().unwrap();
         assert!(
@@ -163,21 +164,63 @@ fn native_timing_citations_select_only_reviewed_syscalls() {
         assert!(text.contains("One process · Total recorded time · Page 1 of 1"));
         assert!(text.contains("[syscall:2] read · 1 calls · 1 timed"));
         assert!(text.contains("p95 5.000 ms"));
-        for hidden in [
-            "[syscall:1]",
-            "poll",
-            "write",
-            "PID 501",
-            "PID 502",
-            "1740000000",
-            "timing.strace",
-            "/tmp/",
-            "private-buffer",
-        ] {
-            assert!(!text.contains(hidden), "{text}");
-        }
+        let assert_private = |excerpt: &str| {
+            for hidden in [
+                "[syscall:1]",
+                "poll",
+                "write(",
+                "read(",
+                "PID 501",
+                "PID 502",
+                "1740000000",
+                "timing.strace",
+                "/tmp/",
+                "private-",
+            ] {
+                assert!(!excerpt.contains(hidden), "{excerpt}");
+            }
+        };
+        assert_private(text);
+        assert!(!text.contains("write"), "{text}");
         let reply = json!({"choices":[{"message":{"content":
             "See [syscall:2] and [syscall:2]. Other claims [syscall:1] [syscall:99] [syscall:02]."
+        }}]})
+        .to_string();
+        write!(
+            client,
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+            reply.len()
+        )
+        .unwrap();
+        drop(client);
+
+        let (mut client, _) = listener.accept().unwrap();
+        assert!(follow_up.is_file(), "slow calls sent before approval");
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let (method, _, body) = receive(&mut client);
+        assert_eq!(method, "POST /api/v1/chat/completions HTTP/1.1");
+        let next: Value = serde_json::from_slice(&body).unwrap();
+        let turns = next["messages"].as_array().unwrap();
+        assert_eq!(&turns[..messages.len()], messages);
+        let sample = turns[turns.len() - 2]["content"].as_str().unwrap();
+        for expected in [
+            "[syscall:2] read",
+            "p95",
+            "selected",
+            "6000",
+            "Reviewed sample",
+        ] {
+            assert!(sample.contains(expected), "{sample}");
+        }
+        assert_private(sample);
+        assert_eq!(
+            turns.last().unwrap()["content"],
+            "What does the slow read tell us?"
+        );
+        let reply = json!({"choices":[{"message":{"content":
+            "Slow read reviewed\n\n[syscall:2] [syscall:1]"
         }}]})
         .to_string();
         write!(

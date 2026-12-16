@@ -418,7 +418,7 @@ impl PageState {
         &self,
         id: TabId,
         targets: Vec<capture::Candidate>,
-        attach_pair: Option<View>,
+        attachment: Option<View>,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         let idle = self.pending.is_none();
@@ -535,11 +535,22 @@ impl PageState {
             ));
         }
         if self.timing.open {
-            header.push(self.timing.switch(id, idle, ctx));
+            let back = self.timing.switch(id, idle, ctx);
+            if let Some(button) = attachment {
+                header.push(KeyedView::new(
+                    "slow-call-tools",
+                    StackPanel::new()
+                        .orientation(Orientation::Horizontal)
+                        .spacing(8.0)
+                        .keyed_children([back, KeyedView::new("attach-slow-calls", button)]),
+                ));
+            } else {
+                header.push(back);
+            }
             return self.timing.view(id, trace, header, idle, ctx);
         }
         if self.comparison.open {
-            return self.comparison.view(id, header, idle, attach_pair, ctx);
+            return self.comparison.view(id, header, idle, attachment, ctx);
         }
         if trace.file_count() == 1 {
             header.push(self.report.view(id, trace, idle, ctx));
