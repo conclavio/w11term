@@ -35,8 +35,7 @@ impl Panel {
         if let Some((report, ..)) = self.report_selection()
             && focus.exists(report, sample)
         {
-            self.sample = sample;
-            self.evidence_line = Some(focus);
+            self.select_sample(sample, Some(focus));
         }
     }
 }

@@ -23,6 +23,26 @@ try {
     $window = Wait-AnalysisWindow
     $windowId = ((Control @('list-windows')).windows | Select-Object -First 1).window_id
     Open-Report
+    $null = Select-NativeComboItem $selector ('mpstat' + $dot + 'OK') -Close
+    $null = Wait-Until 'the first page starts with the CPU header' {
+        (Find-Element 'stdout page 1 of 2') -and
+            !(Find-Element 'Previous stdout page' $button).Current.IsEnabled -and
+            ((Get-NativeTextLabels) -like '*CPU %usr %nice %sys*')
+    }
+    Click 'Next stdout page'
+    $null = Wait-Until 'the last page shows the final CPU and no next action' {
+        (Find-Element 'stdout page 2 of 2') -and
+            !(Find-Element 'Next stdout page' $button).Current.IsEnabled -and
+            ((Get-NativeTextLabels) -like '*09:00:01 159 1.00*')
+    }
+    $null = Select-NativeComboItem $selector ('pidstat' + $dot + 'OK') -Close
+    $null = Wait-Until 'process output starts on its own first page' {
+        (Find-Element 'stdout page 1 of 2') -and ((Get-NativeTextLabels) -like '*UID PID %usr*')
+    }
+    $null = Select-NativeComboItem $selector ('uptime' + $dot + 'OK') -Close
+    $null = Wait-Until 'short output has no page controls' {
+        (Find-Element 'sample ready') -and !(Find-Element 'Next stdout page' $button)
+    }
     Click ('Review report with OpenRouter' + [char]0x2026)
     $lateRow = '152: 09:00:01 150 1.00 0.00 2.00'
     $limit = 'Input limit for this analysis'

@@ -4648,6 +4648,8 @@ Use the same `--stream-kib` value on both commands. A preview makes no change to
 
 For a large process list or a short-lived slowdown, choose **64 KiB** or **256 KiB** before **Run triage**. Each check has separate allowances for standard output and standard error. The ten checks can produce up to 320 KiB, 1,280 KiB or 5,120 KiB of raw output in total. Each new review, including **Repeat and compare**, starts at **16 KiB**. Fleet runs also use 16 KiB. The analysis input limit is separate.
 
+Long samples have previous and next arrows above each stream. Each page displays up to 150 lines or 16 KiB of captured text. Switching samples starts at the first page. Saving a report, comparing captures and preparing an analysis all use the underlying sample, independent of the page on screen.
+
 The collector uses a sibling SSH channel with a 60-second client deadline and a 50-second remote collection deadline. It runs the ten checklist probes in parallel with Bash and GNU coreutils in a private temporary directory. The report keeps the verified endpoint, commands, timing, output, and individual outcomes such as missing utilities or denied kernel logs. It marks streams that reached their byte limit and keeps the original bytes in base64 when they contain invalid UTF-8. Saved JSON can be larger than the captured bytes. Use a matching or newer build to reopen large reports and comparisons. [Linux Performance Analysis in 60,000 Milliseconds](https://www.brendangregg.com/Articles/Netflix_Linux_Perf_Analysis_60s.pdf)
 
 ### Collect Linux triage across SSH panes

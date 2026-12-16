@@ -17,6 +17,7 @@ pub(super) const LABEL: &str = "Linux performance triage";
 mod batch;
 mod batch_budget;
 mod compare;
+mod pages;
 mod processes;
 mod source;
 mod trace;
@@ -54,6 +55,7 @@ pub enum Action {
     ComparisonIntervalSelected(Arc<TriageComparison>, Option<usize>),
     ComparisonScope(Arc<TriageComparison>, Scope),
     Sample(usize),
+    OutputPage(pages::Turn),
     BackToSample,
     LocalTimestamps(bool),
     Resource(usize),
@@ -126,6 +128,7 @@ pub(super) struct Panel {
     repeat: Option<Review>,
     comparison: Option<compare::Comparison>,
     sample: usize,
+    output_pages: [pages::Pages; 2],
     original_timestamps: bool,
     resource: TriageResource,
     evidence_line: Option<Focus>,
@@ -213,6 +216,19 @@ impl Panel {
         self.open && self.comparison.is_some()
     }
 
+    fn select_sample(&mut self, index: usize, focus: Option<Focus>) {
+        let Some(Content::Report { report, .. }) = &self.content else {
+            return;
+        };
+        let Some(sample) = report.collection.samples.get(index) else {
+            return;
+        };
+        self.sample = index;
+        self.evidence_line = focus;
+        self.output_pages =
+            [&sample.stdout, &sample.stderr].map(|stream| pages::Pages::new(&stream.text));
+    }
+
     fn load_report(
         &mut self,
         report: Arc<TriageReport>,
@@ -230,9 +246,8 @@ impl Panel {
         self.batch_return = None;
         self.repeat = None;
         self.comparison = None;
-        self.sample = 0;
+        self.select_sample(0, None);
         self.resource = TriageResource::default();
-        self.evidence_line = None;
     }
 
     fn begin(&mut self, status: &str) -> Arc<()> {
@@ -629,10 +644,13 @@ impl Panel {
                     .is_text_selection_enabled(true),
             ));
         }
-        for (key, label, output) in [
+        for ((key, label, output), pages) in [
             ("stdout", "Output", &sample.stdout),
             ("stderr", "Standard error", &sample.stderr),
-        ] {
+        ]
+        .into_iter()
+        .zip(&self.output_pages)
+        {
             if !output.text.is_empty() {
                 fields.push(detail(
                     format!("{key}-label"),
@@ -642,14 +660,17 @@ impl Panel {
                         label.into()
                     },
                 ));
+                fields.extend(pages.controls(key, self.pending.is_none(), ctx));
                 fields.push(KeyedView::new(
                     key,
                     TextBlock::new()
-                        .text(if key == "stdout" {
-                            self.sample_stdout(report, &output.text)
-                        } else {
-                            display_output(&output.text)
-                        })
+                        .text(pages.render(&output.text, |part| {
+                            if key == "stdout" {
+                                self.sample_stdout(report, part)
+                            } else {
+                                display_output(part)
+                            }
+                        }))
                         .text_wrapping(TextWrapping::Wrap)
                         .is_text_selection_enabled(true),
                 ));
@@ -1099,13 +1120,17 @@ impl TerminalApp {
                     panel.status = Some("Stop requested. Waiting for collected samples…".into());
                 }
             }
-            Action::Sample(index) if panel.comparison.is_none() => {
-                if let Some(Content::Report { report, .. }) = &panel.content
-                    && index < report.collection.samples.len()
-                    && index != panel.sample
-                {
-                    panel.sample = index;
-                    panel.evidence_line = None;
+            Action::Sample(index) if panel.comparison.is_none() && index != panel.sample => {
+                panel.select_sample(index, None);
+            }
+            Action::OutputPage(turn)
+                if matches!(
+                    panel.report_selection(),
+                    Some((_, _, None | Some(Focus::Finding(_))))
+                ) =>
+            {
+                for pages in &mut panel.output_pages {
+                    pages.apply(&turn);
                 }
             }
             Action::LocalTimestamps(local) => panel.original_timestamps = !local,
@@ -1123,8 +1148,7 @@ impl TerminalApp {
                         .iter()
                         .position(|sample| sample.id == finding.sample_id)
                 {
-                    panel.sample = sample;
-                    panel.evidence_line = finding.stdout_line.map(Focus::Finding);
+                    panel.select_sample(sample, finding.stdout_line.map(Focus::Finding));
                 }
             }
             Action::SwapComparison(revision) if panel.pending.is_none() => {
