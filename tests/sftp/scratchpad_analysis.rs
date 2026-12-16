@@ -180,6 +180,14 @@ fn serve(listener: TcpListener, root: &Path, parallel: bool) -> TcpListener {
         let request: Value = serde_json::from_slice(&body).unwrap();
         let messages = request["messages"].as_array().unwrap();
         assert_eq!(messages.len(), 3 + 3 * index);
+        let system = messages[0]["content"].as_str().unwrap();
+        assert!(
+            system.contains("Avoid utilities marked missing") && system.contains("read-only /proc")
+        );
+        let report = messages[1]["content"].as_str().unwrap();
+        assert!(report.contains("mpstat -P ALL 1 5 · Utility missing · Exit 127"));
+        assert!(report.contains("vmstat 1 5 · OK · Exit 0 · Ran +0 to +1000 ms"));
+        assert!(report.contains("Started +0 ms · Finish unrecorded"));
         assert!(
             messages[1]["content"]
                 .as_str()

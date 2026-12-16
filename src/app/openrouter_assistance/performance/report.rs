@@ -17,8 +17,12 @@ pub(in crate::app::openrouter_assistance) fn preview(
     limit: openrouter::InputLimit,
 ) -> String {
     let mut text = String::from(
-        "Linux performance report\nNumbered excerpts from all checks with output. Gaps indicate omitted rows.\n\nChecks and their outcomes\n",
+        "Linux performance report\nNumbered excerpts from all checks with output. Gaps indicate omitted rows.\nTimes are command windows in milliseconds from collection start. Overlap does not establish simultaneous peaks.\n",
     );
+    if report.collection.stopped_by_user {
+        text.push_str("Collection stopped by the user. Some checks may be incomplete.\n");
+    }
+    text.push_str("\nChecks and their outcomes\n");
     let mut streams = Vec::new();
     let mut excerpts = Vec::new();
     for (index, (probe, sample)) in report
@@ -70,10 +74,11 @@ pub(in crate::app::openrouter_assistance) fn preview(
             .map_or_else(|| "unavailable".into(), |n| n.to_string());
         let _ = writeln!(
             text,
-            "{}: {} · {} · Exit {exit}{empty}",
+            "{}: {} · {} · Exit {exit}{empty} · {}",
             sample.id,
             field(&probe.command, 100),
             status_label(sample.status),
+            timing(report, index),
         );
     }
     text.push_str("\nLocally observed findings\n");
@@ -249,6 +254,49 @@ fn append_rows(text: &mut String, id: &str, source: &str, priority: &[usize], bu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn time_windows_are_relative_to_the_same_capture_and_never_guess_a_finish() {
+        let mut report = super::super::tests::report();
+        let base = 1_801_234_567_890;
+        let capture = &mut Arc::get_mut(&mut report).unwrap().collection;
+        capture.started_unix_ms = base;
+        capture.finished_unix_ms = base + 5100;
+        capture.stopped_by_user = true;
+        for (index, (start, end)) in [
+            (Some(base), Some(base + 17)),
+            (Some(base + 15), None),
+            (Some(base + 12), Some(base + 5001)),
+            (Some(base - 1), Some(base)),
+            (Some(base + 2), Some(base + 1)),
+            (Some(base + 2), Some(base + 5101)),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            capture.samples[index].started_unix_ms = start;
+            capture.samples[index].finished_unix_ms = end;
+        }
+        let text = preview(&report, None, openrouter::InputLimit::CHOICES[0]);
+        assert!(text.contains("Collection stopped by the user"));
+        for word in [
+            "Ran +0 to +17 ms",
+            "Started +15 ms · Finish unrecorded",
+            "Ran +12 to +5001 ms",
+        ] {
+            assert!(text.contains(word));
+        }
+        assert_eq!(text.matches("Timing unavailable").count(), 7);
+        let excerpt = excerpt(&report, 2, None, 16 * 1024).unwrap();
+        assert!(excerpt.contains("Ran +12 to +5001 ms"));
+        assert!(!text.contains("1801234567") && !excerpt.contains("1801234567"));
+        let capture = &mut Arc::get_mut(&mut report).unwrap().collection;
+        capture.finished_unix_ms = base - 1;
+        assert_eq!(timing(&report, 0), "Timing unavailable");
+        let capture = &mut Arc::get_mut(&mut report).unwrap().collection;
+        capture.finished_unix_ms = u64::MAX;
+        assert_eq!(timing(&report, 0), "Timing unavailable");
+    }
 
     #[test]
     fn report_with_uptime_selected_includes_unparsed_measurements_and_errors() {

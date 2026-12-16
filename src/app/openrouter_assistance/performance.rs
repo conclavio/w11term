@@ -129,6 +129,32 @@ impl TerminalApp {
     }
 }
 
+// Relative timings keep the checks comparable without disclosing the
+// collection timestamp. Both boundaries come from the remote supervisor.
+fn timing(report: &TriageReport, index: usize) -> String {
+    let collection = &report.collection;
+    let sample = &collection.samples[index];
+    let base = collection.started_unix_ms;
+    let Some(span) = collection
+        .finished_unix_ms
+        .checked_sub(base)
+        .filter(|&ms| ms <= 60_000)
+    else {
+        return "Timing unavailable".into();
+    };
+    let offset = |t: u64| t.checked_sub(base).filter(|&n| n <= span);
+    let Some(start) = sample.started_unix_ms.and_then(offset) else {
+        return "Timing unavailable".into();
+    };
+    match sample.finished_unix_ms {
+        Some(t) => match offset(t) {
+            Some(end) if end >= start => format!("Ran +{start} to +{end} ms"),
+            _ => "Timing unavailable".into(),
+        },
+        None => format!("Started +{start} ms · Finish unrecorded"),
+    }
+}
+
 fn excerpt(
     report: &TriageReport,
     index: usize,
@@ -143,6 +169,11 @@ fn excerpt(
         "Linux performance sample · {} · {} · Exit {exit}\n",
         sample.id,
         status_label(sample.status)
+    );
+    let _ = writeln!(
+        text,
+        "{} · Offsets from collection start",
+        timing(report, index)
     );
     if sample.stdout.text.is_empty() && sample.stderr.text.is_empty() {
         text.push_str("No output was captured.\n");
