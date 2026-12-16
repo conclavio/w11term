@@ -87,6 +87,51 @@ fn attach_match(page: &PageState) -> Edit {
 }
 
 #[test]
+fn search_all_preserves_local_edits_and_only_stages_the_current_match() {
+    let mut page = page();
+    let first = capture(&mut page, SOURCE, "error first\n1\n2\n3\n4\n5\nerror next");
+    let middle = capture(&mut page, SOURCE, "unrelated");
+    let last = capture(&mut page, SOURCE, "ERROR private");
+    page.edit_scratchpad(Edit::Expand(last.clone()));
+    let stale_open = Edit::FindAll(page.scratchpad.revision.clone());
+    page.edit_scratchpad(Edit::Select(last.clone(), false));
+    page.edit_scratchpad(stale_open);
+    assert!(page.scratchpad.finder.is_none());
+    page.edit_scratchpad(Edit::FindAll(page.scratchpad.revision.clone()));
+    let ticket = page.scratchpad.finder.as_ref().unwrap().ticket.clone();
+    let step = |page: &mut PageState, back| {
+        let revision = page.scratchpad.finder.as_ref().unwrap().revision.clone();
+        page.edit_scratchpad(Edit::Step(revision, back));
+    };
+    page.edit_scratchpad(Edit::Query(ticket.clone(), "eRrOr".into()));
+    step(&mut page, true);
+    let stale = attach_match(&page);
+    type_text(&mut page, &last, "ERROR revised");
+    page.edit_scratchpad(stale);
+    assert!(page.attachment.is_none());
+    step(&mut page, false);
+    page.edit_scratchpad(attach_match(&page));
+    assert!(page.draft_text().contains("error next") && !page.draft_text().contains("error first"));
+    step(&mut page, false);
+    let stale = attach_match(&page);
+    page.edit_scratchpad(Edit::Remove(middle));
+    page.edit_scratchpad(stale);
+    assert!(!page.draft_text().contains("revised"));
+    step(&mut page, true);
+    page.edit_scratchpad(attach_match(&page));
+    assert!(page.draft_text().contains("Scratchpad result 2"));
+    assert!(page.draft_text().contains("ERROR revised") && !page.draft_text().contains("private"));
+    assert!(!page.scratchpad.results.entries[1].included);
+    page.edit_scratchpad(Edit::Query(ticket, "missing".into()));
+    let before = page.draft_text().to_string();
+    page.edit_scratchpad(attach_match(&page));
+    assert_eq!(page.draft_text(), before);
+    page.edit_scratchpad(Edit::Remove(first));
+    page.edit_scratchpad(Edit::Clear(page.scratchpad.revision.clone()));
+    assert!(page.scratchpad.finder.is_none());
+}
+
+#[test]
 fn match_attachments_are_scoped_to_the_current_edit_and_never_the_checked_set() {
     let mut page = page();
     page.question = "Which line?".into();

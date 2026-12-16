@@ -711,6 +711,45 @@ try {
     }
     foreach ($n in 2,4) { $null = Wait-CheckBox "Include scratchpad result $n" On }
     foreach ($n in 1,3) { $null = Wait-CheckBox "Include scratchpad result $n" Off }
+
+    # Search the edits, independently of which full results are checked.
+    Click 'Remove scratchpad results'
+    $null = Wait-Until 'the differences are detached' { !(Find-Element 'Scratchpad results' $edit) }
+    (Wait-CheckBox 'Include scratchpad result 4' On).Toggle()
+    $null = Wait-CheckBox 'Include scratchpad result 4' Off
+    Click 'Find across scratchpad results'
+    Set-Field 'Find in scratchpad output' '/DEV/VDA1'
+    $diskPreview = Wait-Until 'the first disk match uses the latest edit and omits the private tail' {
+        $text = Read-ScratchpadPreview
+        if ($text.StartsWith('Scratchpad result 2 ') -and $text.Contains('5: /dev/vda1 100G 41G 59G 41% /') -and
+            $text.Contains('3: stdout') -and $text.Contains('7: stderr') -and $text -notmatch 'private|31G|87G|df -h') { $text }
+    }
+    Click 'Previous scratchpad match'
+    $repeatPreview = Wait-Until 'previous wraps to the unchecked disk check without selecting it' {
+        $text = Read-ScratchpadPreview
+        if ($text -ceq $diskPreview.Replace('result 2 ', 'result 4 ').Replace('41G 59G 41%', '87G 13G 87%') -and
+            ((Get-NativeTextLabels) -like 'Result 4 *Unchecked*2 of 4 results matched*') -and
+            !(Find-Element 'Scratchpad results' $edit)) { $text }
+    }
+    Click 'Attach match'
+    $null = Wait-Until 'only the unchecked preview is staged' {
+        ((Read-AnalysisField 'Scratchpad results') -replace '\r\n?', "`n") -ceq $repeatPreview -and
+            !(Find-Element 'Add match' $button) -and !(Find-Element $send $button)
+    }
+    $masked = $repeatPreview.Replace('87G 13G 87%', '[masked]')
+    Set-Field 'Scratchpad results' ($masked.Replace("`n", "`r"))
+    Click 'Next scratchpad match'
+    $null = Wait-Until 'next wraps to the first disk preview in the same search' {
+        (Read-ScratchpadPreview) -ceq $diskPreview -and (Find-Element 'Add match' $button)
+    }
+    Click 'Add match'
+    $null = Wait-Until 'appending a different result preserves the mask and question without duplicating or sending' {
+        ((Read-AnalysisField 'Scratchpad results') -replace '\r\n?', "`n") -ceq ($masked + "`n`n" + $diskPreview) -and
+            (Read-AnalysisField 'Ask a follow-up') -ceq 'Keep this question' -and
+            !(Find-Element 'Add match' $button) -and !(Find-Element $send $button)
+    }
+    $null = Wait-CheckBox 'Include scratchpad result 2' On
+    foreach ($n in 1,3,4) { $null = Wait-CheckBox "Include scratchpad result $n" Off }
 } catch {
     throw "$_ $script:diagnostic"
 } finally {

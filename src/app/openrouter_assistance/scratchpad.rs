@@ -107,6 +107,7 @@ pub enum Edit {
     ViewResult(Arc<()>),
     Expand(Arc<()>),
     Find(Arc<()>, u64),
+    FindAll(Arc<()>),
     Query(Arc<()>, String),
     Step(Arc<()>, bool),
     CloseFind(Arc<()>),
@@ -527,6 +528,7 @@ impl PageState {
         if matches!(
             edit,
             Edit::Find(..)
+                | Edit::FindAll(_)
                 | Edit::Query(..)
                 | Edit::Step(..)
                 | Edit::CloseFind(..)
@@ -604,7 +606,13 @@ impl PageState {
                 true
             }
             Edit::Select(ticket, checked) => pad.results.include(&ticket, checked),
-            Edit::Remove(ticket) => pad.results.remove(&ticket),
+            Edit::Remove(ticket) => {
+                if !pad.results.remove(&ticket) {
+                    return;
+                }
+                pad.refresh_search();
+                true
+            }
             Edit::Clear(version) if Arc::ptr_eq(&version, &pad.revision) => pad.results.clear(),
             Edit::Compare(version) if Arc::ptr_eq(&version, &pad.revision) && can_attach => {
                 if let Some(pairs) = pad.results.pairs() {
@@ -657,6 +665,7 @@ impl PageState {
             }
             if pad.results.entries.is_empty() {
                 pad.origin = None;
+                pad.finder = None;
             }
         }
     }

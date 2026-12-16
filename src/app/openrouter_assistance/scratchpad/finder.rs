@@ -1,5 +1,5 @@
-//! A local search belongs to one expanded result. The attachment is a copy
-//! of the visible match window, independent of the multi-check selection.
+//! Local search in one expanded result or across all scratchpad edits.
+//! Only the displayed match can be attached, independently of the checkboxes.
 use super::*;
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
@@ -20,6 +20,13 @@ pub(super) struct Panel {
     pub(super) revision: Arc<()>,
     input: ElementRef<TextBox>,
     search: search::Search,
+    across: Option<Across>,
+}
+
+#[derive(Default)]
+struct Across {
+    rows: Vec<usize>,
+    current: usize,
 }
 
 impl State {
@@ -51,12 +58,10 @@ impl State {
 
     pub(super) fn refresh_search(&mut self) {
         if let Some(mut panel) = self.finder.take()
-            && let Some((_, entry)) = self.open_result()
+            && (panel.all_results() || self.open_result().is_some())
         {
             if panel.search.error().is_none() {
-                panel
-                    .search
-                    .update(&entry.text, panel.search.query().to_owned());
+                panel.update(self, panel.search.query().to_owned());
             }
             panel.revision = Arc::new(());
             self.finder = Some(panel);
@@ -94,7 +99,7 @@ impl PageState {
     fn attach_match(&mut self, revision: Arc<()>, results: Arc<()>, target: Option<[u8; 32]>) {
         let pad = &self.scratchpad;
         let Some(panel) = &pad.finder else { return };
-        let Some((index, entry)) = pad.open_result() else {
+        let Some((index, entry)) = panel.current(pad) else {
             return;
         };
         if !Arc::ptr_eq(&revision, &panel.revision) || !Arc::ptr_eq(&results, &pad.revision) {
@@ -107,7 +112,7 @@ impl PageState {
             return;
         }
         let ticket = entry.ticket.clone();
-        let more = panel.search.position().is_some_and(|(_, count)| count > 1);
+        let more = panel.has_more();
         if let Some(Attachment::Scratchpad { scratchpad }) = &mut self.attachment {
             // Append to the user's current draft. Never rebuild a previous
             // excerpt from the original result after it has been edited.
@@ -140,11 +145,21 @@ impl PageState {
             return;
         }
         let pad = &mut self.scratchpad;
-        let Some((_, entry)) = pad.open_result() else {
+        if let Edit::FindAll(version) = edit {
+            if Arc::ptr_eq(&pad.revision, &version)
+                && pad.results.entries.len() > 1
+                && pad.finder.is_none()
+            {
+                pad.finder = Some(Panel {
+                    across: Some(Across::default()),
+                    ..Default::default()
+                });
+            }
             return;
-        };
+        }
         if let Edit::Find(ticket, editor) = edit {
             if editor == pad.editor_number
+                && let Some((_, entry)) = pad.open_result()
                 && Arc::ptr_eq(&ticket, &entry.ticket)
                 && pad.finder.is_none()
             {
@@ -155,17 +170,14 @@ impl PageState {
         let Some(mut panel) = pad.finder.take() else {
             return;
         };
-        let Some((_, entry)) = pad.open_result() else {
-            return;
-        };
         match edit {
             Edit::CloseFind(ticket) if Arc::ptr_eq(&ticket, &panel.ticket) => return,
             Edit::Query(ticket, text) if Arc::ptr_eq(&ticket, &panel.ticket) => {
-                panel.search.update(&entry.text, text);
+                panel.update(pad, text);
                 panel.revision = Arc::new(());
             }
             Edit::Step(revision, backwards) if Arc::ptr_eq(&revision, &panel.revision) => {
-                panel.search.next(&entry.text, backwards);
+                panel.step(pad, backwards);
                 panel.revision = Arc::new(());
             }
             _ => {}
@@ -175,6 +187,52 @@ impl PageState {
 }
 
 impl Panel {
+    pub(super) fn all_results(&self) -> bool {
+        self.across.is_some()
+    }
+
+    fn current<'a>(&self, pad: &'a State) -> Option<(usize, &'a results::Entry)> {
+        let Some(across) = &self.across else {
+            return pad.open_result();
+        };
+        let &row = across.rows.get(across.current)?;
+        Some((row, pad.results.entries.get(row)?))
+    }
+
+    fn has_more(&self) -> bool {
+        self.search.position().is_some_and(|(_, n)| n > 1)
+            || self.across.as_ref().is_some_and(|a| a.rows.len() > 1)
+    }
+
+    fn update(&mut self, pad: &State, query: String) {
+        if let Some(across) = &mut self.across {
+            across.rows = self
+                .search
+                .across(pad.results.entries.iter().map(|e| e.text.as_str()), query);
+            across.current = 0;
+        } else if let Some((_, entry)) = pad.open_result() {
+            self.search.update(&entry.text, query);
+        }
+    }
+
+    fn step(&mut self, pad: &State, backwards: bool) {
+        let Some((at, count)) = self.search.position() else {
+            return;
+        };
+        if let Some(across) = &mut self.across
+            && across.rows.len() > 1
+            && if backwards { at == 1 } else { at == count }
+        {
+            let len = across.rows.len();
+            across.current = (across.current + if backwards { len - 1 } else { 1 }) % len;
+            if let Some((_, entry)) = self.current(pad) {
+                self.search.enter(&entry.text, backwards);
+            }
+        } else if let Some((_, entry)) = self.current(pad) {
+            self.search.next(&entry.text, backwards);
+        }
+    }
+
     fn quote(&self, index: usize, entry: &results::Entry) -> Option<String> {
         let body = self.search.excerpt(&entry.text)?;
         let mut heading = format!("Scratchpad result {} · Excerpt", index + 1);
@@ -200,9 +258,8 @@ impl Panel {
         let close = self.ticket.clone();
         let revision = self.revision.clone();
         let results = pad.revision.clone();
-        let quote = pad
-            .open_result()
-            .and_then(|(i, entry)| self.quote(i, entry));
+        let current = self.current(pad);
+        let quote = current.and_then(|(i, entry)| self.quote(i, entry));
         let position = self.search.position();
         let mut status = match position {
             Some((at, count)) => format!("Match {at} of {count}"),
@@ -211,6 +268,19 @@ impl Panel {
             }
             None => self.search.error().unwrap_or("No matches").into(),
         };
+        if let Some(across) = &self.across {
+            if let Some((index, entry)) = current {
+                let checked = if entry.included { "" } else { " · Unchecked" };
+                status = format!(
+                    "Result {}{checked} · {status} · {} of {} results matched",
+                    index + 1,
+                    across.rows.len(),
+                    pad.results.entries.len()
+                );
+            } else if self.search.query().is_empty() {
+                status = "Search all local results, including unchecked ones.".into();
+            }
+        }
         let action = quote
             .as_deref()
             .and_then(|text| match page.match_target(text) {
@@ -224,7 +294,7 @@ impl Panel {
         let step = |name: &str, glyph: &str, backwards: bool| {
             let current = self.revision.clone();
             title_tools::button(name)
-                .is_enabled(idle && position.is_some_and(|(_, count)| count > 1))
+                .is_enabled(idle && self.has_more())
                 .on_click(ctx.callback(move |_| event(id, Edit::Step(current.clone(), backwards))))
                 .content(FontIcon::new().glyph(glyph))
                 .tooltip_with(title_tools::below(name))
@@ -236,7 +306,11 @@ impl Panel {
                     TextBox::new()
                         .element_ref(&self.input)
                         .automation_name("Find in scratchpad output")
-                        .placeholder_text("Find in this result")
+                        .placeholder_text(if self.all_results() {
+                            "Find in all results"
+                        } else {
+                            "Find in this result"
+                        })
                         .is_enabled(idle)
                         .text(self.search.query())
                         .on_text_changed(

@@ -41,25 +41,66 @@ impl Search {
         Some((hits.at + 1, hits.count))
     }
 
-    pub(super) fn update(&mut self, text: &str, query: String) {
+    fn begin(&mut self, query: String) -> Option<regex::Regex> {
         self.matches = None;
         self.error = None;
         self.query = clip(&query, 1024).to_owned();
         if query.is_empty() {
-            return;
+            return None;
         }
         if query.contains(['\r', '\n']) {
             self.error = Some("Search for text on one line");
-            return;
+            return None;
         }
         // Validate the full paste, never search just its clipped prefix.
-        let pattern = match literal_search(&query) {
-            Ok(pattern) => pattern,
+        match literal_search(&query) {
+            Ok(pattern) => Some(pattern),
             Err(error) => {
                 self.error = Some(error);
-                return;
+                None
             }
+        }
+    }
+
+    pub(super) fn update(&mut self, text: &str, query: String) {
+        if let Some(pattern) = self.begin(query) {
+            self.index(text, pattern);
+        }
+    }
+
+    // Count hits in the active result only. A common single character can
+    // appear millions of times in each of twelve captures.
+    pub(super) fn across<'a>(
+        &mut self,
+        texts: impl Iterator<Item = &'a str>,
+        query: String,
+    ) -> Vec<usize> {
+        let Some(pattern) = self.begin(query) else {
+            return Vec::new();
         };
+        let mut rows = Vec::new();
+        for (i, text) in texts.enumerate() {
+            if pattern.is_match(text) {
+                if rows.is_empty() {
+                    self.index(text, pattern.clone());
+                }
+                rows.push(i);
+            }
+        }
+        rows
+    }
+
+    pub(super) fn enter(&mut self, text: &str, backwards: bool) {
+        let Some(previous) = self.matches.take() else {
+            return;
+        };
+        self.index(text, previous.pattern);
+        if backwards {
+            self.next(text, true);
+        }
+    }
+
+    fn index(&mut self, text: &str, pattern: regex::Regex) {
         let mut iter = pattern.find_iter(text);
         let Some(first) = iter.next() else {
             return;

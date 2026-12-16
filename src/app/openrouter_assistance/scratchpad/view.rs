@@ -121,10 +121,16 @@ impl PageState {
             return;
         }
         let version = pad.revision.clone();
+        let find_all = version.clone();
         let mut parts = vec![KeyedView::new(
             "header",
             Grid::new()
-                .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
+                .columns([
+                    GridLength::STAR,
+                    GridLength::Auto,
+                    GridLength::Auto,
+                    GridLength::Auto,
+                ])
                 .column_spacing(10.0)
                 .children((
                     TextBlock::new()
@@ -139,8 +145,20 @@ impl PageState {
                         } else {
                             format!("{count} results")
                         }),
+                    if count > 1 && pad.finder.is_none() {
+                        title_tools::button("Find across scratchpad results")
+                            .grid_column(2)
+                            .is_enabled(idle)
+                            .on_click(
+                                ctx.callback(move |_| event(id, Edit::FindAll(find_all.clone()))),
+                            )
+                            .content(FontIcon::new().glyph("\u{e721}"))
+                            .tooltip_with(title_tools::below("Find across all scratchpad results"))
+                    } else {
+                        View::empty()
+                    },
                     Button::new()
-                        .grid_column(2)
+                        .grid_column(3)
                         .style(ButtonStyle::Subtle)
                         .is_enabled(idle)
                         .on_click(ctx.callback(move |_| event(id, Edit::Clear(version.clone()))))
@@ -148,6 +166,12 @@ impl PageState {
                 )),
         )];
         parts.push(line("note", "Edit or uncheck local results before including a copy. After a reply, select a result again to reuse it."));
+        if let Some(finder) = pad.finder.as_ref().filter(|f| f.all_results()) {
+            parts.push(KeyedView::new(
+                "all-matches",
+                finder.view(id, ctx, self, idle),
+            ));
+        }
         for (index, entry) in pad.results.entries.iter().enumerate() {
             let check = entry.ticket.clone();
             let edit = entry.ticket.clone();
@@ -251,7 +275,7 @@ impl PageState {
                             ctx.callback(move |s| event(id, Edit::Text(text.clone(), number, s))),
                         ),
                 ));
-                if let Some(finder) = &pad.finder {
+                if let Some(finder) = pad.finder.as_ref().filter(|f| !f.all_results()) {
                     row.push(KeyedView::new("match", finder.view(id, ctx, self, idle)));
                 }
             }
