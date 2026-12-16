@@ -4,7 +4,7 @@ Pricing snapshot checked on December 15, 2026.
 
 w11term tracks completed analysis requests on this Windows account. Every follow-up or second opinion is a separate request. Reopening a saved answer preserves its original cost and does not count it again. For streamed replies, later usage fields update earlier ones. Repeated events count once. Cancelled or incomplete requests can still incur provider charges that w11term never receives.
 
-If a completed request hits its output limit before returning any answer text, w11term can still receive token counts or a charge. The review shows those amounts and adds that request to **Usage on this device**. The conversation stays unchanged and your question and attachments remain editable. Review again to retry. A retry is a separate request and can incur another charge. The device and CLI reply counts include these metered requests even though they add no answer to the conversation.
+Some requests finish normally or reach the output limit without returning any visible answer. If the provider confirms completion and supplies a charge or usable counts, the review shows those amounts and adds one request to **Usage on this device**. Only a reply that hit its limit suggests raising it. The conversation stays unchanged and your question and attachments remain editable. A retry requires fresh approval and can incur another charge. Device and CLI reply counts include these metered requests even though they add no answer to the conversation.
 
 | Destination | How the price is determined |
 | --- | --- |

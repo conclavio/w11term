@@ -78,16 +78,27 @@ try {
     }
     Assert-LimitedUsage 1 4096 12345000
     Send-LimitedReview 1
+    $null = Wait-Until 'a normal finish without text records usage without blaming the reply limit' {
+        $labels = (Get-NativeTextLabels) -join ' '
+        $labels.Contains('Provider finished without any answer text.') -and
+            $labels.Contains('Usage recorded') -and $labels.Contains('$0.0005') -and
+            !$labels.Contains('Output limit reached') -and !$labels.Contains('hidden thoughts') -and
+            !(Find-Element 'Copy response' $button) -and !(Find-Element 'Send reviewed request' $button) -and
+            (Read-AnalysisField $preview) -ceq 'load average 2.0' -and
+            (Read-AnalysisField $question) -ceq 'What should I check?'
+    }
+    Assert-LimitedUsage 2 4098 12845000
+    Send-LimitedReview 2
     $null = Wait-Until 'only the retry created a conversation turn' {
         $labels = Get-NativeTextLabels
         ($labels -like 'Context with original input * 1 of 12 prior replies *') -and
             (Find-Element 'Copy response' $button) -and (Find-Element 'Charged $0.002') -and
             (Find-Element ('Tokens 100 input ' + [char]0xb7 + ' 4 output ' + [char]0xb7 + ' 104 total'))
     }
-    Assert-LimitedUsage 2 4100 14345000
+    Assert-LimitedUsage 3 4102 14845000
     Click 'Review continuation'
     $null = Wait-Until 'a continuation requires its own approval' { Find-Element 'Send reviewed request' $button }
-    [IO.File]::WriteAllText((Join-Path $State 'approved-2'), '')
+    [IO.File]::WriteAllText((Join-Path $State 'approved-3'), '')
     Click 'Send reviewed request'
     $null = Wait-Until 'the next reply has its own model and cost' {
         (Find-Element 'Response from fixture/continued') -and (Find-Element 'Charged $0.001')
@@ -109,7 +120,7 @@ try {
             $reply -cnotcontains 'Run in scratchpad' -and $reply -cnotcontains 'Review command' -and
             $reply -cnotcontains 'Look up printf manual'
     }
-    Assert-LimitedUsage 3 4106 15345000
+    Assert-LimitedUsage 4 4108 15845000
 } finally {
     Close-FixtureApp $app
 }

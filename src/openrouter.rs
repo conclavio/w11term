@@ -1111,32 +1111,42 @@ pub struct Reply {
 }
 
 /// A completed request with provider usage and no answer to add to the
-/// conversation. Only the validated counters survive, never reasoning text.
+/// conversation. Only the validated counters and finish status survive.
 #[derive(Debug)]
-pub struct LimitedAnswer(pub Usage);
+pub struct EmptyAnswer {
+    pub usage: Usage,
+    pub truncated: bool,
+}
 
-impl std::fmt::Display for LimitedAnswer {
+impl std::fmt::Display for EmptyAnswer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Output limit reached before any answer text.")
+        f.write_str(if self.truncated {
+            "Output limit reached before any answer text."
+        } else {
+            "Provider finished without any answer text."
+        })
     }
 }
 
-impl std::error::Error for LimitedAnswer {}
+impl std::error::Error for EmptyAnswer {}
 
 impl Reply {
-    fn require_text(self, tool_call: bool) -> Result<Self> {
+    fn require_text(self, confirmed_text_completion: bool) -> Result<Self> {
         if !self.text.trim().is_empty() {
             return Ok(self);
         }
-        if self.truncated
-            && !tool_call
+        if confirmed_text_completion
             && let Some(usage) = self.usage
             && (usage.cost_usd_nanos.is_some()
                 || usage.total_tokens.is_some()
                 || usage.prompt_tokens.is_some()
                 || usage.completion_tokens.is_some())
         {
-            return Err(LimitedAnswer(usage).into());
+            return Err(EmptyAnswer {
+                usage,
+                truncated: self.truncated,
+            }
+            .into());
         }
         bail!("OpenRouter returned no text")
     }
@@ -1205,7 +1215,9 @@ fn parse_reply(bytes: &[u8], provider: ledger::Provider) -> Result<Reply> {
         ),
         model: response.model,
     }
-    .require_text(tool_call)
+    // Some compatible servers omit the finish reason. Keep accepting their
+    // text, but require an explicit stop or length before metering an empty reply.
+    .require_text(choice.finish_reason.is_some() && !tool_call)
 }
 
 fn check_status(status: u32, zdr: bool) -> Result<()> {

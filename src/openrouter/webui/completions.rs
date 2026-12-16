@@ -75,7 +75,7 @@ impl Target {
         response
             .finish(cost::provider(Some(&self.server)))
             .map_err(|error| {
-                if error.is::<crate::openrouter::LimitedAnswer>() {
+                if error.is::<crate::openrouter::EmptyAnswer>() {
                     error
                 } else {
                     invalid(error)

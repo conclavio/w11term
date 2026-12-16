@@ -2667,7 +2667,7 @@ impl PageState {
                                 *latest.lock().unwrap() = Some(preview_tail(text).to_owned());
                             },
                         )
-                        .map_err(|error| billing::account_limited_answer(provider, error))?;
+                        .map_err(|error| billing::account_empty_answer(provider, error))?;
                     // Account once, after the full reply, even if this tab goes
                     // away before the completion can be delivered to the UI.
                     Ok(

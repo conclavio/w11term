@@ -50,21 +50,29 @@ fn price_for_usage(usage: Option<&openrouter::Usage>) -> String {
     }
 }
 
-pub(super) fn account_limited_answer(provider: Provider, error: anyhow::Error) -> anyhow::Error {
-    let Some(limit) = error.downcast_ref::<openrouter::LimitedAnswer>() else {
+pub(super) fn account_empty_answer(provider: Provider, error: anyhow::Error) -> anyhow::Error {
+    let Some(answer) = error.downcast_ref::<openrouter::EmptyAnswer>() else {
         return error;
     };
-    let usage = &limit.0;
-    let recorded = if ledger::record(provider, Some(usage)).is_ok() {
+    let recorded = ledger::record(provider, Some(&answer.usage)).is_ok();
+    anyhow::Error::msg(empty_answer_status(answer, recorded))
+}
+
+fn empty_answer_status(answer: &openrouter::EmptyAnswer, recorded: bool) -> String {
+    let recorded = if recorded {
         "Usage recorded"
     } else {
         "Could not add usage to local totals"
     };
+    let usage = &answer.usage;
     let price = price_for_usage(Some(usage));
     let counts = tokens(usage).map_or_else(String::new, |s| format!(" · {s}"));
-    anyhow::anyhow!(
-        "{limit} {recorded} · {price}{counts}. Try a shorter question or a higher reply limit. Review again to retry."
-    )
+    let hint = if answer.truncated {
+        " Try a shorter question or a higher reply limit."
+    } else {
+        ""
+    };
+    format!("{answer} {recorded} · {price}{counts}.{hint} Review again to retry.")
 }
 
 pub(super) fn tokens(usage: &openrouter::Usage) -> Option<String> {
@@ -400,6 +408,28 @@ impl PageState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn empty_answer_reports_usage_and_suggests_a_higher_limit_only_for_truncation() {
+        let mut answer = openrouter::EmptyAnswer {
+            usage: openrouter::Usage {
+                provider: Some(Provider::OpenRouter),
+                cost_usd_nanos: Some(500_000_000),
+                total_tokens: Some(42),
+                ..Default::default()
+            },
+            truncated: false,
+        };
+        assert_eq!(
+            empty_answer_status(&answer, true),
+            "Provider finished without any answer text. Usage recorded · Charged $0.50 · Tokens 42 total. Review again to retry."
+        );
+        answer.truncated = true;
+        let status = empty_answer_status(&answer, false);
+        assert!(status.starts_with("Output limit reached before any answer text."));
+        assert!(status.contains("Could not add usage to local totals · Charged $0.50"));
+        assert!(status.contains("higher reply limit"));
+    }
 
     #[test]
     fn usage_period_changes_locally_and_survives_refresh() {

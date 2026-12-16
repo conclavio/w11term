@@ -195,13 +195,15 @@ impl Response {
             model: self.model,
             truncated: self.truncated == Some(true),
         }
-        .require_text(self.tool_call)
+        // [DONE] already requires an explicit stop or length.
+        .require_text(!self.tool_call)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::openrouter::EmptyAnswer;
 
     const START: &str = "data: {\"choices\":[{\"delta\":{\"content\":\"Hello\"}}]}\n\n";
     const STOP: &str = "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n";
@@ -224,44 +226,79 @@ mod tests {
         let stream = format!("{limit}{frame}{frame}{DONE}");
         for data in [&json, &stream] {
             let error = read(data.as_bytes()).err().unwrap();
-            let limited = error
-                .downcast_ref::<crate::openrouter::LimitedAnswer>()
-                .unwrap();
-            assert_eq!(limited.0.cost_usd_nanos, Some(12_345_000));
-            assert_eq!(limited.0.tokens(), Some(4196));
+            let limited = error.downcast_ref::<EmptyAnswer>().unwrap();
+            assert!(limited.truncated);
+            assert_eq!(limited.usage.cost_usd_nanos, Some(12_345_000));
+            assert_eq!(limited.usage.tokens(), Some(4196));
             assert!(!format!("{error:#}").contains("private"));
         }
         let error = parse_reply(json.as_bytes(), Provider::OpenAI)
             .err()
             .unwrap();
-        let limited = error
-            .downcast_ref::<crate::openrouter::LimitedAnswer>()
-            .unwrap();
-        assert_eq!(limited.0.provider, Some(Provider::OpenAI));
+        let limited = error.downcast_ref::<EmptyAnswer>().unwrap();
+        assert!(limited.truncated);
+        assert_eq!(limited.usage.provider, Some(Provider::OpenAI));
         assert!(
             limited
-                .0
+                .usage
                 .cost_usd_nanos
                 .is_some_and(|n| n > 0 && n != 12_345_000)
         );
     }
 
     #[test]
-    fn no_missing_or_invalid_completion_is_mistaken_for_a_metered_limit() {
+    fn explicit_empty_stop_keeps_charges_and_counts_without_reasoning_or_refusal_text() {
+        let cost = "data: {\"choices\":[],\"usage\":{\"cost\":0.5}}\n\n";
+        let delta =
+            "data: {\"choices\":[{\"delta\":{\"content\":\" \",\"reasoning\":\"private\"}}]}\n\n";
+        for data in [
+            format!("{STOP}{cost}{DONE}"),
+            format!("{delta}{STOP}{cost}{cost}{DONE}"),
+            r#"{"choices":[{"message":{"content":null,"refusal":"private"},"finish_reason":"stop"}],"usage":{"cost":0.5}}"#.to_owned(),
+        ] {
+            let error = read(data.as_bytes()).err().unwrap();
+            let answer = error.downcast_ref::<EmptyAnswer>().unwrap();
+            assert!(!answer.truncated);
+            assert_eq!(answer.usage.provider, Some(Provider::OpenRouter));
+            assert_eq!(answer.usage.cost_usd_nanos, Some(500_000_000));
+            assert_eq!(answer.usage.tokens(), None);
+            assert!(!format!("{error:#}").contains("private"));
+        }
+        let json = br#"{"model":"gpt-4.1","choices":[{"message":{"content":" \n"},"finish_reason":"stop"}],"usage":{"prompt_tokens":12,"completion_tokens":0}}"#;
+        for (provider, expected) in [
+            (Provider::OpenAI, Some(24_000)),
+            (Provider::Compatible, None),
+        ] {
+            let error = parse_reply(json, provider).err().unwrap();
+            let answer = error.downcast_ref::<EmptyAnswer>().unwrap();
+            assert!(!answer.truncated);
+            assert_eq!(answer.usage.tokens(), Some(12));
+            assert_eq!(answer.usage.cost_usd_nanos, expected);
+        }
+    }
+
+    #[test]
+    fn no_missing_or_invalid_completion_is_mistaken_for_a_metered_empty_answer() {
         let limit = "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}]}\n\n";
         let cost = "data: {\"choices\":[],\"usage\":{\"cost\":0.5}}\n\n";
         let tools = "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{}]}}]}\n\n";
         for data in [
             format!("{limit}{cost}"),
             format!("{limit}{cost}data: {{\"error\":{{}}}}\n\n{DONE}"),
-            format!("{STOP}{cost}{DONE}"),
+            format!("{STOP}{cost}"),
+            format!("{STOP}{cost}data: {{\"error\":{{}}}}\n\n{DONE}"),
+            format!("{STOP}{DONE}"),
+            format!("{tools}{STOP}{cost}{DONE}"),
             format!("{limit}{DONE}"),
             format!("{tools}{limit}{cost}{DONE}"),
+            r#"{"choices":[{"message":{}}],"usage":{"cost":0.5}}"#.to_owned(),
+            r#"{"choices":[{"message":{},"finish_reason":"stop"}],"usage":{"cost":"invalid"}}"#.to_owned(),
+            r#"{"choices":[{"message":{"tool_calls":[{}]},"finish_reason":"stop"}],"usage":{"cost":0.5}}"#.to_owned(),
             r#"{"choices":[{"message":{"function_call":{}},"finish_reason":"length"}],"usage":{"cost":0.5}}"#.to_owned(),
             r#"{"choices":[{"message":{},"finish_reason":"length"}],"error":{},"usage":{"cost":0.5}}"#.to_owned(),
         ] {
             let error = read(data.as_bytes()).err().unwrap();
-            assert!(!error.is::<crate::openrouter::LimitedAnswer>());
+            assert!(!error.is::<EmptyAnswer>());
         }
     }
 

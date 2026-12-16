@@ -17,7 +17,7 @@ fn native_limited_answer_keeps_the_draft_and_records_usage_once() {
     let server = std::thread::spawn(move || {
         let mut expected_retry = None;
         let partial = "Retry answered\n\n~~~bash\nprintf 'unfin";
-        for index in 0..3 {
+        for index in 0..4 {
             let deadline = std::time::Instant::now() + Duration::from_secs(120);
             let mut client = loop {
                 match listener.accept() {
@@ -41,10 +41,10 @@ fn native_limited_answer_keeps_the_draft_and_records_usage_once() {
             assert_eq!(request["stream"], true);
             assert!(request.get("max_completion_tokens").is_none());
             let messages = request["messages"].as_array().unwrap();
-            assert_eq!(messages.len(), if index == 2 { 5 } else { 3 });
+            assert_eq!(messages.len(), if index == 3 { 5 } else { 3 });
             assert_eq!(messages[1]["content"], "load average 2.0");
             assert_eq!(messages[2]["content"], "What should I check?");
-            let (answer, usage) = if index == 2 {
+            let (answer, usage) = if index == 3 {
                 assert_eq!(request["max_tokens"], 8192);
                 assert_eq!(messages[3]["role"], "assistant");
                 assert_eq!(messages[3]["content"], partial);
@@ -60,10 +60,17 @@ fn native_limited_answer_keeps_the_draft_and_records_usage_once() {
                 )
             } else if let Some(expected) = &expected_retry {
                 assert_eq!(&request, expected);
-                (
-                    json!({"model":"fixture/limited","choices":[{"delta":{"content":partial},"finish_reason":"length"}]}),
-                    json!({"prompt_tokens":100,"completion_tokens":4,"total_tokens":104,"cost":0.002}),
-                )
+                if index == 1 {
+                    (
+                        json!({"choices":[{"delta":{"content":" ","reasoning":"hidden thoughts"},"finish_reason":"stop"}]}),
+                        json!({"prompt_tokens":100,"completion_tokens":2,"total_tokens":102,"cost":0.0005}),
+                    )
+                } else {
+                    (
+                        json!({"model":"fixture/limited","choices":[{"delta":{"content":partial},"finish_reason":"length"}]}),
+                        json!({"prompt_tokens":100,"completion_tokens":4,"total_tokens":104,"cost":0.002}),
+                    )
+                }
             } else {
                 assert_eq!(request["max_tokens"], 4096);
                 // Only the explicitly reviewed limit may change. The billed
