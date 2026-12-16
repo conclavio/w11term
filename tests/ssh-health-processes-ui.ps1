@@ -690,6 +690,11 @@ try {
     $null = Wait-Until 'collapse hides both descendant levels' {
         (Find-Element '26 of 28 processes') -and !(Find-Element 'PID 222') -and !(Find-Element 'PID 124')
     }
+    Filter-Processes 'worker PPID:42'
+    $null = Wait-Until 'parent filtering reveals the direct child and its collapsed parent' {
+        (Find-Element "1 of 28 processes${dot}1 parent row") -and
+            (Find-Element 'PID 222') -and (Find-Element 'PID 42') -and !(Find-Element 'PID 124')
+    }
     Filter-Processes 'AUDIT late'
     $null = Wait-Until 'tree filtering reveals a matching descendant and keeps its ancestors' {
         (Find-Element "1 of 28 processes${dot}2 parent rows") -and
@@ -711,6 +716,11 @@ try {
         (Find-Element 'Late audit task') -and (Find-Element '2 / 2')
     }
 
+    Filter-Processes 'ppid:42'
+    $null = Wait-Until 'flat parent filtering finds only direct children across pages' {
+        (Find-Element '1 of 28 processes') -and (Find-Element 'PID 222') -and
+            !(Find-Element 'PID 42') -and !(Find-Element 'PID 124') -and !(Find-Element 'Next page' $button)
+    }
     Filter-Processes 'AUDIT late'
     $null = Wait-Until 'name filtering searches every page case-insensitively' {
         (Find-Element '1 of 28 processes') -and (Find-Element 'Late audit task') -and

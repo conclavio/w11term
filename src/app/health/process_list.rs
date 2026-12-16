@@ -329,12 +329,49 @@ pub(super) struct StorageCoverage {
 }
 
 #[derive(Default)]
+struct ProcessFilter<'a> {
+    pid: Option<u32>,
+    parent: Option<u32>,
+    words: Vec<&'a str>,
+}
+
+impl<'a> ProcessFilter<'a> {
+    // A numeric query on its own still looks up an exact process ID.
+    // Only a complete ppid: term can match a reported parent, including zero.
+    fn parse(query: &'a str) -> Option<Self> {
+        let mut filter = Self::default();
+        if let Ok(pid) = query.parse() {
+            filter.pid = Some(pid);
+            return Some(filter);
+        }
+        for word in query.split_whitespace() {
+            if let Some(value) = word.strip_prefix("ppid:") {
+                if filter.parent.is_some() || !value.bytes().all(|b| b.is_ascii_digit()) {
+                    return None;
+                }
+                filter.parent = Some(value.parse().ok()?);
+            } else {
+                filter.words.push(word);
+            }
+        }
+        Some(filter)
+    }
+
+    fn matches(&self, row: &Row) -> bool {
+        self.pid.is_none_or(|pid| row.pid == pid)
+            && self.parent.is_none_or(|pid| row.parent_pid == Some(pid))
+            && self.words.iter().all(|word| row.folded.contains(word))
+    }
+}
+
+#[derive(Default)]
 pub(super) struct Browser {
     pub(super) visit: Arc<()>,
     rows: Arc<[Row]>,
     partial: bool,
     status: Option<&'static str>,
     query: String,
+    filter_note: Option<String>,
     order: Order,
     matches: Vec<usize>,
     page: usize,
@@ -468,19 +505,31 @@ impl Browser {
 
     fn update_matches(&mut self) {
         let query = self.query.trim().to_lowercase();
-        let pid = query.parse::<u32>().ok();
-        let terms: Vec<_> = query.split_whitespace().collect();
+        let filter = ProcessFilter::parse(&query);
+        self.filter_note = match &filter {
+            None => Some("Use one parent PID, for example ppid:42 worker.".into()),
+            Some(filter) if self.tree.enabled || filter.parent.is_some() => {
+                let total = self.rows.len();
+                let known = self
+                    .rows
+                    .iter()
+                    .filter(|row| row.parent_pid.is_some())
+                    .count();
+                match known {
+                    n if n == total => None,
+                    0 => Some("Parent PIDs are unavailable in this sample".into()),
+                    _ => Some(format!(
+                        "Parent PIDs available for {known} of {total} processes"
+                    )),
+                }
+            }
+            _ => None,
+        };
         self.matches = self
             .rows
             .iter()
             .enumerate()
-            .filter_map(|(index, row)| {
-                let matches = pid.map_or_else(
-                    || terms.iter().all(|term| row.folded.contains(term)),
-                    |pid| row.pid == pid,
-                );
-                matches.then_some(index)
-            })
+            .filter_map(|(index, row)| filter.as_ref()?.matches(row).then_some(index))
             .collect();
         let mut ordered: Vec<_> = if self.tree.enabled {
             (0..self.rows.len()).collect()
@@ -504,7 +553,7 @@ impl Browser {
         });
         if self.tree.enabled {
             self.tree
-                .rebuild(&self.rows, &ordered, &self.matches, !terms.is_empty());
+                .rebuild(&self.rows, &ordered, &self.matches, !query.is_empty());
         } else {
             self.matches = ordered;
         }
@@ -530,11 +579,14 @@ impl Browser {
                 TextBox::new()
                     .automation_name("Filter processes")
                     .automation_id(crate::input::HEALTH_INVENTORY_FILTER_TAG)
-                    .placeholder_text("Filter by name or exact PID")
+                    .placeholder_text("Name, PID or ppid:42")
                     .text(&self.query)
                     .on_text_changed(
                         ctx.callback(move |text| message(Action::Filter(filter.clone(), text))),
-                    ),
+                    )
+                    .tooltip_with(title_tools::below(
+                        "Enter a name or exact PID. Use ppid:42 for direct children of PID 42, or ppid:42 worker to also match a name.",
+                    )),
             ),
             KeyedView::new(
                 "order",
@@ -597,14 +649,11 @@ impl Browser {
                 caption(&self.storage_coverage()),
             ));
         }
+        if let Some(note) = &self.filter_note {
+            body.push(KeyedView::new("filter-note", caption(note)));
+        }
         if visible == 0 {
             return body;
-        }
-        if self.tree.enabled && self.rows.iter().all(|row| row.parent_pid.is_none()) {
-            body.push(KeyedView::new(
-                "parents-unavailable",
-                caption("Parent PIDs are unavailable in this sample"),
-            ));
         }
         let pages = self.pages();
         if pages > 1 {
@@ -771,6 +820,122 @@ mod tests {
         };
         browser.order(Order::Storage);
         assert_eq!(browser.matches, [3, 2, 1, 0]);
+    }
+
+    #[test]
+    fn parent_filter_matches_direct_children_and_keeps_tree_context_and_collapse() {
+        let mut browser = Browser {
+            rows: [
+                Row {
+                    parent_pid: Some(0),
+                    ..row(42, "worker", 40, None)
+                },
+                Row {
+                    parent_pid: Some(42),
+                    ..row(222, "Worker beta", 30, None)
+                },
+                Row {
+                    parent_pid: Some(222),
+                    ..row(124, "Worker beta", 50, None)
+                },
+                Row {
+                    parent_pid: Some(42),
+                    ..row(8, "worker gamma", 20, None)
+                },
+                Row {
+                    parent_pid: Some(420),
+                    ..row(9, "worker beta", 25, None)
+                },
+            ]
+            .into(),
+            ..Browser::default()
+        };
+        browser.filter("ppid:42".into());
+        assert_eq!(browser.matches, [3, 1]);
+        browser.order(Order::Memory);
+        assert_eq!(browser.matches, [1, 3]);
+        browser.filter("beta PPID:42 WORK".into());
+        assert_eq!(browser.matches, [1]);
+        assert!(browser.filter_note.is_none());
+        browser.filter(String::new());
+        browser.set_tree(true);
+        browser.set_branch((42, 0), false);
+        browser.filter("ppid:222".into());
+        assert_eq!(browser.matches, [2]);
+        assert_eq!(
+            browser
+                .tree
+                .visible
+                .iter()
+                .map(|p| p.index)
+                .collect::<Vec<_>>(),
+            [0, 1, 2]
+        );
+        browser.filter(String::new());
+        assert_eq!(browser.tree.visible[0].expanded, Some(false));
+        assert_eq!(browser.visible_count(), 2);
+    }
+
+    #[test]
+    fn parent_filter_reports_missing_data_even_without_matches_and_preserves_zero() {
+        let mut browser = Browser {
+            rows: [row(1, "unknown", 0, None)].into(),
+            ..Browser::default()
+        };
+        browser.filter("ppid:0".into());
+        assert_eq!(browser.visible_count(), 0);
+        assert_eq!(
+            browser.filter_note.as_deref(),
+            Some("Parent PIDs are unavailable in this sample")
+        );
+        browser.rows = [
+            row(1, "unknown", 0, None),
+            Row {
+                parent_pid: Some(0),
+                ..row(2, "root", 0, None)
+            },
+        ]
+        .into();
+        browser.update_matches();
+        assert_eq!(browser.matches, [1]);
+        assert_eq!(
+            browser.filter_note.as_deref(),
+            Some("Parent PIDs available for 1 of 2 processes")
+        );
+        browser.filter("ppid:9".into());
+        assert!(browser.matches.is_empty() && browser.filter_note.is_some());
+        browser.filter("1".into());
+        assert_eq!(browser.matches, [0]);
+        assert!(browser.filter_note.is_none());
+    }
+
+    #[test]
+    fn malformed_parent_terms_never_fall_back_to_matching_names() {
+        let mut browser = Browser {
+            rows: [Row {
+                parent_pid: Some(42),
+                ..row(1, "ppid:42", 0, None)
+            }]
+            .into(),
+            ..Browser::default()
+        };
+        for query in [
+            "ppid:",
+            "ppid:+42",
+            "ppid:-42",
+            "ppid:4294967296",
+            "ppid:42 ppid:42",
+        ] {
+            browser.filter(query.into());
+            assert!(browser.matches.is_empty());
+            assert!(
+                browser
+                    .filter_note
+                    .as_deref()
+                    .unwrap()
+                    .contains("ppid:42 worker")
+            );
+        }
     }
 
     #[test]

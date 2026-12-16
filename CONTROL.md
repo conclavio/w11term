@@ -2802,6 +2802,8 @@ Open **More → SSH Health** or find **SSH Health** in the command palette while
 
 Select a single numeric PID in a Linux SSH terminal and choose **Find selected PID in SSH Health** in the command palette. The **Processes** view filters the current sample to that exact number. Clear the filter to see other processes. A number can be reused after a process exits, so check the row before choosing **Inspect**. The lookup sends no terminal input and starts no trace.
 
+In **Processes**, enter `ppid:42` to show the direct children of PID 42. Add words such as `ppid:42 worker` to narrow the results by name. The tree keeps ancestors visible for context and restores collapsed branches when you clear the filter. If a sample omits parent information, the filter shows the available coverage. Only a reported parent of zero matches `ppid:0`.
+
 In **Services**, type `unit:worker@blue.service` to match a complete systemd unit name. In **Containers**, use `name:web` for an exact Docker name or `id:a1b2` for a full ID or prefix. Names are case-sensitive. An ID prefix shows every match. Combine these filters with ordinary search words, such as `name:web running`. Filtering runs locally on the current list and stays in effect when you refresh it.
 
 You can also select a service instance such as `worker@blue.service` or a 12- or 64-digit hexadecimal Docker ID on one visible terminal row. Choose **Find selected service in SSH Health** or **Find selected container in SSH Health** in the command palette. This opens the matching list with an editable filter. Service lookup includes stopped units and keeps your sort order. The selected text stays local. Opening logs, inspecting a row, and changing service state are separate actions.
