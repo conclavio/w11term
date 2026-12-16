@@ -16,6 +16,12 @@ Amounts are stored in billionths of a US dollar. OpenRouter decimals are rounded
 
 An unusable token count leaves the completed answer available. Each incoming counter accepts a nonnegative integer up to 4,294,967,295. Device totals use 64-bit counters. If a stream revises the input or output count, w11term drops the earlier total and uses the new total or derives it from the updated counts. A valid OpenRouter charge remains available even when an individual token count is unusable. Direct OpenAI estimates require valid input, output and cache information.
 
+## Before sending
+
+When a direct OpenAI request uses a model with a known local rate, the review shows what the output alone would cost if the reply used the entire selected token allowance. Models with a distinct long-context rate show both amounts. The preview uses the requested model and standard list prices. It makes no network request and adds nothing to usage totals.
+
+Input and cache charges are separate. The actual reply may use fewer tokens or report a different model. After the reply, the usage estimate uses the returned counts and model ID. Changing the reply limit requires a new review.
+
 ## Conversation and device totals
 
 **Cost unavailable** explains what prevented pricing. For example, a provider can return no usage data, OpenRouter can omit the charge, or OpenAI can report a model or service tier without a matching local rate. Saved replies keep the reason available at the time of the request. Older replies can have less detail. Unpriced replies still contribute any usable token counts. An explicit zero charge appears as **Charged $0.00**.

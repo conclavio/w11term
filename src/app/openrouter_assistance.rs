@@ -3436,8 +3436,16 @@ impl PageState {
                 line("review-model", format!("Model {}", review.model())),
                 line(
                     "review-reply-limit",
-                    format!("Reply limit · {} including any reasoning tokens", review.reply_limit().label()),
+                    format!(
+                        "Reply limit · {} including any reasoning tokens",
+                        review.reply_limit().label()
+                    ),
                 ),
+            ]);
+            if let Some(preview) = billing::output_preview(review) {
+                fields.push(line("review-output-cost", preview));
+            }
+            fields.extend([
                 line(
                     "review-privacy",
                     if review.web_server().is_some_and(|s| s.is_openai()) {

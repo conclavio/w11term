@@ -1,6 +1,6 @@
 //! Accounting is based on the reviewed destination, not the model's display label.
 //! Store the result in the reply so reopening it never reprices old conversations.
-use super::{ledger::Provider, webui};
+use super::{Review, ledger::Provider, webui};
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
@@ -292,19 +292,20 @@ fn nanos(raw: &str) -> Option<u64> {
     (rounded != 0).then_some(rounded)
 }
 
+struct TextRates {
+    input: u64,
+    read: u64,
+    output: u64,
+    long_output: Option<u64>,
+    cache_writes: bool,
+}
+
 // Standard Chat Completions text rates as of 2026-12-15.
 // https://developers.openai.com/api/docs/pricing.md and individual model pages
 // https://developers.openai.com/api/docs/models/{id} for older models and snapshots.
 // Each triple is ordinary input, cached input and output in nanodollars per token.
 // Exact IDs only: a newer snapshot or similarly named fine-tune may cost differently.
-fn estimate(model: &str, usage: &Usage, writes: u64) -> Result<Estimate, EstimateIssue> {
-    let prompt = usage.prompt_tokens.ok_or(EstimateIssue::TokenCounts)?;
-    let completion = usage.completion_tokens.ok_or(EstimateIssue::TokenCounts)?;
-    let cached = usage.cached_tokens.unwrap_or(0);
-    let ordinary = prompt
-        .checked_sub(cached)
-        .and_then(|n| n.checked_sub(writes))
-        .ok_or(EstimateIssue::CacheCounts)?;
+fn text_rates(model: &str) -> Result<TextRates, EstimateIssue> {
     let (input, read, output) = match model {
         "gpt-6.3-astra" | "gpt-6.2-astra" => (8_000, 400, 40_000),
         "gpt-6.2-sol" | "gpt-6.1-sol" => (2_000, 100, 10_000),
@@ -340,35 +341,126 @@ fn estimate(model: &str, usage: &Usage, writes: u64) -> Result<Estimate, Estimat
         _ => return Err(EstimateIssue::UnknownRate),
     };
     let cache_writes = model.starts_with("gpt-6") || model.starts_with("gpt-5.6-");
-    if writes > 0 && !cache_writes {
+    let long_context = cache_writes
+        || matches!(
+            model,
+            "gpt-5.5" | "gpt-5.5-2026-04-23" | "gpt-5.4" | "gpt-5.4-2026-03-05"
+        );
+    Ok(TextRates {
+        input,
+        read,
+        output,
+        long_output: long_context.then_some(output * 3 / 2),
+        cache_writes,
+    })
+}
+
+fn cost(tokens: u64, rate: u64) -> Result<u64, EstimateIssue> {
+    tokens.checked_mul(rate).ok_or(EstimateIssue::Overflow)
+}
+
+impl Review {
+    /// Output alone at the full reviewed token limit, in billionths of USD.
+    /// Show a second amount only for a distinct long-context rate. The actual
+    /// prompt token count and the model returned by the API are still unknown.
+    pub fn output_cost_scenario(&self) -> Option<(u64, Option<u64>)> {
+        if self.provider() != Provider::OpenAI {
+            return None;
+        }
+        let rates = text_rates(self.model()).ok()?;
+        let tokens = u64::from(self.reply_limit().0);
+        let standard = cost(tokens, rates.output).ok()?;
+        let long = match rates.long_output {
+            Some(rate) if rate != rates.output => Some(cost(tokens, rate).ok()?),
+            _ => None,
+        };
+        Some((standard, long))
+    }
+}
+
+fn estimate(model: &str, usage: &Usage, writes: u64) -> Result<Estimate, EstimateIssue> {
+    let prompt = usage.prompt_tokens.ok_or(EstimateIssue::TokenCounts)?;
+    let completion = usage.completion_tokens.ok_or(EstimateIssue::TokenCounts)?;
+    let cached = usage.cached_tokens.unwrap_or(0);
+    let ordinary = prompt
+        .checked_sub(cached)
+        .and_then(|n| n.checked_sub(writes))
+        .ok_or(EstimateIssue::CacheCounts)?;
+    let rates = text_rates(model)?;
+    if writes > 0 && !rates.cache_writes {
         return Err(EstimateIssue::CacheWriteRate);
     }
-    let long = prompt > 272_000
-        && (cache_writes
-            || matches!(
-                model,
-                "gpt-5.5" | "gpt-5.5-2026-04-23" | "gpt-5.4" | "gpt-5.4-2026-03-05"
-            ));
-    let (input, read, output) = if long {
-        (input * 2, read * 2, output * 3 / 2)
+    let long_output = rates.long_output.filter(|_| prompt > 272_000);
+    let (input, read, output) = if let Some(output) = long_output {
+        (rates.input * 2, rates.read * 2, output)
     } else {
-        (input, read, output)
+        (rates.input, rates.read, rates.output)
     };
     // https://developers.openai.com/api/docs/guides/prompt-caching
     // Chat uses the default 30-minute write rate. Completion already includes reasoning.
-    let cost = |tokens: u64, rate| tokens.checked_mul(rate).ok_or(EstimateIssue::Overflow);
     Ok(Estimate {
         input: cost(ordinary, input)?,
         cache_read: cost(cached, read)?,
         cache_write: cost(writes, input * 5 / 4)?,
         output: cost(completion, output)?,
-        long_context: long,
+        long_context: long_output.is_some(),
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::openrouter::{Preferences, ReplyLimit, Task};
+
+    const DIRECT: &str = "https://api.openai.com/v1/";
+
+    fn review(model: &str, server: Option<(&str, bool)>) -> Review {
+        let server = server.map(|(address, is_openai)| {
+            serde_json::from_value(serde_json::json!({
+                "address": address, "name": "OpenAI", "revision": 1, "is_openai": is_openai
+            }))
+            .unwrap()
+        });
+        Review::prepare_via(
+            Task::Draft,
+            Preferences {
+                model: model.into(),
+                require_zdr: false,
+            },
+            "show current load".into(),
+            server,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn output_scenario_prices_only_the_reviewed_allowance_at_each_distinct_rate() {
+        let review = review("gpt-5.4", Some((DIRECT, true)));
+        assert_eq!(
+            review.output_cost_scenario(),
+            Some((61_440_000, Some(92_160_000)))
+        );
+        let expanded = review.with_reply_limit(ReplyLimit::CHOICES[2]);
+        assert_eq!(
+            expanded.output_cost_scenario(),
+            Some((245_760_000, Some(368_640_000)))
+        );
+    }
+
+    #[test]
+    fn output_scenario_requires_an_exact_direct_openai_model_and_destination() {
+        let direct =
+            review("gpt-4.1", Some((DIRECT, true))).with_reply_limit(ReplyLimit::CHOICES[1]);
+        assert_eq!(direct.output_cost_scenario(), Some((65_536_000, None)));
+        for request in [
+            review("gpt-5.4-unknown", Some((DIRECT, true))),
+            review("gpt-5.4", Some(("https://example.org/v1/", true))),
+            review("gpt-5.4", Some((DIRECT, false))),
+            review("openai/gpt-5.4", None),
+        ] {
+            assert_eq!(request.output_cost_scenario(), None);
+        }
+    }
 
     fn json(provider: Provider, usage: &str) -> Usage {
         let body = format!(

@@ -49,7 +49,7 @@ fn serve_once(listener: TcpListener, root: &Path) -> TcpListener {
     assert!(headers.contains("authorization: bearer direct-only-key\r\n"));
     assert!(!headers.contains("router-only-key") && !headers.contains("w11term-fixture-key"));
     let request: Value = serde_json::from_slice(&body).unwrap();
-    assert_eq!(request["model"], "local-reviewer");
+    assert_eq!(request["model"], "gpt-4.1");
     assert_eq!(request["stream"], true);
     assert_eq!(request["max_completion_tokens"], 4096);
     assert_eq!(request["store"], false);

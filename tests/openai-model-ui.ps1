@@ -21,7 +21,7 @@ function Get-FixtureDigest([string]$Path) {
 function Wait-DirectDraft {
     $null = Wait-Until 'direct endpoint and model with the same draft but no prior approval' {
         (Find-Element 'Edit OpenAI connection' $button) -and
-            (Read-AnalysisField 'OpenAI model ID') -ceq 'local-reviewer' -and
+            (Read-AnalysisField 'OpenAI model ID') -ceq 'gpt-4.1' -and
             (Read-AnalysisField 'OpenAI request preview') -ceq $draft -and
             !(Find-Element 'OpenRouter model ID' $edit) -and !(Find-Element 'Require Zero Data Retention routing') -and
             !(Find-Element 'Reviewed input') -and !(Find-Element $send $button)
@@ -31,8 +31,9 @@ function Wait-DirectDraft {
 function Review-DirectDraft {
     Click 'Review OpenAI request'
     $null = Wait-Until 'review identifies the exact custom destination and model' {
-        (Find-Element "Destination $base/chat/completions") -and (Find-Element 'Model local-reviewer') -and
-            ((Get-NativeTextLabels) -like 'OpenAI compatible*') -and (Find-Element $send $button)
+        (Find-Element "Destination $base/chat/completions") -and (Find-Element 'Model gpt-4.1') -and
+            ((Get-NativeTextLabels) -like 'OpenAI compatible*') -and (Find-Element $send $button) -and
+            !((Get-NativeTextLabels) -like 'Estimated output at the reply limit*')
     }
 }
 
@@ -63,7 +64,8 @@ try {
         throw 'First use did not offer the official API base URL'
     }
     Set-Field 'OpenAI API base URL' $base
-    Set-Field 'OpenAI model ID' 'local-reviewer'
+    # The model name alone must never trigger direct OpenAI pricing.
+    Set-Field 'OpenAI model ID' 'gpt-4.1'
     $null = Wait-Until 'the direct API requires its own credential' {
         $save = Find-Element 'Save and use OpenAI' $button
         $save -and !$save.Current.IsEnabled

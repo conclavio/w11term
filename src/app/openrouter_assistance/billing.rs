@@ -22,6 +22,17 @@ pub(super) fn price(reply: &Reply) -> String {
     price_for_usage(reply.usage.as_ref())
 }
 
+pub(super) fn output_preview(review: &Review) -> Option<String> {
+    let (standard, long) = review.output_cost_scenario()?;
+    let mut amount = usd(standard);
+    if let Some(long) = long {
+        amount.push_str(&format!(" standard or {} with long context", usd(long)));
+    }
+    Some(format!(
+        "Estimated output at the reply limit · {amount} · Input billed separately"
+    ))
+}
+
 /// Revisiting a reply uses its original counts and charge, including when
 /// the active model has since changed. No counters are updated here.
 pub(super) fn usage_view(reply: &Reply) -> View {
@@ -456,6 +467,42 @@ impl PageState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_preview_prices_only_the_output_allowance_and_expires_with_approval() {
+        let server: openrouter::webui::Server = serde_json::from_value(serde_json::json!({
+            "address":"https://api.openai.com/v1/", "name":"OpenAI", "revision":1, "is_openai":true
+        }))
+        .unwrap();
+        let review = |model: &str| {
+            Review::prepare_via(
+                Task::Draft,
+                Preferences {
+                    model: model.into(),
+                    ..Default::default()
+                },
+                "show memory use".into(),
+                Some(server.clone()),
+            )
+            .unwrap()
+        };
+        let mut page = PageState::default();
+        page.review = Some(review("gpt-5.4"));
+        assert_eq!(
+            output_preview(page.review.as_ref().unwrap()).as_deref(),
+            Some(
+                "Estimated output at the reply limit · $0.06144 standard or $0.09216 with long context · Input billed separately"
+            )
+        );
+        page.change_reply_limit(openrouter::ReplyLimit::CHOICES[1]);
+        assert!(page.review.is_none());
+        let next = review("gpt-4.1").with_reply_limit(page.reply_limit);
+        assert_eq!(
+            output_preview(&next).as_deref(),
+            Some("Estimated output at the reply limit · $0.065536 · Input billed separately")
+        );
+        assert!(output_preview(&review("unlisted")).is_none());
+    }
 
     #[test]
     fn unpriced_replies_explain_the_origin_without_guessing_a_charge() {
