@@ -54,7 +54,10 @@ fn serve(listener: TcpListener, root: &Path) -> TcpListener {
         result["truncated"] = json!(false);
         result
     };
-    let original = output("original ");
+    // Return identical chunks on both reads. Only the user-selected input
+    // limit changes before retry, then refresh changes just the exit status.
+    let large = format!("{}\n", "x".repeat(127)).repeat(2400);
+    let original = output(&format!("large-result-start\n{large}original "));
     let mut running = original.clone();
     running["status"] = json!("running");
     running["exit_code"] = json!(null);
@@ -67,7 +70,8 @@ fn serve(listener: TcpListener, root: &Path) -> TcpListener {
     let status = "/lab/execute/process-1/status?wait=0&tail=100";
     for (action, path, reply) in [
         ("list", "/lab/execute", json!(commands)),
-        ("read", status, running),
+        ("read", status, running.clone()),
+        ("retry-read", status, running),
         ("refresh-same", status, original),
         ("refresh-keep", status, output("changed ")),
         ("refresh-replace", status, latest),

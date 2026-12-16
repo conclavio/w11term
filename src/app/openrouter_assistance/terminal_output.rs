@@ -47,7 +47,7 @@ pub enum Edit {
     Filter(String),
     Page(u64, usize),
     Read(u64, usize),
-    Refresh,
+    Refresh(u64),
     Keep,
     Replace,
     Text(String),
@@ -90,6 +90,8 @@ impl Preview {
 
 impl Panel {
     pub(in crate::app::openrouter_assistance) fn changed_limit(&mut self) {
+        // Retire reads and refreshes queued under the previous allowance.
+        self.browser.revision += 1;
         self.reset_staging();
     }
 
@@ -263,7 +265,7 @@ impl PageState {
             Edit::Page(revision, page) if panel.preview.is_none() => {
                 panel.browser.go_to(revision, page);
             }
-            Edit::Read(..) | Edit::Refresh => {
+            Edit::Read(..) | Edit::Refresh(_) => {
                 let Some(index) = panel.requested_index(edit) else {
                     return;
                 };
@@ -274,6 +276,7 @@ impl PageState {
                     return;
                 };
                 let refreshing = panel.preview.is_some();
+                let limit = self.input_limit;
                 let (ticket, cancel) = self.begin(
                     if refreshing {
                         "Checking for new output…"
@@ -285,7 +288,9 @@ impl PageState {
                 run(ctx, id, ticket, move |stopped| {
                     let cancel = cancel.unwrap();
                     let output = connection
-                        .output(&row, || stopped() || cancel.load(Ordering::Acquire))
+                        .output_with_limit(&row, limit, || {
+                            stopped() || cancel.load(Ordering::Acquire)
+                        })
                         .map_err(|error| {
                             if refreshing {
                                 error

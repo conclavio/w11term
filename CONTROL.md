@@ -5082,7 +5082,7 @@ The preview keeps the most recent output, identifies partial results and shows t
 
 **Input limit for this analysis** counts the output, source label and optional command together. When your draft exceeds the limit, edit it, raise the limit or choose **Fit to limit**. The fitted preview keeps the end of your edited text and marks where earlier output was omitted. **Show full output** restores the complete edited draft. Changing the limit also returns to the full draft. The command is never shortened to make room. Choose **Use as evidence** only after checking the version you want to share.
 
-The Open Terminal connection accepts up to 256 commands, 1 MiB per response, 100 output chunks and 256 KiB of decoded output. These source limits stay in place when you change the analysis budget. An incompatible or oversized response stops the import.
+The command list accepts up to 256 commands in 1 MiB. Each read or refresh accepts up to 100 chunks and 256 KiB of decoded output by default. For a larger run, choose **512 KiB** or **1024 KiB** under **Input limit for this analysis** on the command list or preview. Changing the limit makes no request. Read or refresh the output again when ready. Smaller limits still allow a 256 KiB local preview so you can use **Fit to limit**. The entire status response including JSON can be up to four times the decoded output allowance. An incompatible or oversized response stops the import.
 
 ### Ask an Open WebUI model
 

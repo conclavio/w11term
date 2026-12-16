@@ -10,6 +10,17 @@ $preview = 'Open Terminal output preview'
 $draft = 'OpenRouter request preview'
 $limit = 'Input limit for this analysis'
 
+function Test-InputLimit([string]$Expected) {
+    try {
+        $combo = Find-Element $limit ([System.Windows.Automation.ControlType]::ComboBox)
+        if (!$combo) { return $false }
+        $selection = $combo.GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection()
+        $selection.Count -eq 1 -and $selection[0].Current.Name -ceq $Expected
+    } catch {
+        if (!(Test-RetiredNativeProvider $_)) { throw }
+    }
+}
+
 function Invoke-OutputRefresh([string]$Phase) {
     $refresh = Wait-Until "an enabled refresh button for $Phase" {
         $element = Find-Element 'Refresh command output' $button
@@ -131,16 +142,37 @@ try {
     }
     Set-Field $filter 'PRVTCMD COMPLETED EXIT 0'
     $null = Wait-Until 'only the successful private command awaits explicit selection' {
-        (Find-Element $row $button) -and !(Find-Element 'Read output for command 29' $button) -and
+        (Test-InputLimit '256 KiB') -and (Find-Element $row $button) -and !(Find-Element 'Read output for command 29' $button) -and
         !(Find-Element 'Read output for command 28' $button) -and
         !(Find-Element 'Read output for command 1' $button)
     }
     [IO.File]::WriteAllText((Join-Path $State 'read'), '')
     Click $row
-    $null = Wait-Until 'the running snapshot has stdout and stderr in wire order' {
-        (Read-AnalysisField $preview) -ceq 'original sample' -and (Find-Element 'running') -and
-            (Find-Element 'private-command')
+    $null = Wait-Until 'the 300 KiB read suggests a larger limit and preserves the filtered command list' {
+        $retry = Find-Element $row $button
+        $retry -and $retry.Current.IsEnabled -and !(Find-Element $preview $edit) -and
+            (Read-AnalysisField $filter) -ceq 'PRVTCMD COMPLETED EXIT 0' -and
+            ((Get-NativeTextLabels) -like '*Choose 512 KiB or more*')
     }
+    $null = Select-NativeComboItem $limit '512 KiB' -Close
+    $retry = Wait-Until 'the same command is still waiting for an explicit read after changing limits' {
+        $item = Find-Element $row $button
+        if ($item -and $item.Current.IsEnabled -and (Test-InputLimit '512 KiB') -and !(Find-Element $preview $edit) -and
+            (Read-AnalysisField $filter) -ceq 'PRVTCMD COMPLETED EXIT 0') { $item }
+    }
+    [IO.File]::WriteAllText((Join-Path $State 'retry-read'), '')
+    Invoke-Button $retry
+    $null = Wait-Until 'the larger running snapshot retains both streams in wire order and is editable' {
+        $field = Find-Element $preview $edit
+        if (!$field -or !$field.Current.IsEnabled) { return $false }
+        $current = $field.GetCurrentPattern($value).Current
+        $text = $current.Value -replace '\r\n?', "`n"
+        !$current.IsReadOnly -and $text.StartsWith("large-result-start`n") -and $text.EndsWith("`noriginal sample") -and
+            $text.Length -eq (300KB + "large-result-start`noriginal sample".Length) -and
+            (Find-Element 'running') -and (Find-Element 'private-command') -and
+            ((Get-NativeTextLabels) -like '* of 524288 bytes*')
+    }
+    $null = Wait-CheckBox 'Include the command' Off
     Set-Field $preview 'edited evidence'
     Invoke-OutputRefresh 'refresh-same'
     $null = Wait-Until 'completion updates the exit status without replacing edits' {
@@ -203,20 +235,14 @@ try {
             $text
         }
     }
-    $null = Wait-Until 'the new analysis retains the chosen input limit' {
-        $combo = Find-Element $limit ([System.Windows.Automation.ControlType]::ComboBox)
-        if ($combo) {
-            $selection = $combo.GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection()
-            $selection.Count -eq 1 -and $selection[0].Current.Name -ceq '16 KiB'
-        }
-    }
+    $null = Wait-Until 'the new analysis retains the chosen input limit' { Test-InputLimit '16 KiB' }
     $staged = $capture -replace "`r`n?", "`n"
     $prefix = "$header${dot}earlier output omitted to fit`nOutput`n"
     if (!$staged.StartsWith($prefix) -or [Text.Encoding]::UTF8.GetByteCount($staged) -gt 16384 -or
         $staged.Length -lt 15000 -or !$normalized.EndsWith($staged.Substring($prefix.Length))) {
         throw 'The draft must contain the labeled tail of the edited output within the selected limit'
     }
-    foreach ($omitted in 'original sample','edited evidence','changed sample','latest sample','full-only-prefix',
+    foreach ($omitted in 'large-result-start','original sample','edited evidence','changed sample','latest sample','full-only-prefix',
              'private-command','process-1','/private/log-file','fixture-check','PRVTCMD',
              'router-only-key','terminal-only-key','session-123','127.0.0.1','/lab/') {
         if ($capture.Contains($omitted)) { throw 'Unselected command, metadata or unedited output leaked into the draft' }

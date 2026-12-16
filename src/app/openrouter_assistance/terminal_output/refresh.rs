@@ -16,7 +16,11 @@ impl Panel {
             }
             // The command can fall out of a "running" filter after a status
             // change. Stay pinned to its original row until Back.
-            (Some(current), Edit::Refresh) if self.latest.is_none() => Some(current.index),
+            (Some(current), Edit::Refresh(revision))
+                if self.latest.is_none() && self.browser.revision == revision =>
+            {
+                Some(current.index)
+            }
             _ => None,
         }
     }
@@ -94,13 +98,43 @@ mod tests {
     }
 
     #[test]
+    fn changing_the_allowance_retires_reads_and_refreshes_without_losing_the_run() {
+        let mut panel = Panel::default();
+        panel
+            .browser
+            .refresh(std::iter::once(("uptime", "running", None)));
+        let queued = Edit::Read(panel.browser.revision, 0);
+        panel.changed_limit();
+        assert_eq!(panel.requested_index(queued), None);
+        assert_eq!(
+            panel.requested_index(Edit::Read(panel.browser.revision, 0)),
+            Some(0)
+        );
+        panel.received(snapshot("sample", None));
+        let queued = Edit::Refresh(panel.browser.revision);
+        panel.changed_limit();
+        assert_eq!(panel.requested_index(queued), None);
+        assert_eq!(
+            panel.requested_index(Edit::Refresh(panel.browser.revision)),
+            Some(7)
+        );
+    }
+
+    #[test]
     fn output_refresh_stays_on_the_selected_run_even_when_the_filter_no_longer_matches() {
         let mut panel = Panel::default();
-        assert!(panel.requested_index(Edit::Refresh).is_none());
+        assert!(
+            panel
+                .requested_index(Edit::Refresh(panel.browser.revision))
+                .is_none()
+        );
         panel.received(snapshot("part one", None));
         panel.preview.as_mut().unwrap().include_command = true;
         assert!(panel.browser.visible().is_empty());
-        assert_eq!(panel.requested_index(Edit::Refresh), Some(7));
+        assert_eq!(
+            panel.requested_index(Edit::Refresh(panel.browser.revision)),
+            Some(7)
+        );
         assert_eq!(
             panel.requested_index(Edit::Read(panel.browser.revision, 0)),
             None
@@ -139,7 +173,10 @@ mod tests {
         panel.preview.as_mut().unwrap().text = "masked".into();
         panel.received(snapshot("secret and more", Some(7)));
         let ticket = panel.ticket.clone();
-        assert_eq!(panel.requested_index(Edit::Refresh), None);
+        assert_eq!(
+            panel.requested_index(Edit::Refresh(panel.browser.revision)),
+            None
+        );
         for stale in [
             Edit::Back,
             Edit::Use(panel.staging.clone()),

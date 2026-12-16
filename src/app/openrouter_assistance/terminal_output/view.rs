@@ -28,9 +28,10 @@ impl Panel {
         } else if self.preview.is_some() {
             let label = "Refresh command output";
             let ticket = self.ticket.clone();
+            let revision = self.browser.revision;
             title_tools::button(label)
                 .is_enabled(idle)
-                .on_click(ctx.callback(move |_| event(id, ticket.clone(), Edit::Refresh)))
+                .on_click(ctx.callback(move |_| event(id, ticket.clone(), Edit::Refresh(revision))))
                 .content(FontIcon::new().glyph("\u{e72c}"))
                 .tooltip_with(title_tools::below(label))
         } else {
@@ -265,6 +266,10 @@ impl Panel {
                 "No commands found. Check the server and session ID. Only runs without an Open WebUI user ID are visible here.",
             ));
         } else {
+            header.push(KeyedView::new(
+                "import-limit",
+                page.input_limit_control(id, ctx, idle),
+            ));
             header.push(self.browser_controls(id, idle, ctx));
             let revision = self.browser.revision;
             if self.browser.visible().is_empty() {

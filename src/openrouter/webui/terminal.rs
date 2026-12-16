@@ -1,18 +1,24 @@
 //! Read existing Open Terminal runs. The URL, session and optional key belong
 //! only to this connection, independent of chat history and model providers.
 use super::{connection, valid_id};
-use crate::https;
+use crate::{https, openrouter::InputLimit};
 use anyhow::{Result, anyhow, bail, ensure};
 use serde::Deserialize;
 use std::{collections::HashSet, sync::Arc};
 use url::Url;
 use zeroize::Zeroizing;
 
-const MAX_RESPONSE: usize = 1024 * 1024;
+const LIST_RESPONSE: usize = 1024 * 1024;
 const MAX_PROCESSES: usize = 256;
 const MAX_COMMAND: usize = 16 * 1024;
-const MAX_OUTPUT: usize = 256 * 1024;
 const TAIL: usize = 100;
+
+// Keep the original capture allowance for a small follow-up so that the
+// user can still select the tail locally. Only an explicit larger budget
+// increases the download allowance. Lists have a separate, fixed cap.
+fn output_bytes(limit: InputLimit) -> usize {
+    limit.bytes().max(crate::openrouter::MAX_INPUT)
+}
 
 pub struct Connection {
     base: Url,
@@ -106,13 +112,26 @@ impl Connection {
     }
 
     pub fn list(&self, cancelled: impl Fn() -> bool) -> Result<Vec<Process>> {
-        let data = self.get(&self.base.join("execute")?, cancelled)?;
+        let data = self.get(&self.base.join("execute")?, LIST_RESPONSE, cancelled)?;
         self.parse_list(&data)
     }
 
     pub fn output(&self, process: &Process, cancelled: impl Fn() -> bool) -> Result<Output> {
-        let data = self.get(&self.status_url(process)?, cancelled)?;
-        parse_output(process, &data)
+        self.output_with_limit(process, InputLimit::default(), cancelled)
+    }
+
+    pub fn output_with_limit(
+        &self,
+        process: &Process,
+        limit: InputLimit,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<Output> {
+        let data = self.get(
+            &self.status_url(process)?,
+            4 * output_bytes(limit),
+            cancelled,
+        )?;
+        parse_output(process, &data, limit)
     }
 
     fn status_url(&self, process: &Process) -> Result<Url> {
@@ -125,7 +144,7 @@ impl Connection {
             .join(&format!("execute/{}/status?wait=0&tail={TAIL}", process.id))?)
     }
 
-    fn get(&self, url: &Url, cancelled: impl Fn() -> bool) -> Result<Vec<u8>> {
+    fn get(&self, url: &Url, max_bytes: usize, cancelled: impl Fn() -> bool) -> Result<Vec<u8>> {
         ensure!(!cancelled(), "Open Terminal request cancelled");
         let (status, data) = https::request(
             url,
@@ -133,7 +152,7 @@ impl Connection {
                 headers: &self.headers,
                 body: None,
             },
-            MAX_RESPONSE,
+            max_bytes,
             &cancelled,
         )?;
         ensure!(!cancelled(), "Open Terminal request cancelled");
@@ -188,7 +207,7 @@ fn validate_status(status: &str) -> Result<()> {
     Ok(())
 }
 
-fn parse_output(process: &Process, data: &[u8]) -> Result<Output> {
+fn parse_output(process: &Process, data: &[u8], limit: InputLimit) -> Result<Output> {
     let status: Status = serde_json::from_slice(data)
         .map_err(|_| anyhow!("Expected an Open Terminal process status with output chunks"))?;
     ensure!(
@@ -201,16 +220,26 @@ fn parse_output(process: &Process, data: &[u8]) -> Result<Output> {
         count <= TAIL && status.next_offset >= count as u64,
         "Invalid Open Terminal output range"
     );
-    let mut text = String::new();
-    for chunk in status.output {
+    let mut bytes = 0;
+    for chunk in &status.output {
         ensure!(
             matches!(chunk.kind.as_str(), "stdout" | "stderr" | "output"),
             "Unsupported Open Terminal output type"
         );
-        ensure!(
-            text.len() + chunk.data.len() <= MAX_OUTPUT,
-            "Open Terminal output exceeds 256 KiB"
-        );
+        bytes += chunk.data.len();
+    }
+    let max = output_bytes(limit);
+    if bytes > max {
+        if let Some(minimum) = InputLimit::CHOICES.iter().find(|l| l.bytes() >= bytes) {
+            bail!(
+                "Open Terminal returned {bytes} bytes. Choose {} or more and read the output again.",
+                minimum.label()
+            );
+        }
+        bail!("Open Terminal returned {bytes} bytes, above the 1024 KiB maximum.");
+    }
+    let mut text = String::with_capacity(bytes);
+    for chunk in status.output {
         // Chunks are stream fragments. The line boundaries are in data.
         text.push_str(&chunk.data);
     }
@@ -303,8 +332,13 @@ mod tests {
             "output":[{"type":"stdout","data":"up "},{"type":"stderr","data":"一"},{"type":"output","data":" day\n"}],
             "next_offset":3,"truncated":false
         });
-        let read =
-            |value: &serde_json::Value| parse_output(&p, &serde_json::to_vec(value).unwrap());
+        let read = |value: &serde_json::Value| {
+            parse_output(
+                &p,
+                &serde_json::to_vec(value).unwrap(),
+                InputLimit::default(),
+            )
+        };
         let out = read(&response).unwrap();
         assert_eq!(out.text, "up 一 day\n");
         assert_eq!(out.status, "done");
@@ -319,7 +353,7 @@ mod tests {
             ("output", json!([{"type":"unknown","data":"?"}])),
             (
                 "output",
-                json!([{"type":"stdout","data":"x".repeat(MAX_OUTPUT + 1)}]),
+                json!([{"type":"stdout","data":"x".repeat(output_bytes(InputLimit::default()) + 1)}]),
             ),
         ] {
             let mut bad = response.clone();
@@ -329,5 +363,38 @@ mod tests {
         response["output"] = json!(vec![json!({"type":"stdout","data":"x"}); TAIL + 1]);
         response["next_offset"] = json!(TAIL + 1);
         assert!(read(&response).is_err());
+    }
+
+    #[test]
+    fn larger_status_reads_are_explicit_and_count_all_decoded_stream_bytes() {
+        let p = connection().parse_list(LIST).unwrap().remove(0);
+        let sample = |bytes: usize| {
+            serde_json::to_vec(&json!({
+            "id":"process-1","command":"uptime","status":"done","next_offset":2,"truncated":false,
+            "output":[{"type":"stdout","data":"x".repeat(bytes - 3)},{"type":"stderr","data":"雪"}]
+        })).unwrap()
+        };
+        for limit in InputLimit::CHOICES {
+            let max = limit.bytes().max(256 * 1024);
+            let out = parse_output(&p, &sample(max), limit).unwrap();
+            assert_eq!(out.text.len(), max);
+            assert!(out.text.ends_with('雪'));
+            let err = parse_output(&p, &sample(max + 1), limit)
+                .err()
+                .unwrap()
+                .to_string();
+            if max == crate::openrouter::HARD_INPUT {
+                assert!(err.contains("1024 KiB maximum"));
+            } else {
+                assert!(err.contains(&format!("Choose {} KiB or more", (max / 1024) * 2)));
+            }
+        }
+        assert!(
+            parse_output(&p, &sample(700 * 1024), InputLimit::default())
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("Choose 1024 KiB or more")
+        );
     }
 }
