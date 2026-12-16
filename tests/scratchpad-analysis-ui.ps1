@@ -85,6 +85,52 @@ function Test-SavedScratchpadCommand {
     Wait-ParallelReview @($first, 'journalctl -u worker-v2') $true
     Click 'Undo replacement'
     Wait-ParallelReview @($first, 'manual draft') $true
+
+    $beforeSave = [IO.File]::ReadAllText($library)
+    Click $open
+    Click 'Save this check'
+    $null = Wait-Until 'the save review warns about plain text and shows the second check without Run' {
+        (Find-Element 'Saved commands are stored in plain text on this device. Remove secrets before saving.') -and
+        (Read-ScratchpadPreview 'scratchpad-command-to-save') -ceq 'manual draft' -and
+            !(Find-Element 'Run 2 together' $button)
+    }
+    Set-Field 'Saved command name' 'Discard this name'
+    Click 'Cancel saving command'
+    Click 'Back to check review'
+    Wait-ParallelReview @($first, 'manual draft') $true
+    if ([IO.File]::ReadAllText($library) -cne $beforeSave) { throw 'Canceling wrote to saved commands' }
+
+    Click $open
+    Set-Field $query 'System load'
+    $null = Wait-Until 'the picker is filtered before saving' {
+        (Find-Element 'Choose saved check System load' $button) -and !(Find-Element $logs $button)
+    }
+    Click 'Save this check'
+    Set-Field 'Saved command name' 'System load'
+    Click 'Save to commands'
+    $null = Wait-Until 'duplicate name leaves the check available to rename' {
+        (Find-Element 'A command named System load already exists.') -and (Find-Element 'Saved command name' $edit)
+    }
+    if ([IO.File]::ReadAllText($library) -cne $beforeSave) { throw 'Duplicate name overwrote a saved command' }
+    Set-Field 'Saved command name' 'Manual check'
+    $null = Wait-Until 'the new name clears the duplicate error' {
+        !(Find-Element 'A command named System load already exists.')
+    }
+    Click 'Save to commands'
+    $null = Wait-Until 'saving clears the filter and reloads the picker without returning to Run' {
+        (Find-Element 'Command saved. Return to the review to run it.') -and
+            (Find-Element 'Choose saved check Manual check' $button) -and (Find-Element $logs $button) -and
+            (Read-AnalysisField $query) -ceq '' -and !(Find-Element 'Run 2 together' $button)
+    }
+    $entries = [IO.File]::ReadAllText($library) | ConvertFrom-Json
+    $saved = $entries | Where-Object name -ceq 'Manual check'
+    if ($entries.Count -ne 3 -or ($entries | Where-Object name -ceq 'Service logs').text -cne 'journalctl -u worker-v2' -or
+        ($entries | Where-Object name -ceq 'System load').text -cne 'uptime' -or $saved.text -cne 'manual draft' -or
+        (($saved.PSObject.Properties.Name | Sort-Object) -join ',') -cne 'name,text') {
+        throw 'Expected the existing library plus only the name and exact command from check 2'
+    }
+    Click 'Back to check review'
+    Wait-ParallelReview @($first, 'manual draft') $true
     Click 'Remove check 2'
     $null = Wait-Until 'the original approved target still has only the top draft' {
         (Find-Element 'Run on SSH' $button) -and (Read-AnalysisField 'Scratchpad command') -ceq $first

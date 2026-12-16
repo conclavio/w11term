@@ -4912,7 +4912,9 @@ While a check runs, switch to another tab in the same window and open **Diagnost
 
 **Collect overlapping measurements.** For example, to compare CPU and process activity during the same slowdown, open **Run in scratchpad** on the first suggested check, then use the same icon on another shell block. You can also choose **Add check** and type a command. A selected block fills an empty row first. Remove any unwanted rows with the × beside each command.
 
-Use the library icon beside a check to **Choose a saved command**. Search by name or command text, then select a line to copy into that check. If the saved command changed in another window, review the updated list and choose again. **Back** keeps the draft as it was. **Undo replacement** restores the previous line until you edit the replacement. The library stays unchanged and the check still requires explicit approval.
+Use the library icon beside a check to **Choose a saved command**. Search by name or command text, then select a line to copy into that check. If the saved command changed in another window, review the updated list and choose again. **Back** keeps the draft as it was. **Undo replacement** restores the previous line until you edit the replacement.
+
+To keep a single-line check for later, open its library icon and choose **Save this check…**. Read the full command, enter a unique name, and choose **Save to commands**. Saved commands are stored in plain text on this device and can be reused across hosts. Remove any secrets first. Only the name and command line are saved. Saving leaves your review open and runs nothing.
 
 Check the destination and every command before choosing **Run 2 together** or **Run 3 together**. Until then nothing runs. A group requires distinct commands and enough space for every result. Each check runs independently on a separate SSH channel with its own shell, output and exit status. Use this for independent readings. Start times can differ slightly, and one command cannot rely on another having finished.
 

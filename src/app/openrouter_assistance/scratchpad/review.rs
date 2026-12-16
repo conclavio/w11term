@@ -107,7 +107,9 @@ impl Draft {
                                 )
                             }))
                             .content(FontIcon::new().glyph("\u{e8f1}"))
-                            .tooltip_with(title_tools::below("Choose a saved command")),
+                            .tooltip_with(title_tools::below(
+                                "Choose a saved command or save this check",
+                            )),
                         if group {
                             title_tools::button(&format!("Remove check {number}"))
                                 .grid_column(3)

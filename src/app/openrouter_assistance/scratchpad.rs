@@ -98,6 +98,7 @@ pub enum Edit {
     },
     Command(Arc<()>, usize, String),
     Saved(Arc<()>, saved::Action),
+    SaveCommand(Arc<()>, Arc<()>),
     AddCheck(Arc<()>),
     Alternative(Arc<()>, usize, Arc<str>),
     RemoveCheck(Arc<()>, usize),
@@ -355,6 +356,14 @@ impl TerminalApp {
                 let count = commands.len();
                 page.run_checks(id, ctx, bound, target, commands);
                 page.track_checks(bound.0, count);
+            } else if let Edit::SaveCommand(ticket, revision) = edit {
+                if let Some(page) = self.openrouter_page(id)
+                    && let Some(draft) = &mut page.scratchpad.draft
+                    && let Some(commands) =
+                        draft.save_command(&ticket, &revision, crate::app::saved_commands::create)
+                {
+                    self.saved_commands = commands;
+                }
             } else if let Some(page) = self.openrouter_page(id) {
                 page.edit_check_review(edit);
             }
