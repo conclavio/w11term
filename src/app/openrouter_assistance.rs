@@ -102,6 +102,7 @@ pub enum Action {
     ShowReport(TabId, u64, usize),
     InspectCitation(citations::Target),
     AttachSample(performance::SampleTarget),
+    AttachTriageMatch(performance::MatchTarget),
     AttachInterval(health_interval::Target),
     RestoreInterval(health_interval::Target),
     InspectInterval(health_interval::Citation),
@@ -1562,6 +1563,10 @@ impl TerminalApp {
             }
             Action::AttachSample(target) => {
                 self.attach_triage_sample(*target);
+                return;
+            }
+            Action::AttachTriageMatch(target) => {
+                self.attach_triage_match(target);
                 return;
             }
             Action::Suggestion(..) | Action::Find(..) | Action::Scratchpad(..) => unreachable!(),

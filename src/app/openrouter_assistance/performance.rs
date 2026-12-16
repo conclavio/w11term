@@ -2,8 +2,52 @@
 use super::*;
 use crate::app::triage::Focus;
 use w11term::triage_comparison::status_label;
+use w11term::triage_search::Hit;
 
 pub(super) mod report;
+
+pub struct MatchTarget {
+    sample: SampleTarget,
+    revision: std::sync::Weak<()>,
+    hit: Hit,
+}
+
+impl MatchTarget {
+    fn excerpt(
+        &self,
+        sample: SampleTarget,
+        revision: &std::sync::Weak<()>,
+        hit: Hit,
+        report: &TriageReport,
+    ) -> Option<String> {
+        if sample.turns == 0
+            || self.sample != sample
+            || !self.revision.ptr_eq(revision)
+            || self.hit != hit
+            || hit.sample() != sample.sample
+        {
+            return None;
+        }
+        let check = report.collection.samples.get(sample.sample)?;
+        let stream = hit.stream();
+        let output = if stream == "stderr" {
+            &check.stderr
+        } else {
+            &check.stdout
+        };
+        let mut text = format!(
+            "Linux performance sample · {} · {}\nSingle matching line · An ellipsis can indicate omitted text\n\n{} {stream} excerpt\n",
+            check.id,
+            status_label(check.status),
+            check.id
+        );
+        if output.at_byte_limit {
+            text.push_str("[Capture byte limit reached]\n");
+        }
+        let _ = writeln!(text, "{}: {}", hit.line(), hit.excerpt(report));
+        (text.len() <= sample.limit).then_some(text)
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct SampleTarget {
@@ -134,9 +178,12 @@ impl TerminalApp {
         ))
     }
 
-    pub(in crate::app) fn triage_sample_actions(&self, ctx: &ViewContext<Self>) -> View {
+    pub(in crate::app) fn triage_sample_actions(
+        &self,
+        ctx: &ViewContext<Self>,
+    ) -> (View, Option<View>) {
         let Some((target, report)) = self.selected_triage_sample() else {
-            return View::empty();
+            return (View::empty(), None);
         };
         let recheck = if self
             .suggestion_source(target.source)
@@ -170,10 +217,30 @@ impl TerminalApp {
         } else {
             View::empty()
         };
-        StackPanel::new()
+        let sample = StackPanel::new()
             .grid_column(1)
             .orientation(Orientation::Horizontal)
-            .children((recheck, attach))
+            .children((recheck, attach));
+        let quote =
+            self.triage
+                .search_match()
+                .filter(|_| target.turns > 0)
+                .map(|(revision, hit)| {
+                    let label = "Attach search excerpt to follow-up";
+                    title_tools::button(label)
+                        .on_click(ctx.callback(move |_| {
+                            message(Action::AttachTriageMatch(MatchTarget {
+                                sample: target,
+                                revision: revision.clone(),
+                                hit,
+                            }))
+                        }))
+                        .content(FontIcon::new().glyph("\u{e723}"))
+                        .tooltip_with(title_tools::below(
+                            "Attach just the displayed excerpt to your follow-up",
+                        ))
+                });
+        (sample, quote)
     }
 
     pub(super) fn triage_recheck(
@@ -197,6 +264,20 @@ impl TerminalApp {
             return;
         };
         if let Some(page) = self.openrouter_page(target.tab) {
+            page.stage_excerpt(Attachment::TriageSample { triage_sample });
+        }
+    }
+
+    pub(super) fn attach_triage_match(&mut self, target: &MatchTarget) {
+        let Some((sample, report)) = self.selected_triage_sample() else {
+            return;
+        };
+        let Some((revision, hit)) = self.triage.search_match() else {
+            return;
+        };
+        if let Some(triage_sample) = target.excerpt(sample, &revision, hit, report)
+            && let Some(page) = self.openrouter_page(sample.tab)
+        {
             page.stage_excerpt(Attachment::TriageSample { triage_sample });
         }
     }
@@ -343,6 +424,65 @@ fn append_lines(text: &mut String, rows: &[String], focused: usize, mut budget: 
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+
+    #[test]
+    fn match_uses_only_the_displayed_row_and_requires_the_same_query_and_conversation() {
+        let report = report();
+        let mut hits = w11term::triage_search::search(&report, "second").unwrap();
+        let hit = hits.next().unwrap();
+        let sample = SampleTarget {
+            tab: 7,
+            sequence: 2,
+            turns: 1,
+            limit: 16384,
+            sample: 0,
+            line: None,
+            source: None,
+        };
+        let revision = Arc::new(());
+        let target = MatchTarget {
+            sample,
+            revision: Arc::downgrade(&revision),
+            hit,
+        };
+        let text = target
+            .excerpt(sample, &target.revision, hit, &report)
+            .unwrap();
+        assert!(text.contains("uptime stderr excerpt\n2: second"));
+        for hidden in ["first\n", "unrelated", "private", "stdout"] {
+            assert!(!text.contains(hidden));
+        }
+        let other = Arc::new(());
+        assert!(
+            target
+                .excerpt(sample, &Arc::downgrade(&other), hit, &report)
+                .is_none()
+        );
+        assert!(
+            target
+                .excerpt(sample, &target.revision, hits.next().unwrap(), &report)
+                .is_none()
+        );
+        for stale in [
+            SampleTarget { turns: 0, ..sample },
+            SampleTarget { turns: 2, ..sample },
+            SampleTarget {
+                sequence: 3,
+                ..sample
+            },
+            SampleTarget { tab: 8, ..sample },
+            SampleTarget {
+                limit: 65536,
+                ..sample
+            },
+        ] {
+            assert!(
+                target
+                    .excerpt(stale, &target.revision, hit, &report)
+                    .is_none()
+            );
+        }
+    }
 
     pub(in crate::app::openrouter_assistance) fn report() -> Arc<TriageReport> {
         let ids = [

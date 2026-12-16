@@ -134,6 +134,30 @@ try {
         $field -and $field.GetCurrentPattern($value).Current.Value -ceq 'What changed?' -and (Find-Element $attach $button)
     }
     Click 'Review follow-up'
+    $null = Wait-Until 'follow-up ready before adding the match' { Find-Element 'Send reviewed request' $button }
+    Click 'Find in triage report'
+    Set-Field $search 'WORKER-159'
+    $quote = 'Attach search excerpt to follow-up'
+    Click $quote
+    $null = Wait-Until 'only the selected excerpt is staged and prior approval is cleared' {
+        $text = Get-Draft
+        $question = Find-Element 'Ask a follow-up' $edit
+        $text -and $text.Contains('pidstat stdout excerpt') -and $text.Contains('161: 09:00:01') -and
+            $text.Contains('worker-159') -and !$text.Contains('worker-158') -and !$text.Contains('WORKER-159') -and
+            !$text.Contains('missing counter') -and !(Find-Element 'Send reviewed request' $button) -and
+            !(Find-Element $quote $button) -and $question -and
+            $question.GetCurrentPattern($value).Current.Value -ceq 'What changed?'
+    }
+    Set-Field $search 'missing counter'
+    $null = Wait-Until 'a later search cannot change the staged evidence' {
+        (Find-Element "1 of 1${dot}vmstat${dot}stderr line 1") -and (Get-Draft).Contains('worker-159')
+    }
+    Click 'Remove triage sample'
+    $null = Wait-Until 'removing the excerpt restores both attachment actions' {
+        (Find-Element $quote $button) -and (Find-Element $attach $button)
+    }
+    Click 'Close triage search'
+    Click 'Review follow-up'
     $null = Wait-Until 'follow-up without an attachment ready' { Find-Element 'Send reviewed request' $button }
     Select-NativeComboItem $selector ('vmstat' + $dot + 'OK') -Close
     Click $attach

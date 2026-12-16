@@ -78,6 +78,7 @@ impl Search {
     pub(super) fn fields(
         &self,
         report: &TriageReport,
+        attach: Option<View>,
         fields: &mut Vec<KeyedView>,
         ctx: &ViewContext<TerminalApp>,
     ) {
@@ -120,16 +121,27 @@ impl Search {
         ));
         if let Some(&hit) = self.hits.get(self.current) {
             let sample = &report.collection.samples[hit.sample()];
-            fields.push(detail(
+            fields.push(KeyedView::new(
                 "find-position",
-                format!(
-                    "{} of {} · {} · {} line {}",
-                    self.current + 1,
-                    self.hits.len(),
-                    sample.id,
-                    hit.stream(),
-                    hit.line()
-                ),
+                Grid::new()
+                    .columns([GridLength::STAR, GridLength::Auto])
+                    .column_spacing(4.0)
+                    .children((
+                        TextBlock::new()
+                            .vertical_alignment(VerticalAlignment::Center)
+                            .text_wrapping(TextWrapping::Wrap)
+                            .text(format!(
+                                "{} of {} · {} · {} line {}",
+                                self.current + 1,
+                                self.hits.len(),
+                                sample.id,
+                                hit.stream(),
+                                hit.line()
+                            )),
+                        StackPanel::new()
+                            .grid_column(1)
+                            .children((attach.unwrap_or_else(View::empty),)),
+                    )),
             ));
             fields.push(KeyedView::new(
                 "find-excerpt",
@@ -165,6 +177,15 @@ pub(super) fn button(owner: Weak<TriageReport>, ctx: &ViewContext<TerminalApp>) 
 }
 
 impl Panel {
+    pub(in crate::app) fn search_match(&self) -> Option<(Weak<()>, Hit)> {
+        let (_, sample, None) = self.report_selection()? else {
+            return None;
+        };
+        let state = self.search.as_ref()?;
+        let hit = *state.hits.get(state.current)?;
+        (sample == hit.sample()).then(|| (Arc::downgrade(&state.revision), hit))
+    }
+
     pub(super) fn find_event(&mut self, event: Event, ctx: &ComponentContext<TerminalApp>) {
         let Some((report, _, None | Some(Focus::Finding(_)))) = self.report_selection() else {
             return;

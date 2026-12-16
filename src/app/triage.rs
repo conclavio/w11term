@@ -301,14 +301,14 @@ impl Panel {
         &self,
         active: Option<Connection>,
         export_idle: bool,
-        attach: View,
+        attachments: (View, Option<View>),
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         let idle = self.pending.is_none();
         if let Some((report, index, Some(focus))) = self.report_selection()
             && !matches!(focus, Focus::Finding(_))
         {
-            return source::view(report, index, focus, attach, ctx);
+            return source::view(report, index, focus, attachments.0, ctx);
         }
         let send = |action: fn() -> Action| ctx.callback(move |_| message(action()));
         let button = |label: &str, enabled, action: fn() -> Action| {
@@ -514,7 +514,7 @@ impl Panel {
                             }),
                         )),
                 ));
-                self.report_view(report, active, attach, &mut fields, ctx);
+                self.report_view(report, active, attachments, &mut fields, ctx);
             }
             (None, Some(Content::Batch(batch)), None) => {
                 fields.extend(batch::fields(batch, idle, ctx));
@@ -564,7 +564,7 @@ impl Panel {
         &self,
         report: &TriageReport,
         active: Option<Connection>,
-        attach: View,
+        attachments: (View, Option<View>),
         fields: &mut Vec<KeyedView>,
         ctx: &ViewContext<TerminalApp>,
     ) {
@@ -630,7 +630,7 @@ impl Panel {
                                 message(Action::Sample(index))
                             })
                         })),
-                    attach,
+                    attachments.0,
                     StackPanel::new().grid_column(2).children((
                         match (self.search.is_none(), self.report_source()) {
                             (true, Some(owner)) => find::button(Arc::downgrade(owner), ctx),
@@ -640,7 +640,7 @@ impl Panel {
                 )),
         ));
         if let Some(search) = &self.search {
-            search.fields(report, fields, ctx);
+            search.fields(report, attachments.1, fields, ctx);
         }
         let Some((probe, sample)) = report
             .target
