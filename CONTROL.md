@@ -4654,6 +4654,17 @@ Long samples have previous and next arrows above each stream. Each page displays
 
 The collector uses a sibling SSH channel with a 60-second client deadline and a 50-second remote collection deadline. It runs the ten checklist probes in parallel with Bash and GNU coreutils in a private temporary directory. The report keeps the verified endpoint, commands, timing, output, and individual outcomes such as missing utilities or denied kernel logs. It marks streams that reached their byte limit and keeps the original bytes in base64 when they contain invalid UTF-8. Saved JSON can be larger than the captured bytes. Use a matching or newer build to reopen large reports and comparisons. [Linux Performance Analysis in 60,000 Milliseconds](https://www.brendangregg.com/Articles/Netflix_Linux_Perf_Analysis_60s.pdf)
 
+#### Search a saved Linux performance report
+
+Use `search-linux-triage` to search the captured output of all ten checks on Windows, with the GUI closed and no SSH connection. The search treats the query as literal text, ignores case and uses the original timestamps. Supply one nonblank line of up to 256 UTF-8 bytes. Each matching line appears once, in check order with standard output before standard error.
+
+```powershell
+$found = & $ctl search-linux-triage .\linux-triage.json --query 'permission denied' | ConvertFrom-Json
+$found.rows | Format-Table id, stream, line, excerpt, at_byte_limit
+```
+
+The JSON object contains `version`, `total`, `offset`, `limit` and `rows`. Use `--offset` to skip matching lines and `--limit` to request 1–500 rows at a time. The defaults are 0 and 50. An empty page succeeds. Line numbers start at 1 in each stream. Long lines show an excerpt around the first match. An ellipsis marks omitted text. Check `at_byte_limit` before assuming the whole stream was captured. Excerpts can contain private data.
+
 ### Collect Linux triage across SSH panes
 
 In an SSH group, check two to four connected hosts shown by the current roster filter and choose **Roster actions → Collect Linux triage…**. Review the endpoints and host keys in roster order, select an existing parent, and enter a name for the new batch folder. **Run triage** rechecks the reviewed hosts before opening separate SSH channels. You can switch back to a shell while the collection runs. Choose **Open saved batch** when it finishes to see reports and failures in Diagnostics.

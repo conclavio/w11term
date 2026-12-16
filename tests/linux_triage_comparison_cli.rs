@@ -79,6 +79,131 @@ fn cli(directory: &Path) -> Command {
     command
 }
 
+#[test]
+fn offline_search_pages_matching_lines_across_samples_and_streams() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let mut report = fixture(false);
+    let samples = &mut report["collection"]["samples"];
+    let mut output = String::from("unrelated private text\n");
+    for index in 1..=52 {
+        output.push_str(&format!("row {index} [WARN] [warn]\r\n"));
+    }
+    samples[0]["stdout"]["text"] = json!(output);
+    samples[1]["stderr"]["text"] = json!("private line\n[Warn] denied");
+    samples[1]["stderr"]["at_byte_limit"] = json!(true);
+    samples[9]["stdout"]["text"] = json!("\n\n[warn] \u{1b}[31mfinal");
+    fs::write(
+        path.join("my report.json"),
+        serde_json::to_vec(&report).unwrap(),
+    )
+    .unwrap();
+    let search = |query: &str, options: &[&str]| -> Value {
+        let output = cli(path)
+            .args(["search-linux-triage", "my report.json", "--query", query])
+            .args(options)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success() && output.stderr.is_empty(),
+            "{output:?}"
+        );
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+    let first = search("[warn]", &[]);
+    assert_eq!(first["total"], 54);
+    assert_eq!(first["offset"], 0);
+    assert_eq!(first["limit"], 50);
+    assert_eq!(first["rows"].as_array().unwrap().len(), 50);
+    assert_eq!(first["rows"][49]["line"], 51);
+    let page = search("[warn]", &["--limit", "2", "--offset", "51"]);
+    assert_eq!(
+        page,
+        json!({
+            "version": 1, "total": 54, "offset": 51, "limit": 2,
+            "rows": [
+                {"id": "uptime", "stream": "stdout", "line": 53,
+                 "excerpt": "row 52 [WARN] [warn]", "at_byte_limit": false},
+                {"id": "dmesg", "stream": "stderr", "line": 2,
+                 "excerpt": "[Warn] denied", "at_byte_limit": true},
+            ]
+        })
+    );
+    let tail = search("[warn]", &["--offset", "53"]);
+    let row = &tail["rows"][0];
+    assert_eq!(row["id"], "top");
+    assert_eq!(row["line"], 3);
+    let excerpt = row["excerpt"].as_str().unwrap();
+    assert!(excerpt.contains("final") && !excerpt.contains('\u{1b}'));
+    let beyond = search(
+        "[warn]",
+        &["--offset", &usize::MAX.to_string(), "--limit", "500"],
+    );
+    assert_eq!(beyond["total"], 54);
+    assert_eq!(beyond["rows"], json!([]));
+    for needle in [
+        "lab.example",
+        "fixture-key",
+        "Stale saved finding",
+        "Same sample setup",
+    ] {
+        let empty = search(needle, &[]);
+        assert_eq!(empty["rows"], json!([]));
+        assert_eq!(empty["total"], 0);
+        assert!(!empty.to_string().contains(needle));
+    }
+}
+
+#[test]
+fn offline_search_has_help_and_returns_json_errors_for_bad_options_or_reports() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    fs::write(
+        path.join("report"),
+        serde_json::to_vec(&fixture(false)).unwrap(),
+    )
+    .unwrap();
+    fs::write(path.join("broken"), b"{}").unwrap();
+    let run = |args: &[&str]| {
+        cli(path)
+            .arg("search-linux-triage")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let help = run(&["--help"]);
+    assert!(help.status.success());
+    assert!(
+        String::from_utf8(help.stdout)
+            .unwrap()
+            .contains("REPORT --query TEXT")
+    );
+    let long = "x".repeat(257);
+    for args in [
+        &["--query", "needle"][..],
+        &["report"],
+        &["report", "--query"],
+        &["report", "--query", ""],
+        &["report", "--query", &long],
+        &["report", "--query", "a\nb"],
+        &["report", "--query", "x", "--query", "y"],
+        &["report", "--query", "x", "--limit", "0"],
+        &["report", "--query", "x", "--limit", "501"],
+        &["report", "--query", "x", "--offset", "-1"],
+        &["report", "--query", "x", "--offset", "1", "--offset", "2"],
+        &["report", "--query", "x", "--pid", "1"],
+        &["missing", "--query", "x"],
+        &["broken", "--query", "x"],
+    ] {
+        let output = run(args);
+        assert_eq!(output.status.code(), Some(1), "{args:?} {output:?}");
+        assert!(output.stdout.is_empty());
+        let error: Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert_eq!(error["ok"], false);
+        assert!(!error["error"].as_str().unwrap().is_empty());
+    }
+}
+
 fn save_budget_settings(directory: &Path, options: &[&str]) -> Output {
     cli(directory)
         .arg("save-linux-triage-budget-settings")

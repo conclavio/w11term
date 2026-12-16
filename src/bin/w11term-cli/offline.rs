@@ -320,6 +320,7 @@ pub(super) fn run(args: &[String]) -> Option<ExitCode> {
             syscall_capture::VERIFY_REPORT_HELP,
             syscall_capture::verify_report,
         ),
+        triage::SEARCH_VERB => (triage::SEARCH_HELP, triage::search_file),
         triage::COMPARE_VERB => (triage::COMPARE_HELP, triage::compare_files),
         triage::COMPARE_BATCHES_VERB => (triage::COMPARE_BATCHES_HELP, triage::compare_batches),
         triage::SAVE_SETTINGS_VERB => (triage::SAVE_SETTINGS_HELP, triage::save_settings),
