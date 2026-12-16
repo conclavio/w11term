@@ -6,10 +6,15 @@ param(
     # The single-tab scenario also runs on an isolated Windows desktop. The
     # multi-window scenarios below it check the interactive foreground HWND.
     [switch]$SingleTabOnly,
+    # Exercise the foreground-window handoffs without replaying the layout editor tests.
+    [switch]$MultiWindowOnly,
     [ValidateSet('Tabs', 'Split', 'Replace', 'Create', 'Startup', 'Local', 'Command', 'Group', 'Set', 'Arrange', 'GroupLayout')]
     [string]$ComposeOnly
 )
 $ErrorActionPreference = 'Stop'
+if ($MultiWindowOnly -and ($SingleTabOnly -or $ComposeOnly)) {
+    throw 'Choose one workspace smoke scenario'
+}
 . (Join-Path $PSScriptRoot 'support/native-ui.ps1')
 . (Join-Path $PSScriptRoot 'support/organize-panes.ps1')
 . (Join-Path $PSScriptRoot 'support/compose-workspace.ps1')
@@ -66,11 +71,22 @@ function Assert-FailedLaunch([string]$Name, [string]$Expected, [string]$Mode = '
     } finally { Stop-WorkspaceGui $child }
 }
 
-function Open-WorkspacePicker {
+function Open-WorkspacePicker([switch]$AfterWindowSwitch) {
     # A native flyout can dismiss when activation moves between the fixture's
     # windows. Address the Workspaces action to the intended HWND each time.
     Press-Key 0x77 # F8 in this fixture
-    Wait-Until 'workspace search box' { Find-Element 'Find workspace' }
+    $retry = [Diagnostics.Stopwatch]::StartNew()
+    Wait-Until "workspace search box in process $($app.Id)" {
+        $field = Find-Element 'Find workspace' ([System.Windows.Automation.ControlType]::Edit)
+        if ($field) { return $field }
+        # A newly launched or reactivated window can still be completing the
+        # previous switch. Show reuses the Workspaces page. Never repeat a
+        # workspace selection or a launch, and keep single-window F8 coverage.
+        if ($AfterWindowSwitch -and $retry.ElapsedMilliseconds -ge 1000) {
+            Press-Key 0x77
+            $retry.Restart()
+        }
+    }
 }
 
 function New-FourTabCatalog {
@@ -510,23 +526,25 @@ try {
     if ($ComposeOnly -eq 'Set') { Test-WorkspaceRecipientTabs; return }
     if ($ComposeOnly -eq 'Arrange') { Test-WorkspacePaneArrangement; return }
     if ($ComposeOnly -eq 'GroupLayout') { Test-WorkspaceGroupLayout; return }
-    Assert-FailedLaunch 'absent-workspace' 'Unknown workspace absent-workspace'
-    Assert-FailedLaunch 'missing-profile' 'Unknown workspace profile absent-profile'
-    Test-OpenOneTab
-    Test-OrganizeWorkspaceTabs
-    Test-OrganizeWorkspacePanes
-    Test-ComposeWorkspace
-    Test-SplitWorkspace
-    Test-ReplaceWorkspacePane
-    Test-CreateWorkspace
-    Test-WorkspaceStartupEdit
-    Test-WorkspaceLocalDirectory
-    Test-WorkspaceSavedStartup
-    Test-WorkspaceGroupTabs
-    Test-WorkspaceRecipientTabs
-    Test-WorkspacePaneArrangement
-    Test-WorkspaceGroupLayout
-    if ($SingleTabOnly) { return }
+    if (!$MultiWindowOnly) {
+        Assert-FailedLaunch 'absent-workspace' 'Unknown workspace absent-workspace'
+        Assert-FailedLaunch 'missing-profile' 'Unknown workspace profile absent-profile'
+        Test-OpenOneTab
+        Test-OrganizeWorkspaceTabs
+        Test-OrganizeWorkspacePanes
+        Test-ComposeWorkspace
+        Test-SplitWorkspace
+        Test-ReplaceWorkspacePane
+        Test-CreateWorkspace
+        Test-WorkspaceStartupEdit
+        Test-WorkspaceLocalDirectory
+        Test-WorkspaceSavedStartup
+        Test-WorkspaceGroupTabs
+        Test-WorkspaceRecipientTabs
+        Test-WorkspacePaneArrangement
+        Test-WorkspaceGroupLayout
+        if ($SingleTabOnly) { return }
+    }
     $terminal = Start-WorkspaceGui @('--workspace', 'two-tabs') 'startup.err'
     $manifest = Get-ControlManifestPath $terminal.Id
     $deadline = [DateTime]::UtcNow.AddSeconds(20)
@@ -620,7 +638,7 @@ try {
     $app = $picker
     $window = Wait-InputWindow
     foreach ($attempt in 1..2) {
-        $search = Open-WorkspacePicker
+        $search = Open-WorkspacePicker -AfterWindowSwitch
         if ($attempt -eq 1) {
             $search.GetCurrentPattern($valuePattern).SetValue('^build !^missing')
             $null = Wait-Until 'the Workspaces filter excludes the layout with the missing profile' {
@@ -681,7 +699,7 @@ try {
     $app = $duplicate
     $window = Wait-InputWindow
     Assert-FailedLaunch 'two-tabs' 'Multiple windows have this workspace open' '--switch-workspace'
-    $null = Open-WorkspacePicker
+    $null = Open-WorkspacePicker -AfterWindowSwitch
     Invoke-Button (Wait-Until 'same workspace from inside its second window' { Find-Element 'Switch to workspace two-tabs' })
     $null = Wait-Until 'second window kept its own sessions and closed the picker' {
         [uint32]$currentPid = 0
