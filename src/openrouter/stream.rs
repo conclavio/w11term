@@ -23,10 +23,18 @@ pub(super) struct Response {
     done: bool,
 }
 
+// An omitted field leaves the last ID in place. An explicit unusable ID
+// clears it so direct OpenAI estimates cannot use a stale rate.
+fn model_update<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<Option<Option<String>>, D::Error> {
+    super::reply_model(input).map(Some)
+}
+
 #[derive(Deserialize)]
 struct Chunk {
-    #[serde(default, deserialize_with = "super::reply_model")]
-    model: Option<String>,
+    #[serde(default, deserialize_with = "model_update")]
+    model: Option<Option<String>>,
     #[serde(default, deserialize_with = "cost::wire_usage")]
     usage: Option<cost::WireUsage>,
     #[serde(
@@ -170,8 +178,8 @@ impl Response {
             self.usage.get_or_insert_default().merge(usage);
         }
         self.nonstandard |= chunk.nonstandard;
-        if chunk.model.is_some() {
-            self.model = chunk.model;
+        if let Some(model) = chunk.model {
+            self.model = model;
         }
         Ok(())
     }
@@ -322,6 +330,52 @@ mod tests {
                 assert_eq!(answer.model.as_deref(), valid.then_some(model.as_str()));
             }
         }
+    }
+
+    #[test]
+    fn invalid_model_updates_preserve_text_and_usage_without_reusing_an_earlier_rate() {
+        let first = r#"data: {"model":"gpt-4.1","choices":[{"delta":{"content":"Hello"}}]}"#;
+        let usage = serde_json::json!({"prompt_tokens":12,"completion_tokens":5,"cost":0.001});
+        for model in [
+            serde_json::json!({"id":"gpt-4.1"}),
+            42.into(),
+            serde_json::Value::Null,
+            "".into(),
+            "bad\nid".into(),
+        ] {
+            let json = serde_json::json!({
+                "model": model, "choices": [{"message": {"content":"Hello"}}], "usage": usage
+            });
+            let update = serde_json::json!({"model":model,"choices":[],"usage":usage});
+            let stream = format!("{first}\n\n{STOP}data: {update}\n\n{DONE}");
+            for body in [json.to_string(), stream] {
+                let reply = read(body.as_bytes()).unwrap();
+                assert_eq!(reply.text, "Hello");
+                assert_eq!(reply.model, None);
+                let metered = reply.usage.unwrap();
+                assert_eq!(metered.tokens(), Some(17));
+                assert_eq!(metered.cost_usd_nanos, Some(1_000_000));
+
+                let mut direct = Response::default();
+                direct.push(body.as_bytes(), &mut |_| {}).unwrap();
+                let direct = direct.finish(Provider::OpenAI).unwrap().usage.unwrap();
+                assert_eq!(direct.tokens(), Some(17));
+                assert_eq!(direct.cost_usd_nanos, None);
+                assert_eq!(
+                    direct.estimate_issue,
+                    Some(cost::EstimateIssue::MissingModel)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn unreadable_saved_model_does_not_invalidate_the_reply_or_its_recorded_charge() {
+        let reply = read(br#"{"choices":[{"message":{"content":"Hello"}}],"usage":{"cost":0.01}}"#)
+            .unwrap();
+        let mut saved = serde_json::to_value(&reply).unwrap();
+        saved["model"] = serde_json::json!({"invalid":"value"});
+        assert!(serde_json::from_value::<Reply>(saved).unwrap() == reply);
     }
 
     #[test]

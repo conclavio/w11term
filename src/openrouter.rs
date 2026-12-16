@@ -1170,7 +1170,10 @@ impl Reply {
 // The reported name is optional metadata. Discard an unusable label without
 // losing the answer or preventing access to an older saved conversation.
 fn reply_model<'de, D: Deserializer<'de>>(input: D) -> Result<Option<String>, D::Error> {
-    Ok(Option::<String>::deserialize(input)?.filter(|label| webui::Upload::includes_model(label)))
+    let raw = Box::<RawValue>::deserialize(input)?;
+    Ok(serde_json::from_str::<String>(raw.get())
+        .ok()
+        .filter(|label| webui::Upload::includes_model(label)))
 }
 
 fn parse_reply(bytes: &[u8], provider: ledger::Provider) -> Result<Reply> {
