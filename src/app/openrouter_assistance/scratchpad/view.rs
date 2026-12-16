@@ -4,17 +4,18 @@ pub(super) struct SelectionMenu {
     id: TabId,
     version: Arc<()>,
     menu: Menu,
+    cleanup: Menu,
 }
 
 impl State {
-    fn selection_menu(&self, id: TabId, ctx: &ViewContext<TerminalApp>) -> Menu {
+    fn result_menus(&self, id: TabId, ctx: &ViewContext<TerminalApp>) -> (Menu, Menu) {
         // Reactor retires a flyout if its callback changes during a redraw.
         let mut cached = self.selection_menu.borrow_mut();
         if let Some(previous) = &*cached
             && previous.id == id
             && Arc::ptr_eq(&previous.version, &self.revision)
         {
-            return previous.menu.clone();
+            return (previous.menu.clone(), previous.cleanup.clone());
         }
         let version = self.revision.clone();
         let options = self.results.selection_options();
@@ -29,12 +30,37 @@ impl State {
                 event(id, Edit::SelectGroup(version.clone(), group))
             }),
         );
+        let version = self.revision.clone();
+        let selected = self.results.count_for(results::Scope::Selected);
+        let unselected = self.results.entries.len() - selected;
+        // Reactor sends the displayed label to the callback.
+        const SELECTED: &str = "Remove selected results…";
+        const UNSELECTED: &str = "Remove unselected results…";
+        const ALL: &str = "Clear scratchpad…";
+        let cleanup = Menu::new(
+            [
+                command_menu_item("selected", SELECTED, selected > 0),
+                command_menu_item("unselected", UNSELECTED, unselected > 0),
+                MenuItem::separator("clear"),
+                command_menu_item("all", ALL, true),
+            ],
+            ctx.callback(move |choice: String| {
+                let scope = match choice.as_str() {
+                    SELECTED if selected > 0 => results::Scope::Selected,
+                    UNSELECTED if unselected > 0 => results::Scope::Unselected,
+                    ALL => results::Scope::All,
+                    _ => return Message::ControlIdle,
+                };
+                event(id, Edit::ReviewRemoval(version.clone(), scope))
+            }),
+        );
         *cached = Some(SelectionMenu {
             id,
             version: self.revision.clone(),
             menu: menu.clone(),
+            cleanup: cleanup.clone(),
         });
-        menu
+        (menu, cleanup)
     }
 
     // Pin the review below the scrolling response. Run and Cancel never
@@ -204,8 +230,8 @@ impl PageState {
         if count == 0 {
             return;
         }
-        let version = pad.revision.clone();
-        let find_all = version.clone();
+        let find_all = pad.revision.clone();
+        let (selection, cleanup) = pad.result_menus(id, ctx);
         let mut parts = vec![KeyedView::new(
             "header",
             Grid::new()
@@ -239,7 +265,7 @@ impl PageState {
                                     "Select finished, failed or recent readings, or clear the selection",
                                 ),
                             ))
-                            .menu(pad.selection_menu(id, ctx))
+                            .menu(selection)
                     } else {
                         View::empty()
                     },
@@ -255,15 +281,47 @@ impl PageState {
                     } else {
                         View::empty()
                     },
-                    Button::new()
+                    title_tools::button("Clean up scratchpad")
                         .grid_column(4)
-                        .style(ButtonStyle::Subtle)
                         .is_enabled(idle)
-                        .on_click(ctx.callback(move |_| event(id, Edit::Clear(version.clone()))))
-                        .content("Clear scratchpad"),
+                        .content(FontIcon::new().glyph("\u{e74d}").tooltip_with(title_tools::below(
+                            "Remove selected or unselected results, or clear the scratchpad"
+                        )))
+                        .menu(cleanup),
                 )),
         )];
-        parts.push(line("note", "Edit or uncheck local results before including a copy. After a reply, select a result again to reuse it."));
+        if let Some(review) = pad.removal() {
+            let scope = match review.scope {
+                results::Scope::Selected => "selected",
+                results::Scope::Unselected => "unselected",
+                results::Scope::All => "local",
+            };
+            let n = review.count;
+            let noun = if n == 1 { "result" } else { "results" };
+            let cancel = review.ticket.clone();
+            let confirm = review.ticket.clone();
+            parts.push(KeyedView::new(
+                "confirm-removal",
+                Grid::new().columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
+                    .column_spacing(8.0)
+                    .children((
+                        TextBlock::new()
+                            .text(format!("Remove {n} {scope} {noun}? {} will remain. Attached text stays unchanged.", count - n))
+                            .vertical_alignment(VerticalAlignment::Center)
+                            .text_wrapping(TextWrapping::Wrap),
+                        Button::new().grid_column(1).is_enabled(idle)
+                            .automation_name("Cancel scratchpad cleanup")
+                            .on_click(ctx.callback(move |_| event(id, Edit::FinishRemoval(cancel.clone(), false))))
+                            .content("Cancel"),
+                        Button::new().grid_column(2).is_enabled(idle)
+                            .automation_name("Confirm scratchpad cleanup")
+                            .on_click(ctx.callback(move |_| event(id, Edit::FinishRemoval(confirm.clone(), true))))
+                            .content(format!("Remove {n}")),
+                    )),
+            ));
+        } else {
+            parts.push(line("note", "Edit or uncheck local results before including a copy. After a reply, select a result again to reuse it."));
+        }
         if let Some(finder) = pad.finder.as_ref().filter(|f| f.all_results()) {
             parts.push(KeyedView::new(
                 "all-matches",

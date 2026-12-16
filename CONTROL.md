@@ -4918,6 +4918,8 @@ While a check runs, switch to another tab in the same window and open **Diagnost
 
 With multiple results, use **Select scratchpad results** beside the count. **Select failed results** checks only commands with a recorded nonzero exit. **Select finished results** checks all completed readings, including those without an exit status. Both skip empty and partial results. Check a partial result individually if you want it. **Clear selection** unchecks every row while keeping the readings. Changing the selection leaves an existing draft attachment intact.
 
+Use the trash icon **Clean up scratchpad** to remove selected results, remove unselected results or clear the entire scratchpad. Check how many readings will remain before confirming. To keep only the most recent completed measurements, choose **Select latest per check**, then **Remove unselected results**. Check for partial or imported readings you want to keep first. Cleanup preserves your question and any attached copy, including edits to that copy.
+
 Each result shows its collection time in your Windows time zone and elapsed time. For SSH checks this includes channel setup and ends when that check finishes or you keep partial output. A fast check keeps its own time even if another check takes two minutes. Shell history shows the original command timing when available. These labels stay local and do not affect comparisons or attachments.
 
 Choose **View and edit** to give a reading a local name such as **Before restart** or **After restart**. The name stays on that result as you edit it or remove earlier rows. Clear the name to restore the automatic heading. Names are limited to 64 characters and stay out of the evidence, activity history and saved conversation.

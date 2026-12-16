@@ -65,6 +65,23 @@ pub enum Group {
     None,
 }
 
+#[derive(Clone, Copy)]
+pub enum Scope {
+    Selected,
+    Unselected,
+    All,
+}
+
+impl Scope {
+    fn matches(self, entry: &Entry) -> bool {
+        match self {
+            Self::Selected => entry.included,
+            Self::Unselected => !entry.included,
+            Self::All => true,
+        }
+    }
+}
+
 impl Entry {
     fn finished(&self) -> bool {
         !self.partial() && !self.text.trim().is_empty()
@@ -476,10 +493,13 @@ impl Results {
         true
     }
 
-    pub(super) fn clear(&mut self) -> bool {
-        let changed = !self.entries.is_empty();
-        self.entries.clear();
-        changed
+    pub(super) fn count_for(&self, scope: Scope) -> usize {
+        self.entries.iter().filter(|e| scope.matches(e)).count()
+    }
+
+    pub(super) fn remove_group(&mut self, scope: Scope) {
+        // Preserve each survivor's identity and relationship to the staged copy.
+        self.entries.retain(|e| !scope.matches(e));
     }
 
     fn selected(&self) -> Result<Vec<(usize, &str)>, String> {
@@ -829,8 +849,8 @@ mod tests {
         assert!(results.combined(16 * 1024).is_err());
         assert!(results.include(&second, true));
         assert!(results.combined(16 * 1024).unwrap().contains("other"));
-        assert!(results.clear());
-        assert!(!results.clear());
+        results.remove_group(Scope::All);
+        assert_eq!(results.count_for(Scope::All), 0);
         assert!(!results.edit(&second, "late".into()));
     }
 

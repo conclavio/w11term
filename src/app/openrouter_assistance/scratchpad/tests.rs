@@ -58,6 +58,129 @@ fn include(page: &mut PageState, excerpt: bool) {
     page.edit_scratchpad(Edit::Include(page.scratchpad.revision.clone(), excerpt));
 }
 
+fn request_removal(page: &mut PageState, scope: results::Scope) -> Arc<()> {
+    page.edit_scratchpad(Edit::ReviewRemoval(page.scratchpad.revision.clone(), scope));
+    page.scratchpad.removal().unwrap().ticket.clone()
+}
+
+#[test]
+fn cleanup_requires_the_current_confirmation_and_exact_selection() {
+    let mut page = page();
+    let a = capture(&mut page, SOURCE, "a");
+    let b = capture(&mut page, SOURCE, "b");
+    let cancelled = request_removal(&mut page, results::Scope::All);
+    page.edit_scratchpad(Edit::FinishRemoval(cancelled.clone(), false));
+    let old = request_removal(&mut page, results::Scope::Selected);
+    page.edit_scratchpad(Edit::FinishRemoval(cancelled, true));
+    assert_eq!(page.scratchpad.removal().unwrap().count, 2);
+    page.edit_scratchpad(Edit::Select(a.clone(), false));
+    page.edit_scratchpad(Edit::FinishRemoval(old, true));
+    let old = request_removal(&mut page, results::Scope::Selected);
+    page.edit_scratchpad(Edit::Select(a, true));
+    page.edit_scratchpad(Edit::Select(b.clone(), false));
+    page.edit_scratchpad(Edit::FinishRemoval(old, true));
+    let old = request_removal(&mut page, results::Scope::Unselected);
+    page.edit_scratchpad(Edit::Expand(b.clone()));
+    type_text(&mut page, &b, "");
+    page.edit_scratchpad(Edit::FinishRemoval(old, true));
+    assert_eq!(page.scratchpad.results.entries.len(), 2);
+    let remove = request_removal(&mut page, results::Scope::Unselected);
+    page.edit_scratchpad(Edit::FinishRemoval(remove, true));
+    assert_eq!(page.scratchpad.results.entries.len(), 1);
+    assert!(page.scratchpad.editing.is_none());
+    assert_eq!(page.scratchpad.origin, Some(SOURCE));
+    let clear = request_removal(&mut page, results::Scope::All);
+    page.edit_scratchpad(Edit::FinishRemoval(clear, true));
+    assert_eq!(page.scratchpad.origin, None);
+    assert!(page.scratchpad.results.entries.is_empty());
+    assert_eq!(page.scratchpad.capacity(), ReviewedCheck::MAX_GROUP);
+}
+
+#[test]
+fn keeping_the_latest_pair_frees_space_for_a_full_group() {
+    let mut page = page();
+    for n in 1..=results::MAX_CHECKS {
+        capture(&mut page, SOURCE, &format!("sample-{n}"));
+    }
+    assert_eq!(page.scratchpad.capacity(), 0);
+    page.edit_scratchpad(Edit::SelectGroup(
+        page.scratchpad.revision.clone(),
+        results::Group::LatestPairs,
+    ));
+    let remove = request_removal(&mut page, results::Scope::Unselected);
+    assert_eq!(
+        page.scratchpad.removal().unwrap().count,
+        results::MAX_CHECKS - 2
+    );
+    page.edit_scratchpad(Edit::FinishRemoval(remove, true));
+    let entries = &page.scratchpad.results.entries;
+    assert_eq!(entries.len(), 2);
+    assert!(entries[0].text.contains("sample-11"));
+    assert!(entries[1].text.contains("sample-12"));
+    assert_eq!(page.scratchpad.capacity(), ReviewedCheck::MAX_GROUP);
+    assert_eq!(page.repeat_count(), Some(2));
+}
+
+#[test]
+fn removing_earlier_readings_preserves_the_editor_and_masked_attachment() {
+    let mut page = page();
+    page.question = "What changed?".into();
+    capture(&mut page, SOURCE, "first");
+    let kept = capture(&mut page, SOURCE, "second");
+    capture(&mut page, SOURCE, "third");
+    include(&mut page, false);
+    page.attachment = Some(Attachment::Scratchpad {
+        scratchpad: "[masked]".into(),
+    });
+    page.edit_scratchpad(Edit::Select(kept.clone(), false));
+    page.edit_scratchpad(Edit::Expand(kept.clone()));
+    page.edit_scratchpad(Edit::LocalName(
+        kept.clone(),
+        page.scratchpad.editor_number,
+        "Retry".into(),
+    ));
+    let remove = request_removal(&mut page, results::Scope::Selected);
+    assert_eq!(page.scratchpad.removal().unwrap().count, 2);
+    page.edit_scratchpad(Edit::FinishRemoval(remove, true));
+    let (index, row) = page.scratchpad.open_result().unwrap();
+    assert_eq!(index, 0);
+    assert!(Arc::ptr_eq(&kept, &row.ticket));
+    assert_eq!(row.local_name, "Retry");
+    assert!(!row.included && !row.can_append());
+    assert_eq!(page.draft_text(), "[masked]");
+    assert_eq!(page.question, "What changed?");
+}
+
+#[test]
+fn cleanup_retires_comparisons_and_refreshes_search_positions() {
+    let mut page = page();
+    let first = capture(&mut page, SOURCE, "hit A");
+    let last = capture(&mut page, SOURCE, "hit B");
+    page.edit_scratchpad(Edit::Compare(page.scratchpad.revision.clone()));
+    assert!(page.scratchpad.comparison.is_some());
+    let compare = page.scratchpad.revision.clone();
+    let remove = request_removal(&mut page, results::Scope::Selected);
+    page.edit_scratchpad(Edit::FinishRemoval(remove, true));
+    page.edit_scratchpad(Edit::AttachChanges(compare));
+    assert!(page.scratchpad.comparison.is_none() && page.attachment.is_none());
+    let new = capture(&mut page, SOURCE, "hit C");
+    capture(&mut page, SOURCE, "hit D");
+    page.edit_scratchpad(Edit::Remove(first));
+    page.edit_scratchpad(Edit::Remove(last));
+    page.edit_scratchpad(Edit::Select(new, false));
+    page.edit_scratchpad(Edit::FindAll(page.scratchpad.revision.clone()));
+    let ticket = page.scratchpad.finder.as_ref().unwrap().ticket.clone();
+    page.edit_scratchpad(Edit::Query(ticket, "hit".into()));
+    let stale = attach_match(&page);
+    let remove = request_removal(&mut page, results::Scope::Unselected);
+    page.edit_scratchpad(Edit::FinishRemoval(remove, true));
+    page.edit_scratchpad(stale);
+    assert!(page.attachment.is_none());
+    page.edit_scratchpad(attach_match(&page));
+    assert!(page.draft_text().contains("Scratchpad result 1"));
+    assert!(page.draft_text().contains("hit D") && !page.draft_text().contains("hit C"));
+}
+
 #[test]
 fn local_names_follow_the_result_without_changing_evidence_or_repeat_identity() {
     let mut page = page();
@@ -212,7 +335,8 @@ fn search_all_preserves_local_edits_and_only_stages_the_current_match() {
     page.edit_scratchpad(attach_match(&page));
     assert_eq!(page.draft_text(), before);
     page.edit_scratchpad(Edit::Remove(first));
-    page.edit_scratchpad(Edit::Clear(page.scratchpad.revision.clone()));
+    let clear = request_removal(&mut page, results::Scope::All);
+    page.edit_scratchpad(Edit::FinishRemoval(clear, true));
     assert!(page.scratchpad.finder.is_none());
 }
 
@@ -1216,7 +1340,11 @@ fn queued_actions_cannot_share_a_changed_selection_or_override_a_staged_copy() {
     let before_edit = page.scratchpad.revision.clone();
     page.edit_scratchpad(Edit::Expand(first.clone()));
     type_text(&mut page, &first, "redacted");
-    page.edit_scratchpad(Edit::Clear(before_edit.clone()));
+    page.edit_scratchpad(Edit::ReviewRemoval(
+        before_edit.clone(),
+        results::Scope::All,
+    ));
+    assert!(page.scratchpad.removal().is_none());
     page.edit_scratchpad(Edit::Include(before_edit, true));
     assert!(page.attachment.is_none());
     assert_eq!(page.scratchpad.results.entries.len(), 2);

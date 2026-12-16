@@ -140,8 +140,8 @@ function Test-SavedScratchpadCommand {
 
 # The results sit below a long reply. Walk back from the bottom in
 # overlapping pages rather than restarting at the top on each action.
-function Invoke-ScratchpadPreset([string]$Preset) {
-    $name = 'Select scratchpad results'
+function Invoke-ScratchpadPreset([string]$Preset, [switch]$Cleanup) {
+    $name = if ($Cleanup) { 'Clean up scratchpad' } else { 'Select scratchpad results' }
     $trigger = Wait-Until 'scratchpad selection menu' { Find-Element $name $button }
     if ($trigger.Current.IsOffscreen) {
         $scroll = Wait-Until 'scrollable scratchpad' { Find-NativeVerticalScroll $trigger }
@@ -466,6 +466,36 @@ function Test-ParallelChecks {
     $null = Wait-Until 'only the reviewed paired differences are staged with the original question' {
         ((Read-AnalysisField 'Scratchpad results') -replace '\r\n?', "`n") -ceq $diff -and
             (Read-AnalysisField 'Ask a follow-up') -ceq 'Compare all three samples' -and !(Find-Element $send $button)
+    }
+    Invoke-ScratchpadPreset 'Select latest per check'
+    # A selection change replaces the cleanup flyout. Wait until the selected
+    # rows have committed before opening the next menu.
+    foreach ($n in 1..3) { $null = Wait-CheckBox "Include scratchpad result $n" Off }
+    foreach ($n in 4..6) { $null = Wait-CheckBox "Include scratchpad result $n" On }
+    $remove = 'Remove selected results' + [char]0x2026
+    Invoke-ScratchpadPreset $remove -Cleanup
+    $null = Wait-Until 'three selected results await confirmation' {
+        $prompt = (Get-NativeTextLabels) -like 'Remove *will remain*'
+        $script:diagnostic = "Cleanup prompt=$prompt"
+        ($prompt -like 'Remove 3 selected results? 3 will remain.*') -and (Find-Element 'Confirm scratchpad cleanup' $button)
+    }
+    Click 'Cancel scratchpad cleanup'
+    $null = Wait-Until 'cancel keeps all six readings' {
+        (Find-Element '6 results') -and !(Find-Element 'Confirm scratchpad cleanup' $button)
+    }
+    Invoke-ScratchpadPreset $remove -Cleanup
+    Click 'Confirm scratchpad cleanup'
+    $null = Wait-Until 'cleanup keeps the three earlier readings and the staged comparison' {
+        (Find-Element '3 results') -and !(Find-Element 'Include scratchpad result 4') -and
+            ((Read-AnalysisField 'Scratchpad results') -replace '\r\n?', "`n") -ceq $diff -and
+            (Read-AnalysisField 'Ask a follow-up') -ceq 'Compare all three samples' -and !(Find-Element $send $button)
+    }
+    foreach ($n in 1..3) { $null = Wait-CheckBox "Include scratchpad result $n" Off }
+    Click 'Edit scratchpad result 1'
+    $kept = Read-AnalysisField 'Scratchpad result 1'
+    if (!$kept.Contains('memory-reading-before') -or $kept.Contains('memory-reading-after') -or
+        [IO.File]::ReadAllText($trace) -cne $beforePairs) {
+        throw 'Removing selected results discarded the baseline or ran an SSH command'
     }
 }
 

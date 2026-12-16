@@ -41,11 +41,19 @@ pub(super) struct State {
     revision: Arc<()>,
     summary: std::cell::RefCell<Option<Summary>>,
     selection_menu: std::cell::RefCell<Option<view::SelectionMenu>>,
+    removal: Option<Removal>,
     editing: Option<Arc<()>>,
     editor_number: u64,
     finder: Option<finder::Panel>,
     finder_number: u64,
     comparison: Option<comparison::Preview>,
+}
+
+struct Removal {
+    ticket: Arc<()>,
+    version: Arc<()>,
+    scope: results::Scope,
+    count: usize,
 }
 
 struct Notice {
@@ -136,7 +144,8 @@ pub enum Edit {
     Select(Arc<()>, bool),
     SelectGroup(Arc<()>, results::Group),
     Remove(Arc<()>),
-    Clear(Arc<()>),
+    ReviewRemoval(Arc<()>, results::Scope),
+    FinishRemoval(Arc<()>, bool),
     Include(Arc<()>, bool),
 }
 
@@ -204,8 +213,15 @@ impl State {
     }
 
     fn invalidate_results(&mut self) {
+        self.removal = None;
         self.comparison = None;
         self.revision = Arc::new(());
+    }
+
+    fn removal(&self) -> Option<&Removal> {
+        self.removal
+            .as_ref()
+            .filter(|review| Arc::ptr_eq(&review.version, &self.revision))
     }
 
     pub(super) fn dismiss(&mut self) {
@@ -715,7 +731,31 @@ impl PageState {
                 pad.refresh_search();
                 true
             }
-            Edit::Clear(version) if Arc::ptr_eq(&version, &pad.revision) => pad.results.clear(),
+            Edit::ReviewRemoval(version, scope) if Arc::ptr_eq(&version, &pad.revision) => {
+                let count = pad.results.count_for(scope);
+                if count > 0 {
+                    pad.removal = Some(Removal {
+                        version,
+                        scope,
+                        count,
+                        ticket: Arc::new(()),
+                    });
+                }
+                return;
+            }
+            Edit::FinishRemoval(ticket, confirm)
+                if pad
+                    .removal()
+                    .is_some_and(|r| Arc::ptr_eq(&ticket, &r.ticket)) =>
+            {
+                let review = pad.removal.take().unwrap();
+                if !confirm || pad.results.count_for(review.scope) != review.count {
+                    return;
+                }
+                pad.results.remove_group(review.scope);
+                pad.refresh_search();
+                true
+            }
             Edit::Compare(version) if Arc::ptr_eq(&version, &pad.revision) && can_attach => {
                 if let Some(pairs) = pad.results.pairs() {
                     pad.comparison = Some(comparison::Preview::build(pairs));
@@ -772,7 +812,9 @@ impl PageState {
             pad.invalidate_results();
             if pad.editing.is_some() && pad.open_result().is_none() {
                 pad.editing = None;
-                pad.finder = None;
+                if !pad.finder.as_ref().is_some_and(|panel| panel.all_results()) {
+                    pad.finder = None;
+                }
                 pad.editor_number += 1;
             }
             if pad.results.entries.is_empty() {
