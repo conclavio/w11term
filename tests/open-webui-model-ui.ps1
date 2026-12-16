@@ -46,8 +46,8 @@ try {
     }
     Click 'Back to analysis'
     $null = Wait-Until 'cancelling leaves the original route and draft intact' {
-        (Find-Element $preview $edit).GetCurrentPattern($value).Current.Value -ceq 'Show disk usage' -and
-            (Find-Element 'OpenRouter model ID' $edit).GetCurrentPattern($value).Current.Value -ceq 'unused/router'
+        (Read-AnalysisField $preview) -ceq 'Show disk usage' -and
+            (Read-AnalysisField 'OpenRouter model ID') -ceq 'unused/router'
     }
     Click 'Use Open WebUI'
     Set-Field 'Open WebUI connection name' 'Local models'
@@ -67,27 +67,27 @@ try {
     Click $history
     Click 'Use for analysis'
     $null = Wait-Until 'selecting the connection in history restores the preferred model' {
-        (Find-Element $modelField $edit).GetCurrentPattern($value).Current.Value -ceq 'starter:latest' -and
+        (Read-AnalysisField $modelField) -ceq 'starter:latest' -and
             (Find-Element $forget $button)
     }
     Set-Field $modelField 'other'
     Click 'Use preferred Open WebUI model'
     $null = Wait-Until 'restore returns to the stored model' {
-        (Find-Element $modelField $edit).GetCurrentPattern($value).Current.Value -ceq 'starter:latest'
+        (Read-AnalysisField $modelField) -ceq 'starter:latest'
     }
     Click $forget
     $null = Wait-Until 'forgetting a model leaves the current selection intact' {
         (Find-Element 'Cleared the preferred Open WebUI model') -and
-            (Find-Element $modelField $edit).GetCurrentPattern($value).Current.Value -ceq 'starter:latest'
+            (Read-AnalysisField $modelField) -ceq 'starter:latest'
     }
     Click 'Use OpenRouter'
     Click 'Use Open WebUI'
     $null = Wait-Until 'the forgotten model stays forgotten' {
-        (Find-Element $modelField $edit).GetCurrentPattern($value).Current.Value -ceq ''
+        (Read-AnalysisField $modelField) -ceq ''
     }
     $preview = 'Open WebUI request preview'
     $null = Wait-Until 'model settings and draft survive without an OpenRouter credential' {
-        (Find-Element $preview $edit).GetCurrentPattern($value).Current.Value -ceq 'Show disk usage' -and
+        (Read-AnalysisField $preview) -ceq 'Show disk usage' -and
             (Find-Element 'Open WebUI model ID' $edit) -and !(Find-Element 'OpenRouter model ID' $edit) -and
             !(Find-Element 'Require Zero Data Retention routing') -and !(Find-Element $send $button)
     }
@@ -126,18 +126,18 @@ try {
     Set-Field 'Ask a follow-up' 'private draft'
     Click 'Get a second opinion'
     $null = Wait-Until 'second opinion starts with the whole cached catalog' {
-        (Find-Element '3 of 3 models') -and !(Find-Element 'Filter Open WebUI models' $edit).GetCurrentPattern($value).Current.Value
+        (Find-Element '3 of 3 models') -and (Read-AnalysisField 'Filter Open WebUI models') -ceq ''
     }
     Select-NativeComboItem 'Open WebUI model catalog' ('Local Reviewer ' + [char]0xb7 + ' reviewer') -Close
     $null = Wait-Until 'second opinion gets its own selection' {
-        (Find-Element 'Second opinion model ID' $edit).GetCurrentPattern($value).Current.Value -ceq 'reviewer'
+        (Read-AnalysisField 'Second opinion model ID') -ceq 'reviewer'
     }
     Click 'Review second opinion'
     Send-ToFixture 2
     Click 'Use second answer'
     $null = Wait-Until 'comparison keeps the question and uses the same server' {
         (Find-Element 'Review from another model') -and !(Find-Element $conversation) -and
-            (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -ceq 'private draft'
+            (Read-AnalysisField 'Ask a follow-up') -ceq 'private draft'
     }
     Click 'Model settings'
     Click 'Use OpenRouter'
@@ -149,13 +149,13 @@ try {
     Resume-Analysis 'OpenRouter'
     $null = Wait-Until 'the alternate conversation restores the router draft and missing credential' {
         (Find-Element 'Review from another model') -and
-            (Find-Element 'OpenRouter model ID' $edit).GetCurrentPattern($value).Current.Value -ceq 'unused/router' -and
-            (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -ceq 'private draft' -and
+            (Read-AnalysisField 'OpenRouter model ID') -ceq 'unused/router' -and
+            (Read-AnalysisField 'Ask a follow-up') -ceq 'private draft' -and
             !(Find-Element 'Send reviewed request' $button)
     }
     Click 'Use Open WebUI'
     $null = Wait-Until 'the saved server preference also applies after a resume' {
-        (Find-Element $modelField $edit).GetCurrentPattern($value).Current.Value -ceq 'local:latest'
+        (Read-AnalysisField $modelField) -ceq 'local:latest'
     }
     Click 'Hide model settings'
     Set-Field 'Ask a follow-up' 'One more question'
@@ -175,12 +175,14 @@ try {
     Click 'Model settings'
     Click 'Use OpenRouter'
     $null = Wait-Until 'the original model is intact and the missing key is still required' {
-        (Find-Element 'OpenRouter model ID' $edit).GetCurrentPattern($value).Current.Value -ceq 'unused/router' -and
+        (Read-AnalysisField 'OpenRouter model ID') -ceq 'unused/router' -and
             !(Find-Element $send $button) -and !(Find-Element 'Send reviewed request' $button) -and
             !(Find-Element 'Filter Open WebUI models' $edit) -and !(Find-Element 'Filter OpenRouter models' $edit) -and
             !(Test-Path -LiteralPath (Join-Path $env:W11TERM_DATA_DIR 'openrouter-key.dpapi'))
     }
     [IO.File]::WriteAllText((Join-Path $State 'done'), '')
+} catch {
+    throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"
 } finally {
     Close-FixtureApp $app
 }
