@@ -687,6 +687,20 @@ mod tests {
         assert!(status.starts_with("Output limit reached before any answer text."));
         assert!(status.contains("Could not add usage to local totals · Charged $0.50"));
         assert!(status.contains("higher reply limit"));
+
+        answer.usage.provider = Some(Provider::OpenAI);
+        answer.usage.returned_model_differs = true;
+        assert!(
+            empty_answer_status(&answer, true)
+                .contains("OpenAI list prices for the returned model")
+        );
+        answer.usage.cost_usd_nanos = None;
+        answer.usage.estimate_issue = Some(openrouter::EstimateIssue::UnknownRate);
+        assert!(
+            empty_answer_status(&answer, true).contains("No local rate for the returned model")
+        );
+        answer.usage.returned_model_differs = false;
+        assert!(empty_answer_status(&answer, true).contains("No local rate for this OpenAI model"));
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! Incremental Chat Completions decoding. Keep transport fragments separate from
 //! UTF-8 text and publish only assistant content, never reasoning or raw errors.
-use super::{Reply, cost, ledger::Provider, parse_reply};
+use super::{Reply, cost, decode_json_reply, ledger::Provider};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, de::IgnoredAny};
 
@@ -185,14 +185,32 @@ impl Response {
     }
 
     pub(super) fn finish(self, provider: Provider) -> Result<Reply> {
+        self.finish_for(provider, None)
+    }
+
+    pub(super) fn finish_for(
+        self,
+        provider: Provider,
+        requested: Option<(&str, &str)>,
+    ) -> Result<Reply> {
+        let (mut reply, confirmed) = self.decode(provider)?;
+        // Price the returned ID first. Preserve the comparison even when
+        // require_text drops the reply and keeps only the validated usage.
+        if let Some((label, model)) = requested {
+            reply.label_requested_model(label, model);
+        }
+        reply.require_text(confirmed)
+    }
+
+    fn decode(self, provider: Provider) -> Result<(Reply, bool)> {
         if self.json == Some(true) {
-            return parse_reply(&self.buffer, provider);
+            return decode_json_reply(&self.buffer, provider);
         }
         ensure!(
             self.done && self.buffer.is_empty() && self.event.is_empty(),
             "{INCOMPLETE}"
         );
-        Reply {
+        let reply = Reply {
             text: self.text,
             usage: cost::finalize(
                 self.usage,
@@ -202,16 +220,16 @@ impl Response {
             ),
             model: self.model,
             truncated: self.truncated == Some(true),
-        }
+        };
         // [DONE] already requires an explicit stop or length.
-        .require_text(!self.tool_call)
+        Ok((reply, !self.tool_call))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::openrouter::EmptyAnswer;
+    use crate::openrouter::{EmptyAnswer, EstimateIssue, parse_reply};
 
     const START: &str = "data: {\"choices\":[{\"delta\":{\"content\":\"Hello\"}}]}\n\n";
     const STOP: &str = "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n";
@@ -253,6 +271,52 @@ mod tests {
                 .cost_usd_nanos
                 .is_some_and(|n| n > 0 && n != 12_345_000)
         );
+    }
+
+    #[test]
+    fn metered_empty_replies_identify_returned_model_pricing_without_retaining_ids() {
+        for (returned, different, cost, issue) in [
+            (Some("gpt-4o-mini"), true, Some(2100), None),
+            (Some("gpt-4.1"), false, Some(28_000), None),
+            (
+                Some("private-unknown-id"),
+                true,
+                None,
+                Some(EstimateIssue::UnknownRate),
+            ),
+            (None, false, None, Some(EstimateIssue::MissingModel)),
+        ] {
+            let usage = serde_json::json!({"prompt_tokens":10, "completion_tokens":1, "cost":0.07});
+            let json = serde_json::json!({
+                "model": returned,
+                "choices":[{"message":{"content":null},"finish_reason":"length"}],
+                "usage":usage
+            });
+            let frame = serde_json::json!({"model":returned,"choices":[],"usage":usage});
+            let stream = format!("{STOP}data: {frame}\n\ndata: {frame}\n\n{DONE}");
+            for wire in [json.to_string(), stream] {
+                for provider in [Provider::OpenAI, Provider::OpenRouter] {
+                    let mut response = Response::default();
+                    response.push(wire.as_bytes(), &mut |_| {}).unwrap();
+                    let error = response
+                        .finish_for(provider, Some(("OpenAI", "gpt-4.1")))
+                        .err()
+                        .unwrap();
+                    let answer = error.downcast_ref::<EmptyAnswer>().unwrap();
+                    assert_eq!(answer.usage.tokens(), Some(11));
+                    assert_eq!(answer.truncated, wire.starts_with('{'));
+                    assert!(!format!("{answer:?}").contains("private-unknown-id"));
+                    if provider == Provider::OpenAI {
+                        assert_eq!(answer.usage.returned_model_differs, different);
+                        assert_eq!(answer.usage.cost_usd_nanos, cost);
+                        assert_eq!(answer.usage.estimate_issue, issue);
+                    } else {
+                        assert!(!answer.usage.returned_model_differs);
+                        assert_eq!(answer.usage.cost_usd_nanos, Some(70_000_000));
+                    }
+                }
+            }
+        }
     }
 
     #[test]

@@ -28,6 +28,8 @@ Input and cache charges are separate. The actual reply may use fewer tokens or r
 
 If a metered direct OpenAI reply reports a different model ID, the heading identifies the requested model and flags the difference. This can happen when an alias resolves to a dated snapshot. An unrecognized returned ID leaves the cost unavailable even if the requested model has a preview price. A saved reply remembers the difference without storing the additional ID. The comparison stays out of device totals and Open WebUI uploads.
 
+If the provider supplies usage without visible answer text, check the message in the review. It identifies when the returned model determined the estimate or had no local rate, even if the reply stopped at the output limit.
+
 ## Conversation and device totals
 
 When [OpenAI](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create) or [OpenRouter](https://openrouter.ai/blog/announcements/smarter-charts-inline-svgs-and-live-usage-accounting/) includes a reasoning token count, the reply shows it inside the output count. For example, **4,096 output (4,096 reasoning)** can explain why a request used its whole allowance before displaying an answer. The breakdown adds no extra tokens or cost. w11term keeps only the count from this field and ignores invalid counts.

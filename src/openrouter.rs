@@ -1076,9 +1076,13 @@ impl Review {
         mut preview: impl FnMut(&str),
     ) -> Result<Reply> {
         if let Some(web) = &self.web {
-            let mut reply = web.submit(&self.body()?, self.reply_limit, cancelled, preview)?;
-            reply.label_requested_model(web.server.provider(), self.model());
-            return Ok(reply);
+            return web.submit(
+                &self.body()?,
+                self.model(),
+                self.reply_limit,
+                cancelled,
+                preview,
+            );
         }
         ensure!(!cancelled(), "OpenRouter request cancelled");
         let key = read_key(&key_path()?)?.context("Save an OpenRouter API key before sending")?;
@@ -1176,7 +1180,13 @@ fn reply_model<'de, D: Deserializer<'de>>(input: D) -> Result<Option<String>, D:
         .filter(|label| webui::Upload::includes_model(label)))
 }
 
+#[cfg(test)]
 fn parse_reply(bytes: &[u8], provider: ledger::Provider) -> Result<Reply> {
+    let (reply, confirmed) = decode_json_reply(bytes, provider)?;
+    reply.require_text(confirmed)
+}
+
+fn decode_json_reply(bytes: &[u8], provider: ledger::Provider) -> Result<(Reply, bool)> {
     #[derive(Deserialize)]
     struct Response {
         #[serde(default, deserialize_with = "reply_model")]
@@ -1222,7 +1232,7 @@ fn parse_reply(bytes: &[u8], provider: ledger::Provider) -> Result<Reply> {
         "OpenRouter could not complete the reply"
     );
     let tool_call = choice.message.tool_calls.is_some() || choice.message.function_call.is_some();
-    Reply {
+    let reply = Reply {
         truncated: choice.finish_reason.as_deref() == Some("length"),
         text: choice.message.content.unwrap_or_default(),
         usage: cost::finalize(
@@ -1232,10 +1242,10 @@ fn parse_reply(bytes: &[u8], provider: ledger::Provider) -> Result<Reply> {
             response.nonstandard,
         ),
         model: response.model,
-    }
+    };
     // Some compatible servers omit the finish reason. Keep accepting their
     // text, but require an explicit stop or length before metering an empty reply.
-    .require_text(choice.finish_reason.is_some() && !tool_call)
+    Ok((reply, choice.finish_reason.is_some() && !tool_call))
 }
 
 fn check_status(status: u32, zdr: bool) -> Result<()> {

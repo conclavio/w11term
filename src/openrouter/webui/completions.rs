@@ -40,6 +40,7 @@ impl Target {
     pub fn submit(
         &self,
         body: &[u8],
+        model: &str,
         limit: ReplyLimit,
         cancelled: impl Fn() -> bool,
         mut preview: impl FnMut(&str),
@@ -73,7 +74,7 @@ impl Target {
         model_status(status, provider)?;
         ensure!(!cancelled(), "{provider} request cancelled");
         response
-            .finish(cost::provider(Some(self)))
+            .finish_for(cost::provider(Some(self)), Some((provider, model)))
             .map_err(|error| {
                 if error.is::<crate::openrouter::EmptyAnswer>() {
                     error
