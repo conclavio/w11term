@@ -528,7 +528,7 @@ impl PageState {
             // Before the first reply, accept only the original capture's
             // source. A linked saved conversation is never a first draft.
             return match self.task? {
-                Task::Viewport | Task::Explain | Task::CommandOutput => self.pane,
+                Task::Viewport | Task::Explain | Task::CommandOutput | Task::LogEntry => self.pane,
                 Task::Triage => self.scratchpad.triage,
                 _ => None,
             };

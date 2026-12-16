@@ -119,9 +119,12 @@ pub(in crate::app::openrouter_assistance) struct TrimMenu {
 
 impl PageState {
     fn log_draft(&self) -> Option<Draft<'_>> {
+        // A first question can also hold a scratchpad. Only the visible
+        // editor determines eligibility, even if both excerpts look like logs.
+        let attachment = self.attachment.as_ref().filter(|_| !self.edit_primary);
         if !self.editable()
             || !matches!(
-                (self.task, self.attachment.as_ref()),
+                (self.task, attachment),
                 (
                     Some(Task::LogEntry),
                     None | Some(Attachment::LogEntry { .. })
@@ -160,6 +163,7 @@ impl PageState {
         *self
             .attachment
             .as_mut()
+            .filter(|_| !self.edit_primary)
             .map(Attachment::text_mut)
             .unwrap_or(&mut self.evidence) = text;
     }
@@ -280,6 +284,55 @@ mod tests {
         ] {
             assert!(Draft::parse(&edited).is_none());
         }
+    }
+
+    #[test]
+    fn trimming_the_first_log_preserves_an_edited_scratchpad_and_revokes_approval() {
+        let mut page = PageState::default();
+        page.task = Some(Task::LogEntry);
+        page.set_evidence(Ok(excerpt()));
+        page.stage_excerpt(Attachment::Scratchpad {
+            scratchpad: excerpt().replace("改 [redacted]", "[masked check]"),
+        });
+        let check = page.draft_text().to_owned();
+        assert!(Draft::parse(&check).is_some());
+        assert!(page.log_draft().is_none());
+        page.switch_excerpt(page.sequence);
+        let trim = Trim {
+            sequence: page.sequence,
+            turns: 0,
+            span: page.log_draft().unwrap().span,
+            radius: 0,
+        };
+        page.switch_excerpt(page.sequence);
+        page.trim_log(trim);
+        assert_eq!(page.draft_text(), check);
+        page.switch_excerpt(page.sequence);
+        page.review = Some(
+            Review::prepare(
+                Task::LogEntry,
+                Preferences {
+                    model: "fixture/model".into(),
+                    ..Default::default()
+                },
+                page.evidence.clone(),
+            )
+            .unwrap()
+            .conversation([], "", page.attachment.as_ref())
+            .unwrap(),
+        );
+        page.trim_log(trim);
+        assert!(page.review.is_some() && page.draft_text().contains("event 8"));
+        page.trim_log(Trim {
+            sequence: page.sequence,
+            ..trim
+        });
+        assert!(page.input_edited && page.review.is_none());
+        assert!(page.draft_text().ends_with("\r\r7: 改 [redacted]"));
+        page.switch_excerpt(page.sequence);
+        assert_eq!(page.draft_text(), check);
+        page.remove_attachment(page.sequence);
+        assert!(page.draft_text().ends_with("\r\r7: 改 [redacted]"));
     }
 
     #[test]

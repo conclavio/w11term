@@ -43,6 +43,7 @@ fn initial_checks_only_open_a_blank_review_for_the_original_source() {
         Task::Viewport,
         Task::Explain,
         Task::CommandOutput,
+        Task::LogEntry,
         Task::Triage,
     ] {
         let mut page = draft(task);
@@ -60,9 +61,32 @@ fn initial_checks_only_open_a_blank_review_for_the_original_source() {
         page.link_commands = true;
         assert!(page.check_draft(custom()).is_none());
     }
-    for task in [Task::Draft, Task::LogEntry, Task::CpuProfile] {
+    for task in [Task::Draft, Task::LogComparison, Task::CpuProfile] {
         assert!(draft(task).check_draft(custom()).is_none());
     }
+}
+
+#[test]
+fn initial_log_check_is_bound_to_the_live_origin_and_survives_editor_switches() {
+    let mut p = draft(Task::LogEntry);
+    result(&mut p, "load reading");
+    p.pane = None;
+    p.linked = Some(SOURCE);
+    p.link_commands = true;
+    assert!(p.check_source().is_none() && !p.can_attach_scratchpad());
+    p.pane = Some((SOURCE.0, SOURCE.1 + 1));
+    assert!(!p.can_attach_scratchpad());
+    p.pane = Some(SOURCE);
+    assert!(p.can_attach_scratchpad());
+    p.edit_scratchpad(Edit::Include(p.scratchpad.revision.clone(), false));
+    assert!(p.draft_text().contains("load reading"));
+    p.switch_excerpt(p.sequence);
+    assert_eq!(p.draft_text(), "original capture");
+    p.switch_excerpt(p.sequence);
+    assert!(p.draft_text().contains("load reading"));
+    p.remove_attachment(p.sequence);
+    assert_eq!(p.draft_text(), "original capture");
+    assert_eq!(p.question, "Which reading matters?");
 }
 
 #[test]

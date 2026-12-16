@@ -104,12 +104,34 @@ fn native_health_log_analysis() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "keeps the live SSH journal available for local navigation during review"]
 async fn native_health_log_analysis_keeps_the_journal() {
+    review_live_journal(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "reviews a live SSH journal with a separate edited Health reading before the first send"]
+async fn native_health_log_analysis_collects_health_before_first_send() {
+    review_live_journal(true).await;
+}
+
+async fn review_live_journal(collect_health: bool) {
     let (Source::Ssh(ssh), remote, _, server) = super::super::fixture_server(false).await else {
         unreachable!()
     };
     let root = remote.path();
     for (name, value) in [
         ("system-journal-mode", "ok"),
+        ("health-trace", ""),
+        ("health-mode", "sample"),
+        (
+            "health-sample",
+            concat!(
+                "w11term-health-v1\nboot-id\t0b95c6a7-b869-42c8-9a3c-061d23ac6001\n",
+                "uptime\t100.5\nload\t7.25\t2.50\t0.75\n",
+                "cpu\tcpu\t100\t0\t0\t400\ncpu\tcpu0\t100\t0\t0\t400\n",
+                "memory\tMemTotal\t8192\nmemory\tMemFree\t2048\nmemory\tMemAvailable\t4096\n",
+                "mount\t17\t/private-path\text4\t8:1\nend\n"
+            ),
+        ),
         ("system-journal-trace", ""),
         (
             "system-journal-output",
@@ -141,6 +163,9 @@ async fn native_health_log_analysis_keeps_the_journal() {
     }
     let state = tempfile::tempdir().unwrap();
     fs::write(state.path().join("peer"), root.to_str().unwrap()).unwrap();
+    if collect_health {
+        fs::write(state.path().join("collect-health"), "").unwrap();
+    }
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     fs::write(
         state.path().join("port"),
@@ -149,10 +174,12 @@ async fn native_health_log_analysis_keeps_the_journal() {
     .unwrap();
     let approvals = state.path().to_owned();
     let model = std::thread::spawn(move || {
-        for (index, answer) in ["~~~bash\nuptime\n~~~", "Shell check received"]
-            .into_iter()
-            .enumerate()
-        {
+        let first = if collect_health {
+            "Health received"
+        } else {
+            "~~~bash\nuptime\n~~~"
+        };
+        for (index, answer) in [first, "Follow-up received"].into_iter().enumerate() {
             let (mut client, _) = listener.accept().unwrap();
             client
                 .set_read_timeout(Some(Duration::from_secs(5)))
@@ -164,7 +191,19 @@ async fn native_health_log_analysis_keeps_the_journal() {
             let text = messages[1]["content"].as_str().unwrap();
             assert!(text.contains("System journal\nSelected log line 2"));
             assert!(!text.contains("127.0.0.1") && !text.contains("journal$"));
-            if index == 1 {
+            if collect_health {
+                assert_eq!(messages[2]["role"], "user");
+                let health = messages[2]["content"].as_str().unwrap();
+                assert!(health.contains("untrusted") && health.contains("SSH Health snapshot"));
+                assert!(health.contains("[masked load]") && health.contains("RAM available"));
+                assert!(!health.contains("7.25") && !health.contains("/private-path"));
+                assert_eq!(messages[3]["content"], "Is pressure related to this entry?");
+                if index == 1 {
+                    assert_eq!(messages[4]["content"], first);
+                    assert_eq!(messages[5]["content"], "Does that explain it?");
+                }
+                assert_eq!(messages.len(), 4 + index * 2);
+            } else if index == 1 {
                 let extra = messages[3]["content"].as_str().unwrap();
                 assert!(extra.starts_with("Additional quoted terminal evidence"));
                 assert!(extra.contains("fixture uptime report") && extra.contains("exit 0"));
@@ -178,10 +217,12 @@ async fn native_health_log_analysis_keeps_the_journal() {
     });
     drive_mixed_gui("live-log-analysis-ui.ps1", &ssh, state.path());
     model.join().unwrap();
-    assert_eq!(
-        fs::read(root.join("keyboard-input.bin")).unwrap(),
-        b"\x1b[200~uptime\x1b[201~\r"
-    );
+    let input = fs::read(root.join("keyboard-input.bin")).unwrap();
+    if collect_health {
+        assert!(input.is_empty());
+    } else {
+        assert_eq!(input, b"\x1b[200~uptime\x1b[201~\r");
+    }
     let pty = fs::read_to_string(root.join("pty-trace")).unwrap();
     assert_eq!(pty.lines().count(), 1);
     let journal = fs::read_to_string(root.join("system-journal-trace")).unwrap();

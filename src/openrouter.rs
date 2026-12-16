@@ -895,7 +895,7 @@ impl Review {
                 || history.peek().is_some()
                 || (self.task.accepts_initial_quote()
                     && attachment.is_some_and(Attachment::is_analysis_quote))
-                || (self.task == Task::Triage
+                || (matches!(self.task, Task::Triage | Task::LogEntry)
                     && matches!(attachment, Some(Attachment::Scratchpad { .. }))),
             "An additional capture requires an existing conversation"
         );
@@ -1476,7 +1476,7 @@ mod tests {
     }
 
     #[test]
-    fn first_question_keeps_scratchpad_checks_separate_from_terminal_or_triage_evidence() {
+    fn first_question_keeps_scratchpad_checks_separate_from_terminal_log_or_triage_evidence() {
         let prepare = |task| {
             Review::prepare(
                 task,
@@ -1495,6 +1495,7 @@ mod tests {
             Task::Viewport,
             Task::Explain,
             Task::CommandOutput,
+            Task::LogEntry,
             Task::Triage,
         ] {
             let request = prepare(task)
@@ -1513,15 +1514,13 @@ mod tests {
         for task in [Task::Draft, Task::CpuProfile, Task::TriageComparison] {
             assert!(prepare(task).conversation([], "", Some(&checks)).is_err());
         }
-        // The triage exception does not open other attachment types.
+        // The log and triage exceptions allow only scratchpad evidence.
         let chat = Attachment::WebChat {
             web_chat: "quote".into(),
         };
-        assert!(
-            prepare(Task::Triage)
-                .conversation([], "", Some(&chat))
-                .is_err()
-        );
+        for task in [Task::Triage, Task::LogEntry] {
+            assert!(prepare(task).conversation([], "", Some(&chat)).is_err());
+        }
     }
 
     #[test]

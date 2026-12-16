@@ -3053,10 +3053,14 @@ impl PageState {
                             .on_click(
                                 ctx.callback(move |_| message(Action::SwitchExcerpt(id, sequence))),
                             )
-                            .content(if self.edit_primary {
+                            .content(if self.edit_primary && self.task == Some(Task::LogEntry) {
+                                "Edit scratchpad results"
+                            } else if self.edit_primary {
                                 "Edit excerpt"
                             } else if self.task == Some(Task::Triage) {
                                 "Edit triage report"
+                            } else if self.task == Some(Task::LogEntry) {
+                                "Edit log excerpt"
                             } else {
                                 "Edit terminal text"
                             }),
