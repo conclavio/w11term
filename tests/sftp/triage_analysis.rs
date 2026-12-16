@@ -253,3 +253,81 @@ fn native_triage_sample_follows_the_reviewed_report() {
         std::io::ErrorKind::WouldBlock
     );
 }
+
+#[test]
+#[ignore = "reviews only the inspected triage rows against a loopback provider"]
+fn native_triage_visible_lines_start_a_scoped_analysis() {
+    let state = tempfile::tempdir().unwrap();
+    let dir = state.path();
+    fs::write(dir.join("profiles.json"), br#"{"profiles":{}}"#).unwrap();
+    let mut report = sample_report();
+    report["collection"]["samples"][2]["stdout"]["text"] =
+        json!("private-before\nqueue 2\nqueue 3\nqueue peak\nqueue 5\nqueue 6\nprivate-after");
+    fs::write(
+        dir.join("sample.json"),
+        serde_json::to_vec(&report).unwrap(),
+    )
+    .unwrap();
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    fs::write(
+        dir.join("port"),
+        listener.local_addr().unwrap().port().to_string(),
+    )
+    .unwrap();
+    let approval = dir.join("approved");
+    let server = std::thread::spawn(move || {
+        let (mut client, _) = listener.accept().unwrap();
+        assert!(approval.is_file(), "Sent before review");
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let (method, _, body) = receive(&mut client);
+        assert_eq!(method, "POST /api/v1/chat/completions HTTP/1.1");
+        let request: Value = serde_json::from_slice(&body).unwrap();
+        let messages = request["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 3);
+        assert_eq!(messages[2]["content"], "Did the queue recover?");
+        let evidence = messages[1]["content"].as_str().unwrap();
+        assert!(evidence.contains("vmstat stdout excerpt\n2: queue 2"));
+        let rows: Vec<_> = evidence
+            .lines()
+            .filter(|row| {
+                row.split_once(": ")
+                    .is_some_and(|(n, _)| n.parse::<usize>().is_ok())
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                "2: queue 2",
+                "3: queue 3",
+                "4: queue peak",
+                "5: queue 5",
+                "6: queue 6"
+            ]
+        );
+        let payload = request.to_string();
+        for hidden in [
+            "QUEUE PEAK",
+            "private-",
+            "SHA256:fixture",
+            "sample.json",
+            "missing counter",
+            "sample ready",
+            "unrelated data",
+        ] {
+            assert!(!payload.contains(hidden), "Unexpected evidence: {hidden}");
+        }
+        let answer = "Compare [vmstat:stdout:2] and [vmstat:stdout:7].";
+        let reply = json!({"choices":[{"message":{"content":answer}}]}).to_string();
+        write!(client,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len()).unwrap();
+        listener
+    });
+    super::super::drive_gui("triage-lines-analysis-ui.ps1", dir);
+    let listener = server.join().unwrap();
+    listener.set_nonblocking(true).unwrap();
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+}

@@ -966,7 +966,7 @@ impl TerminalApp {
                 && let Some(Content::Report { report, .. }) = &self.triage.content
             {
                 let report = report.clone();
-                self.review_triage_with_openrouter(&report, Some(self.triage.sample), ctx);
+                self.review_triage_with_openrouter(&report, Some(self.triage.sample), None, ctx);
             }
             return;
         }

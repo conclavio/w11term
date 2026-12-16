@@ -101,6 +101,7 @@ pub enum Section {
 pub enum Action {
     ShowReport(TabId, u64, usize),
     InspectCitation(citations::Target),
+    ReviewTriageLines(triage::VisibleLines),
     AttachSample(performance::SampleTarget, Option<triage::VisibleLines>),
     AttachTriageMatch(performance::MatchTarget),
     AttachInterval(health_interval::Target),
@@ -323,6 +324,7 @@ enum Evidence {
         report: Arc<TriageReport>,
         origin: Option<(u64, u64)>,
         selected: Option<usize>,
+        lines: Option<String>,
     },
     Interval(std::sync::Weak<()>, health::IntervalReview, String),
     Memory(std::sync::Weak<()>, usize, String),
@@ -371,6 +373,9 @@ impl Evidence {
     fn prepare(self) -> Result<(String, Option<usize>), &'static str> {
         let text = match self {
             Self::Saved => Ok(String::new()),
+            Self::Report {
+                lines: Some(text), ..
+            } => Ok(text),
             Self::Report {
                 report, selected, ..
             } => {
@@ -590,6 +595,8 @@ pub(super) struct PageState {
     saved_origin: Option<openrouter::saved::Origin>,
     report: std::sync::Weak<TriageReport>,
     report_selection: Option<usize>,
+    // Only a draft built from the whole report can be regenerated when
+    // the input budget changes. A quote always keeps its original scope.
     report_bytes: Option<usize>,
     health_history: std::sync::Weak<()>,
     interval_source: Option<health_interval::Source>,
@@ -674,6 +681,7 @@ impl TerminalApp {
         &mut self,
         report: &Arc<TriageReport>,
         preview_sample: Option<usize>,
+        lines: Option<String>,
         ctx: &ComponentContext<Self>,
     ) {
         self.show_openrouter(
@@ -682,6 +690,7 @@ impl TerminalApp {
                 report: report.clone(),
                 origin: self.triage.scratchpad_source(report),
                 selected: preview_sample,
+                lines,
             },
             ctx,
         );
@@ -1274,6 +1283,7 @@ impl TerminalApp {
                 report,
                 origin,
                 selected,
+                ..
             } => {
                 page.scratchpad.triage = *origin;
                 page.report = Arc::downgrade(report);
@@ -1575,6 +1585,10 @@ impl TerminalApp {
             }
             Action::AttachInterval(target) => {
                 self.attach_health_interval(*target);
+                return;
+            }
+            Action::ReviewTriageLines(target) => {
+                self.review_triage_lines(target, ctx);
                 return;
             }
             Action::AttachSample(target, lines) => {

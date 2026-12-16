@@ -120,6 +120,7 @@ impl PageState {
     pub(super) fn resize_report_preview(&mut self) {
         if self.task != Some(Task::Triage)
             || !self.turns.is_empty()
+            || self.report_bytes.is_none()
             || self.report.ptr_eq(&std::sync::Weak::new())
         {
             return;
@@ -215,11 +216,48 @@ impl TerminalApp {
         ))
     }
 
+    fn can_start_triage_excerpt(&self, report: &Arc<TriageReport>) -> bool {
+        !self.tabs.entries().iter().any(|tab| {
+            matches!(&tab.value.page, Page::OpenRouter(page)
+                if page.pending.is_some()
+                || (self.tabs.active_id() == Some(tab.id) && page.linked_report(report)))
+        })
+    }
+
+    pub(super) fn review_triage_lines(
+        &mut self,
+        target: &triage::VisibleLines,
+        ctx: &ComponentContext<Self>,
+    ) {
+        if let Some((report, index, _)) = self.triage.report_selection()
+            && self.can_start_triage_excerpt(report)
+            && let Some(text) = self.triage.quote_visible_lines(target)
+        {
+            self.review_triage_with_openrouter(&report.clone(), Some(index), Some(text), ctx);
+        }
+    }
+
     pub(in crate::app) fn triage_sample_actions(
         &self,
         ctx: &ViewContext<Self>,
     ) -> (View, Option<View>) {
         let Some((target, report)) = self.selected_triage_sample() else {
+            if let Some(lines) = self.triage.visible_lines()
+                && let Some((report, _, _)) = self.triage.report_selection()
+                && self.can_start_triage_excerpt(report)
+            {
+                let label = "Review visible triage lines";
+                let review = title_tools::button(label)
+                    .grid_column(1)
+                    .on_click(
+                        ctx.callback(move |_| message(Action::ReviewTriageLines(lines.clone()))),
+                    )
+                    .content(FontIcon::new().glyph("\u{e8bd}"))
+                    .tooltip_with(title_tools::below(
+                        "Start an analysis with just these numbered rows",
+                    ));
+                return (review, None);
+            }
             return (View::empty(), None);
         };
         let recheck = if self
@@ -714,6 +752,7 @@ pub(super) mod tests {
         let mut page = PageState::default();
         page.task = Some(Task::Triage);
         page.report = Arc::downgrade(&original);
+        page.report_bytes = Some(report::build(&original, None, page.input_limit).1);
         page.change_input_limit(openrouter::InputLimit::CHOICES[0]);
         let hint = page.triage_input_notice().unwrap();
         assert!(hint.contains("16 KiB on vmstat stderr"));
@@ -741,12 +780,42 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn increasing_the_limit_never_expands_a_row_quote_into_a_full_report() {
+        let original = report();
+        let quote = "vmstat stderr excerpt\n2: second";
+        let (text, bytes) = Evidence::Report {
+            report: original.clone(),
+            origin: None,
+            selected: Some(2),
+            lines: Some(quote.into()),
+        }
+        .prepare()
+        .unwrap();
+        assert!(bytes.is_none());
+        let mut page = PageState::default();
+        page.task = Some(Task::Triage);
+        page.report = Arc::downgrade(&original);
+        page.report_bytes = bytes;
+        page.set_evidence(Ok(text));
+        page.question = "Just this warning".into();
+        page.switch_away();
+        page.resume(page.sequence);
+        for limit in openrouter::InputLimit::CHOICES {
+            page.change_input_limit(limit);
+            assert_eq!(page.evidence, "vmstat stderr excerpt\r2: second");
+            assert!(page.triage_input_notice().is_none());
+            assert!(page.linked_report(&original));
+        }
+    }
+
+    #[test]
     fn changed_limit_rebuilds_only_the_untouched_active_capture() {
         let original = report();
         let mut page = PageState::default();
         page.task = Some(Task::Triage);
         page.report = Arc::downgrade(&original);
         page.report_selection = Some(2);
+        page.report_bytes = Some(report::build(&original, Some(2), page.input_limit).1);
         page.question = "My question".into();
         page.change_input_limit(openrouter::InputLimit::CHOICES[0]);
         let small = page.evidence.clone();
@@ -778,6 +847,7 @@ pub(super) mod tests {
         let mut page = PageState::default();
         page.task = Some(Task::Triage);
         page.report = Arc::downgrade(&original);
+        page.report_bytes = Some(report::build(&original, None, page.input_limit).1);
         page.evidence = "private command".into();
         page.redact(redaction::Edit::Toggle);
         page.redact(redaction::Edit::Find("private".into()));
