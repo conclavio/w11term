@@ -15,6 +15,7 @@ mod finder;
 mod history;
 #[cfg(test)]
 mod initial;
+mod intervals;
 mod progress;
 mod reading;
 mod results;

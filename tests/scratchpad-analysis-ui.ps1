@@ -223,6 +223,52 @@ function Test-HealthScratchpad {
     }
 }
 
+function Test-CounterScratchpad {
+    $question = 'Is the average hiding a busy core?'
+    $dot = ' ' + [char]0xb7 + ' '
+    $prefix = "Local interval${dot}CPU busy 50.0%${dot}Busiest CPU 1 at 100.0%"
+    $null = Wait-Until 'the missing utility is available in the linked report' {
+        (Find-Element 'Triage samples') -and (Find-Element 'Ask a follow-up' $edit)
+    }
+    Set-Field 'Ask a follow-up' $question
+    $null = Select-NativeComboItem 'Triage samples' ('mpstat' + $dot + 'Utility missing') -Close
+    Click 'Review /proc/stat alternative'
+    $null = Wait-Until 'the exact paired counter command awaits approval' {
+        (Read-AnalysisField 'Scratchpad command') -ceq "grep '^cpu' /proc/stat && sleep 2 && grep '^cpu' /proc/stat" -and
+            (Find-Element 'Run on SSH' $button)
+    }
+    if ([IO.File]::ReadAllText($trace)) { throw 'Counter command ran before SSH approval' }
+    [IO.File]::WriteAllText((Join-Path $peer 'approve-counters'), '')
+    Click 'Run on SSH'
+    $null = Wait-Until 'the local interval result is not shared automatically' {
+        (Find-Element '1 result') -and (Find-Element $include $button) -and
+            !(Find-Element 'Scratchpad results' $edit) -and !(Find-Element $send $button)
+    }
+    Click 'Edit scratchpad result 1'
+    $reading = Read-AnalysisField 'Scratchpad result 1'
+    if (!$reading.Contains($prefix) -or !$reading.Contains('cpu1 4321') -or !$reading.Contains('cpu1 4521')) {
+        throw 'The local reading should include the busy core and both raw samples'
+    }
+    $masked = $reading.Substring($reading.IndexOf($prefix), $prefix.Length).Replace('CPU 1', 'CPU [masked]')
+    Set-Field 'Scratchpad result 1' $masked
+    Click $include
+    $null = Wait-Until 'only the edited summary is staged' {
+        (Read-AnalysisField 'Scratchpad results') -ceq $masked -and !(Find-Element $send $button)
+    }
+    Click 'Remove scratchpad results'
+    $null = Wait-Until 'the stored edit survives removing the attachment' {
+        !(Find-Element 'Scratchpad results' $edit) -and (Find-Element $include $button)
+    }
+    Click $include
+    $null = Wait-Until 'restaging keeps the question and never reconstructs the counters' {
+        (Read-AnalysisField 'Scratchpad results') -ceq $masked -and
+            (Read-AnalysisField 'Ask a follow-up') -ceq $question -and !(Find-Element $send $button)
+    }
+    Click 'Review follow-up'
+    Send-Reviewed 1
+    $null = Wait-Until 'the provider received the approved summary' { Find-Element 'Combined results reviewed' }
+}
+
 function Test-TriageRecheck {
     $recheck = 'Recheck in scratchpad'
     $selector = 'Triage samples'
@@ -754,6 +800,10 @@ try {
     Set-Field 'Question or context (optional)' 'What should I check?'
     Click 'Review OpenRouter request'
     Send-Reviewed 0
+    if ([IO.File]::Exists((Join-Path $peer 'scratchpad-counters'))) {
+        Test-CounterScratchpad
+        return
+    }
     if ([IO.File]::Exists((Join-Path $peer 'health-mode'))) {
         Test-HealthScratchpad
         return

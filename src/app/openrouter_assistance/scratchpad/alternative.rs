@@ -30,7 +30,7 @@ fn alternative(command: &str) -> Option<Alternative> {
             "mpstat",
             "/proc/stat",
             "Read cumulative per-CPU counters twice, two seconds apart.",
-            "grep '^cpu' /proc/stat && sleep 2 && grep '^cpu' /proc/stat",
+            intervals::CPU,
         ),
         "vmstat" => (
             "vmstat",

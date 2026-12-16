@@ -291,6 +291,12 @@ impl Results {
         } else {
             format!("{COMMAND}{command}\n{status}")
         };
+        // Summarize once so edits and redactions cannot be reconstructed
+        // when the user selects, excerpts or sends this reading later.
+        if let Some(summary) = super::intervals::summarize(command, &check) {
+            text.push_str("\nLocal interval · ");
+            text.push_str(&summary);
+        }
         stream(&mut text, "stdout", &check.stdout, check.stdout_truncated);
         stream(&mut text, "stderr", &check.stderr, check.stderr_truncated);
         let text = display_safe(&text)
@@ -598,6 +604,62 @@ mod tests {
             partial: false,
             exit_status,
         }
+    }
+
+    #[test]
+    fn paired_counter_summary_requires_complete_success_and_respects_edits() {
+        let cpu = super::super::intervals::CPU;
+        let rows = concat!(
+            "cpu 0 0 0 0 0 0 0 0 0 0\ncpu0 0 0 0 0 0 0 0 0 0 0\n",
+            "cpu 1 0 0 3 0 0 0 0 0 0\ncpu0 1 0 0 3 0 0 0 0 0 0\n"
+        );
+        let mut results = Results::default();
+        let success = || check(rows, "", Some(0));
+        for (cmd, reading) in [
+            ("cat /proc/stat", success()),
+            (cpu, check(rows, "", None)),
+            (cpu, check(rows, "", Some(1))),
+            (cpu, check(rows, "warning", Some(0))),
+            (cpu, check(rows.trim_end(), "", Some(0))),
+            (
+                cpu,
+                ReviewedCheck {
+                    partial: true,
+                    ..success()
+                },
+            ),
+            (
+                cpu,
+                ReviewedCheck {
+                    stdout_truncated: true,
+                    ..success()
+                },
+            ),
+            (
+                cpu,
+                ReviewedCheck {
+                    stderr_truncated: true,
+                    ..success()
+                },
+            ),
+        ] {
+            results.push(cmd, reading).unwrap();
+        }
+        assert!(
+            results
+                .entries
+                .iter()
+                .all(|e| !e.text.contains("Local interval"))
+        );
+        let mut results = Results::default();
+        results.push(cpu, success()).unwrap();
+        let entry = &results.entries[0];
+        assert_eq!(entry.command().as_deref(), Some(cpu));
+        assert!(entry.text.contains("\rLocal interval · CPU busy 25.0%"));
+        let ticket = entry.ticket.clone();
+        results.edit(&ticket, "[masked]".into());
+        assert_eq!(results.combined(16384).unwrap(), "[masked]");
+        assert_eq!(results.excerpt(16384).unwrap(), "[masked]");
     }
 
     #[test]

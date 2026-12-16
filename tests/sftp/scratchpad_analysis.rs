@@ -25,6 +25,12 @@ async fn native_triage_scratchpad_rechecks_a_truncated_sample() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "reviews a CPU counter interval and shares only the edited summary"]
+async fn native_triage_scratchpad_reviews_counter_deltas() {
+    exercise(Scenario::Counters).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "runs a reviewed SSH check before configuring a model and sends only edited evidence"]
 async fn native_collect_before_the_first_analysis_request() {
     exercise(Scenario::Initial).await;
@@ -37,6 +43,7 @@ async fn native_triage_scratchpad_collects_ssh_health() {
 }
 
 enum Scenario {
+    Counters,
     Health,
     Initial,
     Single,
@@ -47,6 +54,7 @@ enum Scenario {
 async fn exercise(scenario: Scenario) {
     use base64::{Engine as _, engine::general_purpose::STANDARD};
     let health = matches!(scenario, Scenario::Health);
+    let counters = matches!(scenario, Scenario::Counters);
     let parallel = matches!(scenario, Scenario::Parallel);
     let recheck = matches!(scenario, Scenario::Recheck);
     let initial = matches!(scenario, Scenario::Initial);
@@ -57,6 +65,9 @@ async fn exercise(scenario: Scenario) {
         unreachable!()
     };
     let peer = remote.path();
+    if counters {
+        fs::write(peer.join("scratchpad-counters"), []).unwrap();
+    }
     if recheck {
         fs::write(peer.join("scratchpad-recheck"), []).unwrap();
     }
@@ -129,6 +140,12 @@ async fn exercise(scenario: Scenario) {
             "{trace}"
         );
         assert!(fs::read(peer.join("scratchpad-exec")).unwrap().is_empty());
+    } else if counters {
+        assert_eq!(channels.load(Ordering::Relaxed), 3);
+        assert_eq!(
+            fs::read(peer.join("scratchpad-exec")).unwrap(),
+            b"grep '^cpu' /proc/stat && sleep 2 && grep '^cpu' /proc/stat\n"
+        );
     } else if initial {
         assert_eq!(channels.load(Ordering::Relaxed), 3);
         assert_eq!(
@@ -245,11 +262,16 @@ fn serve(listener: TcpListener, root: &Path, scenario: Scenario) -> TcpListener 
     listener.set_nonblocking(true).unwrap();
     for (index, answer) in [suggestions.as_str(), "Combined results reviewed"]
         .iter()
-        .take(if matches!(scenario, Scenario::Single | Scenario::Health) {
-            2
-        } else {
-            1
-        })
+        .take(
+            if matches!(
+                scenario,
+                Scenario::Single | Scenario::Health | Scenario::Counters
+            ) {
+                2
+            } else {
+                1
+            },
+        )
         .enumerate()
     {
         let deadline = std::time::Instant::now() + Duration::from_secs(180);
@@ -324,7 +346,30 @@ fn serve(listener: TcpListener, root: &Path, scenario: Scenario) -> TcpListener 
                 messages[2],
                 json!({"role":"user","content":"What should I check?"})
             );
-            if index == 1 && matches!(scenario, Scenario::Health) {
+            if index == 1 && matches!(scenario, Scenario::Counters) {
+                assert_eq!(messages[4]["role"], "user");
+                let evidence = messages[4]["content"].as_str().unwrap();
+                assert!(
+                    evidence.contains(
+                        "Local interval · CPU busy 50.0% · Busiest CPU [masked] at 100.0%"
+                    )
+                );
+                for hidden in [
+                    "Busiest CPU 1",
+                    "cpu0 9001",
+                    "cpu1 4321",
+                    "cpu1 4521",
+                    "13322",
+                    "13522",
+                    "grep '^cpu'",
+                ] {
+                    assert!(!payload.contains(hidden), "restored removed data: {hidden}");
+                }
+                assert_eq!(
+                    messages[5],
+                    json!({"role":"user","content":"Is the average hiding a busy core?"})
+                );
+            } else if index == 1 && matches!(scenario, Scenario::Health) {
                 assert_eq!(messages[4]["role"], "user");
                 let evidence = messages[4]["content"].as_str().unwrap();
                 assert!(evidence.contains("SSH Health snapshot"));

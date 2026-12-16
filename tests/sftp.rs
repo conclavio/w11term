@@ -3772,6 +3772,18 @@ impl server::Handler for Peer {
                 return self.parallel_scratchpad_exec(c, command, s);
             }
             let (approval, output, status) = match command {
+                b"grep '^cpu' /proc/stat && sleep 2 && grep '^cpu' /proc/stat" => (
+                    "approve-counters",
+                    concat!(
+                        "cpu  13322 0 300 5000 0 0 0 0 0 0\n",
+                        "cpu0 9001 0 100 2000 0 0 0 0 0 0\n",
+                        "cpu1 4321 0 200 3000 0 0 0 0 0 0\n",
+                        "cpu  13522 0 300 5200 0 0 0 0 0 0\n",
+                        "cpu0 9001 0 100 2200 0 0 0 0 0 0\n",
+                        "cpu1 4521 0 200 3000 0 0 0 0 0 0\n",
+                    ),
+                    0,
+                ),
                 b"vmstat 1 5" => ("sample-run", "vmstat-private\x1b[0m", 0),
                 b"mpstat 1 5" => ("partial-run", "mpstat-private\x1b[0m", 0),
                 b"uptime -p" => ("first-run", "uptime-result\n", 0),

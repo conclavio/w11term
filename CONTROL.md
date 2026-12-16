@@ -5050,6 +5050,10 @@ Check the destination and every command before choosing **Run 2 together** or **
 
 The alternatives collect different measurements. For example, `/proc/stat` supplies two readings of cumulative counters in place of `mpstat`. The `ps` snapshot shows CPU averaged over process lifetimes in place of `pidstat` or `top`. **Undo replacement** restores the original command until you edit the replacement. Review the command and destination before choosing **Run on SSH**. Opening the draft, undoing or canceling sends nothing.
 
+**Local interval** appears above the raw output for recognized pairs of counter readings. It cites the original stdout line numbers. The summary and the raw lines are both editable, so you can keep just the measurements you want to share. Removing text is permanent for that result. Editing a row does not recalculate the summary. Failed, incomplete, truncated or ambiguous captures keep their raw output without an interval.
+
+The `/proc/stat` summary shows overall CPU usage and the busiest logical CPU during the interval. Busy time excludes idle, I/O wait and steal. Guest time is already included in user or nice time. A counter decrease or a changed set of CPUs suppresses the summary. See the [Linux CPU counters](https://www.kernel.org/doc/html/latest/filesystems/proc.html#miscellaneous-kernel-statistics-in-proc-stat) and [guest time accounting](https://github.com/torvalds/linux/blob/master/kernel/sched/cputime.c).
+
 Alternatives use the original report on the same SSH connection. Pasted output, saved reports, permission errors and timeouts cannot trigger them. The editor leaves pipelines, redirects and compound commands alone.
 
 All checks share a 180-second deadline. **Keep results so far** retains completed readings and stops collection for unfinished checks. Partial samples start unchecked. **Discard all** drops this group's results, including any that have finished. Either action can leave remote commands running. A channel failure leaves successful results intact. Results appear in review order, so you can edit, compare and include them individually.
