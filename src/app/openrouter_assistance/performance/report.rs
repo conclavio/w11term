@@ -237,7 +237,7 @@ mod tests {
                 "雪".repeat(300),
                 "ordinary reading\n".repeat(600)
             );
-            sample.stderr.text = "partial output\n".repeat(300);
+            sample.stderr.text = "partial output\n".repeat(1024);
         }
         samples[1].stdout.text.push_str("late kernel warning\n");
         samples[4].stdout.text = format!(

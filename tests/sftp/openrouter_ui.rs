@@ -21,6 +21,8 @@ mod openai_model;
 mod openai_startup;
 #[path = "process_memory_analysis.rs"]
 mod process_memory_analysis;
+#[path = "scratchpad_analysis.rs"]
+mod scratchpad_analysis;
 #[path = "sftp_log_analysis.rs"]
 mod sftp_log_analysis;
 #[path = "streamed_analysis.rs"]

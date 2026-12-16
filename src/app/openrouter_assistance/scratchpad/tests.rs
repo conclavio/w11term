@@ -1,0 +1,287 @@
+use super::*;
+use openrouter::InputLimit;
+
+const SOURCE: Source = (10, 4);
+
+fn turn() -> Turn {
+    Turn {
+        output: None,
+        question: "What should I check?".into(),
+        attachment: None,
+        formatted: Default::default(),
+        reply: Reply {
+            text: "~~~bash\nuptime\n~~~".into(),
+            model: None,
+            truncated: false,
+            usage: None,
+        },
+    }
+}
+
+fn page() -> PageState {
+    let mut page = PageState::default();
+    page.task = Some(Task::Triage);
+    page.turns.push(turn());
+    page
+}
+
+fn capture(page: &mut PageState, source: Source, text: &str) -> Arc<()> {
+    page.scratchpad.triage = Some(source);
+    page.scratchpad.finish(Completed {
+        source,
+        command: "uptime".into(),
+        check: ReviewedCheck {
+            stdout: text.into(),
+            stderr: String::new(),
+            stdout_truncated: false,
+            stderr_truncated: false,
+            exit_status: Some(0),
+        },
+    });
+    page.scratchpad
+        .results
+        .entries
+        .last()
+        .unwrap()
+        .ticket
+        .clone()
+}
+
+fn include(page: &mut PageState, excerpt: bool) {
+    page.edit_scratchpad(Edit::Include(page.scratchpad.revision.clone(), excerpt));
+}
+
+fn type_text(page: &mut PageState, entry: &Arc<()>, text: &str) {
+    page.edit_scratchpad(Edit::Text(
+        entry.clone(),
+        page.scratchpad.editor_number,
+        text.into(),
+    ));
+}
+
+#[test]
+fn only_valid_shell_blocks_offer_run() {
+    for lang in ["bash", "SH", "ShElL", "zsh"] {
+        assert!(eligible(Some(lang), "uptime\n\ndf -h\n"));
+    }
+    for lang in [
+        None,
+        Some(""),
+        Some("text"),
+        Some("fish"),
+        Some("pwsh"),
+        Some("python"),
+    ] {
+        assert!(!eligible(lang, "uptime"));
+    }
+    for text in [
+        "",
+        "   \n",
+        "uptime\r\ndf",
+        "echo \x1b[0m",
+        "echo a\0b",
+        "echo a\u{202e}b",
+    ] {
+        assert!(!eligible(Some("bash"), text));
+    }
+    assert!(!eligible(Some("sh"), &"x".repeat(4097)));
+    assert!(!eligible(Some("sh"), &"uptime\n".repeat(33)));
+}
+
+#[test]
+fn run_requires_the_current_confirmation_command_and_capture_limit() {
+    let ticket = Arc::new(());
+    let original: Arc<str> = "uptime".into();
+    let mut state = State {
+        draft: Some(Draft {
+            ticket: ticket.clone(),
+            target: Destination {
+                source: SOURCE,
+                tab: 1,
+                group: 2,
+                label: "test".into(),
+                fingerprint: "fixture".into(),
+            },
+            command: original.clone(),
+        }),
+        ..Default::default()
+    };
+    assert_eq!(state.reviewed(&ticket, &original), Some(SOURCE));
+    assert_eq!(state.reviewed(&Arc::new(()), &original), None);
+    let edited: Arc<str> = "uptime -p\n  df -h".into();
+    state.draft.as_mut().unwrap().command = edited.clone();
+    assert_eq!(state.reviewed(&ticket, &original), None);
+    assert_eq!(state.reviewed(&ticket, &Arc::from(edited.as_ref())), None);
+    assert_eq!(state.reviewed(&ticket, &edited), Some(SOURCE));
+    state.changed_limit();
+    assert_eq!(state.reviewed(&ticket, &edited), None);
+    let fresh = state.draft.as_ref().unwrap().ticket.clone();
+    assert_eq!(state.reviewed(&fresh, &edited), Some(SOURCE));
+    let hidden: Arc<str> = "uptime\n\u{200b}df".into();
+    state.draft.as_mut().unwrap().command = hidden.clone();
+    assert_eq!(state.reviewed(&fresh, &hidden), None);
+    state.dismiss();
+    assert_eq!(state.reviewed(&fresh, &edited), None);
+}
+
+#[test]
+fn whole_and_excerpt_callbacks_obey_the_reviewed_limit_without_mutating_the_result() {
+    let mut page = page();
+    let entry = capture(&mut page, SOURCE, "private argument");
+    let text = format!(
+        "head{}middle{}tail",
+        "雪".repeat(45_000),
+        "雪".repeat(45_000)
+    );
+    page.edit_scratchpad(Edit::Expand(entry.clone()));
+    type_text(&mut page, &entry, &text);
+    assert!(text.len() > page.input_limit.bytes());
+    include(&mut page, false);
+    assert!(page.attachment.is_none());
+
+    page.input_limit = InputLimit::CHOICES[0];
+    page.scratchpad.changed_limit();
+    include(&mut page, true);
+    let excerpt = page.attachment.as_deref().unwrap();
+    assert!(excerpt.len() <= page.input_limit.bytes());
+    assert!(excerpt.starts_with("head") && excerpt.ends_with("tail"));
+    assert!(excerpt.contains("[Middle of this result omitted]") && !excerpt.contains("middle"));
+    assert_eq!(page.scratchpad.results.entries[0].text, text);
+    page.detach();
+
+    let stale = page.scratchpad.revision.clone();
+    page.input_limit = InputLimit::CHOICES[3];
+    page.scratchpad.changed_limit();
+    page.edit_scratchpad(Edit::Include(stale, true));
+    assert!(page.attachment.is_none());
+    include(&mut page, false);
+    assert_eq!(page.attachment.as_deref(), Some(text.as_str()));
+}
+
+#[test]
+fn queued_actions_cannot_share_a_changed_selection_or_override_a_staged_copy() {
+    let mut page = page();
+    let first = capture(&mut page, SOURCE, "original");
+    let second = capture(&mut page, SOURCE, "private");
+    let both = page.scratchpad.revision.clone();
+    page.edit_scratchpad(Edit::Select(second, false));
+    page.edit_scratchpad(Edit::Include(both, false));
+    assert!(page.attachment.is_none());
+    let before_edit = page.scratchpad.revision.clone();
+    page.edit_scratchpad(Edit::Expand(first.clone()));
+    type_text(&mut page, &first, "redacted");
+    page.edit_scratchpad(Edit::Clear(before_edit.clone()));
+    page.edit_scratchpad(Edit::Include(before_edit, true));
+    assert!(page.attachment.is_none());
+    assert_eq!(page.scratchpad.results.entries.len(), 2);
+    include(&mut page, false);
+    assert_eq!(page.attachment.as_deref(), Some("redacted"));
+    type_text(&mut page, &first, "next draft");
+    include(&mut page, false);
+    assert_eq!(page.attachment.as_deref(), Some("redacted"));
+    page.detach();
+    include(&mut page, false);
+    assert_eq!(page.attachment.as_deref(), Some("next draft"));
+}
+
+#[test]
+fn only_the_current_editor_can_replace_text_after_collapse_or_resume() {
+    let mut page = page();
+    let first = capture(&mut page, SOURCE, "private");
+    let second = capture(&mut page, SOURCE, "another check");
+    page.edit_scratchpad(Edit::Expand(first.clone()));
+    let old = page.scratchpad.editor_number;
+    type_text(&mut page, &first, "redacted");
+    page.edit_scratchpad(Edit::Expand(first.clone()));
+    type_text(&mut page, &first, "closed");
+    page.edit_scratchpad(Edit::Expand(first.clone()));
+    page.edit_scratchpad(Edit::Text(first.clone(), old, "previous editor".into()));
+    type_text(&mut page, &second, "wrong editor");
+    assert_eq!(page.scratchpad.results.entries[0].text, "redacted");
+    assert!(
+        page.scratchpad.results.entries[1]
+            .text
+            .contains("another check")
+    );
+
+    let old = page.scratchpad.editor_number;
+    page.switch_away();
+    page.resume(page.sequence);
+    page.edit_scratchpad(Edit::Text(first.clone(), old, "previous session".into()));
+    assert_eq!(page.scratchpad.results.entries[0].text, "redacted");
+    type_text(&mut page, &first, "new edit");
+    assert_eq!(page.scratchpad.results.entries[0].text, "new edit");
+}
+
+#[test]
+fn summary_tracks_limit_edits_and_selection_without_caching_output() {
+    let mut page = page();
+    let entry = capture(&mut page, SOURCE, &"x".repeat(30_000));
+    let small = InputLimit::CHOICES[0].bytes();
+    let large = InputLimit::CHOICES[1].bytes();
+    let initial = page.scratchpad.summary(small);
+    assert_eq!(initial.1, Some(true));
+    assert_eq!(page.scratchpad.summary(small), initial);
+    assert_eq!(page.scratchpad.summary(large).1, Some(false));
+    assert_eq!(page.scratchpad.summary(small), initial);
+    page.edit_scratchpad(Edit::Expand(entry.clone()));
+    type_text(&mut page, &entry, "short");
+    assert_eq!(
+        page.scratchpad.summary(small),
+        ("5 bytes selected · 16 KiB limit".into(), Some(false))
+    );
+    page.edit_scratchpad(Edit::Select(entry, false));
+    assert_eq!(page.scratchpad.summary(small).1, None);
+}
+
+#[test]
+fn switching_analyses_restores_only_their_own_checks_limits_and_connections() {
+    let mut page = page();
+    let first = capture(&mut page, SOURCE, "first-only");
+    page.input_limit = InputLimit::CHOICES[1];
+    let stale = page.scratchpad.revision.clone();
+    page.switch_away();
+    let first_id = page.sequence;
+    assert_eq!(page.input_limit, InputLimit::default());
+    assert!(page.scratchpad.results.entries.is_empty());
+    assert!(page.scratchpad.triage.is_none());
+    page.turns.push(turn());
+    let other = (SOURCE.0, SOURCE.1 + 1);
+    capture(&mut page, other, "second-only");
+    page.edit_scratchpad(Edit::Remove(first));
+    page.edit_scratchpad(Edit::Include(stale.clone(), false));
+    assert!(page.attachment.is_none());
+
+    page.resume(first_id);
+    let second_id = page.sequence;
+    assert_eq!(page.input_limit, InputLimit::CHOICES[1]);
+    assert_eq!(page.scratchpad.triage, Some(SOURCE));
+    page.edit_scratchpad(Edit::Include(stale, false));
+    assert!(page.attachment.is_none());
+    include(&mut page, false);
+    let evidence = page.attachment.as_deref().unwrap();
+    assert!(evidence.contains("first-only") && !evidence.contains("second-only"));
+
+    page.resume(second_id);
+    assert_eq!(page.scratchpad.origin, Some(other));
+    assert_eq!(page.input_limit, InputLimit::default());
+    assert!(page.attachment.is_none());
+    include(&mut page, false);
+    let evidence = page.attachment.as_deref().unwrap();
+    assert!(evidence.contains("second-only") && !evidence.contains("first-only"));
+}
+
+#[test]
+fn branching_keeps_local_results_on_the_working_copy_only() {
+    let mut page = page();
+    page.turns.push(turn());
+    capture(&mut page, SOURCE, "unsent");
+    page.branch(page.sequence, 1);
+    assert_eq!(page.turns.len(), 1);
+    assert_eq!(page.scratchpad.results.entries.len(), 1);
+    page.resume(page.sequence);
+    assert_eq!(page.turns.len(), 2);
+    assert_eq!(page.scratchpad.triage, Some(SOURCE));
+    assert!(page.scratchpad.results.entries.is_empty());
+    assert!(page.scratchpad.origin.is_none());
+}

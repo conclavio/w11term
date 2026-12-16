@@ -3725,6 +3725,37 @@ impl server::Handler for Peer {
             s.close(c)?;
             return Ok(());
         }
+        #[cfg(feature = "ui-smoke")]
+        if self.root.join("scratchpad-exec").is_file() {
+            let (approval, output, status) = match command {
+                b"uptime -p" => ("first-run", "uptime-result\n", 0),
+                b"df -h" => ("second-run", "disk-result\n", 7),
+                _ => {
+                    s.channel_failure(c)?;
+                    return Ok(());
+                }
+            };
+            if !self.root.join(approval).is_file() {
+                s.channel_failure(c)?;
+                return Ok(());
+            }
+            writeln!(
+                fs::OpenOptions::new()
+                    .append(true)
+                    .open(self.root.join("scratchpad-exec"))?,
+                "{}",
+                std::str::from_utf8(command)?
+            )?;
+            s.channel_success(c)?;
+            s.data(c, output.as_bytes().to_vec())?;
+            if status != 0 {
+                s.extended_data(c, 1, b"disk-warning\n".to_vec())?;
+            }
+            s.exit_status_request(c, status)?;
+            s.eof(c)?;
+            s.close(c)?;
+            return Ok(());
+        }
         let trace = self.root.join("workspace-exec.bin");
         if !trace.exists() {
             s.channel_failure(c)?;

@@ -86,7 +86,7 @@ impl Reader {
         info.push_str(if count == 0 {
             " · Check at least one message."
         } else if bytes > openrouter::MAX_INPUT {
-            " · Remove messages to fit the 16 KiB limit."
+            " · Remove messages to fit the 256 KiB limit."
         } else if self.review_page.is_none() {
             " · Up to two recent messages are checked initially."
         } else {

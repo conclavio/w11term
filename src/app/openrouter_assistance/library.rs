@@ -1161,8 +1161,12 @@ mod tests {
         assert_eq!(page.turns[0].reply.text, "current");
         assert!(page.draft_text().starts_with("first\r雪"));
         assert!(!page.draft_text().contains("private"));
-        assert!(page.draft_text().len() <= openrouter::MAX_INPUT);
-        assert!(page.status.as_deref().unwrap().contains("16 KiB"));
+        // An imported draft may exceed the current review limit. Keep it
+        // intact so the user can edit or explicitly raise the limit.
+        assert_eq!(
+            page.draft_text().len(),
+            "first\r".len() + "雪".len() * openrouter::MAX_INPUT
+        );
         page.detach();
         page.attach_saved(position, SavedPart::Reply);
         assert!(page.attachment.is_none());

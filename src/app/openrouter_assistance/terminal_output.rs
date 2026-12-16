@@ -84,7 +84,7 @@ impl Preview {
 
     fn as_evidence(&self, command: &str) -> Result<String, String> {
         const TOO_LONG: &str =
-            "Shorten the preview or omit the command to fit the 16 KiB evidence limit.";
+            "Shorten the preview or omit the command to fit the 256 KiB evidence limit.";
         // Only CRLF normalization can shrink a pasted edit. Bound the work
         // before revealing invisible characters as the analysis editor does.
         if self.text.len() > 2 * openrouter::MAX_INPUT {
@@ -390,7 +390,10 @@ mod tests {
             truncated: false,
             original: [0; 32],
             earlier: false,
-            text: format!("{}final error", "\u{200b}".repeat(4_000)),
+            text: format!(
+                "{}final error",
+                "\u{200b}".repeat(openrouter::MAX_INPUT / 4)
+            ),
             include_command: false,
         };
         assert!(preview.text.len() < openrouter::MAX_INPUT);
@@ -415,7 +418,10 @@ mod tests {
         let mut preview = Preview::new(
             0,
             Output {
-                text: format!("{}\nfinal error", "界".repeat(10000)),
+                text: format!(
+                    "{}\nfinal error",
+                    "界".repeat((openrouter::MAX_INPUT - 16) / 3)
+                ),
                 status: "done".into(),
                 exit_code: Some(2),
                 truncated: false,

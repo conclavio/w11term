@@ -28,8 +28,8 @@ fn mask_completed(aliases: &mut Aliases, transcript: &mut Transcript) -> anyhow:
         replace(aliases, &mut exchange.question);
         replace(aliases, &mut exchange.reply.text);
         anyhow::ensure!(
-            exchange.question.len() <= openrouter::MAX_INPUT,
-            "A masked question exceeds 16 KiB"
+            exchange.question.len() <= openrouter::HARD_INPUT,
+            "A masked question exceeds 1 MiB"
         );
         anyhow::ensure!(
             exchange.reply.text.len() <= 1024 * 1024,
@@ -107,11 +107,12 @@ impl Copy {
         mask_completed(&mut aliases, &mut transcript)?;
         let mut prefs = page.prefs.clone();
         prefs.model = review.model().to_owned();
-        let check = Review::prepare_via(
+        let check = Review::prepare_with_limit(
             transcript.task,
             prefs,
             transcript.evidence.clone(),
             review.web_server().cloned(),
+            page.input_limit,
         )?;
         let history = transcript.turns.iter().map(|turn| {
             (
@@ -161,7 +162,9 @@ impl Copy {
 
     fn open(self, page: &mut PageState) {
         let opinion = page.opinion.take();
+        let limit = page.input_limit;
         page.open_detached(self.transcript);
+        page.input_limit = limit;
         page.attachment = self.attachment;
         page.question = self.question;
         page.command = self.command;
@@ -231,14 +234,20 @@ mod tests {
     }
 
     fn review(page: &mut PageState) -> Arc<()> {
-        let checked = Review::prepare(Task::Viewport, page.prefs.clone(), page.evidence.clone())
-            .unwrap()
-            .conversation(
-                page.turns.iter().map(Turn::parts),
-                &page.question,
-                page.attachment.as_ref(),
-            )
-            .unwrap();
+        let checked = Review::prepare_with_limit(
+            Task::Viewport,
+            page.prefs.clone(),
+            page.evidence.clone(),
+            None,
+            page.input_limit,
+        )
+        .unwrap()
+        .conversation(
+            page.turns.iter().map(Turn::parts),
+            &page.question,
+            page.attachment.as_ref(),
+        )
+        .unwrap();
         let ticket = checked.ticket();
         page.addresses = Notice::scan(&checked, false);
         page.review = Some(checked);
@@ -322,20 +331,41 @@ mod tests {
     }
 
     #[test]
+    fn masked_copy_preserves_a_higher_review_limit_and_the_full_attachment() {
+        let mut page = page();
+        let limit = *openrouter::InputLimit::CHOICES.last().unwrap();
+        page.input_limit = limit;
+        let prefix = "x".repeat(openrouter::MAX_INPUT);
+        page.attachment = Some(Attachment::Scratchpad {
+            scratchpad: format!("{prefix} 192.0.2.2"),
+        });
+        let ticket = review(&mut page);
+        page.mask_conversation(&ticket);
+        assert_eq!(page.input_limit, limit);
+        assert!(page.review.is_none());
+        let draft = page.draft_text();
+        assert!(
+            draft.starts_with(&prefix) && draft.contains(" ip-") && !draft.contains("192.0.2.2")
+        );
+    }
+
+    #[test]
     fn expansion_beyond_field_or_context_limit_never_replaces_the_original() {
-        for reply in [false, true] {
+        for context in [false, true] {
             let mut page = page();
-            if reply {
-                page.turns[0].reply.text = ":: ".repeat(16_000);
+            if context {
+                page.turns[0].reply.text = "x".repeat(openrouter::MAX_CONTEXT - 5000);
+                page.question = ":: ".repeat(1000);
             } else {
-                page.turns[0].question = ":: ".repeat(4_000);
+                page.question = format!("{} ::", "x".repeat(openrouter::MAX_INPUT - 3));
             }
+            let original = page.question.clone();
             let ticket = review(&mut page);
             page.mask_conversation(&ticket);
             assert!(page.review.is_none() && page.recent.is_empty());
             assert_eq!(page.pane, Some((7, 1)));
             assert_eq!(page.evidence, "ip-1 192.0.2.1:22");
-            assert_eq!(page.question, "Try 2001:db8::1?");
+            assert_eq!(page.question, original);
             assert!(page.status.as_deref().unwrap().contains("unchanged"));
         }
     }

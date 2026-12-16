@@ -202,7 +202,7 @@ impl Block {
                     .content(if fits {
                         "Quote this block"
                     } else {
-                        "Over 16 KiB"
+                        "Over 256 KiB"
                     }),
             ))
     }

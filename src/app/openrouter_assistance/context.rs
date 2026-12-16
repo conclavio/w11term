@@ -1,5 +1,7 @@
 use super::*;
-use openrouter::{MAX_CONTEXT, MAX_HISTORY, MAX_INPUT};
+use openrouter::MAX_HISTORY;
+#[cfg(test)]
+use openrouter::{MAX_CONTEXT, MAX_INPUT};
 
 /// Use the same visible question for the editor, byte budget and review.
 /// All suggestions are local constants, independent of remote or model text.
@@ -26,6 +28,10 @@ impl PageState {
             Some(text) => text,
         };
         let (label, text) = match attachment {
+            Attachment::Scratchpad { .. } => (
+                "Compare scratchpad results",
+                "What do these checks tell us about the earlier findings? Identify any failed or incomplete checks and explain what is still uncertain.",
+            ),
             Attachment::TerminalOutput { .. } => (
                 "Review Open Terminal output",
                 "What can we learn from this Open Terminal output? Compare it with the previous evidence without assuming the same environment.",
@@ -143,12 +149,33 @@ impl Turn {
 }
 
 pub(super) struct Usage {
+    limit: openrouter::InputLimit,
     bytes: usize,
     replies: usize,
     oversized: Option<&'static str>,
 }
 
 impl PageState {
+    pub(super) fn input_limit_control(
+        &self,
+        id: TabId,
+        ctx: &ViewContext<TerminalApp>,
+        enabled: bool,
+    ) -> View {
+        let choices = openrouter::InputLimit::CHOICES;
+        let sequence = self.sequence;
+        StackPanel::new().orientation(Orientation::Horizontal).spacing(8.0).children((
+            TextBlock::new().vertical_alignment(VerticalAlignment::Center).text("Input limit for this analysis"),
+            ComboBox::new().automation_name("Input limit for this analysis")
+                .items_source(choices.map(|choice| choice.label()))
+                .selected_index(choices.iter().position(|&choice| choice == self.input_limit))
+                .is_enabled(enabled)
+                .on_selection_changed(ctx.callback(move |index: Option<usize>| {
+                    message(super::Action::InputLimit(id, sequence, index))
+                })).tooltip_with(title_tools::below("Per input, question or attachment, measured in UTF-8 bytes. The model may have a smaller token limit.")),
+        ))
+    }
+
     pub(super) fn context_usage(&self) -> Usage {
         self.projected_usage(&|_| true)
     }
@@ -157,8 +184,17 @@ impl PageState {
         let mut bytes = 0;
         let mut replies = 0;
         let mut last = None;
+        let mut oversized_history = None;
         for (i, turn) in self.turns.iter().enumerate() {
             if keep(i) {
+                if turn.question.len() > self.input_limit.bytes()
+                    || turn
+                        .attachment
+                        .as_ref()
+                        .is_some_and(|a| a.len() > self.input_limit.bytes())
+                {
+                    oversized_history = Some("previous exchange");
+                }
                 bytes += turn.context_bytes();
                 replies += 1;
                 last = Some(turn);
@@ -175,6 +211,7 @@ impl PageState {
             .as_ref()
             .map_or(0, |text| text.quoted_bytes() - text.len() + extra);
         Usage {
+            limit: self.input_limit,
             bytes: evidence + bytes + question + quoted,
             replies,
             oversized: [
@@ -183,8 +220,9 @@ impl PageState {
                 (extra, "attachment"),
             ]
             .into_iter()
-            .find(|(bytes, _)| *bytes > MAX_INPUT)
-            .map(|(_, label)| label),
+            .find(|(bytes, _)| *bytes > self.input_limit.bytes())
+            .map(|(_, label)| label)
+            .or(oversized_history),
         }
     }
 }
@@ -192,22 +230,27 @@ impl PageState {
 impl Usage {
     pub(super) fn caption(&self) -> String {
         format!(
-            "Context with original input · {} of {MAX_HISTORY} prior replies · {} bytes of 64 KiB",
-            self.replies, self.bytes
+            "Context with original input · {} of {MAX_HISTORY} prior replies · {} bytes of {} KiB",
+            self.replies,
+            self.bytes,
+            self.limit.context() / 1024
         )
     }
 
     pub(super) fn warning(&self) -> Option<String> {
-        if let Some(label) = self.oversized {
+        if self.oversized == Some("previous exchange") {
+            Some("A previous question or attachment is too large. Choose fewer replies or raise the input limit.".into())
+        } else if let Some(label) = self.oversized {
             Some(format!(
-                "Shorten the {label} to 16 KiB to review this request."
+                "Shorten the {label} to {} or raise the input limit to review this request.",
+                self.limit.label()
             ))
         } else if self.replies > MAX_HISTORY {
             Some("Too many replies. Choose fewer replies to continue.".into())
-        } else if self.bytes > MAX_CONTEXT {
+        } else if self.bytes > self.limit.context() {
             Some(format!(
                 "{} bytes over the context limit. Shorten the draft, keep fewer replies or start over.",
-                self.bytes - MAX_CONTEXT
+                self.bytes - self.limit.context()
             ))
         } else {
             None
@@ -331,7 +374,7 @@ impl Picker {
         // of the draft (including a possible continuation) stays constant.
         if usage.oversized.is_none() {
             for (i, turn) in page.turns.iter().enumerate() {
-                if usage.bytes <= MAX_CONTEXT && usage.replies <= MAX_HISTORY {
+                if usage.bytes <= usage.limit.context() && usage.replies <= MAX_HISTORY {
                     break;
                 }
                 if usage.replies == 1 {

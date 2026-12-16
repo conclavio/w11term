@@ -193,6 +193,11 @@ impl Panel {
         Some((self.report_source()?, self.sample, self.evidence_line))
     }
 
+    pub(super) fn scratchpad_source(&self, report: &Arc<TriageReport>) -> Option<(u64, u64)> {
+        let (source, _) = self.profile_source?;
+        Arc::ptr_eq(report, self.report_source()?).then_some((source.pane, source.generation))
+    }
+
     pub(super) fn report_source(&self) -> Option<&Arc<TriageReport>> {
         let Content::Report { report, .. } = self.content.as_ref()? else {
             return None;

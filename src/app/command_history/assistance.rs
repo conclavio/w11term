@@ -175,7 +175,10 @@ pub(super) fn comparison(
     if diff.limited {
         text.push_str("The comparison shows only part of the changes.\n");
     }
-    let side_budget = (MAX_INPUT - text.len()) / 2;
+    // The change summary is intentionally shorter than a single command
+    // capture. It only covers the rows visible in the bounded diff.
+    const COMPARISON_BYTES: usize = 16 * 1024;
+    let side_budget = (COMPARISON_BYTES - text.len()) / 2;
     for (edit, label, source, other) in [
         (Edit::Removed, "Reference", left, right),
         (Edit::Added, "Selected", right, left),
@@ -296,6 +299,14 @@ mod tests {
     }
 
     #[test]
+    fn command_output_larger_than_a_short_summary_is_preserved() {
+        let text = "detail ".repeat(4096);
+        let capture = excerpt(&text, "exit 0", None);
+        assert!(capture.text.ends_with(&text));
+        assert!(!capture.text.contains(GAP));
+    }
+
+    #[test]
     fn numbering_links_only_real_rows_across_mixed_breaks_and_omissions() {
         let mut output = String::from("first\r\n\r\nthird\rfourth\n");
         let first = excerpt(&output, "exit 0", None);
@@ -308,7 +319,9 @@ mod tests {
         output.push_str(&"x".repeat(4096));
         let hit = output.len();
         output.push_str("needle\n");
-        output.push_str(&"later\r\n".repeat(5000));
+        output.push_str(
+            &"later event with enough columns to fill both sides of the excerpt\r\n".repeat(5000),
+        );
         output.push_str("final error");
         let draft = excerpt(&output, "exit 3", Some(hit..hit + 6));
         assert!(draft.text.len() <= MAX_INPUT);
@@ -320,10 +333,10 @@ mod tests {
 
     #[test]
     fn large_output_preserves_the_search_context_and_final_error_across_unicode_cuts() {
-        let mut output = format!("first line\n{}", "界".repeat(20_000));
+        let mut output = format!("first line\n{}", "界".repeat(MAX_INPUT / 3));
         let hit = output.len();
         output.push_str("relevant message");
-        output.push_str(&"🦀".repeat(20_000));
+        output.push_str(&"🦀".repeat(MAX_INPUT / 4));
         output.push_str("last line");
         for search in [None, Some(hit..hit + 8)] {
             let text = excerpt(&output, "exit 2", search.clone()).text;
@@ -340,7 +353,7 @@ mod tests {
 
     #[test]
     fn late_hits_and_invisible_formatting_cannot_push_the_tail_over_budget() {
-        let output = format!("{}\nlast error", "\u{202e}".repeat(4000));
+        let output = format!("{}\nlast error", "\u{202e}".repeat(MAX_INPUT / 4));
         for hit in [None, Some(output.len() - 5..output.len())] {
             let text = excerpt(&output, "exit 3", hit).text;
             assert!(text.contains(GAP));

@@ -31,7 +31,9 @@ enum Field {
 type Changes = Vec<(Field, Zeroizing<String>)>;
 
 fn fits_input(text: &str) -> bool {
-    text.len() <= openrouter::MAX_INPUT * 2 && context::input_bytes(text) <= openrouter::MAX_INPUT
+    // Local edits may target evidence imported with a higher limit. The
+    // active conversation limit is checked again when preparing a review.
+    text.len() <= openrouter::HARD_INPUT * 2 && context::input_bytes(text) <= openrouter::HARD_INPUT
 }
 
 impl Field {
@@ -206,7 +208,7 @@ impl Editor {
         let mut changes = Vec::new();
         for (field, text) in inputs {
             if !fits_input(text) {
-                return Err("Shorten each field to 16 KiB before redacting.");
+                return Err("Shorten each field to 1 MiB before redacting.");
             }
             let count = text.matches(self.find.as_str()).count();
             if count == 0 {
@@ -216,8 +218,8 @@ impl Editor {
             // allocation first, then count the exact CRLF pairs in the result
             // (including pairs split or joined at a replacement boundary).
             let retained = text.len() - self.find.len() * count;
-            let oversized = "This would exceed 16 KiB in one field. Use a shorter replacement.";
-            if replacement.len() > (openrouter::MAX_INPUT * 2 - retained) / count {
+            let oversized = "This would exceed 1 MiB in one field. Use a shorter replacement.";
+            if replacement.len() > (openrouter::HARD_INPUT * 2 - retained) / count {
                 return Err(oversized);
             }
             let edited = Zeroizing::new(text.replace(self.find.as_str(), replacement));
@@ -385,7 +387,7 @@ mod tests {
     #[test]
     fn exact_edits_and_ip_masking_use_the_same_crlf_budget_as_review_and_preserve_undo() {
         let mut page = PageState::default();
-        let prefix = "\r\n".repeat(openrouter::MAX_INPUT - "192.0.2.1".len());
+        let prefix = "\r\n".repeat(openrouter::HARD_INPUT - "192.0.2.1".len());
         let original = format!("{prefix}192.0.2.1");
         page.evidence = original.clone();
         page.redact(Edit::Toggle);
@@ -427,7 +429,7 @@ mod tests {
     #[test]
     fn invalid_edits_leave_preview_unchanged_and_the_limit_counts_utf8_bytes() {
         let mut page = PageState::default();
-        page.evidence = "x".repeat(openrouter::MAX_INPUT / 2);
+        page.evidence = "x".repeat(openrouter::HARD_INPUT / 2);
         page.redact(Edit::Toggle);
         for (find, replace) in [("", ""), ("X", ""), ("x", "x"), ("x", "雪")] {
             page.redact(Edit::Find(find.into()));
@@ -445,10 +447,10 @@ mod tests {
         }
         page.redact(Edit::Replacement("é".into()));
         page.redact(Edit::Apply);
-        assert_eq!(page.evidence, "é".repeat(openrouter::MAX_INPUT / 2));
+        assert_eq!(page.evidence, "é".repeat(openrouter::HARD_INPUT / 2));
         page.redaction.as_mut().unwrap().clear_undo();
         page.redact(Edit::Undo);
-        assert_eq!(page.evidence.len(), openrouter::MAX_INPUT);
+        assert_eq!(page.evidence.len(), openrouter::HARD_INPUT);
     }
 
     #[test]
@@ -528,13 +530,14 @@ mod tests {
         page.stage_excerpt(Attachment::RecentReply {
             recent_reply: "雪 192.0.2.4".into(),
         });
-        page.question = ":: ".repeat(openrouter::MAX_INPUT / 3);
+        let prefix = "x".repeat(openrouter::HARD_INPUT - 4);
+        page.question = format!("{prefix} ::");
         page.redact(Edit::Toggle);
         page.redact(Edit::Scope(Scope::All));
         page.redact(Edit::MaskIps);
         assert_eq!(page.evidence, "雪 192.0.2.3");
         assert_eq!(page.draft_text(), "雪 192.0.2.4");
-        page.edit_question("雪".repeat(openrouter::MAX_INPUT / 3));
+        page.edit_question(format!("{prefix} 雪"));
         page.redact(Edit::Find("雪".into()));
         page.redact(Edit::Apply);
         assert_eq!(page.evidence, "雪 192.0.2.3");

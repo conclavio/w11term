@@ -1,0 +1,407 @@
+//! Run a user-reviewed check on the same SSH connection as the evidence.
+//! A conversation owns its local results. Only a staged copy can reach a model.
+use super::*;
+use w11term::{
+    diagnostic_text::{approval_multiline_text, ssh_endpoint},
+    ssh::{ReviewedCheck, TriageTarget},
+};
+
+mod results;
+#[cfg(test)]
+mod tests;
+mod view;
+
+type Source = (u64, u64);
+
+#[derive(Default)]
+pub(super) struct State {
+    // Recorded by a live capture, never derived from a report on disk.
+    pub(super) triage: Option<Source>,
+    origin: Option<Source>,
+    results: results::Results,
+    draft: Option<Draft>,
+    running: Option<Arc<()>>,
+    notice: Option<String>,
+    revision: Arc<()>,
+    summary: std::cell::RefCell<Option<Summary>>,
+    editing: Option<Arc<()>>,
+    editor_number: u64,
+}
+
+// Only cache the size/status, never a second copy of potentially sensitive output.
+struct Summary {
+    revision: Arc<()>,
+    limit: usize,
+    caption: String,
+    excerpt: Option<bool>,
+}
+
+struct Draft {
+    ticket: Arc<()>,
+    target: Destination,
+    command: Arc<str>,
+}
+
+#[derive(PartialEq, Eq)]
+struct Destination {
+    source: Source,
+    tab: TabId,
+    group: TabId,
+    label: String,
+    fingerprint: String,
+}
+
+pub struct Completed {
+    source: Source,
+    command: Arc<str>,
+    check: ReviewedCheck,
+}
+
+pub enum Edit {
+    Review(Arc<str>),
+    Command(Arc<()>, String),
+    Run(Arc<()>, Arc<str>),
+    Cancel(Arc<()>),
+    Stop(Arc<()>),
+    Dismiss,
+    Expand(Arc<()>),
+    Text(Arc<()>, u64, String),
+    Select(Arc<()>, bool),
+    Remove(Arc<()>),
+    Clear(Arc<()>),
+    Include(Arc<()>, bool),
+}
+
+fn event(id: TabId, edit: Edit) -> Message {
+    message(Action::Scratchpad(id, edit))
+}
+
+pub(super) fn eligible(language: Option<&str>, code: &str) -> bool {
+    language.is_some_and(|lang| {
+        ["bash", "sh", "shell", "zsh"]
+            .iter()
+            .any(|s| lang.eq_ignore_ascii_case(s))
+    }) && ReviewedCheck::validate(code).is_ok()
+}
+
+pub(super) fn run_button(id: TabId, ctx: &ViewContext<TerminalApp>, code: Arc<str>) -> View {
+    title_tools::button("Run in scratchpad")
+        .on_click(ctx.callback(move |_| event(id, Edit::Review(code.clone()))))
+        .content(FontIcon::new().glyph("\u{e768}"))
+        .tooltip_with(title_tools::below("Review and run in scratchpad"))
+}
+
+impl State {
+    fn summary(&self, limit: usize) -> (String, Option<bool>) {
+        if let Some(summary) = self.summary.borrow().as_ref()
+            && Arc::ptr_eq(&summary.revision, &self.revision)
+            && summary.limit == limit
+        {
+            return (summary.caption.clone(), summary.excerpt);
+        }
+        let (caption, excerpt) = match self.results.combined(limit) {
+            Ok(text) => (
+                format!("{} bytes selected · {} KiB limit", text.len(), limit / 1024),
+                Some(false),
+            ),
+            Err(reason) => (reason, self.results.excerpt(limit).ok().map(|_| true)),
+        };
+        self.summary.replace(Some(Summary {
+            revision: self.revision.clone(),
+            limit,
+            caption: caption.clone(),
+            excerpt,
+        }));
+        (caption, excerpt)
+    }
+
+    pub(super) fn changed_limit(&mut self) {
+        self.revision = Arc::new(());
+        if let Some(draft) = self.draft.as_mut() {
+            draft.ticket = Arc::new(());
+        }
+    }
+
+    pub(super) fn busy(&self) -> bool {
+        self.running.is_some() || self.draft.is_some()
+    }
+
+    pub(super) fn dismiss(&mut self) {
+        self.draft = None;
+        self.notice = None;
+        // A restored analysis can reopen the same entry in a new native editor.
+        self.editor_number += 1;
+        self.revision = Arc::new(());
+    }
+
+    pub(super) fn branch(&self) -> Self {
+        Self {
+            triage: self.triage,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn fail(&mut self, reason: String) {
+        self.running = None;
+        self.draft = None;
+        self.notice = Some(reason);
+    }
+
+    pub(super) fn finish(&mut self, done: Completed) {
+        self.running = None;
+        if let Err(problem) = self.results.push(&done.command, done.check) {
+            return self.fail(problem);
+        }
+        self.origin = Some(done.source);
+        self.revision = Arc::new(());
+        let n = self.results.entries.len();
+        self.notice = Some(format!(
+            "Check {n} added to the scratchpad below the reply."
+        ));
+    }
+
+    fn reviewed(&self, ticket: &Arc<()>, command: &Arc<str>) -> Option<Source> {
+        let draft = self.draft.as_ref()?;
+        (Arc::ptr_eq(ticket, &draft.ticket)
+            && Arc::ptr_eq(command, &draft.command)
+            && ReviewedCheck::validate(command).is_ok())
+        .then_some(draft.target.source)
+    }
+}
+
+impl TerminalApp {
+    fn check_destination(&self, source: Source) -> Result<(Destination, TriageTarget), String> {
+        let changed =
+            "The SSH connection changed or closed. Review the check on a live connection.";
+        let (tab, live) = self.suggestion_source(Some(source)).ok_or(changed)?;
+        let group = self.tabs.group_id(tab).ok_or(changed)?;
+        if live.read_only.get() {
+            return Err("The source SSH pane is read-only.".into());
+        }
+        if live.device_busy
+            || live.browsing_sessions()
+            || live.session.prompts.current().is_some()
+            || self
+                .outgoing
+                .as_ref()
+                .is_some_and(|t| t.includes_group(group))
+        {
+            return Err("The source SSH pane is busy. Try again when it is ready.".into());
+        }
+        let target = live.session.triage_target().map_err(|e| format!("{e:#}"))?;
+        let plan = target.preview();
+        if plan.connection_generation != source.1 {
+            return Err(changed.into());
+        }
+        let endpoint = approval_multiline_text(&ssh_endpoint(&plan.user, &plan.host, plan.port));
+        Ok((
+            Destination {
+                source,
+                tab,
+                group,
+                label: format!("{endpoint} · Pane {}", source.0),
+                fingerprint: plan.host_key_fingerprint,
+            },
+            target,
+        ))
+    }
+
+    pub(super) fn scratchpad_action(
+        &mut self,
+        id: TabId,
+        edit: Edit,
+        ctx: &ComponentContext<Self>,
+    ) {
+        if self.tabs.active_id() != Some(id) || self.picker.is_some() || self.switcher.is_some() {
+            return;
+        }
+        let Some(Page::OpenRouter(page)) = self.tabs.active().map(|entry| &entry.page) else {
+            return;
+        };
+        if let Edit::Stop(owner) = edit {
+            if page
+                .scratchpad
+                .running
+                .as_ref()
+                .is_some_and(|t| Arc::ptr_eq(t, &owner))
+                && let Some(page) = self.openrouter_page(id)
+                && let Some(cancel) = page.pending.take().and_then(|p| p.cancel)
+            {
+                cancel.store(true, Ordering::Release);
+                page.status = None;
+                page.scratchpad
+                    .fail("Stopped collecting. The remote command may still be running.".into());
+            }
+            return;
+        }
+        if page.pending.is_some() || page.needs_provider || page.direct.editing() {
+            return;
+        }
+        let source = page.scratchpad.triage.or_else(|| page.suggestion_pane());
+        if let Some(draft) = &page.scratchpad.draft {
+            if let Edit::Run(ticket, command) = edit {
+                let Some(bound) = page.scratchpad.reviewed(&ticket, &command) else {
+                    return;
+                };
+                let destination = self.check_destination(bound).and_then(|(current, target)| {
+                    if Some(bound) == source && current == draft.target {
+                        Ok(target)
+                    } else {
+                        Err("The command destination changed. Review it again.".into())
+                    }
+                });
+                let Some(page) = self.openrouter_page(id) else {
+                    return;
+                };
+                let target = match destination {
+                    Ok(target) => target,
+                    Err(reason) => return page.scratchpad.fail(reason),
+                };
+                page.scratchpad.dismiss();
+                let limit = page.input_limit.bytes();
+                let (request, cancel) = page.begin("Running the reviewed SSH check…", true);
+                page.scratchpad.running = Some(request.clone());
+                run(ctx, id, request, move |stopped| {
+                    let cancel = cancel.unwrap();
+                    let check = target.run_reviewed_check(&command, limit, || {
+                        stopped() || cancel.load(Ordering::Acquire)
+                    })?;
+                    Ok(Outcome::Check(Completed {
+                        source: bound,
+                        command,
+                        check,
+                    }))
+                });
+            } else if let Some(page) = self.openrouter_page(id) {
+                let Some(draft) = page.scratchpad.draft.as_mut() else {
+                    return;
+                };
+                match edit {
+                    Edit::Command(ticket, value) if Arc::ptr_eq(&ticket, &draft.ticket) => {
+                        let value = value.replace("\r\n", "\n").replace('\r', "\n");
+                        if draft.command.as_ref() != value {
+                            draft.command = value.into();
+                        }
+                    }
+                    Edit::Cancel(ticket) if Arc::ptr_eq(&ticket, &draft.ticket) => {
+                        page.scratchpad.dismiss()
+                    }
+                    _ => {}
+                }
+            }
+            return;
+        }
+        if !page.conversation_visible() {
+            return;
+        }
+        if let Edit::Review(command) = edit {
+            let Some(source) = source else { return };
+            if !page
+                .turns
+                .iter()
+                .filter_map(|turn| turn.formatted.get())
+                .flat_map(|f| &f.checks)
+                .any(|s| Arc::ptr_eq(s, &command))
+            {
+                return;
+            }
+            let destination = self.check_destination(source);
+            let Some(page) = self.openrouter_page(id) else {
+                return;
+            };
+            let state = &mut page.scratchpad;
+            if state.results.is_full() {
+                return state.fail(
+                    "The scratchpad holds 12 checks. Remove one before running another.".into(),
+                );
+            }
+            if state.origin.is_some_and(|original| original != source) {
+                return state.fail(
+                    "Clear the scratchpad before collecting from a different SSH connection."
+                        .into(),
+                );
+            }
+            match destination {
+                Ok((target, _)) => {
+                    page.review = None;
+                    state.notice = None;
+                    state.draft = Some(Draft {
+                        target,
+                        ticket: Arc::new(()),
+                        command,
+                    });
+                }
+                Err(reason) => state.fail(reason),
+            }
+        } else if let Some(page) = self.openrouter_page(id) {
+            page.edit_scratchpad(edit);
+        }
+    }
+}
+
+impl PageState {
+    fn edit_scratchpad(&mut self, edit: Edit) {
+        let can_attach = self.can_attach();
+        let pad = &mut self.scratchpad;
+        let changed = match edit {
+            Edit::Dismiss => {
+                pad.notice = None;
+                false
+            }
+            Edit::Expand(ticket) => {
+                if pad
+                    .results
+                    .entries
+                    .iter()
+                    .any(|e| Arc::ptr_eq(&e.ticket, &ticket))
+                {
+                    pad.editor_number += 1;
+                    pad.editing = if pad
+                        .editing
+                        .as_ref()
+                        .is_some_and(|old| Arc::ptr_eq(old, &ticket))
+                    {
+                        None
+                    } else {
+                        Some(ticket)
+                    };
+                }
+                false
+            }
+            Edit::Text(ticket, number, value)
+                if number == pad.editor_number
+                    && pad
+                        .editing
+                        .as_ref()
+                        .is_some_and(|t| Arc::ptr_eq(t, &ticket)) =>
+            {
+                pad.results.edit(&ticket, value)
+            }
+            Edit::Select(ticket, checked) => pad.results.include(&ticket, checked),
+            Edit::Remove(ticket) => pad.results.remove(&ticket),
+            Edit::Clear(version) if Arc::ptr_eq(&version, &pad.revision) => pad.results.clear(),
+            Edit::Include(version, excerpt)
+                if Arc::ptr_eq(&version, &pad.revision) && can_attach =>
+            {
+                let selected = if excerpt {
+                    pad.results.excerpt(self.input_limit.bytes())
+                } else {
+                    pad.results.combined(self.input_limit.bytes())
+                };
+                if let Ok(scratchpad) = selected {
+                    pad.dismiss();
+                    self.stage_excerpt(Attachment::Scratchpad { scratchpad });
+                }
+                return;
+            }
+            _ => false,
+        };
+        if changed {
+            pad.notice = None;
+            pad.revision = Arc::new(());
+            if pad.results.entries.is_empty() {
+                pad.origin = None;
+            }
+        }
+    }
+}

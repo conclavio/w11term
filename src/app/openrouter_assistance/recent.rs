@@ -92,6 +92,8 @@ pub enum Change {
 }
 
 pub(super) struct Analysis {
+    input_limit: openrouter::InputLimit,
+    scratchpad: scratchpad::State,
     pub(super) destination: provider::Destination,
     pub(super) saved_origin: Option<openrouter::saved::Origin>,
     pub(super) created_chat: Option<webui::Snapshot>,
@@ -215,7 +217,10 @@ impl PageState {
                 redaction,
             }
         });
-        self.archive_with(draft);
+        self.scratchpad.dismiss();
+        let scratchpad = std::mem::take(&mut self.scratchpad);
+        self.archive_with(draft, scratchpad);
+        self.input_limit = Default::default();
         self.saved_origin = None;
         self.report = Default::default();
         self.health_history = Default::default();
@@ -241,10 +246,10 @@ impl PageState {
 
     // Branches carry the draft forward and only archive the previous answers.
     pub(super) fn archive(&mut self) {
-        self.archive_with(None);
+        self.archive_with(None, self.scratchpad.branch());
     }
 
-    fn archive_with(&mut self, draft: Option<Draft>) {
+    fn archive_with(&mut self, draft: Option<Draft>, scratchpad: scratchpad::State) {
         self.find = None;
         self.link_commands = false;
         self.output_focus = None;
@@ -268,6 +273,8 @@ impl PageState {
         self.recent.insert(
             0,
             Analysis {
+                scratchpad,
+                input_limit: self.input_limit,
                 destination: provider::Destination::capture(self),
                 saved_origin: self.saved_origin,
                 created_chat,
@@ -309,6 +316,8 @@ impl PageState {
         let saved = self.recent.remove(index);
         self.switch_away();
         saved.destination.restore(self);
+        self.scratchpad = saved.scratchpad;
+        self.input_limit = saved.input_limit;
         self.saved_origin = saved.saved_origin;
         self.created_chat = saved.created_chat;
         self.task = Some(saved.task);

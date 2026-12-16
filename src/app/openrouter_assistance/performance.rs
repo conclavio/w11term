@@ -10,6 +10,7 @@ pub struct SampleTarget {
     tab: TabId,
     sequence: u64,
     turns: usize,
+    limit: usize,
     sample: usize,
     line: Option<Focus>,
 }
@@ -58,6 +59,7 @@ impl TerminalApp {
                 tab: self.tabs.active_id()?,
                 sequence: page.sequence,
                 turns: page.turns.len(),
+                limit: page.input_limit.bytes(),
                 sample,
                 line,
             },
@@ -87,7 +89,7 @@ impl TerminalApp {
         else {
             return;
         };
-        let Some(triage_sample) = excerpt(report, target.sample, target.line) else {
+        let Some(triage_sample) = excerpt(report, target.sample, target.line, target.limit) else {
             return;
         };
         if let Some(page) = self.openrouter_page(target.tab) {
@@ -96,7 +98,12 @@ impl TerminalApp {
     }
 }
 
-fn excerpt(report: &TriageReport, index: usize, line: Option<Focus>) -> Option<String> {
+fn excerpt(
+    report: &TriageReport,
+    index: usize,
+    line: Option<Focus>,
+    limit: usize,
+) -> Option<String> {
     let sample = report.collection.samples.get(index)?;
     let exit = sample
         .exit_status
@@ -123,7 +130,7 @@ fn excerpt(report: &TriageReport, index: usize, line: Option<Focus>) -> Option<S
         .iter()
         .filter(|(_, output, _)| !output.text.is_empty() || output.at_byte_limit)
         .count();
-    let budget = (openrouter::MAX_INPUT - text.len()) / count.max(1);
+    let budget = (limit - text.len()) / count.max(1);
     for (name, output, focus) in streams {
         if !output.text.is_empty() || output.at_byte_limit {
             let _ = writeln!(text, "\n{} {name} excerpt", sample.id);
@@ -194,17 +201,20 @@ pub(super) mod tests {
     #[test]
     fn excerpts_reserve_error_space_and_keep_the_selected_finding_in_view() {
         let source = report();
-        let text = excerpt(&source, 2, None).unwrap();
+        let text = excerpt(&source, 2, None, openrouter::MAX_INPUT).unwrap();
         assert!(text.len() <= openrouter::MAX_INPUT);
         assert!(text.contains("vmstat · Failed · Exit 2"));
         assert!(text.contains("Capture byte limit reached") && text.contains("雪 […]"));
-        assert!(text.contains("Later lines omitted"));
+        assert!(text.contains("5001: row\n") && !text.contains("Later lines omitted"));
         assert!(text.contains("vmstat stderr excerpt\n1: first\n2: second"));
         assert!(!text.contains("private") && !text.contains("unrelated"));
-        let near = excerpt(&source, 2, Some(Focus::Finding(4010))).unwrap();
+        let small = excerpt(&source, 2, None, 16 * 1024).unwrap();
+        assert!(small.len() <= 16 * 1024 && small.contains("[Later lines omitted]"));
+        assert!(small.contains("vmstat stderr excerpt\n1: first\n2: second"));
+        let near = excerpt(&source, 2, Some(Focus::Finding(4010)), 16 * 1024).unwrap();
         assert!(near.contains("[Earlier lines omitted]\n4005: row\n"));
         assert!(near.contains("4010: row\n") && !near.contains("雪"));
-        assert!(excerpt(&source, 10, None).is_none());
+        assert!(excerpt(&source, 10, None, openrouter::MAX_INPUT).is_none());
     }
 
     #[test]

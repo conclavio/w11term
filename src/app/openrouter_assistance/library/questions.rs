@@ -29,6 +29,7 @@ pub enum Edit {
 }
 
 pub(in crate::app::openrouter_assistance) struct Picker {
+    input_limit: openrouter::InputLimit,
     rows: Vec<Row>,
     pins: Vec<openrouter::questions::Pin>,
     editor: Option<pins::Editor>,
@@ -56,6 +57,7 @@ impl Picker {
             collect(&analysis.turns, "Recent analysis");
         }
         let mut picker = Self {
+            input_limit: page.input_limit,
             rows,
             pins: Vec::new(),
             editor: None,
@@ -110,12 +112,15 @@ impl Picker {
 
     fn composed(&self, draft: &str) -> Option<String> {
         let text = &self.rows.get(self.preview?)?.text;
+        if draft.len() > 2 * self.input_limit.bytes() {
+            return None;
+        }
         let mut result = draft.replace("\r\n", "\n").replace('\r', "\n");
         if !result.is_empty() {
             result.push_str("\n\n");
         }
         result.push_str(text);
-        (result.len() <= openrouter::MAX_INPUT).then(|| result.replace('\n', "\r"))
+        (result.len() <= self.input_limit.bytes()).then(|| result.replace('\n', "\r"))
     }
 }
 
@@ -256,11 +261,11 @@ impl Picker {
                 w11term::diagnostic_text::approval_multiline_text(&row.text),
             ));
             fields.push(line("hint", if !ready {
-                "The combined question exceeds 16 KiB. Shorten your draft before adding it."
+                format!("The combined question exceeds {}. Shorten your draft before adding it.", self.input_limit.label())
             } else if page.question.is_empty() {
-                "Only the question will be copied. Check names, paths and arguments before sending."
+                "Only the question will be copied. Check names, paths and arguments before sending.".to_owned()
             } else {
-                "This adds the question after your existing text. Your evidence and attachments stay in place."
+                "This adds the question after your existing text. Your evidence and attachments stay in place.".to_owned()
             }));
             fields.push(KeyedView::new(
                 "actions",
@@ -502,5 +507,16 @@ mod tests {
                 .composed(&"a".repeat(openrouter::MAX_INPUT - 6))
                 .is_none()
         );
+        for limit in openrouter::InputLimit::CHOICES {
+            panel.input_limit = limit;
+            assert_eq!(
+                panel
+                    .composed(&"a".repeat(limit.bytes() - 7))
+                    .unwrap()
+                    .len(),
+                limit.bytes()
+            );
+            assert!(panel.composed(&"a".repeat(limit.bytes() - 6)).is_none());
+        }
     }
 }

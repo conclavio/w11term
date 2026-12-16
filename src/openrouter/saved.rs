@@ -1,6 +1,6 @@
 //! Named, opt-in copies of completed analysis. No draft, credential, approval,
 //! connection identifier or provider routing setting is part of this format.
-use super::{Attachment, MAX_INPUT, Reply, Task, protected::Store};
+use super::{Attachment, HARD_INPUT, Reply, Task, protected::Store};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -215,19 +215,21 @@ fn validate(items: &[Entry]) -> Result<()> {
         ensure!(seen.insert(entry.id), "Duplicate saved analysis identifier");
         validate_title(&entry.title)?;
         let data = &entry.transcript;
+        // An explicit higher review limit belongs to the original request.
+        // Its completed fields must still reopen when the default is smaller.
         ensure!(
             (1..=13).contains(&data.turns.len())
                 && !data.evidence.trim().is_empty()
-                && data.evidence.len() <= MAX_INPUT,
+                && data.evidence.len() <= HARD_INPUT,
             "Incomplete or oversized saved analysis"
         );
         for turn in &data.turns {
             ensure!(
-                turn.question.len() <= MAX_INPUT
+                turn.question.len() <= HARD_INPUT
                     && turn
                         .attachment
                         .as_ref()
-                        .is_none_or(|a| a.len() <= MAX_INPUT && !a.trim().is_empty())
+                        .is_none_or(|a| a.len() <= HARD_INPUT && !a.trim().is_empty())
                     && !turn.reply.text.trim().is_empty()
                     && turn
                         .reply
@@ -545,6 +547,37 @@ mod tests {
     }
 
     #[test]
+    fn protected_history_preserves_large_approved_fields_within_hard_limits() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("large.dpapi");
+        let mut transcript = sample();
+        transcript.evidence = "é".repeat(HARD_INPUT / 2);
+        transcript.turns[0].question = "q".repeat(HARD_INPUT);
+        transcript.turns[1].attachment = Some(Attachment::Scratchpad {
+            scratchpad: "x".repeat(HARD_INPUT),
+        });
+        insert(&path, "Large review".into(), transcript)?;
+        let mut entry = load(&path)?.remove(0);
+        assert_eq!(entry.transcript.evidence, "é".repeat(HARD_INPUT / 2));
+        assert_eq!(entry.transcript.turns[0].question.len(), HARD_INPUT);
+        assert_eq!(
+            entry.transcript.turns[1].attachment.as_ref().unwrap().len(),
+            HARD_INPUT
+        );
+        entry.transcript.turns[0].question.push('!');
+        assert!(validate(std::slice::from_ref(&entry)).is_err());
+        entry.transcript.turns[0].question.clear();
+        entry.transcript.turns[1]
+            .attachment
+            .as_mut()
+            .unwrap()
+            .text_mut()
+            .push('!');
+        assert!(validate(&[entry]).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn rejects_empty_turns_and_oversized_input() {
         let mut entry = Entry {
             id: 1,
@@ -552,7 +585,7 @@ mod tests {
             saved_at: 0,
             transcript: sample(),
         };
-        entry.transcript.evidence = "x".repeat(MAX_INPUT + 1);
+        entry.transcript.evidence = "x".repeat(HARD_INPUT + 1);
         assert!(validate(std::slice::from_ref(&entry)).is_err());
         entry.transcript.evidence = "ok".into();
         entry.transcript.turns.clear();

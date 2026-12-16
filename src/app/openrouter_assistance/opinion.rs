@@ -123,11 +123,12 @@ impl PageState {
             Action::Review(ticket) if Arc::ptr_eq(&ticket, &panel.ticket) => {
                 let mut preferences = self.prefs.clone();
                 preferences.model.clone_from(&panel.model);
-                let review = Review::prepare_via(
+                let review = Review::prepare_with_limit(
                     self.task.unwrap_or(Task::Draft),
                     preferences,
                     self.evidence.replace("\r\n", "\n").replace('\r', "\n"),
                     server,
+                    self.input_limit,
                 )
                 .and_then(|r| r.second_opinion(self.turns.iter().map(Turn::parts)));
                 self.review = None;

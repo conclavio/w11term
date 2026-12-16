@@ -372,7 +372,12 @@ mod tests {
         let text = pair.analysis(false);
         assert!(text.len() <= crate::openrouter::MAX_INPUT);
         assert!(text.contains("oom_kill = 1 → 1"));
-        assert!(text.ends_with("additional rows omitted for length."));
+        assert!(!text.ends_with("additional rows omitted for length."));
+        let small = pair.analysis_with_limit(false, 16 * 1024);
+        assert!(small.len() <= 16 * 1024);
+        assert!(small.contains("oom_kill = 1 → 1"));
+        assert!(small.ends_with("additional rows omitted for length."));
+        assert!(text.starts_with(small.rsplit_once('\n').unwrap().0));
         assert!(!text.contains("private-"));
         Ok(())
     }

@@ -17,6 +17,7 @@ mod findings;
 mod log_streams;
 pub(crate) mod packet_capture;
 pub(super) mod pidstat;
+pub(super) mod reviewed;
 pub(crate) mod syscall_capture;
 pub(crate) use batch::{BATCH_SUMMARY_NAME, batch_report_name};
 pub use batch::{TriageBatch, TriageBatchOutcome, TriageBatchStatus, TriageBatchTarget};

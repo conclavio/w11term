@@ -164,14 +164,14 @@ impl Aliases {
 
 pub(super) fn mask_fields(inputs: &[(Field, &str)]) -> Result<(Changes, usize), &'static str> {
     if inputs.iter().any(|(_, text)| !super::fits_input(text)) {
-        return Err("Shorten each field to 16 KiB before redacting.");
+        return Err("Shorten each field to 1 MiB before redacting.");
     }
     let mut aliases = Aliases::new(inputs.iter().map(|(_, text)| *text));
     let mut changes = Vec::new();
     for &(field, text) in inputs {
         if let Some(result) = aliases.mask(text) {
             if !super::fits_input(&result) {
-                return Err("IP aliases would exceed 16 KiB. Shorten the affected field first.");
+                return Err("IP aliases would exceed 1 MiB. Shorten the affected field first.");
             }
             changes.push((field, result));
         }
@@ -182,7 +182,7 @@ pub(super) fn mask_fields(inputs: &[(Field, &str)]) -> Result<(Changes, usize), 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use w11term::openrouter::MAX_INPUT;
+    use w11term::openrouter::HARD_INPUT;
 
     fn mask(text: &str) -> Result<Option<(String, usize)>, &'static str> {
         let (mut changes, count) = mask_fields(&[(Field::Input, text)])?;
@@ -262,6 +262,7 @@ mod tests {
 
     #[test]
     fn never_returns_a_partial_mask_for_an_oversize_result() {
-        assert!(mask(&":: ".repeat(MAX_INPUT / 3)).is_err());
+        let source = format!("{} ::", "x".repeat(HARD_INPUT - 3));
+        assert!(mask(&source).is_err());
     }
 }

@@ -64,11 +64,11 @@ try {
     $label = "Context with original input $sep 1 of 12 prior replies $sep"
     $bytes = [Text.Encoding]::UTF8.GetByteCount("show the uptime## New answer`n`nComplete text")
     $null = Wait-Until 'discarded preview is excluded from context' {
-        Find-Element "$label $bytes bytes of 64 KiB"
+        Find-Element "$label $bytes bytes of 1024 KiB"
     }
     Set-Field 'Ask a follow-up' ('why ' + [char]0x96ea + '?')
     $null = Wait-Until 'context tracks UTF-8 draft bytes before review' {
-        (Find-Element "$label $($bytes + 8) bytes of 64 KiB") -and
+        (Find-Element "$label $($bytes + 8) bytes of 1024 KiB") -and
             (Find-Element 'Review follow-up' $button).Current.IsEnabled
     }
     foreach ($index in 2..13) {

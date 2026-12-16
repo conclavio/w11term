@@ -64,6 +64,10 @@ impl<'a> Aliases<'a> {
 
 impl Comparison {
     pub fn analysis(&self, changes_only: bool) -> String {
+        self.analysis_with_limit(changes_only, MAX_INPUT)
+    }
+
+    pub(super) fn analysis_with_limit(&self, changes_only: bool, limit: usize) -> String {
         let [before, after] = self.sides();
         let mut groups = Aliases {
             groups: BTreeMap::new(),
@@ -119,7 +123,7 @@ impl Comparison {
                     }
                     None => {}
                 }
-                if omitted > 0 || text.len() + section.title.len() + line.len() + 100 > MAX_INPUT {
+                if omitted > 0 || text.len() + section.title.len() + line.len() + 100 > limit {
                     omitted += 1;
                     continue;
                 }

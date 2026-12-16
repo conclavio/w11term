@@ -1,0 +1,401 @@
+//! Local drafts for one scratchpad. Only selected, edited text enters a review.
+use super::super::*;
+use w11term::ssh::ReviewedCheck;
+
+const MAX_CHECKS: usize = 12;
+const COMMAND: &str = "Command · ";
+const SEPARATOR: &str = "\n\n";
+const OMITTED: &str = "\n[Middle of this result omitted]\n";
+
+#[derive(Default)]
+pub(super) struct Results {
+    pub(super) entries: Vec<Entry>,
+}
+
+pub(super) struct Entry {
+    pub(super) ticket: Arc<()>,
+    pub(super) label: String,
+    pub(super) text: String,
+    pub(super) included: bool,
+    status: String,
+}
+
+impl Entry {
+    fn label(text: &str, status: &str) -> String {
+        let command = text
+            .split(['\r', '\n'])
+            .next()
+            .and_then(|line| line.strip_prefix(COMMAND))
+            .filter(|command| !command.trim().is_empty())
+            .unwrap_or("Edited check");
+        format!("{} · {status}", approval_text_preview(command, 100))
+    }
+}
+
+fn stream(text: &mut String, name: &str, data: &str, truncated: bool) {
+    if !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text.push_str(name);
+    if truncated {
+        text.push_str(" · truncated");
+    }
+    if data.is_empty() {
+        text.push_str(" · empty");
+    } else {
+        text.push('\n');
+        text.push_str(data);
+    }
+}
+
+fn visible(text: &str) -> String {
+    display_safe(text).replace("\r\n", "\n").replace('\r', "\n")
+}
+
+fn bookends(text: &str, budget: usize) -> String {
+    // Even with 12 results each gets over 1 KiB. CRLF normalization can
+    // shrink the input by half, so one budget of raw bytes per end suffices.
+    let left = visible(&text[..text.floor_char_boundary(budget)]);
+    let right = visible(&text[text.ceil_char_boundary(text.len().saturating_sub(budget))..]);
+    let available = budget - OMITTED.len();
+    let head = &left[..left.floor_char_boundary(available / 2)];
+    let tail =
+        &right[right.ceil_char_boundary(right.len().saturating_sub(available.div_ceil(2)))..];
+    // Prefer whole sample rows. For a long unbroken line keep a fragment
+    // instead of spending the entire allowance on just its header.
+    let head = head
+        .rsplit_once('\n')
+        .map(|(s, _)| s)
+        .filter(|s| s.len() >= head.len() / 2)
+        .unwrap_or(head);
+    let tail = tail
+        .split_once('\n')
+        .map(|(_, s)| s)
+        .filter(|s| s.len() >= tail.len() / 2)
+        .unwrap_or(tail);
+    format!("{head}{OMITTED}{tail}")
+}
+
+impl Results {
+    pub(super) fn is_full(&self) -> bool {
+        self.entries.len() >= MAX_CHECKS
+    }
+
+    pub(super) fn push(&mut self, command: &str, check: ReviewedCheck) -> Result<(), String> {
+        if self.is_full() {
+            return Err(format!(
+                "Scratchpad holds {MAX_CHECKS} results. Remove a result before running another check."
+            ));
+        }
+        let status = check.exit_status.map_or_else(
+            || "exit status unavailable".to_owned(),
+            |code| format!("exit {code}"),
+        );
+        let mut text = format!("{COMMAND}{command}\n{status}");
+        stream(&mut text, "stdout", &check.stdout, check.stdout_truncated);
+        stream(&mut text, "stderr", &check.stderr, check.stderr_truncated);
+        let text = display_safe(&text)
+            .replace("\r\n", "\r")
+            .replace('\n', "\r");
+        self.entries.push(Entry {
+            ticket: Arc::new(()),
+            label: Entry::label(&text, &status),
+            text,
+            included: true,
+            status,
+        });
+        Ok(())
+    }
+
+    fn entry_mut(&mut self, ticket: &Arc<()>) -> Option<&mut Entry> {
+        self.entries
+            .iter_mut()
+            .find(|entry| Arc::ptr_eq(&entry.ticket, ticket))
+    }
+
+    pub(super) fn edit(&mut self, ticket: &Arc<()>, text: String) -> bool {
+        let Some(entry) = self.entry_mut(ticket).filter(|e| e.text != text) else {
+            return false;
+        };
+        // Do not keep a separate copy of command arguments after redaction.
+        entry.label = Entry::label(&text, &entry.status);
+        entry.text = text;
+        true
+    }
+
+    pub(super) fn include(&mut self, ticket: &Arc<()>, included: bool) -> bool {
+        let Some(entry) = self.entry_mut(ticket).filter(|e| e.included != included) else {
+            return false;
+        };
+        entry.included = included;
+        true
+    }
+
+    pub(super) fn remove(&mut self, ticket: &Arc<()>) -> bool {
+        let Some(index) = self
+            .entries
+            .iter()
+            .position(|e| Arc::ptr_eq(&e.ticket, ticket))
+        else {
+            return false;
+        };
+        self.entries.remove(index);
+        true
+    }
+
+    pub(super) fn clear(&mut self) -> bool {
+        let changed = !self.entries.is_empty();
+        self.entries.clear();
+        changed
+    }
+
+    fn selected(&self) -> Result<Vec<(usize, &str)>, String> {
+        let mut selected = Vec::new();
+        for (index, entry) in self.entries.iter().enumerate().filter(|(_, e)| e.included) {
+            if entry.text.trim().is_empty() {
+                return Err(format!(
+                    "Result {} is empty. Add text or uncheck it.",
+                    index + 1
+                ));
+            }
+            selected.push((index, entry.text.as_str()));
+        }
+        if selected.is_empty() {
+            return Err("Select at least one scratchpad result.".into());
+        }
+        Ok(selected)
+    }
+
+    pub(super) fn combined(&self, limit: usize) -> Result<String, String> {
+        let mut combined = String::new();
+        for (index, source) in self.selected()? {
+            // A pasted edit may be arbitrarily large. Only CRLF normalization
+            // can shrink it. Avoid allocating an escaped copy if it cannot fit.
+            let bytes = context::input_bytes(source);
+            if bytes > limit {
+                return Err(format!(
+                    "Result {} is at least {bytes} bytes. Raise the limit above {} KiB, shorten it or uncheck it.",
+                    index + 1,
+                    limit / 1024
+                ));
+            }
+            // Never reconstruct commands or streams from the original check.
+            let text = visible(source);
+            if !combined.is_empty() {
+                combined.push_str(SEPARATOR);
+            }
+            let bytes = combined.len() + text.len();
+            if bytes > limit {
+                return Err(format!(
+                    "Selected results exceed {} KiB ({bytes} bytes through result {}). Raise the limit, shorten or uncheck a result.",
+                    limit / 1024,
+                    index + 1
+                ));
+            }
+            combined.push_str(&text);
+        }
+        Ok(combined)
+    }
+
+    pub(super) fn excerpt(&self, limit: usize) -> Result<String, String> {
+        let mut pending = self.selected()?;
+        let mut remaining = limit - SEPARATOR.len() * (pending.len() - 1);
+        let mut pieces = vec![String::new(); self.entries.len()];
+        // Finish short entries first, returning their unused share to the
+        // others. If everything fits, all entries are retained verbatim.
+        while !pending.is_empty() {
+            let count = pending.len();
+            let share = remaining / count;
+            pending.retain(|&(index, source)| {
+                if source.len() > 2 * share {
+                    return true;
+                }
+                let text = visible(source);
+                if text.len() > share {
+                    return true;
+                }
+                remaining -= text.len();
+                pieces[index] = text;
+                false
+            });
+            if pending.len() == count {
+                for (index, source) in pending {
+                    pieces[index] = bookends(source, share);
+                }
+                break;
+            }
+        }
+        pieces.retain(|s| !s.is_empty());
+        Ok(pieces.join(SEPARATOR))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn check(stdout: &str, stderr: &str, exit_status: Option<u32>) -> ReviewedCheck {
+        ReviewedCheck {
+            stdout: stdout.into(),
+            stderr: stderr.into(),
+            stdout_truncated: false,
+            stderr_truncated: false,
+            exit_status,
+        }
+    }
+
+    #[test]
+    fn selected_results_preserve_order_streams_and_missing_or_partial_data() {
+        let mut results = Results::default();
+        assert!(results.combined(16 * 1024).is_err());
+        results
+            .push("uptime -p", check("up 2 days\r\n", "", Some(0)))
+            .unwrap();
+        results
+            .push("df -h", check("disk-result", "disk-warning", Some(7)))
+            .unwrap();
+        let mut partial = check("output", "warning", None);
+        partial.stdout_truncated = true;
+        partial.stderr_truncated = true;
+        results.push("vmstat", partial).unwrap();
+        assert!(results.entries.iter().all(|entry| entry.included));
+        assert!(results.entries[1].label.contains("df -h · exit 7"));
+        let text = results.combined(16 * 1024).unwrap();
+        assert!(!text.contains('\r'));
+        assert!(text.find("uptime -p").unwrap() < text.find("df -h").unwrap());
+        assert!(text.contains("exit 0\nstdout\nup 2 days\nstderr · empty"));
+        assert!(text.contains("exit 7\nstdout\ndisk-result\nstderr\ndisk-warning"));
+        assert!(text.contains(
+            "exit status unavailable\nstdout · truncated\noutput\nstderr · truncated\nwarning"
+        ));
+    }
+
+    #[test]
+    fn only_current_edits_are_combined_and_stale_controls_cannot_change_other_rows() {
+        let mut results = Results::default();
+        results
+            .push("private", check("raw", "secret", Some(0)))
+            .unwrap();
+        results
+            .push("omitted", check("other", "", Some(1)))
+            .unwrap();
+        let first = results.entries[0].ticket.clone();
+        let second = results.entries[1].ticket.clone();
+        assert!(results.include(&second, false));
+        assert!(results.edit(&first, "[redacted]\r\nsummary".into()));
+        assert_eq!(results.combined(16 * 1024).unwrap(), "[redacted]\nsummary");
+        assert!(!results.entries[0].label.contains("private"));
+        assert!(results.edit(&first, " ".into()));
+        assert!(results.combined(16 * 1024).is_err());
+        assert!(results.remove(&first));
+        assert!(!results.remove(&first));
+        assert!(!results.edit(&first, "late".into()));
+        assert!(!results.include(&first, true));
+        assert!(results.combined(16 * 1024).is_err());
+        assert!(results.include(&second, true));
+        assert!(results.combined(16 * 1024).unwrap().contains("other"));
+        assert!(results.clear());
+        assert!(!results.clear());
+        assert!(!results.edit(&second, "late".into()));
+    }
+
+    #[test]
+    fn size_counts_utf8_escaped_edits_and_separators_after_line_ending_normalization() {
+        let mut results = Results::default();
+        for _ in 0..2 {
+            results.push("check", check("", "", Some(0))).unwrap();
+        }
+        let first = results.entries[0].ticket.clone();
+        let second = results.entries[1].ticket.clone();
+        let shown = "雪\n\\u{200b}\n\n";
+        results.edit(&first, "雪\r\n\u{200b}".into());
+        let fill = "x".repeat((16 * 1024) - shown.len());
+        results.edit(&second, fill.clone());
+        let full = results.combined(16 * 1024).unwrap();
+        assert_eq!(full.len(), (16 * 1024));
+        assert_eq!(full, format!("{shown}{fill}"));
+        assert_eq!(results.excerpt(16 * 1024).unwrap(), full);
+        let mut page = PageState::default();
+        assert_eq!(page.prepare_text(&full), full.replace('\n', "\r"));
+        assert!(page.status.is_none());
+        results.edit(&second, format!("{fill}x"));
+        assert!(results.combined(16 * 1024).unwrap_err().contains("16 KiB"));
+        results.edit(&second, "x".repeat((16 * 1024) + 1));
+        assert!(results.combined(16 * 1024).is_err());
+        results.include(&second, false);
+        assert_eq!(results.combined(16 * 1024).unwrap(), "雪\n\\u{200b}");
+    }
+
+    #[test]
+    fn excerpts_preserve_both_ends_of_large_samples_and_reclaim_short_results_space() {
+        let mut results = Results::default();
+        for (command, row) in [
+            ("vmstat 1 120", "cpu 0001 日本語\n"),
+            ("mpstat 1 120", "cpu 0002 日本語\n"),
+        ] {
+            results
+                .push(command, check(&row.repeat(1400), "late error", Some(7)))
+                .unwrap();
+        }
+        results
+            .push("uptime", check("short sample", "", Some(0)))
+            .unwrap();
+        let text = results.excerpt(16 * 1024).unwrap();
+        assert!(text.len() <= (16 * 1024));
+        assert_eq!(text.matches(OMITTED).count(), 2);
+        assert_eq!(text.matches("late error").count(), 2);
+        let (first, rest) = text.split_once("Command · mpstat 1 120").unwrap();
+        let (second, last) = rest.split_once("Command · uptime").unwrap();
+        assert!(first.starts_with("Command · vmstat 1 120\nexit 7\nstdout\n"));
+        assert!(first.len() > 7900 && second.len() > 7900);
+        assert!(first.contains(&format!("cpu 0001 日本語{OMITTED}cpu 0001 日本語")));
+        assert!(second.contains(&format!("cpu 0002 日本語{OMITTED}cpu 0002 日本語")));
+        assert_eq!(last, "\nexit 0\nstdout\nshort sample\nstderr · empty");
+        assert!(results.combined(16 * 1024).is_err());
+    }
+
+    #[test]
+    fn excerpts_use_only_current_checked_edits_even_for_huge_unbroken_lines() {
+        let mut results = Results::default();
+        assert!(results.excerpt(16 * 1024).is_err());
+        results
+            .push("secret", check("private", "", Some(0)))
+            .unwrap();
+        results
+            .push("excluded", check("unselected", "", Some(1)))
+            .unwrap();
+        let first = results.entries[0].ticket.clone();
+        let second = results.entries[1].ticket.clone();
+        results.include(&second, false);
+        let edit = format!("[redacted]\r\n\u{200b}{}末尾", "🦀".repeat(50000));
+        results.edit(&first, edit.clone());
+        let excerpt = results.excerpt(16 * 1024).unwrap();
+        assert!(excerpt.starts_with("[redacted]\n\\u{200b}🦀"));
+        assert!(excerpt.ends_with("🦀末尾"));
+        assert!(excerpt.contains(OMITTED));
+        assert!(excerpt.len() <= (16 * 1024));
+        for hidden in ["secret", "private", "excluded", "unselected"] {
+            assert!(!excerpt.contains(hidden));
+        }
+        assert_eq!(results.entries[0].text, edit);
+        results.edit(&first, " ".into());
+        assert!(results.excerpt(16 * 1024).is_err());
+    }
+
+    #[test]
+    fn a_full_scratchpad_never_evicts_an_edited_result() {
+        let mut results = Results::default();
+        for _ in 0..MAX_CHECKS {
+            results.push("uptime", check("", "", Some(0))).unwrap();
+        }
+        let first = results.entries[0].ticket.clone();
+        results.edit(&first, "keep me".into());
+        assert!(results.is_full());
+        assert!(results.push("extra", check("", "", Some(0))).is_err());
+        assert!(results.combined(16 * 1024).unwrap().starts_with("keep me"));
+        assert!(results.remove(&first));
+        assert!(!results.is_full());
+        results.push("replacement", check("", "", Some(0))).unwrap();
+        assert!(!results.remove(&first));
+    }
+}
