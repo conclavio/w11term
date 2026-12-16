@@ -5125,6 +5125,8 @@ After a follow-up, **Current conversation** shows how many tokens went into requ
 
 Open **Model settings → Usage on this device** for totals across providers and a breakdown by provider for this Windows user. OpenRouter reports charges. Direct OpenAI requests show estimates when model and usage information match the [local pricing rules](docs/analysis-pricing.md). Missing prices are listed as unpriced. Other compatible servers and Open WebUI can report tokens without a price. **Reset usage…** clears local totals after confirmation and leaves saved replies intact. Interrupted requests can still incur charges. Check your provider’s billing records for actual spend.
 
+With at least two priced replies, each provider shows the average cost per priced reply. Compare it with the previous period to see whether more replies or higher cost per reply drove a change in spending. An explicit free response counts toward the average. Unknown prices are excluded. The comparison marks partial coverage and leaves the change blank with a dash if either period lacks complete prices for that provider.
+
 Choose **Set monthly reminder** to see the remaining USD budget when reviewing a request, follow-up or second opinion. Enter an amount such as `25.00` and choose **Save reminder**. The comparison uses the local calendar month across all providers, even when you explore a different period. It adds reported charges and estimated costs and calls out unpriced replies. You can still send when you reach the target. The reminder is off by default. Choose **Edit monthly reminder → Turn off reminder** to disable it.
 
 Choose a **Usage period** to check **Today**, **Last 7 days**, **Last 30 days**, **This month** or **Last month**. The last 7 and 30 days include today. This month runs through today, and Last month covers the entire previous calendar month. Each reply keeps the local date on the Windows machine when it finished. **Refresh usage** keeps the selected period. Switch to **Since reset** to see every recorded reply, including entries from older builds without dates. This is the only view with a reset button, which clears all periods and keeps your reminder.
@@ -5143,6 +5145,7 @@ Use `w11term-cli analysis-usage` to read the same totals with the GUI open or cl
 $usage = (& $ctl analysis-usage | ConvertFrom-Json).result
 $usage.totals
 $usage.providers | Format-Table provider, replies, total_tokens, charged_usd, estimated_usd, unpriced_replies
+$usage.providers | Format-Table provider, priced_replies, average_charged_usd, estimated_replies, average_estimated_usd
 
 $month = (& $ctl analysis-usage --period this-month | ConvertFrom-Json).result
 $month | Select-Object period, from, through, undated_replies
@@ -5191,6 +5194,8 @@ $week.daily[-1].providers | Format-Table provider, replies, total_tokens, charge
 ```
 
 Version 1 includes `totals` and a `providers` row for each of `OpenRouter`, `OpenAI`, `Compatible` and `WebUI`. The decimal strings `charged_usd` and `estimated_usd` are separate. A missing price is `null`, while a reported free reply counts as priced at zero. For integer arithmetic use `cost_usd_nanos` and `estimated_usd_nanos` in billionths of a US dollar. Check `unpriced_replies` and `unmetered_replies` for missing prices and token counts. A missing ledger returns zero counters. An unreadable ledger returns a JSON error on stderr and exit code 1.
+
+Each summary also includes `average_charged_usd` for OpenRouter and `average_estimated_usd` for OpenAI. Divide the respective total by `priced_replies` or `estimated_replies` to reproduce the mean. Amounts round once to nine decimal places, with ties rounded up. A mean is `null` when there are no applicable replies or when a positive mean would round to zero.
 
 #### Ask a follow-up
 

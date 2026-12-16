@@ -60,11 +60,17 @@ fn analysis_usage_provider_scopes_each_window_and_rejects_partial_budgets() {
         for period in [result, &result["previous"]] {
             assert_eq!(period["providers"].as_array().unwrap().len(), 1);
             assert_eq!(period["providers"][0]["provider"], label);
+            for key in ["average_charged_usd", "average_estimated_usd"] {
+                assert_eq!(period["totals"].get(key), Some(&Value::Null));
+                assert_eq!(period["providers"][0].get(key), Some(&Value::Null));
+            }
             let days = period["daily"].as_array().unwrap();
             assert_eq!(days.len(), 7);
             for day in days {
                 assert_eq!(day["providers"], period["providers"]);
                 assert_eq!(day["replies"], 0);
+                assert_eq!(day.get("average_charged_usd"), Some(&Value::Null));
+                assert_eq!(day.get("average_estimated_usd"), Some(&Value::Null));
             }
         }
     }
@@ -184,6 +190,8 @@ fn analysis_usage_is_offline_read_only_and_fails_closed_on_invalid_data() {
     assert_eq!(totals["unmetered_replies"], 0);
     assert_eq!(totals.get("charged_usd"), Some(&Value::Null));
     assert_eq!(totals.get("estimated_usd"), Some(&Value::Null));
+    assert_eq!(totals.get("average_charged_usd"), Some(&Value::Null));
+    assert_eq!(totals.get("average_estimated_usd"), Some(&Value::Null));
     let rows = report["providers"].as_array().unwrap();
     assert_eq!(rows.len(), 4);
     for (row, provider) in rows
@@ -338,6 +346,8 @@ fn analysis_usage_is_offline_read_only_and_fails_closed_on_invalid_data() {
     assert!(help.status.success() && help_text.contains("analysis-usage [--period PERIOD]"));
     assert!(help_text.contains("last-month"));
     assert!(help_text.contains("--daily"));
+    assert!(help_text.contains("average_charged_usd"));
+    assert!(help_text.contains("average_estimated_usd"));
     for args in [
         &["--reset"][..],
         &["--pid", "42"],

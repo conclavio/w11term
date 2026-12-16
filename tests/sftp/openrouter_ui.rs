@@ -66,6 +66,7 @@ fn native_usage_filter_isolates_provider_trends_and_keeps_the_global_budget() {
         fs::create_dir(&data).unwrap();
         for (provider, input, output, cost) in [
             (Provider::OpenRouter, 160, 40, 500_000_000),
+            (Provider::OpenRouter, 8, 2, 0),
             (Provider::OpenAI, 70, 30, 250_000_000),
         ] {
             let usage = Usage {

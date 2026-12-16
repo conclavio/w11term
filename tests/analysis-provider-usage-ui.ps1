@@ -15,9 +15,15 @@ $month = [IO.File]::GetCreationTime($ledger).ToString('yyyy-MM')
 # results as well as a provider that supplied no token or price data.
 $direct = (& $Cli analysis-usage --provider openai --period last-7-days --compare --daily | ConvertFrom-Json).result
 if ($LASTEXITCODE -or $direct.totals.total_tokens -ne 100 -or $direct.totals.estimated_usd -ne '0.250000000' -or
+    $direct.totals.average_estimated_usd -ne '0.250000000' -or $null -ne $direct.totals.average_charged_usd -or
     $null -ne $direct.totals.charged_usd -or $direct.providers.Count -ne 1 -or
     $direct.previous.totals.replies -ne 0 -or ($direct.daily | Measure-Object -Property replies -Sum).Sum -ne 1) {
     throw 'Filtered offline totals did not isolate the direct OpenAI estimate'
+}
+$router = (& $Cli analysis-usage --provider openrouter | ConvertFrom-Json).result
+if ($LASTEXITCODE -or $router.totals.average_charged_usd -ne '0.250000000' -or
+    $router.totals.priced_replies -ne 2 -or $null -ne $router.totals.average_estimated_usd) {
+    throw 'Reported free usage was excluded from average charge'
 }
 $web = (& $Cli analysis-usage --provider webui | ConvertFrom-Json).result
 if ($LASTEXITCODE -or $web.totals.replies -ne 1 -or $web.totals.unmetered_replies -ne 1 -or
@@ -28,7 +34,8 @@ if ($LASTEXITCODE -or $web.totals.replies -ne 1 -or $web.totals.unmetered_replie
 function Wait-AllProviders {
     $null = Wait-Until 'full ledger and reset action' {
         $labels = Get-NativeTextLabels
-        ($labels -like 'All providers*3 replies*300 known tokens*Charged $0.50*Estimated $0.25*1 unpriced') -and
+        ($labels -like 'All providers*4 replies*310 known tokens*Charged $0.50*Estimated $0.25*1 unpriced') -and
+            ($labels -like 'OpenRouter*2 replies*Charged $0.50*Average $0.25 across 2 priced replies') -and
             (Find-Element $reset $button)
     }
 }
@@ -48,7 +55,7 @@ try {
         $budget = ($month -ne [DateTime]::Today.ToString('yyyy-MM')) -or
             ($labels -like 'Monthly budget remaining*$0.25 of $1.00*$0.50 charged*$0.25 estimated*1 unpriced excluded*')
         $budget -and ($labels -like 'OpenAI*1 reply*100 tokens (70 input, 30 output)*Estimated $0.25') -and
-            !($labels -like 'All providers*3 replies*') -and !(Find-Element $reset $button)
+            !($labels -like 'All providers*4 replies*') -and !(Find-Element $reset $button)
     }
     Select-NativeComboItem 'Usage period' 'Last 7 days' -Close
     Set-NativeExpansion 'Compare with previous 7 days' $true
@@ -56,7 +63,8 @@ try {
         $labels = Get-NativeTextLabels
         ($labels -contains 'Input tokens') -and ($labels -contains '70') -and
             ($labels -contains 'Output tokens') -and ($labels -contains '30') -and
-            ($labels -contains 'OpenAI estimated') -and !($labels -contains 'OpenRouter charged')
+            ($labels -contains 'OpenAI estimated') -and ($labels -contains 'OpenAI est. per reply') -and
+            !($labels -contains 'OpenRouter charged') -and !($labels -contains 'OpenRouter per reply')
     }
     Set-NativeExpansion 'Compare with previous 7 days' $false
     Set-NativeExpansion 'Daily usage' $true

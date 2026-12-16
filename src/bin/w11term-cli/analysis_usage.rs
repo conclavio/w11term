@@ -23,7 +23,9 @@ Use --compare with a dated period for the preceding equal number of days.
 Both periods must fit in the last 90 local dates.
 Use --budget for this month against the saved reminder or enter a one-time USD amount.
 Older undated replies count only in since-reset.
-Reported charges and OpenAI estimates are separate. No GUI or network required.";
+Reported charges and OpenAI estimates are separate. No GUI or network required.
+average_charged_usd and average_estimated_usd each use only replies with that price.
+Free replies count. A missing average or a positive one that rounds to zero is null.";
 
 fn dollars(n: u128) -> String {
     format!("{}.{:09}", n / 1_000_000_000, n % 1_000_000_000)
@@ -49,6 +51,8 @@ struct Summary {
     unmetered_replies: u64,
     charged_usd: Option<String>,
     estimated_usd: Option<String>,
+    average_charged_usd: Option<String>,
+    average_estimated_usd: Option<String>,
 }
 
 impl From<Totals> for Summary {
@@ -62,6 +66,8 @@ impl From<Totals> for Summary {
             charged_usd: (totals.priced_replies > 0).then(|| dollars(totals.cost_usd_nanos.into())),
             estimated_usd: (totals.estimated_replies > 0)
                 .then(|| dollars(totals.estimated_usd_nanos.into())),
+            average_charged_usd: totals.average_charge_nanos().map(|n| dollars(n.into())),
+            average_estimated_usd: totals.average_estimate_nanos().map(|n| dollars(n.into())),
         }
     }
 }
@@ -287,9 +293,34 @@ mod tests {
             ..Default::default()
         });
         assert_eq!(row.charged_usd.as_deref(), Some("0.000000000"));
+        assert_eq!(row.average_charged_usd.as_deref(), Some("0.000000000"));
         assert_eq!(row.estimated_usd.as_deref(), Some("9007199.254740993"));
         assert_eq!(row.unpriced_replies, 1);
         assert_eq!(row.unmetered_replies, 2);
+    }
+
+    #[test]
+    fn averages_use_separate_price_counts_and_never_round_a_positive_cost_to_free() {
+        let row = Summary::from(Totals {
+            replies: 9,
+            priced_replies: 3,
+            cost_usd_nanos: 100_000_001,
+            estimated_replies: 4,
+            estimated_usd_nanos: 2_000_000,
+            ..Default::default()
+        });
+        assert_eq!(row.unpriced_replies, 2);
+        assert_eq!(row.average_charged_usd.as_deref(), Some("0.033333334"));
+        assert_eq!(row.average_estimated_usd.as_deref(), Some("0.000500000"));
+        let tiny = Summary::from(Totals {
+            replies: 4,
+            priced_replies: 4,
+            cost_usd_nanos: 1,
+            ..Default::default()
+        });
+        assert_eq!(tiny.charged_usd.as_deref(), Some("0.000000001"));
+        assert!(tiny.average_charged_usd.is_none());
+        assert!(tiny.average_estimated_usd.is_none());
     }
 
     #[test]
@@ -304,6 +335,14 @@ mod tests {
             assert_eq!(row["total_tokens"], 0);
             assert!(row["charged_usd"].is_null());
             assert!(row["estimated_usd"].is_null());
+            assert_eq!(
+                row.get("average_charged_usd"),
+                Some(&serde_json::Value::Null)
+            );
+            assert_eq!(
+                row.get("average_estimated_usd"),
+                Some(&serde_json::Value::Null)
+            );
         }
     }
 
@@ -347,13 +386,19 @@ mod tests {
         assert_eq!(value["date"], "2024-02-29");
         assert_eq!(value["charged_usd"], "9007199.254740993");
         assert_eq!(value["estimated_usd"], "0.000000000");
+        assert_eq!(value["average_charged_usd"], value["charged_usd"]);
+        assert_eq!(value["average_estimated_usd"], value["estimated_usd"]);
         assert_eq!(value["unpriced_replies"], 1);
         let providers = &value["providers"];
         let router = &providers[Provider::OpenRouter as usize];
         assert_eq!(router["charged_usd"], value["charged_usd"]);
+        assert_eq!(router["average_charged_usd"], value["charged_usd"]);
+        assert!(router["average_estimated_usd"].is_null());
         assert_eq!(router["unmetered_replies"], 1);
         let openai = &providers[Provider::OpenAI as usize];
         assert_eq!(openai["estimated_usd"], value["estimated_usd"]);
+        assert_eq!(openai["average_estimated_usd"], value["estimated_usd"]);
+        assert!(openai["average_charged_usd"].is_null());
         assert_eq!(openai["total_tokens"], 15);
         assert_eq!(providers[Provider::WebUI as usize]["unpriced_replies"], 1);
     }

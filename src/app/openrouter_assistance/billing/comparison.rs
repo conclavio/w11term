@@ -73,6 +73,17 @@ fn token_rows(totals: [Totals; 2]) -> Vec<[String; 4]> {
     rows
 }
 
+fn average_price(provider: Provider, totals: Totals) -> Reading {
+    let (average, count) = match provider {
+        Provider::OpenRouter => (totals.average_charge_nanos(), totals.priced_replies),
+        Provider::OpenAI => (totals.average_estimate_nanos(), totals.estimated_replies),
+        _ => return Reading::Missing,
+    };
+    average.map_or(Reading::Missing, |n| {
+        Reading::measured(n, count, totals.replies)
+    })
+}
+
 fn rows(reports: [&ledger::Report; 2]) -> Vec<[String; 4]> {
     let count = |n: u64| n.to_string();
     let totals = reports.map(|r| r.totals);
@@ -95,6 +106,15 @@ fn rows(reports: [&ledger::Report; 2]) -> Vec<[String; 4]> {
                 }
             });
             rows.push(cells(label, prices, usd));
+            let means = usage.map(|t| average_price(provider, t));
+            if means.iter().any(|m| !matches!(m, Reading::Missing)) {
+                let label = if provider == Provider::OpenRouter {
+                    "OpenRouter per reply"
+                } else {
+                    "OpenAI est. per reply"
+                };
+                rows.push(cells(label, means, usd));
+            }
         }
     }
     if totals.iter().any(|t| t.unpriced_replies() > 0) {
@@ -142,7 +162,7 @@ fn table(previous: &ledger::Report, selected: &ledger::Report) -> View {
             .text_wrapping(TextWrapping::Wrap),
         StackPanel::new().spacing(1.0).keyed_children(fields),
         TextBlock::new().font_size(12.0)
-            .text("Change is selected minus previous. A dash means a value is unavailable. Partial totals exclude replies with missing data. Periods including today are still in progress.")
+            .text("Change is selected minus previous. A dash means a value is unavailable. Averages include free replies and exclude unknown prices. Partial values omit missing data. Periods including today are still in progress.")
             .text_wrapping(TextWrapping::Wrap),
     ))
 }
@@ -187,6 +207,33 @@ impl Panel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn per_reply_changes_need_complete_prices_in_each_provider_period() {
+        let row = |n, amount| {
+            average_price(
+                Provider::OpenRouter,
+                Totals {
+                    replies: 4,
+                    priced_replies: n,
+                    cost_usd_nanos: amount,
+                    ..Default::default()
+                },
+            )
+        };
+        assert_eq!(
+            cells("avg", [row(4, 0), row(4, 100_000_000)], usd),
+            ["avg", "$0.00", "$0.025", "+$0.025"]
+        );
+        assert_eq!(
+            cells("avg", [row(2, 0), row(4, 100_000_000)], usd),
+            ["avg", "$0.00 (partial)", "$0.025", "—"]
+        );
+        assert_eq!(
+            cells("avg", [row(0, 0), row(4, 1)], usd),
+            ["avg", "—", "—", "—"]
+        );
+    }
 
     #[test]
     fn input_and_output_changes_require_complete_counts_on_both_sides() {

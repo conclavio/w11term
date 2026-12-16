@@ -204,6 +204,22 @@ fn caption(label: &str, totals: Totals) -> String {
     pieces.join(" · ")
 }
 
+fn provider_caption(provider: Provider, totals: Totals) -> String {
+    let mut text = caption(provider.label(), totals);
+    let (count, average) = match provider {
+        Provider::OpenRouter => (totals.priced_replies, totals.average_charge_nanos()),
+        Provider::OpenAI => (totals.estimated_replies, totals.average_estimate_nanos()),
+        _ => return text,
+    };
+    if count > 1 {
+        let amount = average.map(usd).unwrap_or_else(|| "<$0.000000001".into());
+        text.push_str(&format!(
+            " · Average {amount} across {count} priced replies"
+        ));
+    }
+    text
+}
+
 /// A projection of this conversation only. Branches can share past replies,
 /// so the list must never add the costs of its entries together.
 pub(super) fn recorded_cost<'a>(replies: impl Iterator<Item = &'a Reply>) -> Option<String> {
@@ -489,9 +505,9 @@ impl Panel {
         match &reports {
             Ok((report, _)) => fields.push(line(
                 "usage-local",
-                caption(
-                    self.provider.map_or("All providers", Provider::label),
-                    report.totals,
+                self.provider.map_or_else(
+                    || caption("All providers", report.totals),
+                    |provider| provider_caption(provider, report.totals),
                 ),
             )),
             Err(hint) => fields.push(line("usage-date-error", hint)),
@@ -503,7 +519,7 @@ impl Panel {
                 if self.provider.is_none() && used.replies > 0 {
                     fields.push(line(
                         &format!("cost-{}", provider.label()),
-                        caption(provider.label(), used),
+                        provider_caption(provider, used),
                     ));
                 }
             }

@@ -59,7 +59,25 @@ pub struct Totals {
     pub cached_tokens: u64,
 }
 
+// Divide the aggregate once, rounding ties up. An unrepresentably small
+// positive mean must never appear as a confirmed free request.
+fn mean_nanos(total: u64, count: u64) -> Option<u64> {
+    let whole = total.checked_div(count)?;
+    let mean = whole + u64::from(total % count >= count.div_ceil(2));
+    (mean > 0 || total == 0).then_some(mean)
+}
+
 impl Totals {
+    /// Mean reported charge across priced OpenRouter replies, including free ones.
+    pub fn average_charge_nanos(self) -> Option<u64> {
+        mean_nanos(self.cost_usd_nanos, self.priced_replies)
+    }
+
+    /// Mean calculated cost across direct OpenAI replies with estimates.
+    pub fn average_estimate_nanos(self) -> Option<u64> {
+        mean_nanos(self.estimated_usd_nanos, self.estimated_replies)
+    }
+
     /// A projection of the current path, including replies from an older
     /// saved analysis. Reading or editing the path never updates the ledger.
     pub fn conversation<'a>(replies: impl IntoIterator<Item = &'a super::Reply>) -> Result<Self> {
@@ -320,6 +338,28 @@ fn record_on(
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn mean_prices_exclude_unknowns_include_zero_and_round_without_overflow() {
+        assert_eq!(mean_nanos(0, 0), None);
+        assert_eq!(mean_nanos(0, 9), Some(0));
+        assert_eq!(mean_nanos(1, 3), None);
+        assert_eq!(mean_nanos(4, 3), Some(1));
+        assert_eq!(mean_nanos(5, 3), Some(2));
+        assert_eq!(mean_nanos(u64::MAX, 1), Some(u64::MAX));
+        assert_eq!(mean_nanos(u64::MAX, 2), Some(1 << 63));
+        assert_eq!(mean_nanos(u64::MAX, u64::MAX), Some(1));
+        let row = |provider, cost| Totals::one(provider, Some(&usage(provider, cost)));
+        let totals = row(Provider::OpenRouter, 5)
+            .add(row(Provider::OpenRouter, 0))
+            .unwrap()
+            .add(row(Provider::OpenAI, 7))
+            .unwrap()
+            .add(Totals::one(Provider::OpenAI, None))
+            .unwrap();
+        assert_eq!(totals.average_charge_nanos(), Some(3));
+        assert_eq!(totals.average_estimate_nanos(), Some(7));
+    }
 
     fn usage(provider: Provider, cost: u64) -> Usage {
         Usage {
