@@ -717,6 +717,21 @@ try {
             $text -notmatch 'uptime|vmstat|mpstat|Partial output|-private' -and !(Find-Element $send $button)
     }
 
+    $maskedDisk = (Read-AnalysisField 'Scratchpad results').Replace('disk-result', '[masked]')
+    Set-Field 'Scratchpad results' $maskedDisk
+    Click 'Edit scratchpad result 1'
+    $addFirst = 'Add full scratchpad result 1'
+    $null = Wait-Until 'a full result can be added independently of the checkboxes' { Find-Element $addFirst $button }
+    Click 'Review follow-up'
+    $null = Wait-Until 'the masked attachment is ready to send' { Find-Element $send $button }
+    Click $addFirst
+    $null = Wait-Until 'appending a single result preserves the masked attachment and retires approval' {
+        $text = Read-AnalysisField 'Scratchpad results'
+        $text.StartsWith($maskedDisk) -and ($text -split 'uptime-result').Count -eq 2 -and
+            $text -notmatch 'disk-result|partial-private' -and !(Find-Element $send $button) -and
+            !(Find-Element $addFirst $button) -and (Read-AnalysisField 'Ask a follow-up') -ceq 'Keep this question'
+    }
+    $null = Wait-CheckBox 'Include scratchpad result 1' Off
     Click 'Remove scratchpad results'
     $null = Wait-Until 'the full attachment is removed' { !(Find-Element 'Scratchpad results' $edit) }
     # Leave another result checked. Attaching a match must copy just its preview.

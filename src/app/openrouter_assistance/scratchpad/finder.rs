@@ -107,7 +107,7 @@ impl PageState {
 
     // Bind the button to the editable attachment without retaining another
     // copy of sensitive text. Source revisions alone cannot detect redactions.
-    fn match_target(&self, quote: &str) -> Result<Option<[u8; 32]>, &'static str> {
+    fn addition_target(&self, quote: &str) -> Result<Option<[u8; 32]>, &'static str> {
         if self.redaction_pending() {
             return Err("Finish the pending redaction first.");
         }
@@ -123,7 +123,7 @@ impl PageState {
                 }
                 let separator = if current.is_empty() { 0 } else { 2 };
                 if current.len() + separator + quote.len() > limit {
-                    return Err("Trim the attachment or raise the input limit to add this match.");
+                    return Err("Shorten the attachment or raise the input limit to add more.");
                 }
                 Ok(Some(Sha256::digest(scratchpad.as_bytes()).into()))
             }
@@ -143,11 +143,49 @@ impl PageState {
         let Some(quote) = panel.quote(index, entry) else {
             return;
         };
-        if self.match_target(&quote) != Ok(target) {
+        if self.addition_target(&quote) != Ok(target) {
             return;
         }
         let ticket = entry.ticket.clone();
         let more = panel.has_more();
+        self.stage_addition(ticket, quote, more);
+    }
+
+    pub(super) fn result_addition(&self) -> Result<(String, [u8; 32]), &'static str> {
+        let pad = &self.scratchpad;
+        let (_, entry) = pad.open_result().ok_or("Open a result first.")?;
+        if pad.finder.is_some() || !entry.can_append() {
+            return Err("This result is already represented in the draft.");
+        }
+        if entry.text.trim().is_empty() {
+            return Err("Enter text in this result before adding it.");
+        }
+        if context::input_bytes(&entry.text) > self.input_limit.bytes() {
+            return Err("Shorten the result, raise the limit or find a smaller excerpt.");
+        }
+        let text = entry.full_text();
+        let target = self
+            .addition_target(&text)?
+            .ok_or("Attach a result first.")?;
+        Ok((text, target))
+    }
+
+    pub(super) fn append_result(&mut self, revision: Arc<()>, number: u64, target: [u8; 32]) {
+        let pad = &self.scratchpad;
+        if !Arc::ptr_eq(&pad.revision, &revision) || number != pad.editor_number {
+            return;
+        }
+        let Ok((text, current)) = self.result_addition() else {
+            return;
+        };
+        if current == target
+            && let Some(ticket) = pad.editing.clone()
+        {
+            self.stage_addition(ticket, text, true);
+        }
+    }
+
+    fn stage_addition(&mut self, ticket: Arc<()>, quote: String, keep_open: bool) {
         if let Some(Attachment::Scratchpad { scratchpad }) = &mut self.attachment {
             // Append to the user's current draft. Never rebuild a previous
             // excerpt from the original result after it has been edited.
@@ -167,7 +205,7 @@ impl PageState {
         }
         self.addresses = Default::default();
         self.scratchpad.results.stage_match(&ticket);
-        if more {
+        if keep_open {
             self.scratchpad.invalidate_results();
         } else {
             self.scratchpad.dismiss();
@@ -323,7 +361,7 @@ impl Panel {
         }
         let action = quote
             .as_deref()
-            .and_then(|text| match page.match_target(text) {
+            .and_then(|text| match page.addition_target(text) {
                 Ok(target) => Some(target),
                 Err(reason) => {
                     status.push_str(" · ");

@@ -19,7 +19,7 @@ pub(super) struct Entry {
     pub(super) included: bool,
     // Belongs to this local result even if another row is removed or added
     // while a separate, editable copy is attached to a follow-up.
-    staged: bool,
+    staged: Staged,
     status: String,
     pub(super) truncated: bool,
     // The exact bytes in the rendered header that came from the approved
@@ -27,7 +27,25 @@ pub(super) struct Entry {
     original: Option<std::ops::Range<usize>>,
 }
 
+#[derive(Default, PartialEq, Eq)]
+enum Staged {
+    #[default]
+    No,
+    Yes,
+    // Still referenced by the attachment, but the user has since changed
+    // this checkbox for a future request.
+    Reselected,
+}
+
 impl Entry {
+    pub(super) fn can_append(&self) -> bool {
+        self.staged == Staged::No
+    }
+
+    pub(super) fn full_text(&self) -> String {
+        visible(&self.text)
+    }
+
     pub(super) fn can_recheck(&self) -> bool {
         self.original.is_some()
     }
@@ -147,7 +165,7 @@ impl Results {
             label: Entry::label(&text, &status),
             text,
             included: !check.partial,
-            staged: false,
+            staged: Staged::No,
             status,
             truncated: check.stdout_truncated || check.stderr_truncated,
             original,
@@ -185,27 +203,33 @@ impl Results {
         };
         entry.included = included;
         // A new explicit selection is for the next attachment.
-        entry.staged = false;
+        if entry.staged == Staged::Yes {
+            entry.staged = Staged::Reselected;
+        }
         true
     }
 
     pub(super) fn stage_selection(&mut self) {
         for entry in &mut self.entries {
-            entry.staged = entry.included;
+            entry.staged = if entry.included {
+                Staged::Yes
+            } else {
+                Staged::No
+            };
         }
     }
 
     pub(super) fn stage_match(&mut self, ticket: &Arc<()>) {
         // An attachment can contain excerpts from several different checks.
         if let Some(entry) = self.entry_mut(ticket) {
-            entry.staged = true;
+            entry.staged = Staged::Yes;
         }
     }
 
     pub(super) fn finish_selection(&mut self, sent: bool) -> bool {
         let mut changed = false;
         for entry in &mut self.entries {
-            if std::mem::take(&mut entry.staged) && sent && entry.included {
+            if std::mem::take(&mut entry.staged) == Staged::Yes && sent && entry.included {
                 entry.included = false;
                 changed = true;
             }

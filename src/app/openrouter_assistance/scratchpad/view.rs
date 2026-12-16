@@ -279,6 +279,23 @@ impl PageState {
                         "match",
                         finder.view(id, ctx, self, idle, app.keyboard.find_tag()),
                     ));
+                } else if pad.finder.is_none()
+                    && entry.can_append()
+                    && !self.edit_primary
+                    && matches!(self.attachment, Some(Attachment::Scratchpad { .. }))
+                {
+                    row.push(match self.result_addition() {
+                        Ok((text, target)) => {
+                            let revision = pad.revision.clone();
+                            KeyedView::new("add-result", Button::new()
+                                .automation_name(format!("Add full scratchpad result {n}"))
+                                .is_enabled(idle)
+                                .on_click(ctx.callback(move |_| event(id, Edit::AppendResult(revision.clone(), number, target))))
+                                .content(format!("Add full result · {} bytes", text.len()))
+                                .tooltip_with(title_tools::below("Append this edited result to the attachment and keep earlier edits")))
+                        }
+                        Err(reason) => line("add-result-hint", reason),
+                    });
                 }
             }
             let mut anchor = Grid::new();
@@ -390,7 +407,7 @@ impl PageState {
             ));
         } else {
             let hint = if matches!(self.attachment, Some(Attachment::Scratchpad { .. })) {
-                "Find another excerpt and choose Add match to append it. Editing a result here leaves the attachment unchanged."
+                "Open a new result to add it in full, or use Find to add a match. Your attachment keeps its edits."
             } else {
                 "A separate attachment is already staged. Changes here only affect the next copy."
             };

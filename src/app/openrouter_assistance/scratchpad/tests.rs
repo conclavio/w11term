@@ -170,6 +170,87 @@ fn search_all_preserves_local_edits_and_only_stages_the_current_match() {
 }
 
 #[test]
+fn append_an_edited_result_without_rebuilding_the_masked_copy_or_reusing_approval() {
+    let mut page = page();
+    page.question = "Compare readings".into();
+    let disk = capture(&mut page, SOURCE, "disk-private");
+    include(&mut page, false);
+    let cpu = capture(&mut page, SOURCE, "cpu-private");
+    capture(&mut page, SOURCE, "unrelated");
+    page.edit_scratchpad(Edit::Expand(cpu.clone()));
+    let add = |p: &PageState| {
+        Edit::AppendResult(
+            p.scratchpad.revision.clone(),
+            p.scratchpad.editor_number,
+            p.result_addition().unwrap().1,
+        )
+    };
+    let stale = add(&page);
+    type_text(&mut page, &cpu, "edited cpu");
+    page.edit_scratchpad(stale);
+    let older = add(&page);
+    *page.attachment.as_mut().unwrap().text_mut() = "disk\r\n[masked]".into();
+    page.edit_scratchpad(older);
+    assert_eq!(page.draft_text(), "disk\r\n[masked]");
+    page.review = Some(
+        Review::prepare(
+            Task::Draft,
+            Preferences {
+                model: "fixture/test".into(),
+                ..Default::default()
+            },
+            "earlier review".into(),
+        )
+        .unwrap(),
+    );
+    page.edit_scratchpad(add(&page));
+    assert_eq!(page.draft_text(), "disk\r[masked]\r\redited cpu");
+    assert!(page.review.is_none() && page.pending.is_none());
+    assert_eq!(page.question, "Compare readings");
+    assert!(page.result_addition().is_err());
+    page.edit_scratchpad(Edit::Select(disk.clone(), false));
+    page.edit_scratchpad(Edit::Select(disk.clone(), true));
+    page.edit_scratchpad(Edit::Expand(disk));
+    assert!(page.result_addition().is_err());
+    page.scratchpad.finish_attachment(true);
+    assert_eq!(
+        page.scratchpad
+            .results
+            .entries
+            .iter()
+            .map(|e| e.included)
+            .collect::<Vec<_>>(),
+        [true, false, true]
+    );
+}
+
+#[test]
+fn full_results_cannot_expand_an_attached_match_or_overflow_the_selected_budget() {
+    let mut p = page();
+    let first = capture(&mut p, SOURCE, "needle\nprivate");
+    find_in(&mut p, &first, "needle");
+    let revision = p.scratchpad.finder.as_ref().unwrap().revision.clone();
+    p.edit_scratchpad(Edit::LineOnly(revision, true));
+    p.edit_scratchpad(attach_match(&p));
+    assert!(!p.draft_text().contains("private"));
+    if p.scratchpad.editing.is_none() {
+        p.edit_scratchpad(Edit::Expand(first));
+    }
+    assert!(p.result_addition().is_err());
+    let next = capture(&mut p, SOURCE, "new");
+    p.edit_scratchpad(Edit::Expand(next.clone()));
+    p.input_limit = InputLimit::CHOICES[0];
+    let existing = context::input_bytes(p.draft_text());
+    let remaining = p.input_limit.bytes() - existing - 2;
+    type_text(&mut p, &next, &"z".repeat(remaining));
+    assert!(p.result_addition().is_ok());
+    type_text(&mut p, &next, &"z".repeat(remaining + 1));
+    assert!(p.result_addition().is_err());
+    p.detach();
+    assert!(p.result_addition().is_err());
+}
+
+#[test]
 fn only_the_new_preview_can_be_attached_after_hiding_neighboring_lines() {
     let mut page = page();
     capture(&mut page, SOURCE, "private first\nvalue 50\nprivate tail");
