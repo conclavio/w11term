@@ -5137,7 +5137,9 @@ To compare several passages in one request, move to another match or search a di
 
 While this attachment is open, search skips lines already included from the same result. Masking or deleting a line in the draft keeps it out of subsequent overlapping excerpts, even when switching search modes. This applies to the whole line, including shortened lines. The scratchpad tracks line numbers locally, so the same text elsewhere can still appear. Check each new preview before sending.
 
-If you edit the source result after attaching an excerpt, its original line numbers may no longer apply. Full results, comparisons and condensed copies also have no reliable line mapping. To start over with one of those results, remove the attachment first. This clears the draft copy and its line history while keeping your scratchpad readings.
+After **Include interval summaries only**, you can add the counter rows that explain a reading. Open the result, search for a counter, choose **Line only** and use **Add match**. Even with context enabled, the preview skips the summary you already included. Check the raw counters for details you may have masked in the summary.
+
+If you edit the source result after attaching an excerpt, its original line numbers may no longer apply. Full results, comparisons and copies with the middle omitted also have no reliable line mapping. To start over with one of those results, remove the attachment first. This clears the draft copy and its line history while keeping your scratchpad readings.
 
 #### Set the analysis limit and check costs
 

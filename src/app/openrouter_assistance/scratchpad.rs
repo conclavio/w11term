@@ -814,7 +814,7 @@ impl PageState {
                 if let Some(scratchpad) = pad.results.intervals(self.input_limit.bytes()) {
                     pad.dismiss();
                     self.stage_excerpt(Attachment::Scratchpad { scratchpad });
-                    self.scratchpad.results.stage_selection();
+                    self.scratchpad.results.stage_intervals();
                 }
                 return;
             }

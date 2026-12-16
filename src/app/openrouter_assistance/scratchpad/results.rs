@@ -182,7 +182,7 @@ impl Entry {
     }
 
     pub(super) fn shared_lines(&self) -> Option<&std::collections::BTreeSet<usize>> {
-        // A full result, condensed attachment or changed source has no
+        // A full result, cropped copy, comparison or changed source has no
         // reliable mapping back to the original rows.
         (self.can_append() || !self.shared_lines.is_empty()).then_some(&self.shared_lines)
     }
@@ -508,6 +508,22 @@ impl Results {
             } else {
                 Staged::No
             };
+        }
+    }
+
+    pub(super) fn stage_intervals(&mut self) {
+        self.stage_selection();
+        for entry in self.entries.iter_mut().filter(|e| e.included) {
+            // Use the exact generated span, never a heading from remote output.
+            // A summary can be masked independently of its raw counters.
+            if let Some(span) = entry.interval.clone()
+                && let Some(summary) = entry.text.get(span.clone())
+            {
+                let first = 1 + super::search::breaks(&entry.text[..span.start]);
+                entry
+                    .shared_lines
+                    .extend(first..=first + super::search::breaks(summary));
+            }
         }
     }
 

@@ -255,11 +255,28 @@ function Test-CounterScratchpad {
             $draft -notmatch 'cpu1 4321|13322|/proc/stat|grep|Command' -and
             !(Find-Element $send $button)
     }
+    Set-Field 'Scratchpad results' '[reviewed CPU summary]'
+    Click 'Edit scratchpad result 1'
+    Click 'Find in scratchpad result 1'
+    Set-Field 'Find in scratchpad output' '13322'
+    $null = Wait-Until 'counter context skips the already edited summary' {
+        $text = Read-ScratchpadPreview
+        $text.Contains('13322') -and $text.Contains('stdout') -and !$text.Contains('Local interval') -and
+            (Find-Element 'Add match' $button)
+    }
+    $null = Select-NativeComboItem 'Scratchpad excerpt' 'Line only' -Close
+    Click 'Add match'
+    $null = Wait-Until 'only the selected counter was added, retaining the masked summary' {
+        $draft = Read-AnalysisField 'Scratchpad results'
+        $draft.StartsWith('[reviewed CPU summary]') -and $draft.Contains('13322') -and
+            $draft -notmatch 'Local interval|cpu1 4321|13522|/proc/stat|stdout' -and
+            !(Find-Element 'Find in scratchpad output' $edit) -and !(Find-Element $send $button)
+    }
     Click 'Remove scratchpad results'
     $null = Wait-Until 'removing a summary leaves the original reading available' {
         !(Find-Element 'Scratchpad results' $edit) -and (Find-Element $summaries $button)
     }
-    Click 'Edit scratchpad result 1'
+    # The single match closed search but left the original editor open.
     $reading = Read-AnalysisField 'Scratchpad result 1'
     if (!$reading.Contains($prefix) -or !$reading.Contains('cpu1 4321') -or !$reading.Contains('cpu1 4521')) {
         throw 'The local reading should include the busy core and both raw samples'

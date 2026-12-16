@@ -43,7 +43,7 @@ struct Matches {
     line: usize,
 }
 
-fn breaks(text: &str) -> usize {
+pub(super) fn breaks(text: &str) -> usize {
     text.matches(['\r', '\n']).count() - text.matches("\r\n").count()
 }
 

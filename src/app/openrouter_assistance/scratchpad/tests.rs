@@ -1609,6 +1609,32 @@ fn whole_and_excerpt_callbacks_obey_the_reviewed_limit_without_mutating_the_resu
 }
 
 #[test]
+fn a_masked_interval_can_take_raw_counters_without_restoring_the_summary() {
+    let mut p = page();
+    let reading = "Tcp: InSegs OutSegs RetransSegs InErrs\nTcp: 111 222 333 444\n".repeat(2);
+    let a = capture_command(&mut p, SOURCE, intervals::TCP, &reading);
+    let b = capture_command(&mut p, SOURCE, intervals::TCP, &reading);
+    p.edit_scratchpad(Edit::IncludeIntervals(p.scratchpad.revision.clone()));
+    assert!(p.draft_text().contains("Result 2 · Local interval"));
+    *p.attachment.as_mut().unwrap().text_mut() = "[edited summaries]".into();
+    find_in(&mut p, &a, "Local interval");
+    p.edit_scratchpad(attach_match(&p));
+    assert_eq!(p.draft_text(), "[edited summaries]");
+    // The first stdout line has the summary in its two preceding lines.
+    find_in(&mut p, &b, "InSegs");
+    p.edit_scratchpad(attach_match(&p));
+    assert!(p.draft_text().starts_with("[edited summaries]"));
+    assert!(p.draft_text().contains("Tcp: 111 222 333 444"));
+    assert!(!p.draft_text().contains("Local interval"));
+    *p.attachment.as_mut().unwrap().text_mut() = "[masked again]".into();
+    p.edit_scratchpad(attach_match(&p));
+    assert_eq!(p.draft_text(), "[masked again]");
+    p.detach();
+    p.edit_scratchpad(attach_match(&p));
+    assert!(p.draft_text().contains("Local interval"));
+}
+
+#[test]
 fn interval_action_rechecks_selection_and_never_replaces_an_existing_draft() {
     let mut page = page();
     let reading = "Tcp: InSegs OutSegs RetransSegs InErrs\nTcp: 111 222 333 444\n".repeat(2);
