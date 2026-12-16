@@ -290,10 +290,15 @@ impl ViewState {
                     let timing = row.timing.as_ref().map_or_else(
                         || "timing unavailable".into(),
                         |time| {
+                            let (metric, value) = if ranked.sort == SummarySort::P95 {
+                                ("p95", u128::from(time.p95_duration_ns))
+                            } else {
+                                ("total", time.total_ns)
+                            };
                             format!(
-                                "{} timed · total {} ms · max {} ms",
+                                "{} timed · {metric} {} ms · max {} ms",
                                 time.calls,
-                                millis(time.total_ns),
+                                millis(value),
                                 millis(u128::from(time.max_ns))
                             )
                         },

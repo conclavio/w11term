@@ -414,7 +414,7 @@ fn compares_syscall_totals_counts_and_slowest_evidence_across_different_pids() {
         ),
         (
             &["--sort", "delta"],
-            "--sort requires total, slowest, calls or errors",
+            "--sort requires total, slowest, calls, errors or p95",
         ),
         (
             &["--max-call-increase", "-1"],
@@ -464,6 +464,124 @@ fn compares_syscall_totals_counts_and_slowest_evidence_across_different_pids() {
             "{reply:?}"
         );
     }
+}
+
+#[test]
+fn ranks_syscalls_by_p95_and_compares_only_fully_timed_pairs() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    // One 200 ms outlier changes the maximum but leaves p95 at 1 ms.
+    let mut working = "read(3, \"x\", 1) = 1 <0.001000>\n".repeat(19);
+    working.push_str(concat!(
+        "read(3, \"x\", 1) = 1 <0.200000>\n",
+        "write(3, \"x\", 1) = 1 <0.010000>\n",
+        "fsync(3) = 0 <0.050000>\n",
+        "lseek(3, 0, SEEK_SET) = 0 <0.006000>\n",
+        "lseek(3, 0, SEEK_SET) = 0\n",
+        "poll([], 0, 3) = 0 <0.003000>\n",
+        "close(3) = 0 <0.000000>\n",
+        "getpid() = 42\n",
+    ));
+    fs::write(path.join("work.42"), working).unwrap();
+    fs::write(
+        path.join("work.43"),
+        concat!(
+            "read(3, \"x\", 1) = 1 <0.004000>\n",
+            "write(3, \"x\", 1) = 1 <0.005000>\n",
+            "lseek(3, 0, SEEK_SET) = 0 <0.020000>\n",
+            "poll([], 0, 4) = 0 <0.004000>\n",
+            "poll([], 0, 4) = 0\n",
+            "close(3) = 0 <0.000000>\n",
+            "openat(AT_FDCWD, \"/test\", O_RDONLY) = 3 <0.008000>\n",
+        ),
+    )
+    .unwrap();
+
+    let single = |sort: &str| report(&inspect(path, &["--pid", "42", "--sort", sort]));
+    assert_eq!(single("slowest")["syscalls"][0]["syscall"], "read");
+    let ranked = single("p95");
+    assert_eq!(ranked["sort"], "p95");
+    let rows = ranked["syscalls"].as_array().unwrap();
+    assert_eq!(
+        rows.iter()
+            .map(|row| row["syscall"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["fsync", "write", "lseek", "poll", "read", "close", "getpid"]
+    );
+    assert_eq!(rows[2]["p95_duration_ns"], "6000000");
+    assert_eq!(rows[4]["p95_duration_ns"], "1000000");
+
+    let compare = |sort: &str| {
+        let output = Command::new(env!("CARGO_BIN_EXE_w11term-cli"))
+            .current_dir(path)
+            .env_remove("LOCALAPPDATA")
+            .args([
+                "compare-syscall-summaries",
+                "--working",
+                "work.42",
+                "--failing",
+                "work.43",
+                "--sort",
+                sort,
+            ])
+            .output()
+            .unwrap();
+        report(&output)
+    };
+    assert_eq!(compare("slowest")["syscalls"][0]["syscall"], "read");
+    let comparison = compare("p95");
+    assert_eq!(comparison["sort"], "p95");
+    let rows = comparison["syscalls"].as_array().unwrap();
+    assert_eq!(
+        rows.iter()
+            .map(|row| row["syscall"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        [
+            "write", "read", "close", "fsync", "getpid", "lseek", "openat", "poll"
+        ]
+    );
+    assert_eq!(rows[0]["p95_duration_delta_ns"], "-5000000");
+    assert_eq!(rows[1]["p95_duration_delta_ns"], "3000000");
+    assert_eq!(rows[1]["max_duration_delta_ns"], "-196000000");
+    assert_eq!(rows[2]["p95_duration_delta_ns"], "0");
+    // Missing or partially timed sides still show their own recorded values.
+    assert_eq!(rows[5]["working"]["p95_duration_ns"], "6000000");
+    assert_eq!(rows[7]["failing"]["p95_duration_ns"], "4000000");
+    for row in &rows[3..] {
+        assert_eq!(row.get("p95_duration_delta_ns"), Some(&Value::Null));
+    }
+
+    let check = |target: &str, code| {
+        let output = Command::new(env!("CARGO_BIN_EXE_w11term-cli"))
+            .current_dir(path)
+            .env_remove("LOCALAPPDATA")
+            .args([
+                "compare-syscall-summaries",
+                "--working",
+                "work.42",
+                "--failing",
+                "work.43",
+                "--max-p95-increase-ms",
+                target,
+            ])
+            .output()
+            .unwrap();
+        report_with_code(&output, code)["budget_check"]["limits"][0].clone()
+    };
+    let exact = check("read=3", 0);
+    assert_eq!(exact["metric"], "p95");
+    assert_eq!(exact["maximum"], "3000000");
+    assert_eq!(exact["status"], "passed");
+    assert_eq!(
+        exact["largest_increase"],
+        json!({"syscall":"read", "delta":"3000000"})
+    );
+    assert_eq!(check("read=2.999999", 2)["status"], "exceeded");
+    assert!(check("write=0", 0)["largest_increase"].is_null());
+    assert_eq!(check("poll=10", 1)["status"], "inconclusive");
+    assert_eq!(check("fsync=0", 1)["unavailable_syscalls"], 1);
+    assert_eq!(check("3", 1)["status"], "inconclusive");
+    assert_eq!(check("2", 2)["status"], "exceeded");
 }
 
 #[test]

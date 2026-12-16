@@ -90,7 +90,7 @@ pub(super) fn save_settings(args: &[String], output: &mut dyn Write) -> Result<(
 pub(super) const INSPECT_VERB: &str = "inspect-syscall-trace";
 pub(super) const INSPECT_HELP: &str = concat!(
     "w11term-cli inspect-syscall-trace --trace PATH [--trace PATH ...] ",
-    "[--pid PID] [--sort total|slowest|calls|errors] [--output-file PATH]",
+    "[--pid PID] [--sort total|slowest|calls|errors|p95] [--output-file PATH]",
 );
 
 pub(super) fn inspect_files(args: &[String], stdout: &mut dyn Write) -> Result<()> {
@@ -134,8 +134,9 @@ pub(super) const COMPARE_SUMMARIES_HELP: &str = concat!(
     "w11term-cli compare-syscall-summaries --working PATH [--working PATH ...] ",
     "--failing PATH [--failing PATH ...] [--working-pid PID] [--failing-pid PID] ",
     "[--working-report PATH] [--failing-report PATH] ",
-    "[--filter NAME] [--sort total|slowest|calls|errors] [--output-file PATH]\n",
+    "[--filter NAME] [--sort total|slowest|calls|errors|p95] [--output-file PATH]\n",
     "[--max-total-increase-ms [SYSCALL=]MS] [--max-slowest-increase-ms [SYSCALL=]MS]\n",
+    "[--max-p95-increase-ms [SYSCALL=]MS]\n",
     "[--max-call-increase [SYSCALL=]N] [--max-error-increase [SYSCALL=]N] ",
     "[--max-errno-increase [SYSCALL:]ERRNO=N]\n",
     "Repeat a budget option to set limits for different syscalls.",
@@ -172,11 +173,13 @@ pub(super) fn compare_summaries(args: &[String], stdout: &mut dyn Write) -> Resu
             }
             "--max-total-increase-ms"
             | "--max-slowest-increase-ms"
+            | "--max-p95-increase-ms"
             | "--max-call-increase"
             | "--max-error-increase" => {
                 let metric = match flag.as_str() {
                     "--max-total-increase-ms" => SummaryBudgetMetric::Total,
                     "--max-slowest-increase-ms" => SummaryBudgetMetric::Slowest,
+                    "--max-p95-increase-ms" => SummaryBudgetMetric::P95,
                     "--max-call-increase" => SummaryBudgetMetric::Calls,
                     _ => SummaryBudgetMetric::Errors,
                 };
@@ -267,7 +270,7 @@ fn parse_summary_sort(value: &str) -> Result<SummarySort> {
     SummarySort::CHOICES
         .iter()
         .find_map(|(_, key, sort)| (*key == value).then_some(*sort))
-        .context("--sort requires total, slowest, calls or errors")
+        .context("--sort requires total, slowest, calls, errors or p95")
 }
 
 pub(super) const COMPARE_VERB: &str = "compare-syscall-traces";

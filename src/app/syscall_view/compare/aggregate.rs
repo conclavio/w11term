@@ -403,12 +403,13 @@ impl ViewState {
             "summary-ranking",
             ComboBox::new()
                 .automation_name("Syscall summary comparison sort")
-                .items_source([
-                    "Change in total duration",
-                    "Change in slowest call",
-                    "Change in call count",
-                    "Change in error count",
-                ])
+                .items_source(SummarySort::CHOICES.map(|(_, _, choice)| match choice {
+                    SummarySort::Total => "Change in total duration",
+                    SummarySort::Slowest => "Change in slowest call",
+                    SummarySort::Calls => "Change in call count",
+                    SummarySort::Errors => "Change in error count",
+                    SummarySort::P95 => "Change in 95th percentile",
+                }))
                 .selected_index(sort_index)
                 .is_enabled(idle)
                 .on_selection_changed(ctx.callback(move |index: Option<usize>| {
@@ -552,6 +553,7 @@ impl ViewState {
                 "max",
                 format!("Slowest call delta {}", signed_millis(timing.max_ns)),
             ),
+            line("p95", format!("p95 delta {}", signed_millis(timing.p95_ns))),
         ];
         fields.extend(self.errno_details(tab, row.errnos(), idle, ctx));
         for (side, label) in SIDES.into_iter().enumerate() {
@@ -618,6 +620,7 @@ fn ranked_delta(row: &SummaryChange, sort: SummarySort) -> String {
     match sort {
         SummarySort::Total => format!("Total duration {}", signed_millis(row.timing().total_ns)),
         SummarySort::Slowest => format!("Slowest call {}", signed_millis(row.timing().max_ns)),
+        SummarySort::P95 => format!("p95 {}", signed_millis(row.timing().p95_ns)),
         SummarySort::Calls => format!("Calls {:+}", row.counts().call_delta),
         SummarySort::Errors => format!("Errors {:+}", row.counts().error_delta),
     }

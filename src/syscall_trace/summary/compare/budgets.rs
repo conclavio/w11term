@@ -34,6 +34,7 @@ impl SummaryBudget {
 pub enum SummaryBudgetMetric {
     Total,
     Slowest,
+    P95,
     Calls,
     Errors,
     Errno(String),
@@ -45,13 +46,14 @@ impl SummaryBudgetMetric {
     }
 
     pub fn is_duration(&self) -> bool {
-        matches!(self, Self::Total | Self::Slowest)
+        matches!(self, Self::Total | Self::Slowest | Self::P95)
     }
 
     fn delta(&self, comparison: &SummaryComparison, row: &SummaryChange) -> Option<i128> {
         let sort = match self {
             Self::Total => SummarySort::Total,
             Self::Slowest => SummarySort::Slowest,
+            Self::P95 => SummarySort::P95,
             Self::Calls => SummarySort::Calls,
             Self::Errors => SummarySort::Errors,
             Self::Errno(code) => return Some(i128::from(comparison.errno_delta(row, code))),

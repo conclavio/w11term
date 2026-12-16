@@ -17,14 +17,16 @@ pub enum SummarySort {
     Slowest,
     Calls,
     Errors,
+    P95,
 }
 
 impl SummarySort {
-    pub const CHOICES: [(&'static str, &'static str, Self); 4] = [
+    pub const CHOICES: [(&'static str, &'static str, Self); 5] = [
         ("Total recorded time", "total", Self::Total),
         ("Slowest call", "slowest", Self::Slowest),
         ("Call count", "calls", Self::Calls),
         ("Error count", "errors", Self::Errors),
+        ("95th percentile", "p95", Self::P95),
     ];
 }
 
@@ -211,6 +213,7 @@ impl Summary {
             SummarySort::Slowest => row.timing.as_ref().map(|time| u128::from(time.max_ns)),
             SummarySort::Calls => Some(row.calls as u128),
             SummarySort::Errors => Some(row.errors as u128),
+            SummarySort::P95 => row.p95_duration_ns().map(u128::from),
         };
         let mut order: Vec<_> = (0..self.rows.len()).collect();
         order.sort_unstable_by(|&a, &b| {
