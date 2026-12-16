@@ -1015,9 +1015,11 @@ impl TerminalApp {
                 .map(|session| (session.pane_id, session.triage_target()));
             match target {
                 Some((pane, Ok(target))) => {
+                    // A single interactive capture feeds the analysis preview.
+                    // Fleet runs and unattended clients retain their smaller budget.
                     let plan = Arc::new(
                         target
-                            .with_stream_limit(TriageStreamLimit::default())
+                            .with_stream_limit(TriageStreamLimit::Kib256)
                             .preview(),
                     );
                     if let Some(report) = baseline

@@ -97,12 +97,12 @@ try {
     Wait-Focus $remote
     $null = Control @('wait-ssh-connected','--pane',"$remote",'--timeout','15')
     Run-Palette 'Linux performance triage'
+    Wait-TriageLimit 256
+    $null = Select-NativeComboItem $streamLimit '16 KiB' -Close
     Wait-TriageLimit 16
     $null = Select-NativeComboItem $streamLimit '64 KiB' -Close
     Wait-TriageLimit 64
     Click 'Review selected SSH pane'
-    Wait-TriageLimit 16
-    $null = Select-NativeComboItem $streamLimit '256 KiB' -Close
     Wait-TriageLimit 256
     if ([IO.File]::Exists($command)) { throw 'Review opened an exec channel before confirmation' }
     $null = Control @('focus-pane','--pane',"$local")
@@ -561,21 +561,21 @@ try {
     }
     $null = Control @('open-diagnostic','--window',"$windowId",'--kind','triage-report','--file',$report)
     Click 'Repeat and compare'
-    Wait-TriageLimit 16
+    Wait-TriageLimit 256
     $null = Wait-Until 'repeat review names the baseline and the new collection limits' {
         $run = Find-Element 'Run and compare' $button
         (Find-Element "Before${dot}captured.json") -and
         $run -and $run.Current.IsEnabled
     }
-    $null = Select-NativeComboItem $streamLimit '256 KiB' -Close
-    Wait-TriageLimit 256
+    $null = Select-NativeComboItem $streamLimit '16 KiB' -Close
+    Wait-TriageLimit 16
     Click 'Cancel repeat'
     $null = Wait-Until 'cancel preserves the original saved report' {
         (Find-Element '7 of 10 checks complete') -and (Find-Element 'Stopped by request') -and
         !(Find-Element 'Run and compare' $button)
     }
     Click 'Repeat and compare'
-    Wait-TriageLimit 16
+    Wait-TriageLimit 256
     $null = Select-NativeComboItem $streamLimit '64 KiB' -Close
     Wait-TriageLimit 64
     $null = Control @('focus-pane','--pane',"$local")
