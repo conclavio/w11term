@@ -367,6 +367,9 @@ function Test-ParallelChecks {
     }
     Invoke-ScratchpadPreset 'Clear selection'
     foreach ($n in 1..6) { $null = Wait-CheckBox "Include scratchpad result $n" Off }
+    Invoke-ScratchpadPreset 'Select latest per check'
+    foreach ($n in 1..3) { $null = Wait-CheckBox "Include scratchpad result $n" Off }
+    foreach ($n in 4..6) { $null = Wait-CheckBox "Include scratchpad result $n" On }
     Invoke-ScratchpadPreset 'Select latest pairs'
     foreach ($n in 1..6) { $null = Wait-CheckBox "Include scratchpad result $n" On }
     if ([IO.File]::ReadAllText($trace) -cne $beforePairs -or (Find-Element 'Scratchpad results' $edit) -or

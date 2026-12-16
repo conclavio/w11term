@@ -211,7 +211,7 @@ impl PageState {
                             .is_enabled(idle)
                             .content(FontIcon::new().glyph("\u{e762}").tooltip_with(
                                 title_tools::below(
-                                    "Select finished results, failures or latest pairs, or clear the selection",
+                                    "Select finished, failed or recent readings, or clear the selection",
                                 ),
                             ))
                             .menu(pad.selection_menu(id, ctx))

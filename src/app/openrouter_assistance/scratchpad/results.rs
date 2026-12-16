@@ -45,6 +45,7 @@ enum Staged {
 pub enum Group {
     Finished,
     Failed,
+    Latest,
     LatestPairs,
     None,
 }
@@ -297,9 +298,9 @@ impl Results {
             .is_some_and(|entry| entry.set_included(included))
     }
 
-    // Process at most MAX_CHECKS entries, newest first. Rank each pair by
-    // its newer reading even if its predecessor is far back in the list.
-    fn latest_pairs(&self) -> Vec<[usize; 2]> {
+    // Rank exact commands by their newest eligible reading, whether or not
+    // a second sample is available for comparison.
+    fn latest_by_command(&self) -> Vec<(usize, Option<usize>)> {
         let mut readings: Vec<(Arc<str>, usize, Option<usize>)> = Vec::new();
         for (index, entry) in self.entries.iter().enumerate().rev() {
             if !entry.finished() {
@@ -318,12 +319,16 @@ impl Results {
         }
         readings
             .into_iter()
-            .filter_map(|(_, latest, previous)| Some([previous?, latest]))
+            .map(|(_, latest, previous)| (latest, previous))
             .collect()
     }
 
-    pub(super) fn selection_options(&self) -> [(Group, &'static str, bool); 4] {
-        let count = self.latest_pairs().len();
+    pub(super) fn selection_options(&self) -> [(Group, &'static str, bool); 5] {
+        let latest = self.latest_by_command();
+        let count = latest
+            .iter()
+            .filter(|(_, earlier)| earlier.is_some())
+            .count();
         let pairs = if count > ReviewedCheck::MAX_GROUP {
             "Select latest 3 pairs"
         } else {
@@ -340,6 +345,7 @@ impl Results {
                 "Select failed results",
                 self.entries.iter().any(|e| e.finished() && e.failed),
             ),
+            (Group::Latest, "Select latest per check", !latest.is_empty()),
             (Group::LatestPairs, pairs, count > 0),
             (
                 Group::None,
@@ -352,10 +358,16 @@ impl Results {
     pub(super) fn select_group(&mut self, group: Group) -> bool {
         let mut selected = [false; MAX_CHECKS];
         match group {
+            Group::Latest => {
+                for (index, _) in self.latest_by_command() {
+                    selected[index] = true;
+                }
+            }
             Group::LatestPairs => {
-                for [before, after] in self
-                    .latest_pairs()
+                for (before, after) in self
+                    .latest_by_command()
                     .into_iter()
+                    .filter_map(|(after, before)| Some((before?, after)))
                     .take(ReviewedCheck::MAX_GROUP)
                 {
                     selected[before] = true;
@@ -541,7 +553,10 @@ mod tests {
         }
         let output = results.entries[2].text.replace("old", "new");
         results.edit(&results.entries[2].ticket.clone(), output);
-        assert_eq!(results.latest_pairs(), [[4, 6], [0, 2]]);
+        assert!(results.select_group(Group::Latest));
+        for (index, entry) in results.entries.iter().enumerate() {
+            assert_eq!(entry.included, matches!(index, 2 | 6 | 7));
+        }
         assert!(results.select_group(Group::LatestPairs));
         let pairs = results.pairs().unwrap();
         assert_eq!(pairs[0].map(|(index, _)| index), [0, 2]);
@@ -554,7 +569,10 @@ mod tests {
         for cmd in ["a", "b", "c", "d", "b", "d", "c", "a", "e"] {
             results.push(cmd, check("", "", Some(0))).unwrap();
         }
-        assert_eq!(results.latest_pairs(), [[0, 7], [2, 6], [3, 5], [1, 4]]);
+        assert!(results.select_group(Group::Latest));
+        for (index, entry) in results.entries.iter().enumerate() {
+            assert_eq!(entry.included, index >= 4);
+        }
         assert!(
             results
                 .selection_options()
@@ -566,6 +584,21 @@ mod tests {
         for (i, item) in results.entries.iter().enumerate() {
             assert_eq!(item.included, !matches!(i, 1 | 4 | 8));
         }
+    }
+
+    #[test]
+    fn newest_per_check_keeps_the_last_complete_reading_if_a_retry_is_partial() {
+        let mut results = Results::default();
+        results.push("uptime", check("one", "", Some(0))).unwrap();
+        results.push("uptime", check("two", "", Some(0))).unwrap();
+        let mut partial = check("three", "", None);
+        partial.partial = true;
+        results.push("uptime", partial).unwrap();
+        results.select_group(Group::None);
+        assert!(results.select_group(Group::Latest));
+        assert!(results.entries[1].included);
+        assert!(!results.entries[0].included && !results.entries[2].included);
+        assert!(!results.select_group(Group::Latest));
     }
 
     #[test]

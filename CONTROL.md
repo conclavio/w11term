@@ -4952,7 +4952,11 @@ To compare two runs, check just those two results and choose **Compare**. For ex
 
 After repeating a group, select both readings of each check and choose **Compare 2 pairs** or **Compare 3 pairs**. Each original command must occur exactly twice in the selection. The order of the second group can differ. Editing output keeps the pair available. Changing or removing a command from a result disables automatic matching for that result, even if you later paste the command back. You can still compare any two results explicitly.
 
-After several rounds, open **Select scratchpad results → Select latest pairs**. This replaces the selection with the two most recent completed readings of each repeated command. A finished check with a nonzero exit code qualifies. Partial results, imported shell history and changed command headers are skipped. If more than three commands qualify, **Select latest 3 pairs** prioritizes the commands with the newest readings. Check the selection and choose **Compare**. Selecting pairs leaves existing attachments alone and runs nothing.
+Under **Select scratchpad results**, choose **Select latest per check** for a current snapshot. This checks the newest completed reading of each distinct command, including commands you ran only once. If the last attempt was partial, the previous completed reading stays eligible. Review the selected results before attaching them.
+
+To see changes instead, choose **Select latest pairs**. This selects the two most recent completed readings of each repeated command. If more than three commands qualify, **Select latest 3 pairs** prioritizes the commands with the newest readings. Check the selection and choose **Compare**.
+
+Both options match exact commands, including arguments and case. A finished check with a nonzero exit code qualifies. Partial results, imported shell history and changed command headers are skipped. Changing the selection leaves existing attachments alone and runs nothing.
 
 Use the result numbers above the comparison to include or skip individual pairs. The preview and its byte count follow that selection. **Attach differences** needs at least one changed pair and a preview that fits the input limit. After a successful follow-up, the readings for skipped pairs stay checked for your next question.
 

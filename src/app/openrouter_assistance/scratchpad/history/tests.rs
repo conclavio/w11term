@@ -28,6 +28,7 @@ fn imported_shell_lines_cannot_form_automatic_pairs() {
         let entry = results::Entry::capture(&command(id, "same"), true, 4096).unwrap();
         pad.results.entries.push(entry);
     }
+    assert!(!pad.results.select_group(results::Group::Latest));
     assert!(!pad.results.select_group(results::Group::LatestPairs));
     assert!(
         pad.results
