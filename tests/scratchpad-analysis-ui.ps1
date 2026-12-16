@@ -181,17 +181,8 @@ function Test-HealthScratchpad {
             !(Find-Element 'Scratchpad results' $edit) -and !(Find-Element $send $button)
     }
     $null = Wait-CheckBox 'Include scratchpad result 1' On
-    $summaries = 'Include interval summaries only'
-    Click $summaries
-    $null = Wait-Until 'the summary draft omits commands and raw counters' {
-        $draft = Read-AnalysisField 'Scratchpad results'
-        $draft.Contains("Result 1$dot$prefix") -and $draft.Contains('stdout lines') -and
-            $draft -notmatch 'cpu1 4321|13322|/proc/stat|grep|Command' -and
-            !(Find-Element $send $button)
-    }
-    Click 'Remove scratchpad results'
-    $null = Wait-Until 'removing a summary leaves the original reading available' {
-        !(Find-Element 'Scratchpad results' $edit) -and (Find-Element $summaries $button)
+    if (Find-Element 'Include interval summaries only' $button) {
+        throw 'A single Health snapshot should not offer interval summaries'
     }
     Click 'Edit scratchpad result 1'
     $reading = Read-AnalysisField 'Scratchpad result 1'
@@ -255,6 +246,18 @@ function Test-CounterScratchpad {
     $null = Wait-Until 'the local interval result is not shared automatically' {
         (Find-Element '1 result') -and (Find-Element $include $button) -and
             !(Find-Element 'Scratchpad results' $edit) -and !(Find-Element $send $button)
+    }
+    $summaries = 'Include interval summaries only'
+    Click $summaries
+    $null = Wait-Until 'the summary draft omits commands and raw counters' {
+        $draft = Read-AnalysisField 'Scratchpad results'
+        $draft.Contains("Result 1$dot$prefix") -and $draft.Contains('stdout lines') -and
+            $draft -notmatch 'cpu1 4321|13322|/proc/stat|grep|Command' -and
+            !(Find-Element $send $button)
+    }
+    Click 'Remove scratchpad results'
+    $null = Wait-Until 'removing a summary leaves the original reading available' {
+        !(Find-Element 'Scratchpad results' $edit) -and (Find-Element $summaries $button)
     }
     Click 'Edit scratchpad result 1'
     $reading = Read-AnalysisField 'Scratchpad result 1'
