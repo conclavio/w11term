@@ -291,7 +291,7 @@ impl Panel {
             if self.sample != hit.sample() {
                 self.select_sample(hit.sample(), None);
             }
-            self.evidence_line = None;
+            self.source = None;
             self.output_pages[usize::from(hit.stream() == "stderr")].reveal(hit.offset());
         }
         self.search = Some(state);

@@ -23,6 +23,7 @@ $triage = @{
 }
 $triage.collection.samples[4].stdout.text = (1..161 | ForEach-Object { "PID $(4000 + $_) worker-$_" }) -join "`r`n"
 $triage.collection.samples[2].stdout.text = 'vmstat selected'
+$triage.collection.samples[1].stdout.text = ('x' * 4000) + 'tail of original row'
 $triage.collection.samples[2].stderr.text = "counter warning`nmissing counter"
 $file = Join-Path $State 'saved triage.json'
 [IO.File]::WriteAllText($file, ($triage | ConvertTo-Json -Depth 10))
@@ -57,6 +58,16 @@ Test-TriageLaunch @('--check', $row.id, '--stream', $row.stream, '--line', $row.
             (Find-Element '159: PID 4159 worker-159') -and (Find-Element '160: PID 4160 worker-160') -and
             (Find-Element '161: PID 4161 worker-161')
     }
+    $null = Wait-Until 'last source line has no next row' {
+        $next = Find-Element 'Next source line' $button
+        $next -and !$next.Current.IsEnabled
+    }
+    Invoke-Button (Find-Element 'Previous source line' $button)
+    $null = Wait-Until 'step within the same source' {
+        (Find-Element "pidstat${dot}stdout line 160") -and (Find-Element '158: PID 4158 worker-158')
+    }
+    Invoke-Button (Find-Element 'Next source line' $button)
+    $null = Wait-Until 'step back to matching row' { Find-Element "pidstat${dot}stdout line 161" }
     Invoke-Button (Wait-Until 'return to the original sample' { Find-Element 'Back to triage report' $button })
     $null = Wait-Until 'the page containing the selected evidence' {
         (Find-Element 'stdout page 2 of 2') -and ((Get-NativeTextLabels) -like '*PID 4161 worker-161*')
@@ -96,12 +107,27 @@ Test-TriageLaunch @('--check','vmstat') {
     if ($foreground -ne $window -and [FixtureMessages]::GetForegroundWindow() -eq $window) {
         throw 'Opening a diagnostic activated the viewer'
     }
+    $null = Control ($open + @('--check','dmesg','--line','1'))
+    $null = Wait-Until 'long row preview is bounded and clearly labeled' {
+        $labels = Get-NativeTextLabels
+        ($labels -like '*Long rows shortened*') -and !($labels -like '*tail of original row*')
+    }
+    Invoke-Button (Find-Element 'Back to triage report' $button)
+    $null = Wait-Until 'the captured text still includes the full row' {
+        (Get-NativeTextLabels) -like '*tail of original row*'
+    }
 }
 
 Test-TriageLaunch @('--check','vmstat','--line','2','--stream','stderr') {
     $null = Wait-Until 'error line numbers belong to stderr' {
         (Find-Element "vmstat${dot}stderr line 2") -and (Find-Element '1: counter warning') -and
             (Find-Element '2: missing counter') -and !(Find-Element 'vmstat selected')
+    }
+    Invoke-Button (Find-Element 'Previous source line' $button)
+    $null = Wait-Until 'previous error stays on stderr and stops at one' {
+        $previous = Find-Element 'Previous source line' $button
+        (Find-Element "vmstat${dot}stderr line 1") -and !(Find-Element 'vmstat selected') -and
+            $previous -and !$previous.Current.IsEnabled
     }
 }
 

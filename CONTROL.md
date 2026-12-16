@@ -4692,6 +4692,8 @@ if ($row) {
 
 Use `--check` alone to select an entire check. Adding `--line` highlights a one-based source line with its neighboring rows. The default stream is `stdout`. Use **Back to triage report** to return to the page containing that line. An absent line produces an error. These positions refer to the file as it exists when opened, so use the same unmodified report that you searched.
 
+In the source viewer, use **Previous source line** and **Next source line** to step through the same stream, including from a model citation. **Back to triage report** opens the page containing the selected row. The five-line preview shortens rows longer than 2,048 characters. The report retains all captured text.
+
 To show the match in a running window, pass the same fields to `open-diagnostic`. Use a window ID from `list-windows`.
 
 ```powershell

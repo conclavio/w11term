@@ -61,6 +61,7 @@ pub enum Action {
     Sample(usize),
     Find(find::Event),
     OutputPage(pages::Turn),
+    StepSource(source::Step),
     BackToSample,
     LocalTimestamps(bool),
     Resource(usize),
@@ -138,7 +139,7 @@ pub(super) struct Panel {
     search: Option<find::Search>,
     original_timestamps: bool,
     resource: TriageResource,
-    evidence_line: Option<Focus>,
+    source: Option<source::Selection>,
     status: Option<String>,
     pub(super) pending: Option<Arc<()>>,
     stop: Option<CaptureStop>,
@@ -215,7 +216,11 @@ impl Panel {
         if !self.open || self.trace.draft.is_some() {
             return None;
         }
-        Some((self.report_source()?, self.sample, self.evidence_line))
+        Some((self.report_source()?, self.sample, self.evidence_line()))
+    }
+
+    fn evidence_line(&self) -> Option<Focus> {
+        self.source.as_ref().map(|source| source.focus)
     }
 
     pub(super) fn scratchpad_source(&self, report: &Arc<TriageReport>) -> Option<(u64, u64)> {
@@ -252,23 +257,9 @@ impl Panel {
         };
         self.sample = index;
         self.search = None;
-        self.evidence_line = focus;
         self.output_pages =
             [&sample.stdout, &sample.stderr].map(|stream| pages::Pages::new(&stream.text));
-        if let Some(focus) = focus {
-            let (stream, line) = match focus {
-                Focus::Finding(line) | Focus::Stdout(line) => (0, line),
-                Focus::Stderr(line) => (1, line),
-            };
-            let output = [&sample.stdout, &sample.stderr][stream];
-            let start = output
-                .text
-                .split_inclusive('\n')
-                .take(line.saturating_sub(1))
-                .map(str::len)
-                .sum();
-            self.output_pages[stream].reveal(start);
-        }
+        self.focus_line(focus);
     }
 
     fn load_report(
@@ -324,10 +315,11 @@ impl Panel {
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         let idle = self.pending.is_none();
-        if let Some((report, index, Some(focus))) = self.report_selection()
-            && !matches!(focus, Focus::Finding(_))
+        if let Some((report, index, _)) = self.report_selection()
+            && let Some(source) = &self.source
+            && !matches!(source.focus, Focus::Finding(_))
         {
-            return source::view(report, index, focus, attachments.0, ctx);
+            return source::view(report, index, source, attachments.0, ctx);
         }
         let send = |action: fn() -> Action| ctx.callback(move |_| message(action()));
         let button = |label: &str, enabled, action: fn() -> Action| {
@@ -681,7 +673,7 @@ impl Panel {
                 |exit| format!("{} · Exit {exit}", status_label(sample.status)),
             ),
         ));
-        if let Some(Focus::Finding(line)) = self.evidence_line
+        if let Some(Focus::Finding(line)) = self.evidence_line()
             && let Some(text) = sample.stdout.text.lines().nth(line.saturating_sub(1))
         {
             fields.push(detail(
@@ -691,7 +683,7 @@ impl Panel {
             fields.push(KeyedView::new(
                 "evidence",
                 TextBlock::new()
-                    .text(self.sample_stdout(report, text.trim()))
+                    .text(self.sample_stdout(report, &log_text::preview(text.trim().into(), None)))
                     .text_wrapping(TextWrapping::Wrap)
                     .is_text_selection_enabled(true),
             ));
@@ -1150,10 +1142,11 @@ impl TerminalApp {
                 panel.repeat = None;
                 panel.status = None;
             }
-            Action::BackToSample => panel.evidence_line = None,
+            Action::StepSource(step) => panel.step_source(&step),
+            Action::BackToSample => panel.source = None,
             Action::Close => {
-                if !matches!(panel.evidence_line, Some(Focus::Finding(_))) {
-                    panel.evidence_line = None;
+                if !matches!(panel.evidence_line(), Some(Focus::Finding(_))) {
+                    panel.source = None;
                 }
                 panel.set_open(false);
                 self.close_empty_diagnostics_window(ctx);
