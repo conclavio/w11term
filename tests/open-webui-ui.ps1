@@ -415,7 +415,7 @@ try {
         $attach -and $attach.Current.IsEnabled -and (Find-Element 'Use whole chat message 2' $button)
     }
     Click 'Use whole chat message 2'
-    $null = Wait-Until 'the entire 17 KiB reply exceeds the quote limit' {
+    $null = Wait-Until 'the whole reply exceeds the default quote limit' {
         $attach = Find-Element 'Attach to follow-up' $button
         $attach -and !$attach.Current.IsEnabled -and !(Find-Element 'Use whole chat message 2' $button)
     }

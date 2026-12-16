@@ -482,7 +482,7 @@ fn serve_history(listener: TcpListener, root: &Path) {
                 "u":{"id":"u","parentId":null,"role":"user","content":"private-other"},
                 "active":{"id":"active","parentId":"u","role":"assistant","content":"Unquoted active reply\n\n~~~text\nblock-only-note\n~~~"},
                 "reply":{"id":"reply","parentId":"u","role":"assistant","content":format!(
-                    "omitted-start {}\nsample A\nsample B\nEarlier check private-host\nsample D\nsample E\nomitted-end", "z".repeat(17000)
+                    "omitted-start {}\nsample A\nsample B\nEarlier check private-host\nsample D\nsample E\nomitted-end", "z".repeat(w11term::openrouter::MAX_INPUT)
                 )}
             }}}}),
             7 => {
