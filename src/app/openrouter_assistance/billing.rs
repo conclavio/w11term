@@ -45,7 +45,9 @@ pub(super) fn account_limited_answer(provider: Provider, error: anyhow::Error) -
     };
     let price = price_for_usage(Some(usage));
     let counts = tokens(usage).map_or_else(String::new, |s| format!(" · {s}"));
-    anyhow::anyhow!("{limit} {recorded} · {price}{counts}. Review again to retry.")
+    anyhow::anyhow!(
+        "{limit} {recorded} · {price}{counts}. Try a shorter question or a higher reply limit. Review again to retry."
+    )
 }
 
 pub(super) fn tokens(usage: &openrouter::Usage) -> Option<String> {

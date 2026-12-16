@@ -130,7 +130,10 @@ impl PageState {
                     server,
                     self.input_limit,
                 )
-                .and_then(|r| r.second_opinion(self.turns.iter().map(Turn::parts)));
+                .and_then(|r| {
+                    r.with_reply_limit(self.reply_limit)
+                        .second_opinion(self.turns.iter().map(Turn::parts))
+                });
                 self.review = None;
                 panel.approval = None;
                 match review {
@@ -233,6 +236,10 @@ impl Panel {
             ));
         }
         page.catalog_fields(id, ctx, &mut fields);
+        fields.push(KeyedView::new(
+            "reply-limit",
+            page.reply_limit_control(id, ctx, idle),
+        ));
         fields.push(KeyedView::new(
             "actions",
             StackPanel::new()
@@ -413,6 +420,30 @@ mod tests {
         assert_eq!(page.draft_text(), "unsent capture");
         assert_eq!(page.command.as_ref().unwrap().omitted(), "unsent command");
         assert_eq!(page.turns[0].reply.text, "private answer 192.0.2.1 ip-1");
+    }
+
+    #[test]
+    fn changing_the_reply_limit_retires_approval_but_keeps_the_second_opinion_draft() {
+        let mut page = page();
+        page.opinion_action(Action::Open(0, 1));
+        let ticket = page.opinion.as_ref().unwrap().ticket.clone();
+        page.opinion_action(Action::Model(ticket.clone(), "test/second".into()));
+        page.opinion_action(Action::Review(ticket.clone()));
+        let old = page.opinion.as_ref().unwrap().approval.clone().unwrap();
+        page.change_reply_limit(openrouter::ReplyLimit::CHOICES[1]);
+        assert!(page.review.is_none());
+        assert!(page.opinion.as_ref().unwrap().approval.is_none());
+        page.opinion_action(Action::Review(ticket));
+        assert!(page.review.is_none());
+        let fresh = page.opinion.as_ref().unwrap().ticket.clone();
+        page.opinion_action(Action::Review(fresh));
+        let review = page.review.as_ref().unwrap();
+        assert_eq!(review.model(), "test/second");
+        assert_eq!(review.reply_limit(), openrouter::ReplyLimit::CHOICES[1]);
+        assert_eq!(review.conversation_preview(), "You\nasked");
+        assert!(!page.opinion_action(Action::Send(old)));
+        assert_eq!(page.question, "unsent question");
+        assert_eq!(page.draft_text(), "unsent capture");
     }
 
     #[test]

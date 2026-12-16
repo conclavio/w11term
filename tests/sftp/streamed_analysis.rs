@@ -15,7 +15,7 @@ fn native_limited_answer_keeps_the_draft_and_records_usage_once() {
     .unwrap();
     let root = dir.to_owned();
     let server = std::thread::spawn(move || {
-        let mut original = None;
+        let mut expected_retry = None;
         for index in 0..2 {
             let deadline = std::time::Instant::now() + Duration::from_secs(120);
             let mut client = loop {
@@ -38,18 +38,24 @@ fn native_limited_answer_keeps_the_draft_and_records_usage_once() {
             assert!(headers.contains("text/event-stream"));
             let request: Value = serde_json::from_slice(&body).unwrap();
             assert_eq!(request["stream"], true);
+            assert!(request.get("max_completion_tokens").is_none());
             let messages = request["messages"].as_array().unwrap();
             assert_eq!(messages.len(), 3);
             assert_eq!(messages[1]["content"], "load average 2.0");
             assert_eq!(messages[2]["content"], "What should I check?");
-            let (answer, usage) = if let Some(first) = &original {
-                assert_eq!(&request, first);
+            let (answer, usage) = if let Some(expected) = &expected_retry {
+                assert_eq!(&request, expected);
                 (
                     json!({"choices":[{"delta":{"content":"Retry answered"},"finish_reason":"stop"}]}),
                     json!({"prompt_tokens":100,"completion_tokens":4,"total_tokens":104,"cost":0.002}),
                 )
             } else {
-                original = Some(request);
+                assert_eq!(request["max_tokens"], 4096);
+                // Only the explicitly reviewed limit may change. The billed
+                // empty answer must not insert another conversation message.
+                let mut retry = request;
+                retry["max_tokens"] = 8192.into();
+                expected_retry = Some(retry);
                 // The provider's zero total contradicts both counts. The CLI
                 // must report all 4,196 tokens and the original charge once.
                 (

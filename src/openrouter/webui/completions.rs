@@ -1,7 +1,7 @@
 //! Model requests are independent of chat import and export. The exact server
 //! revision shown for review is required again when unlocking the credential.
 use super::{Server, connection};
-use crate::openrouter::{Reply, cost, stream};
+use crate::openrouter::{Reply, ReplyLimit, cost, stream};
 use anyhow::{Result, bail, ensure};
 use url::Url;
 
@@ -40,6 +40,7 @@ impl Target {
     pub fn submit(
         &self,
         body: &[u8],
+        limit: ReplyLimit,
         cancelled: impl Fn() -> bool,
         mut preview: impl FnMut(&str),
     ) -> Result<Reply> {
@@ -64,8 +65,8 @@ impl Target {
                 headers: &headers,
                 body,
             },
-            4 * 1024 * 1024,
-            std::time::Duration::from_secs(60),
+            limit.stream_bytes(),
+            limit.timeout(),
             &cancelled,
             |bytes| response.push(bytes, &mut preview).map_err(invalid),
         )?;
@@ -141,9 +142,12 @@ mod tests {
                 "show current load".into(),
                 Some(server),
             )
-            .unwrap();
+            .unwrap()
+            .with_reply_limit(ReplyLimit::CHOICES[2]);
             assert_eq!(review.provider(), expected);
             let body: serde_json::Value = serde_json::from_slice(&review.body().unwrap()).unwrap();
+            assert_eq!(body["max_completion_tokens"], 16384);
+            assert!(body.get("max_tokens").is_none());
             if expected == Provider::OpenAI {
                 assert_eq!(body["stream_options"]["include_usage"], true);
             } else {
@@ -183,6 +187,12 @@ mod tests {
         assert_eq!(body["messages"][3]["role"], "assistant");
         assert_eq!(body["messages"][4]["content"], "what next?");
         assert!(!body.to_string().contains("example.org"));
+        let ticket = review.ticket();
+        let review = review.with_reply_limit(ReplyLimit::CHOICES[1]);
+        assert!(!std::sync::Arc::ptr_eq(&ticket, &review.ticket()));
+        let expanded: serde_json::Value = serde_json::from_slice(&review.body().unwrap()).unwrap();
+        assert_eq!(expanded["max_tokens"], 8192);
+        assert_eq!(expanded["messages"], body["messages"]);
         assert!(review.submit(|| true).is_err());
     }
 }

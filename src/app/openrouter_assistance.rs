@@ -172,6 +172,7 @@ pub enum Action {
     Billing(TabId, billing::Action),
     Budget(TabId, billing::Notice),
     InputLimit(TabId, u64, Option<usize>),
+    ReplyLimit(TabId, u64, bool, Option<usize>),
     ShowTerminalOutput(TabId, u64),
     TerminalOutput(TabId, Arc<()>, terminal_output::Edit),
     UseRouter(TabId),
@@ -544,6 +545,7 @@ pub(super) struct PageState {
     billing: billing::Panel,
     reminder: Option<billing::Notice>,
     input_limit: openrouter::InputLimit,
+    reply_limit: openrouter::ReplyLimit,
     scratchpad: scratchpad::State,
     find: Option<Box<find::Panel>>,
     opinion: Option<Box<opinion::Panel>>,
@@ -1732,6 +1734,7 @@ impl TerminalApp {
             | Action::Context(id, _)
             | Action::Billing(id, _)
             | Action::InputLimit(id, ..)
+            | Action::ReplyLimit(id, ..)
             | Action::Opinion(id, _)
             | Action::Library(id, _)
             | Action::WebUi(id, _)
@@ -1774,6 +1777,7 @@ impl TerminalApp {
         if matches!(
             action,
             Action::Send(..)
+                | Action::ReplyLimit(..)
                 | Action::CommandLine(..)
                 | Action::MaskDraft(..)
                 | Action::MaskConversation(..)
@@ -1803,6 +1807,14 @@ impl TerminalApp {
             return;
         };
         match action {
+            Action::ReplyLimit(_, sequence, opinion, index) => {
+                if sequence == page.sequence
+                    && opinion == page.opinion.is_some()
+                    && let Some(limit) = index.and_then(|i| openrouter::ReplyLimit::CHOICES.get(i))
+                {
+                    page.change_reply_limit(*limit);
+                }
+            }
             Action::Budget(_, notice) => page.accept_reminder(notice),
             Action::Preview(_, ticket, text) => {
                 if let Some(pending) = &mut page.pending
@@ -1973,6 +1985,18 @@ impl TerminalApp {
 impl PageState {
     pub(super) fn back_source(&self) -> Option<TabId> {
         self.source_tab
+    }
+
+    fn change_reply_limit(&mut self, limit: openrouter::ReplyLimit) {
+        if self.pending.is_some() || self.redaction_pending() || limit == self.reply_limit {
+            return;
+        }
+        self.reply_limit = limit;
+        self.review = None;
+        self.addresses = Default::default();
+        if let Some(panel) = self.opinion.as_mut() {
+            panel.reset_approval();
+        }
     }
 
     fn change_input_limit(&mut self, limit: openrouter::InputLimit) {
@@ -2575,7 +2599,7 @@ impl PageState {
                     self.input_limit,
                 )
                 .and_then(|review| {
-                    review.conversation(
+                    review.with_reply_limit(self.reply_limit).conversation(
                         self.turns.iter().map(Turn::parts),
                         &self.question.replace("\r\n", "\n").replace('\r', "\n"),
                         self.attachment.clone().map(Attachment::normalized).as_ref(),
@@ -3385,6 +3409,10 @@ impl PageState {
                 ),
                 line("review-model", format!("Model {}", review.model())),
                 line(
+                    "review-reply-limit",
+                    format!("Reply limit · {} including any reasoning tokens", review.reply_limit().label()),
+                ),
+                line(
                     "review-privacy",
                     if review.web_server().is_some_and(|s| s.is_openai()) {
                         "Direct API request · The destination controls retention. OpenRouter routing and privacy settings do not apply."
@@ -3707,7 +3735,7 @@ impl PageState {
         self.syscall_alias_fields(id, app, ctx, &mut fields);
         fields.push(KeyedView::new(
             "input-limit",
-            self.input_limit_control(id, ctx, idle),
+            self.analysis_limits(id, ctx, idle),
         ));
         self.scratchpad_fields(id, ctx, idle, &mut fields);
         self.evidence_fields(id, app, ctx, idle, &mut fields);

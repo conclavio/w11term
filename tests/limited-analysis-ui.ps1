@@ -65,6 +65,18 @@ try {
         throw 'The empty reply consumed the original draft'
     }
     Assert-LimitedUsage 1 4096 12345000
+    Click 'Review OpenRouter request'
+    $null = Wait-Until 'retry awaits approval at the original reply limit' {
+        Find-Element 'Send reviewed request' $button
+    }
+    $null = Select-NativeComboItem 'Reply limit for this analysis' '8,192 tokens' -Close
+    $null = Wait-Until 'raising the reply limit retires the review and keeps the original draft' {
+        !(Find-Element 'Send reviewed request' $button) -and
+            (Find-Element 'Review OpenRouter request' $button) -and
+            (Read-AnalysisField $preview) -ceq 'load average 2.0' -and
+            (Read-AnalysisField $question) -ceq 'What should I check?'
+    }
+    Assert-LimitedUsage 1 4096 12345000
     Send-LimitedReview 1
     $null = Wait-Until 'only the retry created a conversation turn' {
         $labels = Get-NativeTextLabels

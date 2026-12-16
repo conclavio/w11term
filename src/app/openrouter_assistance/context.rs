@@ -156,24 +156,74 @@ pub(super) struct Usage {
 }
 
 impl PageState {
+    pub(super) fn analysis_limits(
+        &self,
+        id: TabId,
+        ctx: &ViewContext<TerminalApp>,
+        enabled: bool,
+    ) -> View {
+        Grid::new()
+            .columns([GridLength::STAR, GridLength::STAR])
+            .column_spacing(12.0)
+            .children((
+                StackPanel::new().spacing(4.0).children((
+                    TextBlock::new().text("Input limit"),
+                    self.input_limit_picker(id, ctx, enabled),
+                )),
+                StackPanel::new()
+                    .grid_column(1)
+                    .children((self.reply_limit_control(id, ctx, enabled),)),
+            ))
+    }
+
+    pub(super) fn reply_limit_control(
+        &self,
+        id: TabId,
+        ctx: &ViewContext<TerminalApp>,
+        enabled: bool,
+    ) -> View {
+        let choices = openrouter::ReplyLimit::CHOICES;
+        let sequence = self.sequence;
+        let opinion = self.opinion.is_some();
+        StackPanel::new().spacing(4.0).children((
+            TextBlock::new().text("Reply limit"),
+            ComboBox::new().automation_name("Reply limit for this analysis")
+                .items_source(choices.map(|choice| choice.label()))
+                .selected_index(choices.iter().position(|&choice| choice == self.reply_limit))
+                .is_enabled(enabled && !self.redaction_pending())
+                .on_selection_changed(ctx.callback(move |index: Option<usize>| {
+                    message(super::Action::ReplyLimit(id, sequence, opinion, index))
+                })).tooltip_with(title_tools::below("Maximum tokens per reply, including reasoning. A higher limit can increase cost. The model may have a lower maximum.")),
+        ))
+    }
+
     pub(super) fn input_limit_control(
         &self,
         id: TabId,
         ctx: &ViewContext<TerminalApp>,
         enabled: bool,
     ) -> View {
+        StackPanel::new()
+            .orientation(Orientation::Horizontal)
+            .spacing(8.0)
+            .children((
+                TextBlock::new()
+                    .vertical_alignment(VerticalAlignment::Center)
+                    .text("Input limit for this analysis"),
+                self.input_limit_picker(id, ctx, enabled),
+            ))
+    }
+
+    fn input_limit_picker(&self, id: TabId, ctx: &ViewContext<TerminalApp>, enabled: bool) -> View {
         let choices = openrouter::InputLimit::CHOICES;
         let sequence = self.sequence;
-        StackPanel::new().orientation(Orientation::Horizontal).spacing(8.0).children((
-            TextBlock::new().vertical_alignment(VerticalAlignment::Center).text("Input limit for this analysis"),
-            ComboBox::new().automation_name("Input limit for this analysis")
+        ComboBox::new().automation_name("Input limit for this analysis")
                 .items_source(choices.map(|choice| choice.label()))
                 .selected_index(choices.iter().position(|&choice| choice == self.input_limit))
                 .is_enabled(enabled && !self.redaction_pending())
                 .on_selection_changed(ctx.callback(move |index: Option<usize>| {
                     message(super::Action::InputLimit(id, sequence, index))
-                })).tooltip_with(title_tools::below("Per input, question or attachment, measured in UTF-8 bytes. The model may have a smaller token limit.")),
-        ))
+                })).tooltip_with(title_tools::below("Per input, question or attachment, measured in UTF-8 bytes. The model may have a smaller token limit."))
     }
 
     pub(super) fn context_usage(&self) -> Usage {

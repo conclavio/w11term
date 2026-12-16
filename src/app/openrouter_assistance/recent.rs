@@ -93,6 +93,7 @@ pub enum Change {
 
 pub(super) struct Analysis {
     input_limit: openrouter::InputLimit,
+    reply_limit: openrouter::ReplyLimit,
     scratchpad: scratchpad::State,
     pub(super) destination: provider::Destination,
     pub(super) saved_origin: Option<openrouter::saved::Origin>,
@@ -222,6 +223,7 @@ impl PageState {
         let scratchpad = std::mem::take(&mut self.scratchpad);
         self.archive_with(draft, scratchpad);
         self.input_limit = Default::default();
+        self.reply_limit = Default::default();
         self.saved_origin = None;
         self.report = Default::default();
         self.report_selection = None;
@@ -277,6 +279,7 @@ impl PageState {
             Analysis {
                 scratchpad,
                 input_limit: self.input_limit,
+                reply_limit: self.reply_limit,
                 destination: provider::Destination::capture(self),
                 saved_origin: self.saved_origin,
                 created_chat,
@@ -321,6 +324,7 @@ impl PageState {
         saved.destination.restore(self);
         self.scratchpad = saved.scratchpad;
         self.input_limit = saved.input_limit;
+        self.reply_limit = saved.reply_limit;
         self.saved_origin = saved.saved_origin;
         self.created_chat = saved.created_chat;
         self.task = Some(saved.task);
@@ -708,12 +712,15 @@ mod tests {
         page.redact(redaction::Edit::Toggle);
         page.redact(redaction::Edit::Find("private".into()));
         page.redact(redaction::Edit::Apply);
+        page.change_reply_limit(openrouter::ReplyLimit::CHOICES[2]);
         page.switch_away();
+        assert_eq!(page.reply_limit, openrouter::ReplyLimit::default());
         let id = page.recent[0].id;
         assert!(page.recent[0].label().contains("Draft"));
         assert!(!page.recent[0].label().contains("original"));
         page.set_evidence(Ok("different".into()));
         page.resume(id);
+        assert_eq!(page.reply_limit, openrouter::ReplyLimit::CHOICES[2]);
         page.redact(redaction::Edit::Undo);
         assert_eq!(page.evidence, "[redacted] original");
         page.redact(redaction::Edit::Find("original".into()));

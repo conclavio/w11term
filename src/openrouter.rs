@@ -58,6 +58,34 @@ impl InputLimit {
         format!("{} KiB", self.0 / 1024)
     }
 }
+/// The output allowance is a token count, independent of the input byte limit.
+/// Larger requests get proportional time and space for streamed event framing.
+/// The decoder still enforces its own bounds on text and individual events.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct ReplyLimit(u32);
+
+impl Default for ReplyLimit {
+    fn default() -> Self {
+        Self::CHOICES[0]
+    }
+}
+
+impl ReplyLimit {
+    pub const CHOICES: [Self; 3] = [Self(4096), Self(8192), Self(16384)];
+
+    pub fn label(self) -> String {
+        format!("{},{:03} tokens", self.0 / 1000, self.0 % 1000)
+    }
+
+    fn stream_bytes(self) -> usize {
+        self.0 as usize * 1024
+    }
+
+    fn timeout(self) -> std::time::Duration {
+        std::time::Duration::from_secs(60 * u64::from(self.0 / Self::default().0))
+    }
+}
+
 pub const MAX_HISTORY: usize = 12;
 const MAX_KEY: usize = 512;
 const MAX_CATALOG_MODELS: usize = 512;
@@ -742,6 +770,7 @@ impl MessageBytes {
 
 pub struct Review {
     input_limit: InputLimit,
+    reply_limit: ReplyLimit,
     task: Task,
     web: Option<Box<webui::completions::Target>>,
     ticket: std::sync::Arc<()>,
@@ -811,6 +840,7 @@ impl Review {
         );
         Ok(Self {
             input_limit,
+            reply_limit: ReplyLimit::default(),
             task,
             web,
             ticket: Default::default(),
@@ -820,6 +850,18 @@ impl Review {
             preview: crate::diagnostic_text::approval_multiline_text(&evidence),
             evidence,
         })
+    }
+
+    pub fn with_reply_limit(mut self, limit: ReplyLimit) -> Self {
+        if limit != self.reply_limit {
+            self.reply_limit = limit;
+            self.ticket = Default::default();
+        }
+        self
+    }
+
+    pub fn reply_limit(&self) -> ReplyLimit {
+        self.reply_limit
     }
 
     pub fn conversation<'a>(
@@ -1006,13 +1048,13 @@ impl Review {
             "messages": messages
         });
         if self.web_server().is_some_and(webui::Server::is_openai) {
-            body["max_completion_tokens"] = 4096.into();
+            body["max_completion_tokens"] = self.reply_limit.0.into();
             body["store"] = false.into();
             if self.provider() == ledger::Provider::OpenAI {
                 body["stream_options"] = serde_json::json!({ "include_usage": true });
             }
         } else {
-            body["max_tokens"] = 4096.into();
+            body["max_tokens"] = self.reply_limit.0.into();
         }
         if self.web.is_none() {
             body["provider"] = serde_json::json!({ "data_collection": "deny", "zdr": self.preferences.require_zdr });
@@ -1031,7 +1073,7 @@ impl Review {
         mut preview: impl FnMut(&str),
     ) -> Result<Reply> {
         if let Some(web) = &self.web {
-            let mut reply = web.submit(&self.body()?, cancelled, preview)?;
+            let mut reply = web.submit(&self.body()?, self.reply_limit, cancelled, preview)?;
             // Record the chosen model without saving the private server address.
             reply.model = Some(format!("{} · {}", web.server.provider(), self.model()));
             return Ok(reply);
@@ -1048,8 +1090,8 @@ impl Review {
                 headers: &headers,
                 body: &body,
             },
-            4 * 1024 * 1024,
-            std::time::Duration::from_secs(60),
+            self.reply_limit.stream_bytes(),
+            self.reply_limit.timeout(),
             &cancelled,
             |bytes| response.push(bytes, &mut preview),
         )?;
