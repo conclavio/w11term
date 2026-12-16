@@ -72,6 +72,11 @@ impl PageState {
     pub(super) fn search_target(&self, tab: TabId) -> Option<AnalysisTarget> {
         let finder = if self.find.is_some() {
             Some(AnalysisFinder::Conversation)
+        } else if let Some(panel) = &self.terminal_output {
+            if self.pending.is_some() || !panel.can_search() {
+                return None;
+            }
+            panel.search_number().map(AnalysisFinder::TerminalOutput)
         } else if self.loaded
             && self.conversation_visible()
             && !self.needs_provider
@@ -94,6 +99,10 @@ impl PageState {
 
     pub(super) fn search_key(&mut self, target: AnalysisTarget, key: AnalysisKey) {
         if self.search_target(target.tab) != Some(target) {
+            return;
+        }
+        if let Some(panel) = &mut self.terminal_output {
+            panel.search_key(key);
             return;
         }
         if matches!(target.finder, Some(AnalysisFinder::Scratchpad(_))) {

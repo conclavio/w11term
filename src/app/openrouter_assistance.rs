@@ -25,6 +25,7 @@ mod direct;
 mod find;
 mod health_interval;
 mod library;
+mod line_search;
 mod link;
 pub(super) mod log_comparison;
 mod logs;
@@ -3806,7 +3807,7 @@ impl PageState {
             return draft.view(id, ctx, app);
         }
         if let Some(panel) = &self.terminal_output {
-            return panel.view(id, self, ctx);
+            return panel.view(id, self, ctx, app.keyboard.find_tag());
         }
         if let Some(web) = &self.web {
             return web.view(id, self, ctx);

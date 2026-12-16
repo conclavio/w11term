@@ -68,7 +68,7 @@ fn last_rows(text: &str, room: usize) -> &str {
 }
 
 impl Preview {
-    fn header(&self, command: &str, fit: Option<Fit>) -> String {
+    pub(super) fn header(&self, command: &str, fit: Option<Fit>) -> String {
         let mut result = format!("Open Terminal · {} · untrusted output", self.status);
         if self.earlier {
             result.push_str(" · earlier snapshot");

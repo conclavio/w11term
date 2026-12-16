@@ -5434,6 +5434,10 @@ The preview keeps the most recent output, identifies partial results and shows t
 
 Each preview uses your edited text. It cannot recover earlier output that the service omitted. The command is never shortened to make room. **Show full output** restores the complete edited draft. Changing the limit returns to the full draft and resets the excerpt choice to **End only**.
 
+For an error in the middle of a long run, choose **Find in Open Terminal output** or press **Ctrl+Shift+F** from the editable preview. Stop following first. Search uses the edited output only, ignores case and treats the phrase literally. In the search box, **Enter** and **Shift+Enter** step through occurrences in either direction. **Esc** or **Back** returns to the full edited text.
+
+**With context** shows up to two neighboring lines on either side. **Line only** narrows the excerpt to the matching line. Very long lines show a window around the hit. **Matching lines** gathers whole matching lines once each, in order, and marks if more were omitted at the current input limit. Numbers refer to the edited output. **Use as evidence** stages the displayed excerpt, including the command only if you opted in before searching. Check the resulting draft before sending. No search or navigation action makes a network request.
+
 The command list accepts up to 256 commands in 1 MiB. Each read or refresh accepts up to 100 chunks and 256 KiB of decoded output by default. For a larger run, choose **512 KiB** or **1024 KiB** under **Input limit for this analysis** on the command list or preview. Changing the limit makes no request. Read or refresh the output again when ready. Smaller limits still allow a 256 KiB local preview so you can use **Fit to limit**. The entire status response including JSON can be up to four times the decoded output allowance. An incompatible or oversized response stops the import.
 
 ### Ask an Open WebUI model

@@ -1,0 +1,107 @@
+param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
+      [Parameter(Mandatory)][string]$State)
+. (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+. (Join-Path $PSScriptRoot 'support/analysis.ps1')
+$edit = [System.Windows.Automation.ControlType]::Edit
+$value = [System.Windows.Automation.ValuePattern]::Pattern
+$env:W11TERM_OPENROUTER_FIXTURE_PORT = [IO.File]::ReadAllText((Join-Path $State 'port'))
+$base = "http://127.0.0.1:$env:W11TERM_OPENROUTER_FIXTURE_PORT/lab/"
+$preview = 'Open Terminal output preview'
+$query = 'Search Open Terminal output'
+$find = 'Find in Open Terminal output'
+$mode = 'Open Terminal excerpt'
+$first = '641: Fault redacted'
+$second = '645: FAULT recovered'
+
+function Wait-FirstMatch {
+    $null = Wait-Until 'first edited match and neighboring lines only' {
+        $labels = (Get-NativeTextLabels) -join ' '
+        $labels.Contains('Match 1 of 2') -and $labels.Contains($first) -and
+            $labels.Contains('first context') -and !$labels.Contains($second) -and
+            !$labels.Contains('private-original') -and !(Find-Element $preview $edit)
+    }
+}
+
+$app = Start-Process -FilePath $Gui -ArgumentList @('--profiles', ('"' + $profiles + '"'), '--demo', '--cols', '120', '--rows', '32') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
+try {
+    $window = Wait-AnalysisWindow
+    Press-Key 0x76
+    $command = 'Draft a Bash command with OpenRouter'
+    Set-Field 'Search commands' $command
+    Invoke-PaletteResult $command
+    Set-MaskedKey 'OpenRouter API key' 'router-only-key'
+    Click 'Save OpenRouter key'
+    $null = Wait-Until 'router key saved' { Find-Element 'OpenRouter API key saved' }
+    Set-Field 'OpenRouter model ID' 'fixture/router'
+    Click 'Open Terminal output'
+    Set-Field 'Open Terminal URL' $base
+    $null = Wait-Until 'terminal address accepted' { (Find-Element 'List commands' $button).Current.IsEnabled }
+    Set-Field 'Open Terminal session ID' 'session-123'
+    $null = Wait-Until 'session ID accepted' { Find-Element 'Session ID only' }
+    $keyField = Wait-Until 'masked terminal credential' {
+        $field = Find-Element 'Open Terminal API key' $edit
+        if ($field -and $field.Current.IsPassword -and $field.Current.IsEnabled) { $field }
+    }
+    $keyField.SetFocus()
+    $null = Wait-Until 'terminal key has focus' { $keyField.Current.HasKeyboardFocus }
+    $keyField.GetCurrentPattern($value).SetValue('terminal-only-key')
+    $null = Press-FocusedKey 0x09
+    $null = Wait-Until 'terminal credentials ready' { Find-Element 'API key and session ID' }
+    [IO.File]::WriteAllText((Join-Path $State 'list'), '')
+    Click 'List commands'
+    $null = Wait-Until 'the one terminal command' { Find-Element 'Read output for command 1' $button }
+    [IO.File]::WriteAllText((Join-Path $State 'read'), '')
+    Click 'Read output for command 1'
+    $raw = Read-AnalysisField $preview
+    $edited = $raw.Replace('private-original', 'redacted').Replace('recovery unknown', 'FAULT recovered')
+    Set-Field $preview $edited
+    $null = Select-NativeComboItem 'Input limit for this analysis' '16 KiB' -Close
+    $null = Wait-Until 'edited log is too large for the draft' {
+        $use = Find-Element 'Use as evidence' $button
+        $use -and !$use.Current.IsEnabled -and (Find-Element 'Fit to limit' $button)
+    }
+
+    Click $find
+    Set-Field $query 'fault'
+    Wait-FirstMatch
+    Click 'Previous output match'
+    $null = Wait-Until 'backward wrap reaches the user-created second match' {
+        $labels = (Get-NativeTextLabels) -join ' '
+        $labels.Contains('Match 2 of 2') -and $labels.Contains($second) -and
+            $labels.Contains('second context') -and !$labels.Contains($first)
+    }
+    Click 'Next output match'
+    Wait-FirstMatch
+    $null = Select-NativeComboItem $mode 'Line only' -Close
+    $null = Wait-Until 'line mode hides neighboring text' {
+        $labels = (Get-NativeTextLabels) -join ' '
+        $labels.Contains($first) -and !$labels.Contains('first context') -and !$labels.Contains($second)
+    }
+    Click 'Back'
+    $null = Wait-Until 'Back restores every edit in the full preview' {
+        !(Find-Element $query $edit) -and (Read-AnalysisField $preview) -ceq $edited
+    }
+    Click $find
+    Set-Field $query 'fault'
+    $null = Select-NativeComboItem $mode 'Matching lines' -Close
+    $null = Wait-Until 'both reviewed lines are available together' {
+        $labels = (Get-NativeTextLabels) -join ' '
+        $labels.Contains($first) -and $labels.Contains($second) -and
+            !$labels.Contains('first context') -and !$labels.Contains('second context') -and
+            (Find-Element 'Use as evidence' $button).Current.IsEnabled
+    }
+    Click 'Use as evidence'
+    $draft = Wait-Until 'only the two numbered lines reach the editable draft without sending' {
+        $text = (Read-AnalysisField 'OpenRouter request preview') -replace '\r\n?', [char]10
+        $review = Find-Element 'Review OpenRouter request' $button
+        if ($text.StartsWith('Open Terminal') -and $text.EndsWith($first + [char]10 + $second) -and
+            $review -and $review.Current.IsEnabled -and !(Find-Element 'Send reviewed request' $button)) { $text }
+    }
+    foreach ($omitted in 'private-original','recovery unknown','first context','second context','divider',
+             'unrelated','private-command','process-1','/private/log-file','router-only-key','terminal-only-key',
+             'session-123','127.0.0.1','/lab/') {
+        if ($draft.Contains($omitted)) { throw 'Unselected output or private metadata reached the draft' }
+    }
+} finally {
+    Close-FixtureApp $app
+}

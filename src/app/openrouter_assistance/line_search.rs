@@ -1,5 +1,5 @@
 //! Search the current local edit. Never keep an old result or rendered excerpt.
-use super::super::{clip, display_safe, literal_search, passage};
+use super::{clip, display_safe, literal_search, passage};
 use std::{collections::BTreeSet, fmt::Write, ops::Range};
 
 const INTERVAL: usize = 256;
@@ -56,7 +56,12 @@ pub(super) struct Quote {
 
 /// Include each matching physical line once. Jump past the whole line even
 /// for dense matches, and stop before copying an oversized or partial line.
-fn matching_lines(text: &str, pattern: &regex::Regex, covered: &BTreeSet<usize>) -> Option<Quote> {
+fn matching_lines(
+    text: &str,
+    pattern: &regex::Regex,
+    covered: &BTreeSet<usize>,
+    limit: usize,
+) -> Option<Quote> {
     const MORE: &str = "[More matching lines omitted]";
     let mut quote = Quote::default();
     let mut offset = 0;
@@ -77,7 +82,7 @@ fn matching_lines(text: &str, pattern: &regex::Regex, covered: &BTreeSet<usize>)
             continue;
         }
         let row = &text[start..end];
-        let remaining = MAX_QUOTE - quote.text.len() - MORE.len();
+        let remaining = limit.saturating_sub(quote.text.len() + MORE.len());
         if row.len() <= remaining {
             let safe = display_safe(row);
             let line = format!("{number}: {safe}\n");
@@ -234,6 +239,23 @@ impl Search {
         self.quote(text, &BTreeSet::new()).map(|q| q.text)
     }
 
+    pub(super) fn matches_for(&self, text: &str, covered: &BTreeSet<usize>) -> Option<Quote> {
+        matching_lines(text, &self.matches.as_ref()?.pattern, covered, MAX_QUOTE)
+    }
+
+    pub(super) fn for_output(&self, text: &str, limit: usize) -> Option<String> {
+        let quote = match self.mode {
+            Excerpt::Matches => matching_lines(
+                text,
+                &self.matches.as_ref()?.pattern,
+                &BTreeSet::new(),
+                limit,
+            )?,
+            _ => self.quote(text, &BTreeSet::new())?,
+        };
+        (!quote.text.is_empty() && quote.text.len() <= limit).then_some(quote.text)
+    }
+
     pub(super) fn quote(&self, text: &str, covered: &BTreeSet<usize>) -> Option<Quote> {
         let hits = self.matches.as_ref()?;
         let matched = text.get(hits.span.clone())?;
@@ -241,7 +263,7 @@ impl Search {
             return None;
         }
         if self.mode == Excerpt::Matches {
-            return matching_lines(text, &hits.pattern, covered);
+            return self.matches_for(text, covered);
         }
         // Never offer a context-only addition if the actual hit is covered.
         if covered.contains(&hits.line) {

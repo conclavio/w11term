@@ -6,6 +6,7 @@ use openrouter::webui::terminal::{Connection, Output, Process};
 
 mod browser;
 mod budget;
+mod finder;
 mod refresh;
 mod view;
 
@@ -33,6 +34,8 @@ pub(super) struct Panel {
     staging: Arc<()>,
     fitted: bool,
     portion: budget::Fit,
+    finder: Option<finder::Finder>,
+    search_number: u64,
     follow: Option<RetryTimer>,
 }
 
@@ -65,6 +68,10 @@ pub enum Edit {
     Replace,
     Text(String),
     Include(bool),
+    Find(Arc<()>),
+    Query(String),
+    Step(Arc<()>, bool),
+    Mode(Arc<()>, usize),
     Portion(Arc<()>, usize),
     Fit(Arc<()>),
     Use(Arc<()>),
@@ -107,6 +114,7 @@ impl Preview {
 impl Panel {
     fn can_follow(&self) -> bool {
         !self.fitted
+            && self.finder.is_none()
             && self.latest.is_none()
             && self
                 .preview
@@ -236,6 +244,7 @@ impl PageState {
             panel.ticket = Arc::new(());
         }
         panel.reset_staging();
+        panel.finder = None;
         match change {
             Change::Listed(connection, rows) => {
                 panel.stop_following();
@@ -315,8 +324,15 @@ impl PageState {
             }
             return;
         }
+        if panel.finder.is_some() {
+            if let Some(text) = panel.search_edit(edit, self.input_limit) {
+                self.stage_terminal_output(text);
+            }
+            return;
+        }
         let setup = panel.connection.is_none();
         match edit {
+            Edit::Find(version) if Arc::ptr_eq(&version, &panel.staging) => panel.open_search(),
             Edit::Back if !setup => {
                 panel.reset_staging();
                 if panel.preview.take().is_none() {

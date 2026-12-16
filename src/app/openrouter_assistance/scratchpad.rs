@@ -1,5 +1,6 @@
 //! Run a user-reviewed check on the same SSH connection as the evidence.
 //! A conversation owns its local results. Only a staged copy can reach a model.
+use super::line_search as search;
 use super::*;
 use w11term::{
     diagnostic_text::{approval_multiline_text, ssh_endpoint},
@@ -21,7 +22,6 @@ mod reading;
 mod results;
 mod review;
 mod saved;
-mod search;
 #[cfg(test)]
 mod tests;
 mod view;

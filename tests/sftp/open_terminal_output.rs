@@ -3,6 +3,43 @@ use super::*;
 #[test]
 #[ignore = "imports a selected Open Terminal command's output into a native analysis draft"]
 fn native_open_terminal_output_imports_only_edited_evidence_without_sending() {
+    run_output_ui("open-terminal-output-ui.ps1", serve);
+}
+
+#[test]
+#[ignore = "finds edited Open Terminal lines and stages just the preview without a model request"]
+fn native_open_terminal_find_stages_only_matching_edited_lines() {
+    run_output_ui("open-terminal-find-ui.ps1", |listener, root| {
+        let command = json!({
+            "id":"process-1", "command":"private-command", "status":"completed",
+            "exit_code":0, "log_path":"/private/log-file"
+        });
+        let mut result = command.clone();
+        // Neither end of a 16 KiB excerpt can contain the two edited lines.
+        let text = format!(
+            "{}Fault private-original\nfirst context\ndivider\nsecond context\nrecovery unknown\n{}",
+            "unrelated startup counters\n".repeat(640),
+            "unrelated cleanup counters\n".repeat(640)
+        );
+        result["output"] = json!([{"type":"stdout","data":text}]);
+        result["next_offset"] = json!(1);
+        result["truncated"] = json!(false);
+        serve_requests(
+            listener,
+            root,
+            [
+                ("list", "/lab/execute", json!([command])),
+                (
+                    "read",
+                    "/lab/execute/process-1/status?wait=0&tail=100",
+                    result,
+                ),
+            ],
+        )
+    });
+}
+
+fn run_output_ui(script: &str, serve: fn(TcpListener, &Path) -> TcpListener) {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().to_owned();
     fs::write(root.join("profiles.json"), br#"{"profiles":{}}"#).unwrap();
@@ -13,7 +50,7 @@ fn native_open_terminal_output_imports_only_edited_evidence_without_sending() {
     )
     .unwrap();
     let service = std::thread::spawn(move || serve(listener, &root));
-    super::super::drive_gui("open-terminal-output-ui.ps1", dir.path());
+    super::super::drive_gui(script, dir.path());
     // OpenRouter also points at this fixture. Even a late submission or
     // another status poll would leave a connection queued after GUI exit.
     let listener = service.join().unwrap();
@@ -24,7 +61,6 @@ fn native_open_terminal_output_imports_only_edited_evidence_without_sending() {
 }
 
 fn serve(listener: TcpListener, root: &Path) -> TcpListener {
-    listener.set_nonblocking(true).unwrap();
     let command = json!({
         "id":"process-1", "command":"private-command", "status":"completed",
         "exit_code":0, "log_path":"/private/log-file"
@@ -82,17 +118,30 @@ fn serve(listener: TcpListener, root: &Path) -> TcpListener {
     let latest = output(&format!("full-only-prefix\n{readings}latest "));
     let live_status = "/lab/execute/live/status?wait=0&tail=100";
     let status = "/lab/execute/process-1/status?wait=0&tail=100";
-    for (action, path, reply) in [
-        ("list", "/lab/execute", json!(commands)),
-        ("read-live", live_status, live_output("live initial")),
-        ("follow", live_status, live_output("live intermediate")),
-        ("follow", live_status, finished),
-        ("read", status, running.clone()),
-        ("retry-read", status, running),
-        ("refresh-same", status, original),
-        ("refresh-keep", status, output("changed ")),
-        ("refresh-replace", status, latest),
-    ] {
+    serve_requests(
+        listener,
+        root,
+        [
+            ("list", "/lab/execute", json!(commands)),
+            ("read-live", live_status, live_output("live initial")),
+            ("follow", live_status, live_output("live intermediate")),
+            ("follow", live_status, finished),
+            ("read", status, running.clone()),
+            ("retry-read", status, running),
+            ("refresh-same", status, original),
+            ("refresh-keep", status, output("changed ")),
+            ("refresh-replace", status, latest),
+        ],
+    )
+}
+
+fn serve_requests(
+    listener: TcpListener,
+    root: &Path,
+    requests: impl IntoIterator<Item = (&'static str, &'static str, Value)>,
+) -> TcpListener {
+    listener.set_nonblocking(true).unwrap();
+    for (action, path, reply) in requests {
         let deadline = std::time::Instant::now() + Duration::from_secs(120);
         let mut client = loop {
             match listener.accept() {

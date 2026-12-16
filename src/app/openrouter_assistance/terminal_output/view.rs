@@ -5,7 +5,8 @@ impl Panel {
         &self,
         id: TabId,
         page: &PageState,
-        ctx: &ViewContext<TerminalApp>,
+        ctx: &mut ViewContext<TerminalApp>,
+        find_tag: String,
     ) -> View {
         let following = self.follow.is_some();
         let idle = !following && page.pending.is_none() && self.latest.is_none();
@@ -48,7 +49,7 @@ impl Panel {
         };
         let refresh = if self.connection.is_some() && self.preview.is_none() {
             button("Refresh", idle, Edit::List)
-        } else if self.preview.is_some() {
+        } else if self.preview.is_some() && self.finder.is_none() {
             let label = "Refresh command output";
             let ticket = self.ticket.clone();
             let revision = self.browser.revision;
@@ -56,6 +57,20 @@ impl Panel {
                 .is_enabled(idle)
                 .on_click(ctx.callback(move |_| event(id, ticket.clone(), Edit::Refresh(revision))))
                 .content(FontIcon::new().glyph("\u{e72c}"))
+                .tooltip_with(title_tools::below(label))
+        } else {
+            View::empty()
+        };
+        let find = if self.can_search() && self.finder.is_none() {
+            let label = "Find in Open Terminal output";
+            let ticket = self.ticket.clone();
+            let version = self.staging.clone();
+            title_tools::button(label)
+                .is_enabled(idle)
+                .on_click(
+                    ctx.callback(move |_| event(id, ticket.clone(), Edit::Find(version.clone()))),
+                )
+                .content(FontIcon::new().glyph("\u{e721}"))
                 .tooltip_with(title_tools::below(label))
         } else {
             View::empty()
@@ -75,6 +90,7 @@ impl Panel {
                         .orientation(Orientation::Horizontal)
                         .spacing(8.0)
                         .children((
+                            find,
                             follow,
                             refresh,
                             back,
@@ -149,6 +165,8 @@ impl Panel {
                         )),
                 ),
             ]);
+        } else if let Some(finder) = &self.finder {
+            self.search_fields(finder, id, page, ctx, find_tag, &mut fields);
         } else if let Some(preview) = &self.preview {
             if let Some(row) = self.rows.get(preview.index) {
                 let include = self.ticket.clone();
@@ -371,6 +389,8 @@ impl Panel {
         // and focused. The list and the editable preview have separate roots.
         let body = if self.connection.is_none() {
             "setup".into()
+        } else if self.finder.is_some() {
+            "output-find".into()
         } else if self.preview.is_some() {
             "preview".into()
         } else {
