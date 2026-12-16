@@ -22,11 +22,19 @@ pub(super) struct State {
     results: results::Results,
     draft: Option<Draft>,
     running: Option<progress::Running>,
-    notice: Option<String>,
+    notice: Option<Notice>,
     revision: Arc<()>,
     summary: std::cell::RefCell<Option<Summary>>,
     editing: Option<Arc<()>>,
     editor_number: u64,
+}
+
+struct Notice {
+    message: String,
+    // A successful notice shares the entry ticket. An error never points at
+    // an older result, even if that result is still the last item.
+    ticket: Arc<()>,
+    anchor: Option<ElementRef<Grid>>,
 }
 
 // Only cache the size/status, never a second copy of potentially sensitive output.
@@ -65,7 +73,8 @@ pub enum Edit {
     Cancel(Arc<()>),
     Stop(Arc<()>),
     Tick(Arc<()>),
-    Dismiss,
+    Dismiss(Arc<()>),
+    ViewResult(Arc<()>),
     Expand(Arc<()>),
     Text(Arc<()>, u64, String),
     Select(Arc<()>, bool),
@@ -146,7 +155,11 @@ impl State {
     pub(super) fn fail(&mut self, reason: String) {
         self.running = None;
         self.draft = None;
-        self.notice = Some(reason);
+        self.notice = Some(Notice {
+            message: reason,
+            ticket: Arc::new(()),
+            anchor: None,
+        });
     }
 
     pub(super) fn finish(&mut self, done: Completed) {
@@ -158,7 +171,11 @@ impl State {
         self.origin = Some(done.source);
         self.revision = Arc::new(());
         let n = self.results.entries.len();
-        self.notice = Some(format!("Check {n} · {summary} · Added to scratchpad"));
+        self.notice = Some(Notice {
+            message: format!("Check {n} · {summary} · Added to scratchpad"),
+            ticket: self.results.entries[n - 1].ticket.clone(),
+            anchor: Some(ElementRef::new()),
+        });
     }
 
     fn reviewed(&self, ticket: &Arc<()>, command: &Arc<str>) -> Option<Source> {
@@ -349,8 +366,34 @@ impl PageState {
         let can_attach = self.can_attach();
         let pad = &mut self.scratchpad;
         let changed = match edit {
-            Edit::Dismiss => {
+            Edit::Dismiss(ticket)
+                if pad
+                    .notice
+                    .as_ref()
+                    .is_some_and(|n| Arc::ptr_eq(&n.ticket, &ticket)) =>
+            {
                 pad.notice = None;
+                false
+            }
+            Edit::ViewResult(ticket) => {
+                if let Some(anchor) = pad
+                    .notice
+                    .as_ref()
+                    .filter(|notice| Arc::ptr_eq(&notice.ticket, &ticket))
+                    .and_then(|notice| notice.anchor.as_ref())
+                {
+                    if !pad
+                        .editing
+                        .as_ref()
+                        .is_some_and(|t| Arc::ptr_eq(t, &ticket))
+                    {
+                        pad.editor_number += 1;
+                        pad.editing = Some(ticket);
+                    }
+                    // Use the already mounted row so the native request runs
+                    // after its editor expands, without moving keyboard focus.
+                    let _ = anchor.request_bring_into_view();
+                }
                 false
             }
             Edit::Expand(ticket) => {

@@ -55,8 +55,11 @@ fn serve(listener: TcpListener, root: &Path) -> TcpListener {
         "~~~bash\ndf -h\n~~~\n\n",
         "~~~text\nnot a command\n~~~"
     );
+    // Keep the scratchpad well below the suggestions on a desktop display.
+    let suggestions = SUGGESTIONS.to_owned()
+        + &"\n\nCompare these readings with the baseline from the same host.".repeat(60);
     listener.set_nonblocking(true).unwrap();
-    for (index, answer) in [SUGGESTIONS, "Combined results reviewed"]
+    for (index, answer) in [suggestions.as_str(), "Combined results reviewed"]
         .iter()
         .enumerate()
     {
@@ -99,7 +102,7 @@ fn serve(listener: TcpListener, root: &Path) -> TcpListener {
         if index == 1 {
             assert_eq!(
                 messages[3],
-                json!({"role":"assistant","content":SUGGESTIONS})
+                json!({"role":"assistant","content":suggestions})
             );
             assert_eq!(messages[4]["role"], "user");
             let evidence = messages[4]["content"].as_str().unwrap();

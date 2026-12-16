@@ -60,6 +60,38 @@ fn type_text(page: &mut PageState, entry: &Arc<()>, text: &str) {
 }
 
 #[test]
+fn viewing_a_result_is_explicit_and_scoped_to_its_completion_notice() {
+    let mut page = page();
+    let old = capture(&mut page, SOURCE, "first");
+    let current = capture(&mut page, SOURCE, "second");
+    page.edit_scratchpad(Edit::Dismiss(old.clone()));
+    page.edit_scratchpad(Edit::ViewResult(old));
+    assert!(page.scratchpad.editing.is_none());
+
+    page.edit_scratchpad(Edit::ViewResult(current.clone()));
+    let number = page.scratchpad.editor_number;
+    page.edit_scratchpad(Edit::ViewResult(current.clone()));
+    assert_eq!(page.scratchpad.editor_number, number);
+    type_text(&mut page, &current, "edited");
+    assert_eq!(page.scratchpad.results.entries[1].text, "edited");
+    assert!(page.attachment.is_none() && page.pending.is_none());
+}
+
+#[test]
+fn dismissed_and_failed_notices_cannot_reveal_previous_results() {
+    let mut page = page();
+    let old = capture(&mut page, SOURCE, "first");
+    page.edit_scratchpad(Edit::Dismiss(old.clone()));
+    page.edit_scratchpad(Edit::ViewResult(old.clone()));
+    assert!(page.scratchpad.notice.is_none() && page.scratchpad.editing.is_none());
+    page.scratchpad.fail("Stopped".into());
+    let failed = page.scratchpad.notice.as_ref().unwrap().ticket.clone();
+    page.edit_scratchpad(Edit::ViewResult(old));
+    page.edit_scratchpad(Edit::ViewResult(failed));
+    assert!(page.scratchpad.editing.is_none());
+}
+
+#[test]
 fn only_valid_shell_blocks_offer_run() {
     for lang in ["bash", "SH", "ShElL", "zsh"] {
         assert!(eligible(Some(lang), "uptime\n\ndf -h\n"));

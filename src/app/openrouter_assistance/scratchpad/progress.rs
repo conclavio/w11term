@@ -277,8 +277,9 @@ mod tests {
         assert!(
             page.scratchpad
                 .notice
-                .as_deref()
+                .as_ref()
                 .unwrap()
+                .message
                 .starts_with("Stopped collecting")
         );
     }

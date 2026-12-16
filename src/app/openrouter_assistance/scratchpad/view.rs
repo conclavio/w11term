@@ -46,17 +46,30 @@ impl State {
         } else if let Some(running) = &self.running {
             running.view(id, ctx)
         } else if let Some(notice) = &self.notice {
+            let dismiss = notice.ticket.clone();
+            let view = notice.ticket.clone();
             Grid::new()
-                .columns([GridLength::STAR, GridLength::Auto])
+                .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
                 .column_spacing(8.0)
                 .children((
                     TextBlock::new()
-                        .text(notice)
+                        .text(&notice.message)
                         .text_wrapping(TextWrapping::Wrap)
                         .vertical_alignment(VerticalAlignment::Center),
+                    if notice.anchor.is_some() {
+                        Button::new()
+                            .grid_column(1)
+                            .is_enabled(page.pending.is_none())
+                            .on_click(
+                                ctx.callback(move |_| event(id, Edit::ViewResult(view.clone()))),
+                            )
+                            .content("View result")
+                    } else {
+                        View::empty()
+                    },
                     title_tools::button("Dismiss scratchpad message")
-                        .grid_column(1)
-                        .on_click(ctx.callback(move |_| event(id, Edit::Dismiss)))
+                        .grid_column(2)
+                        .on_click(ctx.callback(move |_| event(id, Edit::Dismiss(dismiss.clone()))))
                         .content(FontIcon::new().glyph("\u{e711}")),
                 ))
         } else {
@@ -130,8 +143,8 @@ impl PageState {
             let remove = entry.ticket.clone();
             let n = index + 1;
             let open = pad.editing.as_ref().is_some_and(|t| Arc::ptr_eq(t, &edit));
-            parts.push(KeyedView::new(
-                format!("check-{n}"),
+            let mut row = vec![KeyedView::new(
+                "header",
                 Grid::new()
                     .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
                     .column_spacing(6.0)
@@ -163,11 +176,11 @@ impl PageState {
                             .content(FontIcon::new().glyph("\u{e74d}"))
                             .tooltip_with(title_tools::below("Remove result")),
                     )),
-            ));
+            )];
             if open {
                 let text = entry.ticket.clone();
                 let number = pad.editor_number;
-                parts.push(KeyedView::new(
+                row.push(KeyedView::new(
                     format!("editor-{number}"),
                     TextBox::new()
                         .automation_name(format!("Scratchpad result {n}"))
@@ -181,6 +194,19 @@ impl PageState {
                         ),
                 ));
             }
+            let mut anchor = Grid::new();
+            if let Some(target) = pad
+                .notice
+                .as_ref()
+                .filter(|notice| Arc::ptr_eq(&notice.ticket, &entry.ticket))
+                .and_then(|notice| notice.anchor.as_ref())
+            {
+                anchor = anchor.element_ref(target);
+            }
+            parts.push(KeyedView::new(
+                format!("check-{n}"),
+                anchor.children((StackPanel::new().spacing(6.0).keyed_children(row),)),
+            ));
         }
         if self.can_attach() {
             let version = pad.revision.clone();

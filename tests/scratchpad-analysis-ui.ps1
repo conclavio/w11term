@@ -53,7 +53,7 @@ function Wait-CheckProgress([switch]$WithWarning) {
     }
 }
 
-$app = Start-Process -FilePath $Gui -ArgumentList @('--profiles', ('"' + $profiles + '"'), '--profile', 'palette-ssh', '--cols', '150', '--rows', '40') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
+$app = Start-Process -FilePath $Gui -ArgumentList @('--profiles', ('"' + $profiles + '"'), '--profile', 'palette-ssh', '--cols', '96', '--rows', '20') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
     $window = Wait-AnalysisWindow
     $ssh = (Sessions | Where-Object label -eq 'palette-ssh').id
@@ -83,7 +83,7 @@ try {
     $null = Wait-Until 'stop releases the worker and discards provisional output' {
         (Find-Element 'Stopped collecting. The remote command may still be running.') -and
             !(Find-Element 'Stop collecting' $button) -and !(Find-Element 'Scratchpad') -and
-            !((Get-NativeTextLabels) -like '*-private*')
+            !(Find-Element 'View result' $button) -and !((Get-NativeTextLabels) -like '*-private*')
     }
     [IO.File]::WriteAllText((Join-Path $peer 'release-late'), '')
     $null = Wait-Until 'the old command attempted to finish after stop' {
@@ -108,6 +108,48 @@ try {
             !(Find-Element 'Scratchpad results' $edit) -and
             !(Find-Element $send $button)
     }
+    # Simulate reading near the top regardless of where WinUI restored focus.
+    $scroll = Wait-Until 'scrollable reply and scratchpad' {
+        $row = Find-Element 'Edit scratchpad result 2' $button
+        if ($row) { Find-NativeVerticalScroll $row }
+    }
+    $scroll.SetScrollPercent(-1, 0)
+    $view = Wait-Until 'the pinned action is visible while the second result is below the viewport' {
+        try {
+            $action = Find-Element 'View result' $button
+            $row = Find-Element 'Edit scratchpad result 2' $button
+            $frame = [System.Windows.Automation.AutomationElement]::FromHandle($window).Current.BoundingRectangle
+            $script:diagnostic = "action=$($action.Current.BoundingRectangle) row=$($row.Current.BoundingRectangle) frame=$frame scroll=$($scroll.Current.VerticalScrollPercent)"
+            if ($action -and $action.Current.IsEnabled -and $row -and
+                ($row.Current.IsOffscreen -or $row.Current.BoundingRectangle.Top -ge $frame.Bottom -or $row.Current.BoundingRectangle.Height -le 0) -and
+                !(Find-Element 'Scratchpad result 2' $edit)) { $action }
+        } catch {
+            if (!(Test-RetiredNativeProvider $_)) { throw }
+        }
+    }
+    # Invoke only the pinned action. The application must scroll on its own.
+    Invoke-Button $view
+    $null = Wait-Until 'View result reveals the second check without focusing or attaching it' {
+        try {
+            $result = Find-Element 'Scratchpad result 2' $edit
+            if (!$result -or !$result.Current.IsEnabled) { return $false }
+            $bounds = $result.Current.BoundingRectangle
+            $frame = [System.Windows.Automation.AutomationElement]::FromHandle($window).Current.BoundingRectangle
+            $script:diagnostic = "result=$bounds frame=$frame scroll=$($scroll.Current.VerticalScrollPercent)"
+            if ($scroll.Current.VerticalScrollPercent -le 0 -or
+                (!$bounds.IsEmpty -and ($bounds.Top -lt $frame.Top -or $bounds.Bottom -gt $frame.Bottom))) { return $false }
+            $pattern = $null
+            if (!$result.TryGetCurrentPattern($value, [ref]$pattern) -or !$pattern) { return $false }
+            $text = $pattern.Current.Value
+            if (!$text) { return $false }
+            if ($result.Current.HasKeyboardFocus) { throw 'Viewing a check moved keyboard focus to the editor' }
+            $text.Contains('disk-warning') -and $text.Contains('exit 7') -and !$text.Contains('uptime-result') -and
+                (Find-Element $include $button) -and !(Find-Element 'Scratchpad results' $edit) -and
+                !(Find-Element $send $button)
+        } catch {
+            if (!(Test-RetiredNativeProvider $_)) { throw }
+        }
+    }
     Set-Field 'Ask a follow-up' 'What do both results mean?'
     $null = Wait-Until 'the default attachment allowance is 256 KiB' {
         (Get-NativeTextLabels) -like '*bytes selected*256 KiB limit*'
@@ -127,6 +169,8 @@ try {
     Click 'Review follow-up'
     Send-Reviewed 1
     $null = Wait-Until 'combined evidence reached the model' { Find-Element 'Combined results reviewed' }
+} catch {
+    throw "$_ $script:diagnostic"
 } finally {
     Close-FixtureApp $app
 }
