@@ -30,7 +30,14 @@ async fn native_collect_before_the_first_analysis_request() {
     exercise(Scenario::Initial).await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "collects one SSH Health snapshot and shares only the edited follow-up"]
+async fn native_triage_scratchpad_collects_ssh_health() {
+    exercise(Scenario::Health).await;
+}
+
 enum Scenario {
+    Health,
     Initial,
     Single,
     Parallel,
@@ -39,6 +46,7 @@ enum Scenario {
 
 async fn exercise(scenario: Scenario) {
     use base64::{Engine as _, engine::general_purpose::STANDARD};
+    let health = matches!(scenario, Scenario::Health);
     let parallel = matches!(scenario, Scenario::Parallel);
     let recheck = matches!(scenario, Scenario::Recheck);
     let initial = matches!(scenario, Scenario::Initial);
@@ -62,6 +70,25 @@ async fn exercise(scenario: Scenario) {
     fs::write(peer.join("triage-response"), report).unwrap();
     fs::write(peer.join("keyboard-input.bin"), []).unwrap();
     fs::write(peer.join("scratchpad-exec"), []).unwrap();
+    if health {
+        fs::write(peer.join("health-mode"), "sample").unwrap();
+        fs::write(peer.join("health-trace"), []).unwrap();
+        fs::write(
+            peer.join("health-sample"),
+            concat!(
+                "w11term-health-v1\nboot-id\t0b95c6a7-b869-42c8-9a3c-061d23ac6001\n",
+                "uptime\t100.5\nload\t7.25\t2.50\t0.75\n",
+                "cpu\tcpu\t100\t0\t0\t400\ncpu\tcpu0\t100\t0\t0\t400\n",
+                "memory\tMemTotal\t8192\nmemory\tMemFree\t2048\nmemory\tMemAvailable\t4096\n",
+                "memory\tSwapTotal\t1024\nmemory\tSwapFree\t768\n",
+                "pressure\tcpu\tsome avg10=14.50 avg60=3.00 avg300=0.00 total=6000\n",
+                "pressure\tmemory\tfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n",
+                "pressure\tio\tfull avg10=1.50 avg60=0.50 avg300=0.10 total=500\n",
+                "mount\t17\t/health-private\text4\t8:1\nend\n",
+            ),
+        )
+        .unwrap();
+    }
     if parallel {
         fs::write(peer.join("scratchpad-parallel"), []).unwrap();
     }
@@ -85,7 +112,21 @@ async fn exercise(scenario: Scenario) {
         std::io::ErrorKind::WouldBlock
     );
     assert_eq!(transports.load(Ordering::Relaxed), 1);
-    if initial {
+    if health {
+        // One interactive session, one triage report and one process-free Health probe.
+        assert_eq!(channels.load(Ordering::Relaxed), 3);
+        let trace = fs::read_to_string(peer.join("health-trace")).unwrap();
+        // Channel-close events for all session channels share this trace.
+        let mut requests = trace.lines().filter(|line| !line.starts_with("close "));
+        assert!(
+            requests
+                .next()
+                .is_some_and(|line| line.starts_with("probe "))
+                && requests.next().is_none(),
+            "{trace}"
+        );
+        assert!(fs::read(peer.join("scratchpad-exec")).unwrap().is_empty());
+    } else if initial {
         assert_eq!(channels.load(Ordering::Relaxed), 3);
         assert_eq!(
             fs::read(peer.join("scratchpad-exec")).unwrap(),
@@ -201,7 +242,7 @@ fn serve(listener: TcpListener, root: &Path, scenario: Scenario) -> TcpListener 
     listener.set_nonblocking(true).unwrap();
     for (index, answer) in [suggestions.as_str(), "Combined results reviewed"]
         .iter()
-        .take(if matches!(scenario, Scenario::Single) {
+        .take(if matches!(scenario, Scenario::Single | Scenario::Health) {
             2
         } else {
             1
@@ -280,7 +321,18 @@ fn serve(listener: TcpListener, root: &Path, scenario: Scenario) -> TcpListener 
                 messages[2],
                 json!({"role":"user","content":"What should I check?"})
             );
-            if index == 1 {
+            if index == 1 && matches!(scenario, Scenario::Health) {
+                assert_eq!(messages[4]["role"], "user");
+                let evidence = messages[4]["content"].as_str().unwrap();
+                assert!(evidence.contains("SSH Health snapshot"));
+                assert!(evidence.contains("[masked load]") && evidence.contains("RAM available"));
+                assert!(!evidence.contains("7.25"));
+                assert!(!payload.contains("health-private") && !payload.contains("0b95c6a7"));
+                assert_eq!(
+                    messages[5],
+                    json!({"role":"user","content":"Compare this reading with triage"})
+                );
+            } else if index == 1 {
                 assert_eq!(
                     messages[3],
                     json!({"role":"assistant","content":suggestions})

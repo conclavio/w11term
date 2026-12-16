@@ -4924,6 +4924,10 @@ Choose **View and edit** to give a reading a local name such as **Before restart
 
 **Collect overlapping measurements.** For example, to compare CPU and process activity during the same slowdown, open **Run in scratchpad** on the first suggested check, then use the same icon on another shell block. You can also choose **Add check** and type a command. A selected block fills an empty row first. Remove any unwanted rows with the × beside each command.
 
+Choose **Collect SSH Health** beside **Collect shell output** to take one fresh reading on the source SSH connection. The scratchpad shows logical CPU count, load averages, available RAM, swap and Linux pressure stall averages. A single reading cannot measure CPU utilization. Missing pressure data is marked unavailable. The reading excludes process details, host identifiers and mount paths.
+
+Use **View result** to edit it locally. To check for changes, collect again, select both readings and choose **Compare**. Only the copy you include and review can reach the model. **Stop collecting** cancels the probe. A reconnect discards a pending reading.
+
 Use **Collect shell output** beside **New SSH scratchpad check** to gather commands you already ran in the source SSH shell. The picker shows the last 64 completed commands recorded through OSC 133, newest first. Select the readings you want and choose **Add to scratchpad**. They appear in shell order with numbered output and exit status. You can edit them, search them and compare any two. Adding them runs nothing and sends nothing.
 
 Search by command or exit status, including abbreviations. **Failed only** shows known nonzero exits. The header counts selected commands hidden by the current filters. **Add to scratchpad** includes those selections too, so you can choose a successful retry and then find its failed predecessor.

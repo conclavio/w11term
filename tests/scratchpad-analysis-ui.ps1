@@ -138,6 +138,40 @@ function Test-SavedScratchpadCommand {
     if ([IO.File]::ReadAllText($trace)) { throw 'Choosing a saved check submitted a command' }
 }
 
+function Test-HealthScratchpad {
+    $question = 'Compare this reading with triage'
+    Set-Field 'Ask a follow-up' $question
+    Click 'Collect SSH Health'
+    $null = Wait-Until 'one snapshot is available locally without staging a request' {
+        (Find-Element '1 result') -and (Find-Element $include $button) -and
+            !(Find-Element 'Scratchpad results' $edit) -and !(Find-Element $send $button)
+    }
+    $null = Wait-CheckBox 'Include scratchpad result 1' On
+    Click 'Edit scratchpad result 1'
+    $reading = Read-AnalysisField 'Scratchpad result 1'
+    foreach ($expected in 'SSH Health snapshot','Load average','7.25','RAM available','Swap','CPU some','14.5','Memory full','I/O full') {
+        if (!$reading.Contains($expected)) { throw "Missing '$expected' in the Health snapshot" }
+    }
+    if ($reading -match '0b95c6a7|health-private|127\.0\.0\.1|palette-ssh') {
+        throw 'The snapshot included private host or filesystem information'
+    }
+    if (Find-Element 'Review scratchpad check 1 again' $button) {
+        throw 'A Health snapshot should never become a runnable command'
+    }
+    Set-Field 'Scratchpad result 1' ($reading.Replace('7.25', '[masked load]'))
+    Click $include
+    $null = Wait-Until 'only the edited snapshot is staged and the question is preserved' {
+        $text = Read-AnalysisField 'Scratchpad results'
+        $text.Contains('[masked load]') -and !$text.Contains('7.25') -and
+            (Read-AnalysisField 'Ask a follow-up') -ceq $question -and !(Find-Element $send $button)
+    }
+    Click 'Review follow-up'
+    Send-Reviewed 1
+    $null = Wait-Until 'the explicitly reviewed snapshot reached the fixture' {
+        Find-Element 'Combined results reviewed'
+    }
+}
+
 function Test-TriageRecheck {
     $recheck = 'Recheck in scratchpad'
     $selector = 'Triage samples'
@@ -612,6 +646,10 @@ try {
     Set-Field 'Question or context (optional)' 'What should I check?'
     Click 'Review OpenRouter request'
     Send-Reviewed 0
+    if ([IO.File]::Exists((Join-Path $peer 'health-mode'))) {
+        Test-HealthScratchpad
+        return
+    }
     if ([IO.File]::Exists((Join-Path $peer 'scratchpad-recheck'))) {
         Test-TriageRecheck
         return

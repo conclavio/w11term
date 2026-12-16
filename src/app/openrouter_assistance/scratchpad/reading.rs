@@ -1,0 +1,308 @@
+//! One process-free SSH Health reading, retained only in this analysis.
+use super::*;
+use std::time::Instant;
+use tokio::sync::oneshot;
+use w11term::ssh::health::{Memory, PressureStalls, ProcessScope};
+
+pub(super) struct Request {
+    pub(super) ticket: Arc<()>,
+    pub(super) source: Source,
+    revision: Arc<()>,
+    // Dropping the tab or stopping the request cancels the SSH read.
+    _cancel: oneshot::Sender<()>,
+}
+
+pub struct Reading {
+    text: String,
+    timing: String,
+}
+
+// Whitelist numeric measurements. A single sample gives load averages,
+// not a CPU utilization interval. Keep identifying strings out of the entry.
+fn evidence(load: [f64; 3], cores: usize, memory: &Memory, pressure: &PressureStalls) -> String {
+    let [short, medium, long] = load;
+    let logical = if cores == 0 {
+        "unavailable".into()
+    } else {
+        cores.to_string()
+    };
+    let mut text = format!(
+        "SSH Health snapshot\nLogical CPUs · {logical}\nLoad average (1, 5, 15 min) · {short:.2} / {medium:.2} / {long:.2}\nRAM available · {} of {} KiB",
+        memory.available / 1024,
+        memory.total / 1024
+    );
+    if memory.swap_total == 0 {
+        text.push_str("\nSwap · none reported");
+    } else {
+        let _ = write!(
+            text,
+            "\nSwap used · {} of {} KiB",
+            memory.swap_total.saturating_sub(memory.swap_free) / 1024,
+            memory.swap_total / 1024
+        );
+    }
+    if !pressure.available() {
+        text.push_str("\nPressure stall information (PSI) · unavailable");
+        return text;
+    }
+    text.push_str("\nPressure stall information (PSI) · % of time over 10, 60, 300 s");
+    for (label, values) in [
+        ("CPU some", pressure.cpu_some),
+        ("Memory some", pressure.memory.some),
+        ("Memory full", pressure.memory.full),
+        ("I/O some", pressure.io.some),
+        ("I/O full", pressure.io.full),
+    ] {
+        if let Some([short, medium, long]) = values {
+            let _ = write!(text, "\n{label} · {short:.2} / {medium:.2} / {long:.2}");
+        } else {
+            let _ = write!(text, "\n{label} · unavailable");
+        }
+    }
+    text
+}
+
+impl TerminalApp {
+    pub(super) fn collect_health_reading(
+        &mut self,
+        id: TabId,
+        source: Source,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let target = self.check_pane(source).and_then(|(_, _, live)| {
+            live.session
+                .health_target(source.1)
+                .map_err(|e| format!("{e:#}"))
+        });
+        let Some(page) = self.openrouter_page(id) else {
+            return;
+        };
+        let target = match target {
+            Ok(target) => target,
+            Err(error) => return page.scratchpad.fail(error),
+        };
+        let Some((ticket, cancel)) = page.begin_health_reading(source) else {
+            return;
+        };
+        let rejected = event(
+            id,
+            Edit::HealthReady(ticket.clone(), Err("SSH Health worker unavailable.".into())),
+        );
+        ctx.spawn_background_with_rejection(
+            move |_| {
+                let start = Instant::now();
+                let result = target
+                    .sample_blocking(ProcessScope::None, cancel)
+                    .map(|snapshot| Reading {
+                        timing: format!(
+                            "Collected {} · Elapsed {}",
+                            chrono::Local::now().format("%Y-%m-%d %H:%M:%S %:z"),
+                            command_history::elapsed_label(start.elapsed().as_millis() as u64)
+                        ),
+                        text: evidence(
+                            snapshot.load,
+                            snapshot.cores.len(),
+                            &snapshot.memory,
+                            &snapshot.pressure,
+                        ),
+                    })
+                    .map_err(|e| format!("Could not collect SSH Health · {e:#}"));
+                event(id, Edit::HealthReady(ticket, result))
+            },
+            rejected,
+        );
+    }
+
+    pub(super) fn health_reading_ready(
+        &mut self,
+        id: TabId,
+        ticket: Arc<()>,
+        result: Result<Reading, String>,
+    ) {
+        let Some(source) = self
+            .openrouter_page(id)
+            .and_then(|page| page.scratchpad.sample.as_ref())
+            .filter(|sample| Arc::ptr_eq(&sample.ticket, &ticket))
+            .map(|sample| sample.source)
+        else {
+            return;
+        };
+        let live = self
+            .suggestion_source(Some(source))
+            .is_some_and(|(_, tab)| {
+                !tab.read_only.get() && tab.session.health_connection_generation() == Some(source.1)
+            });
+        if let Some(page) = self.openrouter_page(id) {
+            page.finish_health_reading(&ticket, live, result);
+        }
+    }
+}
+
+impl PageState {
+    fn begin_health_reading(&mut self, source: Source) -> Option<(Arc<()>, oneshot::Receiver<()>)> {
+        let pad = &mut self.scratchpad;
+        pad.activity = None;
+        if pad.origin.is_some_and(|old| old != source) {
+            pad.fail(
+                "Clear the scratchpad before collecting from a different SSH connection.".into(),
+            );
+            return None;
+        }
+        if pad.results.is_full() {
+            pad.fail("The scratchpad holds 12 results. Remove one before collecting more.".into());
+            return None;
+        }
+        self.review = None;
+        pad.dismiss();
+        let (ticket, _) = self.begin("Collecting SSH Health…", false);
+        self.status = None;
+        let (sender, receiver) = oneshot::channel();
+        self.scratchpad.sample = Some(Request {
+            ticket: ticket.clone(),
+            source,
+            revision: self.scratchpad.revision.clone(),
+            _cancel: sender,
+        });
+        Some((ticket, receiver))
+    }
+
+    fn finish_health_reading(
+        &mut self,
+        ticket: &Arc<()>,
+        live: bool,
+        result: Result<Reading, String>,
+    ) {
+        if !self
+            .scratchpad
+            .sample
+            .as_ref()
+            .is_some_and(|s| Arc::ptr_eq(&s.ticket, ticket))
+            || self
+                .pending
+                .take_if(|p| Arc::ptr_eq(&p.ticket, ticket))
+                .is_none()
+        {
+            return;
+        }
+        let source = self.check_source();
+        let pad = &mut self.scratchpad;
+        let sample = pad.sample.take().unwrap();
+        let reading = match result {
+            Ok(reading) => reading,
+            Err(reason) => return pad.fail(reason),
+        };
+        if !live
+            || source != Some(sample.source)
+            || pad.origin.is_some_and(|old| old != sample.source)
+            || !Arc::ptr_eq(&sample.revision, &pad.revision)
+            || pad.results.is_full()
+        {
+            return pad.fail(
+                "The SSH connection or scratchpad changed. Discarded the Health reading.".into(),
+            );
+        }
+        let entry = results::Entry::health(reading.text, reading.timing);
+        pad.notice = Some(Notice {
+            message: "SSH Health added to the scratchpad. Review before including.".into(),
+            ticket: entry.ticket.clone(),
+            anchor: Some(ElementRef::new()),
+        });
+        pad.results.entries.push(entry);
+        pad.origin = source;
+        pad.invalidate_results();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SOURCE: Source = (9, 2);
+
+    fn page() -> PageState {
+        let mut page = PageState::default();
+        page.task = Some(Task::Triage);
+        page.scratchpad.triage = Some(SOURCE);
+        page.evidence = "report".into();
+        page
+    }
+
+    fn reading() -> Reading {
+        Reading {
+            timing: "local time".into(),
+            text: "SSH Health snapshot\nRAM available".into(),
+        }
+    }
+
+    #[test]
+    fn health_distinguishes_absent_data_from_zero_and_reports_units() {
+        let mut memory = Memory {
+            total: 8192 * 1024,
+            available: 4096 * 1024,
+            free: 0,
+            cache: 0,
+            buffers: 0,
+            swap_total: 0,
+            swap_free: 0,
+        };
+        let mut pressure = PressureStalls::default();
+        let load = [1.2, 0.36, 0.1];
+        let text = evidence(load, 0, &memory, &pressure);
+        assert!(text.contains("Logical CPUs · unavailable"));
+        assert!(text.contains("RAM available · 4096 of 8192 KiB"));
+        assert!(text.contains("Swap · none reported"));
+        assert!(text.contains("(PSI) · unavailable"));
+        memory.swap_total = 2048 * 1024;
+        memory.swap_free = 1024 * 1024;
+        pressure.cpu_some = Some([0.0, 3.5, 0.0]);
+        let text = evidence(load, 8, &memory, &pressure);
+        assert!(text.contains("Logical CPUs · 8"));
+        assert!(text.contains("1.20 / 0.36 / 0.10"));
+        assert!(text.contains("Swap used · 1024 of 2048 KiB"));
+        assert!(text.contains("CPU some · 0.00 / 3.50 / 0.00"));
+        assert!(text.contains("Memory some · unavailable"));
+    }
+
+    #[test]
+    fn health_is_editable_and_comparable_but_never_runnable() {
+        let mut page = page();
+        for _ in 0..2 {
+            let (ticket, _rx) = page.begin_health_reading(SOURCE).unwrap();
+            page.finish_health_reading(&ticket, true, Ok(reading()));
+        }
+        assert!(page.attachment.is_none());
+        assert_eq!(page.scratchpad.origin, Some(SOURCE));
+        assert!(page.begin_health_reading((9, 3)).is_none());
+        let results = &mut page.scratchpad.results;
+        let ticket = results.entries[0].ticket.clone();
+        results.edit(&ticket, "Command · uptime\rchanged".into());
+        assert_eq!(results.entries[0].heading(), "SSH Health snapshot");
+        assert!(!results.entries[0].can_recheck());
+        assert!(results.pairs().is_some());
+        let staged = results.combined(16384).unwrap();
+        assert!(staged.contains("changed"));
+        assert!(!staged.contains("local time"));
+        assert!(!results.select_group(results::Group::Latest));
+    }
+
+    #[test]
+    fn stopped_late_or_stale_samples_cannot_populate_a_changed_scratchpad() {
+        let mut page = page();
+        let (old, mut receiver) = page.begin_health_reading(SOURCE).unwrap();
+        page.finish_health_reading(&old, true, Err("stopped".into()));
+        assert!(matches!(
+            receiver.try_recv(),
+            Err(oneshot::error::TryRecvError::Closed)
+        ));
+        let (ticket, _rx) = page.begin_health_reading(SOURCE).unwrap();
+        page.finish_health_reading(&old, true, Ok(reading()));
+        assert!(page.scratchpad.busy() && page.pending.is_some());
+        page.finish_health_reading(&ticket, false, Ok(reading()));
+        assert!(!page.scratchpad.busy() && page.pending.is_none());
+        let (ticket, _rx) = page.begin_health_reading(SOURCE).unwrap();
+        page.scratchpad.invalidate_results();
+        page.finish_health_reading(&ticket, true, Ok(reading()));
+        assert!(page.scratchpad.results.entries.is_empty());
+        assert!(page.scratchpad.origin.is_none());
+    }
+}

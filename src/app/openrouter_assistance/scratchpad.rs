@@ -15,6 +15,7 @@ mod history;
 #[cfg(test)]
 mod initial;
 mod progress;
+mod reading;
 mod results;
 mod review;
 mod saved;
@@ -34,6 +35,7 @@ pub(super) struct State {
     draft: Option<Draft>,
     history: Option<history::Picker>,
     running: Option<progress::Running>,
+    sample: Option<reading::Request>,
     activity: Option<activity::Batch>,
     notice: Option<Notice>,
     revision: Arc<()>,
@@ -87,6 +89,9 @@ pub struct Completed {
 }
 
 pub enum Edit {
+    CollectHealth(Source, u64, usize, Arc<()>),
+    HealthReady(Arc<()>, Result<reading::Reading, String>),
+    StopHealth(Arc<()>),
     History(history::Action),
     Review(Arc<str>),
     Choose(Source, Arc<str>),
@@ -186,7 +191,10 @@ impl State {
     }
 
     pub(super) fn busy(&self) -> bool {
-        self.running.is_some() || self.draft.is_some() || self.history.is_some()
+        self.running.is_some()
+            || self.sample.is_some()
+            || self.draft.is_some()
+            || self.history.is_some()
     }
 
     pub(super) fn finish_attachment(&mut self, sent: bool) {
@@ -267,11 +275,7 @@ impl State {
 }
 
 impl TerminalApp {
-    fn check_destination(
-        &self,
-        source: Source,
-        report: Option<&TriageReport>,
-    ) -> Result<(Destination, TriageTarget), String> {
+    fn check_pane(&self, source: Source) -> Result<(TabId, TabId, &LiveTab), String> {
         let changed =
             "The SSH connection changed or closed. Review the check on a live connection.";
         let (tab, live) = self.suggestion_source(Some(source)).ok_or(changed)?;
@@ -289,12 +293,24 @@ impl TerminalApp {
         {
             return Err("The source SSH pane is busy. Try again when it is ready.".into());
         }
+        Ok((tab, group, live))
+    }
+
+    fn check_destination(
+        &self,
+        source: Source,
+        report: Option<&TriageReport>,
+    ) -> Result<(Destination, TriageTarget), String> {
+        let (tab, group, live) = self.check_pane(source)?;
         let target = live.session.triage_target().map_err(|e| format!("{e:#}"))?;
         let plan = target.preview();
         if plan.connection_generation != source.1
             || report.is_some_and(|report| !report.target.same_endpoint(&plan))
         {
-            return Err(changed.into());
+            return Err(
+                "The SSH connection changed or closed. Review the check on a live connection."
+                    .into(),
+            );
         }
         let endpoint = approval_multiline_text(&ssh_endpoint(&plan.user, &plan.host, plan.port));
         Ok((
@@ -315,6 +331,9 @@ impl TerminalApp {
         edit: Edit,
         ctx: &ComponentContext<Self>,
     ) {
+        if let Edit::HealthReady(ticket, result) = edit {
+            return self.health_reading_ready(id, ticket, result);
+        }
         if let Edit::Tick(ticket) = edit {
             // Route progress to its own analysis even while another tab is active.
             if let Some(page) = self.openrouter_page(id) {
@@ -328,6 +347,13 @@ impl TerminalApp {
         let Some(Page::OpenRouter(page)) = self.tabs.active().map(|entry| &entry.page) else {
             return;
         };
+        if let Edit::StopHealth(ticket) = edit {
+            return self.health_reading_ready(
+                id,
+                ticket,
+                Err("Stopped collecting SSH Health.".into()),
+            );
+        }
         if let Edit::Stop(owner) | Edit::Keep(owner) = &edit {
             if let Some(page) = self.openrouter_page(id) {
                 if matches!(edit, Edit::Keep(_)) {
@@ -383,6 +409,17 @@ impl TerminalApp {
             return;
         }
         if !page.conversation_visible() {
+            return;
+        }
+        if let Edit::CollectHealth(expected, sequence, turns, revision) = edit {
+            if source == Some(expected)
+                && sequence == page.sequence
+                && turns == page.turns.len()
+                && Arc::ptr_eq(&revision, &page.scratchpad.revision)
+                && !page.redaction_pending()
+            {
+                self.collect_health_reading(id, expected, ctx);
+            }
             return;
         }
         if matches!(

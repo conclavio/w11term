@@ -25,11 +25,18 @@ pub(super) struct Entry {
     staged: Staged,
     status: String,
     failed: bool,
-    capture_id: Option<u64>,
+    source: Origin,
     pub(super) truncated: bool,
     // The exact bytes in the rendered header that came from the approved
     // command. Never parse commands from output or keep a second cleartext copy.
     original: Option<std::ops::Range<usize>>,
+}
+
+#[derive(PartialEq, Eq)]
+enum Origin {
+    Check,
+    Shell(u64),
+    Health,
 }
 
 #[derive(Default, PartialEq, Eq)]
@@ -87,13 +94,30 @@ impl Entry {
             text: text.replace('\n', "\r"),
             included: true,
             staged: Staged::No,
-            capture_id: Some(entry.id),
+            source: Origin::Shell(entry.id),
             failed: entry.exit_code.is_some_and(|code| code != 0),
             status,
             truncated,
             // A terminal can report arbitrary text as a command.
             original: None,
         })
+    }
+
+    pub(super) fn health(text: String, timing: String) -> Self {
+        Self {
+            ticket: Arc::new(()),
+            label: "SSH Health snapshot".into(),
+            local_name: String::new(),
+            timing,
+            text: text.replace('\n', "\r"),
+            included: true,
+            staged: Staged::No,
+            source: Origin::Health,
+            failed: false,
+            status: "SSH Health".into(),
+            truncated: false,
+            original: None,
+        }
     }
 
     fn set_included(&mut self, included: bool) -> bool {
@@ -215,7 +239,7 @@ impl Results {
     pub(super) fn contains_capture(&self, id: u64) -> bool {
         self.entries
             .iter()
-            .any(|entry| entry.capture_id == Some(id))
+            .any(|entry| entry.source == Origin::Shell(id))
     }
 
     pub(super) fn is_full(&self) -> bool {
@@ -260,7 +284,7 @@ impl Results {
             text,
             included: !check.partial,
             staged: Staged::No,
-            capture_id: None,
+            source: Origin::Check,
             failed: check.exit_status.is_some_and(|code| code != 0),
             status,
             truncated: check.stdout_truncated || check.stderr_truncated,
@@ -294,7 +318,7 @@ impl Results {
                 entry.original = None;
             }
         }
-        if entry.capture_id.is_none() {
+        if entry.source == Origin::Check {
             entry.label = Entry::label(&text, &entry.status);
         }
         entry.text = text;

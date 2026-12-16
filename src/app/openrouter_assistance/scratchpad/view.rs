@@ -52,6 +52,21 @@ impl State {
             review.view(id, ctx, page)
         } else if let Some(running) = &self.running {
             running.view(id, ctx)
+        } else if let Some(sample) = &self.sample {
+            let ticket = sample.ticket.clone();
+            Grid::new()
+                .columns([GridLength::STAR, GridLength::Auto])
+                .children((
+                    TextBlock::new()
+                        .text(format!("Collecting SSH Health · Pane {}…", sample.source.0))
+                        .vertical_alignment(VerticalAlignment::Center),
+                    Button::new()
+                        .grid_column(1)
+                        .on_click(
+                            ctx.callback(move |_| event(id, Edit::StopHealth(ticket.clone()))),
+                        )
+                        .content("Stop collecting"),
+                ))
         } else if let Some(notice) = &self.notice {
             let dismiss = notice.ticket.clone();
             let view = notice.ticket.clone();
@@ -118,6 +133,7 @@ impl PageState {
         let turns = self.turns.len();
         let sequence = self.sequence;
         let revision = self.scratchpad.revision.clone();
+        let health_revision = revision.clone();
         let Some(source) = self.check_source().filter(|&s| {
             app.suggestion_source(Some(s))
                 .is_some_and(|(_, live)| !live.read_only.get())
@@ -130,6 +146,15 @@ impl PageState {
             .spacing(4.0)
             .children((
                 self.choices_button(id, ctx, source, idle),
+                title_tools::button("Collect SSH Health")
+                    .is_enabled(idle && !self.redaction_pending())
+                    .on_click(ctx.callback(move |_| {
+                        event(id, Edit::CollectHealth(source, sequence, turns, health_revision.clone()))
+                    }))
+                    .content(FontIcon::new().glyph("\u{e9d9}"))
+                    .tooltip_with(title_tools::below(format!(
+                        "Collect SSH Health from pane {} into the scratchpad · Load, RAM, swap and pressure", source.0
+                    ))),
                 title_tools::button("Collect shell output")
                     .is_enabled(idle && !self.redaction_pending())
                     .on_click(ctx.callback(move |_| {
