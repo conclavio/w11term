@@ -51,7 +51,7 @@ impl Preview {
 
     fn changes(entries: [(usize, &results::Entry); 2]) -> Result<String, &'static str> {
         let [(a, before), (b, after)] = entries;
-        let diff = Difference::build(&normalized(&before.text)?, &normalized(&after.text)?);
+        let diff = Difference::review_output(&normalized(&before.text)?, &normalized(&after.text)?);
         if diff.changes.is_empty() {
             return Err("The two edited results are identical.");
         }

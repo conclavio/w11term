@@ -312,6 +312,28 @@ fn compare_selected_stages_only_the_current_edited_changes_and_never_a_stale_pre
 }
 
 #[test]
+fn a_late_change_survives_staging_without_the_common_prefix_or_tail() {
+    let mut page = page();
+    for reading in ["used=41", "used=87"] {
+        let key = capture(&mut page, SOURCE, "original");
+        page.edit_scratchpad(Edit::Expand(key.clone()));
+        let row = format!(
+            "private-head{}{reading}{}private-tail",
+            "雪".repeat(4096),
+            "x".repeat(4096)
+        );
+        type_text(&mut page, &key, &row);
+    }
+    page.edit_scratchpad(Edit::Compare(page.scratchpad.revision.clone()));
+    page.edit_scratchpad(Edit::AttachChanges(page.scratchpad.revision.clone()));
+    let text = page.attachment.as_deref().unwrap();
+    assert!(text.contains("used=41") && text.contains("used=87"));
+    assert_eq!(text.matches("earlier bytes omitted").count(), 2);
+    assert_eq!(text.matches("bytes omitted").count(), 4);
+    assert!(!text.contains("private-") && !text.contains("original"));
+}
+
+#[test]
 fn comparison_uses_the_input_limit_and_marks_large_or_clipped_changes() {
     let mut page = page();
     let a = capture(&mut page, SOURCE, &("旧".repeat(900) + "\n").repeat(1100));

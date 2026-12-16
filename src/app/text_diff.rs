@@ -222,6 +222,37 @@ impl Difference {
         Self::build_with(before, after, LineFormat::Output)
     }
 
+    /// A single replaced line is unambiguous. If both previews would show
+    /// just the common prefix, keep some context around the first change.
+    pub(super) fn review_output(before: &str, after: &str) -> Self {
+        let mut diff = Self::build(before, after);
+        if let [old, new] = diff.changes.as_mut_slice()
+            && old.edit == Edit::Removed
+            && new.edit == Edit::Added
+            && old.line == new.line
+            && (old.omitted_bytes > 0 || new.omitted_bytes > 0)
+            && let Some(left) = before.split_inclusive('\n').nth(old.line - 1)
+            && let Some(right) = after.split_inclusive('\n').nth(new.line - 1)
+        {
+            let common = left
+                .bytes()
+                .zip(right.bytes())
+                .take_while(|(a, b)| a == b)
+                .count();
+            // A scalar starting just inside the limit may still be clipped.
+            if common >= MAX_LINE_BYTES - 3 {
+                let start = left.floor_char_boundary(common - MAX_LINE_BYTES / 4);
+                for (change, raw) in [(old, left), (new, right)] {
+                    let (visible, omitted) =
+                        LineFormat::Output.preview_line(change.line, &raw[start..]);
+                    change.text = format!("[{start} earlier bytes omitted] …{visible}");
+                    change.omitted_bytes = omitted;
+                }
+            }
+        }
+        diff
+    }
+
     pub(super) fn compare_files(remote: &str, local: &str) -> Self {
         Self::build_with(remote, local, LineFormat::File)
     }
@@ -523,6 +554,32 @@ mod tests {
         assert_eq!(result.changes[0].line, 10_001);
         assert_eq!(result.changes[1].text, "end [no newline]");
         assert!(!result.unaligned && !result.limited);
+    }
+
+    #[test]
+    fn review_reveals_late_replacements_appends_and_changed_endings() {
+        let long = "雪".repeat(8000);
+        for (prefix, left, right) in [
+            ("x".repeat(MAX_LINE_BYTES - 1), "日", "星"),
+            (long.clone(), "was", "now"),
+            (long.clone(), "", "added"),
+        ] {
+            let diff = Difference::review_output(
+                &format!("same\r\n{prefix}{left}\r\n"),
+                &format!("same\r\n{prefix}{right}\r\n"),
+            );
+            for (row, suffix) in diff.changes.iter().zip([left, right]) {
+                assert_eq!(row.line, 2);
+                assert!(row.text.contains("earlier bytes omitted"));
+                assert!(row.text.ends_with(suffix));
+                assert_eq!(row.omitted_bytes, 0);
+            }
+            assert_eq!(diff.changes.len(), 2);
+            assert_ne!(diff.changes[0].text, diff.changes[1].text);
+        }
+        let diff = Difference::review_output(&long, &format!("{long}\r\n"));
+        assert!(diff.changes[0].text.ends_with(" [no newline]"));
+        assert!(diff.changes[1].text.ends_with('雪'));
     }
 
     #[test]
