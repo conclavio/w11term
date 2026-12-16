@@ -267,19 +267,39 @@ function Test-CaptureFile([string]$Path) {
     }
 }
 
-function Select-Viewer([switch]$FromComparison) {
+function Select-Viewer([switch]$FromComparison, [string]$Path = $viewer) {
     $type = if ($FromComparison) { [System.Windows.Automation.ControlType]::Hyperlink } else { $button }
     Click $chooseViewerLabel $type
     $dialog = Wait-Until 'owned executable picker' { Find-OwnedDialog 'Choose Wireshark executable' }
-    $null = Wait-Until 'enter the fixture viewer path' { [FixtureDialog]::SetFilename($dialog, $viewer, '') }
+    $null = Wait-Until 'enter the fixture viewer path' { [FixtureDialog]::SetFilename($dialog, $Path, '') }
     $null = Wait-Until 'select the fixture viewer' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'viewer picker closed' { !(Find-OwnedDialog 'Choose Wireshark executable') }
     $prefix = 'Wireshark executable '
     $null = Wait-Until 'the fixture executable is active' {
         foreach ($label in Get-NativeTextLabels) {
             if ($label.StartsWith($prefix, [StringComparison]::Ordinal) -and
-                [FixtureDialog]::SameFile($viewer, $label.Substring($prefix.Length))) { return $true }
+                [FixtureDialog]::SameFile($Path, $label.Substring($prefix.Length))) { return $true }
         }
+    }
+}
+
+function Test-MissingViewer([string]$Action, [switch]$FromComparison) {
+    # Exercise a missing explicit selection even on hosts with Wireshark installed.
+    $temporaryViewer = Join-Path $State 'Temporary viewer.exe'
+    Copy-Item -LiteralPath $viewer -Destination $temporaryViewer -ErrorAction Stop
+    Select-Viewer -Path $temporaryViewer -FromComparison:$FromComparison
+    Remove-Item -LiteralPath $temporaryViewer -ErrorAction Stop
+    Click $Action
+    $link = 'Open Wireshark download page'
+    $null = Wait-Until 'missing viewer offers a download link and a local file picker' {
+        (Find-Element 'Wireshark was not found.') -and
+            (Find-Element $link ([System.Windows.Automation.ControlType]::Hyperlink)).Current.IsEnabled -and
+            (Find-Element $chooseViewerLabel $button).Current.IsEnabled
+    }
+    # Use the local picker. The smoke test never opens a browser.
+    Select-Viewer
+    $null = Wait-Until 'choosing a working viewer dismisses the download prompt' {
+        !(Find-Element $link)
     }
 }
 
@@ -474,7 +494,7 @@ try {
         !(Find-Element 'Choose a PCAP or PCAPNG capture file') -and
         !(Find-Element 'Diagnostics overview panel')
     }
-    Select-Viewer
+    Test-MissingViewer 'Open in Wireshark'
     if ([IO.File]::Exists($olderCapture + '.opened')) { throw 'Selecting the local file launched Wireshark' }
     $expander = Open-PacketSection 'packet-timeline'
     Select-NativeComboItem 'Packet timeline intervals' "+0.499712 s${dot}1 packet"
@@ -613,7 +633,7 @@ try {
         Find-Element "192.0.2.1 $bothDirections 192.0.2.2" ([System.Windows.Automation.ControlType]::ListItem)
     }
     $changedPair.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
-    Select-Viewer -FromComparison
+    Test-MissingViewer 'Open both conversations in Wireshark' -FromComparison
     Click 'Open conversation in Wireshark'
     $null = Wait-Until 'the default After file is launched with the compared pair filter' {
         $filterPath = $olderCapture + '.filter'

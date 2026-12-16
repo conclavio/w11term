@@ -29,6 +29,7 @@ pub(super) use report::CaptureInput;
 use report::OpenedCapture;
 
 pub(super) const LABEL: &str = "Packet capture";
+const WIRESHARK_DOWNLOAD: &str = "https://www.wireshark.org/download.html";
 const HEALTH_INTERFACE_PANE_HINT: &str =
     "Return to the SSH pane where you selected this interface, or choose an interface here.";
 const HEALTH_SOCKET_PANE_HINT: &str = "Return to the SSH pane where you selected this socket.";
@@ -83,6 +84,7 @@ pub enum Action {
     Comparison(Arc<()>, compare::Change),
     BackToCapture,
     ChooseWireshark,
+    WiresharkDownloadPage,
     OpenWireshark,
     Finished(Arc<()>, Result<Option<Outcome>, String>),
 }
@@ -137,6 +139,7 @@ pub enum Outcome {
     Swapped(Arc<()>, compare::SwappedComparison),
     ComparedElapsed(Arc<()>, RangeInclusive<usize>, Arc<PacketCaptureComparison>),
     Wireshark(PathBuf),
+    WiresharkMissing,
     Opened,
     OpenedBoth,
 }
@@ -342,6 +345,7 @@ pub(super) struct Panel {
     transport_conversations: conversations::List,
     limit_conversation_interval: bool,
     wireshark: Option<PathBuf>,
+    wireshark_missing: bool,
     pub(super) pending: Option<Arc<()>>,
     stop: Option<CaptureStop>,
     status: Option<String>,
@@ -355,6 +359,28 @@ struct HealthSource {
 
 fn message(action: Action) -> Message {
     Message::PacketCapture(action)
+}
+
+fn wireshark_help(ctx: &ViewContext<TerminalApp>) -> KeyedView {
+    KeyedView::new(
+        "wireshark-help",
+        StackPanel::new().spacing(4.0).children((
+            TextBlock::new().text("Wireshark was not found."),
+            StackPanel::new()
+                .orientation(Orientation::Horizontal)
+                .spacing(6.0)
+                .children((
+                    Button::new()
+                        .automation_name("Choose Wireshark executable…")
+                        .on_click(ctx.callback(|_| message(Action::ChooseWireshark)))
+                        .content("Browse…"),
+                    HyperlinkButton::new()
+                        .automation_name("Open Wireshark download page")
+                        .on_click(ctx.callback(|_| message(Action::WiresharkDownloadPage)))
+                        .content("Download page"),
+                )),
+        )),
+    )
 }
 
 fn stop_reason(reason: &str) -> &'static str {
@@ -639,8 +665,9 @@ impl Panel {
     ) -> View {
         let idle = self.pending.is_none();
         if let Some(comparison) = &self.comparison {
-            return comparison.view(self.status.as_deref(), idle, export_idle, ctx);
+            return comparison.view(self, export_idle, ctx);
         }
+        let show_help = idle && self.wireshark_missing;
         let button = |label: &str, enabled, action: fn() -> Action| {
             Button::new()
                 .is_enabled(enabled)
@@ -1179,13 +1206,15 @@ impl Panel {
                     "compare-captures",
                     button("Compare captures…", idle, || Action::CompareCapture),
                 ),
-                KeyedView::new(
+            ]);
+            if !show_help {
+                files.push(KeyedView::new(
                     "choose-wireshark",
                     button("Choose Wireshark executable…", idle, || {
                         Action::ChooseWireshark
                     }),
-                ),
-            ]);
+                ));
+            }
         }
         if let Some(report) = &self.report {
             files.extend(report.fields());
@@ -1216,7 +1245,9 @@ impl Panel {
                 ),
             ));
         }
-        if self.discovery.is_some() {
+        if show_help {
+            bar.push(wireshark_help(ctx));
+        } else if self.discovery.is_some() {
             bar.push(text("discovery", "Finding the primary network interface…"));
         } else if self.stop.is_none() && self.status.is_none() {
             if active.is_none() {
@@ -1367,18 +1398,18 @@ fn link_type(value: u16) -> String {
     .into()
 }
 
-fn default_wireshark() -> Option<PathBuf> {
-    ["ProgramW6432", "ProgramFiles", "ProgramFiles(x86)"]
+fn resolve_wireshark(
+    configured: Option<PathBuf>,
+    program_files: impl IntoIterator<Item = PathBuf>,
+) -> Option<PathBuf> {
+    // Never silently substitute a different viewer for an explicit choice.
+    if let Some(path) = configured {
+        return (path.is_absolute() && path.is_file()).then_some(path);
+    }
+    program_files
         .into_iter()
-        .filter_map(std::env::var_os)
-        .map(|root| PathBuf::from(root).join("Wireshark").join("Wireshark.exe"))
+        .map(|root| root.join("Wireshark").join("Wireshark.exe"))
         .find(|path| path.is_absolute() && path.is_file())
-}
-
-fn resolve_wireshark(configured: Option<PathBuf>) -> anyhow::Result<PathBuf> {
-    configured
-        .or_else(default_wireshark)
-        .context("Wireshark was not found. Choose its executable to open the capture.")
 }
 
 impl TerminalApp {
@@ -1846,6 +1877,9 @@ impl TerminalApp {
                 }
             }
             Action::ChooseWireshark => self.choose_capture_file(FileChoice::Wireshark, ctx),
+            Action::WiresharkDownloadPage if panel.wireshark_missing => {
+                Self::open_link(WIRESHARK_DOWNLOAD);
+            }
             Action::OpenWireshark => {
                 let Some(capture) = &panel.loaded else { return };
                 let path = capture.path().to_owned();
@@ -1886,26 +1920,43 @@ impl TerminalApp {
         }
     }
 
+    fn with_wireshark(
+        &mut self,
+        status: &str,
+        ctx: &ComponentContext<Self>,
+        launch: impl FnOnce(&Path) -> anyhow::Result<Outcome> + Send + 'static,
+    ) {
+        let configured = self.packet_capture.wireshark.clone();
+        let ticket = self.packet_capture.begin(status);
+        work(ctx, ticket, move || {
+            let roots = ["ProgramW6432", "ProgramFiles", "ProgramFiles(x86)"]
+                .into_iter()
+                .filter_map(std::env::var_os)
+                .map(PathBuf::from);
+            let Some(executable) = resolve_wireshark(configured, roots) else {
+                return Ok(Some(Outcome::WiresharkMissing));
+            };
+            launch(&executable).map(Some)
+        });
+    }
+
     fn open_packet_viewer(
         &mut self,
         capture: PathBuf,
         filter: Option<WiresharkFilter>,
         ctx: &ComponentContext<Self>,
     ) {
-        let configured = self.packet_capture.wireshark.clone();
-        let ticket = self.packet_capture.begin("Opening Wireshark…");
-        work(ctx, ticket, move || {
-            let executable = resolve_wireshark(configured)?;
+        self.with_wireshark("Opening Wireshark…", ctx, move |executable| {
             match filter {
-                None => open_capture_in_wireshark(&capture, &executable),
+                None => open_capture_in_wireshark(&capture, executable),
                 Some(WiresharkFilter::Interval(interval)) => {
-                    open_capture_interval_in_wireshark(&capture, &executable, interval)
+                    open_capture_interval_in_wireshark(&capture, executable, interval)
                 }
                 Some(WiresharkFilter::Conversation(endpoints, interval)) => {
-                    open_capture_pair_in_wireshark(&capture, &executable, endpoints, interval)
+                    open_capture_pair_in_wireshark(&capture, executable, endpoints, interval)
                 }
             }?;
-            Ok(Some(Outcome::Opened))
+            Ok(Outcome::Opened)
         });
     }
 
@@ -1914,20 +1965,19 @@ impl TerminalApp {
         request: ComparisonInputs,
         ctx: &ComponentContext<Self>,
     ) {
-        let configured = self.packet_capture.wireshark.clone();
-        let ticket = self
-            .packet_capture
-            .begin("Opening both captures in Wireshark…");
-        work(ctx, ticket, move || {
-            let executable = resolve_wireshark(configured)?;
-            open_capture_comparison_in_wireshark(
-                request.captures.each_ref().map(PathBuf::as_path),
-                &executable,
-                request.endpoints,
-                request.intervals,
-            )?;
-            Ok(Some(Outcome::OpenedBoth))
-        });
+        self.with_wireshark(
+            "Opening both captures in Wireshark…",
+            ctx,
+            move |executable| {
+                open_capture_comparison_in_wireshark(
+                    request.captures.each_ref().map(PathBuf::as_path),
+                    executable,
+                    request.endpoints,
+                    request.intervals,
+                )?;
+                Ok(Outcome::OpenedBoth)
+            },
+        );
     }
 
     fn save_capture_excerpt(
@@ -2248,6 +2298,9 @@ impl TerminalApp {
         }
         panel.status = None;
         panel.stop = None;
+        if !matches!(result, Ok(None)) {
+            panel.wireshark_missing = matches!(result, Ok(Some(Outcome::WiresharkMissing)));
+        }
         self.diagnostic_control.finish(&ticket, &result);
         if let Some(activity) = &mut panel.activity {
             activity.finish(&ticket, &result, |outcome| match outcome {
@@ -2531,4 +2584,39 @@ fn work(
         },
         rejected,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wireshark_search_rechecks_standard_locations_after_installation() {
+        let dir = tempfile::tempdir().unwrap();
+        let roots = [dir.path().join("x86"), dir.path().join("x64")];
+        let viewer = roots[1].join("Wireshark").join("Wireshark.exe");
+        assert_eq!(resolve_wireshark(None, roots.clone()), None);
+        std::fs::create_dir_all(viewer.parent().unwrap()).unwrap();
+        std::fs::write(&viewer, []).unwrap();
+        assert_eq!(resolve_wireshark(None, roots), Some(viewer));
+    }
+
+    #[test]
+    fn missing_custom_viewer_never_falls_back_to_another_executable() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_owned();
+        let standard = root.join("Wireshark").join("Wireshark.exe");
+        std::fs::create_dir_all(standard.parent().unwrap()).unwrap();
+        std::fs::write(&standard, []).unwrap();
+        let selected = root.join("custom.exe");
+        assert_eq!(
+            resolve_wireshark(Some(selected.clone()), [root.clone()]),
+            None
+        );
+        std::fs::write(&selected, []).unwrap();
+        assert_eq!(
+            resolve_wireshark(Some(selected.clone()), [root]),
+            Some(selected)
+        );
+    }
 }
