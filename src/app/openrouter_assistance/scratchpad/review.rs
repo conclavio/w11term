@@ -138,7 +138,7 @@ impl Draft {
 }
 
 impl State {
-    fn capacity(&self) -> usize {
+    pub(super) fn capacity(&self) -> usize {
         results::MAX_CHECKS
             .saturating_sub(self.results.entries.len())
             .min(ReviewedCheck::MAX_GROUP)

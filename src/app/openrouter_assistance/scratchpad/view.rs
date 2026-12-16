@@ -270,21 +270,43 @@ impl PageState {
             ));
         } else if self.can_attach() {
             let version = pad.revision.clone();
-            let (caption, excerpt) = pad.summary(self.input_limit.bytes());
+            let (mut caption, excerpt) = pad.summary(self.input_limit.bytes());
             let compare = pad.revision.clone();
+            let repeat = pad.revision.clone();
+            let selected = self.repeat_count();
+            if let Some(count) = selected.filter(|&n| n > pad.capacity()) {
+                caption.push_str(&format!(
+                    " · Repeating needs {count} free slots. Remove earlier results first."
+                ));
+            }
             parts.push(KeyedView::new(
                 "size",
                 Grid::new()
-                    .columns([GridLength::STAR, GridLength::Auto])
+                    .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
                     .column_spacing(8.0)
                     .children((
                         TextBlock::new()
                             .text(caption)
                             .text_wrapping(TextWrapping::Wrap)
                             .vertical_alignment(VerticalAlignment::Center),
-                        if pad.results.pair().is_some() {
+                        if let Some(count) = selected {
                             Button::new()
                                 .grid_column(1)
+                                .automation_name("Review selected checks again")
+                                .is_enabled(idle && count <= pad.capacity())
+                                .on_click(ctx.callback(move |_| {
+                                    event(id, Edit::RecheckSelected(repeat.clone()))
+                                }))
+                                .content(format!("Review {count} again"))
+                                .tooltip_with(title_tools::below(
+                                    "Review the selected commands together before repeating them",
+                                ))
+                        } else {
+                            View::empty()
+                        },
+                        if pad.results.pair().is_some() {
+                            Button::new()
+                                .grid_column(2)
                                 .automation_name("Compare selected results")
                                 .is_enabled(idle)
                                 .on_click(

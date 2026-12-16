@@ -77,6 +77,7 @@ pub struct Completed {
 pub enum Edit {
     Review(Arc<str>),
     Recheck(Arc<()>, u64, Arc<()>),
+    RecheckSelected(Arc<()>),
     Custom {
         source: Source,
         sequence: u64,
@@ -338,9 +339,9 @@ impl TerminalApp {
         }
         if matches!(
             edit,
-            Edit::Review(_) | Edit::Custom { .. } | Edit::Recheck(..)
+            Edit::Review(_) | Edit::Custom { .. } | Edit::Recheck(..) | Edit::RecheckSelected(_)
         ) {
-            let Some((source, command)) = page.check_draft(edit) else {
+            let Some((source, commands)) = page.check_plan(edit) else {
                 return;
             };
             let destination = self.check_destination(source);
@@ -366,7 +367,7 @@ impl TerminalApp {
                     state.draft = Some(Draft {
                         target,
                         ticket: Arc::new(()),
-                        commands: vec![command],
+                        commands,
                         previous: Default::default(),
                     });
                 }
@@ -381,6 +382,50 @@ impl TerminalApp {
 impl PageState {
     fn check_source(&self) -> Option<Source> {
         self.scratchpad.triage.or_else(|| self.suggestion_pane())
+    }
+
+    fn repeat_count(&self) -> Option<usize> {
+        let pad = &self.scratchpad;
+        if !self.can_attach()
+            || pad.draft.is_some()
+            || pad.finder.is_some()
+            || pad.comparison.is_some()
+            || self.check_source()? != pad.origin?
+        {
+            return None;
+        }
+        let mut count = 0;
+        for entry in pad.results.entries.iter().filter(|e| e.included) {
+            if !entry.can_recheck() {
+                return None;
+            }
+            count += 1;
+        }
+        (2..=ReviewedCheck::MAX_GROUP)
+            .contains(&count)
+            .then_some(count)
+    }
+
+    fn check_plan(&self, edit: Edit) -> Option<(Source, Vec<Arc<str>>)> {
+        let Edit::RecheckSelected(revision) = edit else {
+            return self
+                .check_draft(edit)
+                .map(|(source, line)| (source, vec![line]));
+        };
+        let pad = &self.scratchpad;
+        if !Arc::ptr_eq(&revision, &pad.revision) || self.repeat_count()? > pad.capacity() {
+            return None;
+        }
+        // Reconstruct every approved header from the same revision. Never
+        // interpret captured output, or silently omit an edited command.
+        let commands = pad
+            .results
+            .entries
+            .iter()
+            .filter(|e| e.included)
+            .map(results::Entry::command)
+            .collect::<Option<Vec<_>>>()?;
+        Some((pad.origin?, commands))
     }
 
     fn check_draft(&self, edit: Edit) -> Option<(Source, Arc<str>)> {

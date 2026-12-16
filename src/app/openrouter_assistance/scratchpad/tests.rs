@@ -26,10 +26,14 @@ fn page() -> PageState {
 }
 
 fn capture(page: &mut PageState, source: Source, text: &str) -> Arc<()> {
+    capture_command(page, source, "uptime", text)
+}
+
+fn capture_command(page: &mut PageState, source: Source, command: &str, text: &str) -> Arc<()> {
     page.scratchpad.triage = Some(source);
     page.scratchpad.finish(Completed {
         source,
-        command: "uptime".into(),
+        command: command.into(),
         check: ReviewedCheck {
             stdout: text.into(),
             stderr: String::new(),
@@ -476,6 +480,76 @@ fn comparison_uses_the_input_limit_and_marks_large_or_clipped_changes() {
     assert!(page.scratchpad.comparison.is_none());
     page.edit_scratchpad(Edit::Remove(a));
     assert!(page.scratchpad.results.pair().is_none());
+}
+
+#[test]
+fn reviewed_repeat_uses_only_the_selected_original_commands_on_the_same_connection() {
+    let mut page = page();
+    let first = capture_command(&mut page, SOURCE, "df -h", "Command · misleading");
+    let middle = capture_command(&mut page, SOURCE, "uptime", "load");
+    capture_command(&mut page, SOURCE, "vmstat 1 3", "sample");
+    let repeat = |p: &PageState| Edit::RecheckSelected(p.scratchpad.revision.clone());
+    let stale = repeat(&page);
+    assert_eq!(page.repeat_count(), Some(3));
+    page.edit_scratchpad(Edit::Select(middle.clone(), false));
+    assert!(page.check_plan(stale).is_none());
+    assert_eq!(page.repeat_count(), Some(2));
+    let (source, commands) = page.check_plan(repeat(&page)).unwrap();
+    assert_eq!(source, SOURCE);
+    assert_eq!(
+        commands,
+        vec![Arc::<str>::from("df -h"), "vmstat 1 3".into()]
+    );
+    assert!(page.pending.is_none() && page.attachment.is_none());
+    assert!(page.scratchpad.draft.is_none());
+    page.scratchpad.triage = Some((SOURCE.0, SOURCE.1 + 1));
+    assert!(page.check_plan(repeat(&page)).is_none());
+    page.scratchpad.triage = Some(SOURCE);
+    page.edit_scratchpad(Edit::Expand(first.clone()));
+    let text = page.scratchpad.results.entries[0].text.clone();
+    type_text(&mut page, &first, &(text + "\rCommand · other"));
+    assert_eq!(page.check_plan(repeat(&page)).unwrap().1, commands);
+    type_text(&mut page, &first, "Command · other\rnew");
+    assert!(page.check_plan(repeat(&page)).is_none());
+    page.edit_scratchpad(Edit::Select(first, false));
+    assert_eq!(page.repeat_count(), None);
+    page.edit_scratchpad(Edit::Select(middle, true));
+    assert_eq!(page.repeat_count(), Some(2));
+    page.edit_scratchpad(Edit::Compare(page.scratchpad.revision.clone()));
+    assert!(page.check_plan(repeat(&page)).is_none());
+}
+
+#[test]
+fn repeating_does_not_silently_drop_a_fourth_check_or_bypass_capacity() {
+    let mut page = page();
+    for _ in 0..4 {
+        capture(&mut page, SOURCE, "reading");
+    }
+    assert_eq!(page.repeat_count(), None);
+    let selected = Edit::RecheckSelected(page.scratchpad.revision.clone());
+    assert!(page.check_plan(selected).is_none());
+    for _ in 4..results::MAX_CHECKS - 1 {
+        capture(&mut page, SOURCE, "reading");
+    }
+    assert_eq!(page.scratchpad.capacity(), 1);
+    for index in 2..page.scratchpad.results.entries.len() {
+        let ticket = page.scratchpad.results.entries[index].ticket.clone();
+        page.edit_scratchpad(Edit::Select(ticket, false));
+    }
+    assert_eq!(page.repeat_count(), Some(2));
+    let pair = Edit::RecheckSelected(page.scratchpad.revision.clone());
+    assert!(page.check_plan(pair).is_none());
+    let last = page
+        .scratchpad
+        .results
+        .entries
+        .last()
+        .unwrap()
+        .ticket
+        .clone();
+    page.edit_scratchpad(Edit::Remove(last));
+    let pair = Edit::RecheckSelected(page.scratchpad.revision.clone());
+    assert_eq!(page.check_plan(pair).unwrap().1.len(), 2);
 }
 
 #[test]

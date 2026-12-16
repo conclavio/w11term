@@ -107,6 +107,31 @@ function Test-ParallelChecks {
         (Find-Element '3 results') -and (Find-Element $include $button) -and
             !(Find-Element 'Scratchpad results' $edit) -and !(Find-Element $send $button)
     }
+    # Reopen the original commands in review order, then skip the middle
+    # result to make sure a subset uses the checked rows rather than a prefix.
+    $beforeReview = [IO.File]::ReadAllText($trace)
+    Click 'Review selected checks again'
+    Wait-ParallelReview $checks $true
+    Set-Field 'Scratchpad command' 'never-run'
+    Wait-ParallelReview @('never-run', $checks[1], $checks[2]) $true
+    Click 'Cancel'
+    $null = Wait-Until 'cancelling a three-check repeat returns to the original results' {
+        !(Find-Element 'Scratchpad command' $edit) -and (Find-Element '3 results') -and
+            (Find-Element 'Review selected checks again' $button)
+    }
+    (Wait-CheckBox 'Include scratchpad result 2' On).Toggle()
+    $null = Wait-CheckBox 'Include scratchpad result 2' Off
+    Click 'Review selected checks again'
+    Wait-ParallelReview @($checks[0], $checks[2]) $true
+    Click 'Cancel'
+    $null = Wait-Until 'cancelling a two-check repeat preserves the question without attaching or sending' {
+        !(Find-Element 'Scratchpad command' $edit) -and (Find-Element '3 results') -and
+            !(Find-Element 'Scratchpad results' $edit) -and !(Find-Element $send $button) -and
+            (Read-AnalysisField 'Ask a follow-up') -ceq 'Compare all three samples'
+    }
+    if ([IO.File]::ReadAllText($trace) -cne $beforeReview) { throw 'Reviewing a group executed a command' }
+    (Wait-CheckBox 'Include scratchpad result 2' Off).Toggle()
+    $null = Wait-CheckBox 'Include scratchpad result 2' On
     # The peer sends the last result first. Check each row, including its
     # own output, exit status and stderr, before explicitly staging them.
     $readings = @('memory-reading', 'core-reading', 'process-reading')
