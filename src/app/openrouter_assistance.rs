@@ -3576,9 +3576,7 @@ impl PageState {
                     ),
                 ),
             ]);
-            if review.web_server() == self.server()
-                && let Some(description) = self.catalog_description(review.model())
-            {
+            if let Some(description) = self.reviewed_model_description(review) {
                 fields.push(line("review-catalog", description));
             }
             if let Some(preview) = self.output_preview(review) {

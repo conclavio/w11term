@@ -46,7 +46,7 @@ impl Order {
                 input,
                 output,
                 direct: true,
-            } => model.openai_sample_cost(input, output),
+            } => Model::openai_sample_cost(&model.id, input, output),
             Self::Sample {
                 input,
                 output,

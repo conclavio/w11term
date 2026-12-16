@@ -446,13 +446,13 @@ impl webui::Server {
 impl super::Model {
     /// Local projection only. Reuse the same model IDs and long-context
     /// thresholds as the ledger, with no assumption of a cache hit.
-    pub fn openai_sample_cost(&self, input: u32, output: u32) -> Option<u64> {
+    pub fn openai_sample_cost(id: &str, input: u32, output: u32) -> Option<u64> {
         let usage = Usage {
             prompt_tokens: Some(input.into()),
             completion_tokens: Some(output.into()),
             ..Default::default()
         };
-        estimate(&self.id, &usage, 0).ok()?.total()
+        estimate(id, &usage, 0).ok()?.total()
     }
 }
 

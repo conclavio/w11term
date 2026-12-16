@@ -527,6 +527,7 @@ try {
         $names = Get-NativeTextLabels
         (Find-Element 'Send reviewed request' $button) -and (Find-Element 'Model fixture/second') -and
             ($names -like 'OpenRouter output at the reply limit * $0.04096 at catalog rates *') -and
+            ($names -like '*Estimated $0.052 at previous usage (50,000 input, 100 output, uncached, includes one request fee)') -and
             ($names -like '*Earlier check *redacted*') -and
             !($names -like '*private-unsent*') -and !($names -like '*Compared conversations*')
     }

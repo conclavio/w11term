@@ -86,6 +86,43 @@ impl PageState {
         sample::from_reply(self.turns.last()?.reply.usage.as_ref()?, direct)
     }
 
+    /// Compare the reviewed choice even if the list is filtered or a direct
+    /// model was typed by hand. A projection never becomes a recorded charge.
+    pub(super) fn reviewed_model_description(&self, review: &Review) -> Option<String> {
+        if review.web_server() != self.server() {
+            return None;
+        }
+        let id = review.model();
+        let mut text = self.catalog_description(id)?;
+        if let Some(Order::Sample {
+            input,
+            output,
+            direct,
+        }) = self.original_workload()
+        {
+            let price = if direct {
+                Model::openai_sample_cost(id, input, output)
+            } else {
+                self.catalog_facts(id)
+                    .and_then(|facts| sample::cost(facts, input, output))
+            };
+            if let Some(nanos) = price {
+                let basis = if direct {
+                    "uncached"
+                } else {
+                    "uncached, includes one request fee"
+                };
+                text.push_str(&format!(
+                    " · Estimated {} at previous usage ({} input, {} output, {basis})",
+                    billing::usd(nanos),
+                    order::digits(input.into()),
+                    order::digits(output.into())
+                ));
+            }
+        }
+        Some(text)
+    }
+
     pub(super) fn catalog_description(&self, id: &str) -> Option<String> {
         if let Some(active) = &self.web_model {
             if !active.current {
@@ -471,9 +508,17 @@ mod tests {
                 })
                 .to_vec()
         };
-        receive_models(&mut page, catalog());
         assert!(page.original_workload().is_none());
         page.opinion_action(opinion::Action::Open(page.sequence, 1));
+        let ticket = page.opinion.as_ref().unwrap().ticket.clone();
+        page.opinion_action(opinion::Action::Review(ticket));
+        let review = page.review.as_ref().unwrap();
+        assert!(
+            page.reviewed_model_description(review).unwrap().ends_with(
+                "Estimated $0.1008 at previous usage (50,000 input, 100 output, uncached)"
+            )
+        );
+        receive_models(&mut page, catalog());
         let panel = page.opinion.as_ref().unwrap();
         let owner = Some(panel.ticket.clone());
         let rates = panel.picker.as_ref().unwrap().catalog.clone();
@@ -511,6 +556,10 @@ mod tests {
         active.current = true;
         active.server.address = "https://example.org/v1/".into();
         assert!(page.original_workload().is_none());
+        assert!(
+            page.reviewed_model_description(page.review.as_ref().unwrap())
+                .is_none()
+        );
     }
 
     #[test]

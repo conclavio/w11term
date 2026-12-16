@@ -44,6 +44,8 @@ After a direct OpenAI response, choose **Get a second opinion** and sort by **Co
 
 Sorting runs locally and leaves your recorded charges alone. Another model may count the same input differently or give a longer reply.
 
+When you choose **Review second opinion**, the selected model's rates also show an estimate at the previous input and output counts. This works with a manually entered OpenAI model ID or an OpenRouter model in the refreshed catalog. OpenRouter estimates include one request fee. This comparison uses the original reply length. The separate output preview uses your selected reply limit.
+
 In OpenRouter settings, choose **Refresh model catalog**. Select a model or enter its exact ID. The same details follow that ID into the request review and the second opinion picker. A model outside the current filter can still show its details if its ID is in the loaded catalog.
 
 When the catalog includes context sizes, **Any context** beside model search lets you narrow the list. Select **1M+ tokens** to show models that advertise at least 1,000,000 tokens. The other choices start at 64,000, 128,000, 256,000 and 512,000 tokens. Combine this with a name or ID search. Models with unknown sizes reappear when you return to **Any context**.
