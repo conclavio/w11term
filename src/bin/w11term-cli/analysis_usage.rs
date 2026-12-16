@@ -13,7 +13,7 @@ w11term-cli analysis-usage --budget [USD] [--daily]
 Read this Windows user's local totals by provider. The default is since reset.
 Choose since-reset, today, last-7-days, last-30-days, this-month or last-month.
 Periods use local calendar dates. The last 7 and 30 days include today.
-Add --daily to a dated period to include one row per day, oldest first.
+Add --daily to a dated period for daily totals by provider, oldest first.
 Use --budget for this month against the saved reminder or enter a one-time USD amount.
 Older undated replies count only in since-reset.
 Reported charges and OpenAI estimates are separate. No GUI or network required.";
@@ -71,6 +71,30 @@ struct Daily {
     date: String,
     #[serde(flatten)]
     summary: Summary,
+    providers: [Breakdown; Provider::ALL.len()],
+}
+
+fn breakdown(totals: impl Fn(Provider) -> Totals) -> [Breakdown; Provider::ALL.len()] {
+    Provider::ALL.map(|provider| Breakdown {
+        provider,
+        summary: totals(provider).into(),
+    })
+}
+
+fn daily_rows(report: &ledger::Report) -> Vec<Daily> {
+    report
+        .daily
+        .iter()
+        .map(|&(date, totals)| Daily {
+            date: date.to_string(),
+            summary: totals.into(),
+            providers: breakdown(|provider| {
+                report
+                    .day_provider(date, provider)
+                    .expect("date comes from the selected report")
+            }),
+        })
+        .collect()
 }
 
 pub(super) fn run(args: &[String], stdout: &mut dyn Write) -> Result<()> {
@@ -102,10 +126,7 @@ pub(super) fn run(args: &[String], stdout: &mut dyn Write) -> Result<()> {
         );
     }
     let report = ledger::load()?.report(period);
-    let providers = Provider::ALL.map(|provider| Breakdown {
-        provider,
-        summary: report.provider(provider).into(),
-    });
+    let providers = breakdown(|provider| report.provider(provider));
     let mut result = serde_json::json!({
         "version": 1,
         "totals": Summary::from(report.totals),
@@ -119,15 +140,7 @@ pub(super) fn run(args: &[String], stdout: &mut dyn Write) -> Result<()> {
         result["undated_replies"] = report.undated_replies.into();
     }
     if daily {
-        let rows: Vec<_> = report
-            .daily
-            .into_iter()
-            .map(|(date, totals)| Daily {
-                date: date.to_string(),
-                summary: totals.into(),
-            })
-            .collect();
-        result["daily"] = serde_json::to_value(rows)?;
+        result["daily"] = serde_json::to_value(daily_rows(&report))?;
     }
     if let Some(target) = reminder {
         result["budget"] = target.map(|t| budget(t, report.totals)).into();
@@ -177,22 +190,68 @@ mod tests {
     }
 
     #[test]
+    fn daily_rows_include_each_provider_even_on_quiet_days() {
+        let report = ledger::Ledger::default().report(Period::Today);
+        let rows = serde_json::to_value(daily_rows(&report)).unwrap();
+        let providers = rows[0]["providers"].as_array().unwrap();
+        assert_eq!(providers.len(), Provider::ALL.len());
+        for (row, provider) in providers.iter().zip(Provider::ALL) {
+            assert_eq!(row["provider"], serde_json::to_value(provider).unwrap());
+            assert_eq!(row["replies"], 0);
+            assert_eq!(row["total_tokens"], 0);
+            assert!(row["charged_usd"].is_null());
+            assert!(row["estimated_usd"].is_null());
+        }
+    }
+
+    #[test]
     fn daily_rows_keep_the_same_exact_amounts_as_period_totals() {
+        let charge = 9_007_199_254_740_993;
         let row = Daily {
             date: "2024-02-29".into(),
             summary: Totals {
                 replies: 3,
                 priced_replies: 1,
                 estimated_replies: 1,
-                cost_usd_nanos: 9_007_199_254_740_993,
+                cost_usd_nanos: charge,
+                token_replies: 1,
+                total_tokens: 15,
                 ..Default::default()
             }
             .into(),
+            providers: breakdown(|provider| match provider {
+                Provider::OpenRouter => Totals {
+                    replies: 1,
+                    priced_replies: 1,
+                    cost_usd_nanos: charge,
+                    ..Default::default()
+                },
+                Provider::OpenAI => Totals {
+                    replies: 1,
+                    estimated_replies: 1,
+                    token_replies: 1,
+                    total_tokens: 15,
+                    ..Default::default()
+                },
+                Provider::WebUI => Totals {
+                    replies: 1,
+                    ..Default::default()
+                },
+                Provider::Compatible => Totals::default(),
+            }),
         };
         let value = serde_json::to_value(row).unwrap();
         assert_eq!(value["date"], "2024-02-29");
         assert_eq!(value["charged_usd"], "9007199.254740993");
         assert_eq!(value["estimated_usd"], "0.000000000");
         assert_eq!(value["unpriced_replies"], 1);
+        let providers = &value["providers"];
+        let router = &providers[Provider::OpenRouter as usize];
+        assert_eq!(router["charged_usd"], value["charged_usd"]);
+        assert_eq!(router["unmetered_replies"], 1);
+        let openai = &providers[Provider::OpenAI as usize];
+        assert_eq!(openai["estimated_usd"], value["estimated_usd"]);
+        assert_eq!(openai["total_tokens"], 15);
+        assert_eq!(providers[Provider::WebUI as usize]["unpriced_replies"], 1);
     }
 }

@@ -152,11 +152,19 @@ pub struct Report {
     /// and expired entries, so it has no complete daily breakdown.
     pub daily: Vec<(NaiveDate, Totals)>,
     providers: [Totals; Provider::ALL.len()],
+    daily_providers: Vec<[Totals; Provider::ALL.len()]>,
 }
 
 impl Report {
     pub fn provider(&self, provider: Provider) -> Totals {
         self.providers[provider as usize]
+    }
+
+    /// Quiet days have zero totals. Dates outside this report, including
+    /// every date in a since-reset report, have no daily breakdown.
+    pub fn day_provider(&self, date: NaiveDate, provider: Provider) -> Option<Totals> {
+        let index = usize::try_from((date - self.from?).num_days()).ok()?;
+        Some(self.daily_providers.get(index)?[provider as usize])
     }
 }
 
@@ -167,16 +175,18 @@ impl Ledger {
 
     fn report_on(&self, period: Period, today: NaiveDate) -> Report {
         let dates = period.dates(today);
+        let daily: Vec<_> = dates
+            .into_iter()
+            .flat_map(|(first, last)| first.iter_days().take_while(move |day| *day <= last))
+            .map(|day| (day, Totals::default()))
+            .collect();
         let mut result = Report {
             from: dates.map(|d| d.0),
             through: dates.map(|d| d.1),
             undated_replies: 0,
             totals: Totals::default(),
-            daily: dates
-                .into_iter()
-                .flat_map(|(first, last)| first.iter_days().take_while(move |day| *day <= last))
-                .map(|day| (day, Totals::default()))
-                .collect(),
+            daily_providers: vec![[Totals::default(); Provider::ALL.len()]; daily.len()],
+            daily,
             providers: [Totals::default(); Provider::ALL.len()],
         };
         for row in &self.0 {
@@ -192,6 +202,8 @@ impl Ledger {
                         .filter(|day| range.contains(&day.date))
                         .try_fold(Totals::default(), |t, day| {
                             let index = (day.date - start.to_epoch_days()) as usize;
+                            // Validation guarantees one bucket per provider and date.
+                            result.daily_providers[index][row.provider as usize] = day.totals;
                             let daily = &mut result.daily[index].1;
                             *daily = daily.add(day.totals)?;
                             t.add(day.totals)

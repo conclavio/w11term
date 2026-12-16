@@ -128,6 +128,7 @@ fn analysis_usage_is_offline_read_only_and_fails_closed_on_invalid_data() {
         for (index, day) in days.iter().enumerate() {
             let mut expected = totals.clone();
             expected["date"] = json!((first + chrono::Days::new(index as u64)).to_string());
+            expected["providers"] = report["providers"].clone();
             assert_eq!(*day, expected);
         }
         assert_eq!(days[6]["date"], dated["through"]);

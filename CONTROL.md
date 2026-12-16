@@ -4976,7 +4976,14 @@ The optional `--period` accepts `since-reset`, `today`, `last-7-days`, `last-30-
 
 Use `--budget 25.00` in place of `--period` for a one-time comparison against $25 this local calendar month. It accepts USD 0.01 through 999999.99 and leaves preferences unchanged. Omit the amount to read the saved reminder. The report includes `budget` (null when disabled). `counted_usd` adds reported charges and OpenAI estimates. `reached` includes equality. Both `remaining_usd` and `over_usd` have a floor of zero. Check `unpriced_replies` for missing amounts. This comparison excludes undated replies, and any reset clears earlier spend from it.
 
-Add `--daily` to any dated period or budget check to include a `daily` array. Each row has a `date` in `YYYY-MM-DD` format and the same fields as `totals`, summed across providers. Rows include empty days in calendar order. The flag requires an explicit period or budget because `since-reset` can include replies outside the retained daily history.
+Add `--daily` to any dated period or budget check to include a `daily` array. Each row has a `date` in `YYYY-MM-DD` format, the same fields as `totals` summed across providers, and its own `providers` array in the same order as the period report. Rows include empty days in calendar order. The flag requires an explicit period or budget because `since-reset` can include replies outside the retained daily history.
+
+To check which provider accounted for a spike, select a date under **Daily usage**. The table shows replies, tokens and costs by active provider. Missing token counts and unpriced replies are marked separately. The CLI includes all four rows even on quiet days.
+
+```powershell
+$week = (& $ctl analysis-usage --period last-7-days --daily | ConvertFrom-Json).result
+$week.daily[-1].providers | Format-Table provider, replies, total_tokens, charged_usd, estimated_usd, unpriced_replies
+```
 
 Version 1 includes `totals` and a `providers` row for each of `OpenRouter`, `OpenAI`, `Compatible` and `WebUI`. The decimal strings `charged_usd` and `estimated_usd` are separate. A missing price is `null`, while a reported free reply counts as priced at zero. For integer arithmetic use `cost_usd_nanos` and `estimated_usd_nanos` in billionths of a US dollar. Check `unpriced_replies` and `unmetered_replies` for missing prices and token counts. A missing ledger returns zero counters. An unreadable ledger returns a JSON error on stderr and exit code 1.
 

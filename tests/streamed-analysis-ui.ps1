@@ -125,6 +125,16 @@ function Assert-CliUsage([int]$Replies, [int]$Tokens, [int]$CostNanos, [int]$Unp
             if ($days[$i].date -cne $through.AddDays($i - 6).ToString('yyyy-MM-dd', $culture)) {
                 throw 'The usage dates are missing or out of order'
             }
+            $day = $days[$i]
+            $byProvider = @($day.providers)
+            if (($byProvider.provider -join ',') -cne 'OpenRouter,OpenAI,Compatible,WebUI' -or
+                $byProvider[0].replies -ne $day.replies -or
+                $byProvider[0].total_tokens -ne $day.total_tokens -or
+                $byProvider[0].charged_usd -cne $day.charged_usd -or
+                $byProvider[0].unpriced_replies -ne $day.unpriced_replies -or
+                ($byProvider[1..3] | Measure-Object replies -Sum).Sum -ne 0) {
+                throw 'The daily provider rows disagree with this OpenRouter-only fixture'
+            }
         }
         if ($Replies -gt 0) {
             $charge = [decimal]($days | Measure-Object cost_usd_nanos -Maximum).Maximum / 1000000000
@@ -138,9 +148,16 @@ function Assert-CliUsage([int]$Replies, [int]$Tokens, [int]$CostNanos, [int]$Unp
                     ($labels -like "Replies*Daily peak $maxReplies") -and
                     !($labels -like 'OpenAI estimates*Daily peak*')
             }
+            $null = Wait-Until 'only OpenRouter appears in the provider table for the active day' {
+                $labels = Get-NativeTextLabels
+                ($labels -contains 'Provider') -and ($labels -contains 'OpenRouter') -and
+                    !($labels -contains 'OpenAI compatible')
+            }
             # The oldest day is always empty in this short-lived fixture.
             Select-NativeComboItem 'Usage date' $days[0].date -Close
-            $null = Wait-Until 'empty dates have no recorded usage' { Find-Element 'No replies recorded' }
+            $null = Wait-Until 'empty dates remove the previous daily provider rows' {
+                (Find-Element 'No replies recorded') -and !((Get-NativeTextLabels) -contains 'Provider')
+            }
         }
     }
     $output = $response | ConvertTo-Json -Depth 6 -Compress

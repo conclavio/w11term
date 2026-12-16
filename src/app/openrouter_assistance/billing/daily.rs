@@ -92,6 +92,71 @@ fn money_scale(days: &[(NaiveDate, Totals)]) -> u64 {
         .unwrap_or(0)
 }
 
+// A row belongs to a single provider. Report incomplete coverage explicitly
+// so a free reply never turns an unpriced one into an apparent zero charge.
+fn day_cells(provider: Provider, totals: Totals) -> [String; 4] {
+    let tokens = match (totals.token_replies, totals.unmetered_replies()) {
+        (0, _) => "Unknown".into(),
+        (_, 0) => totals.total_tokens.to_string(),
+        (_, missing) => format!("{} · {missing} missing", totals.total_tokens),
+    };
+    let mut cost = if totals.priced_replies != 0 {
+        format!("Charged {}", usd(totals.cost_usd_nanos))
+    } else if totals.estimated_replies != 0 {
+        format!("Estimated {}", usd(totals.estimated_usd_nanos))
+    } else {
+        "Unpriced".into()
+    };
+    if (1..totals.replies).contains(&totals.unpriced_replies()) {
+        let _ = write!(cost, " · {} unpriced", totals.unpriced_replies());
+    }
+    [
+        provider.label().to_owned(),
+        totals.replies.to_string(),
+        tokens,
+        cost,
+    ]
+}
+
+fn row(cells: [String; 4], header: bool) -> View {
+    let cell = |column: i32| {
+        let block = TextBlock::new()
+            .grid_column(column)
+            .text(&cells[column as usize])
+            .horizontal_alignment(if column == 0 {
+                HorizontalAlignment::Stretch
+            } else {
+                HorizontalAlignment::Right
+            })
+            .text_wrapping(TextWrapping::Wrap);
+        if header {
+            block
+                .font_weight(FontWeight::SEMI_BOLD)
+                .foreground(Color::rgb(181, 201, 222))
+        } else {
+            block
+        }
+    };
+    Border::new()
+        .background(if header {
+            Color::rgb(42, 47, 54)
+        } else {
+            Color::rgb(35, 37, 41)
+        })
+        .padding(Thickness::xy(8.0, 5.0))
+        .content(
+            Grid::new()
+                .columns([
+                    GridLength::Star(1.3),
+                    GridLength::Star(0.7),
+                    GridLength::Star(1.2),
+                    GridLength::Star(2.0),
+                ])
+                .column_spacing(8.0)
+                .children((cell(0), cell(1), cell(2), cell(3))),
+        )
+}
+
 impl Panel {
     pub(super) fn chart(
         &self,
@@ -179,6 +244,23 @@ impl Panel {
                         .vertical_alignment(VerticalAlignment::Center),
                 )),
         ));
+        if totals.replies != 0 {
+            let header = ["Provider", "Replies", "Tokens", "Cost"].map(str::to_owned);
+            let rows = Provider::ALL.into_iter().filter_map(|provider| {
+                let totals = report
+                    .day_provider(day, provider)
+                    .filter(|t| t.replies != 0)?;
+                let detail = row(day_cells(provider, totals), false)
+                    .tooltip_with(title_tools::below(caption(provider.label(), totals)));
+                Some(KeyedView::new(provider.label(), detail))
+            });
+            fields.push(KeyedView::new(
+                "providers",
+                StackPanel::new().spacing(1.0).keyed_children(
+                    std::iter::once(KeyedView::new("header", row(header, true))).chain(rows),
+                ),
+            ));
+        }
         StackPanel::new().spacing(8.0).keyed_children(fields)
     }
 }
@@ -186,6 +268,45 @@ impl Panel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn daily_rows_distinguish_missing_readings_from_free_or_estimated_usage() {
+        let partial = Totals {
+            replies: 3,
+            priced_replies: 1,
+            token_replies: 2,
+            total_tokens: 512,
+            ..Default::default()
+        };
+        assert_eq!(
+            day_cells(Provider::OpenRouter, partial),
+            [
+                "OpenRouter",
+                "3",
+                "512 · 1 missing",
+                "Charged $0.00 · 2 unpriced"
+            ]
+        );
+        let unpriced = Totals {
+            replies: 1,
+            ..Default::default()
+        };
+        assert_eq!(
+            day_cells(Provider::WebUI, unpriced),
+            ["Open WebUI", "1", "Unknown", "Unpriced"]
+        );
+        let estimate = Totals {
+            estimated_replies: 1,
+            estimated_usd_nanos: 1234,
+            token_replies: 1,
+            total_tokens: 22,
+            ..unpriced
+        };
+        assert_eq!(
+            day_cells(Provider::OpenAI, estimate),
+            ["OpenAI", "1", "22", "Estimated $0.000001234"]
+        );
+    }
 
     #[test]
     fn charts_distinguish_free_unpriced_and_empty_days_and_share_one_dollar_scale() {

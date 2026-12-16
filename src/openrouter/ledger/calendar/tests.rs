@@ -42,13 +42,22 @@ fn ranges_use_inclusive_calendar_days_across_dst_leap_days_and_new_year() {
 fn daily_rows_include_quiet_dates_and_skip_undated_history() {
     let today = date("2024-03-01");
     let ledger = Ledger::default();
-    let days = ledger.report_on(Period::LastMonth, today).daily;
-    assert_eq!(days.len(), 29);
-    for (i, (day, totals)) in days.into_iter().enumerate() {
+    let month = ledger.report_on(Period::LastMonth, today);
+    assert_eq!(month.daily.len(), 29);
+    for (i, &(day, totals)) in month.daily.iter().enumerate() {
         assert_eq!(day, date("2024-02-01") + Days::new(i as u64));
         assert_eq!(totals, Totals::default());
+        for provider in Provider::ALL {
+            assert_eq!(month.day_provider(day, provider), Some(Totals::default()));
+        }
     }
-    assert!(ledger.report_on(Period::SinceReset, today).daily.is_empty());
+    let lifetime = ledger.report_on(Period::SinceReset, today);
+    assert!(lifetime.daily.is_empty());
+    for provider in Provider::ALL {
+        assert_eq!(lifetime.day_provider(today, provider), None);
+        assert_eq!(month.day_provider(date("2024-01-31"), provider), None);
+        assert_eq!(month.day_provider(today, provider), None);
+    }
     assert_eq!(
         ledger.report_on(Period::ThisMonth, today).daily,
         [(today, Totals::default())]
@@ -98,6 +107,7 @@ fn migration_keeps_the_original_ledger_without_guessing_when_replies_arrived() -
     assert_eq!(month.totals.replies, 1);
     assert_eq!(month.daily[0].1, Totals::default());
     assert_eq!(month.daily[1], (today, month.totals));
+    assert_eq!(month.day_provider(today, provider), Some(month.totals));
     assert_eq!(new.totals().cost_usd_nanos, 165);
     assert!(snapshot.clear_at(&path).is_err());
     let empty = new.clear_at(&path)?;
@@ -138,12 +148,30 @@ fn midnight_reversal_merges_per_provider_and_keeps_later_days_out_of_today() -> 
     assert_eq!(month.totals.unpriced_replies(), 1);
     assert_eq!(month.provider(Provider::WebUI).unmetered_replies(), 1);
     assert_eq!(month.provider(openai), Totals::default());
+    assert_eq!(month.day_provider(next, openai), None);
+    assert_eq!(month.day_provider(first, router).unwrap().priced_replies, 2);
     let week = snapshot.report_on(Period::Last7Days, next);
     assert_eq!(week.totals.replies, 3);
     assert_eq!(week.totals.total_tokens, 20);
     assert_eq!(week.totals.estimated_usd_nanos, 70);
     assert_eq!(week.daily.len(), 7);
     assert_eq!(week.daily[5].1.unpriced_replies(), 1);
+    assert_eq!(
+        week.day_provider(date("2026-08-31"), Provider::WebUI),
+        Some(Totals::one(Provider::WebUI, None))
+    );
+    assert_eq!(
+        week.day_provider(next, router),
+        Some(Totals::one(router, Some(&actual)))
+    );
+    assert_eq!(
+        week.day_provider(next, openai),
+        Some(Totals::one(openai, Some(&estimate)))
+    );
+    assert_eq!(
+        week.day_provider(next, Provider::WebUI),
+        Some(Totals::default())
+    );
     let (day, last) = week.daily[6];
     assert_eq!(day, next);
     assert_eq!(last.priced_replies, 1);
@@ -159,6 +187,15 @@ fn midnight_reversal_merges_per_provider_and_keeps_later_days_out_of_today() -> 
                 .try_fold(Totals::default(), |s, (_, t)| s.add(*t))?,
             report.totals
         );
+        for provider in Provider::ALL {
+            let total = report
+                .daily
+                .iter()
+                .try_fold(Totals::default(), |sum, &(day, _)| {
+                    sum.add(report.day_provider(day, provider).unwrap())
+                })?;
+            assert_eq!(total, report.provider(provider));
+        }
     }
     assert_eq!(
         snapshot.report_on(Period::ThisMonth, first).totals.replies,
