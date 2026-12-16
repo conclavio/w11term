@@ -537,9 +537,14 @@ impl Results {
         self.entries.retain(|e| !scope.matches(e));
     }
 
-    fn selected(&self) -> Result<Vec<(usize, &str)>, String> {
+    fn selected(&self, eligible: impl Fn(&Entry) -> bool) -> Result<Vec<(usize, &str)>, String> {
         let mut selected = Vec::new();
-        for (index, entry) in self.entries.iter().enumerate().filter(|(_, e)| e.included) {
+        for (index, entry) in self
+            .entries
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.included && eligible(e))
+        {
             if entry.text.trim().is_empty() {
                 return Err(format!(
                     "Result {} is empty. Add text or uncheck it.",
@@ -570,8 +575,18 @@ impl Results {
     }
 
     pub(super) fn combined(&self, limit: usize) -> Result<String, String> {
+        Self::combine(&self.selected(|_| true)?, limit)
+    }
+
+    pub(super) fn additions(&self, limit: usize) -> Result<(Vec<usize>, String), String> {
+        let new = self.selected(Entry::can_append)?;
+        let text = Self::combine(&new, limit)?;
+        Ok((new.into_iter().map(|(index, _)| index).collect(), text))
+    }
+
+    fn combine(rows: &[(usize, &str)], limit: usize) -> Result<String, String> {
         let mut combined = String::new();
-        for (index, source) in self.selected()? {
+        for &(index, source) in rows {
             // A pasted edit may be arbitrarily large. Only CRLF normalization
             // can shrink it. Avoid allocating an escaped copy if it cannot fit.
             let bytes = context::input_bytes(source);
@@ -601,7 +616,7 @@ impl Results {
     }
 
     pub(super) fn excerpt(&self, limit: usize) -> Result<String, String> {
-        let mut pending = self.selected()?;
+        let mut pending = self.selected(|_| true)?;
         let mut remaining = limit - SEPARATOR.len() * (pending.len() - 1);
         let mut pieces = vec![String::new(); self.entries.len()];
         // Finish short entries first, returning their unused share to the

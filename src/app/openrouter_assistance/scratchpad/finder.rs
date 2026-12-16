@@ -15,6 +15,14 @@ fn editor_text(text: &str) -> Cow<'_, str> {
     }
 }
 
+// Recompute at click time. Only the draft hash and results revision are
+// captured by the button, never another copy of the selected text.
+pub(super) struct Addition {
+    pub(super) indices: Vec<usize>,
+    pub(super) text: String,
+    pub(super) target: [u8; 32],
+}
+
 #[derive(Default)]
 pub(super) struct Panel {
     pub(super) ticket: Arc<()>,
@@ -148,7 +156,7 @@ impl PageState {
         }
         let ticket = entry.ticket.clone();
         let more = panel.has_more();
-        self.stage_addition(ticket, quote, more);
+        self.stage_addition([ticket], quote, more);
     }
 
     pub(super) fn result_addition(&self) -> Result<(String, [u8; 32]), &'static str> {
@@ -181,11 +189,51 @@ impl PageState {
         if current == target
             && let Some(ticket) = pad.editing.clone()
         {
-            self.stage_addition(ticket, text, true);
+            self.stage_addition([ticket], text, true);
         }
     }
 
-    fn stage_addition(&mut self, ticket: Arc<()>, quote: String, keep_open: bool) {
+    pub(super) fn selected_addition(&self) -> Result<Addition, String> {
+        let pad = &self.scratchpad;
+        if pad.finder.is_some() || pad.comparison.is_some() || pad.removal().is_some() {
+            return Err("Finish the current scratchpad action first.".into());
+        }
+        let (indices, text) = pad.results.additions(self.input_limit.bytes())?;
+        let target = self
+            .addition_target(&text)?
+            .ok_or("Attach a result first.")?;
+        Ok(Addition {
+            indices,
+            text,
+            target,
+        })
+    }
+
+    pub(super) fn append_selected(&mut self, revision: Arc<()>, target: [u8; 32]) {
+        let pad = &self.scratchpad;
+        if !Arc::ptr_eq(&revision, &pad.revision) {
+            return;
+        }
+        let Ok(addition) = self.selected_addition() else {
+            return;
+        };
+        if addition.target != target {
+            return;
+        }
+        let tickets: Vec<_> = addition
+            .indices
+            .into_iter()
+            .map(|index| pad.results.entries[index].ticket.clone())
+            .collect();
+        self.stage_addition(tickets, addition.text, true);
+    }
+
+    fn stage_addition(
+        &mut self,
+        tickets: impl IntoIterator<Item = Arc<()>>,
+        quote: String,
+        keep_open: bool,
+    ) {
         if let Some(Attachment::Scratchpad { scratchpad }) = &mut self.attachment {
             // Append to the user's current draft. Never rebuild a previous
             // excerpt from the original result after it has been edited.
@@ -204,7 +252,9 @@ impl PageState {
             self.stage_excerpt(Attachment::Scratchpad { scratchpad: quote });
         }
         self.addresses = Default::default();
-        self.scratchpad.results.stage_match(&ticket);
+        for ticket in tickets {
+            self.scratchpad.results.stage_match(&ticket);
+        }
         if keep_open {
             self.scratchpad.invalidate_results();
         } else {

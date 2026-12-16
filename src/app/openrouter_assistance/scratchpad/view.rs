@@ -597,6 +597,55 @@ impl PageState {
                 "empty",
                 "Enter the original evidence before including scratchpad results.",
             ));
+        } else if matches!(self.attachment, Some(Attachment::Scratchpad { .. }))
+            && !self.edit_primary
+            && pad.finder.is_none()
+            && pad.removal().is_none()
+            && pad
+                .results
+                .entries
+                .iter()
+                .any(|e| e.included && e.can_append())
+        {
+            match self.selected_addition() {
+                Ok(addition) => {
+                    let revision = pad.revision.clone();
+                    let target = addition.target;
+                    let count = addition.indices.len();
+                    let skipped = pad.results.entries.iter().filter(|e| e.included).count() - count;
+                    let numbers = addition
+                        .indices
+                        .iter()
+                        .map(|i| (i + 1).to_string())
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let label = if count == 1 {
+                        "Add 1 result".into()
+                    } else {
+                        format!("Add {count} results")
+                    };
+                    let mut caption =
+                        format!("Append in full · {numbers} · {} bytes", addition.text.len());
+                    if skipped > 0 {
+                        caption.push_str(&format!(" · {skipped} already included"));
+                    }
+                    parts.push(KeyedView::new(
+                        "append-selected",
+                        Button::new()
+                            .automation_name("Add selected scratchpad results")
+                            .is_enabled(idle)
+                            .on_click(ctx.callback(move |_| {
+                                event(id, Edit::AppendSelected(revision.clone(), target))
+                            }))
+                            .content(label)
+                            .tooltip_with(title_tools::below(
+                                "Append the full text of the new selections and keep earlier edits",
+                            )),
+                    ));
+                    parts.push(line("staged", caption));
+                }
+                Err(reason) => parts.push(line("staged", reason)),
+            }
         } else {
             let hint = if matches!(self.attachment, Some(Attachment::Scratchpad { .. })) {
                 "Open a new result to add it in full, or use Find to add a match. Your attachment keeps its edits."

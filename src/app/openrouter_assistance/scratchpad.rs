@@ -141,6 +141,7 @@ pub enum Edit {
     CloseFind(Arc<()>),
     AttachMatch(Arc<()>, Arc<()>, Option<[u8; 32]>),
     AppendResult(Arc<()>, u64, [u8; 32]),
+    AppendSelected(Arc<()>, [u8; 32]),
     Compare(Arc<()>),
     SelectPair(Arc<()>, usize, bool),
     CloseComparison(Arc<()>),
@@ -640,6 +641,9 @@ impl PageState {
     }
 
     fn edit_scratchpad(&mut self, edit: Edit) {
+        if let Edit::AppendSelected(revision, target) = edit {
+            return self.append_selected(revision, target);
+        }
         if let Edit::AppendResult(revision, number, target) = edit {
             return self.append_result(revision, number, target);
         }

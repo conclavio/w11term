@@ -533,6 +533,27 @@ function Test-ParallelChecks {
     Invoke-ScratchpadPreset 'Select latest per check'
     foreach ($n in 1..3) { $null = Wait-CheckBox "Include scratchpad result $n" Off }
     foreach ($n in 4..6) { $null = Wait-CheckBox "Include scratchpad result $n" On }
+    Click $include
+    $null = Wait-Until 'only the latest readings are attached' {
+        (Read-AnalysisField 'Scratchpad results') -like '*memory-reading-after*core-reading-after*process-reading-after*'
+    }
+    Set-Field 'Scratchpad results' '[masked recent samples]'
+    foreach ($n in 1,3) {
+        (Wait-CheckBox "Include scratchpad result $n" Off).Toggle()
+        $null = Wait-CheckBox "Include scratchpad result $n" On
+    }
+    $append = 'Add selected scratchpad results'
+    Click $append
+    $null = Wait-Until 'append keeps masking and adds only the two newly checked readings in order' {
+        $text = Read-AnalysisField 'Scratchpad results'
+        $text.StartsWith('[masked recent samples]') -and $text -like '*memory-reading-before*process-reading-before*' -and
+            $text -notmatch 'core-reading|reading-after' -and !(Find-Element $append $button) -and
+            (Read-AnalysisField 'Ask a follow-up') -ceq 'Compare all three samples' -and !(Find-Element $send $button)
+    }
+    Click 'Remove scratchpad results'
+    $null = Wait-Until 'batch append leaves the local selection available for comparison' {
+        !(Find-Element 'Scratchpad results' $edit) -and (Find-Element $include $button)
+    }
     Invoke-ScratchpadPreset 'Select latest pairs'
     foreach ($n in 1..6) { $null = Wait-CheckBox "Include scratchpad result $n" On }
     if ([IO.File]::ReadAllText($trace) -cne $beforePairs -or (Find-Element 'Scratchpad results' $edit) -or

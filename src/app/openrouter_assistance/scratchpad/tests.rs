@@ -396,6 +396,80 @@ fn append_an_edited_result_without_rebuilding_the_masked_copy_or_reusing_approva
 }
 
 #[test]
+fn batch_append_keeps_masked_text_handles_stale_clicks_and_only_stages_new_checks() {
+    let mut p = page();
+    p.question = "Compare readings".into();
+    let old = capture(&mut p, SOURCE, "never reconstruct");
+    include(&mut p, false);
+    let first = capture(&mut p, SOURCE, "first secret");
+    let skipped = capture(&mut p, SOURCE, "unchecked");
+    let last = capture(&mut p, SOURCE, "last secret");
+    let append = |p: &PageState| {
+        Edit::AppendSelected(
+            p.scratchpad.revision.clone(),
+            p.selected_addition().unwrap().target,
+        )
+    };
+    let stale = append(&p);
+    p.edit_scratchpad(Edit::Select(skipped, false));
+    p.edit_scratchpad(stale);
+    assert!(!p.draft_text().contains("unchecked"));
+    let stale = append(&p);
+    p.edit_scratchpad(Edit::Expand(first.clone()));
+    type_text(&mut p, &first, "CPU\r\n[masked]");
+    p.edit_scratchpad(stale);
+    assert!(!p.draft_text().contains("CPU"));
+    p.edit_scratchpad(Edit::Expand(last.clone()));
+    type_text(&mut p, &last, "RAM");
+    p.edit_scratchpad(Edit::Select(old.clone(), false));
+    p.edit_scratchpad(Edit::Select(old, true));
+    let stale = append(&p);
+    *p.attachment.as_mut().unwrap().text_mut() = "edited\r\ndraft".into();
+    p.edit_scratchpad(stale);
+    assert_eq!(p.draft_text(), "edited\r\ndraft");
+    assert_eq!(p.selected_addition().unwrap().indices, [1, 3]);
+    p.edit_scratchpad(append(&p));
+    assert_eq!(p.draft_text(), "edited\rdraft\r\rCPU\r[masked]\r\rRAM");
+    assert_eq!(p.question, "Compare readings");
+    assert!(p.pending.is_none() && p.selected_addition().is_err());
+    p.scratchpad.finish_attachment(true);
+    assert_eq!(
+        p.scratchpad
+            .results
+            .entries
+            .iter()
+            .map(|e| e.included)
+            .collect::<Vec<_>>(),
+        [true, false, false, false]
+    );
+}
+
+#[test]
+fn batch_append_is_all_or_nothing_including_separators_and_multibyte_text() {
+    let mut p = page();
+    p.input_limit = InputLimit::CHOICES[0];
+    capture(&mut p, SOURCE, "old");
+    include(&mut p, false);
+    *p.attachment.as_mut().unwrap().text_mut() = "a".into();
+    let first = capture(&mut p, SOURCE, "first");
+    p.edit_scratchpad(Edit::Expand(first.clone()));
+    type_text(&mut p, &first, "雪");
+    let last = capture(&mut p, SOURCE, "last");
+    p.edit_scratchpad(Edit::Expand(last.clone()));
+    type_text(&mut p, &last, "  ");
+    assert!(p.selected_addition().is_err());
+    let n = p.input_limit.bytes() - "a\r\r雪\r\r".len();
+    type_text(&mut p, &last, &"b".repeat(n + 1));
+    assert!(p.selected_addition().is_err());
+    assert_eq!(p.draft_text(), "a");
+    type_text(&mut p, &last, &"b".repeat(n));
+    let target = p.selected_addition().unwrap().target;
+    p.edit_scratchpad(Edit::AppendSelected(p.scratchpad.revision.clone(), target));
+    assert_eq!(p.draft_text().len(), p.input_limit.bytes());
+    assert!(p.draft_text().starts_with("a\r\r雪\r\rb"));
+}
+
+#[test]
 fn full_results_cannot_expand_an_attached_match_or_overflow_the_selected_budget() {
     let mut p = page();
     let first = capture(&mut p, SOURCE, "needle\nprivate");
@@ -408,6 +482,7 @@ fn full_results_cannot_expand_an_attached_match_or_overflow_the_selected_budget(
         p.edit_scratchpad(Edit::Expand(first));
     }
     assert!(p.result_addition().is_err());
+    assert!(p.selected_addition().is_err());
     let next = capture(&mut p, SOURCE, "new");
     p.edit_scratchpad(Edit::Expand(next.clone()));
     p.input_limit = InputLimit::CHOICES[0];
