@@ -44,6 +44,14 @@ try {
     Run-Palette 'Find selected container in SSH Health'
     Assert-InventoryFilter 'Filter Docker containers' 'id:a1b2c3d4e5f6' 'containers' `
         'Logs for web' 'Logs for web-shadow'
+
+    Invoke-Button (Find-Element 'Close SSH Health' $button)
+    $null = Wait-Until 'container inventory closes' { !(Find-Element 'Close SSH Health' $button) }
+    Wait-Focus $remote
+    Select-NativeTerminalText 'palette-ssh' 'Backup.timer'
+    Run-Palette 'Find selected timer in SSH Health'
+    Assert-InventoryFilter 'Filter systemd timers' 'unit:Backup.timer' 'timers' `
+        'Inspect timer Backup.timer' 'Inspect timer old-Backup.timer'
 } finally {
     Close-FixtureApp $app
 }

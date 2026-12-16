@@ -2968,6 +2968,10 @@ For a Linux triage comparison bundle, use `open-diagnostic --window ID --kind tr
 
 #### List and inspect systemd timers
 
+Select a timer instance such as `backup.timer` on a single row of a Linux SSH terminal and choose **Find selected timer in SSH Health** in the command palette. The timer list opens with an editable `unit:backup.timer` filter. The name stays on the client. The lookup reads the inventory without inspecting or running the timer.
+
+Use `unit:` for an exact, case-sensitive timer name. Other words match the name, activated units or file state without regard to case. Combine them to narrow the list, for example `unit:backup.timer disabled`. Clear the filter to see all available timers.
+
 Use `w11term-cli ssh-health-timers --pane ID` to read the loaded schedule and installed timer files on a connected Linux pane. Add `--loaded-only` for just the schedule. The reply includes the pane, verified SSH `endpoint`, `connection_generation`, and `timers`. Each timer provides its `unit`, `listed_in_schedule`, `inspectable`, `unit_file_state`, `next`, `last`, and configured `activates` when reported by the manager. `installed_complete` is true for a complete installed listing, false if only the loaded list could be retrieved, and null when you requested just the loaded list.
 
 Run `w11term-cli ssh-health-timer --pane ID --timer UNIT` for the exact unit's runtime state, rules, settings, and configuration paths. The reply includes `calendar_rules` in selection order. Add `--calendar-rule NUMBER` for up to five upcoming matches of one rule, numbered from 1. The timer host evaluates the rule and the reply reports its `expression` and `occurrences` in `calendar_preview`. All timestamps use RFC 3339 with the Windows client's offset at each instant. A missing schedule timestamp is null.

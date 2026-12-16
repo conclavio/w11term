@@ -1625,7 +1625,7 @@ async fn native_selected_pid_filters_ssh_health_processes() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "finds a selected service and Docker ID in SSH Health without opening either target"]
+#[ignore = "filters SSH Health by a selected service, Docker ID or timer without opening a target"]
 async fn native_selected_service_and_container_filter_ssh_health_inventory() {
     let (Source::Ssh(ssh), remote, _, server) = fixture_server(false).await else {
         unreachable!()
@@ -1634,7 +1634,9 @@ async fn native_selected_service_and_container_filter_ssh_health_inventory() {
     let short = "a1b2c3d4e5f6";
     let selected = format!("{short}{}", "0".repeat(52));
     let sibling = format!("f{short}{}", "0".repeat(51));
-    let history = format!("unit worker@blue.service\r\ncontainer {short}\r\ninventory-ready\r\n");
+    let history = format!(
+        "unit worker@blue.service\r\ncontainer {short}\r\ntimer Backup.timer\r\ninventory-ready\r\n"
+    );
     let rows = [
         json!({"ID":selected,"Names":"web","Image":"nginx","State":"running","Status":"Up","Ports":""}),
         json!({"ID":sibling,"Names":"web-shadow","Image":"nginx","State":"running","Status":"Up","Ports":""}),
@@ -1661,6 +1663,15 @@ async fn native_selected_service_and_container_filter_ssh_health_inventory() {
                 "old-worker@blue.service enabled enabled\nend\n",
             ),
         ),
+        ("systemd-timers-mode", "ok"),
+        (
+            "systemd-timers-output",
+            r#"[{"unit":"old-Backup.timer","activates":"backup.service"}]"#,
+        ),
+        (
+            "systemd-timer-files-output",
+            "Backup.timer disabled disabled\n",
+        ),
         ("docker-mode", "ok"),
         ("docker-id", selected.as_str()),
         ("docker-trace", ""),
@@ -1684,10 +1695,16 @@ async fn native_selected_service_and_container_filter_ssh_health_inventory() {
         .collect();
     assert_eq!(
         exec.len(),
-        2,
-        "expected only two inventory reads: {channels}"
+        3,
+        "expected only three inventory reads: {channels}"
     );
-    assert_eq!(services, format!("services {}\n", exec[0]));
+    assert_eq!(
+        services,
+        format!(
+            "services {}\ntimers {}\ntimer-scope {} installed\n",
+            exec[0], exec[2], exec[2]
+        )
+    );
     assert_eq!(docker.lines().count(), 1, "{docker}");
     assert!(docker.starts_with(&format!(
         "{} LC_ALL=C docker container ls --all --no-trunc --format ",

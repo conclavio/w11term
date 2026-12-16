@@ -102,6 +102,39 @@ mod tests {
     }
 
     #[test]
+    fn selected_timer_skips_the_services_read_and_preserves_the_list_on_back() {
+        let mut browser = Browser::new(Kind::Systemd);
+        browser.filter_selection("worker".into());
+        browser.filter_timer_selection("unit:backup.timer".into());
+        assert!(matches!(
+            browser.next_request(),
+            Some(Request::Timers {
+                include_installed: true
+            })
+        ));
+        browser.timers = None;
+        assert_eq!(browser.query, "worker");
+        let (list, mut canceled) = start_request(&mut browser);
+        assert!(matches!(
+            browser.pending.as_ref().unwrap().request,
+            Request::Inventory(Kind::Systemd)
+        ));
+        browser.filter_timer_selection("unit:other.timer".into());
+        assert!(matches!(
+            canceled.try_recv(),
+            Err(oneshot::error::TryRecvError::Closed)
+        ));
+        let (timers, _receiver) = start_request(&mut browser);
+        assert!(browser.finish_request(&list, true).is_none());
+        assert!(browser.finish_request(&timers, true).is_some());
+        browser.timers = None;
+        assert!(matches!(
+            browser.next_request(),
+            Some(Request::Inventory(Kind::Systemd))
+        ));
+    }
+
+    #[test]
     fn inventory_refresh_survives_back_to_list_and_switching_logs() {
         let mut browser = Browser::new(Kind::Systemd);
         browser.set_rows(Vec::new());
@@ -1336,6 +1369,20 @@ impl Browser {
 
     pub(super) fn reset(&mut self) {
         *self = Self::new(self.kind);
+    }
+
+    pub(super) fn filter_timer_selection(&mut self, query: String) {
+        if self.section() != Some(Section::Services) || self.action_review.is_some() {
+            return;
+        }
+        // The timer picker owns the next reply. Retire an in-flight list
+        // request and let Back reload it without losing the service filter.
+        if self.pending.take().is_some() {
+            self.started = false;
+        }
+        let mut picker = timers::Picker::new();
+        picker.update(timers::Action::Filter(query), false);
+        self.timers = Some(picker);
     }
 
     pub(super) fn filter_selection(&mut self, query: String) {

@@ -36,6 +36,23 @@ impl<'a> Filter<'a> {
             Identity::ContainerId(id) => !id.is_empty() && row.target.id().starts_with(id),
         }) && row.matches_terms(&self.words)
     }
+
+    pub(super) fn matches_timer(&self, timer: &super::SystemdTimer) -> bool {
+        self.identities
+            .iter()
+            .all(|identity| matches!(identity, Identity::Unit(unit) if timer.name == *unit))
+            && self.words.iter().all(|word| {
+                timer.name.to_ascii_lowercase().contains(word)
+                    || timer
+                        .installed
+                        .as_ref()
+                        .is_some_and(|state| state.contains(word))
+                    || timer
+                        .activates
+                        .iter()
+                        .any(|item| item.name.to_ascii_lowercase().contains(word))
+            })
+    }
 }
 
 #[cfg(test)]
@@ -65,6 +82,32 @@ mod tests {
     fn container(name: &str, prefix: &str) -> Row {
         let id = ContainerId::parse(format!("{prefix:0<64}")).unwrap();
         row(name, InventoryTarget::Container(id))
+    }
+
+    #[test]
+    fn timer_identity_is_exact_and_can_be_combined_with_a_state() {
+        let timer = super::super::SystemdTimer {
+            name: "Backup@Blue.timer".into(),
+            listed_by_manager: false,
+            installed: Some("disabled".into()),
+            next: None,
+            last: None,
+            activates: Vec::new(),
+        };
+        for (query, matches) in [
+            ("backup", true),
+            ("unit:Backup@Blue.timer DISABLED", true),
+            ("unit:Backup@Blue.timer enabled", false),
+            ("unit:backup@Blue.timer", false),
+            ("unit:Blue.timer", false),
+            ("unit:", false),
+        ] {
+            assert_eq!(
+                Filter::new(Kind::Systemd, query).matches_timer(&timer),
+                matches,
+                "{query}"
+            );
+        }
     }
 
     #[test]

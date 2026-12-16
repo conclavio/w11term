@@ -286,22 +286,11 @@ impl Picker {
     }
 
     fn matches(&self) -> Vec<&SystemdTimer> {
-        let query = self.query.trim().to_ascii_lowercase();
+        let query = filter::Filter::new(Kind::Systemd, &self.query);
         self.rows
             .iter()
             .flatten()
-            .filter(|timer| {
-                query.is_empty()
-                    || timer.name.to_ascii_lowercase().contains(&query)
-                    || timer
-                        .installed
-                        .as_ref()
-                        .is_some_and(|state| state.contains(&query))
-                    || timer
-                        .activates
-                        .iter()
-                        .any(|item| item.name.to_ascii_lowercase().contains(&query))
-            })
+            .filter(|timer| query.matches_timer(timer))
             .collect()
     }
 
@@ -358,7 +347,10 @@ impl Picker {
                         visit.clone(),
                         Action::Filter(text),
                     ))
-                })),
+                }))
+                .tooltip_with(title_tools::below(
+                    "Combine words or use unit:backup.timer for an exact, case-sensitive timer name."
+                )),
         ));
         if loading {
             body.push(KeyedView::new(

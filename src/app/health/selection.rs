@@ -1,12 +1,13 @@
 //! The selected text only filters an inventory. It never becomes a remote command.
 use super::*;
 use clipboard_paste::Origin;
-use w11term::ssh::health::ServiceUnit;
+use w11term::ssh::health::{ServiceUnit, TimerUnit};
 
 #[derive(Clone, PartialEq, Eq)]
 pub enum Lookup {
     Pid(u32),
     Service(String),
+    Timer(String),
     Container(String),
 }
 
@@ -24,6 +25,8 @@ impl Lookup {
             Some(Self::Container(value.to_ascii_lowercase()))
         } else if value.ends_with(".service") && ServiceUnit::parse_instance(value).is_ok() {
             Some(Self::Service(value.into()))
+        } else if value.ends_with(".timer") && TimerUnit::parse_instance(value).is_ok() {
+            Some(Self::Timer(value.into()))
         } else {
             parse_pid(value).map(Self::Pid)
         }
@@ -33,6 +36,7 @@ impl Lookup {
         match self {
             Self::Pid(_) => "Find selected PID in SSH Health",
             Self::Service(_) => "Find selected service in SSH Health",
+            Self::Timer(_) => "Find selected timer in SSH Health",
             Self::Container(_) => "Find selected container in SSH Health",
         }
     }
@@ -41,6 +45,7 @@ impl Lookup {
         match self {
             Self::Pid(_) => "find_selected_pid",
             Self::Service(_) => "find_selected_service",
+            Self::Timer(_) => "find_selected_timer",
             Self::Container(_) => "find_selected_container",
         }
     }
@@ -48,7 +53,7 @@ impl Lookup {
     fn section(&self) -> Section {
         match self {
             Self::Pid(_) => Section::Processes,
-            Self::Service(_) => Section::Services,
+            Self::Service(_) | Self::Timer(_) => Section::Services,
             Self::Container(_) => Section::Containers,
         }
     }
@@ -56,7 +61,7 @@ impl Lookup {
     fn query(&self) -> String {
         match self {
             Self::Pid(pid) => pid.to_string(),
-            Self::Service(unit) => format!("unit:{unit}"),
+            Self::Service(unit) | Self::Timer(unit) => format!("unit:{unit}"),
             Self::Container(id) => format!("id:{id}"),
         }
     }
@@ -140,7 +145,11 @@ impl TerminalApp {
             return;
         }
         if let Some(browser) = &mut self.health.inventory {
-            browser.filter_selection(item.query());
+            if matches!(item, Lookup::Timer(_)) {
+                browser.filter_timer_selection(item.query());
+            } else {
+                browser.filter_selection(item.query());
+            }
         } else if let Some(browser) = &mut self.health.processes {
             browser.filter(item.query());
         }
@@ -170,10 +179,28 @@ mod tests {
     }
 
     #[test]
+    fn timer_lookup_requires_an_instance_and_keeps_the_name_local() {
+        let timer = Lookup::parse("\tBackup@Blue.timer ").unwrap();
+        assert!(timer.section() == Section::Services);
+        assert_eq!(timer.query(), "unit:Backup@Blue.timer");
+        assert_eq!(timer.label(), "Find selected timer in SSH Health");
+        assert_eq!(format!("{timer:?}"), "find_selected_timer");
+        assert_ne!(Some(timer), Lookup::parse("backup@blue.timer"));
+        assert!(Lookup::parse(&format!("{}.timer", "x".repeat(249))).is_some());
+        assert!(Lookup::parse(&format!("{}.timer", "x".repeat(250))).is_none());
+    }
+
+    #[test]
     fn rejects_arbitrary_output_and_ambiguous_inventory_names() {
         for value in [
             "sshd",
             "worker@.service",
+            "worker@.timer",
+            ".timer",
+            "two.timer one.timer",
+            "x.timer\n",
+            "bad;name.timer",
+            "/etc/task.timer",
             "a.service b.service",
             "bad;name.service",
             "x.service\n",
