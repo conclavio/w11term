@@ -122,7 +122,7 @@ impl Panel {
                                     .clone(),
                             ),
                     ));
-                    fields.push(line("price", billing::price(&turn.reply)));
+                    fields.push(KeyedView::new("usage", billing::usage_view(&turn.reply)));
                 }
                 button("Back to recent analyses", Change::List)
             }

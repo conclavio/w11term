@@ -23,7 +23,7 @@ fn event(id: TabId, action: Action) -> Message {
     message(super::Action::Opinion(id, action))
 }
 
-fn response_label(reply: &Reply) -> String {
+pub(super) fn response_label(reply: &Reply) -> String {
     reply.model.as_deref().map_or_else(
         || "Model response".into(),
         |model| format!("Response from {}", approval_text_preview(model, 96)),
@@ -309,9 +309,7 @@ impl Panel {
                             .text(heading)
                             .text_wrapping(TextWrapping::Wrap)
                             .font_weight(FontWeight::SEMI_BOLD),
-                        TextBlock::new()
-                            .text(billing::price(answer))
-                            .text_wrapping(TextWrapping::Wrap),
+                        billing::usage_view(answer),
                     )),
                     ScrollViewer::new().grid_row(1).content(
                         Border::new()

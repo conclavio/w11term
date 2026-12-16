@@ -85,6 +85,31 @@ try {
             (Find-Element ('Tokens 100 input ' + [char]0xb7 + ' 4 output ' + [char]0xb7 + ' 104 total'))
     }
     Assert-LimitedUsage 2 4100 14345000
+    Click 'Review continuation'
+    $null = Wait-Until 'a continuation requires its own approval' { Find-Element 'Send reviewed request' $button }
+    [IO.File]::WriteAllText((Join-Path $State 'approved-2'), '')
+    Click 'Send reviewed request'
+    $null = Wait-Until 'the next reply has its own model and cost' {
+        (Find-Element 'Response from fixture/continued') -and (Find-Element 'Charged $0.001')
+    }
+    Set-NativeExpansion 'Earlier replies' $true
+    $dot = ' ' + [char]0xb7 + ' '
+    $null = Wait-Until 'the earlier warning precedes the snippet and retains its own model and usage' {
+        $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+        $names = @($root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition) |
+            ForEach-Object { $_.Current.Name })
+        $start = [Array]::IndexOf($names, ('Reply 1' + $dot + 'Response from fixture/limited'))
+        $end = [Array]::IndexOf($names, 'Branch from reply 1')
+        if ($start -lt 0 -or $end -le $start) { return $false }
+        $reply = $names[$start..$end]
+        $warning = [Array]::IndexOf($reply, 'Reply limit reached. Commands in this answer may be incomplete.')
+        $warning -ge 0 -and [Array]::IndexOf($reply, "printf 'unfin") -gt $warning -and
+            $reply -ccontains ('Tokens 100 input' + $dot + '4 output' + $dot + '104 total') -and
+            $reply -ccontains 'Charged $0.002' -and $reply -ccontains 'Copy code block 1' -and
+            $reply -cnotcontains 'Run in scratchpad' -and $reply -cnotcontains 'Review command' -and
+            $reply -cnotcontains 'Look up printf manual'
+    }
+    Assert-LimitedUsage 3 4106 15345000
 } finally {
     Close-FixtureApp $app
 }

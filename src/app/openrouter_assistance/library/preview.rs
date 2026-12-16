@@ -213,6 +213,10 @@ pub(super) fn fields(
             )),
         ));
     }
+    fields.push(KeyedView::new(
+        "reply-heading",
+        history_heading(&turn.reply, position.index + 1),
+    ));
     let response = answer.get_or_init(|| read_only_answer(&turn.reply.text));
     fields.push(KeyedView::new(
         format!("answer-{}", position.index),
@@ -221,11 +225,5 @@ pub(super) fn fields(
             .background(Color::rgb(35, 37, 41))
             .content(response.clone()),
     ));
-    fields.push(line("price", billing::price(&turn.reply)));
-    if turn.reply.truncated {
-        fields.push(line(
-            "limit",
-            "The model reached its reply limit. This answer may be incomplete.",
-        ));
-    }
+    fields.push(KeyedView::new("usage", billing::usage_view(&turn.reply)));
 }

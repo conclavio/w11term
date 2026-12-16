@@ -24,6 +24,8 @@ The latest reply shows input and output tokens when available. If the provider o
 
 **Current conversation** sums the replies on the current branch. You can also check individual reply prices in Earlier replies, the second-opinion comparison, Recent analyses and Saved analyses. Choosing fewer replies changes the conversation subtotal. The device totals still include every recorded completion, including the unchosen second opinion. Resetting device totals leaves saved replies intact.
 
+When inspecting a reply in **Earlier replies**, **Recent analyses**, **Saved analyses** or a second opinion, the token counts and price come from that response. Changing the selected provider or model leaves them intact. A missing price stays unavailable. An answer cut off at its limit stays marked incomplete after you ask for a continuation.
+
 ## Local calendar periods
 
 **Model settings → Usage on this device** and [`w11term-cli analysis-usage --period`](../CONTROL.md#set-the-analysis-limit-and-check-costs) use the same daily totals. w11term assigns the local Windows date at completion, so a request that crosses midnight counts on the following day. Traveling or changing the Windows time zone leaves the dates of earlier replies intact. A provider’s billing period can use a different time zone.

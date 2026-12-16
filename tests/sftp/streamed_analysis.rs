@@ -16,7 +16,8 @@ fn native_limited_answer_keeps_the_draft_and_records_usage_once() {
     let root = dir.to_owned();
     let server = std::thread::spawn(move || {
         let mut expected_retry = None;
-        for index in 0..2 {
+        let partial = "Retry answered\n\n~~~bash\nprintf 'unfin";
+        for index in 0..3 {
             let deadline = std::time::Instant::now() + Duration::from_secs(120);
             let mut client = loop {
                 match listener.accept() {
@@ -40,13 +41,27 @@ fn native_limited_answer_keeps_the_draft_and_records_usage_once() {
             assert_eq!(request["stream"], true);
             assert!(request.get("max_completion_tokens").is_none());
             let messages = request["messages"].as_array().unwrap();
-            assert_eq!(messages.len(), 3);
+            assert_eq!(messages.len(), if index == 2 { 5 } else { 3 });
             assert_eq!(messages[1]["content"], "load average 2.0");
             assert_eq!(messages[2]["content"], "What should I check?");
-            let (answer, usage) = if let Some(expected) = &expected_retry {
+            let (answer, usage) = if index == 2 {
+                assert_eq!(request["max_tokens"], 8192);
+                assert_eq!(messages[3]["role"], "assistant");
+                assert_eq!(messages[3]["content"], partial);
+                assert!(
+                    messages[4]["content"]
+                        .as_str()
+                        .unwrap()
+                        .starts_with("Continue where")
+                );
+                (
+                    json!({"model":"fixture/continued","choices":[{"delta":{"content":"Finished the check"},"finish_reason":"stop"}]}),
+                    json!({"prompt_tokens":100,"completion_tokens":6,"total_tokens":106,"cost":0.001}),
+                )
+            } else if let Some(expected) = &expected_retry {
                 assert_eq!(&request, expected);
                 (
-                    json!({"choices":[{"delta":{"content":"Retry answered"},"finish_reason":"stop"}]}),
+                    json!({"model":"fixture/limited","choices":[{"delta":{"content":partial},"finish_reason":"length"}]}),
                     json!({"prompt_tokens":100,"completion_tokens":4,"total_tokens":104,"cost":0.002}),
                 )
             } else {

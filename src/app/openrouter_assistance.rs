@@ -436,6 +436,27 @@ struct Formatted {
     commands: Vec<Arc<str>>,
 }
 
+fn history_heading(reply: &Reply, number: usize) -> View {
+    StackPanel::new().spacing(4.0).children((
+        TextBlock::new()
+            .text(format!(
+                "Reply {number} · {}",
+                opinion::response_label(reply)
+            ))
+            .font_weight(FontWeight::SEMI_BOLD)
+            .text_wrapping(TextWrapping::Wrap),
+        if reply.truncated {
+            TextBlock::new()
+                .text("Reply limit reached. Commands in this answer may be incomplete.")
+                .text_wrapping(TextWrapping::Wrap)
+                .foreground(Color::rgb(245, 196, 115))
+                .into()
+        } else {
+            View::empty()
+        },
+    ))
+}
+
 impl Turn {
     fn parts(&self) -> (&str, Option<&Attachment>, &str) {
         (&self.question, self.attachment.as_ref(), &self.reply.text)
@@ -3158,10 +3179,9 @@ impl PageState {
                                         Section::Attachment(i),
                                         ctx,
                                     )),
+                                    history_heading(&turn.reply, keep),
                                     turn.answer(id, ctx, ssh, checks),
-                                    TextBlock::new()
-                                        .text(billing::price(&turn.reply))
-                                        .text_wrapping(TextWrapping::Wrap),
+                                    billing::usage_view(&turn.reply),
                                     Button::new()
                                         .style(ButtonStyle::Subtle)
                                         .is_enabled(idle)
@@ -3211,6 +3231,12 @@ impl PageState {
                 "reply-model",
                 self.reply_heading(id, ctx, reply, idle),
             ));
+            if reply.truncated {
+                fields.push(line(
+                    "truncated",
+                    "The model reached its reply limit. Commands may be incomplete. Review a continuation or ask your own follow-up.",
+                ));
+            }
             let response = turn.answer(id, ctx, ssh, checks);
             fields.push(KeyedView::new(
                 "reply",
@@ -3220,16 +3246,7 @@ impl PageState {
                     .background(Color::rgb(35, 37, 41))
                     .content(response),
             ));
-            if reply.truncated {
-                fields.push(line(
-                    "truncated",
-                    "The model reached its reply limit. Commands may be incomplete. Review a continuation or ask your own follow-up.",
-                ));
-            }
-            if let Some(label) = reply.usage.as_ref().and_then(billing::tokens) {
-                fields.push(line("usage", label));
-            }
-            fields.push(line("price", billing::price(reply)));
+            fields.push(KeyedView::new("usage", billing::usage_view(reply)));
             if let Some(total) = billing::conversation(&self.turns) {
                 fields.push(line("path-cost", total));
             }

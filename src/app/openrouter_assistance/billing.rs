@@ -22,6 +22,23 @@ pub(super) fn price(reply: &Reply) -> String {
     price_for_usage(reply.usage.as_ref())
 }
 
+/// Revisiting a reply uses its original counts and charge, including when
+/// the active model has since changed. No counters are updated here.
+pub(super) fn usage_view(reply: &Reply) -> View {
+    let counts = reply.usage.as_ref().and_then(tokens);
+    StackPanel::new().spacing(3.0).children((
+        counts.map_or_else(View::empty, |text| {
+            TextBlock::new()
+                .text(text)
+                .text_wrapping(TextWrapping::Wrap)
+                .into()
+        }),
+        TextBlock::new()
+            .text(price(reply))
+            .text_wrapping(TextWrapping::Wrap),
+    ))
+}
+
 fn price_for_usage(usage: Option<&openrouter::Usage>) -> String {
     let Some((provider, amount)) = usage.and_then(|u| u.provider.zip(u.cost_usd_nanos)) else {
         return "Cost unavailable".into();
