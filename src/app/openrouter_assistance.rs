@@ -38,6 +38,7 @@ mod provider;
 mod recent;
 mod redaction;
 mod source;
+mod startup;
 mod suggestion;
 mod terminal_output;
 pub(crate) use suggestion::ExampleReview;
@@ -155,6 +156,7 @@ pub enum Action {
     Model(TabId, String),
     WebModel(TabId, openrouter::webui::Server, String),
     Direct(TabId, direct::Action),
+    Startup(TabId, startup::Edit),
     ShowTerminalOutput(TabId, u64),
     TerminalOutput(TabId, Arc<()>, terminal_output::Edit),
     UseRouter(TabId),
@@ -182,12 +184,14 @@ pub enum Action {
 }
 
 pub enum Outcome {
+    Startup(startup::Saved),
     Direct(direct::Outcome),
     TerminalOutput(terminal_output::Change),
     Inserted(suggestion::Target, bool),
     WebUi(webui::Change),
     Library(library::Change),
     Prepared {
+        startup: Option<Box<startup::Loaded>>,
         preferences: Option<Result<Preferences, String>>,
         saved_key: Option<Result<bool, String>>,
         evidence: Result<String, &'static str>,
@@ -542,6 +546,8 @@ pub(super) struct PageState {
     source_tab: Option<TabId>,
     prefs: Preferences,
     web_model: Option<Box<provider::WebModel>>,
+    default_provider: Arc<Option<openrouter::webui::Startup>>,
+    needs_provider: bool,
     direct: direct::State,
     terminal_output: Option<Box<terminal_output::Panel>>,
     model_picker: Option<ModelPicker>,
@@ -1219,11 +1225,12 @@ impl TerminalApp {
         } else if capture {
             "Preparing visible terminal text…"
         } else {
-            "Loading local OpenRouter settings…"
+            "Loading analysis settings…"
         };
         let (ticket, _) = page.begin(status, false);
         run(ctx, id, ticket, move |_| {
             Ok(Outcome::Prepared {
+                startup: load_settings.then(|| Box::new(startup::load())),
                 preferences: load_settings
                     .then(|| Preferences::load().map_err(|error| format!("{error:#}"))),
                 saved_key: load_settings
@@ -1631,6 +1638,7 @@ impl TerminalApp {
             | Action::Library(id, _)
             | Action::WebUi(id, _)
             | Action::Direct(id, _)
+            | Action::Startup(id, _)
             | Action::ShowTerminalOutput(id, _)
             | Action::TerminalOutput(id, ..)
             | Action::Question(id, ..)
@@ -1680,6 +1688,7 @@ impl TerminalApp {
                 | Action::Library(..)
                 | Action::WebUi(..)
                 | Action::Direct(..)
+                | Action::Startup(..)
                 | Action::ShowTerminalOutput(..)
                 | Action::TerminalOutput(..)
                 | Action::CopyCode(..)
@@ -1736,7 +1745,8 @@ impl TerminalApp {
             _ if page.recent_panel.is_some() => (),
             _ if page.suggestion.is_some() => (),
             Action::Catalog(_, owner, server, change)
-                if page.server() == server.as_ref()
+                if !page.needs_provider
+                    && page.server() == server.as_ref()
                     && !page.direct.editing()
                     && page.web_model.as_ref().is_none_or(|active| active.current)
                     && page.pending.is_none()
@@ -1767,7 +1777,8 @@ impl TerminalApp {
                 }
             }
             Action::Opinion(_, action)
-                if page.pending.is_none()
+                if !page.needs_provider
+                    && page.pending.is_none()
                     && page.picker.is_none()
                     && page.web.is_none()
                     && matches!(page.library, library::Panel::Closed) =>
@@ -1800,6 +1811,8 @@ impl TerminalApp {
             }
             _ if !matches!(page.library, library::Panel::Closed) => (),
             Action::Direct(_, action) => page.direct_action(id, action, ctx),
+            Action::Startup(_, edit) => page.update_startup(id, edit, ctx),
+            _ if page.needs_provider && !matches!(action, Action::UseRouter(_)) => (),
             Action::Expand(_, sequence, section, open) if sequence == page.sequence => {
                 if open {
                     page.expanded.insert(section);
@@ -2123,6 +2136,7 @@ impl PageState {
         }
         self.status = None;
         match result {
+            Ok(Outcome::Startup(saved)) => self.finish_startup(saved),
             Ok(Outcome::Inserted(target, prepare)) => {
                 self.reviewed_prompt = Some(target.prompt);
                 self.prepare_result = prepare && self.can_attach();
@@ -2132,11 +2146,11 @@ impl PageState {
             Ok(Outcome::Direct(change)) => self.direct_outcome(change),
             Ok(Outcome::TerminalOutput(change)) => self.finish_terminal_output(change),
             Ok(Outcome::Prepared {
+                startup,
                 preferences,
                 saved_key,
                 evidence,
             }) => {
-                self.loaded = true;
                 self.set_evidence(evidence);
                 if let Some(preferences) = preferences {
                     match preferences {
@@ -2153,6 +2167,12 @@ impl PageState {
                         Err(error) => self.status = Some(error),
                     }
                 }
+                if !self.loaded
+                    && let Some(startup) = startup
+                {
+                    self.initialize_provider(*startup);
+                }
+                self.loaded = true;
             }
             Ok(Outcome::Key(saved)) => {
                 self.saved_key = saved;
@@ -2240,7 +2260,7 @@ impl PageState {
             self.key = Zeroizing::default();
             self.direct = direct::State::default();
         }
-        self.show_settings = visible;
+        self.show_settings = visible || self.needs_provider;
     }
 
     fn apply(&mut self, id: TabId, action: Action, ctx: &ComponentContext<TerminalApp>) {
@@ -2269,9 +2289,12 @@ impl PageState {
                 });
             }
             Action::UseRouter(_)
-                if self.web_model.is_some() && self.show_settings && !self.direct.editing() =>
+                if (self.web_model.is_some() || self.needs_provider)
+                    && self.show_settings
+                    && !self.direct.editing() =>
             {
                 self.web_model = None;
+                self.needs_provider = false;
                 self.review = None;
                 self.status = None;
             }
@@ -3399,6 +3422,9 @@ impl PageState {
         if !matches!(self.library, library::Panel::Closed) {
             return self.library_view(id, ctx);
         }
+        if self.needs_provider {
+            return self.choose_provider_view(id, ctx);
+        }
         let idle = self.pending.is_none() && self.loaded;
         let button = panel_button(id, ctx);
         if let Some(preview) = self.pending.as_ref().and_then(|p| p.preview.as_deref()) {
@@ -3475,6 +3501,9 @@ impl PageState {
             fields.push(library::handoff(&chat.link, id, ctx));
         }
         self.settings_fields(id, ctx, idle, &mut fields);
+        if self.show_settings && self.loaded && !self.direct.editing() {
+            fields.push(self.startup_control(id, ctx, idle));
+        }
         fields.push(line("purpose", task.purpose()));
         self.answer_fields(
             id,

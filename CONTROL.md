@@ -4698,7 +4698,9 @@ Exit `2` means at least one verified pair exceeded a limit. Otherwise, exit `1` 
 
 ### Review terminal text with OpenRouter
 
-OpenRouter is the default for a new analysis tab. You can also [use OpenAI directly](#use-openai-directly) or [choose an Open WebUI model](#ask-an-open-webui-model) without an OpenRouter key. Check the destination before sending any reviewed material.
+OpenRouter is the initial default for a new analysis tab. You can also [use OpenAI directly](#use-openai-directly) or [choose an Open WebUI model](#ask-an-open-webui-model) without an OpenRouter key. Check the destination before sending any reviewed material.
+
+Switching providers changes only the current tab. To remember your choice, select **Model settings → Make default for new analyses**. New tabs use the saved provider and its preferred model, if set. The setting in `analysis-provider.json` records the provider and a connection revision, with no URL or API key. If you replace or forget that connection, you must choose a provider again before reviewing or sending a request. Choose **Use OpenRouter** and make it the default to switch back permanently.
 
 Open **Settings → OpenRouter assistance** to save an API key protected by Windows and enter a model ID. **Refresh model catalog** fetches the public model list and offers up to 512 distinct text models. Filter the downloaded list locally by name or ID using the command palette’s fuzzy search syntax. For example, `^provider/ !small` excludes small variants. Filtering leaves the chosen model and current review unchanged until you select a different model. The picker keeps the configured model when it appears in the catalog, and you can enter any valid model ID in **Model ID**. **Save OpenRouter settings** remembers the model and routing preference. Zero Data Retention routing is required by default, and each request asks OpenRouter to exclude providers that collect data. [OpenRouter routing and data collection](https://openrouter.ai/docs/guides/routing/provider-selection) · [Zero Data Retention](https://openrouter.ai/docs/guides/features/zdr)
 

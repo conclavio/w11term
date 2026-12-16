@@ -11,15 +11,31 @@ pub(super) struct WebModel {
     pub picker: Option<ModelPicker>,
 }
 
+impl From<openrouter::webui::Profile> for WebModel {
+    fn from(profile: openrouter::webui::Profile) -> Self {
+        Self {
+            server: profile.server,
+            model: profile.preferred.clone().unwrap_or_default(),
+            preferred: profile.preferred,
+            current: true,
+            picker: None,
+        }
+    }
+}
+
 /// Recent analyses are only kept in this tab. Preserve the request target,
 /// never a credential, approval, or cached picker.
 pub(super) enum Destination {
+    Unresolved,
     Router(Preferences),
     Web(Box<WebModel>),
 }
 
 impl Destination {
     pub(super) fn capture(page: &PageState) -> Self {
+        if page.needs_provider {
+            return Self::Unresolved;
+        }
         match &page.web_model {
             Some(active) => Self::Web(Box::new(WebModel {
                 server: active.server.clone(),
@@ -34,6 +50,7 @@ impl Destination {
 
     pub(super) fn provider(&self) -> &'static str {
         match self {
+            Self::Unresolved => "Choose provider",
             Self::Router(_) => "OpenRouter",
             Self::Web(active) => active.server.provider(),
         }
@@ -42,7 +59,7 @@ impl Destination {
     pub(super) fn web_mut(&mut self) -> Option<&mut WebModel> {
         match self {
             Self::Web(active) => Some(active),
-            Self::Router(_) => None,
+            Self::Unresolved | Self::Router(_) => None,
         }
     }
 
@@ -50,7 +67,9 @@ impl Destination {
         page.review = None;
         page.direct = Default::default();
         page.key = Zeroizing::default();
+        page.needs_provider = matches!(self, Self::Unresolved);
         match self {
+            Self::Unresolved => page.web_model = None,
             Self::Router(prefs) => {
                 page.web_model = None;
                 page.prefs.model = prefs.model;
@@ -72,19 +91,13 @@ impl Destination {
 
 impl PageState {
     pub(super) fn use_server(&mut self, profile: openrouter::webui::Profile) {
-        let openrouter::webui::Profile { server, preferred } = profile;
+        self.needs_provider = false;
         if self
             .web_model
             .as_ref()
-            .is_none_or(|active| active.server != server)
+            .is_none_or(|active| active.server != profile.server)
         {
-            self.web_model = Some(Box::new(WebModel {
-                server,
-                model: preferred.clone().unwrap_or_default(),
-                preferred,
-                current: true,
-                picker: None,
-            }));
+            self.web_model = Some(Box::new(profile.into()));
         }
         self.review = None;
         self.key = Zeroizing::default();
@@ -156,7 +169,8 @@ impl PageState {
     }
 
     pub(super) fn can_submit(&self) -> bool {
-        !self.direct.editing()
+        !self.needs_provider
+            && !self.direct.editing()
             && self
                 .web_model
                 .as_ref()

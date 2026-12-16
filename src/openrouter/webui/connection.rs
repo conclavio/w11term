@@ -9,6 +9,9 @@ use std::{
 use url::Url;
 use zeroize::Zeroizing;
 
+mod startup;
+pub use startup::Startup;
+
 struct Store {
     filename: &'static str,
     magic: &'static [u8],

@@ -17,6 +17,8 @@ mod log_change_analysis;
 mod open_terminal_output;
 #[path = "openai_model.rs"]
 mod openai_model;
+#[path = "openai_startup.rs"]
+mod openai_startup;
 #[path = "process_memory_analysis.rs"]
 mod process_memory_analysis;
 #[path = "sftp_log_analysis.rs"]

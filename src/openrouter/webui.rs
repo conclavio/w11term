@@ -11,8 +11,8 @@ mod upload;
 use anyhow::{Context, Result, bail, ensure};
 pub use completions::valid_model;
 pub use connection::{
-    Profile, Server, configured, forget, forget_openai, openai_profile, profile, save, save_openai,
-    set_preference,
+    Profile, Server, Startup, configured, forget, forget_openai, openai_profile, profile, save,
+    save_openai, set_preference,
 };
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
