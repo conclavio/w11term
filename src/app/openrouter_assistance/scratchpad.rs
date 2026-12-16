@@ -102,6 +102,7 @@ pub struct Completed {
 
 pub enum Edit {
     CollectHealth(Source, u64, usize, Arc<()>),
+    MeasureHealth(Arc<()>, u64, Arc<()>),
     HealthReady(Arc<()>, Result<reading::Reading, String>),
     StopHealth(Arc<()>),
     History(history::Action),
@@ -476,6 +477,15 @@ impl TerminalApp {
             self.set_diagnostics_drawer(None);
             return;
         }
+        if let Edit::MeasureHealth(ticket, number, revision) = edit {
+            if let Some(expected) = page.scratchpad.origin
+                && source == Some(expected)
+                && page.can_measure_health(&ticket, number, &revision)
+            {
+                self.collect_health_reading(id, expected, true, ctx);
+            }
+            return;
+        }
         if let Edit::CollectHealth(expected, sequence, turns, revision) = edit {
             if source == Some(expected)
                 && sequence == page.sequence
@@ -483,7 +493,7 @@ impl TerminalApp {
                 && Arc::ptr_eq(&revision, &page.scratchpad.revision)
                 && !page.redaction_pending()
             {
-                self.collect_health_reading(id, expected, ctx);
+                self.collect_health_reading(id, expected, false, ctx);
             }
             return;
         }

@@ -112,6 +112,8 @@ async fn exercise(scenario: Scenario) {
         };
         fs::write(peer.join("health-sample"), sample("100.5", 100, 400, 20)).unwrap();
         fs::write(peer.join("health-next"), sample("105.5", 200, 500, 21)).unwrap();
+        fs::write(peer.join("health-start"), sample("118.5", 300, 600, 22)).unwrap();
+        fs::write(peer.join("health-end"), sample("123.5", 330, 690, 25)).unwrap();
     }
     if parallel {
         fs::write(peer.join("scratchpad-parallel"), []).unwrap();
@@ -137,15 +139,16 @@ async fn exercise(scenario: Scenario) {
     );
     assert_eq!(transports.load(Ordering::Relaxed), 1);
     if health {
-        // Interactive session, triage and exactly two explicit Health samples.
-        assert_eq!(channels.load(Ordering::Relaxed), 4);
+        // Interactive session, triage, two manual snapshots, one canceled
+        // measurement and one completed pair. No sixth probe after Stop.
+        assert_eq!(channels.load(Ordering::Relaxed), 7);
         let trace = fs::read_to_string(peer.join("health-trace")).unwrap();
         // Channel-close events for all session channels share this trace.
         let requests: Vec<_> = trace
             .lines()
             .filter(|line| !line.starts_with("close "))
             .collect();
-        assert_eq!(requests.len(), 2, "{trace}");
+        assert_eq!(requests.len(), 5, "{trace}");
         assert!(
             requests.iter().all(|line| line.starts_with("probe ")),
             "{trace}"

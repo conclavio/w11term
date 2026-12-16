@@ -225,6 +225,36 @@ function Test-HealthScratchpad {
     $null = Wait-Until 'editing retires the automatic interval excerpt' {
         !(Find-Element 'Include interval summaries only' $button)
     }
+    $probes = Join-Path $peer 'health-trace'
+    $sampleFile = Join-Path $peer 'health-sample'
+    [IO.File]::Copy((Join-Path $peer 'health-start'), $sampleFile, $true)
+    Click 'Measure 5 s'
+    $null = Wait-Until 'the timed check starts a fresh probe' {
+        @(Get-Content -LiteralPath $probes | Where-Object { $_ -match '^probe ' }).Count -eq 3
+    }
+    Click 'Stop collecting'
+    $null = Wait-Until 'stopping preserves both previous results' {
+        (Find-Element '2 results') -and (Find-Element 'Measure 5 s' $button).Current.IsEnabled
+    }
+    # Supply the second fixture only after the first probe has read its bytes.
+    [IO.File]::WriteAllText((Join-Path $peer 'health-mode'), 'hold')
+    Click 'Measure 5 s'
+    $null = Wait-Until 'the new baseline is held' { Test-Path (Join-Path $peer 'health-ready') }
+    [IO.File]::Copy((Join-Path $peer 'health-end'), $sampleFile, $true)
+    [IO.File]::WriteAllText((Join-Path $peer 'health-mode'), 'sample')
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    [IO.File]::WriteAllText((Join-Path $peer 'health-release'), '')
+    $null = Wait-Until 'one timed measurement adds a single result' { Find-Element '3 results' }
+    if ($timer.Elapsed.TotalSeconds -lt 4.9) { throw 'Timed reading did not wait for its second probe' }
+    Click 'Edit scratchpad result 3'
+    $timed = Read-AnalysisField 'Scratchpad result 3'
+    if (!$timed.Contains('CPU busy 25%') -or !$timed.Contains('Swap out 6.000 pages/s') -or
+        !$timed.Contains('Major page faults 0.600 faults/s')) {
+        throw 'Timed result did not use its own fresh baseline'
+    }
+    Click 'Remove scratchpad result 3'
+    $null = Wait-Until 'the timed copy is removed' { Find-Element '2 results' }
+    $null = Wait-CheckBox 'Include scratchpad result 2' On
     Click $include
     $null = Wait-Until 'only the edited snapshot is staged and the question is preserved' {
         $text = Read-AnalysisField 'Scratchpad results'

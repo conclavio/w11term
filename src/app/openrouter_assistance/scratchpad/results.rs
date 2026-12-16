@@ -261,6 +261,10 @@ impl Entry {
         self.original.is_some()
     }
 
+    pub(super) fn is_health(&self) -> bool {
+        self.source == Origin::Health
+    }
+
     pub(super) fn check_key(&self) -> Option<CheckKey> {
         match self.source {
             Origin::Health => Some(CheckKey::Health),
@@ -375,14 +379,18 @@ impl Results {
         &mut self,
         entry: &mut Entry,
         counters: Option<Box<ActivityCounters>>,
+        timed_start: Option<Box<ActivityCounters>>,
     ) -> bool {
         // Consume the previous baseline even if the latest pair is incomparable.
         // A removed or edited result must never resurface on a later capture.
-        let before = self
+        let previous = self
             .entries
             .iter_mut()
             .rev()
             .find_map(|e| e.health_counters.take());
+        // A timed check always has its own fresh baseline. Retire the
+        // preceding manual reading even when the timed pair is incomparable.
+        let before = timed_start.or(previous);
         entry.health_counters = counters;
         let Some(interval) = entry
             .health_counters

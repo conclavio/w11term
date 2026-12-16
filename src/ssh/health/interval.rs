@@ -1,12 +1,14 @@
 //! Minimal numeric baseline for a pair of user-requested readings. A scratchpad
 //! should never have to retain the full snapshot or an identifiable boot ID.
-use super::{CpuTicks, Snapshot, comparable_interval, memory_activity};
+use super::{CpuTicks, ProcessScope, Snapshot, Target, comparable_interval, memory_activity};
+use anyhow::{Context, Result, bail};
 use std::{
     collections::BTreeMap,
     hash::{BuildHasher, RandomState},
     sync::LazyLock,
     time::Duration,
 };
+use tokio::sync::oneshot;
 
 pub struct ActivityCounters {
     boot_tag: u64,
@@ -23,6 +25,33 @@ pub struct ActivityInterval {
     pub busiest: Option<(u32, u8)>,
     pub memory: memory_activity::Rates,
     pub oom_kills: Option<u64>,
+}
+
+impl Target {
+    /// Release the shared Health queue between the two independent probes.
+    /// Cancellation covers both reads and the local timer. Never follow a
+    /// new transport for the second measurement.
+    pub fn measure_activity_blocking(
+        self,
+        mut cancel: oneshot::Receiver<()>,
+    ) -> Result<(Snapshot, ActivityCounters)> {
+        super::super::NETWORK.block_on(async {
+            let mut lease = self.lease.clone();
+            tokio::select! {
+                biased;
+                _ = &mut cancel => bail!("SSH Health was canceled"),
+                _ = lease.changed() => bail!("The selected SSH connection closed or changed"),
+                measured = async {
+                    let before = self.sample(ProcessScope::None).await?
+                        .into_activity_counters()
+                        .context("This host did not report a Linux boot ID. Collect a single snapshot instead.")?;
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    let last = self.sample(ProcessScope::None).await?;
+                    Ok((last, before))
+                } => measured,
+            }
+        })
+    }
 }
 
 impl Snapshot {

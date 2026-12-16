@@ -10,6 +10,7 @@ use w11term::ssh::health::{
 pub(super) struct Request {
     pub(super) ticket: Arc<()>,
     pub(super) source: Source,
+    pub(super) timed: bool,
     revision: Arc<()>,
     // Dropping the tab or stopping the request cancels the SSH read.
     _cancel: oneshot::Sender<()>,
@@ -18,6 +19,7 @@ pub(super) struct Request {
 pub struct Reading {
     text: String,
     timing: String,
+    start: Option<Box<ActivityCounters>>,
     counters: Option<Box<ActivityCounters>>,
 }
 
@@ -93,6 +95,7 @@ impl TerminalApp {
         &mut self,
         id: TabId,
         source: Source,
+        timed: bool,
         ctx: &ComponentContext<Self>,
     ) {
         let target = self.check_pane(source).and_then(|(_, _, live)| {
@@ -107,7 +110,7 @@ impl TerminalApp {
             Ok(target) => target,
             Err(error) => return page.scratchpad.fail(error),
         };
-        let Some((ticket, cancel)) = page.begin_health_reading(source) else {
+        let Some((ticket, cancel)) = page.begin_health_reading(source, timed) else {
             return;
         };
         let rejected = event(
@@ -117,23 +120,31 @@ impl TerminalApp {
         ctx.spawn_background_with_rejection(
             move |_| {
                 let start = Instant::now();
-                let result = target
-                    .sample_blocking(ProcessScope::None, cancel)
-                    .map(|snapshot| Reading {
-                        timing: format!(
-                            "Collected {} · Elapsed {}",
-                            chrono::Local::now().format("%Y-%m-%d %H:%M:%S %:z"),
-                            command_history::elapsed_label(start.elapsed().as_millis() as u64)
-                        ),
-                        text: evidence(
-                            snapshot.load,
-                            snapshot.cores.len(),
-                            &snapshot.memory,
-                            &snapshot.pressure,
-                        ),
-                        counters: snapshot.into_activity_counters().map(Box::new),
-                    })
-                    .map_err(|e| format!("Could not collect SSH Health · {e:#}"));
+                let result = if timed {
+                    target
+                        .measure_activity_blocking(cancel)
+                        .map(|(after, before)| (after, Some(Box::new(before))))
+                } else {
+                    target
+                        .sample_blocking(ProcessScope::None, cancel)
+                        .map(|after| (after, None))
+                }
+                .map(|(snapshot, first)| Reading {
+                    start: first,
+                    timing: format!(
+                        "Collected {} · Elapsed {}",
+                        chrono::Local::now().format("%Y-%m-%d %H:%M:%S %:z"),
+                        command_history::elapsed_label(start.elapsed().as_millis() as u64)
+                    ),
+                    text: evidence(
+                        snapshot.load,
+                        snapshot.cores.len(),
+                        &snapshot.memory,
+                        &snapshot.pressure,
+                    ),
+                    counters: snapshot.into_activity_counters().map(Box::new),
+                })
+                .map_err(|e| format!("Could not collect SSH Health · {e:#}"));
                 event(id, Edit::HealthReady(ticket, result))
             },
             rejected,
@@ -166,7 +177,35 @@ impl TerminalApp {
 }
 
 impl PageState {
-    fn begin_health_reading(&mut self, source: Source) -> Option<(Arc<()>, oneshot::Receiver<()>)> {
+    pub(super) fn can_measure_health(
+        &self,
+        ticket: &Arc<()>,
+        number: u64,
+        revision: &Arc<()>,
+    ) -> bool {
+        let pad = &self.scratchpad;
+        self.pending.is_none()
+            && !self.redaction_pending()
+            && !pad.results.is_full()
+            && pad.finder.is_none()
+            && pad.editor_number == number
+            && Arc::ptr_eq(&pad.revision, revision)
+            && pad
+                .editing
+                .as_ref()
+                .is_some_and(|open| Arc::ptr_eq(open, ticket))
+            && pad
+                .results
+                .entries
+                .iter()
+                .any(|e| Arc::ptr_eq(ticket, &e.ticket) && e.is_health())
+    }
+
+    fn begin_health_reading(
+        &mut self,
+        source: Source,
+        timed: bool,
+    ) -> Option<(Arc<()>, oneshot::Receiver<()>)> {
         let pad = &mut self.scratchpad;
         pad.activity = None;
         if pad.origin.is_some_and(|old| old != source) {
@@ -187,6 +226,7 @@ impl PageState {
         self.scratchpad.sample = Some(Request {
             ticket: ticket.clone(),
             source,
+            timed,
             revision: self.scratchpad.revision.clone(),
             _cancel: sender,
         });
@@ -229,13 +269,21 @@ impl PageState {
             );
         }
         let mut entry = results::Entry::health(reading.text, reading.timing);
-        let measured = pad.results.measure_health(&mut entry, reading.counters);
+        let available = reading.counters.is_some();
+        let measured = pad
+            .results
+            .measure_health(&mut entry, reading.counters, reading.start);
         pad.notice = Some(Notice {
             message: if measured {
-                "SSH Health added with activity since the previous reading. Review before including."
+                "SSH Health added with measured activity. Review before including."
+            } else if !available {
+                "Snapshot added. This host did not supply a boot ID for interval measurements."
+            } else if sample.timed {
+                "Snapshot added. The two readings did not contain comparable counters."
             } else {
                 "SSH Health added. Collect again within 30 seconds for activity between readings."
-            }.into(),
+            }
+            .into(),
             ticket: entry.ticket.clone(),
             anchor: Some(ElementRef::new()),
         });
@@ -263,6 +311,7 @@ mod tests {
         Reading {
             timing: "local time".into(),
             text: "SSH Health snapshot\nRAM available".into(),
+            start: None,
             counters: None,
         }
     }
@@ -315,15 +364,38 @@ mod tests {
     }
 
     #[test]
+    fn only_the_current_health_editor_can_request_a_timed_sample() {
+        let mut page = page();
+        let (ticket, _rx) = page.begin_health_reading(SOURCE, false).unwrap();
+        page.finish_health_reading(&ticket, true, Ok(reading()));
+        let pad = &mut page.scratchpad;
+        assert!(pad.notice.as_ref().unwrap().message.contains("boot ID"));
+        let key = pad.results.entries[0].ticket.clone();
+        let revision = pad.revision.clone();
+        let editor = pad.editor_number;
+        pad.editing = Some(key.clone());
+        assert!(page.can_measure_health(&key, editor, &revision));
+        assert!(!page.can_measure_health(&key, editor + 1, &revision));
+        assert!(!page.can_measure_health(&key, editor, &Arc::new(())));
+        let (request, mut rx) = page.begin_health_reading(SOURCE, true).unwrap();
+        assert!(!page.can_measure_health(&key, editor, &revision));
+        assert!(page.scratchpad.sample.as_ref().unwrap().timed);
+        page.finish_health_reading(&request, true, Err("Stopped".into()));
+        assert_eq!(rx.try_recv(), Err(oneshot::error::TryRecvError::Closed));
+        page.finish_health_reading(&request, true, Ok(reading()));
+        assert_eq!(page.scratchpad.results.entries.len(), 1);
+    }
+
+    #[test]
     fn health_is_editable_and_comparable_but_never_runnable() {
         let mut page = page();
         for _ in 0..2 {
-            let (ticket, _rx) = page.begin_health_reading(SOURCE).unwrap();
+            let (ticket, _rx) = page.begin_health_reading(SOURCE, false).unwrap();
             page.finish_health_reading(&ticket, true, Ok(reading()));
         }
         assert!(page.attachment.is_none());
         assert_eq!(page.scratchpad.origin, Some(SOURCE));
-        assert!(page.begin_health_reading((9, 3)).is_none());
+        assert!(page.begin_health_reading((9, 3), false).is_none());
         let results = &mut page.scratchpad.results;
         let ticket = results.entries[0].ticket.clone();
         results.edit(&ticket, "Command · uptime\rchanged".into());
@@ -342,18 +414,18 @@ mod tests {
     #[test]
     fn stopped_late_or_stale_samples_cannot_populate_a_changed_scratchpad() {
         let mut page = page();
-        let (old, mut receiver) = page.begin_health_reading(SOURCE).unwrap();
+        let (old, mut receiver) = page.begin_health_reading(SOURCE, false).unwrap();
         page.finish_health_reading(&old, true, Err("stopped".into()));
         assert!(matches!(
             receiver.try_recv(),
             Err(oneshot::error::TryRecvError::Closed)
         ));
-        let (ticket, _rx) = page.begin_health_reading(SOURCE).unwrap();
+        let (ticket, _rx) = page.begin_health_reading(SOURCE, false).unwrap();
         page.finish_health_reading(&old, true, Ok(reading()));
         assert!(page.scratchpad.busy() && page.pending.is_some());
         page.finish_health_reading(&ticket, false, Ok(reading()));
         assert!(!page.scratchpad.busy() && page.pending.is_none());
-        let (ticket, _rx) = page.begin_health_reading(SOURCE).unwrap();
+        let (ticket, _rx) = page.begin_health_reading(SOURCE, false).unwrap();
         page.scratchpad.invalidate_results();
         page.finish_health_reading(&ticket, true, Ok(reading()));
         assert!(page.scratchpad.results.entries.is_empty());

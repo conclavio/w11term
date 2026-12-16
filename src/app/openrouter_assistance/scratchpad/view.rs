@@ -90,7 +90,11 @@ impl State {
                 .columns([GridLength::STAR, GridLength::Auto])
                 .children((
                     TextBlock::new()
-                        .text(format!("Collecting SSH Health · Pane {}…", sample.source.0))
+                        .text(if sample.timed {
+                            format!("Measuring SSH Health over 5 s · Pane {}…", sample.source.0)
+                        } else {
+                            format!("Collecting SSH Health · Pane {}…", sample.source.0)
+                        })
                         .vertical_alignment(VerticalAlignment::Center),
                     Button::new()
                         .grid_column(1)
@@ -409,6 +413,19 @@ impl PageState {
                                 .content(FontIcon::new().glyph("\u{e72c}"))
                                 .tooltip_with(title_tools::below(
                                     "Review this command again before running a new check",
+                                ))
+                        } else if open && entry.is_health() && pad.finder.is_none()
+                            && pad.origin.is_some() && self.check_source() == pad.origin
+                        {
+                            Button::new()
+                                .grid_column(2)
+                                .is_enabled(idle && self.can_measure_health(&recheck, number, &revision))
+                                .on_click(ctx.callback(move |_| {
+                                    event(id, Edit::MeasureHealth(recheck.clone(), number, revision.clone()))
+                                }))
+                                .content("Measure 5 s")
+                                .tooltip_with(title_tools::below(
+                                    "Collect two fresh SSH Health readings five seconds apart into one new result.",
                                 ))
                         } else {
                             View::empty()
