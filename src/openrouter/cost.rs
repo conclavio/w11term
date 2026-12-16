@@ -135,8 +135,10 @@ pub(super) fn wire_usage<'de, D: serde::Deserializer<'de>>(
 
 #[derive(Default, Deserialize)]
 struct PromptDetails {
-    cached_tokens: Option<u32>,
-    cache_write_tokens: Option<u32>,
+    cached_tokens: Option<Counter>,
+    cache_write_tokens: Option<Counter>,
+    // An unreadable object cannot be repaired by a partial update. A single
+    // malformed field can be replaced by a later value for that same field.
     #[serde(skip)]
     invalid: bool,
 }
@@ -203,16 +205,21 @@ pub(super) fn finalize(
     // a replacement only when both components are known. Each fits in u32.
     let minimum = prompt_tokens.unwrap_or_default() + completion_tokens.unwrap_or_default();
     let total_tokens = count(raw.total_tokens).filter(|&total| total >= minimum);
-    let cached = details.cached_tokens.map(u64::from);
-    let writes = u64::from(details.cache_write_tokens.unwrap_or_default());
-    let invalid_cache = prompt_tokens
-        .or(total_tokens)
-        .is_some_and(|input| cached.unwrap_or_default() + writes > input);
+    let cached = count(details.cached_tokens);
+    let writes = count(details.cache_write_tokens).unwrap_or_default();
+    // Use total minus output as an upper bound on cache reads and writes
+    // without inventing a prompt count for pricing.
+    let input_bound =
+        prompt_tokens.or_else(|| total_tokens?.checked_sub(completion_tokens.unwrap_or_default()));
+    let invalid_cache = details.invalid
+        || matches!(details.cached_tokens, Some(Counter(None)))
+        || matches!(details.cache_write_tokens, Some(Counter(None)))
+        || input_bound.is_some_and(|input| cached.unwrap_or_default() + writes > input);
     let mut result = Usage {
         prompt_tokens,
         completion_tokens,
         total_tokens,
-        cached_tokens: cached.filter(|_| !invalid_cache && !details.invalid),
+        cached_tokens: cached.filter(|_| !invalid_cache),
         provider: Some(provider),
         cost_usd_nanos: None,
         estimate: None,
@@ -227,7 +234,7 @@ pub(super) fn finalize(
         Provider::OpenAI => {
             let parts = if nonstandard {
                 Err(EstimateIssue::ServiceTier)
-            } else if details.invalid || invalid_cache {
+            } else if invalid_cache {
                 Err(EstimateIssue::CacheCounts)
             } else if let Some(id) = model.filter(|id| !id.is_empty()) {
                 estimate(id, &result, writes)
@@ -416,6 +423,37 @@ mod tests {
             assert_eq!(usage.cached_tokens, None);
             assert_eq!(usage.tokens(), Some(14));
             assert_eq!(usage.cost_usd_nanos, None);
+        }
+    }
+
+    #[test]
+    fn missing_prompt_still_limits_cache_to_the_total_less_known_output() {
+        for (reads, writes, valid) in [
+            (20, 0, true),
+            (20, 1, false),
+            (13, 7, true),
+            (50, 0, false),
+            (u32::MAX, u32::MAX, false),
+        ] {
+            let wire = format!(
+                r#"{{"total_tokens":100,"completion_tokens":80,"cost":0.1,"prompt_tokens_details":{{"cached_tokens":{reads},"cache_write_tokens":{writes}}}}}"#
+            );
+            let router = json(Provider::OpenRouter, &wire);
+            assert_eq!(router.prompt_tokens, None);
+            assert_eq!(router.completion_tokens, Some(80));
+            assert_eq!(router.tokens(), Some(100));
+            assert_eq!(router.cached_tokens, valid.then_some(u64::from(reads)));
+            assert_eq!(router.cost_usd_nanos, Some(100_000_000));
+            let direct = json(Provider::OpenAI, &wire);
+            assert_eq!(direct.cost_usd_nanos, None);
+            assert_eq!(
+                direct.estimate_issue,
+                Some(if valid {
+                    EstimateIssue::TokenCounts
+                } else {
+                    EstimateIssue::CacheCounts
+                })
+            );
         }
     }
 

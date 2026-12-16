@@ -119,7 +119,7 @@ try {
     Send-ToFixture 1
     $dot = ' ' + [char]0xb7 + ' '
     $tokens = @('Tokens 12 input', '5 output', '17 total', '3 cached') -join $dot
-    $conversation = @('Current conversation', '2 replies', '17 tokens', '3 cached', '1 without token counts', '2 unpriced') -join $dot
+    $conversation = @('Current conversation', '2 replies', '17 known tokens', '1 without a token total', '2 unpriced') -join $dot
     $null = Wait-Until 'the JSON follow-up counts cached input once and leaves both replies unpriced' {
         (Find-Element 'Original answer') -and (Find-Element $tokens) -and (Find-Element $conversation)
     }

@@ -149,17 +149,21 @@ fn caption(label: &str, totals: Totals) -> String {
         label.into(),
         format!("{count} {}", if count == 1 { "reply" } else { "replies" }),
     ];
+    let missing = totals.unmetered_replies();
     if totals.token_replies > 0 {
-        pieces.push(format!("{} tokens", totals.total_tokens));
-        if totals.cached_tokens != 0 {
+        // Partial replies may contribute cache reads without a token total.
+        // Only show a subset when the two counters cover the same replies.
+        if missing > 0 {
+            pieces.push(format!("{} known tokens", totals.total_tokens));
+        } else {
+            pieces.push(format!("{} tokens", totals.total_tokens));
+        }
+        if missing == 0 && (1..=totals.total_tokens).contains(&totals.cached_tokens) {
             pieces.push(format!("{} cached", totals.cached_tokens));
         }
     }
-    if totals.unmetered_replies() > 0 {
-        pieces.push(format!(
-            "{} without token counts",
-            totals.unmetered_replies()
-        ));
+    if missing > 0 {
+        pieces.push(format!("{missing} without a token total"));
     }
     if totals.priced_replies > 0 {
         pieces.push(format!("Charged {}", usd(totals.cost_usd_nanos)));
@@ -640,11 +644,37 @@ mod tests {
         assert_eq!(
             conversation(&unpriced).as_deref(),
             Some(
-                "Current conversation · 2 replies · 0 tokens · 1 without token counts · 2 unpriced"
+                "Current conversation · 2 replies · 0 known tokens · 1 without a token total · 2 unpriced"
             )
         );
         unpriced[0].reply.usage = None;
         assert_eq!(conversation(&unpriced), None);
+    }
+
+    #[test]
+    fn partial_usage_never_compares_cached_input_to_an_unrelated_token_total() {
+        let mut replies = [5, 1000].map(|input| Reply {
+            text: String::new(),
+            model: None,
+            truncated: false,
+            usage: Some(openrouter::Usage {
+                prompt_tokens: Some(input),
+                completion_tokens: (input == 5).then_some(0),
+                cached_tokens: (input == 1000).then_some(900),
+                ..Default::default()
+            }),
+        });
+        let partial = Totals::conversation(&replies).unwrap();
+        assert_eq!(partial.cached_tokens, 900);
+        assert_eq!(
+            caption("All", partial),
+            "All · 2 replies · 5 known tokens · 1 without a token total · 2 unpriced"
+        );
+        replies[1].usage.as_mut().unwrap().completion_tokens = Some(1);
+        assert_eq!(
+            caption("All", Totals::conversation(&replies).unwrap()),
+            "All · 2 replies · 1006 tokens · 900 cached · 2 unpriced"
+        );
     }
 
     #[test]
@@ -667,11 +697,11 @@ mod tests {
         );
         for s in [
             "4 replies",
-            "999 tokens",
+            "999 known tokens",
             "Charged $0.00",
             "Estimated $0.0005",
             "2 unpriced",
-            "1 without token counts",
+            "1 without a token total",
         ] {
             assert!(line.contains(s), "{line}");
         }

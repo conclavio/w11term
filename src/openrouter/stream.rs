@@ -420,6 +420,63 @@ data: {{"choices":[{{"delta":{{"content":""}},"finish_reason":"length"}}],"usage
     }
 
     #[test]
+    fn later_output_limits_cache_without_losing_the_reported_total_or_charge() {
+        let first = r#"{"choices":[],"usage":{"total_tokens":100,"prompt_tokens_details":{"cached_tokens":15,"cache_write_tokens":5},"cost":0.003}}"#;
+        for (output, expected) in [(80, Some(15)), (81, None)] {
+            let wire = format!(
+                "{START}data: {first}\n\n{STOP}data: {{\"choices\":[],\"usage\":{{\"completion_tokens\":{output}}}}}\n\n{DONE}"
+            );
+            let usage = read(wire.as_bytes()).unwrap().usage.unwrap();
+            assert_eq!(usage.cached_tokens, expected);
+            assert_eq!(usage.tokens(), Some(100));
+            assert_eq!(usage.prompt_tokens, None);
+            assert_eq!(usage.completion_tokens, Some(output));
+            assert_eq!(usage.cost_usd_nanos, Some(3_000_000));
+        }
+    }
+
+    #[test]
+    fn cache_corrections_replace_only_the_supplied_counter() {
+        let reads = r#"{"cached_tokens":40}"#;
+        let writes = r#"{"cache_write_tokens":10}"#;
+        let both = r#"{"cached_tokens":40,"cache_write_tokens":10}"#;
+        let bad_read = r#"{"cached_tokens":-1,"cache_write_tokens":10}"#;
+        let bad_write = r#"{"cached_tokens":40,"cache_write_tokens":"unknown"}"#;
+        for (earlier, later, valid) in [
+            (bad_read, reads, true),
+            (bad_write, writes, true),
+            (bad_read, writes, false),
+            (bad_write, reads, false),
+            (both, bad_read, false),
+            (both, bad_write, false),
+            (bad_read, r#"{"cached_tokens":null}"#, false),
+            (r#""unknown""#, both, false),
+            (r#"{"cached_tokens":1,"cached_tokens":2}"#, both, false),
+        ] {
+            let first = format!(
+                r#"{{"model":"gpt-5.6-sol","choices":[],"usage":{{"prompt_tokens":100,"completion_tokens":5,"prompt_tokens_details":{earlier},"cost":0.025}}}}"#
+            );
+            let update = format!(r#"{{"choices":[],"usage":{{"prompt_tokens_details":{later}}}}}"#);
+            let wire =
+                format!("{START}data: {first}\n\n{STOP}data: {update}\n\ndata: {update}\n\n{DONE}");
+            let router = read(wire.as_bytes()).unwrap().usage.unwrap();
+            assert_eq!(router.cost_usd_nanos, Some(25_000_000));
+            let mut response = Response::default();
+            response.push(wire.as_bytes(), &mut |_| {}).unwrap();
+            let answer = response.finish(Provider::OpenAI).unwrap();
+            assert_eq!(answer.text, "Hello");
+            let usage = answer.usage.unwrap();
+            assert_eq!(usage.tokens(), Some(105));
+            assert_eq!(usage.cached_tokens, valid.then_some(40));
+            assert_eq!(usage.cost_usd_nanos, valid.then_some(482_500));
+            assert_eq!(
+                usage.estimate_issue,
+                (!valid).then_some(crate::openrouter::EstimateIssue::CacheCounts)
+            );
+        }
+    }
+
+    #[test]
     fn partial_and_repeated_usage_frames_are_snapshots_even_after_the_stop() {
         let initial = r#"{"model":"gpt-4.1","service_tier":"default","choices":[],"usage":{"prompt_tokens":100,"prompt_tokens_details":{"cached_tokens":40},"completion_tokens":3}}"#;
         let final_counts =
