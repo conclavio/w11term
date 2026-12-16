@@ -5135,13 +5135,14 @@ With two or more results, choose the magnifying glass in the **Scratchpad** head
 
 While either scratchpad search is open, **F3** and **Shift+F3** move between matches. **Ctrl+Shift+F** returns focus to that search box. These shortcuts follow your Find bindings. In the search box, **Enter** moves forward, **Shift+Enter** moves back and **Esc** closes the search. The result editor and question keep their normal typing behavior.
 
-Use **Scratchpad excerpt** to choose what to include from the current edited result. The choice stays in effect until you close the search.
+Use **Scratchpad excerpt** to choose what to include. The choice stays in effect until you close the search.
 
 - **With context** shows the current match with up to two nearby lines on each side and marks omitted text.
 - **Line only** excludes neighboring lines. A very long line can be shortened around the current match.
 - **Matching lines** gathers matching lines from this one result, even when searching across results. It keeps the original line numbers and order. A line with several matches appears once. The excerpt body is limited to 8 KiB and marks when further matching lines were omitted. If the first matching line cannot fit, switch to **Line only** for a shorter excerpt.
+- **Matching lines in checked results** appears when searching across the scratchpad. For example, check two disk readings, search for the device name and compare the matching rows in a single preview. Each result keeps its own heading, line numbers, coverage warnings and 8 KiB excerpt limit. Check or uncheck readings to update the preview. Return to a single-result mode to resume stepping through occurrences.
 
-**Attach match** or **Attach lines** copies only the numbered preview into the draft, even if other results are checked. With an existing scratchpad attachment, use **Add match** or **Add lines** to keep earlier edits. Changing the preview leaves earlier attachments and the original readings untouched. Check the lines for sensitive information and review the question before sending.
+**Attach match** or **Attach lines** copies only the numbered preview into the draft. With an existing scratchpad attachment, use **Add match** or **Add lines** to keep earlier edits. If the combined preview exceeds the input limit, uncheck a reading or raise the limit. Changing the preview leaves earlier attachments and the original readings untouched. Check the lines for sensitive information and review the question before sending.
 
 To compare several passages in one request, move to another match or search a different result. **Add match** appends the displayed preview to the current scratchpad attachment, keeping your edits and question. Partial and truncated captures carry a warning. If the combined attachment exceeds the selected input limit, shorten it or raise the limit. Adding a match clears any previous request approval.
 

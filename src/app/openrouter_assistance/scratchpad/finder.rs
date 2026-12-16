@@ -1,5 +1,6 @@
 //! Local search in one expanded result or across all scratchpad edits.
-//! Only the displayed match can be attached, independently of the checkboxes.
+//! Only the displayed preview can be attached. Only the explicit checked
+//! results mode takes the result checkboxes into account.
 use super::*;
 use crate::input::AnalysisKey;
 use sha2::{Digest, Sha256};
@@ -36,6 +37,25 @@ pub(super) struct Panel {
 struct Across {
     rows: Vec<usize>,
     current: usize,
+    checked: bool,
+}
+
+#[derive(Default)]
+struct Preview {
+    text: String,
+    coverage: Vec<(Arc<()>, Vec<usize>)>,
+    skipped: bool,
+}
+
+impl Preview {
+    fn add(&mut self, entry: &results::Entry, quote: search::Quote) {
+        if !self.text.is_empty() {
+            self.text.push_str("\n\n");
+        }
+        self.text.push_str(&quote.text);
+        self.coverage.push((entry.ticket.clone(), quote.rows));
+        self.skipped |= quote.skipped;
+    }
 }
 
 impl State {
@@ -122,6 +142,9 @@ impl PageState {
         let limit = self.input_limit.bytes();
         match &self.attachment {
             None if self.can_attach_scratchpad() && quote.len() <= limit => Ok(None),
+            None if self.can_attach_scratchpad() => {
+                Err("Uncheck a result or raise the input limit to include these lines.")
+            }
             Some(Attachment::Scratchpad { scratchpad })
                 if self.scratchpad_context() && !self.edit_primary =>
             {
@@ -142,22 +165,20 @@ impl PageState {
     fn attach_match(&mut self, revision: Arc<()>, results: Arc<()>, target: Option<[u8; 32]>) {
         let pad = &self.scratchpad;
         let Some(panel) = &pad.finder else { return };
-        let Some((index, entry)) = panel.current(pad) else {
-            return;
-        };
         if !Arc::ptr_eq(&revision, &panel.revision) || !Arc::ptr_eq(&results, &pad.revision) {
             return;
         }
-        let Ok(quote) = panel.quote(index, entry) else {
+        let Ok(preview) = panel.preview(pad) else {
             return;
         };
-        if self.addition_target(&quote.text) != Ok(target) {
+        if self.addition_target(&preview.text) != Ok(target) {
             return;
         }
-        let ticket = entry.ticket.clone();
-        let more = panel.has_more();
-        self.stage_addition([ticket.clone()], quote.text, more);
-        self.scratchpad.results.cover_lines(&ticket, quote.rows);
+        let tickets = preview.coverage.iter().map(|(ticket, _)| ticket.clone());
+        self.stage_addition(tickets, preview.text, panel.checked() || panel.has_more());
+        for (ticket, rows) in preview.coverage {
+            self.scratchpad.results.cover_lines(&ticket, rows);
+        }
     }
 
     pub(super) fn result_addition(&self) -> Result<(String, [u8; 32]), &'static str> {
@@ -297,18 +318,28 @@ impl PageState {
                 panel.update(pad, text);
                 panel.revision = Arc::new(());
             }
-            Edit::Step(revision, backwards) if Arc::ptr_eq(&revision, &panel.revision) => {
+            Edit::Step(revision, backwards)
+                if Arc::ptr_eq(&revision, &panel.revision) && !panel.checked() =>
+            {
                 panel.step(pad, backwards);
                 panel.revision = Arc::new(());
             }
             Edit::ExcerptMode(revision, Some(index))
-                if Arc::ptr_eq(&revision, &panel.revision)
-                    && let Some(&mode) = search::Excerpt::ALL.get(index)
-                    && panel.search.mode != mode =>
+                if Arc::ptr_eq(&revision, &panel.revision) && panel.mode_index() != Some(index) =>
             {
-                panel.search.mode = mode;
-                // An older button may refer to a wider, more sensitive excerpt.
-                panel.revision = Arc::new(());
+                let checked = panel.all_results() && index == search::Excerpt::ALL.len();
+                if let Some(mode) = search::Excerpt::ALL
+                    .get(index)
+                    .copied()
+                    .or_else(|| checked.then_some(search::Excerpt::Matches))
+                {
+                    if let Some(across) = &mut panel.across {
+                        across.checked = checked;
+                    }
+                    panel.search.mode = mode;
+                    // An older button may refer to a wider, more sensitive excerpt.
+                    panel.revision = Arc::new(());
+                }
             }
             _ => {}
         }
@@ -319,6 +350,20 @@ impl PageState {
 impl Panel {
     pub(super) fn all_results(&self) -> bool {
         self.across.is_some()
+    }
+
+    fn checked(&self) -> bool {
+        self.across.as_ref().is_some_and(|a| a.checked)
+    }
+
+    fn mode_index(&self) -> Option<usize> {
+        if self.checked() {
+            Some(search::Excerpt::ALL.len())
+        } else {
+            search::Excerpt::ALL
+                .iter()
+                .position(|mode| *mode == self.search.mode)
+        }
     }
 
     fn current<'a>(&self, pad: &'a State) -> Option<(usize, &'a results::Entry)> {
@@ -371,13 +416,22 @@ impl Panel {
         let covered = entry
             .shared_lines()
             .ok_or("This result is already in the draft. Remove the attachment to start over.")?;
-        let mut quote = self
+        let quote = self
             .search
             .quote(&entry.text, covered)
             .ok_or("Matching line too long. Choose Line only for a shorter excerpt.")?;
         if quote.rows.is_empty() {
             return Err("Already covered by this draft. Earlier edits are preserved.");
         }
+        Ok(self.label(index, entry, quote))
+    }
+
+    fn label(
+        &self,
+        index: usize,
+        entry: &results::Entry,
+        mut quote: search::Quote,
+    ) -> search::Quote {
         let kind = if self.search.mode == search::Excerpt::Matches {
             "Matching lines"
         } else {
@@ -392,7 +446,48 @@ impl Panel {
             heading.push_str("\nCapture truncated");
         }
         quote.text = format!("{heading}\n{}", quote.text);
-        Ok(quote)
+        quote
+    }
+
+    fn preview(&self, pad: &State) -> Result<Preview, String> {
+        let mut preview = Preview::default();
+        if let Some(across) = self.across.as_ref().filter(|a| a.checked) {
+            // The current occurrence can belong to an unchecked result. Use
+            // only its search pattern, never its offsets or source text.
+            for &index in &across.rows {
+                let entry = pad.results.entries.get(index).ok_or("Result removed.")?;
+                if !entry.included {
+                    continue;
+                }
+                let Some(covered) = entry.shared_lines() else {
+                    preview.skipped = true;
+                    continue;
+                };
+                let Some(quote) = self.search.matches_for(&entry.text, covered) else {
+                    return Err(format!(
+                        "Matching line too long in result {}. Uncheck it or choose Line only.",
+                        index + 1
+                    ));
+                };
+                if quote.rows.is_empty() {
+                    preview.skipped = true;
+                    continue;
+                }
+                preview.add(entry, self.label(index, entry, quote));
+            }
+            if preview.coverage.is_empty() {
+                return Err(if preview.skipped {
+                    "Already covered by this draft. Earlier edits are preserved."
+                } else {
+                    "No checked results match. Check a result or change your search."
+                }
+                .into());
+            }
+        } else {
+            let (index, entry) = self.current(pad).ok_or("No matches")?;
+            preview.add(entry, self.quote(index, entry)?);
+        }
+        Ok(preview)
     }
 
     pub(super) fn view(
@@ -418,7 +513,9 @@ impl Panel {
             None => self.search.error().unwrap_or("No matches").into(),
         };
         if let Some(across) = &self.across {
-            if let Some((index, entry)) = current {
+            if across.checked && position.is_some() {
+                status = "Checked results".into();
+            } else if let Some((index, entry)) = current {
                 let checked = if entry.included { "" } else { " · Unchecked" };
                 status = format!(
                     "Result {}{checked} · {status} · {} of {} results matched",
@@ -430,21 +527,26 @@ impl Panel {
                 status = "Search all local results, including unchecked ones.".into();
             }
         }
-        let quote = current
-            .filter(|_| position.is_some())
-            .and_then(|(i, entry)| match self.quote(i, entry) {
-                Ok(quote) => {
-                    if quote.skipped {
-                        status.push_str(" · Previously included lines skipped");
-                    }
-                    Some(quote.text)
+        let quote = position.and_then(|_| match self.preview(pad) {
+            Ok(quote) => {
+                if self.checked() {
+                    status = format!(
+                        "{} checked in preview · {} bytes",
+                        quote.coverage.len(),
+                        quote.text.len()
+                    );
                 }
-                Err(reason) => {
-                    status.push_str(" · ");
-                    status.push_str(reason);
-                    None
+                if quote.skipped {
+                    status.push_str(" · Previously included lines skipped");
                 }
-            });
+                Some(quote.text)
+            }
+            Err(reason) => {
+                status.push_str(" · ");
+                status.push_str(&reason);
+                None
+            }
+        });
         let action = quote
             .as_deref()
             .and_then(|text| match page.addition_target(text) {
@@ -458,7 +560,7 @@ impl Panel {
         let step = |name: &str, glyph: &str, backwards: bool| {
             let current = self.revision.clone();
             title_tools::button(name)
-                .is_enabled(idle && self.has_more())
+                .is_enabled(idle && !self.checked() && self.has_more())
                 .on_click(ctx.callback(move |_| event(id, Edit::Step(current.clone(), backwards))))
                 .content(FontIcon::new().glyph(glyph))
                 .tooltip_with(title_tools::below(name))
@@ -510,18 +612,23 @@ impl Panel {
                         .vertical_alignment(VerticalAlignment::Center),
                     if position.is_some() {
                         let version = self.revision.clone();
-                        let modes = search::Excerpt::ALL;
+                        let mut modes = search::Excerpt::ALL
+                            .map(|mode| mode.label().to_owned())
+                            .to_vec();
+                        if self.all_results() {
+                            modes.push("Matching lines in checked results".into());
+                        }
                         ComboBox::new()
                             .grid_column(1)
                             .automation_name("Scratchpad excerpt")
-                            .items_source(modes.map(|mode| mode.label().to_owned()))
-                            .selected_index(modes.iter().position(|mode| *mode == self.search.mode))
+                            .items_source(modes)
+                            .selected_index(self.mode_index())
                             .is_enabled(idle)
                             .on_selection_changed(ctx.callback(move |index: Option<usize>| {
                                 event(id, Edit::ExcerptMode(version.clone(), index))
                             }))
                             .tooltip_with(title_tools::below(
-                                "Show nearby context, just this line, or matching lines from this result",
+                                "Choose which matching lines to preview before attaching.",
                             ))
                     } else {
                         View::empty()
@@ -536,12 +643,17 @@ impl Panel {
                                     Edit::AttachMatch(revision.clone(), results.clone(), target),
                                 )
                             }))
-                            .content(match (target.is_some(), self.search.mode == search::Excerpt::Matches) {
-                                (true, true) => "Add lines",
-                                (false, true) => "Attach lines",
-                                (true, false) => "Add match",
-                                (false, false) => "Attach match",
-                            })
+                            .content(
+                                match (
+                                    target.is_some(),
+                                    self.search.mode == search::Excerpt::Matches,
+                                ) {
+                                    (true, true) => "Add lines",
+                                    (false, true) => "Attach lines",
+                                    (true, false) => "Add match",
+                                    (false, false) => "Attach match",
+                                },
+                            )
                             .tooltip_with(title_tools::below(
                                 "Add only this preview to the follow-up. Keep existing edits.",
                             ))

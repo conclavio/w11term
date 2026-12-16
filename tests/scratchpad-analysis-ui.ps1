@@ -1318,6 +1318,32 @@ try {
         if ($text.StartsWith('Scratchpad result 2 ') -and $text.Contains('5: /dev/vda1 100G 41G 59G 41% /') -and
             $text.Contains('3: stdout') -and $text.Contains('7: stderr') -and $text -notmatch 'private|31G|87G|df -h') { $text }
     }
+    $null = Select-NativeComboItem 'Scratchpad excerpt' 'Matching lines in checked results' -Close
+    $checkedDisk = Wait-Until 'the checked mode excludes the unchecked reading and neighboring lines' {
+        $text = Read-ScratchpadPreview
+        if ($text -like 'Scratchpad result 2 *Matching lines*5: /dev/vda1 100G 41G 59G 41% /' -and
+            $text -notmatch 'private|31G|87G|df -h|stdout|stderr' -and (Find-Element 'Attach lines' $button)) { $text }
+    }
+    (Wait-CheckBox 'Include scratchpad result 4' Off).Toggle()
+    $checkedBoth = Wait-Until 'checking the other sample updates the exact preview without attaching' {
+        $text = Read-ScratchpadPreview
+        $other = $checkedDisk.Replace('result 2 ', 'result 4 ').Replace('41G 59G 41%', '87G 13G 87%')
+        if ($text -ceq ($checkedDisk + "`n`n" + $other) -and !(Find-Element 'Scratchpad results' $edit)) { $text }
+    }
+    Click 'Attach lines'
+    $null = Wait-Until 'one click stages only the checked matching lines without sending' {
+        ((Read-AnalysisField 'Scratchpad results') -replace '\r\n?', "`n") -ceq $checkedBoth -and
+            (Read-AnalysisField 'Ask a follow-up') -ceq 'Keep this question' -and
+            !(Find-Element 'Add lines' $button) -and !(Find-Element $send $button)
+    }
+    Click 'Remove scratchpad results'
+    $null = Wait-Until 'detaching restores the checked preview' {
+        (Read-ScratchpadPreview) -ceq $checkedBoth -and !(Find-Element 'Scratchpad results' $edit)
+    }
+    (Wait-CheckBox 'Include scratchpad result 4' On).Toggle()
+    $null = Wait-Until 'unchecking removes the second excerpt again' { (Read-ScratchpadPreview) -ceq $checkedDisk }
+    $null = Select-NativeComboItem 'Scratchpad excerpt' 'With context' -Close
+    $null = Wait-Until 'individual search resumes at the original occurrence' { (Read-ScratchpadPreview) -ceq $diskPreview }
     Click 'Previous scratchpad match'
     $repeatPreview = Wait-Until 'previous wraps to the unchecked disk check without selecting it' {
         $text = Read-ScratchpadPreview

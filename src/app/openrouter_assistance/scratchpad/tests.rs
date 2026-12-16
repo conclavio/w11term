@@ -531,6 +531,107 @@ fn all_matching_lines_stay_scoped_to_the_current_edited_result_and_reject_stale_
 }
 
 #[test]
+fn checked_matches_follow_result_edits_selection_and_staged_line_coverage() {
+    let mut p = page();
+    p.question = "Explain the change".into();
+    let excluded = capture(&mut p, SOURCE, "hit unchecked");
+    let changed = capture(&mut p, SOURCE, "hit original");
+    capture(&mut p, SOURCE, "no relevant lines");
+    let last = capture(&mut p, SOURCE, "prefix\nhit sample\nsuffix");
+    p.edit_scratchpad(Edit::Select(excluded, false));
+    p.edit_scratchpad(Edit::Expand(changed.clone()));
+    type_text(
+        &mut p,
+        &changed,
+        "extra\nHIT edited hit\r\nprivate\nhit next\nlater details",
+    );
+    p.edit_scratchpad(Edit::FindAll(p.scratchpad.revision.clone()));
+    let ticket = p.scratchpad.finder.as_ref().unwrap().ticket.clone();
+    p.edit_scratchpad(Edit::Query(ticket.clone(), "hit".into()));
+    let mode = |p: &mut PageState, index| {
+        let revision = p.scratchpad.finder.as_ref().unwrap().revision.clone();
+        p.edit_scratchpad(Edit::ExcerptMode(revision, Some(index)));
+    };
+    mode(&mut p, 2);
+    let narrow = attach_match(&p);
+    mode(&mut p, 3);
+    p.edit_scratchpad(narrow);
+    let wide = attach_match(&p);
+    mode(&mut p, 2);
+    p.edit_scratchpad(wide);
+    assert!(p.attachment.is_none());
+    mode(&mut p, 3);
+    let stale = attach_match(&p);
+    p.edit_scratchpad(Edit::Select(last.clone(), false));
+    p.edit_scratchpad(stale);
+    assert!(p.attachment.is_none());
+    p.edit_scratchpad(Edit::Select(last, true));
+    p.edit_scratchpad(attach_match(&p));
+    let text = p.draft_text().replace('\r', "\n");
+    assert!(text.starts_with("Scratchpad result 2 · Matching lines\n2: HIT edited hit\n4: hit next\n\nScratchpad result 4 · Matching lines\n"));
+    assert!(text.ends_with(": hit sample"));
+    assert!(!text.contains("private") && !text.contains("original"));
+    assert_eq!(p.question, "Explain the change");
+    *p.attachment.as_mut().unwrap().text_mut() = "[masked]".into();
+    p.edit_scratchpad(attach_match(&p));
+    assert_eq!(p.draft_text(), "[masked]");
+    p.edit_scratchpad(Edit::Query(ticket.clone(), "later".into()));
+    let stale = attach_match(&p);
+    *p.attachment.as_mut().unwrap().text_mut() = "[edited]".into();
+    p.edit_scratchpad(stale);
+    assert_eq!(p.draft_text(), "[edited]");
+    p.edit_scratchpad(attach_match(&p));
+    assert_eq!(
+        p.draft_text().replace('\r', "\n"),
+        "[edited]\n\nScratchpad result 2 · Matching lines\n5: later details"
+    );
+    type_text(&mut p, &changed, "hit original");
+    p.edit_scratchpad(Edit::Query(ticket, "hit".into()));
+    p.edit_scratchpad(attach_match(&p));
+    assert!(!p.draft_text().contains("hit"));
+    p.scratchpad.finish_attachment(true);
+    let selected: Vec<_> = p
+        .scratchpad
+        .results
+        .entries
+        .iter()
+        .map(|e| e.included)
+        .collect();
+    assert_eq!(selected, [false, false, true, false]);
+}
+
+#[test]
+fn checked_matches_are_atomic_with_a_small_budget_or_an_oversized_line() {
+    let mut p = page();
+    p.input_limit = InputLimit::CHOICES[0];
+    for _ in 0..3 {
+        capture(&mut p, SOURCE, &format!("hit {}", "雪".repeat(2100)));
+    }
+    let huge = capture(&mut p, SOURCE, &format!("hit {}", "x".repeat(9000)));
+    p.edit_scratchpad(Edit::FindAll(p.scratchpad.revision.clone()));
+    let panel = p.scratchpad.finder.as_ref().unwrap();
+    p.edit_scratchpad(Edit::Query(panel.ticket.clone(), "hit".into()));
+    let revision = p.scratchpad.finder.as_ref().unwrap().revision.clone();
+    p.edit_scratchpad(Edit::ExcerptMode(revision, Some(3)));
+    p.edit_scratchpad(attach_match(&p));
+    assert!(p.attachment.is_none());
+    p.edit_scratchpad(Edit::Select(huge, false));
+    p.edit_scratchpad(attach_match(&p));
+    assert!(p.attachment.is_none());
+    assert!(
+        p.scratchpad
+            .results
+            .entries
+            .iter()
+            .all(|entry| entry.can_append())
+    );
+    p.input_limit = InputLimit::CHOICES[1];
+    p.edit_scratchpad(attach_match(&p));
+    assert_eq!(p.draft_text().matches("hit ").count(), 3);
+    assert_eq!(p.draft_text().matches('雪').count(), 6300);
+}
+
+#[test]
 fn only_the_new_preview_can_be_attached_after_hiding_neighboring_lines() {
     let mut page = page();
     capture(&mut page, SOURCE, "private first\nvalue 50\nprivate tail");
@@ -772,6 +873,22 @@ fn a_match_keeps_the_partial_warning_and_cannot_replace_a_different_attachment()
     assert!(page.draft_text().contains("Capture truncated"));
     assert!(!page.draft_text().contains("Command · check"));
     assert!(!page.scratchpad.results.entries[0].included);
+    page.detach();
+    capture(&mut page, SOURCE, "needle complete");
+    page.edit_scratchpad(Edit::FindAll(page.scratchpad.revision.clone()));
+    let panel = page.scratchpad.finder.as_ref().unwrap();
+    page.edit_scratchpad(Edit::Query(panel.ticket.clone(), "needle".into()));
+    let revision = page.scratchpad.finder.as_ref().unwrap().revision.clone();
+    page.edit_scratchpad(Edit::ExcerptMode(revision, Some(3)));
+    page.edit_scratchpad(attach_match(&page));
+    assert!(page.draft_text().contains("needle complete"));
+    assert!(!page.draft_text().contains(progress::PARTIAL));
+    let partial = page.scratchpad.results.entries[0].ticket.clone();
+    page.edit_scratchpad(Edit::Select(partial, true));
+    page.edit_scratchpad(attach_match(&page));
+    assert!(page.draft_text().contains(progress::PARTIAL));
+    assert!(page.draft_text().contains("Capture truncated"));
+    assert_eq!(page.draft_text().matches("needle complete").count(), 1);
 }
 
 #[test]
