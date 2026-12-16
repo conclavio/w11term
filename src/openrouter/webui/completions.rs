@@ -73,7 +73,7 @@ impl Target {
         model_status(status, provider)?;
         ensure!(!cancelled(), "{provider} request cancelled");
         response
-            .finish(cost::provider(Some(&self.server)))
+            .finish(cost::provider(Some(self)))
             .map_err(|error| {
                 if error.is::<crate::openrouter::EmptyAnswer>() {
                     error
@@ -126,6 +126,7 @@ mod tests {
 
         for (address, expected) in [
             ("https://api.openai.com/v1/", Provider::OpenAI),
+            ("https://openrouter.ai/api/v1/", Provider::OpenRouter),
             ("https://api.openai.com/v2/", Provider::Compatible),
             ("https://example.org/v1/", Provider::Compatible),
         ] {
@@ -148,6 +149,8 @@ mod tests {
             let body: serde_json::Value = serde_json::from_slice(&review.body().unwrap()).unwrap();
             assert_eq!(body["max_completion_tokens"], 16384);
             assert!(body.get("max_tokens").is_none());
+            assert!(body.get("provider").is_none());
+            assert_eq!(body["store"], false);
             if expected == Provider::OpenAI {
                 assert_eq!(body["stream_options"]["include_usage"], true);
             } else {

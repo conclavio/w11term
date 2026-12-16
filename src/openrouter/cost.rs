@@ -76,11 +76,14 @@ impl Usage {
     }
 }
 
-pub(super) fn provider(server: Option<&webui::Server>) -> Provider {
-    match server {
+// Only the resolved, reviewed API endpoint identifies a billing provider.
+// The credential selection and request privacy options still follow the route.
+pub(super) fn provider(target: Option<&webui::completions::Target>) -> Provider {
+    match target {
         None => Provider::OpenRouter,
-        Some(s) if !s.is_openai() => Provider::WebUI,
-        Some(s) if s.address.trim_end_matches('/') == "https://api.openai.com/v1" => {
+        Some(t) if !t.server.is_openai() => Provider::WebUI,
+        Some(t) if t.url.as_str() == super::CHAT => Provider::OpenRouter,
+        Some(t) if t.url.as_str() == "https://api.openai.com/v1/chat/completions" => {
             Provider::OpenAI
         }
         Some(_) => Provider::Compatible,
@@ -503,6 +506,55 @@ mod tests {
             .unwrap()
             .usage
             .unwrap()
+    }
+
+    #[test]
+    fn compatible_route_counts_router_charges_only_at_the_reviewed_official_url() {
+        let request = review(
+            "openai/gpt-4.1",
+            Some(("https://openrouter.ai/api/v1/", true)),
+        );
+        assert_eq!(request.request_destination(), crate::openrouter::CHAT);
+        assert_eq!(request.provider(), Provider::OpenRouter);
+        assert!(request.web_server().unwrap().is_openai());
+        assert!(request.output_cost_scenario().is_none());
+        for (wire, expected) in [
+            (r#"{"cost":0.000012345}"#, Some(12_345)),
+            (r#"{"cost":0}"#, Some(0)),
+            (r#"{"total_tokens":12}"#, None),
+        ] {
+            let usage = json(request.provider(), wire);
+            assert_eq!(usage.provider, Some(Provider::OpenRouter));
+            assert_eq!(usage.cost_usd_nanos, expected);
+        }
+        for (address, api, expected) in [
+            (
+                "https://openrouter.ai.example.org/api/v1/",
+                true,
+                Provider::Compatible,
+            ),
+            (
+                "https://openrouter.ai:8443/api/v1/",
+                true,
+                Provider::Compatible,
+            ),
+            (
+                "https://openrouter.ai/private/api/v1/",
+                true,
+                Provider::Compatible,
+            ),
+            // A stored base without the final slash resolves to /api/chat/completions.
+            ("https://openrouter.ai/api/v1", true, Provider::Compatible),
+            ("https://api.openai.com/v1", true, Provider::Compatible),
+            ("https://openrouter.ai/api/v1/", false, Provider::WebUI),
+        ] {
+            let other = review("gpt-4.1", Some((address, api)));
+            assert_eq!(other.provider(), expected, "{address}");
+            assert_eq!(
+                json(other.provider(), r#"{"cost":12}"#).cost_usd_nanos,
+                None
+            );
+        }
     }
 
     #[test]

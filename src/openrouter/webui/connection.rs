@@ -535,6 +535,11 @@ mod tests {
                 "https://api.openai.com/v1/",
             ),
             (
+                "https://openrouter.ai/api/v1",
+                "https://openrouter.ai/api/v1/",
+            ),
+            (crate::openrouter::CHAT, "https://openrouter.ai/api/v1/"),
+            (
                 "https://example.org/lab%20a/api/chat/completions",
                 "https://example.org/lab%20a/api/",
             ),

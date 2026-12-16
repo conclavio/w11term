@@ -12,6 +12,8 @@ Some requests finish normally or reach the output limit without returning any vi
 | OpenAI at `https://api.openai.com/v1` | An estimate using the returned model ID and [Chat Completions token counts](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create/). |
 | Other compatible servers and Open WebUI | Token counts when supplied. Prices stay unknown even if the server reports a familiar model ID. |
 
+When you enter `https://openrouter.ai/api/v1` or its full `/chat/completions` URL in the compatible endpoint editor, usage goes into the OpenRouter totals. Only the exact resolved endpoint qualifies. This choice still uses the compatible connection’s key and request settings. Choose the built-in OpenRouter connection to use its routing and data collection controls. Previously unpriced replies keep their original records.
+
 Amounts are stored in billionths of a US dollar. OpenRouter decimals are rounded once to that precision. Invalid amounts, overflow and positive values that would round to zero remain unpriced.
 
 An unusable token count leaves the completed answer available. Each incoming counter accepts a nonnegative integer up to 4,294,967,295. Device totals use 64-bit counters. If a stream revises the input or output count, w11term drops the earlier total and uses the new total or derives it from the updated counts. A valid OpenRouter charge remains available even when an individual token count is unusable. Direct OpenAI estimates require valid input, output and cache information.

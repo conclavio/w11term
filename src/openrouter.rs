@@ -991,7 +991,7 @@ impl Review {
     }
 
     pub fn provider(&self) -> ledger::Provider {
-        cost::provider(self.web_server())
+        cost::provider(self.web.as_deref())
     }
 
     pub fn ticket(&self) -> std::sync::Arc<()> {
