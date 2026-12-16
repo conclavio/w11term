@@ -137,6 +137,23 @@ fn native_triage_sample_follows_the_reviewed_report() {
         }
     }
     report["collection"]["samples"][5]["stdout"]["text"] = json!("Device r/s %util\nsda 21 85.0\n");
+    // Each check fits the 16 KiB stream cap. Together they exceed the
+    // smallest analysis budget while fitting the fixture's 32 KiB POST cap.
+    let mut cores = String::from(
+        "09:00:00 CPU %usr %nice %sys %iowait %irq %soft %steal %guest %gnice %idle\n",
+    );
+    let mut workers = String::from("09:00:00 UID PID %usr %system %guest %wait %CPU CPU Command\n");
+    for cpu in 0..160 {
+        cores.push_str(&format!(
+            "09:00:01 {cpu} 1.00 0.00 2.00 0.00 0.00 0.00 0.00 0.00 0.00 97.00\n"
+        ));
+        workers.push_str(&format!(
+            "09:00:01 1000 {} 0.00 0.00 0.00 0.00 0.00 {cpu} worker-{cpu}\n",
+            4000 + cpu
+        ));
+    }
+    report["collection"]["samples"][3]["stdout"]["text"] = json!(cores);
+    report["collection"]["samples"][4]["stdout"]["text"] = json!(workers);
     fs::write(
         dir.join("sample.json"),
         serde_json::to_vec(&report).unwrap(),
@@ -183,6 +200,9 @@ fn native_triage_sample_follows_the_reviewed_report() {
                     .contains("vmstat stdout excerpt\n1: first row\n2: [redacted]\n3: third row")
             );
             assert!(evidence.contains("vmstat stderr excerpt\n1: missing counter"));
+            assert!(evidence.contains("152: 09:00:01 150 1.00 0.00 2.00"));
+            assert!(evidence.contains("161: 09:00:01 1000 4159"));
+            assert!(!evidence.contains("[Some rows omitted]"));
             assert!(
                 evidence.contains("iostat stdout excerpt\n1: Device r/s %util\n2: sda 21 85.0")
             );
@@ -215,7 +235,13 @@ fn native_triage_sample_follows_the_reviewed_report() {
                 .to_string();
             write!(client,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len()).unwrap();
         }
+        listener
     });
     super::super::drive_gui("triage-analysis-ui.ps1", dir);
-    server.join().unwrap();
+    let listener = server.join().unwrap();
+    listener.set_nonblocking(true).unwrap();
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
 }

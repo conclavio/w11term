@@ -24,11 +24,29 @@ try {
     $windowId = ((Control @('list-windows')).windows | Select-Object -First 1).window_id
     Open-Report
     Click ('Review report with OpenRouter' + [char]0x2026)
+    $lateRow = '152: 09:00:01 150 1.00 0.00 2.00'
+    $limit = 'Input limit for this analysis'
+    $promptLabel = 'Question or context (optional)'
+    $promptText = 'What else should I check?'
     $null = Wait-Until 'initial review includes readings and errors beyond the selected check' {
         $text = Get-Draft
         $text -and $text.Contains('1: sample ready') -and $text.Contains('2: private-row') -and
             $text.Contains('1: missing counter') -and $text.Contains('2: sda 21 85.0') -and
+            $text.Contains($lateRow) -and
             $text -notmatch 'private-host|private-user|SHA256:fixture' -and !(Find-Element $attach $button)
+    }
+    $original = Read-AnalysisField $preview
+    Set-Field $promptLabel $promptText
+    $null = Select-NativeComboItem $limit '16 KiB' -Close
+    $null = Wait-Until 'a smaller analysis budget shortens the untouched report and keeps the question' {
+        $text = Read-AnalysisField $preview
+        $text.Length -lt $original.Length -and $text.Contains('[Some rows omitted]') -and
+            !$text.Contains($lateRow) -and $text.Contains('1: missing counter') -and
+            (Read-AnalysisField $promptLabel) -ceq $promptText
+    }
+    $null = Select-NativeComboItem $limit '512 KiB' -Close
+    $null = Wait-Until 'raising the budget restores every numbered row without replacing the question' {
+        (Read-AnalysisField $preview) -ceq $original -and (Read-AnalysisField $promptLabel) -ceq $promptText
     }
     Click ('Redact text' + [char]0x2026)
     Set-Field 'Text to redact' 'private-row'
@@ -39,7 +57,14 @@ try {
     Click 'Save OpenRouter key'
     $null = Wait-Until 'protected provider key saved' { Find-Element 'OpenRouter API key saved' }
     Set-Field 'OpenRouter model ID' 'fixture/model'
-    Set-Field 'Question or context (optional)' 'What else should I check?'
+    $redacted = Read-AnalysisField $preview
+    Click 'Review OpenRouter request'
+    $null = Wait-Until 'redacted report ready at the larger limit' { Find-Element 'Send reviewed request' $button }
+    $null = Select-NativeComboItem $limit '256 KiB' -Close
+    $null = Wait-Until 'changing the budget revokes approval without undoing a redaction' {
+        !(Find-Element 'Send reviewed request' $button) -and (Read-AnalysisField $preview) -ceq $redacted -and
+            (Read-AnalysisField $promptLabel) -ceq $promptText
+    }
     Click 'Review OpenRouter request'
     $null = Wait-Until 'first review ready' { Find-Element 'Send reviewed request' $button }
     [IO.File]::WriteAllText((Join-Path $State 'approved-0'), 'yes')

@@ -2,14 +2,25 @@
 //! and row numbers so citations still lead back to the saved evidence.
 use super::*;
 
+struct Stream<'a> {
+    index: usize,
+    id: &'a str,
+    stdout: bool,
+    weight: usize,
+    source: String,
+    bytes: usize,
+}
+
 pub(in crate::app::openrouter_assistance) fn preview(
     report: &TriageReport,
     selected: Option<usize>,
+    limit: openrouter::InputLimit,
 ) -> String {
     let mut text = String::from(
         "Linux performance report\nNumbered excerpts from all checks with output. Gaps indicate omitted rows.\n\nChecks and their outcomes\n",
     );
     let mut streams = Vec::new();
+    let mut excerpts = Vec::new();
     for (index, (probe, sample)) in report
         .target
         .probes
@@ -28,7 +39,25 @@ pub(in crate::app::openrouter_assistance) fn preview(
                 } else {
                     2
                 };
-                streams.push((streams.len(), &sample.id, name, output, weight));
+                let mut heading = format!("\n{} {name} excerpt\n", sample.id);
+                if output.at_byte_limit {
+                    heading.push_str("[Capture byte limit reached]\n");
+                }
+                // Count the actual UTF-8 bytes sent, including escaped controls,
+                // original line numbers and separators. No per-line allocation.
+                let source = display_safe(&output.text)
+                    .replace("\r\n", "\n")
+                    .replace('\r', "\\r");
+                let bytes = numbered(&source).map(|(n, row)| cost(n, row.len())).sum();
+                streams.push(Stream {
+                    index: excerpts.len(),
+                    id: &sample.id,
+                    stdout: name == "stdout",
+                    weight,
+                    source,
+                    bytes,
+                });
+                excerpts.push(heading);
             }
         }
         let empty = if before == streams.len() {
@@ -65,31 +94,37 @@ pub(in crate::app::openrouter_assistance) fn preview(
         text.push_str(&row);
     }
 
-    // Finish short streams first. Unused space (e.g. uptime and free) goes
-    // back into the pool for larger samples, independent of collection order.
-    let mut excerpts = vec![String::new(); streams.len()];
-    streams.sort_by_key(|(_, _, _, output, weight)| output.text.len() / weight);
-    let mut remaining = openrouter::MAX_INPUT.saturating_sub(text.len());
-    let mut weight_left: usize = streams.iter().map(|s| s.4).sum();
-    for (index, id, name, output, weight) in streams {
-        let budget = remaining * weight / weight_left;
-        weight_left -= weight;
-        let excerpt = &mut excerpts[index];
-        let _ = writeln!(excerpt, "\n{id} {name} excerpt");
-        if output.at_byte_limit {
-            excerpt.push_str("[Capture byte limit reached]\n");
+    // Reserve all headings, then finish the cheapest streams per unit of
+    // weight first. Exact ratios ensure no clipping if all numbered rows fit.
+    let headings: usize = excerpts.iter().map(String::len).sum();
+    // A validated report has ten known probes, at most 20 headings and
+    // about 3.2 KiB of findings. Even 16 KiB leaves room for every stream.
+    let mut remaining = limit.bytes().saturating_sub(text.len() + headings);
+    streams.sort_by(|a, b| (a.bytes * b.weight).cmp(&(b.bytes * a.weight)));
+    let mut weight_left: usize = streams.iter().map(|s| s.weight).sum();
+    for stream in streams {
+        let budget = remaining * stream.weight / weight_left;
+        weight_left -= stream.weight;
+        let excerpt = &mut excerpts[stream.index];
+        let header = excerpt.len();
+        if stream.bytes <= budget {
+            for (n, row) in numbered(&stream.source) {
+                let _ = writeln!(excerpt, "{n}: {row}");
+            }
+            remaining -= stream.bytes;
+            continue;
         }
-        let stdout = name == "stdout";
+
         let mut priority = Vec::new();
-        if stdout {
+        if stream.stdout {
             priority.extend(
                 report
                     .findings
                     .iter()
-                    .filter(|f| f.sample_id == *id)
+                    .filter(|f| f.sample_id == stream.id)
                     .filter_map(|f| f.stdout_line),
             );
-            if id == "pidstat" {
+            if stream.id == "pidstat" {
                 let mut busy: Vec<_> = report.pidstat_rows().filter(|row| row.cpu > 0.0).collect();
                 busy.sort_by(|a, b| b.cpu.total_cmp(&a.cpu));
                 priority.extend(busy.iter().take(8).map(|row| row.line));
@@ -97,12 +132,12 @@ pub(in crate::app::openrouter_assistance) fn preview(
         }
         append_rows(
             excerpt,
-            if stdout { id } else { name },
-            &output.text,
+            if stream.stdout { stream.id } else { "stderr" },
+            &stream.source,
             &priority,
             budget,
         );
-        remaining -= excerpt.len();
+        remaining -= excerpt.len() - header;
     }
     for excerpt in excerpts {
         text.push_str(&excerpt);
@@ -120,18 +155,26 @@ fn field(text: &str, limit: usize) -> String {
     }
 }
 
-fn append_rows(text: &mut String, id: &str, source: &str, priority: &[usize], budget: usize) {
-    const OMITTED: &str = "[Some rows omitted]\n";
-    let limit = budget.saturating_sub(OMITTED.len());
-    let row_limit = (limit.saturating_sub(text.len()) / 3).clamp(64, 512);
-    let mut rows: Vec<_> = source
+fn numbered(source: &str) -> impl Iterator<Item = (usize, &str)> {
+    source
         .lines()
         .enumerate()
         .filter(|(_, line)| !line.trim().is_empty())
-        .collect();
+        .map(|(index, row)| (index + 1, row))
+}
+
+fn cost(number: usize, body: usize) -> usize {
+    // Decimal line number, ": ", body and newline.
+    number.ilog10() as usize + 1 + 3 + body
+}
+
+fn append_rows(text: &mut String, id: &str, source: &str, priority: &[usize], budget: usize) {
+    const OMITTED: &str = "[Some rows omitted]\n";
+    const CLIPPED: &str = " […]";
+    let mut rows: Vec<_> = numbered(source).collect();
     // Prefer the first column headers, the rows behind local findings and
     // aggregates. Keep recent kernel messages and first (busiest) top rows.
-    rows.sort_by_cached_key(|&(index, row)| {
+    rows.sort_by_cached_key(|&(number, row)| {
         let rank = if id == "dmesg" {
             let msg = row.to_ascii_lowercase();
             if ["warn", "error", "fail", "oom", "blocked for", "timeout"]
@@ -142,9 +185,9 @@ fn append_rows(text: &mut String, id: &str, source: &str, priority: &[usize], bu
             } else {
                 1
             }
-        } else if index < 4 || (id == "top" && index < 10) || (id == "iostat" && index < 9) {
+        } else if number <= 4 || (id == "top" && number <= 10) || (id == "iostat" && number <= 9) {
             0
-        } else if let Some(pos) = priority.iter().position(|&n| n == index + 1) {
+        } else if let Some(pos) = priority.iter().position(|&n| n == number) {
             1 + pos.min(20)
         } else if row.starts_with("Average:")
             || row.split_ascii_whitespace().take(3).any(|s| s == "all")
@@ -156,38 +199,47 @@ fn append_rows(text: &mut String, id: &str, source: &str, priority: &[usize], bu
         (
             rank,
             if id == "dmesg" {
-                usize::MAX - index
+                usize::MAX - number
             } else {
-                index
+                number
             },
         )
     });
-    let mut available = limit.saturating_sub(text.len());
+    // When the stream is too large, avoid letting one long command line
+    // displace all the other measurements. Return any spare bytes to the
+    // highest priority clipped rows before restoring source order.
+    let mut available = budget.saturating_sub(OMITTED.len());
+    let share = (available / 3).max(64);
     let mut chosen = Vec::new();
-    let mut omitted = false;
-    for (index, row) in rows {
+    let count = rows.len();
+    for (number, row) in rows {
         if available < 5 {
-            omitted = true;
             break;
         }
-        let safe = display_safe(clip(row, row_limit)).replace('\r', "\\r");
-        let body = clip(&safe, row_limit);
-        let suffix = if row.len() > row_limit || body.len() < safe.len() {
-            " […]"
-        } else {
-            ""
-        };
-        let line = format!("{}: {body}{suffix}\n", index + 1);
-        if line.len() > available {
-            omitted = true;
-            continue;
+        let width = row.len().min(share);
+        let bytes = cost(number, width);
+        if bytes <= available {
+            available -= bytes;
+            chosen.push((number, row, width));
         }
-        available -= line.len();
-        chosen.push((index, line));
     }
-    chosen.sort_unstable_by_key(|(index, _)| *index);
-    for (_, line) in chosen {
-        text.push_str(&line);
+    let omitted = chosen.len() < count;
+    if !omitted {
+        available += OMITTED.len();
+    }
+    for (_, row, width) in &mut chosen {
+        let extra = (row.len() - *width).min(available);
+        *width += extra;
+        available -= extra;
+    }
+    chosen.sort_unstable_by_key(|&(number, _, _)| number);
+    for (number, row, width) in chosen {
+        if width == row.len() {
+            let _ = writeln!(text, "{number}: {row}");
+        } else {
+            let body = clip(row, width - CLIPPED.len());
+            let _ = writeln!(text, "{number}: {body}{CLIPPED}");
+        }
     }
     if omitted {
         text.push_str(OMITTED);
@@ -211,7 +263,7 @@ mod tests {
         samples[1].stderr.text = "Operation not permitted".into();
         samples[5].stdout.text = "vendor-specific disk table\n\nnvme0n1 7.5 22.1".into();
         samples[6].stdout.text.clear();
-        let text = preview(&report, Some(0));
+        let text = preview(&report, Some(0), openrouter::InputLimit::default());
         assert!(text.contains("dmesg stderr excerpt\n1: Operation not permitted"));
         assert!(
             text.contains(
@@ -246,8 +298,9 @@ mod tests {
         );
         samples[9].stdout.text =
             "PID CPU COMMAND\n1 99% worker\u{202e}\rhidden\n".to_string() + &"idle\n".repeat(2000);
-        let text = preview(&report, Some(0));
-        assert!(text.len() <= openrouter::MAX_INPUT);
+        let small = openrouter::InputLimit::CHOICES[0];
+        let text = preview(&report, Some(0), small);
+        assert!(text.len() <= small.bytes());
         for sample in &report.collection.samples {
             let heading = format!(
                 "{} stdout excerpt\n[Capture byte limit reached]\n",
@@ -277,5 +330,61 @@ mod tests {
         assert!(text.contains("雪 […]") && text.contains("[Some rows omitted]"));
         assert!(text.contains(r"worker\u{202e}\rhidden"));
         assert!(!text.contains(['\u{202e}', '\r']));
+
+        let full_row = format!("2: {}\n", "雪".repeat(300));
+        let default = preview(&report, Some(0), openrouter::InputLimit::default());
+        assert!(default.contains(&full_row) && default.contains("[Some rows omitted]"));
+        let mut previous = 0;
+        for limit in openrouter::InputLimit::CHOICES {
+            let draft = preview(&report, None, limit);
+            assert!((previous..=limit.bytes()).contains(&draft.len()));
+            previous = draft.len();
+            if limit.bytes() > openrouter::MAX_INPUT {
+                assert!(!draft.contains("[Some rows omitted]") && !draft.contains(" […]"));
+                assert_eq!(draft.matches("1024: partial output\n").count(), 10);
+                assert_eq!(draft.matches("[Capture byte limit reached]").count(), 10);
+                assert_eq!(draft.matches(&full_row).count(), 8);
+            }
+        }
+    }
+
+    #[test]
+    fn exact_fit_counts_numbering_and_escapes_before_dividing_the_budget() {
+        let mut report = super::super::tests::report();
+        let small = openrouter::InputLimit::CHOICES[0];
+        let samples = &mut Arc::get_mut(&mut report).unwrap().collection.samples;
+        // A short raw stream can have the highest formatted cost. Sorting
+        // on raw bytes would shorten it even though everything fits.
+        samples[0].stdout.text = "\u{1b}\n".repeat(900);
+        samples[2].stdout.text = "\r\n  \r\n雪".to_owned() + &"z".repeat(2000);
+        let seed = preview(&report, None, openrouter::InputLimit::default());
+        let fill = "x".repeat(small.bytes() - seed.len());
+        Arc::get_mut(&mut report).unwrap().collection.samples[2]
+            .stdout
+            .text
+            .push_str(&fill);
+        let exact = preview(&report, None, small);
+        assert_eq!(exact.len(), small.bytes());
+        assert_eq!(
+            exact,
+            preview(&report, None, openrouter::InputLimit::default())
+        );
+        assert!(exact.contains("900: \\u{1b}\n"));
+        assert!(exact.contains(&format!("3: 雪{}{}\n", "z".repeat(2000), fill)));
+        assert!(!exact.contains(" […]") && !exact.contains("[Some rows omitted]"));
+    }
+
+    #[test]
+    fn a_single_oversized_row_uses_the_available_room_and_marks_the_cut() {
+        let mut report = super::super::tests::report();
+        let samples = &mut Arc::get_mut(&mut report).unwrap().collection.samples;
+        samples[2].stdout.text = "雪".repeat(8000);
+        let small = openrouter::InputLimit::CHOICES[0];
+        let text = preview(&report, None, small);
+        assert!(text.len() <= small.bytes() && text.len() + 3 > small.bytes());
+        assert!(text.contains("雪 […]\n") && !text.contains("[Some rows omitted]"));
+        let full = preview(&report, None, openrouter::InputLimit::default());
+        assert!(full.contains(&format!("1: {}\n", "雪".repeat(8000))));
+        assert!(!full.contains(" […]"));
     }
 }

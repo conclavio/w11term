@@ -16,6 +16,37 @@ pub struct SampleTarget {
 }
 
 impl PageState {
+    pub(super) fn resize_report_preview(&mut self) {
+        if self.task != Some(Task::Triage)
+            || !self.turns.is_empty()
+            || self.report.ptr_eq(&std::sync::Weak::new())
+        {
+            return;
+        }
+        if self.input_edited || self.redaction_pending() {
+            self.status = Some(
+                "The input limit changed. Your edited report and redactions are unchanged.".into(),
+            );
+            return;
+        }
+        let Some(source) = self.report.upgrade() else {
+            self.status =
+                Some("The source report is closed. The current preview is unchanged.".into());
+            return;
+        };
+        let text = report::preview(&source, self.report_selection, self.input_limit);
+        let updated = self.prepare_text(&text);
+        if self.evidence != updated {
+            // Reject delayed TextChanged events from the previous preview.
+            self.sequence += 1;
+            self.evidence = updated;
+            self.status = Some(format!(
+                "Report rebuilt from the same capture · {} bytes. Review the updated text before sending.",
+                self.evidence.len(),
+            ));
+        }
+    }
+
     pub(super) fn linked_report(&self, report: &Arc<TriageReport>) -> bool {
         self.task == Some(Task::Triage)
             && self.conversation_visible()
@@ -126,44 +157,82 @@ fn excerpt(
         ("stdout", &sample.stdout, out),
         ("stderr", &sample.stderr, err),
     ];
-    let count = streams
-        .iter()
-        .filter(|(_, output, _)| !output.text.is_empty() || output.at_byte_limit)
-        .count();
-    let budget = (limit - text.len()) / count.max(1);
+    let mut sections = Vec::with_capacity(2);
     for (name, output, focus) in streams {
         if !output.text.is_empty() || output.at_byte_limit {
-            let _ = writeln!(text, "\n{} {name} excerpt", sample.id);
+            let mut section = format!("\n{} {name} excerpt\n", sample.id);
             if output.at_byte_limit {
-                text.push_str("[Capture byte limit reached]\n");
+                section.push_str("[Capture byte limit reached]\n");
             }
-            append_lines(&mut text, &output.text, focus, budget - 128);
+            let first = focus.unwrap_or(1).saturating_sub(6);
+            if first > 0 {
+                section.push_str("[Earlier lines omitted]\n");
+            }
+            let rows = output
+                .text
+                .lines()
+                .enumerate()
+                .skip(first)
+                .map(|(index, row)| {
+                    format!(
+                        "{}: {}\n",
+                        index + 1,
+                        display_safe(row).replace('\r', "\\r")
+                    )
+                })
+                .collect::<Vec<_>>();
+            let size = rows.iter().map(String::len).sum::<usize>();
+            sections.push((
+                section,
+                rows,
+                size,
+                focus.unwrap_or(1).saturating_sub(first + 1),
+            ));
+        }
+    }
+    // Share bytes between the two streams, returning a short stream's unused
+    // allowance to its sibling. Keep stdout before stderr in the draft.
+    let available =
+        limit.saturating_sub(text.len() + sections.iter().map(|s| s.0.len()).sum::<usize>());
+    for (index, (heading, rows, size, focused)) in sections.iter().enumerate() {
+        let other = sections.get(1 - index).map_or(0, |s| s.2);
+        let share = if index == 0 {
+            available.div_ceil(2)
+        } else {
+            available / 2
+        };
+        let budget = share.max(available.saturating_sub(other));
+        text.push_str(heading);
+        if *size <= budget {
+            for row in rows {
+                text.push_str(row);
+            }
+        } else {
+            append_lines(&mut text, rows, *focused, budget);
         }
     }
     Some(text)
 }
 
-fn append_lines(text: &mut String, source: &str, focus: Option<usize>, budget: usize) {
-    let end = text.len() + budget;
-    // At most five preceding rows, so the selected finding fits even when
-    // every row needs shortening. Keep the source line numbers unchanged.
-    let first = focus.unwrap_or(1).saturating_sub(6);
-    if first > 0 {
-        text.push_str("[Earlier lines omitted]\n");
-    }
-    for (index, row) in source.lines().enumerate().skip(first) {
-        let safe = display_safe(clip(row, 512)).replace('\r', "\\r");
-        let body = clip(&safe, 512);
-        let suffix = if row.len() > 512 || body.len() < safe.len() {
-            " […]"
+fn append_lines(text: &mut String, rows: &[String], focused: usize, mut budget: usize) {
+    const OMITTED: &str = "[Later lines omitted]\n";
+    const CLIPPED: &str = " […]\n";
+    budget = budget.saturating_sub(OMITTED.len());
+    for (index, row) in rows.iter().enumerate() {
+        // Reserve room for the selected row even after five long neighbours.
+        let room = budget / (focused.saturating_sub(index) + 1);
+        if row.len() <= room {
+            text.push_str(row);
+            budget -= row.len();
+        } else if room >= 32 {
+            let prefix = clip(row, room - CLIPPED.len());
+            text.push_str(prefix);
+            text.push_str(CLIPPED);
+            budget -= prefix.len() + CLIPPED.len();
         } else {
-            ""
-        };
-        if text.len() + body.len() + suffix.len() + 48 > end {
-            text.push_str("[Later lines omitted]\n");
-            break;
+            text.push_str(OMITTED);
+            return;
         }
-        let _ = writeln!(text, "{}: {body}{suffix}", index + 1);
     }
 }
 
@@ -204,7 +273,7 @@ pub(super) mod tests {
         let text = excerpt(&source, 2, None, openrouter::MAX_INPUT).unwrap();
         assert!(text.len() <= openrouter::MAX_INPUT);
         assert!(text.contains("vmstat · Failed · Exit 2"));
-        assert!(text.contains("Capture byte limit reached") && text.contains("雪 […]"));
+        assert!(text.contains("Capture byte limit reached") && text.contains(&"雪".repeat(400)));
         assert!(text.contains("5001: row\n") && !text.contains("Later lines omitted"));
         assert!(text.contains("vmstat stderr excerpt\n1: first\n2: second"));
         assert!(!text.contains("private") && !text.contains("unrelated"));
@@ -215,6 +284,85 @@ pub(super) mod tests {
         assert!(near.contains("[Earlier lines omitted]\n4005: row\n"));
         assert!(near.contains("4010: row\n") && !near.contains("雪"));
         assert!(excerpt(&source, 10, None, openrouter::MAX_INPUT).is_none());
+    }
+
+    #[test]
+    fn a_short_error_leaves_room_for_long_rows_and_a_focused_sample_survives_clipping() {
+        let mut source = report();
+        let sample = &mut Arc::get_mut(&mut source).unwrap().collection.samples[2];
+        sample.stdout.text = "雪".repeat(4600) + "\nlast reading\n";
+        let small = openrouter::InputLimit::CHOICES[0].bytes();
+        let full = excerpt(&source, 2, None, small).unwrap();
+        assert!(full.len() <= small && full.contains("2: last reading"));
+        assert!(!full.contains(" […]") && full.contains(&"雪".repeat(4600)));
+        let sample = &mut Arc::get_mut(&mut source).unwrap().collection.samples[2];
+        sample.stdout.text = format!("{}6th row\n", ("x".repeat(3000) + "\n").repeat(5));
+        sample.stderr.text = "error\n".repeat(1900);
+        let selected = excerpt(&source, 2, Some(Focus::Stdout(6)), small).unwrap();
+        assert!(selected.len() <= small && selected.contains("6: 6th row"));
+        assert!(selected.contains(" […]") && selected.contains("1: error"));
+    }
+
+    #[test]
+    fn changed_limit_rebuilds_only_the_untouched_active_capture() {
+        let original = report();
+        let mut page = PageState::default();
+        page.task = Some(Task::Triage);
+        page.report = Arc::downgrade(&original);
+        page.report_selection = Some(2);
+        page.question = "My question".into();
+        page.change_input_limit(openrouter::InputLimit::CHOICES[0]);
+        let small = page.evidence.clone();
+        assert!(small.contains("[Some rows omitted]") && small.len() <= 16384);
+        page.switch_away();
+        assert_eq!(page.report_selection, None);
+        page.resume(page.sequence);
+        assert_eq!(page.report_selection, Some(2));
+        let ticket = page.sequence;
+        page.change_input_limit(openrouter::InputLimit::CHOICES[3]);
+        assert!(page.sequence > ticket && page.evidence.len() > small.len());
+        assert_eq!(page.question, "My question");
+        let full = page.evidence.clone();
+        drop(original);
+        page.change_input_limit(openrouter::InputLimit::CHOICES[0]);
+        assert_eq!(page.evidence, full);
+        assert!(page.status.as_ref().unwrap().contains("closed"));
+    }
+
+    #[test]
+    fn resizing_never_restores_a_secret_or_replaces_an_already_submitted_input() {
+        let original = report();
+        let mut page = PageState::default();
+        page.task = Some(Task::Triage);
+        page.report = Arc::downgrade(&original);
+        page.evidence = "private command".into();
+        page.redact(redaction::Edit::Toggle);
+        page.redact(redaction::Edit::Find("private".into()));
+        page.change_input_limit(openrouter::InputLimit::CHOICES[1]);
+        assert!(page.redaction_pending());
+        assert_eq!(page.evidence, "private command");
+        page.redact(redaction::Edit::Apply);
+        page.redact(redaction::Edit::Toggle);
+        page.change_input_limit(openrouter::InputLimit::CHOICES[3]);
+        assert_eq!(page.evidence, "[redacted] command");
+        page.turns.push(Turn {
+            output: None,
+            attachment: None,
+            question: String::new(),
+            reply: Reply {
+                text: "done".into(),
+                model: None,
+                truncated: false,
+                usage: None,
+            },
+            formatted: Default::default(),
+        });
+        page.input_edited = false;
+        page.change_input_limit(openrouter::InputLimit::CHOICES[4]);
+        assert_eq!(page.evidence, "[redacted] command");
+        page.restart_evidence();
+        page.change_input_limit(openrouter::InputLimit::default());
+        assert_eq!(page.evidence, "[redacted] command");
     }
 
     #[test]

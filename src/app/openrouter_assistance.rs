@@ -304,7 +304,11 @@ pub(super) enum CommandStart<'a> {
 
 enum Evidence {
     Saved,
-    Report(std::sync::Weak<TriageReport>, Option<(u64, u64)>, String),
+    Report {
+        report: Arc<TriageReport>,
+        origin: Option<(u64, u64)>,
+        selected: Option<usize>,
+    },
     Interval(std::sync::Weak<()>, health::IntervalReview, String),
     Memory(std::sync::Weak<()>, usize, String),
     CpuProfile(Arc<w11term::cpu_profile::Profile>, usize),
@@ -346,6 +350,13 @@ impl Evidence {
     fn read(self) -> Result<String, &'static str> {
         match self {
             Self::Saved => Ok(String::new()),
+            Self::Report {
+                report, selected, ..
+            } => Ok(performance::report::preview(
+                &report,
+                selected,
+                openrouter::InputLimit::default(),
+            )),
             Self::CpuProfile(profile, zoom) => profile
                 .review_excerpt(zoom)
                 .ok_or("That CPU profile frame is unavailable."),
@@ -356,7 +367,6 @@ impl Evidence {
             | Self::Watch(_, text)
             | Self::Packets(_, text)
             | Self::LogComparison(_, text)
-            | Self::Report(_, _, text)
             | Self::Interval(_, _, text)
             | Self::Memory(_, _, text)
             | Self::Command { text, .. }
@@ -531,6 +541,7 @@ pub(super) struct PageState {
     created_chat: Option<webui::Snapshot>,
     saved_origin: Option<openrouter::saved::Origin>,
     report: std::sync::Weak<TriageReport>,
+    report_selection: Option<usize>,
     health_history: std::sync::Weak<()>,
     interval_source: Option<health_interval::Source>,
     memory_source: Option<memory::Source>,
@@ -618,11 +629,11 @@ impl TerminalApp {
     ) {
         self.show_openrouter(
             Task::Triage,
-            Evidence::Report(
-                Arc::downgrade(report),
-                self.triage.scratchpad_source(report),
-                performance::report::preview(report, preview_sample),
-            ),
+            Evidence::Report {
+                report: report.clone(),
+                origin: self.triage.scratchpad_source(report),
+                selected: preview_sample,
+            },
             ctx,
         );
     }
@@ -1206,9 +1217,14 @@ impl TerminalApp {
                 page.interval_source = Some(health_interval::Source::new(*selection, text));
                 None
             }
-            Evidence::Report(report, origin, _) => {
+            Evidence::Report {
+                report,
+                origin,
+                selected,
+            } => {
                 page.scratchpad.triage = *origin;
-                page.report = std::mem::take(report);
+                page.report = Arc::downgrade(report);
+                page.report_selection = *selected;
                 None
             }
             Evidence::Command {
@@ -1348,13 +1364,7 @@ impl TerminalApp {
             && let Some(limit) = openrouter::InputLimit::CHOICES.get(index)
             && page.input_limit != *limit
         {
-            page.input_limit = *limit;
-            page.scratchpad.changed_limit();
-            if let Some(web) = &mut page.web {
-                web.changed_limit();
-            }
-            page.review = None;
-            page.status = None;
+            page.change_input_limit(*limit);
             return;
         }
         if !matches!(action, Action::Ready(..) | Action::Preview(..))
@@ -1920,6 +1930,17 @@ impl TerminalApp {
 impl PageState {
     pub(super) fn back_source(&self) -> Option<TabId> {
         self.source_tab
+    }
+
+    fn change_input_limit(&mut self, limit: openrouter::InputLimit) {
+        self.input_limit = limit;
+        self.scratchpad.changed_limit();
+        if let Some(web) = &mut self.web {
+            web.changed_limit();
+        }
+        self.review = None;
+        self.status = None;
+        self.resize_report_preview();
     }
 
     fn editable(&self) -> bool {
