@@ -358,6 +358,13 @@ data: {{"choices":[{{"delta":{{"content":""}},"finish_reason":"length"}}],"usage
         let first = r#"{"model":"gpt-4.1","choices":[],"usage":{"prompt_tokens":12,"completion_tokens":2,"total_tokens":14}}"#;
         for (update, total, cost) in [
             (r#"{"completion_tokens":5}"#, Some(17), Some(64_000)),
+            (r#"{"total_tokens":0}"#, Some(14), Some(40_000)),
+            (
+                r#"{"completion_tokens":5,"total_tokens":14}"#,
+                Some(17),
+                Some(64_000),
+            ),
+            (r#"{"total_tokens":23}"#, Some(23), Some(40_000)),
             (r#"{"completion_tokens":-1}"#, None, None),
             (r#"{"completion_tokens":null}"#, Some(14), Some(40_000)),
             (r#""unknown""#, Some(14), None),

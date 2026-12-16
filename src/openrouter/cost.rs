@@ -131,15 +131,6 @@ impl WireUsage {
         }
         self.prompt_tokens = next.prompt_tokens.or(self.prompt_tokens);
         self.completion_tokens = next.completion_tokens.or(self.completion_tokens);
-        // A provider can send just a partial total before the first breakdown.
-        // Do not carry that total forward if the later parts already exceed it.
-        if count(self.total_tokens).is_some_and(|old| {
-            count(self.prompt_tokens).unwrap_or_default()
-                + count(self.completion_tokens).unwrap_or_default()
-                > old
-        }) {
-            self.total_tokens = None;
-        }
         self.total_tokens = next.total_tokens.or(self.total_tokens);
         let details = next.prompt_tokens_details;
         let old = &mut self.prompt_tokens_details;
@@ -161,15 +152,21 @@ pub(super) fn finalize(
     let raw = usage?;
     let details = raw.prompt_tokens_details;
     let prompt_tokens = count(raw.prompt_tokens);
+    let completion_tokens = count(raw.completion_tokens);
+    // A total can arrive before, with or after the breakdown, including in a
+    // single JSON reply. Ignore impossible totals and let Usage::tokens derive
+    // a replacement only when both components are known. Each fits in u32.
+    let minimum = prompt_tokens.unwrap_or_default() + completion_tokens.unwrap_or_default();
+    let total_tokens = count(raw.total_tokens).filter(|&total| total >= minimum);
     let cached = details.cached_tokens.map(u64::from);
     let writes = u64::from(details.cache_write_tokens.unwrap_or_default());
     let invalid_cache = prompt_tokens
-        .or(count(raw.total_tokens))
+        .or(total_tokens)
         .is_some_and(|input| cached.unwrap_or_default() + writes > input);
     let mut result = Usage {
         prompt_tokens,
-        completion_tokens: count(raw.completion_tokens),
-        total_tokens: count(raw.total_tokens),
+        completion_tokens,
+        total_tokens,
         cached_tokens: cached.filter(|_| !invalid_cache && !details.invalid),
         provider: Some(provider),
         cost_usd_nanos: None,
@@ -346,6 +343,33 @@ mod tests {
             assert_eq!(usage.tokens(), Some(14));
             assert_eq!(usage.cost_usd_nanos, None);
         }
+    }
+
+    #[test]
+    fn reported_total_must_cover_known_components_without_changing_prices() {
+        for (total, reported, effective) in [
+            (0, None, 17),
+            (16, None, 17),
+            (17, Some(17), 17),
+            (21, Some(21), 21),
+        ] {
+            let wire = format!(
+                r#"{{"prompt_tokens":12,"completion_tokens":5,"total_tokens":{total},"cost":0.003}}"#
+            );
+            let usage = json(Provider::OpenRouter, &wire);
+            assert_eq!(usage.total_tokens, reported);
+            assert_eq!(usage.tokens(), Some(effective));
+            assert_eq!(usage.cost_usd_nanos, Some(3_000_000));
+            assert_eq!(json(Provider::OpenAI, &wire).cost_usd_nanos, Some(13_000));
+        }
+        for wire in [
+            r#"{"prompt_tokens":12,"total_tokens":11}"#,
+            r#"{"completion_tokens":5,"total_tokens":4}"#,
+        ] {
+            assert_eq!(json(Provider::Compatible, wire).tokens(), None);
+        }
+        let zero = r#"{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}"#;
+        assert_eq!(json(Provider::OpenRouter, zero).total_tokens, Some(0));
     }
 
     #[test]

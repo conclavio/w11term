@@ -50,9 +50,11 @@ fn native_limited_answer_keeps_the_draft_and_records_usage_once() {
                 )
             } else {
                 original = Some(request);
+                // The provider's zero total contradicts both counts. The CLI
+                // must report all 4,196 tokens and the original charge once.
                 (
                     json!({"choices":[{"delta":{"content":"","reasoning":"private reasoning"},"finish_reason":"length"}]}),
-                    json!({"prompt_tokens":100,"completion_tokens":4096,"total_tokens":4196,"cost":0.012345}),
+                    json!({"prompt_tokens":100,"completion_tokens":4096,"total_tokens":0,"cost":0.012345}),
                 )
             };
             // Two cumulative usage frames still represent one completed request.
