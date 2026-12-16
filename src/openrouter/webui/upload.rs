@@ -260,9 +260,15 @@ mod tests {
 
     #[test]
     fn reviewed_copy_round_trips_as_one_new_chat_path() {
-        let (server, data) = sample();
+        let (server, mut data) = sample();
+        data.turns[0].reply.usage = Some(crate::openrouter::Usage {
+            provider: Some(crate::openrouter::ledger::Provider::OpenAI),
+            returned_model_differs: true,
+            ..Default::default()
+        });
         let export = Upload::build(server, "CPU review", data).unwrap();
         let mut request: Value = serde_json::from_slice(&export.body).unwrap();
+        assert!(!request.to_string().contains("returned_model_differs"));
         assert_eq!(request["chat"]["title"], "CPU review");
         assert_eq!(request["chat"]["models"], json!(["example/model"]));
         assert!(request.get("id").is_none() && request["chat"].get("id").is_none());

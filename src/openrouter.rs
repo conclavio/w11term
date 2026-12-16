@@ -1077,8 +1077,7 @@ impl Review {
     ) -> Result<Reply> {
         if let Some(web) = &self.web {
             let mut reply = web.submit(&self.body()?, self.reply_limit, cancelled, preview)?;
-            // Record the chosen model without saving the private server address.
-            reply.model = Some(format!("{} · {}", web.server.provider(), self.model()));
+            reply.label_requested_model(web.server.provider(), self.model());
             return Ok(reply);
         }
         ensure!(!cancelled(), "OpenRouter request cancelled");
@@ -1134,6 +1133,19 @@ impl std::fmt::Display for EmptyAnswer {
 impl std::error::Error for EmptyAnswer {}
 
 impl Reply {
+    // Pricing has already used the returned ID. Preserve only a comparison
+    // alongside that estimate, never a second model name in saves or exports.
+    fn label_requested_model(&mut self, provider: &str, requested: &str) {
+        if let Some(usage) = &mut self.usage {
+            usage.returned_model_differs = usage.provider == Some(ledger::Provider::OpenAI)
+                && self
+                    .model
+                    .as_deref()
+                    .is_some_and(|id| !id.is_empty() && id != requested);
+        }
+        self.model = Some(format!("{provider} · {requested}"));
+    }
+
     fn require_text(self, confirmed_text_completion: bool) -> Result<Self> {
         if !self.text.trim().is_empty() {
             return Ok(self);

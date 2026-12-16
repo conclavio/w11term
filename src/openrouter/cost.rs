@@ -21,6 +21,9 @@ pub struct Usage {
     pub estimate: Option<Box<Estimate>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub estimate_issue: Option<EstimateIssue>,
+    /// Direct OpenAI replied with an ID different from the requested label.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub returned_model_differs: bool,
 }
 
 /// A local classification, never an error string supplied by a remote endpoint.
@@ -224,6 +227,7 @@ pub(super) fn finalize(
         cost_usd_nanos: None,
         estimate: None,
         estimate_issue: None,
+        returned_model_differs: false,
     };
     match provider {
         // https://openrouter.ai/docs/guides/guides/usage-accounting
@@ -470,6 +474,47 @@ mod tests {
             .unwrap()
             .usage
             .unwrap()
+    }
+
+    #[test]
+    fn compare_returned_id_before_replacing_it_with_the_requested_label() {
+        let answer = |provider, returned: Option<&str>| {
+            let body = serde_json::json!({
+                "model": returned,
+                "choices": [{"message": {"content": "ok"}}],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 1, "returned_model_differs": true},
+            });
+            let mut reply =
+                crate::openrouter::parse_reply(body.to_string().as_bytes(), provider).unwrap();
+            reply.label_requested_model("OpenAI", "gpt-4.1");
+            reply
+        };
+        let priced = answer(Provider::OpenAI, Some("gpt-4o-mini"));
+        assert_eq!(priced.model.as_deref(), Some("OpenAI · gpt-4.1"));
+        let usage = priced.usage.as_ref().unwrap();
+        assert!(usage.returned_model_differs);
+        assert_eq!(usage.cost_usd_nanos, Some(2100));
+        let unpriced = answer(Provider::OpenAI, Some("private-unknown-id"));
+        let usage = unpriced.usage.as_ref().unwrap();
+        assert!(usage.returned_model_differs);
+        assert_eq!(usage.estimate_issue, Some(EstimateIssue::UnknownRate));
+        for reply in [priced, unpriced] {
+            let encoded = serde_json::to_string(&reply).unwrap();
+            assert!(!encoded.contains("private-unknown-id") && !encoded.contains("gpt-4o-mini"));
+            let restored: crate::openrouter::Reply = serde_json::from_str(&encoded).unwrap();
+            assert!(restored == reply);
+        }
+        for reply in [
+            answer(Provider::OpenAI, Some("gpt-4.1")),
+            answer(Provider::OpenAI, None),
+            answer(Provider::Compatible, Some("gpt-4o-mini")),
+            answer(Provider::WebUI, Some("gpt-4o-mini")),
+        ] {
+            let encoded = serde_json::to_string(&reply).unwrap();
+            assert!(!encoded.contains("returned_model_differs"));
+            let restored: crate::openrouter::Reply = serde_json::from_str(&encoded).unwrap();
+            assert!(!restored.usage.unwrap().returned_model_differs);
+        }
     }
 
     #[test]

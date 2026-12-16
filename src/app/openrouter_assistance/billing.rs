@@ -85,12 +85,21 @@ fn price_for_usage(usage: Option<&openrouter::Usage>) -> String {
     let reason = match (usage.provider, usage.cost_usd_nanos) {
         (Some(Provider::OpenRouter), Some(amount)) => return format!("Charged {}", usd(amount)),
         (Some(Provider::OpenAI), Some(amount)) => {
+            if usage.returned_model_differs {
+                return format!(
+                    "Estimated {} · OpenAI list prices for the returned model",
+                    usd(amount)
+                );
+            }
             return format!("Estimated {} · OpenAI list prices", usd(amount));
         }
         (Some(Provider::OpenRouter), None) => "OpenRouter supplied no usable charge",
         (Some(Provider::OpenAI), None) => match usage.estimate_issue {
             Some(EstimateIssue::ServiceTier) => "Only standard OpenAI rates are available",
             Some(EstimateIssue::MissingModel) => "OpenAI returned no model ID",
+            Some(EstimateIssue::UnknownRate) if usage.returned_model_differs => {
+                "No local rate for the returned model"
+            }
             Some(EstimateIssue::UnknownRate) => "No local rate for this OpenAI model",
             Some(EstimateIssue::TokenCounts) => "Missing or invalid input or output counts",
             Some(EstimateIssue::CacheCounts) => "Invalid usage or cache details",

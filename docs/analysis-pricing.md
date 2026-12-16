@@ -22,6 +22,8 @@ When a direct OpenAI request uses a model with a known local rate, the review sh
 
 Input and cache charges are separate. The actual reply may use fewer tokens or report a different model. After the reply, the usage estimate uses the returned counts and model ID. Changing the reply limit requires a new review.
 
+If a metered direct OpenAI reply reports a different model ID, the heading identifies the requested model and flags the difference. This can happen when an alias resolves to a dated snapshot. An unrecognized returned ID leaves the cost unavailable even if the requested model has a preview price. A saved reply remembers the difference without storing the additional ID. The comparison stays out of device totals and Open WebUI uploads.
+
 ## Conversation and device totals
 
 **Cost unavailable** explains what prevented pricing. For example, a provider can return no usage data, OpenRouter can omit the charge, or OpenAI can report a model or service tier without a matching local rate. Saved replies keep the reason available at the time of the request. Older replies can have less detail. Unpriced replies still contribute any usable token counts. An explicit zero charge appears as **Charged $0.00**.

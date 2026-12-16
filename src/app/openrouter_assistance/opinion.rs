@@ -24,6 +24,15 @@ fn event(id: TabId, action: Action) -> Message {
 }
 
 pub(super) fn response_label(reply: &Reply) -> String {
+    if reply.usage.as_ref().is_some_and(|usage| {
+        usage.provider == Some(openrouter::ledger::Provider::OpenAI) && usage.returned_model_differs
+    }) && let Some(model) = &reply.model
+    {
+        return format!(
+            "Requested {} · OpenAI returned a different model ID",
+            approval_text_preview(model, 96)
+        );
+    }
     reply.model.as_deref().map_or_else(
         || "Model response".into(),
         |model| format!("Response from {}", approval_text_preview(model, 96)),
@@ -344,6 +353,30 @@ mod tests {
             model: None,
             usage: None,
         }
+    }
+
+    #[test]
+    fn different_returned_model_explains_which_id_was_priced() {
+        let mut answer = reply("sample");
+        answer.model = Some("OpenAI · gpt-4.1".into());
+        answer.usage = Some(openrouter::Usage {
+            provider: Some(openrouter::ledger::Provider::OpenAI),
+            returned_model_differs: true,
+            cost_usd_nanos: Some(1000),
+            ..Default::default()
+        });
+        assert_eq!(
+            response_label(&answer),
+            "Requested OpenAI · gpt-4.1 · OpenAI returned a different model ID"
+        );
+        assert!(billing::price(&answer).contains("returned model"));
+        let usage = answer.usage.as_mut().unwrap();
+        usage.cost_usd_nanos = None;
+        usage.estimate_issue = Some(openrouter::EstimateIssue::UnknownRate);
+        assert!(billing::price(&answer).contains("returned model"));
+        answer.usage.as_mut().unwrap().provider = Some(openrouter::ledger::Provider::Compatible);
+        assert!(!response_label(&answer).contains("different"));
+        assert!(!billing::price(&answer).contains("returned model"));
     }
 
     #[test]
