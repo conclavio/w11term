@@ -2613,7 +2613,10 @@ function Test-CopySavedWorkspace {
     Expect-Text $copySsh.id 'copy-recipe/'
     Use-Window $origin
     (Find-Here $origin 'Cockpit tools').GetCurrentPattern($select).Select()
-    Expect-Focus $origin $ssh.id 'The original remains available after duplication'
+    # UI Automation selection and posted keys can leave the new window's
+    # startup activation pending. This manual return is fixture setup.
+    # The actual Switch to workspace action below must restore focus unaided.
+    Expect-Focus $origin $ssh.id 'The original remains available after duplication' -PrepareWindow
     Run-WindowCommand $copied $workspaceCommand
     Invoke-WorkspaceButton $copied 'Switch to workspace two-windows'
     Expect-Focus $origin $ssh.id 'Switching from the copy reaches the original window'
