@@ -6829,6 +6829,7 @@ async fn linux_triage_saves_a_generation_bound_report_without_touching_the_shell
         .execute(
             Request::LinuxTriage {
                 pane: 1,
+                stream_kib: Some(64),
                 connection_generation: None,
                 output_file: None,
             },
@@ -6837,14 +6838,22 @@ async fn linux_triage_saves_a_generation_bound_report_without_touching_the_shell
         .await
         .unwrap();
     assert_eq!(preview["plan"]["probes"].as_array().unwrap().len(), 10);
+    assert_eq!(preview["plan"]["max_bytes_per_stream"], 65536);
     assert_eq!(preview["plan"]["host"], "127.0.0.1");
     let generation = preview["plan"]["connection_generation"].as_u64().unwrap();
     assert!(!remote.path().join("triage-command").exists());
     let request = |generation| Request::LinuxTriage {
         pane: 1,
+        stream_kib: Some(64),
         connection_generation: std::num::NonZeroU64::new(generation),
         output_file: Some(destination.clone()),
     };
+    let mut invalid = request(generation);
+    if let Request::LinuxTriage { stream_kib, .. } = &mut invalid {
+        *stream_kib = Some(257);
+    }
+    assert!(registry.execute(invalid, capture.clone()).await.is_err());
+    assert!(!remote.path().join("triage-command").exists());
     assert!(
         registry
             .execute(request(generation + 1), capture.clone())
@@ -6860,6 +6869,12 @@ async fn linux_triage_saves_a_generation_bound_report_without_touching_the_shell
     assert_eq!(result["report_path"], json!(destination));
     let bytes = fs::read(&destination).unwrap();
     let reopened = w11term::ssh::TriageReport::load(&destination).unwrap();
+    assert!(
+        fs::read_to_string(remote.path().join("triage-command"))
+            .unwrap()
+            .ends_with(" 64")
+    );
+    assert_eq!(reopened.target.max_bytes_per_stream, 65536);
     let cpu = reopened
         .findings
         .iter()

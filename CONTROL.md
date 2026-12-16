@@ -4637,12 +4637,14 @@ The settings file uses `schema_version: 1` and an `options.limits` array. Each e
 Review the verified SSH endpoint, fixed sample commands and limits, then pass the reviewed connection generation when collecting. Choose a new Windows file for the report.
 
 ```powershell
-$plan = (& $ctl --pid 12345 preview-linux-triage --pane $pane | ConvertFrom-Json).result.plan
+$plan = (& $ctl --pid 12345 preview-linux-triage --pane $pane --stream-kib 64 | ConvertFrom-Json).result.plan
 $plan
-& $ctl --pid 12345 linux-triage --pane $pane --connection-generation $plan.connection_generation --output-file '.\linux-triage.json'
+& $ctl --pid 12345 linux-triage --pane $pane --connection-generation $plan.connection_generation --stream-kib ($plan.max_bytes_per_stream / 1024) --output-file '.\linux-triage.json'
 $report = Get-Content -Raw '.\linux-triage.json' | ConvertFrom-Json
 $report.collection.samples | Select-Object id, status, exit_status
 ```
+
+Use the same `--stream-kib` value on both commands. A preview makes no change to the pane. Each invocation defaults to 16 KiB. The supported values are `16`, `64` and `256`. The named pipe accepts the optional integer `stream_kib` on `linux-triage` and returns the plan's `max_bytes_per_stream` in bytes. Larger captures require a GUI version that supports this option.
 
 For a large process list or a short-lived slowdown, choose **64 KiB** or **256 KiB** before **Run triage**. Each check has separate allowances for standard output and standard error. The ten checks can produce up to 320 KiB, 1,280 KiB or 5,120 KiB of raw output in total. Each new review, including **Repeat and compare**, starts at **16 KiB**. Fleet runs also use 16 KiB. The analysis input limit is separate.
 

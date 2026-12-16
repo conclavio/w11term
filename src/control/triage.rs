@@ -1491,15 +1491,24 @@ impl Registry {
         &self,
         pane: u64,
         generation: Option<NonZeroU64>,
+        stream_kib: Option<usize>,
         output_file: Option<PathBuf>,
     ) -> Result<Value> {
+        let limit = match stream_kib {
+            Some(kib) => crate::ssh::TriageStreamLimit::from_kib(kib)
+                .context("Choose 16, 64 or 256 KiB per Linux triage stream")?,
+            None => Default::default(),
+        };
         if output_file.is_some() {
             ensure!(
                 generation.is_some(),
                 "Preview the selected SSH pane and provide its connection generation"
             );
         }
-        let target = self.diagnostic_target(pane, generation).await?;
+        let target = self
+            .diagnostic_target(pane, generation)
+            .await?
+            .with_stream_limit(limit);
         let Some(path) = output_file else {
             return Ok(json!({ "pane": pane, "plan": target.preview() }));
         };

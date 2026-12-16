@@ -826,6 +826,7 @@ mod tests {
         assert!(uses_wait_capacity(&request));
         assert!(uses_wait_capacity(&Request::LinuxTriage {
             pane: 1,
+            stream_kib: None,
             connection_generation: None,
             output_file: None
         }));

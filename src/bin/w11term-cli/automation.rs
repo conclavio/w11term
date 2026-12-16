@@ -139,6 +139,7 @@ pub(super) fn parse(
     let mut processes = false;
     let mut process_io = false;
     let mut recording_seconds = None;
+    let mut triage_limit = None;
     let mut oom_evidence_file = None;
     let mut process_pid = None;
     let mut process_start_ticks = None;
@@ -691,6 +692,16 @@ pub(super) fn parse(
             "--process-io" if verb == "ssh-health-snapshot" => {
                 ensure!(!process_io, "specify --process-io only once");
                 process_io = true;
+            }
+            "--stream-kib" if matches!(verb, "preview-linux-triage" | "linux-triage") => {
+                ensure!(triage_limit.is_none(), "specify --stream-kib only once");
+                let kib = value(&mut args)?
+                    .parse()
+                    .context("--stream-kib requires 16, 64 or 256")?;
+                triage_limit = Some(
+                    w11term::ssh::TriageStreamLimit::from_kib(kib)
+                        .context("--stream-kib requires 16, 64 or 256")?,
+                );
             }
             "--seconds" if verb == "ssh-health-record" || process_recording => {
                 ensure!(recording_seconds.is_none(), "specify --seconds only once");
@@ -1500,6 +1511,9 @@ pub(super) fn parse(
             }
         }
         "preview-linux-triage" => Request::LinuxTriage {
+            stream_kib: triage_limit
+                .filter(|limit| *limit != Default::default())
+                .map(|limit| limit.kib()),
             pane: pane
                 .filter(|pane| *pane > 0)
                 .context("provide a positive --pane ID")?,
@@ -1507,6 +1521,9 @@ pub(super) fn parse(
             output_file: None,
         },
         "linux-triage" => Request::LinuxTriage {
+            stream_kib: triage_limit
+                .filter(|limit| *limit != Default::default())
+                .map(|limit| limit.kib()),
             pane: pane
                 .filter(|pane| *pane > 0)
                 .context("provide a positive --pane ID")?,
@@ -2442,16 +2459,65 @@ mod tests {
             invoke("preview-linux-triage", &[]).unwrap(),
             Request::LinuxTriage {
                 pane: 7,
+                stream_kib: None,
                 connection_generation: None,
                 output_file: None
             }
         ));
+        let legacy = invoke("preview-linux-triage", &[]).unwrap();
+        assert!(
+            serde_json::to_value(legacy)
+                .unwrap()
+                .get("stream_kib")
+                .is_none()
+        );
+        assert!(matches!(
+            invoke("preview-linux-triage", &["--stream-kib", "16"]).unwrap(),
+            Request::LinuxTriage {
+                stream_kib: None,
+                ..
+            }
+        ));
+        for kib in ["64", "256"] {
+            assert!(matches!(
+                invoke("preview-linux-triage", &["--stream-kib", kib]).unwrap(),
+                Request::LinuxTriage { stream_kib: Some(size), .. } if size.to_string() == kib));
+        }
+        for invalid in ["0", "17", "128", "16384", "-1", "large"] {
+            assert!(invoke("preview-linux-triage", &["--stream-kib", invalid]).is_err());
+        }
+        assert!(
+            invoke(
+                "preview-linux-triage",
+                &["--stream-kib", "16", "--stream-kib", "64"]
+            )
+            .is_err()
+        );
+        assert!(invoke("ssh-health-snapshot", &["--stream-kib", "64"]).is_err());
         assert!(invoke("linux-triage", &["--output-file", "triage.json"]).is_err());
         assert!(invoke("linux-triage", &["--connection-generation", "2"]).is_err());
         assert!(matches!(
             invoke("linux-triage", &["--connection-generation", "2", "--output-file", "triage.json"]).unwrap(),
-            Request::LinuxTriage { pane: 7, connection_generation: Some(generation), output_file: Some(path) }
+            Request::LinuxTriage { pane: 7, stream_kib: None, connection_generation: Some(generation), output_file: Some(path) }
                 if generation.get() == 2 && path.is_absolute()
+        ));
+        assert!(matches!(
+            invoke(
+                "linux-triage",
+                &[
+                    "--connection-generation",
+                    "2",
+                    "--stream-kib",
+                    "256",
+                    "--output-file",
+                    "triage.json"
+                ]
+            )
+            .unwrap(),
+            Request::LinuxTriage {
+                stream_kib: Some(256),
+                ..
+            }
         ));
     }
     #[test]

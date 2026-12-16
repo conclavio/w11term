@@ -501,6 +501,8 @@ pub enum Request {
     LinuxTriage {
         pane: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        stream_kib: Option<usize>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         connection_generation: Option<std::num::NonZeroU64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         output_file: Option<PathBuf>,
@@ -2913,10 +2915,11 @@ impl Registry {
             }
             Request::LinuxTriage {
                 pane,
+                stream_kib,
                 connection_generation,
                 output_file,
             } => {
-                self.linux_triage(pane, connection_generation, output_file)
+                self.linux_triage(pane, connection_generation, stream_kib, output_file)
                     .await
             }
             Request::LinuxTriageMany {

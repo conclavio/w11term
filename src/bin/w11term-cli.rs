@@ -616,7 +616,7 @@ async fn main() -> ExitCode {
         println!("\n{}", local_forwards::HELP);
         println!("\n{}", explorer_menu::HELP);
         println!(
-            "\nw11term-cli [--pid PID] preview-linux-triage --pane ID\nw11term-cli [--pid PID] linux-triage --pane ID --connection-generation N --output-file PATH"
+            "\nw11term-cli [--pid PID] preview-linux-triage --pane ID [--stream-kib 16|64|256]\nw11term-cli [--pid PID] linux-triage --pane ID --connection-generation N [--stream-kib 16|64|256] --output-file PATH"
         );
         println!("{}", triage::MANY_HELP);
         println!("{}", pane_text::HELP);

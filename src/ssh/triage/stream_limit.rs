@@ -29,6 +29,10 @@ impl StreamLimit {
         Self::ALL.into_iter().find(|limit| limit.bytes() == bytes)
     }
 
+    pub fn from_kib(kib: usize) -> Option<Self> {
+        Self::ALL.into_iter().find(|limit| limit.kib() == kib)
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Kib16 => "16 KiB",
