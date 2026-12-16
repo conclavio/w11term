@@ -47,7 +47,7 @@ impl Draft {
             return self.choices_view(id, ctx, choices, page.scratchpad.capacity());
         }
         if let Some(picker) = &self.saved {
-            return picker.view(id, self, ctx);
+            return picker.view(id, self, ctx, page.scratchpad.capacity());
         }
         let count = self.commands.len();
         let group = count > 1;
@@ -227,9 +227,10 @@ impl PageState {
         {
             return self.edit_choices(edit);
         }
+        let capacity = self.scratchpad.capacity();
         if let Some(draft) = self.scratchpad.draft.as_mut() {
             if let Edit::Saved(owner, action) = edit {
-                return draft.saved_action(owner, action);
+                return draft.saved_action(owner, action, capacity);
             }
             if draft.saved.is_some() {
                 return;
@@ -241,7 +242,6 @@ impl PageState {
         if matches!(edit, Edit::Review(_)) {
             // The Markdown buttons carry the identity of a rendered code block.
             // Never accept an arbitrary string from a callback as a suggestion.
-            let capacity = self.scratchpad.capacity();
             if let Some((source, command)) = self.check_draft(edit)
                 && let Some(draft) = self.scratchpad.draft.as_mut()
                 && source == draft.target.source
@@ -250,7 +250,6 @@ impl PageState {
             }
             return;
         }
-        let capacity = self.scratchpad.capacity();
         let Some(draft) = self.scratchpad.draft.as_mut() else {
             return;
         };

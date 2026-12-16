@@ -4914,6 +4914,8 @@ While a check runs, switch to another tab in the same window and open **Diagnost
 
 Use the library icon beside a check to **Choose a saved command**. Search by name or command text, then select a line to copy into that check. If the saved command changed in another window, review the updated list and choose again. **Back** keeps the draft as it was. **Undo replacement** restores the previous line until you edit the replacement.
 
+From an empty check with room for several results, tick up to three distinct saved commands. Search keeps your selections, even when it hides a row. Choose **Review** to fill the blank and add any remaining checks in selection order. If any selected name or command changed on disk, the whole selection resets and the draft stays intact.
+
 To keep a single-line check for later, open its library icon and choose **Save this check…**. Read the full command, enter a unique name, and choose **Save to commands**. Saved commands are stored in plain text on this device and can be reused across hosts. Remove any secrets first. Only the name and command line are saved. Saving leaves your review open and runs nothing.
 
 Check the destination and every command before choosing **Run 2 together** or **Run 3 together**. Until then nothing runs. A group requires distinct commands and enough space for every result. Each check runs independently on a separate SSH channel with its own shell, output and exit status. Use this for independent readings. Start times can differ slightly, and one command cannot rely on another having finished.

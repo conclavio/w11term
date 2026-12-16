@@ -183,6 +183,28 @@ function Test-TriageRecheck {
 
 function Test-ParallelChecks {
     Set-Field 'Ask a follow-up' 'Compare all three samples'
+    if ($env:W11TERM_DATA_DIR -ne (Join-Path $State 'data')) { throw 'Expected isolated saved commands' }
+    $library = Join-Path $env:W11TERM_DATA_DIR 'saved-commands.json'
+    $contents = '[{"name":"Disk","text":"df -h"},{"name":"Load","text":"uptime"},{"name":"Memory","text":"free -m"}]'
+    [IO.File]::WriteAllText($library, $contents)
+    Click 'New SSH scratchpad check'
+    Click 'Choose saved command for check 1'
+    $null = Wait-Until 'blank library review requires at least one saved check' {
+        $review = Find-Element 'Review saved checks' $button
+        $review -and !$review.Current.IsEnabled -and !(Find-Element 'Run on SSH' $button)
+    }
+    foreach ($name in @('Memory', 'Load', 'Disk')) {
+        Set-Field 'Search saved checks' $name
+        (Wait-CheckBox "Choose saved check $name" Off).Toggle()
+        $null = Wait-CheckBox "Choose saved check $name" On
+    }
+    Click 'Review saved checks'
+    Wait-ParallelReview @('free -m', 'uptime', 'df -h') $true
+    Click 'Cancel'
+    $null = Wait-Until 'cancel reviewed saved checks without running or clearing the follow-up' {
+        !(Find-Element 'Scratchpad command' $edit) -and (Read-AnalysisField 'Ask a follow-up') -ceq 'Compare all three samples'
+    }
+    if ([IO.File]::ReadAllText($trace)) { throw 'Reviewing saved checks ran an SSH command' }
     Click 'Choose checks from reply'
     $firstCheck = 'Choose check 1 ' + [char]0xb7 + ' uptime'
     $secondCheck = 'Choose check 2 ' + [char]0xb7 + ' df -h'
