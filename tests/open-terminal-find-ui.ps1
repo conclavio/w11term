@@ -182,7 +182,12 @@ try {
             !$labels.Contains('divider') -and !$labels.Contains('private-original') -and
             !(Find-Element 'Read output for command 1' $button)
     }
-    Click 'Remove kept output 2'
+    Click 'Move kept output 2 up'
+    $null = Wait-Until 'the discarded reading moved above the original excerpts' {
+        $labels = (Get-NativeTextLabels) -join ' '
+        $labels.Contains('removed draft') -and $labels.IndexOf('removed draft') -lt $labels.IndexOf($first)
+    }
+    Click 'Remove kept output 1'
     $null = Wait-Until 'only the first edited output remains' {
         $labels = (Get-NativeTextLabels) -join ' '
         $labels.Contains($first) -and $labels.Contains($second) -and !$labels.Contains('removed draft') -and
@@ -205,15 +210,20 @@ try {
             $labels.Contains('approved check') -and !$labels.Contains('private-original') -and
             !$labels.Contains('private-command') -and !(Find-Element 'Send reviewed request' $button)
     }
+    Click 'Move kept output 1 down'
+    $null = Wait-Until 'the check and its edited result precede the selected excerpts' {
+        $labels = (Get-NativeTextLabels) -join ' '
+        $labels.Contains('approved second reading') -and $labels.IndexOf('approved second reading') -lt $labels.IndexOf($first)
+    }
     Click 'Use kept outputs'
     $draft = Wait-Until 'the two reviewed runs reach one editable draft without sending' {
         $text = (Read-AnalysisField 'OpenRouter request preview') -replace '\r\n?', [char]10
         $review = Find-Element 'Review OpenRouter request' $button
         if ($text.StartsWith('Open Terminal') -and [regex]::Matches($text, 'Open Terminal').Count -eq 2 -and
             $text.Contains($first) -and $text.IndexOf($first) -eq $text.LastIndexOf($first) -and
-            $text.Contains($second + [char]10 + [char]10 + 'Open Terminal') -and
+            $text.Contains('approved second reading' + [char]10 + [char]10 + 'Open Terminal') -and
             $text.IndexOf($second) -eq $text.LastIndexOf($second) -and
-            $text.Contains('Command' + [char]10 + 'approved check') -and $text.EndsWith('approved second reading') -and
+            $text.Contains('Command' + [char]10 + 'approved check') -and $text.EndsWith($second) -and
             $review -and $review.Current.IsEnabled -and !(Find-Element 'Send reviewed request' $button)) { $text }
     }
     foreach ($omitted in 'private-original','recovery unknown','first context','second context','divider',

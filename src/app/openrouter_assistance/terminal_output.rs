@@ -80,6 +80,7 @@ pub enum Edit {
     UseKept(Arc<()>),
     KeepRun(Arc<()>),
     ReviewOutputs,
+    SwapOutputs(Arc<()>, usize),
     RemoveOutput(Arc<()>, usize),
     UseOutputs(Arc<()>),
     Portion(Arc<()>, usize),

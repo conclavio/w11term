@@ -52,6 +52,14 @@ impl<K: Eq> Collection<K> {
         true
     }
 
+    fn swap_neighbors(&mut self, first: usize) -> bool {
+        if first >= self.entries.len().saturating_sub(1) {
+            return false;
+        }
+        self.entries.swap(first, first + 1);
+        true
+    }
+
     fn remove(&mut self, index: usize) -> bool {
         if index >= self.entries.len() {
             return false;
@@ -88,6 +96,14 @@ impl Panel {
     pub(super) fn collection_edit(&mut self, edit: Edit, limit: InputLimit) -> Option<String> {
         match edit {
             Edit::Back => self.return_to_list(),
+            Edit::SwapOutputs(version, first)
+                if Arc::ptr_eq(&version, &self.staging)
+                    && self.collection.swap_neighbors(first) =>
+            {
+                // A queued remove or attach must refer to the order the user saw.
+                self.ticket = Arc::new(());
+                self.reset_staging();
+            }
             Edit::RemoveOutput(version, index)
                 if Arc::ptr_eq(&version, &self.staging) && self.collection.remove(index) =>
             {
@@ -187,17 +203,52 @@ impl Panel {
             let version = self.staging.clone();
             let n = i + 1;
             let remove = format!("Remove kept output {n}");
+            let move_button = |up: bool| -> View {
+                if count < 2 {
+                    return View::empty();
+                }
+                let direction = if up { "up" } else { "down" };
+                let label = format!("Move kept output {n} {direction}");
+                let ticket = self.ticket.clone();
+                let version = self.staging.clone();
+                let first = if up {
+                    i.checked_sub(1)
+                } else {
+                    (n < count).then_some(i)
+                };
+                title_tools::button(&label)
+                    .grid_column(if up { 1 } else { 2 })
+                    .is_enabled(idle && first.is_some())
+                    .on_click(ctx.callback(move |_| {
+                        first.map_or(Message::ControlIdle, |index| {
+                            event(
+                                id,
+                                ticket.clone(),
+                                Edit::SwapOutputs(version.clone(), index),
+                            )
+                        })
+                    }))
+                    .content(FontIcon::new().glyph(if up { "\u{e74a}" } else { "\u{e74b}" }))
+                    .tooltip_with(title_tools::below(label))
+            };
             fields.push(KeyedView::new(
                 format!("kept-heading-{n}"),
                 Grid::new()
-                    .columns([GridLength::STAR, GridLength::Auto])
+                    .columns([
+                        GridLength::STAR,
+                        GridLength::Auto,
+                        GridLength::Auto,
+                        GridLength::Auto,
+                    ])
                     .children((
                         TextBlock::new()
                             .text(format!("Output {n} · {} bytes", text.len()))
                             .font_weight(FontWeight::SEMI_BOLD)
                             .vertical_alignment(VerticalAlignment::Center),
+                        move_button(true),
+                        move_button(false),
                         title_tools::button(&remove)
-                            .grid_column(1)
+                            .grid_column(3)
                             .is_enabled(idle)
                             .on_click(ctx.callback(move |_| {
                                 event(id, ticket.clone(), Edit::RemoveOutput(version.clone(), i))
@@ -237,6 +288,26 @@ mod tests {
         assert!(kept.keep(10, "x".repeat(room), limit));
         assert_eq!(kept.combined(limit).unwrap().len(), limit.bytes());
         assert_eq!(kept.room(limit), 0);
+    }
+
+    #[test]
+    fn reordering_moves_the_identity_with_the_text_and_preserves_the_allowance() {
+        let mut kept = Collection::default();
+        let limit = InputLimit::CHOICES[0];
+        assert!(!kept.swap_neighbors(0));
+        assert!(kept.keep(4, "latest".into(), limit));
+        assert!(!kept.swap_neighbors(0));
+        assert!(kept.keep(8, "baseline".into(), limit));
+        assert!(kept.keep(9, "other".into(), limit));
+        let room = kept.room(limit);
+        assert!(!kept.swap_neighbors(usize::MAX));
+        assert!(!kept.swap_neighbors(2));
+        assert!(kept.swap_neighbors(0));
+        assert_eq!(kept.room(limit), room);
+        assert_eq!(kept.combined(limit).unwrap(), "baseline\n\nlatest\n\nother");
+        assert!(kept.remove(1));
+        assert!(!kept.contains(&4));
+        assert!(kept.contains(&8));
     }
 
     #[test]
