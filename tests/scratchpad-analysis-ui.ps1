@@ -442,7 +442,13 @@ function Test-InitialScratchpad {
         (Find-Element $include $button) -and !(Find-Element 'Scratchpad results' $edit) -and
             !(Find-Element 'Copy response' $button) -and !(Find-Element $send $button)
     }
+    $null = Wait-Until 'the reading shows local collection time and duration' {
+        (Get-NativeTextLabels) -match '^Collected \d{4}-\d\d-\d\d \d\d:\d\d:\d\d [+-]\d\d:\d\d .*Elapsed '
+    }
     Click 'Edit scratchpad result 1'
+    if ((Read-AnalysisField 'Scratchpad result 1').Contains('Collected ')) {
+        throw 'A local collection timestamp was copied into the evidence'
+    }
     Click 'Find in scratchpad result 1'
     Set-Field 'Find in scratchpad output' 'uptime'
     $null = Wait-Until 'the new search starts on the command' { Find-Element 'Match 1 of 2' }

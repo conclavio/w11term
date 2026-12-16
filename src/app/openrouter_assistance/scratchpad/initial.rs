@@ -20,6 +20,8 @@ fn result(page: &mut PageState, stdout: &str) {
         source: SOURCE,
         command: "uptime".into(),
         check: ReviewedCheck {
+            collected_unix_ms: 1_788_888_888_000,
+            elapsed_ms: 125,
             stdout: stdout.into(),
             stderr: String::new(),
             stdout_truncated: false,

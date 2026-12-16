@@ -82,6 +82,8 @@ mod tests {
             source: (42, 7),
             command: "private command".into(),
             check: ReviewedCheck {
+                collected_unix_ms: 1_788_888_888_000,
+                elapsed_ms: 125,
                 stdout: "private output".into(),
                 stderr: "private warning".into(),
                 stdout_truncated: false,

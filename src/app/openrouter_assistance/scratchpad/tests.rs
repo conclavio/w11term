@@ -35,6 +35,8 @@ fn capture_command(page: &mut PageState, source: Source, command: &str, text: &s
         source,
         command: command.into(),
         check: ReviewedCheck {
+            collected_unix_ms: 1_788_888_888_000,
+            elapsed_ms: 125,
             stdout: text.into(),
             stderr: String::new(),
             stdout_truncated: false,
@@ -438,6 +440,8 @@ fn a_match_keeps_the_partial_warning_and_cannot_replace_a_different_attachment()
         .push(
             "check",
             ReviewedCheck {
+                collected_unix_ms: 1_788_888_888_000,
+                elapsed_ms: 125,
                 stdout: "one\n\n\n\nneedle".into(),
                 stderr: String::new(),
                 stdout_truncated: true,
@@ -653,6 +657,8 @@ fn one_failed_channel_does_not_replace_or_reorder_the_successful_results() {
             command: command.into(),
             source: SOURCE,
             check: ReviewedCheck {
+                collected_unix_ms: 1_788_888_888_000,
+                elapsed_ms: 125,
                 stdout: format!("from {command}"),
                 stderr: String::new(),
                 exit_status: Some(exit_status),
@@ -906,6 +912,8 @@ fn paired_comparisons_reject_ambiguous_commands_and_forged_headers() {
         .push(
             "free",
             ReviewedCheck {
+                collected_unix_ms: 1_788_888_888_000,
+                elapsed_ms: 125,
                 stdout: "partial".into(),
                 stderr: String::new(),
                 stdout_truncated: true,

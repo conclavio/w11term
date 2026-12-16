@@ -275,9 +275,16 @@ impl PageState {
                                 event(id, Edit::Select(check.clone(), checked))
                             }))
                             .content(
-                                TextBlock::new()
-                                    .text(entry.heading())
-                                    .text_trimming(TextTrimming::CharacterEllipsis),
+                                StackPanel::new().children((
+                                    TextBlock::new()
+                                        .text(entry.heading())
+                                        .text_trimming(TextTrimming::CharacterEllipsis),
+                                    TextBlock::new()
+                                        .font_size(12.0)
+                                        .text(&entry.timing)
+                                        .text_trimming(TextTrimming::CharacterEllipsis)
+                                        .tooltip_with(title_tools::below(&entry.timing)),
+                                )),
                             ),
                         if open && pad.finder.is_none() {
                             title_tools::button(&format!("Find in scratchpad result {n}"))

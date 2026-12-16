@@ -455,6 +455,8 @@ mod tests {
                     source: (1, 2),
                     command: "true".into(),
                     check: ReviewedCheck {
+                        collected_unix_ms: 1_788_888_888_000,
+                        elapsed_ms: 125,
                         stdout: String::new(),
                         stderr: String::new(),
                         stdout_truncated: false,
@@ -548,6 +550,8 @@ mod tests {
             source: (2, 3),
             command: "vmstat".into(),
             check: ReviewedCheck {
+                collected_unix_ms: 1_788_888_888_000,
+                elapsed_ms: 125,
                 stdout: "retained".into(),
                 stderr: "warning".into(),
                 stdout_truncated: true,
@@ -633,6 +637,8 @@ mod tests {
                 source: (2, 3),
                 command: "uptime".into(),
                 check: ReviewedCheck {
+                    collected_unix_ms: 1_788_888_888_000,
+                    elapsed_ms: 125,
                     stdout: "late result".into(),
                     stderr: String::new(),
                     stdout_truncated: false,

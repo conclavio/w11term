@@ -39,6 +39,10 @@ pub struct ReviewedProgress {
 
 #[derive(Debug)]
 pub struct ReviewedCheck {
+    /// Client time at the end of this collection, including a partial keep.
+    pub collected_unix_ms: u64,
+    /// Monotonic collection time including channel setup, independent of siblings.
+    pub elapsed_ms: u64,
     pub stdout: String,
     pub stderr: String,
     pub stdout_truncated: bool,
@@ -338,6 +342,7 @@ impl Output {
 }
 
 struct Capture {
+    started: Instant,
     limit: usize,
     stdout: Output,
     stderr: Output,
@@ -353,6 +358,7 @@ impl Capture {
             "Choose between 16 KiB and 1 MiB per SSH output stream."
         );
         Ok(Self {
+            started: Instant::now(),
             limit,
             stdout: Output::default(),
             stderr: Output::default(),
@@ -452,9 +458,18 @@ impl Capture {
     }
 
     fn finish(self, partial: bool) -> ReviewedCheck {
+        // Stamp each channel here. The caller waits for the slowest sibling
+        // before returning the whole group to the UI in review order.
+        let elapsed_ms = self.started.elapsed().as_millis() as u64;
+        let collected_unix_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64;
         let (stdout, stdout_truncated) = self.stdout.finish(self.limit);
         let (stderr, stderr_truncated) = self.stderr.finish(self.limit);
         ReviewedCheck {
+            collected_unix_ms,
+            elapsed_ms,
             stdout,
             stderr,
             stdout_truncated,
@@ -563,6 +578,9 @@ mod tests {
         let complete = results.next().unwrap().unwrap();
         assert!(!complete.partial);
         assert_eq!(complete.stdout, "fast");
+        assert_eq!(complete.elapsed_ms, 0);
+        assert!(partial.elapsed_ms >= PROGRESS_PERIOD.as_millis() as u64);
+        assert!(complete.collected_unix_ms > 0 && partial.collected_unix_ms > 0);
     }
 
     #[test]

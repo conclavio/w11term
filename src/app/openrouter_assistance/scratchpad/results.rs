@@ -17,6 +17,7 @@ pub(super) struct Entry {
     pub(super) label: String,
     // Display only. Evidence, command identity and activity remain independent.
     pub(super) local_name: String,
+    pub(super) timing: String,
     pub(super) text: String,
     pub(super) included: bool,
     // Belongs to this local result even if another row is removed or added
@@ -82,6 +83,7 @@ impl Entry {
             ticket: Arc::new(()),
             label: format!("Shell output {} · {status}", entry.id),
             local_name: String::new(),
+            timing: command_history::timing_label(entry),
             text: text.replace('\n', "\r"),
             included: true,
             staged: Staged::No,
@@ -249,6 +251,12 @@ impl Results {
             ticket: Arc::new(()),
             label: Entry::label(&text, &status),
             local_name: String::new(),
+            timing: format!(
+                "Collected {} · Elapsed {}",
+                command_history::timestamp_label(check.collected_unix_ms)
+                    .unwrap_or_else(|| "time unavailable".into()),
+                command_history::elapsed_label(check.elapsed_ms)
+            ),
             text,
             included: !check.partial,
             staged: Staged::No,
@@ -524,6 +532,8 @@ mod tests {
 
     fn check(stdout: &str, stderr: &str, exit_status: Option<u32>) -> ReviewedCheck {
         ReviewedCheck {
+            collected_unix_ms: 1_788_888_888_000,
+            elapsed_ms: 1_250,
             stdout: stdout.into(),
             stderr: stderr.into(),
             stdout_truncated: false,
@@ -531,6 +541,22 @@ mod tests {
             partial: false,
             exit_status,
         }
+    }
+
+    #[test]
+    fn reading_time_survives_edits_without_becoming_evidence() {
+        let mut results = Results::default();
+        results.push("df", check("sample", "", Some(0))).unwrap();
+        let row = &results.entries[0];
+        let ticket = row.ticket.clone();
+        let local = command_history::timestamp_label(1_788_888_888_000).unwrap();
+        let timing = format!("Collected {local} · Elapsed 1.250 s");
+        assert_eq!(row.timing, timing);
+        assert!(!results.combined(16384).unwrap().contains(&local));
+        results.edit(&ticket, "edited".into());
+        results.rename(&ticket, "Before");
+        assert_eq!(results.entries[0].timing, timing);
+        assert_eq!(results.entries[0].full_text(), "edited");
     }
 
     #[test]

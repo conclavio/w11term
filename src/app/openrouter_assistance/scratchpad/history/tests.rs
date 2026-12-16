@@ -22,6 +22,18 @@ fn command(id: u64, text: &str) -> Arc<CompletedCommand> {
 }
 
 #[test]
+fn imports_show_original_shell_timing_separately_from_the_output() {
+    let mut shell = command(42, "reading");
+    let timing = &mut Arc::get_mut(&mut shell).unwrap().timing;
+    timing.finished_unix_ms = 1_788_888_888_000;
+    timing.duration_ms = Some(654);
+    let row = results::Entry::capture(&shell, false, 4096).unwrap();
+    assert_eq!(row.timing, command_history::timing_label(&shell));
+    assert!(row.timing.contains("Elapsed 654 ms"));
+    assert!(!row.text.contains("Elapsed"));
+}
+
+#[test]
 fn imported_shell_lines_cannot_form_automatic_pairs() {
     let mut pad = State::default();
     for id in [1, 2] {

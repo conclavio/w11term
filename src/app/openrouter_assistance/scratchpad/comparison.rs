@@ -308,6 +308,8 @@ mod tests {
                 .push(
                     "uptime",
                     ReviewedCheck {
+                        collected_unix_ms: 1_788_888_888_000,
+                        elapsed_ms: 125,
                         stdout: String::new(),
                         stderr: String::new(),
                         stdout_truncated: !partial,
