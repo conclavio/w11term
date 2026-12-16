@@ -37,7 +37,7 @@ async fn native_collect_before_the_first_analysis_request() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "collects one SSH Health snapshot and shares only the edited follow-up"]
+#[ignore = "measures a pair of SSH Health snapshots and shares only the edited follow-up"]
 async fn native_triage_scratchpad_collects_ssh_health() {
     exercise(Scenario::Health).await;
 }
@@ -93,21 +93,25 @@ async fn exercise(scenario: Scenario) {
     if health {
         fs::write(peer.join("health-mode"), "sample").unwrap();
         fs::write(peer.join("health-trace"), []).unwrap();
-        fs::write(
-            peer.join("health-sample"),
-            concat!(
-                "w11term-health-v1\nboot-id\t0b95c6a7-b869-42c8-9a3c-061d23ac6001\n",
-                "uptime\t100.5\nload\t7.25\t2.50\t0.75\n",
-                "cpu\tcpu\t100\t0\t0\t400\ncpu\tcpu0\t100\t0\t0\t400\n",
-                "memory\tMemTotal\t8192\nmemory\tMemFree\t2048\nmemory\tMemAvailable\t4096\n",
-                "memory\tSwapTotal\t1024\nmemory\tSwapFree\t768\n",
-                "pressure\tcpu\tsome avg10=14.50 avg60=3.00 avg300=0.00 total=6000\n",
-                "pressure\tmemory\tfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n",
-                "pressure\tio\tfull avg10=1.50 avg60=0.50 avg300=0.10 total=500\n",
-                "mount\t17\t/health-private\text4\t8:1\nend\n",
-            ),
-        )
-        .unwrap();
+        let sample = |uptime: &str, busy: u64, idle: u64, faults: u64| {
+            format!(
+                concat!(
+                    "w11term-health-v1\nboot-id\t0b95c6a7-b869-42c8-9a3c-061d23ac6001\n",
+                    "uptime\t{0}\nload\t7.25\t2.50\t0.75\n",
+                    "cpu\tcpu\t{1}\t0\t0\t{2}\ncpu\tcpu0\t100\t0\t0\t{2}\ncpu\tcpu1\t{1}\t0\t0\t400\n",
+                    "memory-activity\tpswpin\t100\nmemory-activity\tpswpout\t{1}\nmemory-activity\tpgmajfault\t{3}\n",
+                    "memory\tMemTotal\t8192\nmemory\tMemFree\t2048\nmemory\tMemAvailable\t4096\n",
+                    "memory\tSwapTotal\t1024\nmemory\tSwapFree\t768\n",
+                    "pressure\tcpu\tsome avg10=14.50 avg60=3.00 avg300=0.00 total=6000\n",
+                    "pressure\tmemory\tfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n",
+                    "pressure\tio\tfull avg10=1.50 avg60=0.50 avg300=0.10 total=500\n",
+                    "mount\t17\t/health-private\text4\t8:1\nend\n",
+                ),
+                uptime, busy, idle, faults
+            )
+        };
+        fs::write(peer.join("health-sample"), sample("100.5", 100, 400, 20)).unwrap();
+        fs::write(peer.join("health-next"), sample("105.5", 200, 500, 21)).unwrap();
     }
     if parallel {
         fs::write(peer.join("scratchpad-parallel"), []).unwrap();
@@ -381,7 +385,10 @@ fn serve(listener: TcpListener, root: &Path, scenario: Scenario) -> TcpListener 
                 let evidence = messages[4]["content"].as_str().unwrap();
                 assert!(evidence.contains("SSH Health snapshot"));
                 assert!(evidence.contains("[masked load]") && evidence.contains("RAM available"));
-                assert!(!evidence.contains("7.25"));
+                assert!(evidence.contains("CPU busy 50%"));
+                assert!(evidence.contains("Busiest CPU [masked] at 100%"));
+                assert!(evidence.contains("Major page faults 0.200 faults/s"));
+                assert!(!evidence.contains("7.25") && !evidence.contains("Busiest CPU 1"));
                 assert!(!payload.contains("health-private") && !payload.contains("0b95c6a7"));
                 assert_eq!(
                     messages[5],

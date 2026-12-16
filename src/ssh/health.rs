@@ -14,6 +14,8 @@ mod disk;
 mod docker;
 mod follow;
 pub mod group;
+mod interval;
+pub use interval::{ActivityCounters, ActivityInterval};
 mod journal_boots;
 mod log_range;
 pub mod log_snapshot;

@@ -196,6 +196,7 @@ function Test-HealthScratchpad {
         throw 'A Health snapshot should never become a runnable command'
     }
     Click 'Edit scratchpad result 1'
+    [IO.File]::Copy((Join-Path $peer 'health-next'), (Join-Path $peer 'health-sample'), $true)
     Click 'Collect SSH Health'
     $null = Wait-Until 'two local Health snapshots' { Find-Element '2 results' }
     Invoke-ScratchpadPreset 'Select latest per check'
@@ -210,13 +211,25 @@ function Test-HealthScratchpad {
     }
     Invoke-ScratchpadPreset 'Select latest per check'
     $null = Wait-CheckBox 'Include scratchpad result 1' Off
+    $null = Wait-Until 'only the new reading has a local interval' {
+        Find-Element 'Include interval summaries only' $button
+    }
     Click 'Edit scratchpad result 2'
     $latest = Read-AnalysisField 'Scratchpad result 2'
-    Set-Field 'Scratchpad result 2' ($latest.Replace('7.25', '[masked load]'))
+    foreach ($expected in 'SSH Health over 5 s', 'CPU busy 50%', 'Busiest CPU 1 at 100%',
+                          'Swap in 0.000 pages/s', 'Swap out 20.000 pages/s', 'Major page faults 0.200 faults/s') {
+        if (!$latest.Contains($expected)) { throw "Missing '$expected' in the measured interval" }
+    }
+    if ($latest.Contains('OOM kills')) { throw 'Missing OOM counts became a measured value' }
+    Set-Field 'Scratchpad result 2' ($latest.Replace('7.25', '[masked load]').Replace('Busiest CPU 1', 'Busiest CPU [masked]'))
+    $null = Wait-Until 'editing retires the automatic interval excerpt' {
+        !(Find-Element 'Include interval summaries only' $button)
+    }
     Click $include
     $null = Wait-Until 'only the edited snapshot is staged and the question is preserved' {
         $text = Read-AnalysisField 'Scratchpad results'
         $text.Contains('[masked load]') -and !$text.Contains('7.25') -and
+            $text.Contains('Busiest CPU [masked]') -and !$text.Contains('Busiest CPU 1') -and
             (Read-AnalysisField 'Ask a follow-up') -ceq $question -and !(Find-Element $send $button)
     }
     Click 'Review follow-up'

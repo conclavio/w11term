@@ -185,7 +185,7 @@ impl PageState {
                     }))
                     .content(FontIcon::new().glyph("\u{e9d9}"))
                     .tooltip_with(title_tools::below(format!(
-                        "Collect SSH Health from pane {} into the scratchpad · Load, RAM, swap and pressure", source.0
+                        "Collect SSH Health from pane {} · Load, RAM, swap and pressure. Collect twice within 30 seconds for CPU and paging activity.", source.0
                     ))),
                 title_tools::button("Collect shell output")
                     .is_enabled(idle && !self.redaction_pending())

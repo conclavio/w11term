@@ -5070,6 +5070,10 @@ Choose **View and edit** to give a reading a local name such as **Before restart
 
 Choose **Collect SSH Health** beside **Collect shell output** to take one fresh reading on the source SSH connection. The scratchpad shows logical CPU count, load averages, available RAM, swap and Linux pressure stall averages. A single reading cannot measure CPU utilization. Missing pressure data is marked unavailable. The reading excludes process details, host identifiers and mount paths.
 
+Collect again within 30 seconds to see activity since the previous reading. **Local interval** can show total CPU utilization, the busiest logical CPU, swap rates, major page faults and the increase in OOM kills. The elapsed time comes from the remote host. The readings must be from the same connection and Linux boot. Missing or reset counters are omitted. An additional reading requires another click.
+
+Choose **Summaries only** to stage just the interval for review. Editing the reading removes that shortcut. Editing or deleting the most recent reading also clears its counters, so the next reading starts a new baseline.
+
 Use **View result** to edit it locally. To check for changes, collect again, select both readings and choose **Compare**. Only the copy you include and review can reach the model. **Stop collecting** cancels the probe. A reconnect discards a pending reading.
 
 Use **Collect shell output** beside **New SSH scratchpad check** to gather commands you already ran in the source SSH shell. The picker shows the last 64 completed commands recorded through OSC 133, newest first. Select the readings you want and choose **Add to scratchpad**. They appear in shell order with numbered output and exit status. You can edit them, search them and compare any two. Adding them runs nothing and sends nothing.

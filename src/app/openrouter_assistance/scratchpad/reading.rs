@@ -1,8 +1,11 @@
-//! One process-free SSH Health reading, retained only in this analysis.
+//! Process-free SSH Health readings, retained only in this analysis.
 use super::*;
 use std::time::Instant;
 use tokio::sync::oneshot;
-use w11term::ssh::health::{Memory, PressureStalls, ProcessScope};
+use w11term::ssh::health::{
+    ActivityCounters, ActivityInterval, Memory, PressureStalls, ProcessScope,
+    memory_activity::Metric,
+};
 
 pub(super) struct Request {
     pub(super) ticket: Arc<()>,
@@ -15,6 +18,29 @@ pub(super) struct Request {
 pub struct Reading {
     text: String,
     timing: String,
+    counters: Option<Box<ActivityCounters>>,
+}
+
+pub(super) fn interval_label(interval: ActivityInterval) -> String {
+    let mut line = format!(
+        "Local interval · SSH Health over {} s",
+        interval.elapsed.as_secs_f64()
+    );
+    if let Some(total) = interval.cpu {
+        let _ = write!(line, " · CPU busy {total}%");
+    }
+    if let Some((core, busy)) = interval.busiest {
+        let _ = write!(line, " · Busiest CPU {core} at {busy}%");
+    }
+    for metric in Metric::ALL {
+        if let Some(rate) = interval.memory.get(metric) {
+            let _ = write!(line, " · {} {}", metric.label(), metric.format(rate));
+        }
+    }
+    if let Some(kills) = interval.oom_kills {
+        let _ = write!(line, " · OOM kills {kills}");
+    }
+    line
 }
 
 // Whitelist numeric measurements. A single sample gives load averages,
@@ -105,6 +131,7 @@ impl TerminalApp {
                             &snapshot.memory,
                             &snapshot.pressure,
                         ),
+                        counters: snapshot.into_activity_counters().map(Box::new),
                     })
                     .map_err(|e| format!("Could not collect SSH Health · {e:#}"));
                 event(id, Edit::HealthReady(ticket, result))
@@ -201,9 +228,14 @@ impl PageState {
                 "The SSH connection or scratchpad changed. Discarded the Health reading.".into(),
             );
         }
-        let entry = results::Entry::health(reading.text, reading.timing);
+        let mut entry = results::Entry::health(reading.text, reading.timing);
+        let measured = pad.results.measure_health(&mut entry, reading.counters);
         pad.notice = Some(Notice {
-            message: "SSH Health added to the scratchpad. Review before including.".into(),
+            message: if measured {
+                "SSH Health added with activity since the previous reading. Review before including."
+            } else {
+                "SSH Health added. Collect again within 30 seconds for activity between readings."
+            }.into(),
             ticket: entry.ticket.clone(),
             anchor: Some(ElementRef::new()),
         });
@@ -231,7 +263,26 @@ mod tests {
         Reading {
             timing: "local time".into(),
             text: "SSH Health snapshot\nRAM available".into(),
+            counters: None,
         }
+    }
+
+    #[test]
+    fn measured_interval_names_only_available_activity_including_zero() {
+        let text = interval_label(ActivityInterval {
+            elapsed: std::time::Duration::from_millis(5250),
+            cpu: Some(25),
+            busiest: Some((7, 100)),
+            memory: w11term::ssh::health::memory_activity::Rates {
+                swap_out_millipages_per_second: Some(0),
+                ..Default::default()
+            },
+            oom_kills: Some(2),
+        });
+        assert_eq!(
+            text,
+            "Local interval · SSH Health over 5.25 s · CPU busy 25% · Busiest CPU 7 at 100% · Swap out 0.000 pages/s · OOM kills 2"
+        );
     }
 
     #[test]

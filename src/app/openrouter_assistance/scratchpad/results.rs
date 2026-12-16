@@ -1,6 +1,7 @@
 //! Local drafts for one scratchpad. Only selected, edited text enters a review.
 use super::super::*;
 use w11term::ssh::ReviewedCheck;
+use w11term::ssh::health::ActivityCounters;
 
 pub(super) const MAX_CHECKS: usize = 12;
 const COMMAND: &str = "Command · ";
@@ -36,6 +37,8 @@ pub(super) struct Entry {
     // Only the summary generated at collection time is eligible. Never
     // search SSH text for a heading that a remote command could imitate.
     interval: Option<std::ops::Range<usize>>,
+    // Only the newest unedited Health entry can supply a future baseline.
+    health_counters: Option<Box<ActivityCounters>>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -135,6 +138,7 @@ impl Entry {
             // A terminal can report arbitrary text as a command.
             original: None,
             interval: None,
+            health_counters: None,
         })
     }
 
@@ -192,6 +196,7 @@ impl Entry {
                 ),
             original: None,
             interval: None,
+            health_counters: None,
         })
     }
 
@@ -211,6 +216,7 @@ impl Entry {
             truncated: false,
             original: None,
             interval: None,
+            health_counters: None,
         }
     }
 
@@ -365,6 +371,36 @@ fn bookends(text: &str, budget: usize) -> String {
 }
 
 impl Results {
+    pub(super) fn measure_health(
+        &mut self,
+        entry: &mut Entry,
+        counters: Option<Box<ActivityCounters>>,
+    ) -> bool {
+        // Consume the previous baseline even if the latest pair is incomparable.
+        // A removed or edited result must never resurface on a later capture.
+        let before = self
+            .entries
+            .iter_mut()
+            .rev()
+            .find_map(|e| e.health_counters.take());
+        entry.health_counters = counters;
+        let Some(interval) = entry
+            .health_counters
+            .as_deref()
+            .zip(before.as_deref())
+            .and_then(|(current, previous)| current.since(previous))
+        else {
+            return false;
+        };
+        entry.text.push('\r');
+        let start = entry.text.len();
+        entry
+            .text
+            .push_str(&super::reading::interval_label(interval));
+        entry.interval = Some(start..entry.text.len());
+        true
+    }
+
     pub(super) fn contains_sample(&self, index: usize) -> bool {
         self.entries
             .iter()
@@ -435,6 +471,7 @@ impl Results {
             truncated: check.stdout_truncated || check.stderr_truncated,
             original,
             interval,
+            health_counters: None,
         });
         Ok(())
     }
@@ -470,6 +507,7 @@ impl Results {
         // A change to the source or summary can invalidate the original
         // measurement. Only the user's edited result can be staged now.
         entry.interval = None;
+        entry.health_counters = None;
         entry.shared_lines.clear();
         entry.text = text;
         true
