@@ -31,10 +31,20 @@ try {
         $add = Find-Element 'Add to scratchpad' $button
         $add -and !$add.Current.IsEnabled -and (Find-Element 'Cancel' $button)
     }
-    foreach ($n in 1..2) {
-        (Wait-CheckBox "Collect shell command $n" Off).Toggle()
-        $null = Wait-CheckBox "Collect shell command $n" On
+    Set-Field 'Search shell commands' 'chkaftr'
+    $null = Wait-Until 'the abbreviated search matches only the retry' {
+        (Find-Element 'Collect shell command 1') -and !(Find-Element 'Collect shell command 2')
     }
+    (Wait-CheckBox 'Collect shell command 1' Off).Toggle()
+    $null = Wait-CheckBox 'Collect shell command 1' On
+    Set-Field 'Search shell commands' ''
+    (Wait-CheckBox 'Failed only' Off).Toggle()
+    $null = Wait-Until 'failed filter hides the selected successful retry' {
+        (Find-Element 'Collect shell command 2') -and !(Find-Element 'Collect shell command 1') -and
+            ((Get-NativeTextLabels) -join ' ').Contains('1 hidden')
+    }
+    (Wait-CheckBox 'Collect shell command 2' Off).Toggle()
+    $null = Wait-CheckBox 'Collect shell command 2' On
     $null = Wait-CheckBox 'Include command lines' Off
     Click 'Add to scratchpad'
     $null = Wait-Until 'both results are local and no evidence is attached' {

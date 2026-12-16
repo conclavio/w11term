@@ -2,6 +2,7 @@
 //! Never infer a runnable command from a terminal's reported text.
 use super::*;
 use std::{collections::VecDeque, sync::Weak};
+use w11term::search::query::Query;
 use wezterm_term::CompletedCommand;
 
 #[cfg(test)]
@@ -14,6 +15,8 @@ const STALE: &str =
 
 pub enum Action {
     Open(Source, u64, usize, Arc<()>),
+    Search(Arc<()>, String),
+    Failed(Arc<()>, bool),
     Select(Arc<()>, usize, bool),
     IncludeLines(Arc<()>, bool),
     Add(Arc<()>, Vec<usize>, bool),
@@ -26,6 +29,9 @@ pub(super) struct Picker {
     revision: Arc<()>,
     // Do not extend the lifetime of commands that have left history.
     rows: Vec<Weak<CompletedCommand>>,
+    query: String,
+    failed_only: bool,
+    visible_ticket: Arc<()>,
     selected: Vec<usize>,
     include_lines: bool,
 }
@@ -42,6 +48,9 @@ impl Picker {
                 .take(MAX_ROWS)
                 .map(Arc::downgrade)
                 .collect(),
+            query: String::new(),
+            failed_only: false,
+            visible_ticket: Arc::new(()),
             selected: Vec::new(),
             include_lines: false,
         }
@@ -49,6 +58,56 @@ impl Picker {
 
     fn available(results: &results::Results, entry: &CompletedCommand) -> bool {
         command_history::can_analyze(entry) && !results.contains_capture(entry.id)
+    }
+
+    fn filter(&mut self, query: String, failed_only: bool) {
+        if self.query != query || self.failed_only != failed_only {
+            self.query = query;
+            self.failed_only = failed_only;
+            self.visible_ticket = Arc::new(());
+        }
+    }
+
+    fn matches(&self) -> Vec<usize> {
+        let query = Query::names_and_details(&self.query);
+        if query.is_empty() && !self.failed_only {
+            return (0..self.rows.len()).collect();
+        }
+        // Keep shell order and original indices across filters. Never search
+        // megabytes of captured output on the UI thread.
+        self.rows
+            .iter()
+            .enumerate()
+            .filter_map(|(index, row)| {
+                let entry = row.upgrade()?;
+                if self.failed_only && entry.exit_code.unwrap_or(0) == 0 {
+                    return None;
+                }
+                if !query.is_empty() {
+                    let status = command_history::command_status(&entry);
+                    query.rank_text_fields(
+                        [
+                            (entry.command.as_deref().unwrap_or(""), true),
+                            (status.as_str(), false),
+                        ]
+                        .into_iter(),
+                    )?;
+                }
+                Some(index)
+            })
+            .collect()
+    }
+
+    fn select_visible(
+        &mut self,
+        results: &results::Results,
+        ticket: &Arc<()>,
+        index: usize,
+        checked: bool,
+    ) {
+        if Arc::ptr_eq(ticket, &self.visible_ticket) && self.matches().contains(&index) {
+            self.select(results, index, checked);
+        }
     }
 
     fn select(&mut self, results: &results::Results, index: usize, checked: bool) {
@@ -109,10 +168,24 @@ impl Picker {
     ) -> View {
         let count = self.selected.len();
         let capacity = results::MAX_CHECKS - results.entries.len();
-        let rows = self.rows.iter().enumerate().map(|(index, row)| {
+        let visible = self.matches();
+        let hidden = self
+            .selected
+            .iter()
+            .filter(|index| !visible.contains(index))
+            .count();
+        let mut title = format!(
+            "Shell output · Pane {} · {count} of {capacity} selected",
+            self.source.pane
+        );
+        if hidden > 0 {
+            title.push_str(&format!(" · {hidden} hidden"));
+        }
+        let empty = visible.is_empty();
+        let rows = visible.into_iter().map(|index| {
             let checked = self.selected.contains(&index);
-            let ticket = self.ticket.clone();
-            let entry = row.upgrade();
+            let ticket = self.visible_ticket.clone();
+            let entry = self.rows[index].upgrade();
             let label = if let Some(c) = &entry {
                 let status = if results.contains_capture(c.id) {
                     "Already in scratchpad".to_owned()
@@ -155,16 +228,30 @@ impl Picker {
             )
         });
         let cancel = self.ticket.clone();
+        let search = self.ticket.clone();
+        let failed = self.ticket.clone();
         let include = self.ticket.clone();
         let add = self.ticket.clone();
         let selected = self.selected.clone();
         let lines = self.include_lines;
         StackPanel::new().spacing(5.0).children((
-            TextBlock::new().font_weight(FontWeight::SEMI_BOLD)
-                .text(format!("Shell output · Pane {} · {count} of {capacity} selected", self.source.pane)),
+            TextBlock::new().font_weight(FontWeight::SEMI_BOLD).text(title),
             TextBlock::new().font_size(12.0).text_wrapping(TextWrapping::Wrap)
                 .text("Newest first. Copies output and exit status into editable local results. Nothing runs or sends."),
-            ScrollViewer::new().max_height(134.0).content(StackPanel::new().keyed_children(rows)),
+            Grid::new().columns([GridLength::STAR, GridLength::Auto]).column_spacing(8.0).children((
+                TextBox::new().automation_name("Search shell commands")
+                    .placeholder_text("Search commands and exit status")
+                    .text(&self.query)
+                    .on_text_changed(ctx.callback(move |text| event(id, Edit::History(Action::Search(search.clone(), text))))),
+                CheckBox::new().grid_column(1).is_checked(self.failed_only)
+                    .on_is_checked_changed(ctx.callback(move |checked| event(id, Edit::History(Action::Failed(failed.clone(), checked)))))
+                    .content("Failed only"),
+            )),
+            if empty {
+                TextBlock::new().text("No matching shell commands").into()
+            } else {
+                ScrollViewer::new().max_height(116.0).content(StackPanel::new().keyed_children(rows))
+            },
             StackPanel::new().orientation(Orientation::Horizontal).spacing(8.0).children((
                 CheckBox::new().is_checked(lines)
                     .on_is_checked_changed(ctx.callback(move |checked| event(id, Edit::History(Action::IncludeLines(include.clone(), checked)))))
@@ -231,8 +318,14 @@ impl TerminalApp {
             return;
         };
         match action {
-            Action::Select(ticket, index, checked) if Arc::ptr_eq(&ticket, &picker.ticket) => {
-                picker.select(&pad.results, index, checked);
+            Action::Search(ticket, text) if Arc::ptr_eq(&ticket, &picker.ticket) => {
+                picker.filter(text, picker.failed_only);
+            }
+            Action::Failed(ticket, checked) if Arc::ptr_eq(&ticket, &picker.ticket) => {
+                picker.filter(picker.query.clone(), checked);
+            }
+            Action::Select(ticket, index, checked) => {
+                picker.select_visible(&pad.results, &ticket, index, checked);
             }
             Action::IncludeLines(ticket, checked) if Arc::ptr_eq(&ticket, &picker.ticket) => {
                 picker.include_lines = checked;

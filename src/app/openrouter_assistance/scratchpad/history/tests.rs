@@ -22,6 +22,47 @@ fn command(id: u64, text: &str) -> Arc<CompletedCommand> {
 }
 
 #[test]
+fn filter_on_recorded_command_and_exit_without_matching_output_or_unknown_exits() {
+    let pad = State::default();
+    let mut history = Captures::from([command(1, "secret"), command(2, ""), command(3, "secret")]);
+    Arc::get_mut(&mut history[1]).unwrap().exit_code = None;
+    let last = Arc::get_mut(&mut history[2]).unwrap();
+    last.command = Some("check-after --retry".into());
+    last.exit_code = Some(0);
+    let mut picker = Picker::new(origin(), &pad, &history);
+    assert_eq!(picker.matches(), [0, 1, 2]);
+    picker.filter("chkaftr".into(), false);
+    assert_eq!(picker.matches(), [0]);
+    picker.filter("df exit".into(), false);
+    assert_eq!(picker.matches(), [2]);
+    picker.filter("secret".into(), false);
+    assert!(picker.matches().is_empty());
+    picker.filter(String::new(), true);
+    assert_eq!(picker.matches(), [2]);
+}
+
+#[test]
+fn filters_preserve_choices_and_ignore_callbacks_from_hidden_rows() {
+    let pad = State::default();
+    let mut history = Captures::from([command(1, "failed"), command(2, "retry")]);
+    Arc::get_mut(&mut history[1]).unwrap().exit_code = Some(0);
+    let mut picker = Picker::new(origin(), &pad, &history);
+    let old = picker.visible_ticket.clone();
+    picker.select_visible(&pad.results, &old, 0, true);
+    picker.filter(String::new(), true);
+    let failed = picker.visible_ticket.clone();
+    picker.select_visible(&pad.results, &old, 1, true);
+    picker.select_visible(&pad.results, &failed, 0, false);
+    assert_eq!(picker.selected, [0]);
+    picker.select_visible(&pad.results, &failed, 1, true);
+    assert_eq!(picker.selected, [0, 1]);
+    let items = picker.collect(&pad, origin(), &history, 16384).unwrap();
+    assert!(items[0].text.contains("failed") && items[1].text.contains("retry"));
+    history.pop_back();
+    assert!(picker.collect(&pad, origin(), &history, 16384).is_err());
+}
+
+#[test]
 fn collect_in_shell_order_without_importing_arguments_or_runnable_commands() {
     let mut pad = State::default();
     let mut history = Captures::from([command(1, "first"), command(2, "second")]);
