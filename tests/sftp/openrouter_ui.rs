@@ -454,9 +454,12 @@ fn native_packet_interval_review_stays_bound_to_one_recording() {
 
 fn serve(listener: TcpListener, directory: &Path) {
     listener.set_nonblocking(true).unwrap();
-    let deadline = std::time::Instant::now() + Duration::from_secs(90);
     let answer = "## Result\n\n**Exit status**\n\n| PID | RSS |\n|---|---|\n| 22 | 3 MiB |\n\n~~~text\nprobe failed\n~~~\n\n~~~bash\nfirst\n  second\n~~~";
     for index in 0..18 {
+        // Each gap includes a different sequence of native UI edits and
+        // explicit approvals. Keep an idle deadline per expected request
+        // so time spent on earlier reviews cannot expire later ones.
+        let deadline = std::time::Instant::now() + Duration::from_secs(180);
         let mut client = loop {
             match listener.accept() {
                 Ok((client, _)) => break client,
