@@ -5268,6 +5268,10 @@ When the provider reports that it reached the reply length limit, **Review conti
 
 Choose **Get a second opinion** beside the latest response to ask another model the same question. Enter a one-time model ID or choose one from the searchable catalog, then choose **Review second opinion**. A previously loaded catalog is available immediately. Use **Refresh model catalog** to fetch it. Filtering is local to the comparison and choosing a different model clears approval. The request includes the original input and the earlier exchanges still on this path, including the last question and its reviewed attachment. It excludes the answer you are checking, your unsent follow-up and staged evidence. The current privacy settings still apply. This is a separate, potentially billable request. Only **Send reviewed request** submits it.
 
+On **Compare answers**, **Both requests** adds the two replies and their inputs, including any context sent twice. Earlier requests are excluded. Two OpenRouter charges or two direct OpenAI estimates also show how much more or less the second request cost. Charges and estimates stay separate. Missing prices appear as unpriced.
+
+Choosing an answer keeps its usage on the active path. Both requests still count toward **Usage on this device**. Reopening a reply leaves the totals unchanged.
+
 If the review finds IP addresses, choose **Make masked copy** to keep the selected model and mask the conversation. The first answer uses the same aliases for comparison and stays local during the request. Your original conversation and unsent draft remain together in **Recent analyses**. Choose **Review second opinion** again to check the new text before sending.
 
 Compare both Markdown answers side by side. **Keep original answer** and **Use second answer** choose which one to continue with. The other answer goes into **Recent analyses** with its conversation. The draft, pane link and usual follow-up model stay in place. Neither side can insert a command while you compare.

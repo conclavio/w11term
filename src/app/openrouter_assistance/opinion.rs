@@ -333,6 +333,9 @@ impl Panel {
             .children((
                 StackPanel::new().spacing(6.0).children((
                     TextBlock::new().text("Compare answers").font_size(22.0),
+                    billing::opinion_usage(original, second).map_or_else(View::empty, |text| {
+                        TextBlock::new().text(text).text_wrapping(TextWrapping::Wrap).into()
+                    }),
                     TextBlock::new().text("Continue with either answer. The other stays in Recent analyses. Your draft and model settings are preserved.").text_wrapping(TextWrapping::Wrap),
                 )),
                 Grid::new().grid_row(1).column_spacing(16.0)

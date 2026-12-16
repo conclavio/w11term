@@ -187,6 +187,36 @@ fn caption(label: &str, totals: Totals) -> String {
         label.into(),
         format!("{count} {}", if count == 1 { "reply" } else { "replies" }),
     ];
+    append_usage(&mut pieces, totals);
+    pieces.join(" · ")
+}
+
+// These are two distinct requests for the same question. Each includes
+// any resubmitted context, but earlier replies are not separate charges here.
+pub(super) fn opinion_usage(original: &Reply, second: &Reply) -> Option<String> {
+    let totals = Totals::conversation([original, second]).ok()?;
+    if totals.token_replies == 0 && totals.unpriced_replies() == 2 {
+        return None;
+    }
+    let mut pieces = vec!["Both requests".into()];
+    append_usage(&mut pieces, totals);
+    let basis = match (totals.priced_replies, totals.estimated_replies) {
+        (2, 0) => "Second charge",
+        (0, 2) => "Second estimate",
+        _ => return Some(pieces.join(" · ")),
+    };
+    let first = original.usage.as_ref()?.cost_usd_nanos?;
+    let next = second.usage.as_ref()?.cost_usd_nanos?;
+    if first == next {
+        pieces.push(format!("{basis} unchanged"));
+    } else {
+        let direction = if next < first { "less" } else { "more" };
+        pieces.push(format!("{basis} {} {direction}", usd(first.abs_diff(next))));
+    }
+    Some(pieces.join(" · "))
+}
+
+fn append_usage(pieces: &mut Vec<String>, totals: Totals) {
     let missing = totals.unmetered_replies();
     if totals.token_replies > 0 {
         // Partial replies may contribute cache reads without a token total.
@@ -208,8 +238,7 @@ fn caption(label: &str, totals: Totals) -> String {
     if missing > 0 {
         pieces.push(format!("{missing} without a token total"));
     }
-    append_costs(&mut pieces, totals);
-    pieces.join(" · ")
+    append_costs(pieces, totals);
 }
 
 fn provider_caption(provider: Provider, totals: Totals) -> String {
@@ -883,6 +912,60 @@ mod tests {
         );
         usage.total_tokens = Some(19);
         assert!(tokens(&usage).unwrap().contains("19 total"));
+    }
+
+    #[test]
+    fn second_opinions_compare_only_prices_from_the_same_source() {
+        let priced = |provider, amount| Reply {
+            text: "answer".into(),
+            model: None,
+            truncated: false,
+            usage: Some(openrouter::Usage {
+                provider: Some(provider),
+                cost_usd_nanos: Some(amount),
+                prompt_tokens: Some(40),
+                completion_tokens: Some(10),
+                cached_tokens: Some(30),
+                ..Default::default()
+            }),
+        };
+        let first = priced(Provider::OpenRouter, 1);
+        let free = priced(Provider::OpenRouter, 0);
+        assert_eq!(
+            opinion_usage(&first, &free).as_deref(),
+            Some(
+                "Both requests · 100 tokens (80 input, 20 output) · 60 cached · Charged $0.000000001 · Second charge $0.000000001 less"
+            )
+        );
+        let estimate = priced(Provider::OpenAI, 2_000_000);
+        let mixed = opinion_usage(&first, &estimate).unwrap();
+        assert!(mixed.ends_with("Charged $0.000000001 · Estimated $0.002"));
+        assert!(
+            opinion_usage(&estimate, &priced(Provider::OpenAI, 3_000_000))
+                .unwrap()
+                .ends_with("Estimated $0.005 · Second estimate $0.001 more")
+        );
+        assert!(
+            opinion_usage(&free, &free)
+                .unwrap()
+                .ends_with("Charged $0.00 · Second charge unchanged")
+        );
+        let compatible = priced(Provider::Compatible, 99);
+        assert!(
+            opinion_usage(&first, &compatible)
+                .unwrap()
+                .ends_with("Charged $0.000000001 · 1 unpriced")
+        );
+        let mut unknown = compatible;
+        unknown.usage = None;
+        assert!(opinion_usage(&unknown, &unknown).is_none());
+        assert_eq!(
+            opinion_usage(&unknown, &first).as_deref(),
+            Some(
+                "Both requests · 50 known tokens · 1 without a token total · Charged $0.000000001 · 1 unpriced"
+            )
+        );
+        assert!(opinion_usage(&first, &priced(Provider::OpenRouter, u64::MAX)).is_none());
     }
 
     #[test]

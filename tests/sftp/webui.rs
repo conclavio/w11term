@@ -149,6 +149,11 @@ fn native_webui_initial_quote_keeps_only_reviewed_sources() {
                 client,
                 json!({
                     "model": "lab/192.0.2.55:8080",
+                    "usage": {
+                        "prompt_tokens": 50000,
+                        "completion_tokens": 100,
+                        "cost": if model == "fixture/second" { 0.008 } else { 0.021 }
+                    },
                     "choices":[{"message":{"content":reply}}]
                 }),
             );

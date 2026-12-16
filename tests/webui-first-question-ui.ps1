@@ -221,7 +221,13 @@ try {
     $null = Wait-Until 'both answers display using the masked address' {
         (Find-Element 'Compare answers') -and (Find-Element 'Original model ip-1') -and (Find-Element 'Second model ip-1 via 203.0.113.19')
     }
+    $null = Wait-Until 'comparison counts only the two reviewed model requests' {
+        (Get-NativeTextLabels) -like 'Both requests*100200 tokens (100000 input, 200 output)*Charged $0.029*Second charge $0.013 less'
+    }
     Click 'Use second answer'
+    $null = Wait-Until 'only the chosen charge stays with the active answer' {
+        (Find-Element 'Charged $0.008') -and !(Find-Element 'Charged $0.021') -and !(Find-Element 'Compare answers')
+    }
     Set-Field 'Ask a follow-up' 'Local export draft'
     Click ('Save analysis' + [char]0x2026)
     Set-Field 'Analysis name' 'Export 203.0.113.19'
@@ -255,6 +261,13 @@ try {
     $null = Wait-Until 'only the remote copy was masked and the local draft survived' {
         (Find-Element $destination) -and ((Get-NativeTextLabels) -like '*Second model ip-1 via 203.0.113.19*') -and
             (Read-AnalysisField 'Ask a follow-up') -ceq 'Local export draft'
+    }
+    $usage = (& $Cli analysis-usage --provider openrouter | ConvertFrom-Json).result.totals
+    # The earlier chat review and its masked follow-up returned no usage.
+    if ($LASTEXITCODE -or $usage.replies -ne 4 -or $usage.unpriced_replies -ne 2 -or
+        $usage.priced_replies -ne 2 -or $usage.total_tokens -ne 100200 -or
+        $usage.charged_usd -cne '0.029000000') {
+        throw "Expected two earlier unpriced replies and both compared charges exactly once. Got $($usage | ConvertTo-Json -Compress)"
     }
 } finally {
     Close-FixtureApp $app
