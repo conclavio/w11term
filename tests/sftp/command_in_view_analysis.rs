@@ -183,7 +183,9 @@ async fn native_collect_shell_history_for_a_first_question() {
             assert_eq!(messages[2]["role"], "user");
             let evidence = messages[2]["content"].as_str().unwrap();
             assert!(evidence.contains("interactive shell history"));
-            let (before, after) = evidence.split_once("baseline reading [masked]").unwrap();
+            let (before, after) = evidence
+                .split_once("baseline reading [masked] checked")
+                .unwrap();
             assert!(before.contains("exit 7"));
             assert!(after.contains("exit 0") && after.contains("retry reading 208"));
             assert_eq!(messages[3]["content"], "What changed on retry?");
@@ -191,6 +193,7 @@ async fn native_collect_shell_history_for_a_first_question() {
             for omitted in [
                 "check-before",
                 "check-after",
+                "Confidential preflight sample",
                 "private-",
                 "reading 412",
                 "shell-history-ready",

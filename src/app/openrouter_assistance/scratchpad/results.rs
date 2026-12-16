@@ -15,6 +15,8 @@ pub(super) struct Results {
 pub(super) struct Entry {
     pub(super) ticket: Arc<()>,
     pub(super) label: String,
+    // Display only. Evidence, command identity and activity remain independent.
+    pub(super) local_name: String,
     pub(super) text: String,
     pub(super) included: bool,
     // Belongs to this local result even if another row is removed or added
@@ -65,6 +67,7 @@ impl Entry {
         Ok(Self {
             ticket: Arc::new(()),
             label: format!("Shell output {} · {status}", entry.id),
+            local_name: String::new(),
             text: text.replace('\n', "\r"),
             included: true,
             staged: Staged::No,
@@ -74,6 +77,17 @@ impl Entry {
             // A terminal can report arbitrary text as a command.
             original: None,
         })
+    }
+
+    pub(super) fn heading(&self) -> String {
+        let name = self.local_name.trim();
+        if name.is_empty() {
+            self.label.clone()
+        } else if self.partial() {
+            format!("Partial · {}", approval_text_preview(name, 64))
+        } else {
+            format!("{} · {}", approval_text_preview(name, 64), self.status)
+        }
     }
 
     pub(super) fn can_append(&self) -> bool {
@@ -207,6 +221,7 @@ impl Results {
         self.entries.push(Entry {
             ticket: Arc::new(()),
             label: Entry::label(&text, &status),
+            local_name: String::new(),
             text,
             included: !check.partial,
             staged: Staged::No,
@@ -222,6 +237,12 @@ impl Results {
         self.entries
             .iter_mut()
             .find(|entry| Arc::ptr_eq(&entry.ticket, ticket))
+    }
+
+    pub(super) fn rename(&mut self, ticket: &Arc<()>, value: &str) {
+        if let Some(entry) = self.entry_mut(ticket) {
+            entry.local_name = value.chars().filter(|c| !c.is_control()).take(64).collect();
+        }
     }
 
     pub(super) fn edit(&mut self, ticket: &Arc<()>, text: String) -> bool {

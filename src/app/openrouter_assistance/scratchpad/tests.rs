@@ -56,6 +56,51 @@ fn include(page: &mut PageState, excerpt: bool) {
     page.edit_scratchpad(Edit::Include(page.scratchpad.revision.clone(), excerpt));
 }
 
+#[test]
+fn local_names_follow_the_result_without_changing_evidence_or_repeat_identity() {
+    let mut page = page();
+    let first = capture(&mut page, SOURCE, "before");
+    let second = capture(&mut page, SOURCE, "after");
+    page.edit_scratchpad(Edit::Expand(second.clone()));
+    let editor = page.scratchpad.editor_number;
+    let revision = page.scratchpad.revision.clone();
+    let rename = |name: &str| Edit::LocalName(second.clone(), editor, name.into());
+    page.edit_scratchpad(rename("After restart"));
+    assert!(Arc::ptr_eq(&page.scratchpad.revision, &revision));
+    page.edit_scratchpad(Edit::Remove(first));
+    let entry = &page.scratchpad.results.entries[0];
+    assert_eq!(entry.heading(), "After restart · exit 0");
+    assert_eq!(entry.command().as_deref(), Some("uptime"));
+    assert_eq!(entry.activity_status(), "exit 0");
+    assert!(!entry.full_text().contains("restart"));
+    let edited = entry.text.replace("after", "masked");
+    type_text(&mut page, &second, &edited);
+    include(&mut page, false);
+    assert!(page.draft_text().contains("masked") && !page.draft_text().contains("restart"));
+    page.edit_scratchpad(Edit::Expand(second.clone()));
+    page.edit_scratchpad(Edit::Expand(second.clone()));
+    page.edit_scratchpad(rename("stale editor"));
+    assert_eq!(
+        page.scratchpad.results.entries[0].heading(),
+        "After restart · exit 0"
+    );
+    let current = page.scratchpad.editor_number;
+    page.edit_scratchpad(Edit::LocalName(
+        second.clone(),
+        current,
+        "\r\n雪".repeat(70),
+    ));
+    assert_eq!(
+        page.scratchpad.results.entries[0].local_name,
+        "雪".repeat(64)
+    );
+    page.edit_scratchpad(Edit::LocalName(second, current, "  ".into()));
+    assert_eq!(
+        page.scratchpad.results.entries[0].heading(),
+        "uptime · exit 0"
+    );
+}
+
 fn type_text(page: &mut PageState, entry: &Arc<()>, text: &str) {
     page.edit_scratchpad(Edit::Text(
         entry.clone(),

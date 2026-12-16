@@ -51,6 +51,8 @@ try {
         (Find-Element 'View result' $button) -and (Find-Element '2 results') -and
             !(Find-Element 'Scratchpad results' $edit) -and !(Find-Element $send $button)
     }
+    $nameField = 'Local name for scratchpad result 1'
+    $localName = 'Confidential preflight sample'
     foreach ($n in 1..2) {
         $null = Wait-CheckBox "Include scratchpad result $n" On
         Click "Edit scratchpad result $n"
@@ -62,14 +64,31 @@ try {
             (Find-Element "Review scratchpad check $n again" $button)) {
             throw "Unexpected shell output or replay action for result $n"
         }
+        if ($n -eq 1) {
+            Set-Field $nameField $localName
+            $edited = $row.Replace($reading, "$reading checked")
+            Set-Field 'Scratchpad result 1' $edited
+            Click 'Edit scratchpad result 1'
+            $null = Wait-Until 'collapsed result shows the local name and original exit status' {
+                !(Find-Element $nameField $edit) -and ((Get-NativeTextLabels) -like "*$localName*exit 7*")
+            }
+            Click 'Edit scratchpad result 1'
+            $null = Wait-Until 'the local name and edited output survive reopening' {
+                (Read-AnalysisField $nameField) -ceq $localName -and
+                    (Read-AnalysisField 'Scratchpad result 1') -ceq $edited
+            }
+        }
     }
     Click 'Include scratchpad results'
     $copy = Read-AnalysisField 'Scratchpad results'
+    if ($copy.Contains($localName) -or !$copy.Contains('baseline reading 412 checked')) {
+        throw 'The attachment must include the edited reading without its local name'
+    }
     Set-Field 'Scratchpad results' $copy.Replace('baseline reading 412', 'baseline reading [masked]')
     Click 'Review OpenRouter request'
     $null = Wait-Until 'review contains both readings with the edit applied' {
         $labels = (Get-NativeTextLabels) -join ' '
-        $labels.Contains('baseline reading [masked]') -and $labels.Contains('retry reading 208') -and
+        $labels.Contains('baseline reading [masked] checked') -and $labels.Contains('retry reading 208') -and
             (Find-Element $send $button)
     }
     [IO.File]::WriteAllText((Join-Path $State 'approved-0'), 'yes')

@@ -226,7 +226,7 @@ impl PageState {
                             }))
                             .content(
                                 TextBlock::new()
-                                    .text(&entry.label)
+                                    .text(entry.heading())
                                     .text_trimming(TextTrimming::CharacterEllipsis),
                             ),
                         if open && pad.finder.is_none() {
@@ -284,6 +284,17 @@ impl PageState {
                     )),
             )];
             if open {
+                let name = entry.ticket.clone();
+                row.push(KeyedView::new(
+                    format!("local-name-{number}"),
+                    TextBox::new()
+                        .automation_name(format!("Local name for scratchpad result {n}"))
+                        .placeholder_text("Local name, e.g. Before restart")
+                        .is_enabled(idle)
+                        .text(&entry.local_name)
+                        .on_text_changed(ctx.callback(move |s| event(id, Edit::LocalName(name.clone(), number, s))))
+                        .tooltip_with(title_tools::below("Up to 64 characters. Only shown in the scratchpad. Clear to restore the original label.")),
+                ));
                 let text = entry.ticket.clone();
                 row.push(KeyedView::new(
                     format!("editor-{number}"),

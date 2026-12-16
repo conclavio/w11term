@@ -125,6 +125,7 @@ pub enum Edit {
     SelectPair(Arc<()>, usize, bool),
     CloseComparison(Arc<()>),
     AttachChanges(Arc<()>),
+    LocalName(Arc<()>, u64, String),
     Text(Arc<()>, u64, String),
     Select(Arc<()>, bool),
     Remove(Arc<()>),
@@ -639,6 +640,16 @@ impl PageState {
                         Some(ticket)
                     };
                 }
+                false
+            }
+            Edit::LocalName(ticket, number, value)
+                if number == pad.editor_number
+                    && pad
+                        .editing
+                        .as_ref()
+                        .is_some_and(|t| Arc::ptr_eq(t, &ticket)) =>
+            {
+                pad.results.rename(&ticket, &value);
                 false
             }
             Edit::Text(ticket, number, value)
