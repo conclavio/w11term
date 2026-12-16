@@ -119,6 +119,10 @@ fn day_cells(provider: Provider, totals: Totals) -> [String; 4] {
 }
 
 fn row(cells: [String; 4], header: bool) -> View {
+    table_row(cells, header, [1.3, 0.7, 1.2, 2.0])
+}
+
+pub(super) fn table_row(cells: [String; 4], header: bool, widths: [f64; 4]) -> View {
     let cell = |column: i32| {
         let block = TextBlock::new()
             .grid_column(column)
@@ -146,12 +150,7 @@ fn row(cells: [String; 4], header: bool) -> View {
         .padding(Thickness::xy(8.0, 5.0))
         .content(
             Grid::new()
-                .columns([
-                    GridLength::Star(1.3),
-                    GridLength::Star(0.7),
-                    GridLength::Star(1.2),
-                    GridLength::Star(2.0),
-                ])
+                .columns(widths.map(GridLength::Star))
                 .column_spacing(8.0)
                 .children((cell(0), cell(1), cell(2), cell(3))),
         )

@@ -4994,6 +4994,8 @@ Choose a **Usage period** to check **Today**, **Last 7 days**, **Last 30 days**,
 
 For a period covering multiple dates with at least one recorded reply, expand **Daily usage**. Each column is one local day, oldest first. OpenRouter charges and OpenAI estimates share a dollar scale. Tokens and replies each use their own scale. A thin line means a reported zero, and a blank means there was no reading for that metric. Point to a day or choose its **Usage date** for exact amounts and counts, including any unpriced replies. The date picker starts on the latest day with activity.
 
+Expand **Compare with previous 7 days** under **Last 7 days** to see two weeks side by side. Other dated periods use the same number of days immediately before the selected range. The table shows the local dates and subtracts the previous value from the selected value. OpenRouter charges and OpenAI estimates stay separate. A dash means a value is unavailable. Partial totals show what was recorded, with no change calculated for incomplete figures. Resetting usage can remove earlier readings.
+
 Use `w11term-cli analysis-usage` to read the same totals with the GUI open or closed. This offline command reads the current Windows user's usage ledger and, for `--budget` without an amount, the local reminder setting. It never contacts a provider, loads conversation content or resets counters.
 
 ```powershell

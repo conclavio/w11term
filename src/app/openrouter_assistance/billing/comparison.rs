@@ -1,0 +1,210 @@
+//! Compare recorded usage on adjacent local dates. Missing prices and counts
+//! cannot establish a change, even if one of the two totals is zero.
+use super::*;
+
+#[derive(Clone, Copy)]
+enum Reading {
+    Missing,
+    Partial(u64),
+    Complete(u64),
+}
+
+impl Reading {
+    fn measured(total: u64, covered: u64, replies: u64) -> Self {
+        match covered {
+            0 => Self::Missing,
+            n if n == replies => Self::Complete(total),
+            _ => Self::Partial(total),
+        }
+    }
+
+    fn display(self, format: fn(u64) -> String) -> String {
+        match self {
+            Self::Missing => "—".into(),
+            Self::Partial(value) => format!("{} (partial)", format(value)),
+            Self::Complete(value) => format(value),
+        }
+    }
+}
+
+fn cells(label: &str, [before, after]: [Reading; 2], format: fn(u64) -> String) -> [String; 4] {
+    let change = match (before, after) {
+        (Reading::Complete(a), Reading::Complete(b)) => {
+            let sign = match b.cmp(&a) {
+                std::cmp::Ordering::Greater => "+",
+                std::cmp::Ordering::Less => "−",
+                std::cmp::Ordering::Equal => "",
+            };
+            format!("{sign}{}", format(b.abs_diff(a)))
+        }
+        _ => "—".into(),
+    };
+    [
+        label.into(),
+        before.display(format),
+        after.display(format),
+        change,
+    ]
+}
+
+fn rows(reports: [&ledger::Report; 2]) -> Vec<[String; 4]> {
+    let count = |n: u64| n.to_string();
+    let totals = reports.map(|r| r.totals);
+    let mut rows = vec![cells(
+        "Replies",
+        totals.map(|t| Reading::Complete(t.replies)),
+        count,
+    )];
+    for (provider, label) in [
+        (Provider::OpenRouter, "OpenRouter charged"),
+        (Provider::OpenAI, "OpenAI estimated"),
+    ] {
+        let usage = reports.map(|r| r.provider(provider));
+        if usage.iter().any(|t| t.replies != 0) {
+            let prices = usage.map(|t| {
+                if provider == Provider::OpenRouter {
+                    Reading::measured(t.cost_usd_nanos, t.priced_replies, t.replies)
+                } else {
+                    Reading::measured(t.estimated_usd_nanos, t.estimated_replies, t.replies)
+                }
+            });
+            rows.push(cells(label, prices, usd));
+        }
+    }
+    if totals.iter().any(|t| t.unpriced_replies() > 0) {
+        rows.push(cells(
+            "Unpriced replies",
+            totals.map(|t| Reading::Complete(t.unpriced_replies())),
+            count,
+        ));
+    }
+    rows.push(cells(
+        "Tokens",
+        totals.map(|t| Reading::measured(t.total_tokens, t.token_replies, t.replies)),
+        count,
+    ));
+    if totals.iter().any(|t| t.unmetered_replies() > 0) {
+        rows.push(cells(
+            "Missing token totals",
+            totals.map(|t| Reading::Complete(t.unmetered_replies())),
+            count,
+        ));
+    }
+    rows
+}
+
+fn range(report: &ledger::Report) -> String {
+    match (report.from, report.through) {
+        (Some(from), Some(through)) if from == through => from.to_string(),
+        (Some(from), Some(through)) => format!("{from} to {through}"),
+        _ => String::new(),
+    }
+}
+
+fn table(previous: &ledger::Report, selected: &ledger::Report) -> View {
+    let widths = [1.55, 1.0, 1.0, 1.0];
+    let columns = ["Recorded usage", "Previous", "Selected", "Change"].map(str::to_owned);
+    let mut fields = vec![KeyedView::new(
+        "header",
+        daily::table_row(columns, true, widths),
+    )];
+    for cells in rows([previous, selected]) {
+        fields.push(KeyedView::new(
+            cells[0].clone(),
+            daily::table_row(cells, false, widths),
+        ));
+    }
+    StackPanel::new().spacing(8.0).children((
+        TextBlock::new()
+            .text(format!("Previous · {}\nSelected · {}", range(previous), range(selected)))
+            .text_wrapping(TextWrapping::Wrap),
+        StackPanel::new().spacing(1.0).keyed_children(fields),
+        TextBlock::new().font_size(12.0)
+            .text("Change is selected minus previous. A dash means a value is unavailable. Partial totals exclude replies with missing data. Periods including today are still in progress.")
+            .text_wrapping(TextWrapping::Wrap),
+    ))
+}
+
+impl Panel {
+    pub(super) fn comparison(
+        &self,
+        previous: &ledger::Report,
+        selected: &ledger::Report,
+        id: TabId,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> View {
+        let ticket = self.ticket.clone();
+        let title = match previous.daily.len() {
+            1 => "Compare with previous day".to_owned(),
+            n => format!("Compare with previous {n} days"),
+        };
+        Expander::new()
+            .automation_name(&title)
+            .horizontal_alignment(HorizontalAlignment::Stretch)
+            .is_expanded(self.comparing)
+            .on_is_expanded_changed(ctx.callback(move |open| {
+                message(super::super::Action::Billing(
+                    id,
+                    Action(ticket.clone(), Edit::Compare(open)),
+                ))
+            }))
+            .slots([
+                SlotView::new(ExpanderSlot::Header, TextBlock::new().text(title)),
+                SlotView::new(
+                    ExpanderSlot::Content,
+                    if self.comparing {
+                        table(previous, selected)
+                    } else {
+                        View::empty()
+                    },
+                ),
+            ])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn differences_are_exact_and_require_two_complete_readings() {
+        use Reading::{Complete, Missing};
+        assert_eq!(
+            cells("cost", [Complete(1), Complete(0)], usd),
+            ["cost", "$0.000000001", "$0.00", "−$0.000000001"]
+        );
+        assert_eq!(
+            cells("cost", [Missing, Complete(0)], usd),
+            ["cost", "—", "$0.00", "—"]
+        );
+        assert_eq!(
+            cells("cost", [Complete(0), Reading::measured(5, 1, 2)], usd),
+            ["cost", "$0.00", "$0.000000005 (partial)", "—"]
+        );
+        assert_eq!(
+            cells("tokens", [Complete(0), Complete(u64::MAX)], |n| n
+                .to_string())[3],
+            format!("+{}", u64::MAX)
+        );
+        assert_eq!(
+            cells("tokens", [Reading::measured(0, 0, 1), Complete(0)], |n| n
+                .to_string())[3],
+            "—"
+        );
+    }
+
+    #[test]
+    fn changing_period_retires_comparison_callbacks_and_refresh_preserves_expansion() {
+        let mut panel = Panel::default();
+        panel.loaded(Ledger::default(), None);
+        let period = |choice| Edit::Period(Period::ALL.iter().position(|&p| p == choice));
+        panel.apply(Action(panel.ticket.clone(), period(Period::Last7Days)));
+        panel.apply(Action(panel.ticket.clone(), Edit::Compare(true)));
+        panel.loaded(Ledger::default(), None);
+        assert!(panel.comparing);
+        let ticket = panel.ticket.clone();
+        panel.apply(Action(panel.ticket.clone(), period(Period::Today)));
+        panel.apply(Action(ticket, Edit::Compare(true)));
+        assert!(!panel.comparing);
+    }
+}

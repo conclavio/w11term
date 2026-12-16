@@ -4,6 +4,7 @@ use chrono::NaiveDate;
 use openrouter::ledger::budget::{Setting, Target};
 use openrouter::ledger::{self, Ledger, Period, Provider, Totals};
 
+mod comparison;
 mod daily;
 mod reminder;
 pub use reminder::Notice;
@@ -254,6 +255,7 @@ pub(super) struct Panel {
     setting: Option<Setting>,
     draft: Option<String>,
     period: Period,
+    comparing: bool,
     expanded: bool,
     day: Option<NaiveDate>,
     confirm: bool,
@@ -272,6 +274,7 @@ enum Edit {
     Load,
     Close,
     Period(Option<usize>),
+    Compare(bool),
     Expand(bool),
     Day(NaiveDate),
     Confirm,
@@ -340,7 +343,16 @@ impl Panel {
                     return None;
                 }
                 self.period = period;
+                self.comparing = false;
                 self.day = None;
+            }
+            Edit::Compare(open)
+                if self.snapshot.is_some()
+                    && self.period != Period::SinceReset
+                    && !self.confirm
+                    && self.comparing != open =>
+            {
+                self.comparing = open;
             }
             Edit::Expand(open) if self.snapshot.is_some() && !self.confirm => {
                 if open == self.expanded {
@@ -395,7 +407,7 @@ impl Panel {
             ));
             return;
         };
-        let report = current.report(self.period);
+        let (report, previous) = current.report_with_previous(self.period);
         let range = match (report.from, report.through) {
             (Some(from), Some(through)) if from == through => format!("{from} · Local date"),
             (Some(from), Some(through)) => format!("{from} to {through} · Local dates"),
@@ -441,6 +453,17 @@ impl Panel {
                     caption(provider.label(), used),
                 ));
             }
+        }
+        if let Some(previous) = previous {
+            fields.push(KeyedView::new(
+                "usage-comparison",
+                self.comparison(&previous, &report, id, ctx),
+            ));
+        } else if self.period != Period::SinceReset {
+            fields.push(line(
+                "usage-history-limit",
+                "The previous period extends beyond the last 90 local dates.",
+            ));
         }
         if report.daily.len() > 1 && report.totals.replies > 0 {
             fields.push(KeyedView::new(

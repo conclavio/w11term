@@ -93,7 +93,7 @@ function Assert-CliUsage([int]$Replies, [int]$Tokens, [int]$CostNanos, [int]$Unp
     }
     # This command reads the same device ledger directly, without a GUI PID.
     $options = @()
-    if ($LastSevenDays) { $options = @('--period', 'last-7-days', '--daily') }
+    if ($LastSevenDays) { $options = @('--period', 'last-7-days', '--daily', '--compare') }
     $before = [DateTime]::Today
     $json = (& $Cli analysis-usage @options) -join [Environment]::NewLine
     $after = [DateTime]::Today
@@ -113,6 +113,12 @@ function Assert-CliUsage([int]$Replies, [int]$Tokens, [int]$CostNanos, [int]$Unp
             $through -lt $before -or $through -gt $after -or
             $report.from -cne $through.AddDays(-6).ToString('yyyy-MM-dd', $culture)) {
             throw 'Expected seven inclusive local calendar dates and no undated replies'
+        }
+        $prior = $report.previous
+        if ($prior.from -cne $through.AddDays(-13).ToString('yyyy-MM-dd', $culture) -or
+            $prior.through -cne $through.AddDays(-7).ToString('yyyy-MM-dd', $culture) -or
+            $prior.daily.Count -ne 7 -or $prior.totals.replies -ne 0 -or $null -ne $prior.totals.charged_usd) {
+            throw 'Expected an adjacent week with no replies or reported charges'
         }
         $days = $report.daily
         if ($days.Count -ne 7 -or ($days | Measure-Object replies -Sum).Sum -ne $Replies -or
@@ -325,6 +331,13 @@ try {
     Wait-UsagePeriod 'Since reset'
     Select-NativeComboItem 'Usage period' 'Last 7 days' -Close
     Wait-UsagePeriod 'Last 7 days'
+    Set-NativeExpansion 'Compare with previous 7 days' $true
+    $null = Wait-Until 'the comparison shows the reply change and marks incomplete charges' {
+        $labels = Get-NativeTextLabels
+        ($labels -like 'Previous *Selected *') -and ($labels -contains '+14') -and
+            ($labels -contains '$0.022345 (partial)') -and ($labels -contains '130 (partial)')
+    }
+    Set-NativeExpansion 'Compare with previous 7 days' $false
     Set-NativeExpansion 'Daily usage' $true
     $null = Wait-Until 'latest recorded date is selected' { (Get-NativeTextLabels) -like 'Day *repl*' }
     Click 'Refresh usage'
