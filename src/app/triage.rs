@@ -6,7 +6,7 @@ use std::time::Instant;
 use w11term::diagnostic_history::Kind as ArtifactKind;
 use w11term::ssh::{
     CaptureStop, TriageBatch, TriageBatchComparison, TriagePlan, TriageReport, TriageResource,
-    TriageSampleStatus,
+    TriageSampleStatus, TriageStreamLimit,
 };
 pub(super) use w11term::triage_comparison::display_output;
 use w11term::triage_comparison::{
@@ -29,7 +29,8 @@ pub enum Action {
     Review,
     ReviewRepeat,
     CancelRepeat,
-    Run,
+    StreamLimit(Arc<TriagePlan>, TriageStreamLimit),
+    Run(Arc<TriagePlan>),
     Progress(Arc<()>, usize, usize),
     Stop(Arc<()>),
     OpenReport(Option<PathBuf>),
@@ -98,7 +99,9 @@ pub enum Outcome {
 
 struct Review {
     connection: Connection,
-    plan: Box<TriagePlan>,
+    // The exact preview owns its callbacks, including when a new review
+    // targets the same connection and returns to the same limit.
+    plan: Arc<TriagePlan>,
 }
 
 enum Content {
@@ -239,6 +242,22 @@ impl Panel {
         ticket
     }
 
+    fn current_review(
+        &mut self,
+        source: Connection,
+        plan: &Arc<TriagePlan>,
+    ) -> Option<&mut Review> {
+        if !self.open || self.pending.is_some() || self.comparison.is_some() {
+            return None;
+        }
+        let review = match (&mut self.repeat, &mut self.content) {
+            (Some(review), Some(Content::Report { .. }))
+            | (None, Some(Content::Review(review))) => review,
+            _ => return None,
+        };
+        (source == review.connection && Arc::ptr_eq(&review.plan, plan)).then_some(review)
+    }
+
     fn view(
         &self,
         active: Option<Connection>,
@@ -364,27 +383,64 @@ impl Panel {
                         button("Cancel repeat", idle, || Action::CancelRepeat),
                     ));
                 }
+                let choices = TriageStreamLimit::ALL;
+                let selected = choices
+                    .iter()
+                    .position(|limit| limit.bytes() == plan.max_bytes_per_stream);
+                let picker = plan.clone();
+                let run = plan.clone();
                 fields.extend([
                     detail("endpoint", endpoint(plan)),
                     detail(
                         "bounds",
                         format!(
-                            "{}-second deadline · {} KiB per output stream",
+                            "{}-second deadline · up to {} KiB across {} checks",
                             plan.deadline_seconds,
-                            plan.max_bytes_per_stream / 1024
+                            plan.max_bytes_per_stream / 1024 * 2 * plan.probes.len(),
+                            plan.probes.len(),
                         ),
                     ),
                     KeyedView::new(
+                        "stream-limit",
+                        Grid::new()
+                            .columns([GridLength::STAR, GridLength::Auto])
+                            .column_spacing(8.0)
+                            .children((
+                                TextBlock::new()
+                                    .vertical_alignment(VerticalAlignment::Center)
+                                    .text_wrapping(TextWrapping::Wrap)
+                                    .text("Per check, separately for stdout and stderr"),
+                                ComboBox::new()
+                                    .grid_column(1)
+                                    .automation_name("Triage limit per stream")
+                                    .is_enabled(idle && ready)
+                                    .items_source(choices.map(|limit| limit.label()))
+                                    .selected_index(selected)
+                                    .on_selection_changed(ctx.callback(
+                                        move |index: Option<usize>| {
+                                            index
+                                                .filter(|i| Some(*i) != selected)
+                                                .and_then(|i| choices.get(i))
+                                                .map_or(Message::ControlIdle, |&limit| {
+                                                    message(Action::StreamLimit(
+                                                        picker.clone(),
+                                                        limit,
+                                                    ))
+                                                })
+                                        },
+                                    )),
+                            )),
+                    ),
+                    KeyedView::new(
                         "run",
-                        button(
-                            if repeating {
+                        Button::new()
+                            .is_enabled(idle && ready && selected.is_some())
+                            .on_click(ctx.callback(move |_| message(Action::Run(run.clone()))))
+                            .content(if repeating {
                                 "Run and compare"
                             } else {
                                 "Run triage"
-                            },
-                            idle && ready,
-                            || Action::Run,
-                        ),
+                            }),
                     ),
                     detail(
                         "commands",
@@ -890,7 +946,11 @@ impl TerminalApp {
                 .map(|session| (session.pane_id, session.triage_target()));
             match target {
                 Some((pane, Ok(target))) => {
-                    let plan = Box::new(target.preview());
+                    let plan = Arc::new(
+                        target
+                            .with_stream_limit(TriageStreamLimit::default())
+                            .preview(),
+                    );
                     if let Some(report) = baseline
                         && !report.target.same_endpoint(&plan)
                     {
@@ -923,32 +983,34 @@ impl TerminalApp {
             }
             return;
         }
-        if matches!(action, Action::Run) {
-            let (review, baseline) = match (&self.triage.repeat, &self.triage.content) {
-                (Some(review), Some(Content::Report { report, path })) => {
-                    (review, Some((report.clone(), path.clone())))
-                }
-                (None, Some(Content::Review(review))) => (review, None),
-                _ => return,
-            };
-            let Review {
-                connection: source,
-                plan,
-            } = review;
-            let source = *source;
-            let Some(session) = self
-                .triage_session()
-                .filter(|session| session.pane_id == source.pane)
-            else {
+        if let Action::Run(ref plan) | Action::StreamLimit(ref plan, _) = action {
+            let Some(session) = self.triage_session() else {
                 return;
             };
             let Ok(target) = session.triage_target() else {
                 return;
             };
-            if self.triage.pending.is_some() || target.connection_generation() != source.generation
-            {
+            let source = Connection {
+                pane: session.pane_id,
+                generation: target.connection_generation(),
+            };
+            let Some(review) = self.triage.current_review(source, plan) else {
+                return;
+            };
+            if let Action::StreamLimit(_, limit) = action {
+                if limit.bytes() != plan.max_bytes_per_stream {
+                    review.plan = Arc::new(target.with_stream_limit(limit).preview());
+                }
                 return;
             }
+            let Some(limit) = TriageStreamLimit::from_bytes(plan.max_bytes_per_stream) else {
+                return;
+            };
+            let target = target.with_stream_limit(limit);
+            let baseline = match &self.triage.content {
+                Some(Content::Report { report, path }) => Some((report.clone(), path.clone())),
+                _ => None,
+            };
             let (user, host, port) = (plan.user.clone(), plan.host.clone(), plan.port);
             let total = plan.probes.len();
             let ticket = self.triage.begin("Collecting Linux performance samples…");
@@ -1425,5 +1487,59 @@ impl TerminalApp {
             }
             _ => (),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stream_selection_and_run_require_the_current_idle_review() {
+        let source = Connection {
+            pane: 2,
+            generation: 8,
+        };
+        let preview =
+            |limit: usize| -> Arc<TriagePlan> {
+                let probe =
+                    serde_json::json!({"id": "uptime", "command": "uptime", "sampling": ""});
+                Arc::new(serde_json::from_value(serde_json::json!({
+                "connection_generation": source.generation, "host": "example", "user": "test",
+                "port": 22, "host_key_fingerprint": "SHA256:fixture", "deadline_seconds": 60,
+                "max_bytes_per_stream": limit, "probes": vec![probe; 10],
+            })).unwrap())
+            };
+        let original = preview(16 * 1024);
+        let mut panel = Panel {
+            open: true,
+            content: Some(Content::Review(Review {
+                connection: source,
+                plan: original.clone(),
+            })),
+            ..Panel::default()
+        };
+        for other in [
+            Connection { pane: 3, ..source },
+            Connection {
+                generation: 9,
+                ..source
+            },
+        ] {
+            assert!(panel.current_review(other, &original).is_none());
+        }
+        let larger = preview(256 * 1024);
+        panel.current_review(source, &original).unwrap().plan = larger.clone();
+        assert!(panel.current_review(source, &original).is_none());
+        let fresh = preview(16 * 1024);
+        panel.current_review(source, &larger).unwrap().plan = fresh.clone();
+        assert!(panel.current_review(source, &original).is_none());
+        assert!(panel.current_review(source, &larger).is_none());
+        assert!(panel.current_review(source, &fresh).is_some());
+        panel.open = false;
+        assert!(panel.current_review(source, &fresh).is_none());
+        panel.open = true;
+        panel.pending = Some(Arc::new(()));
+        assert!(panel.current_review(source, &fresh).is_none());
     }
 }

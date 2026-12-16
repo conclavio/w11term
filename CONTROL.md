@@ -4644,7 +4644,9 @@ $report = Get-Content -Raw '.\linux-triage.json' | ConvertFrom-Json
 $report.collection.samples | Select-Object id, status, exit_status
 ```
 
-The collector uses a sibling SSH channel with a 60-second client deadline and a 50-second remote collection deadline. It runs the ten checklist probes in parallel with Bash and GNU coreutils, captures up to 16 KiB per command per stream, and uses a private temporary directory. The report keeps the verified endpoint, commands, timing, output, and individual outcomes such as missing utilities or denied kernel logs. It marks streams that reached their byte limit and keeps the original bytes in base64 when they contain invalid UTF-8. [Linux Performance Analysis in 60,000 Milliseconds](https://www.brendangregg.com/Articles/Netflix_Linux_Perf_Analysis_60s.pdf)
+For a large process list or a short-lived slowdown, choose **64 KiB** or **256 KiB** before **Run triage**. Each check has separate allowances for standard output and standard error. The ten checks can produce up to 320 KiB, 1,280 KiB or 5,120 KiB of raw output in total. Each new review, including **Repeat and compare**, starts at **16 KiB**. Fleet runs also use 16 KiB. The analysis input limit is separate.
+
+The collector uses a sibling SSH channel with a 60-second client deadline and a 50-second remote collection deadline. It runs the ten checklist probes in parallel with Bash and GNU coreutils in a private temporary directory. The report keeps the verified endpoint, commands, timing, output, and individual outcomes such as missing utilities or denied kernel logs. It marks streams that reached their byte limit and keeps the original bytes in base64 when they contain invalid UTF-8. Saved JSON can be larger than the captured bytes. Use a matching or newer build to reopen large reports and comparisons. [Linux Performance Analysis in 60,000 Milliseconds](https://www.brendangregg.com/Articles/Netflix_Linux_Perf_Analysis_60s.pdf)
 
 ### Collect Linux triage across SSH panes
 
@@ -4742,7 +4744,7 @@ Use **Question or context** to explain what you were doing and what to investiga
 
 To ask about another check in the **same Linux performance report**, select a sample such as `vmstat` in the report beside the reply. Click the paperclip **Attach triage sample to follow-up**. The editable draft includes the check ID, status, exit code and numbered output and error excerpts. A selected finding brings the surrounding output into view. The draft marks capture limits, shortened lines and skipped rows. It omits the connection details, but the output can still contain sensitive data. Edit or redact the excerpt, then review and send the follow-up.
 
-If a check such as `top` hit the report’s 16 KiB stream limit, you can collect a fresh reading before sending your first question or during a follow-up. Open **Show source report** if the drawer is closed. Select the check in **Triage samples** and choose **Recheck in scratchpad**. Review the command, SSH account and **Input limit for this analysis** before choosing **Run on SSH**.
+If a check such as `top` hit the report’s stream limit, you can collect a fresh reading before sending your first question or during a follow-up. Open **Show source report** if the drawer is closed. Select the check in **Triage samples** and choose **Recheck in scratchpad**. Review the command, SSH account and **Input limit for this analysis** before choosing **Run on SSH**.
 
 The new reading uses the scratchpad limit (256 KiB per stream by default) and leaves the original report intact. It reflects the system at the time of the recheck. Choose **Include scratchpad results** to stage it for review. This shortcut requires the original live SSH connection and is unavailable on reports opened from disk.
 
