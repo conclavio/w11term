@@ -4818,7 +4818,9 @@ The new reading uses the scratchpad limit (256 KiB per stream by default) and le
 
 Changing the sample selector leaves an attached excerpt alone. **Remove triage sample** lets you choose another. Attaching a check keeps your question and clears any previous approval. The paperclip needs the original report open beside its analysis and an empty attachment slot. Reopening a file or loading a saved conversation does not reconnect the two.
 
-When a reply cites a numbered row such as `[vmstat:stdout:3]`, expand **Cited evidence** beneath the latest answer. Select a reference to inspect the original local row with up to two lines on either side. This can reveal values you removed before sending. It opens the local report without attaching anything or contacting the model. Use the paperclip for a separate, editable follow-up or **Back to triage report** to keep the cited check selected.
+When a reply cites a numbered row such as `[vmstat:stdout:3]`, expand **Cited evidence** beneath the latest answer. Select a reference to inspect the original local row with up to two lines on either side. This can reveal values you removed before sending. It opens the local report without attaching anything or contacting the model.
+
+In the numbered view, the paperclip attaches only the displayed rows from that stream. For example, inspecting a stderr citation leaves stdout out of the new attachment. Check the local values before sharing them. To include both streams, choose **Back to triage report** and use the paperclip beside **Triage samples**. Opening a saved report at a line from the CLI also offers **Review visible triage lines** to start a new draft from those rows.
 
 The list shows up to eight distinct references in reply order. A citation needs a matching sample, stream and line number in both the reviewed evidence and the original report. Standard output and standard error count separately. Removing a numbered row, editing its heading, changing the report, or receiving a reply without structured citations can leave a reference unavailable. A matching row does not establish that the model interpreted it correctly.
 

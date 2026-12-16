@@ -248,15 +248,23 @@ try {
     Click ('Inspect vmstat' + $dot + 'stdout line 2')
     $null = Wait-Until 'local source shows the original row with context, without attaching' {
         (Find-Element '1: first row') -and (Find-Element '2: private-row') -and
-            (Find-Element '3: third row') -and (Find-Element $attach $button) -and !(Find-Element $preview $edit)
+            (Find-Element '3: third row') -and (Find-Element $visible $button) -and
+            !(Find-Element $attach $button) -and !(Find-Element $preview $edit)
     }
     Click ('Inspect vmstat' + $dot + 'stderr line 1')
     $null = Wait-Until 'stderr has its own line numbers and context' {
         (Find-Element '1: missing counter') -and !(Find-Element '2: private-row')
     }
+    Click $visible
+    $null = Wait-Until 'a cited error stages just the displayed stderr without original stdout' {
+        $text = Get-Draft
+        $text -and $text.Contains('vmstat stderr excerpt') -and $text.Contains('1: missing counter') -and
+            $text -notmatch 'stdout|first row|private-row|third row' -and !(Find-Element 'Send reviewed request' $button)
+    }
+    Click 'Remove triage sample'
     Click 'Back to triage report'
     $null = Wait-Until 'the cited check stays selected in the report' {
-        (Find-Element $selector) -and (Find-Element 'missing counter')
+        (Find-Element $selector) -and (Find-Element 'missing counter') -and (Find-Element $attach $button)
     }
     Open-Report
     $null = Wait-Until 'even a reload of the same file breaks the link' {

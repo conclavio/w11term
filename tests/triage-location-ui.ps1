@@ -209,6 +209,13 @@ Test-TriageLaunch @('--check','vmstat','--line','2','--stream','stderr') {
         (Find-Element "vmstat${dot}stderr line 1") -and !(Find-Element 'vmstat selected') -and
             $previous -and !$previous.Current.IsEnabled
     }
+    Click 'Review visible triage lines'
+    $null = Wait-Until 'the direct link opens an unsent draft from only the numbered stderr rows' {
+        $draft = Read-AnalysisField 'OpenRouter request preview'
+        $draft -and $draft.Contains('vmstat stderr excerpt') -and $draft.Contains('1: counter warning') -and
+            $draft.Contains('2: missing counter') -and $draft -notmatch 'stdout|pidstat|dmesg|worker-|lab.example' -and
+            !(Find-Element 'Send reviewed request' $button)
+    }
 }
 
 Test-TriageLaunch @('--check','pidstat','--line','162') {

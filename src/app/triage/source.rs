@@ -111,7 +111,11 @@ impl Selection {
     }
 
     fn visible_lines(&self) -> Option<VisibleLines> {
-        self.search.as_ref()?;
+        // The numbered source view can come from search, a citation, or
+        // opening a saved report at a line. Findings use the sample view.
+        if matches!(self.focus, Focus::Finding(_)) {
+            return None;
+        }
         Some(VisibleLines {
             owner: Arc::downgrade(&self.starts),
             focus: self.focus,
@@ -364,8 +368,12 @@ mod tests {
             "α".repeat(5000)
         );
         let mut source = Selection::new(&text, Focus::Stderr(4)).unwrap();
-        assert!(source.visible_lines().is_none());
-        source.search = Some(Box::default());
+        assert!(
+            Selection::new(&text, Focus::Finding(4))
+                .unwrap()
+                .visible_lines()
+                .is_none()
+        );
         let target = source.visible_lines().unwrap();
         let quote = source.quote(&target, &text).unwrap();
         assert!(quote.starts_with("2: one\n3: \n4: 界\\r\\u{1b}\\u{202e}\n5: four\n6: α"));
