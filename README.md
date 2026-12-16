@@ -2782,6 +2782,14 @@ cargo test --locked --test reviewed_ssh_group -- --ignored --exact reviewed_chec
 
 This test opens a shell and three exec channels on one connection. It runs short `vmstat`, `mpstat` and `pidstat` samples and discards their readings on the server. If a utility is absent, its channel reads a corresponding `/proc` file twice instead. The test uses server uptime to verify that all three intervals overlap, reports which utilities were present and makes no model requests.
 
+With the same test settings, verify the source of **Collect SSH Health** on a live Linux system.
+
+```powershell
+cargo test --locked --test reviewed_ssh_group -- --ignored --exact scratchpad_health_readings_on_linux --nocapture
+```
+
+This opens one verified shell and takes two Health samples about a second apart. It checks the connection, uptime and any reported boot ID, verifies that CPU counters advanced and confirms both samples excluded process collection. It sends nothing to a model and prints no readings.
+
 The terminal core is vendored from commit `e2a98e1b8af156988ad0ac778658ac27b60a55fb` with embedding fixes and extensions; see `vendor/wezterm-term/PATCHES.md`. The escape parser is also vendored at that revision for animation controls and extended placement parameters. The other shared crates remain pinned to that revision. `Cargo.lock` pins the resolved dependency graph. Treat upgrades as compatibility changes and rerun protocol and visual checks.
 
 ## License

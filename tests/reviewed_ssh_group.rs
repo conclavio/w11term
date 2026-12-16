@@ -1,5 +1,5 @@
-//! Opt-in check against an existing Linux SSH account. Only labels and
-//! server uptime measurements come back on stdout.
+//! Opt-in checks against an existing Linux SSH account. Keep the collected
+//! Health data and command output out of the test log.
 use anyhow::{Context, Result, ensure};
 use std::{
     env,
@@ -12,11 +12,13 @@ use tokio::sync::oneshot;
 use w11term::{
     options::{Authentication, Source, SshOptions},
     session::Session,
+    ssh::{
+        TriageTarget,
+        health::{ProcessScope, Processes},
+    },
 };
 
-#[test]
-#[ignore = "needs an explicitly configured Linux SSH host, trusted fingerprint and identity"]
-fn reviewed_checks_overlap_on_linux() -> Result<()> {
+fn verified_session() -> Result<(Session, TriageTarget)> {
     let mut options = SshOptions::from_destination(&env::var("W11TERM_TEST_SSH_DESTINATION")?)?;
     let identity = PathBuf::from(
         env::var_os("W11TERM_TEST_SSH_IDENTITY").context("Missing test SSH identity")?,
@@ -47,6 +49,51 @@ fn reviewed_checks_overlap_on_linux() -> Result<()> {
     };
     let plan = target.preview();
     ensure!(plan.host_key_fingerprint == pin, "SSH host key changed");
+    Ok((pane, target))
+}
+
+#[test]
+#[ignore = "needs an explicitly configured Linux SSH host, trusted fingerprint and identity"]
+fn scratchpad_health_readings_on_linux() -> Result<()> {
+    let (pane, target) = verified_session()?;
+    let generation = target.preview().connection_generation;
+    let collect = || -> Result<_> {
+        let (_cancel, receiver) = oneshot::channel();
+        let sample = pane
+            .health_target(generation)?
+            .sample_blocking(ProcessScope::None, receiver)?;
+        ensure!(pane.ssh_connection_generation() == Some(generation));
+        ensure!(matches!(sample.processes, Processes::NotRequested));
+        ensure!(
+            sample
+                .load
+                .iter()
+                .all(|value| value.is_finite() && *value >= 0.0)
+        );
+        ensure!(sample.memory.total > 0 && sample.memory.available <= sample.memory.total);
+        ensure!(sample.memory.swap_free <= sample.memory.swap_total);
+        Ok(sample)
+    };
+    let before = collect()?;
+    thread::sleep(Duration::from_secs(1));
+    let after = collect()?;
+    ensure!(
+        after.can_compare_counters(&before),
+        "Health readings came from different boots"
+    );
+    ensure!(
+        after.cpu_usage(Some(&before)).total.is_some(),
+        "No CPU interval observed"
+    );
+    println!("Collected two comparable Health snapshots on one SSH session.");
+    Ok(())
+}
+
+#[test]
+#[ignore = "needs an explicitly configured Linux SSH host, trusted fingerprint and identity"]
+fn reviewed_checks_overlap_on_linux() -> Result<()> {
+    let (pane, target) = verified_session()?;
+    let plan = target.preview();
     // Use one remote monotonic clock. Client scheduling and network latency
     // cannot make a series of sequential runs appear concurrent.
     let checks = [
@@ -77,6 +124,10 @@ printf '{tool} %s %s %s\n' "$method" "$start" "$end""#
     let (mut last_start, mut first_end) = (0.0_f64, f64::INFINITY);
     for ((tool, _, fallback), result) in checks.into_iter().zip(results) {
         let check = result?;
+        ensure!(
+            check.elapsed_ms > 0 && check.collected_unix_ms > 0,
+            "Missing client timing"
+        );
         ensure!(
             check.exit_status == Some(0) && !check.partial,
             "{tool} check failed with status {:?}",
