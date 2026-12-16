@@ -3375,6 +3375,7 @@ impl PageState {
         fields: &mut Vec<KeyedView>,
     ) {
         if let Some(review) = &self.review {
+            let bytes = review.message_bytes();
             fields.extend([
                 line(
                     "destination",
@@ -3395,7 +3396,17 @@ impl PageState {
                 ),
                 line(
                     "review-bytes",
-                    format!("{} bytes of reviewed input", review.bytes()),
+                    format!(
+                        "{} bytes of message text · {} context · {} instructions",
+                        bytes.total(), bytes.context(), bytes.instructions
+                    ),
+                ),
+                line(
+                    "review-context-bytes",
+                    format!(
+                        "{} original input · {} questions and attachments · {} previous replies",
+                        bytes.input, bytes.questions, bytes.replies
+                    ),
                 ),
                 KeyedView::new(
                     "instructions",

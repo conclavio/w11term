@@ -108,6 +108,9 @@ function Review-VisibleSshPane {
     $approved = $edited.Replace("`r", "`n")
     $expectedSnapshot = $approved.Replace('\', '\\').Replace("`t", '\t').Replace($formatting, 'format=\u{200b}\u{e0061}')
     $byteCount = [Text.Encoding]::UTF8.GetByteCount($approved)
+    $questionBytes = [Text.Encoding]::UTF8.GetByteCount('Which endpoint is repeated?')
+    $dot = ' ' + [char]0xb7 + ' '
+    $breakdown = "$byteCount original input$dot$questionBytes questions and attachments$($dot)0 previous replies"
     Set-Field $preview $edited
     Set-Field 'Question or context (optional)' 'Which endpoint is repeated?'
     Confirm-NoRequest 4
@@ -118,7 +121,7 @@ function Review-VisibleSshPane {
             $actual = $field.Current.Name.Replace("`r`n", "`n").Replace("`r", "`n")
             $field.Current.ControlType -eq [System.Windows.Automation.ControlType]::Text -and
                 $actual -ceq $expectedSnapshot -and
-                (Find-Element 'Reviewed input') -and (Find-Element "$byteCount bytes of reviewed input") -and
+                (Find-Element 'Reviewed input') -and (Find-Element $breakdown) -and
                 (Find-Element 'Send reviewed request' $button)
         }
     }

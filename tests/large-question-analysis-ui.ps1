@@ -8,6 +8,9 @@ $providerKey = 'sk-or-v1-w11term-fixture'
 $env:W11TERM_OPENROUTER_FIXTURE_PORT = [IO.File]::ReadAllText((Join-Path $State 'port'))
 $limit = 'Input limit for this analysis'
 $large = [IO.File]::ReadAllText((Join-Path $State 'question.txt'))
+$dot = ' ' + [char]0xb7 + ' '
+$inputBytes = [Text.Encoding]::UTF8.GetByteCount('short sample')
+$questionBytes = [Text.Encoding]::UTF8.GetByteCount($large)
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--demo','--cols','130','--rows','36') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
     $window = Wait-AnalysisWindow
@@ -23,7 +26,13 @@ try {
     Set-Field 'OpenRouter request preview' 'short sample'
     Set-Field 'Question or context (optional)' $large
     Click 'Review OpenRouter request'
-    [IO.File]::WriteAllText((Join-Path $State 'approved-0'), 'yes')
+    $review = Wait-Until 'the approval counts the large question separately from the short sample' {
+        $labels = Get-NativeTextLabels
+        if ($labels -ccontains "$inputBytes original input$dot$questionBytes questions and attachments$($dot)0 previous replies") {
+            $labels -clike '* bytes of message text * context * instructions'
+        }
+    }
+    [IO.File]::WriteAllText((Join-Path $State 'approved-0'), $review)
     Click 'Send reviewed request'
     $null = Wait-Until 'the entire question reached the fixture' { Find-Element 'Large question received' }
     $null = Select-NativeComboItem $limit '256 KiB' -Close
@@ -47,6 +56,12 @@ try {
     $null = Wait-Until 'reuse preserves the previous draft and every byte without sending it' {
         (Read-AnalysisField 'Ask a follow-up') -ceq ('Compare with this' + [char]13 + [char]13 + $large) -and
             !(Find-Element 'Send reviewed request' $button)
+    }
+    Click 'Review follow-up'
+    $bothQuestions = 2 * $questionBytes + [Text.Encoding]::UTF8.GetByteCount('Compare with this') + 2
+    $replyBytes = [Text.Encoding]::UTF8.GetByteCount('Large question received')
+    $null = Wait-Until 'the new review includes both questions and the previous reply' {
+        Find-Element "$inputBytes original input$dot$bothQuestions questions and attachments$dot$replyBytes previous replies"
     }
 } finally {
     Close-FixtureApp $app

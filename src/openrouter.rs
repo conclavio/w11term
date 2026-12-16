@@ -720,6 +720,26 @@ impl<'de> Visitor<'de> for CatalogRows<'_> {
     }
 }
 
+/// UTF-8 content of the messages in a frozen request. JSON framing and
+/// transport escaping do not contribute to the message text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MessageBytes {
+    pub input: usize,
+    pub questions: usize,
+    pub replies: usize,
+    pub instructions: usize,
+}
+
+impl MessageBytes {
+    pub fn context(self) -> usize {
+        self.input + self.questions + self.replies
+    }
+
+    pub fn total(self) -> usize {
+        self.context() + self.instructions
+    }
+}
+
 pub struct Review {
     input_limit: InputLimit,
     task: Task,
@@ -941,8 +961,28 @@ impl Review {
         self.web.is_none() && self.preferences.require_zdr
     }
 
+    /// The original input alone. Use message_bytes for the full request.
     pub fn bytes(&self) -> usize {
         self.evidence.len()
+    }
+
+    pub fn message_bytes(&self) -> MessageBytes {
+        let mut bytes = MessageBytes {
+            input: self.bytes(),
+            questions: 0,
+            replies: 0,
+            instructions: self.instructions().len(),
+        };
+        // The first user message is always the original input. The rest
+        // includes the actual quoted attachment headers and selected history.
+        for (role, text) in self.conversation_messages().skip(1) {
+            if role == "assistant" {
+                bytes.replies += text.len();
+            } else {
+                bytes.questions += text.len();
+            }
+        }
+        bytes
     }
 
     pub fn preview(&self) -> &str {
@@ -1773,5 +1813,62 @@ mod tests {
         .unwrap();
         assert_eq!(reply.text, "printf 'from the provider'");
         assert_eq!(reply.usage.unwrap().total_tokens, Some(12));
+    }
+
+    #[test]
+    fn review_sizes_count_the_exact_message_contents_for_follow_ups_and_second_opinions() {
+        let input = "雪\n\"quoted\"\\path\u{200b}";
+        let prepare = || {
+            Review::prepare(
+                Task::Viewport,
+                Preferences {
+                    model: "fixture/model".into(),
+                    ..Default::default()
+                },
+                input.into(),
+            )
+            .unwrap()
+        };
+        let question = "First question?";
+        let answer = "Reply\nα";
+        let first = Attachment::Command("exit 7\nfirst output".into());
+        let second = Attachment::Scratchpad {
+            scratchpad: "new output · café".into(),
+        };
+        let history = [
+            (question, None, answer),
+            ("Why?", Some(&first), "Second reply"),
+        ];
+        let follow_up = prepare()
+            .conversation(history, "And now?", Some(&second))
+            .unwrap();
+        let opinion = prepare().second_opinion(history.into_iter()).unwrap();
+        let first_questions = question.len() + "Why?".len() + first.quoted_bytes();
+        for (review, questions, replies) in [
+            (prepare(), 0, 0),
+            (opinion, first_questions, answer.len()),
+            (
+                follow_up,
+                first_questions + "And now?".len() + second.quoted_bytes(),
+                answer.len() + "Second reply".len(),
+            ),
+        ] {
+            let body: Value = serde_json::from_slice(&review.body().unwrap()).unwrap();
+            let messages = body["messages"].as_array().unwrap();
+            let content_bytes = |message: &Value| message["content"].as_str().unwrap().len();
+            let size = review.message_bytes();
+            assert_eq!(size.input, input.len());
+            assert_eq!(size.questions, questions);
+            assert_eq!(size.replies, replies);
+            assert_eq!(size.instructions, content_bytes(&messages[0]));
+            assert_eq!(
+                size.context(),
+                messages[1..].iter().map(content_bytes).sum::<usize>()
+            );
+            assert_eq!(
+                size.total(),
+                messages.iter().map(content_bytes).sum::<usize>()
+            );
+        }
     }
 }
