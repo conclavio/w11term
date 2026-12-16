@@ -352,6 +352,16 @@ impl ViewState {
     }
 }
 
+pub(super) fn distribution(timing: &trace::Timing) -> String {
+    let ms = |ns| millis(u128::from(ns));
+    format!(
+        "p50 {} ms · p95 {} ms · p99 {} ms",
+        ms(timing.p50_duration_ns),
+        ms(timing.p95_duration_ns),
+        ms(timing.p99_duration_ns)
+    )
+}
+
 fn slowest(trace: &Trace, row: Option<&CallStats>) -> View {
     let Some(row) = row else {
         return TextBlock::new()
@@ -372,17 +382,27 @@ fn slowest(trace: &Trace, row: Option<&CallStats>) -> View {
         append_raw(&mut original, trace, raw);
     }
     Grid::new()
-        .rows([GridLength::Auto, GridLength::Star(1.0)])
+        .rows([GridLength::Auto, GridLength::Auto, GridLength::Star(1.0)])
         .row_spacing(6.0)
         .children((
             TextBlock::new()
+                .text(format!(
+                    "{} · {} of {} calls timed\n{}",
+                    row.syscall,
+                    timing.calls,
+                    row.calls,
+                    distribution(timing)
+                ))
+                .text_wrapping(TextWrapping::Wrap),
+            TextBlock::new()
+                .grid_row(1)
                 .text(format!(
                     "Slowest recorded call · {} · {actor} · {} ms",
                     row.syscall,
                     millis(u128::from(timing.max_ns))
                 ))
                 .text_wrapping(TextWrapping::Wrap),
-            ScrollViewer::new().grid_row(1).content(
+            ScrollViewer::new().grid_row(2).content(
                 TextBlock::new()
                     .automation_id("syscall-summary-original-text")
                     .is_text_selection_enabled(true)

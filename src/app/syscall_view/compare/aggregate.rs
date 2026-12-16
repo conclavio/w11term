@@ -1,5 +1,5 @@
 use super::*;
-use crate::app::syscall_view::summary::millis;
+use crate::app::syscall_view::summary::{distribution, millis};
 use trace::{SummaryChange, SummaryComparison, SummarySort};
 
 mod errnos;
@@ -578,6 +578,10 @@ impl ViewState {
                         millis(clock.total_ns),
                         millis(u128::from(clock.max_ns))
                     ),
+                ));
+                fields.push(line(
+                    format!("distribution-{side}"),
+                    format!("{label} · {}", distribution(clock)),
                 ));
                 fields.push(KeyedView::new(
                     format!("jump-{side}"),

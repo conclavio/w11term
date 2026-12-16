@@ -31,6 +31,52 @@ fn report_with_code(output: &Output, code: i32) -> Value {
     serde_json::from_slice(&output.stdout).unwrap()
 }
 
+fn percentiles(row: &Value) -> [&Value; 3] {
+    ["p50_duration_ns", "p95_duration_ns", "p99_duration_ns"].map(|field| row.get(field).unwrap())
+}
+
+#[test]
+fn syscall_percentiles_use_nearest_ranks_of_timed_calls_in_the_selected_processes() {
+    use std::fmt::Write;
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    // One second-long outlier, descending microsecond timings, then two calls
+    // without a duration. Neither untimed call contributes to the ranks.
+    let mut trace = String::from("1700000000.000000 read(3, \"x\", 1) = 1 <1.000000>\n");
+    for index in 1..=99 {
+        let us = 100 - index;
+        writeln!(
+            trace,
+            "1700000001.{index:06} read(3, \"x\", 1) = 1 <0.{us:06}>"
+        )
+        .unwrap();
+    }
+    trace.push_str("1700000001.000100 read(3, \"x\", 1) = 1\n");
+    trace.push_str("1700000001.000101 read(3,  <unfinished ...>\n");
+    fs::write(path.join("work.42"), trace).unwrap();
+    fs::write(
+        path.join("work.43"),
+        "1700000000.000000 read(3, \"y\", 1) = 1 <0.500000>\n",
+    )
+    .unwrap();
+
+    let scoped = report(&inspect(path, &["--pid", "42"]));
+    let read = &scoped["syscalls"][0];
+    assert_eq!(read["syscall"], "read");
+    assert_eq!(read["calls"], 102);
+    assert_eq!(read["incomplete_calls"], 1);
+    assert_eq!(read["timed_calls"], 100);
+    assert_eq!(percentiles(read), ["50000", "95000", "99000"]);
+    assert_eq!(read["max_duration_ns"], "1000000000");
+
+    // Adding another process moves the nearest ranks to 51, 96 and 100.
+    let all = report(&inspect(path, &[]));
+    let read = &all["syscalls"][0];
+    assert_eq!(read["timed_calls"], 101);
+    assert_eq!(percentiles(read), ["51000", "96000", "500000000"]);
+}
+
 #[test]
 fn compares_syscall_totals_counts_and_slowest_evidence_across_different_pids() {
     let directory = tempfile::tempdir().unwrap();
@@ -111,6 +157,14 @@ fn compares_syscall_totals_counts_and_slowest_evidence_across_different_pids() {
     );
     assert_eq!(rows[0]["working"]["total_duration_ns"], "9000000");
     assert_eq!(rows[0]["failing"]["total_duration_ns"], "21000000");
+    assert_eq!(
+        percentiles(&rows[0]["working"]),
+        ["4000000", "5000000", "5000000"]
+    );
+    assert_eq!(
+        percentiles(&rows[0]["failing"]),
+        ["7000000", "8000000", "8000000"]
+    );
     assert_eq!(rows[0]["total_duration_delta_ns"], "12000000");
     assert_eq!(rows[0]["max_duration_delta_ns"], "3000000");
     assert_eq!(rows[0]["call_delta"], 1);
@@ -120,14 +174,19 @@ fn compares_syscall_totals_counts_and_slowest_evidence_across_different_pids() {
         json!([{"file":2,"line":2},{"file":2,"line":3}])
     );
     assert!(rows[1]["failing"].is_null());
+    assert_eq!(percentiles(&rows[1]["working"]), ["10000000"; 3]);
     assert_eq!(rows[1]["total_duration_delta_ns"], "-10000000");
     assert!(rows[1]["max_duration_delta_ns"].is_null());
     assert!(rows[2]["working"].is_null());
+    assert_eq!(percentiles(&rows[2]["failing"]), ["6000000"; 3]);
     assert_eq!(rows[2]["total_duration_delta_ns"], "6000000");
     assert_eq!(rows[2]["failing"]["slowest"]["errno"], "ENOENT");
     assert_eq!(rows[3]["failing"]["total_duration_ns"], "0");
+    assert_eq!(percentiles(&rows[3]["working"]), [&Value::Null; 3]);
+    assert_eq!(percentiles(&rows[3]["failing"]), ["0"; 3]);
     assert!(rows[3]["total_duration_delta_ns"].is_null());
     assert_eq!(rows[4]["working"]["timed_calls"], 1);
+    assert_eq!(percentiles(&rows[4]["working"]), ["2000000"; 3]);
     assert_eq!(rows[4]["error_delta"], -1);
     assert!(rows[4]["total_duration_delta_ns"].is_null());
     assert!(rows[4]["max_duration_delta_ns"].is_null());
@@ -666,11 +725,15 @@ fn ranks_recorded_durations_offline_and_links_the_resumed_call() {
         json!({
             "syscall": "read", "calls": 2, "errors": 0, "incomplete_calls": 0, "timed_calls": 2,
             "total_duration_ns": "9000000", "max_duration_ns": "5000000",
+            "p50_duration_ns": "4000000", "p95_duration_ns": "5000000", "p99_duration_ns": "5000000",
             "slowest": {"pid": 42, "outcome": "success", "errno": null,
                 "sources": [{"file": 1, "line": 2}, {"file": 1, "line": 3}]},
         })
     );
     assert_eq!(rows[2]["total_duration_ns"], "0");
+    assert_eq!(percentiles(&rows[2]), ["0"; 3]);
+    assert_eq!(percentiles(&rows[3]), [&Value::Null; 3]);
+    assert_eq!(percentiles(&rows[4]), [&Value::Null; 3]);
     assert_eq!(rows[2]["slowest"]["errno"], "ENOENT");
     assert_eq!(rows[3]["total_duration_ns"], Value::Null);
     assert_eq!(rows[4]["slowest"], Value::Null);
