@@ -76,3 +76,70 @@ async fn native_scrollback_command_analysis_uses_only_the_chosen_capture() {
     assert!(fs::read(input).unwrap().is_empty());
     server.abort();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "resizes a command preview while a newer command finishes on the same SSH pane"]
+async fn native_command_budget_stays_on_the_reviewed_capture() {
+    let (Source::Ssh(ssh), remote, _, server) = fixture_connections(false, 1).await else {
+        unreachable!()
+    };
+    let root = remote.path();
+    let mut history = String::from(concat!(
+        "\x1b[H\x1b[2J\x1b[3J",
+        "\x1b]133;C;cmdline_url=first-check%20--private-argument\x07",
+        "capture-start\r\n",
+    ));
+    // The middle sample falls in the gap at 16 KiB. Both ends remain visible.
+    for n in 1..=360 {
+        history.push_str(&format!(
+            "interval={n:03} cpu=2.00% memory=6528MiB io_wait=0.01%\r\n"
+        ));
+    }
+    history.push_str("capture-end private-row\x1b]133;D;23\x07\r\nfirst-ready\r\n");
+    fs::write(root.join("copy-history.vt"), history).unwrap();
+    fs::write(root.join("quiet-resize"), []).unwrap();
+    fs::write(root.join("hold-shell-output"), []).unwrap();
+    fs::write(
+        root.join("deferred-output.vt"),
+        "\x1b]133;C;cmdline_url=next-check\x07newer success\x1b]133;D;0\x07\r\nlater-ready\r\n",
+    )
+    .unwrap();
+    let input = root.join("keyboard-input.bin");
+    fs::write(&input, []).unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let dir = state.path();
+    fs::write(dir.join("peer"), root.to_str().unwrap()).unwrap();
+    fs::write(
+        dir.join("profiles.json"),
+        json!({"profiles":{"palette-ssh":ssh}}).to_string(),
+    )
+    .unwrap();
+    drive_approved_reviews(
+        dir,
+        "command-analysis-budget-ui.ps1",
+        ["Reviewed original capture"],
+        |_, request| {
+            let messages = request["messages"].as_array().unwrap();
+            assert_eq!(messages.len(), 3);
+            let evidence = messages[1]["content"].as_str().unwrap();
+            assert!(evidence.contains("exit 23"));
+            assert!(evidence.contains("1: capture-start"));
+            assert!(evidence.contains("181: interval=180"));
+            assert!(evidence.contains("362: capture-end [redacted]"));
+            assert_eq!(messages[2]["content"], "Which interval failed?");
+            for hidden in [
+                "private-",
+                "first-check",
+                "next-check",
+                "newer success",
+                "first-ready",
+                "later-ready",
+                "output omitted",
+            ] {
+                assert!(!request.to_string().contains(hidden), "{hidden}");
+            }
+        },
+    );
+    assert!(fs::read(input).unwrap().is_empty());
+    server.abort();
+}

@@ -128,6 +128,7 @@ impl Browser {
         }
         (text.len() <= w11term::openrouter::MAX_INPUT).then(|| Excerpt {
             text,
+            focus: None,
             offsets: self
                 .rows
                 .iter()

@@ -728,14 +728,25 @@ pub(super) fn analysis_excerpt(
     entry: &CompletedCommand,
     hit: Option<Range<usize>>,
 ) -> Option<Excerpt> {
+    analysis_excerpt_with_budget(entry, hit, w11term::openrouter::MAX_INPUT)
+}
+
+pub(super) fn analysis_excerpt_with_budget(
+    entry: &CompletedCommand,
+    hit: Option<Range<usize>>,
+    budget: usize,
+) -> Option<Excerpt> {
     let output = entry.output.as_ref().ok()?;
     if output.trim().is_empty() {
-        return entry.exit_code.map(|code| Excerpt {
-            text: format!("Completed command · exit {code}\nNo visible output was captured."),
-            ..Default::default()
-        });
+        return entry
+            .exit_code
+            .map(|code| Excerpt {
+                text: format!("Completed command · exit {code}\nNo visible output was captured."),
+                ..Default::default()
+            })
+            .filter(|excerpt| excerpt.text.len() <= budget);
     }
-    Some(assistance::excerpt(output, &command_status(entry), hit))
+    assistance::excerpt_with_budget(output, &command_status(entry), hit, budget)
 }
 
 pub(super) fn command_status(entry: &CompletedCommand) -> String {
@@ -1179,7 +1190,12 @@ impl TerminalApp {
                     .history_attachment(history)
                     .filter(|(current, _, current_hit)| *current == target && *current_hit == hit)
                     .is_some_and(|(_, entry, _)| {
-                        self.attach_to_follow_up(target, &entry, analysis_excerpt(&entry, hit), ctx)
+                        self.attach_to_follow_up(
+                            target,
+                            &entry,
+                            analysis_excerpt_with_budget(&entry, hit, target.limit()),
+                            ctx,
+                        )
                     });
             if !staged
                 && let Some(Page::CommandHistory(view)) =

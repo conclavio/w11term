@@ -64,12 +64,20 @@ pub struct FollowUpTarget {
     conversation: ConversationTarget,
     command: u64,
 }
+
+impl FollowUpTarget {
+    pub(super) fn limit(&self) -> usize {
+        self.conversation.limit.bytes()
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ConversationTarget {
     origin: clipboard_paste::Origin,
     analysis: TabId,
     sequence: u64,
     turns: usize,
+    limit: openrouter::InputLimit,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ManualTarget {
@@ -834,7 +842,11 @@ impl TerminalApp {
                         self.attach_to_follow_up(
                             target,
                             entry,
-                            command_history::analysis_excerpt(entry, None),
+                            command_history::analysis_excerpt_with_budget(
+                                entry,
+                                None,
+                                target.limit(),
+                            ),
                             ctx,
                         )
                     })
@@ -897,7 +909,7 @@ impl TerminalApp {
                 pane,
                 source,
                 scrollback,
-                capture: output::Source::new(entry.id, excerpt.offsets),
+                capture: output::Source::new(entry.id, excerpt.offsets, excerpt.focus),
                 text: excerpt.text,
                 command,
             },
@@ -1365,6 +1377,7 @@ impl TerminalApp {
             && page.input_limit != *limit
         {
             page.change_input_limit(*limit);
+            self.resize_command_preview(id);
             return;
         }
         if !matches!(action, Action::Ready(..) | Action::Preview(..))
@@ -1560,7 +1573,11 @@ impl TerminalApp {
                         self.attach_to_follow_up(
                             *target,
                             &entry,
-                            command_history::analysis_excerpt(&entry, None),
+                            command_history::analysis_excerpt_with_budget(
+                                &entry,
+                                None,
+                                target.limit(),
+                            ),
                             ctx,
                         )
                     });
@@ -1639,7 +1656,14 @@ impl TerminalApp {
                     return;
                 }
                 if !frame.command_history.back().is_some_and(|entry| {
-                    page.attach_output(entry, command_history::analysis_excerpt(entry, None))
+                    page.attach_output(
+                        entry,
+                        command_history::analysis_excerpt_with_budget(
+                            entry,
+                            None,
+                            page.input_limit.bytes(),
+                        ),
+                    )
                 }) {
                     page.status = Some(
                         "No captured result for the last command. Check shell integration and command history."
@@ -1741,6 +1765,7 @@ impl TerminalApp {
         if matches!(
             action,
             Action::Send(..)
+                | Action::CommandLine(..)
                 | Action::MaskDraft(..)
                 | Action::MaskConversation(..)
                 | Action::UseRouter(_)
@@ -1921,6 +1946,11 @@ impl TerminalApp {
                     );
                 }
             }
+            Action::CommandLine(_, sequence, include) if page.pending.is_none() => {
+                if page.change_command(sequence, include) {
+                    self.resize_command_preview(id);
+                }
+            }
             action if page.pending.is_none() => page.apply(id, action, ctx),
             _ => (),
         }
@@ -2085,6 +2115,7 @@ impl PageState {
                 analysis,
                 sequence: self.sequence,
                 turns: self.turns.len(),
+                limit: self.input_limit,
             })
     }
 
@@ -2460,13 +2491,15 @@ impl PageState {
             Action::Detach(_, sequence) => self.remove_attachment(sequence),
             Action::SwitchExcerpt(_, sequence) => self.switch_excerpt(sequence),
             Action::TrimLog(_, trim) => self.trim_log(trim),
-            Action::CommandLine(_, sequence, include) => self.change_command(sequence, include),
             Action::Edit(_, sequence, evidence)
                 if sequence == self.sequence
                     && self.editable()
                     && self.draft_text() != evidence =>
             {
                 let editing_quote = self.editing_quote();
+                if !editing_quote {
+                    self.freeze_command_preview();
+                }
                 self.input_edited |= self.turns.is_empty() && !editing_quote;
                 self.review = None;
                 if let Some(editor) = &mut self.redaction {

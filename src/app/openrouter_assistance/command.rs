@@ -85,16 +85,16 @@ fn moved_boundary(before: &str, after: &str, offset: usize) -> Option<usize> {
 }
 
 impl PageState {
-    pub(super) fn change_command(&mut self, sequence: u64, include: bool) {
+    pub(super) fn change_command(&mut self, sequence: u64, include: bool) -> bool {
         if sequence != self.sequence
             || !self.editable()
             || self.redaction.is_some()
             || self.editing_quote()
         {
-            return;
+            return false;
         }
         let Some(line) = self.command.as_mut() else {
-            return;
+            return false;
         };
         let text = self
             .attachment
@@ -107,7 +107,9 @@ impl PageState {
             self.input_edited |= self.turns.is_empty();
             self.review = None;
             self.status = None;
+            return true;
         }
+        false
     }
 
     pub(super) fn track_command_edit(command: &mut Option<Line>, before: &str, after: &str) {

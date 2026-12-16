@@ -103,6 +103,7 @@ impl TerminalApp {
             && let Some(draft) = page.take_preview(choice)
         {
             page.exchange_preview(draft);
+            self.resize_command_preview(id);
             return;
         }
         let Some((pane, generation)) = page.pane else {
@@ -132,7 +133,8 @@ impl TerminalApp {
             frame.command_history.back()
         };
         if let Some(entry) = entry
-            && let Some(excerpt) = command_history::analysis_excerpt(entry, None)
+            && let Some(excerpt) =
+                command_history::analysis_excerpt_with_budget(entry, None, page.input_limit.bytes())
         {
             let evidence = page.prepare_text(&excerpt.text);
             page.exchange_preview(Draft {
@@ -140,7 +142,11 @@ impl TerminalApp {
                 evidence,
                 edited: false,
                 command: command::Line::from_capture(entry),
-                output: Some(output::Source::new(entry.id, excerpt.offsets)),
+                output: Some(output::Source::new(
+                    entry.id,
+                    excerpt.offsets,
+                    excerpt.focus,
+                )),
             });
         } else if choice == Choice::InView {
             page.status = Some(
@@ -443,7 +449,7 @@ mod tests {
         page.loaded = true;
         page.pane = Some((18, 22));
         page.task = Some(Task::CommandOutput);
-        page.output_source = Some(output::Source::new(7, Default::default()));
+        page.output_source = Some(output::Source::new(7, Default::default(), None));
         page.command = Some(command::Line::Omitted(Zeroizing::new(
             "private command".into(),
         )));
@@ -551,7 +557,7 @@ mod tests {
             evidence: "older [redacted]".into(),
             edited: true,
             command: Some(command::Line::Omitted(Zeroizing::new("earlier".into()))),
-            output: Some(output::Source::new(link.id, Default::default())),
+            output: Some(output::Source::new(link.id, Default::default(), None)),
         });
         assert!(
             page.requested_source(revision, Request::Switch(Choice::Latest))
@@ -608,7 +614,7 @@ mod tests {
             evidence: "old edit".into(),
             edited: true,
             command: None,
-            output: Some(output::Source::new(3, Default::default())),
+            output: Some(output::Source::new(3, Default::default(), None)),
         });
         page.receive_viewport(Ok("untouched sensitive text".into()));
         page.switch_away();

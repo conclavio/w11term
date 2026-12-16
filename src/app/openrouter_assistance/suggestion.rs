@@ -443,7 +443,14 @@ impl TerminalApp {
             return;
         };
         if let Some(page) = self.openrouter_page(id)
-            && page.attach_output(&entry, command_history::analysis_excerpt(&entry, None))
+            && page.attach_output(
+                &entry,
+                command_history::analysis_excerpt_with_budget(
+                    &entry,
+                    None,
+                    page.input_limit.bytes(),
+                ),
+            )
         {
             page.staged_review = true;
             page.status = Some(

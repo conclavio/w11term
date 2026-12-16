@@ -5,6 +5,7 @@ use std::{
     collections::{HashMap, HashSet},
     fmt::Write as _,
 };
+#[cfg(test)]
 use w11term::openrouter::MAX_INPUT;
 
 const GAP: &str = "\n[… output omitted …]\n";
@@ -15,6 +16,9 @@ const GAP: &str = "\n[… output omitted …]\n";
 pub(in crate::app) struct Excerpt {
     pub(in crate::app) text: String,
     pub(in crate::app) offsets: std::collections::BTreeMap<usize, usize>,
+    // Only complete captures can rebuild the window around this byte offset.
+    // A filtered list has no single source window.
+    pub(in crate::app) focus: Option<usize>,
 }
 
 // Number hard breaks like the matching-line browser. Skip omitted content
@@ -31,6 +35,44 @@ fn rows_from(output: &str, start: usize) -> impl Iterator<Item = (usize, usize, 
         })
 }
 
+// A rendered byte count is not a source offset. Only walk the boundary
+// line, pairing complete characters with display_safe's literal text or
+// escape_default representation. Never turn a partial escape into evidence.
+fn cut(source: &str, safe: &str, at: usize, tail: bool) -> (usize, usize) {
+    if at >= safe.len() {
+        return (source.len(), safe.len());
+    }
+    if source.len() == safe.len() {
+        let i = if tail {
+            source.ceil_char_boundary(at)
+        } else {
+            source.floor_char_boundary(at)
+        };
+        return (i, i);
+    }
+    let mut visible = 0;
+    for (raw, ch) in source.char_indices() {
+        if visible == at {
+            return (raw, visible);
+        }
+        let end = visible
+            + if safe[visible..].starts_with(ch) {
+                ch.len_utf8()
+            } else {
+                ch.escape_default().len()
+            };
+        if end > at {
+            return if tail {
+                (raw + ch.len_utf8(), end)
+            } else {
+                (raw, visible)
+            };
+        }
+        visible = end;
+    }
+    (source.len(), safe.len())
+}
+
 fn forward(output: &str, start: usize, capacity: usize) -> (Excerpt, bool) {
     let mut result = Excerpt::default();
     for (number, offset, line) in rows_from(output, start) {
@@ -39,8 +81,9 @@ fn forward(output: &str, start: usize, capacity: usize) -> (Excerpt, bool) {
         if left == 0 {
             return (result, false);
         }
-        let safe = display_safe(clip(line, left));
-        let visible = clip(&safe, left);
+        let source = clip(line, left);
+        let safe = display_safe(source);
+        let visible = &safe[..cut(source, &safe, left, false).1];
         if !visible.is_empty() || line.is_empty() {
             result.offsets.insert(number, offset);
             result.text.push_str(&label);
@@ -77,14 +120,14 @@ fn append_tail(result: &mut Excerpt, output: &str, capacity: usize) {
             break;
         }
         let safe = display_safe(line);
-        let cut = safe.ceil_char_boundary(safe.len().saturating_sub(room));
-        if cut < safe.len() || line.is_empty() {
-            let row = format!("{label}{}{newline}", &safe[cut..]);
+        let (raw, shown) = cut(line, &safe, safe.len().saturating_sub(room), true);
+        if shown < safe.len() || line.is_empty() {
+            let row = format!("{label}{}{newline}", &safe[shown..]);
             left -= row.len();
-            result.offsets.entry(number).or_insert(offset);
+            result.offsets.entry(number).or_insert(offset + raw);
             tail.push(row);
         }
-        if cut > 0 {
+        if shown > 0 {
             break;
         }
     }
@@ -93,24 +136,57 @@ fn append_tail(result: &mut Excerpt, output: &str, capacity: usize) {
 
 /// Include only status and numbered output. Prioritize the search neighborhood
 /// and the final rows if numbering or escaping takes us over the input limit.
+#[cfg(test)]
 pub(super) fn excerpt(output: &str, status: &str, hit: Option<Range<usize>>) -> Excerpt {
+    excerpt_with_budget(output, status, hit, MAX_INPUT).unwrap_or_default()
+}
+
+/// The caller has already reserved space for any quoted command line.
+/// Decline a too-small budget instead of returning only a heading or gaps.
+pub(super) fn excerpt_with_budget(
+    output: &str,
+    status: &str,
+    hit: Option<Range<usize>>,
+    budget: usize,
+) -> Option<Excerpt> {
+    let budget = budget.min(w11term::openrouter::HARD_INPUT);
+    if status.len() > budget || output.is_empty() {
+        return None;
+    }
     let mut header = format!("Completed command · {status}\nCaptured output\n");
-    let mut capacity = MAX_INPUT - header.len();
+    let mut capacity = budget.checked_sub(header.len())?;
     let focus = hit.map_or(0, |r| output.floor_char_boundary(r.start.min(output.len())));
-    let (mut result, mut complete) = forward(output, 0, capacity);
+    // Numbering is always longer than the raw capture, even with CRLF.
+    // Avoid building a full preview when it cannot possibly fit.
+    let try_full = |start: usize, room| {
+        if output.len() - start <= room {
+            forward(output, start, room)
+        } else {
+            (Excerpt::default(), false)
+        }
+    };
+    let (mut result, mut complete) = try_full(0, capacity);
     if !complete {
-        let start = output.ceil_char_boundary(focus.saturating_sub(384));
+        // Keep the normal 384-byte lead-in unless a large command prefix
+        // leaves too little room for the hit after numbering and escaping.
+        let overhead = (output.len().ilog10() as usize + 4).max(6);
+        let lead = (capacity.saturating_sub(2 * GAP.len()) / 4 / overhead).min(384);
+        let start = output.ceil_char_boundary(focus.saturating_sub(lead));
         if start > 0 {
             header.push_str(GAP);
-            capacity -= GAP.len();
-            (result, complete) = forward(output, start, capacity);
+            capacity = capacity.checked_sub(GAP.len())?;
+            (result, complete) = try_full(start, capacity);
         }
         if !complete {
-            let half = (capacity - GAP.len()) / 2;
-            result = forward(output, start, half).0;
+            let room = capacity.checked_sub(GAP.len())?;
+            result = forward(output, start, room.div_ceil(2)).0;
+            let tail = room - result.text.len();
             result.text.push_str(GAP);
-            append_tail(&mut result, output, half);
+            append_tail(&mut result, output, tail);
         }
+    }
+    if result.offsets.is_empty() {
+        return None;
     }
     // A long matching row can still fit in the request but exceed the
     // inline source viewer. Keep the original hit in the local window.
@@ -125,7 +201,8 @@ pub(super) fn excerpt(output: &str, status: &str, hit: Option<Range<usize>>) -> 
         *offset = focus;
     }
     result.text.insert_str(0, &header);
-    result
+    result.focus = Some(focus);
+    Some(result)
 }
 
 // The unaligned fallback shows source sections that can still contain common
@@ -284,6 +361,77 @@ mod tests {
         assert!(text.contains("Reference line 1 · a"));
         assert!(text.contains("Selected line 1 · a"));
         assert_eq!(text.matches("[line shortened]").count(), 2);
+    }
+
+    #[test]
+    fn selected_limits_account_for_quoted_commands_and_restore_complete_rows() {
+        let prefix = format!(
+            "Command line (quoted)\r{}\r",
+            display_safe(&"雪\u{202e}".repeat(250))
+        );
+        let output = format!(
+            "first\r\n{}\nneedle\n{}\nlast error",
+            "x".repeat(64 * 1024),
+            "界".repeat(200_000)
+        );
+        let hit = output.find("needle").unwrap();
+        let mut prior = 0;
+        for limit in w11term::openrouter::InputLimit::CHOICES {
+            let draft = excerpt_with_budget(
+                &output,
+                "exit 7",
+                Some(hit..hit + 6),
+                limit.bytes() - prefix.len(),
+            )
+            .unwrap();
+            assert!(draft.text.len() + prefix.len() <= limit.bytes());
+            assert!(draft.text.len() > prior);
+            prior = draft.text.len();
+            assert_eq!(draft.focus, Some(hit));
+            assert_eq!(draft.offsets[&3], hit);
+            assert_eq!(&output[draft.offsets[&5]..], "last error");
+            assert!(draft.text.contains("3: needle\n") && draft.text.ends_with("5: last error"));
+            if limit.bytes() == w11term::openrouter::HARD_INPUT {
+                assert!(draft.text.contains("1: first\n2: ") && !draft.text.contains(GAP));
+                assert_eq!(draft.text.matches('界').count(), 200_000);
+            } else {
+                assert_eq!(draft.text.matches(GAP).count(), 2);
+            }
+        }
+    }
+
+    #[test]
+    fn tiny_remainders_after_a_command_require_room_for_real_output() {
+        let expected = "Completed command · exit 0\nCaptured output\n1: 界";
+        for budget in 0..expected.len() {
+            assert!(excerpt_with_budget("界", "exit 0", None, budget).is_none());
+        }
+        let exact = excerpt_with_budget("界", "exit 0", None, expected.len()).unwrap();
+        assert_eq!(exact.text, expected);
+        assert_eq!(exact.focus, Some(0));
+        assert_eq!(Excerpt::default().focus, None);
+        let output = format!("{}needle\n{}last", "\x1b".repeat(512), "z".repeat(500));
+        let draft = excerpt_with_budget(&output, "exit 0", Some(512..518), 180).unwrap();
+        assert!(draft.text.len() <= 180 && draft.text.contains("needle"));
+        assert!(draft.text.ends_with("last"));
+        assert_eq!(draft.offsets[&1], 512);
+        assert!(excerpt_with_budget(&output, "exit 0", Some(512..518), 64).is_none());
+    }
+
+    #[test]
+    fn escaped_edges_use_raw_offsets_and_never_split_an_escape() {
+        let suffix = "雪\\u{1b}\x1bz";
+        let output = format!("first\r\n{}{suffix}", "\u{202e}".repeat(20));
+        let visible = format!("2: {}", display_safe(suffix));
+        for extra in 0..display_safe("\u{202e}").len() {
+            let mut result = Excerpt::default();
+            append_tail(&mut result, &output, visible.len() + extra);
+            assert_eq!(result.text, visible);
+            assert_eq!(&output[result.offsets[&2]..], suffix);
+        }
+        let (head, complete) = forward("雪\u{202e}end", 0, "1: 雪".len() + 5);
+        assert!(!complete);
+        assert_eq!(head.text, "1: 雪");
     }
 
     #[test]

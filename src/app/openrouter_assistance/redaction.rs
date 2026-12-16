@@ -153,6 +153,11 @@ impl PageState {
 
     fn swap_fields(&mut self, changes: &mut Changes) {
         for (field, value) in changes {
+            if matches!(field, Field::Input)
+                || (matches!(field, Field::Attachment) && !self.turns.is_empty())
+            {
+                self.freeze_command_preview();
+            }
             let (text, tracks_command) = match field {
                 Field::Input => {
                     self.input_edited = true;
