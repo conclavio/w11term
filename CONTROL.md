@@ -5014,9 +5014,9 @@ Select the pencil beside the title to **Rename saved analysis**. Enter a unique 
 
 Choose the history icon beside **Question or context** or **Ask a follow-up**. **Reuse a question** lists pinned questions first and searches submitted questions in the current conversation, **Recent analyses** in this tab and **Saved analyses** on this PC. It skips unpinned drafts, original inputs, attachments and replies. It never fetches Open WebUI history.
 
-Filter by question, pin name or saved title using command palette syntax. For example, `^why !disk` finds questions starting with why and excludes disk. The list shows each question once. Choose a result to review its full text and source. **Back to questions** keeps the filter and page.
+Filter by question, pin name or saved title using command palette syntax. For example, `^why !disk` finds questions starting with why and excludes disk. For questions over 256 KiB, use literal terms from anywhere in the text. The list shows each question once. Choose a result to review its full text and source. **Back to questions** keeps the filter and page.
 
-**Use question** fills an empty question field. **Append to question** adds a blank line and the chosen question after existing text. If the result exceeds the selected input limit, shorten your draft or raise the limit first. Neither action switches providers, attaches old evidence or sends anything. Check paths and names for the current system before you review and send.
+**Use question** fills an empty question field. **Append to question** adds a blank line and the chosen question after existing text. A submitted question stays available up to 1 MiB, even if you have since lowered the limit. If the combined text is too long, the preview shows the smallest limit that will fit. You can change **Input limit for this analysis** there. Above 1 MiB, shorten your draft first. Neither action switches providers, attaches old evidence or sends anything. Check paths and names for the current system before you review and send.
 
 ### Pin a reusable question
 

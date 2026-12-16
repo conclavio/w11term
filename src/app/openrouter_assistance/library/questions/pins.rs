@@ -20,8 +20,18 @@ pub(super) struct Editor {
     deleting: bool,
 }
 
-fn wire(text: &str) -> String {
-    text.replace("\r\n", "\n").replace('\r', "\n")
+impl Editor {
+    fn error(&self, pins: &[Pin]) -> Option<String> {
+        let text = wire(&self.body);
+        if text.len() > openrouter::MAX_INPUT {
+            return Some(
+                "Pinned questions are limited to 256 KiB. Shorten this copy to save it.".into(),
+            );
+        }
+        store::check(pins, self.original, &self.name, &text)
+            .err()
+            .map(|error| error.to_string())
+    }
 }
 
 fn send(id: TabId, ticket: &Arc<()>, command: Command) -> Message {
@@ -44,9 +54,9 @@ impl Picker {
         self.filter(String::new());
     }
 
-    fn selected_text(&self, draft: &str) -> String {
+    fn selected_text<'a>(&'a self, draft: &'a str) -> Cow<'a, str> {
         self.preview
-            .map(|i| self.rows[i].text.clone())
+            .map(|i| Cow::Borrowed(self.rows[i].text.as_str()))
             .unwrap_or_else(|| wire(draft))
     }
 
@@ -57,7 +67,7 @@ impl Picker {
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         let seed = self.selected_text(&page.question);
-        let pinned = self.pins.iter().any(|p| p.text == seed);
+        let pinned = self.pins.iter().any(|p| p.text == seed.as_ref());
         let label = if pinned {
             "Edit pinned question"
         } else if seed.trim().is_empty() {
@@ -80,7 +90,7 @@ impl Picker {
 
     fn start_editor(&mut self, draft: &str) {
         let seed = self.selected_text(draft);
-        let current = self.pins.iter().find(|p| p.text == seed);
+        let current = self.pins.iter().find(|p| p.text == seed.as_ref());
         self.editor = Some(Editor {
             original: current.map(|pin| pin.id),
             name: current.map(|pin| pin.name.clone()).unwrap_or_default(),
@@ -126,13 +136,7 @@ impl Picker {
         }
         let name = self.input.clone();
         let body = self.input.clone();
-        let error = store::check(
-            &self.pins,
-            editor.original,
-            &editor.name,
-            &wire(&editor.body),
-        )
-        .err();
+        let error = editor.error(&self.pins);
         fields.push(line("scope","Save just the name and question with Windows protection on this PC. Check for credentials or host details first. Your current draft stays unchanged."));
         fields.push(KeyedView::new(
             "pin-name",
@@ -157,7 +161,7 @@ impl Picker {
                 .on_text_changed(ctx.callback(move |text| send(id, &body, Command::Body(text)))),
         ));
         if let Some(error) = &error {
-            fields.push(line("reason", error.to_string()));
+            fields.push(line("reason", error));
         }
         fields.push(KeyedView::new(
             "actions",
@@ -238,7 +242,7 @@ impl PageState {
                 (store::Change::Remove(pin), "Question unpinned")
             }
             Command::Save if !editor.deleting => {
-                let text = wire(&editor.body);
+                let text = wire(&editor.body).into_owned();
                 if store::check(&picker.pins, editor.original, &editor.name, &text).is_err() {
                     return;
                 }
@@ -257,5 +261,26 @@ impl PageState {
         run(ctx, id, ticket, move |_| {
             Ok(Outcome::Library(Change::Pins(change.apply()?, status)))
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_large_reusable_question_can_be_shortened_for_a_pin_without_changing_the_source() {
+        let body = format!("{}\n雪", "x".repeat(openrouter::MAX_INPUT));
+        let mut picker = Picker::new(&PageState::default());
+        picker.loaded(vec![Row::new("Saved".into(), &body).unwrap()]);
+        picker.preview = Some(0);
+        picker.start_editor("keep the draft");
+        let editor = picker.editor.as_mut().unwrap();
+        assert!(editor.error(&[]).unwrap().contains("256 KiB"));
+        editor.name = "Recheck".into();
+        assert!(store::check(&[], None, &editor.name, &wire(&editor.body)).is_err());
+        editor.body = format!("{}\r\n雪", "x".repeat(openrouter::MAX_INPUT - 4));
+        assert_eq!(editor.error(&[]), None);
+        assert_eq!(picker.rows[0].text, body);
     }
 }

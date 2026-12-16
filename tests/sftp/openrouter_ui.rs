@@ -9,6 +9,8 @@ mod cpu_change_analysis;
 mod interval_analysis;
 #[path = "interval_log_analysis.rs"]
 mod interval_log_analysis;
+#[path = "large_question_analysis.rs"]
+mod large_question_analysis;
 #[path = "log_analysis.rs"]
 mod log_analysis;
 #[path = "log_change_analysis.rs"]
@@ -244,6 +246,16 @@ fn drive_approved_reviews<const N: usize>(
     replies: [&'static str; N],
     check: impl Fn(usize, &Value) + Send + 'static,
 ) {
+    drive_approved_reviews_with_limit(dir, script, replies, 32 * 1024, check)
+}
+
+fn drive_approved_reviews_with_limit<const N: usize>(
+    dir: &Path,
+    script: &str,
+    replies: [&'static str; N],
+    max_bytes: usize,
+    check: impl Fn(usize, &Value) + Send + 'static,
+) {
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     fs::write(
         dir.join("port"),
@@ -259,7 +271,7 @@ fn drive_approved_reviews<const N: usize>(
             client
                 .set_read_timeout(Some(Duration::from_secs(5)))
                 .unwrap();
-            let (method, _, body) = receive(&mut client);
+            let (method, _, body) = receive_with_limit(&mut client, max_bytes);
             assert_eq!(method, "POST /api/v1/chat/completions HTTP/1.1");
             let request: Value = serde_json::from_slice(&body).unwrap();
             let turns = request["messages"].as_array().unwrap();
