@@ -3757,7 +3757,10 @@ impl server::Handler for Peer {
                     "{}",
                     std::str::from_utf8(command)?
                 )?;
-                let fresh = "reading from top\n".repeat(1200) + "end of fresh reading";
+                let fresh = "reading from top\n".repeat(16_000)
+                    + "omitted sample line\n"
+                    + &"later sample\n".repeat(200)
+                    + "end of fresh reading";
                 s.channel_success(c)?;
                 s.data(c, fresh.into_bytes())?;
                 s.exit_status_request(c, 0)?;

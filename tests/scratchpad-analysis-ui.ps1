@@ -120,13 +120,17 @@ function Test-TriageRecheck {
     [IO.File]::WriteAllText((Join-Path $peer 'approve-recheck'), '')
     Click 'Run on SSH'
     $null = Wait-Until 'the new reading stays local' {
-        (Find-Element '1 result') -and (Find-Element $include $button) -and
+        (Find-Element '1 result') -and (Find-Element 'Include excerpts' $button) -and
             !(Find-Element 'Scratchpad results' $edit) -and !(Find-Element $send $button)
     }
+    $null = Select-NativeComboItem 'Input limit for this analysis' '512 KiB' -Close
     Click $include
     $null = Wait-Until 'the staged result contains rows past 16 KiB and preserves the question' {
         $text = Read-AnalysisField 'Scratchpad results'
-        $text.IndexOf('end of fresh reading') -gt 16384 -and !$text.Contains('truncated row') -and
+        $text.Contains('reading from top') -and $text.Contains('stdout ' + [char]0xb7 + ' truncated') -and
+            $text.IndexOf('[Middle of stream omitted]') -gt 16384 -and
+            $text.IndexOf('end of fresh reading') -gt $text.IndexOf('[Middle of stream omitted]') -and
+            !$text.Contains('omitted sample line') -and !$text.Contains('truncated row') -and
             (Read-AnalysisField 'Ask a follow-up') -ceq 'What changed in top?' -and !(Find-Element $send $button)
     }
 }

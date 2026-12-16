@@ -19,6 +19,9 @@ const DEADLINE: Duration = Duration::from_secs(180);
 const MIN_STREAM_BYTES: usize = 16 * 1024;
 const MAX_STREAM_BYTES: usize = 1024 * 1024;
 const TAIL_BYTES: usize = 2048;
+// Up to three leading bytes may belong to a scalar spanning the tail boundary.
+const RING_BYTES: usize = TAIL_BYTES + 3;
+const STREAM_GAP: &str = "\n[Middle of stream omitted]\n";
 const PROGRESS_PERIOD: Duration = Duration::from_millis(100);
 
 /// A preview of the latest output, including bytes beyond a retained prefix.
@@ -135,7 +138,7 @@ impl Target {
         self.run_reviewed_check_with_keep(command, limit, cancelled, progress, keep)
     }
 
-    /// Sending on the one-shot ends collection and returns the captured prefixes.
+    /// Sending on the one-shot ends collection and returns the captured output.
     /// Dropping its sender does nothing. Cancellation still discards the result.
     /// Closing the SSH channel cannot guarantee the remote command has stopped.
     pub fn run_reviewed_check_with_keep(
@@ -290,9 +293,9 @@ impl Output {
         // Before overflow the prefix doubles as the tail. Once full, keep
         // a fixed-size ring so single-byte packets never shift a whole tail.
         if self.overflow.is_empty() {
-            self.overflow = VecDeque::from(self.prefix[limit - TAIL_BYTES..].to_vec());
+            self.overflow = VecDeque::from(self.prefix[limit - RING_BYTES..].to_vec());
         }
-        let newest = &data[keep.max(data.len().saturating_sub(TAIL_BYTES))..];
+        let newest = &data[keep.max(data.len().saturating_sub(RING_BYTES))..];
         self.overflow.drain(..newest.len());
         self.overflow.extend(newest);
     }
@@ -303,7 +306,7 @@ impl Output {
 
     fn tail(&mut self) -> String {
         let recent = if self.overflow.is_empty() {
-            &self.prefix[self.prefix.len().saturating_sub(TAIL_BYTES)..]
+            &self.prefix[self.prefix.len().saturating_sub(RING_BYTES)..]
         } else {
             self.overflow.make_contiguous()
         };
@@ -312,13 +315,25 @@ impl Output {
         decoded[decoded.ceil_char_boundary(start)..].to_owned()
     }
 
-    fn finish(self, limit: usize) -> (String, bool) {
+    fn finish(mut self, limit: usize) -> (String, bool) {
+        // Keep the last lines the user saw during collection, including a
+        // diagnostic after a large table. The marker and tail share the
+        // original per-stream budget. Never join two fragments as one line.
+        let recent = self.truncated().then(|| self.tail());
         let decoded = String::from_utf8_lossy(&self.prefix);
-        let truncated = self.truncated() || decoded.len() > limit;
-        (
-            decoded[..decoded.floor_char_boundary(limit)].to_owned(),
-            truncated,
-        )
+        if recent.is_none() && decoded.len() <= limit {
+            return (decoded.into_owned(), false);
+        }
+        // Invalid UTF-8 can exceed the text limit even without raw overflow.
+        let tail = recent
+            .as_deref()
+            .unwrap_or_else(|| &decoded[decoded.ceil_char_boundary(decoded.len() - TAIL_BYTES)..]);
+        let end = decoded.floor_char_boundary(limit - STREAM_GAP.len() - tail.len());
+        let mut result = String::with_capacity(limit);
+        result.push_str(&decoded[..end]);
+        result.push_str(STREAM_GAP);
+        result.push_str(tail);
+        (result, true)
     }
 }
 
@@ -659,6 +674,41 @@ mod tests {
     }
 
     #[test]
+    fn oversized_streams_keep_the_end_within_the_reviewed_limit_even_for_split_utf8() {
+        let limit = MIN_STREAM_BYTES;
+        let ascii = "a".repeat(limit);
+        for (text, truncated) in [
+            (ascii.clone(), false),
+            (ascii + "!", true),
+            ("雪".repeat(limit / 3) + "🙂", true),
+            (
+                "a".repeat(limit) + "drop this" + &"雪".repeat(750) + "finished",
+                true,
+            ),
+        ] {
+            for size in [1, 17, limit * 2] {
+                let mut stream = Output::default();
+                for packet in text.as_bytes().chunks(size) {
+                    stream.push(packet, limit);
+                }
+                let preview = stream.tail();
+                let (saved, cut) = stream.finish(limit);
+                assert_eq!(cut, truncated);
+                assert!(saved.len() <= limit);
+                assert!(saved.ends_with(&preview));
+                assert!(!saved.contains('�') && !saved.contains("drop this"));
+                if cut {
+                    let (first, last) = saved.split_once(STREAM_GAP).unwrap();
+                    assert!(text.starts_with(first) && text.ends_with(last));
+                    assert_eq!(last, preview);
+                } else {
+                    assert_eq!(saved, text);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn output_and_decoded_size_are_bounded_and_disconnect_is_not_success() {
         let limit = 256 * 1024;
         let mut capture = Capture::new(limit).unwrap();
@@ -680,10 +730,14 @@ mod tests {
         assert!(capture.push(stdout(2 * limit)).unwrap());
         let result = capture.finish(false);
         assert_eq!(result.stdout.len(), limit);
-        assert_eq!(
-            result.stderr.len(),
-            limit - limit % char::REPLACEMENT_CHARACTER.len_utf8()
+        let (first, last) = result.stderr.split_once(STREAM_GAP).unwrap();
+        assert!(
+            first
+                .chars()
+                .chain(last.chars())
+                .all(|c| c == char::REPLACEMENT_CHARACTER)
         );
+        assert!((limit - 2..=limit).contains(&result.stderr.len()));
         assert!(result.stdout_truncated && result.stderr_truncated);
         assert_eq!(result.exit_status, None);
         let mut closed = Capture::new(limit).unwrap();
@@ -769,12 +823,14 @@ mod tests {
         assert!(sample.stdout_truncated && sample.stderr_truncated);
         assert_eq!(sample.stdout_tail, "雪".repeat(TAIL_BYTES / 3));
         assert_eq!(sample.stderr_tail, "�".repeat(TAIL_BYTES / 3));
-        assert_eq!(result.stdout, "x".repeat(limit));
+        assert!(result.stdout.starts_with('x') && result.stdout.ends_with(&sample.stdout_tail));
+        assert!(result.stderr.ends_with(&sample.stderr_tail));
+        assert!(result.stdout.contains(STREAM_GAP) && result.stderr.contains(STREAM_GAP));
         assert!(result.stdout_truncated && result.stderr_truncated);
     }
 
     #[tokio::test(start_paused = true)]
-    async fn keep_wakes_a_quiet_read_and_returns_prefixes_without_an_early_exit_code() {
+    async fn keep_wakes_a_quiet_read_and_returns_both_ends_without_an_early_exit_code() {
         let limit = MIN_STREAM_BYTES;
         let mut capture = Capture::new(limit).unwrap();
         for message in [
@@ -782,7 +838,7 @@ mod tests {
                 data: vec![b'x'; limit].into(),
             },
             ChannelMsg::Data {
-                data: b"preview only".to_vec().into(),
+                data: b"last diagnostic".to_vec().into(),
             },
             ChannelMsg::ExtendedData {
                 ext: 1,
@@ -808,11 +864,12 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(samples.len(), 1);
-        assert!(samples[0].stdout_tail.ends_with("preview only"));
+        assert!(samples[0].stdout_tail.ends_with("last diagnostic"));
         let check = result.unwrap();
         assert!(check.partial);
         assert_eq!(check.exit_status, None);
-        assert_eq!(check.stdout, "x".repeat(limit));
+        assert!(check.stdout.ends_with(&samples[0].stdout_tail));
+        assert_eq!(check.stdout.len(), limit);
         assert_eq!(check.stderr, "雪");
         assert!(check.stdout_truncated && !check.stderr_truncated);
     }

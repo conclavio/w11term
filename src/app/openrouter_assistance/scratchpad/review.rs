@@ -139,7 +139,7 @@ impl Draft {
                 .text_wrapping(TextWrapping::Wrap)
                 .tooltip_with(title_tools::below(self.target.fingerprint.clone())),
             TextBlock::new().font_size(12.0).text_wrapping(TextWrapping::Wrap)
-                .text(format!("Review every command. Each runs in a fresh shell with no input. The limit applies per stream for 180 seconds. {hint}")),
+                .text(format!("Review every command. Fresh shell, no input, up to 180 seconds. Oversized streams keep the start and latest 2 KiB within the limit. {hint}")),
             page.input_limit_control(id, ctx, true),
             ScrollViewer::new().max_height(122.0).content(StackPanel::new().spacing(4.0).keyed_children(fields)),
             StackPanel::new().orientation(Orientation::Horizontal).spacing(8.0).children((
