@@ -1,6 +1,9 @@
 //! On-demand, device-local usage totals. Re-rendering a reply never writes data.
 use super::*;
+use chrono::NaiveDate;
 use openrouter::ledger::{self, Ledger, Period, Provider, Totals};
+
+mod daily;
 
 fn usd(nanos: u64) -> String {
     let digits = format!("{:09}", nanos % 1_000_000_000);
@@ -81,6 +84,8 @@ fn caption(label: &str, totals: Totals) -> String {
 pub(super) struct Panel {
     snapshot: Option<Arc<Ledger>>,
     period: Period,
+    expanded: bool,
+    day: Option<NaiveDate>,
     confirm: bool,
     ticket: Arc<()>,
 }
@@ -92,6 +97,8 @@ enum Edit {
     Load,
     Close,
     Period(Option<usize>),
+    Expand(bool),
+    Day(NaiveDate),
     Confirm,
     Cancel,
     Clear,
@@ -131,6 +138,19 @@ impl Panel {
                     return None;
                 }
                 self.period = period;
+                self.day = None;
+            }
+            Edit::Expand(open) if self.snapshot.is_some() && !self.confirm => {
+                if open == self.expanded {
+                    return None;
+                }
+                self.expanded = open;
+            }
+            Edit::Day(date) if self.expanded && !self.confirm => {
+                if self.day == Some(date) {
+                    return None;
+                }
+                self.day = Some(date);
             }
             Edit::Confirm if !self.confirm && self.can_reset() => self.confirm = true,
             Edit::Cancel if self.confirm => self.confirm = false,
@@ -214,6 +234,12 @@ impl Panel {
                     caption(provider.label(), used),
                 ));
             }
+        }
+        if report.daily.len() > 1 && report.totals.replies > 0 {
+            fields.push(KeyedView::new(
+                "usage-daily",
+                self.chart(&report, id, ctx, idle),
+            ));
         }
         if report.undated_replies > 0 {
             let count = report.undated_replies;

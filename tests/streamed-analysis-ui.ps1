@@ -58,7 +58,7 @@ function Assert-CliUsage([int]$Replies, [int]$Tokens, [int]$CostNanos, [int]$Unp
     }
     # This command reads the same device ledger directly, without a GUI PID.
     $options = @()
-    if ($LastSevenDays) { $options = @('--period', 'last-7-days') }
+    if ($LastSevenDays) { $options = @('--period', 'last-7-days', '--daily') }
     $before = [DateTime]::Today
     $json = (& $Cli analysis-usage @options) -join [Environment]::NewLine
     $after = [DateTime]::Today
@@ -78,6 +78,34 @@ function Assert-CliUsage([int]$Replies, [int]$Tokens, [int]$CostNanos, [int]$Unp
             $through -lt $before -or $through -gt $after -or
             $report.from -cne $through.AddDays(-6).ToString('yyyy-MM-dd', $culture)) {
             throw 'Expected seven inclusive local calendar dates and no undated replies'
+        }
+        $days = $report.daily
+        if ($days.Count -ne 7 -or ($days | Measure-Object replies -Sum).Sum -ne $Replies -or
+            ($days | Measure-Object total_tokens -Sum).Sum -ne $Tokens -or
+            ($days | Measure-Object cost_usd_nanos -Sum).Sum -ne $CostNanos -or
+            ($days | Measure-Object unpriced_replies -Sum).Sum -ne $Unpriced) {
+            throw 'The seven daily rows do not add up to the period totals'
+        }
+        for ($i = 0; $i -lt 7; $i++) {
+            if ($days[$i].date -cne $through.AddDays($i - 6).ToString('yyyy-MM-dd', $culture)) {
+                throw 'The usage dates are missing or out of order'
+            }
+        }
+        if ($Replies -gt 0) {
+            $charge = [decimal]($days | Measure-Object cost_usd_nanos -Maximum).Maximum / 1000000000
+            $dollars = '$' + $charge.ToString('0.00#######', $culture)
+            $maxTokens = ($days | Measure-Object total_tokens -Maximum).Maximum
+            $maxReplies = ($days | Measure-Object replies -Maximum).Maximum
+            $null = Wait-Until 'matching daily peaks for reported charges, tokens and replies' {
+                $labels = Get-NativeTextLabels
+                ($labels -like "OpenRouter charges*Daily peak $dollars") -and
+                    ($labels -like "Tokens*Daily peak $maxTokens") -and
+                    ($labels -like "Replies*Daily peak $maxReplies") -and
+                    !($labels -like 'OpenAI estimates*Daily peak*')
+            }
+            # The oldest day is always empty in this short-lived fixture.
+            Select-NativeComboItem 'Usage date' $days[0].date -Close
+            $null = Wait-Until 'empty dates have no recorded usage' { Find-Element 'No replies recorded' }
         }
     }
     $output = $response | ConvertTo-Json -Depth 6 -Compress
@@ -196,9 +224,12 @@ try {
     Wait-UsagePeriod 'Since reset'
     Select-NativeComboItem 'Usage period' 'Last 7 days' -Close
     Wait-UsagePeriod 'Last 7 days'
+    Set-NativeExpansion 'Daily usage' $true
+    $null = Wait-Until 'latest recorded date is selected' { (Get-NativeTextLabels) -like 'Day *repl*' }
     Click 'Refresh usage'
     Wait-UsagePeriod 'Last 7 days'
     Assert-CliUsage -Replies 14 -Tokens 130 -CostNanos 22345000 -Unpriced 11 -LastSevenDays
+    Set-NativeExpansion 'Daily usage' $false
     Select-NativeComboItem 'Usage period' 'Since reset' -Close
     Wait-UsagePeriod 'Since reset'
     Click ('Reset usage' + [char]0x2026)

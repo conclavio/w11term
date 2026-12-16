@@ -79,6 +79,7 @@ fn analysis_usage_is_offline_read_only_and_fails_closed_on_invalid_data() {
         let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(reply["ok"], true);
         let filtered = &reply["result"];
+        assert!(filtered.get("daily").is_none());
         assert_eq!(filtered["version"], 1);
         assert_eq!(filtered["period"], period);
         assert_eq!(filtered["undated_replies"], 0);
@@ -102,6 +103,35 @@ fn analysis_usage_is_offline_read_only_and_fails_closed_on_invalid_data() {
             }
         }
     }
+    for args in [
+        ["--daily", "--period", "last-7-days"],
+        ["--period", "last-7-days", "--daily"],
+    ] {
+        let output = invoke(&args);
+        assert!(
+            output.status.success() && output.stderr.is_empty(),
+            "{output:?}"
+        );
+        let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let dated = &reply["result"];
+        assert_eq!(dated["version"], 1);
+        assert_eq!(dated["period"], "last-7-days");
+        assert_eq!(dated["totals"], *totals);
+        assert_eq!(dated["providers"], report["providers"]);
+        let days = dated["daily"].as_array().unwrap();
+        assert_eq!(days.len(), 7);
+        let first = dated["from"]
+            .as_str()
+            .unwrap()
+            .parse::<chrono::NaiveDate>()
+            .unwrap();
+        for (index, day) in days.iter().enumerate() {
+            let mut expected = totals.clone();
+            expected["date"] = json!((first + chrono::Days::new(index as u64)).to_string());
+            assert_eq!(*day, expected);
+        }
+        assert_eq!(days[6]["date"], dated["through"]);
+    }
     assert_eq!(fs::read_dir(data.path()).unwrap().count(), 0);
     let path = data.path().join("analysis-usage.dpapi");
     fs::write(&path, b"private-invalid-data").unwrap();
@@ -109,6 +139,7 @@ fn analysis_usage_is_offline_read_only_and_fails_closed_on_invalid_data() {
     let help_text = String::from_utf8_lossy(&help.stdout);
     assert!(help.status.success() && help_text.contains("analysis-usage [--period PERIOD]"));
     assert!(help_text.contains("last-month"));
+    assert!(help_text.contains("--daily"));
     for args in [
         &["--reset"][..],
         &["--pid", "42"],
@@ -116,10 +147,22 @@ fn analysis_usage_is_offline_read_only_and_fails_closed_on_invalid_data() {
         &["--period"],
         &["--period", "today", "--period", "last-month"],
         &["--period", "today", "extra"],
+        &["--daily", "--period", "today", "--daily"],
+        &["--daily", "--period", "today", "--period", "today"],
+        &["--period", "--daily", "today"],
     ] {
         assert_failure(invoke(args), "Expected analysis-usage");
     }
     assert_failure(invoke(&["--period", "tomorrow"]), "Choose --period");
+    assert_failure(invoke(&["--daily"]), "--daily requires --period");
+    assert_failure(
+        invoke(&["--period", "since-reset", "--daily"]),
+        "--daily requires --period",
+    );
+    assert_failure(
+        invoke(&["--daily", "--period", "today"]),
+        "Unrecognized analysis usage file",
+    );
     assert_failure(
         invoke(&["--period", "today"]),
         "Unrecognized analysis usage file",

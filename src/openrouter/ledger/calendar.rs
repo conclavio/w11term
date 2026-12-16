@@ -148,6 +148,9 @@ pub struct Report {
     pub through: Option<NaiveDate>,
     pub undated_replies: u64,
     pub totals: Totals,
+    /// Includes empty days in ascending order. Since reset spans undated
+    /// and expired entries, so it has no complete daily breakdown.
+    pub daily: Vec<(NaiveDate, Totals)>,
     providers: [Totals; Provider::ALL.len()],
 }
 
@@ -169,6 +172,11 @@ impl Ledger {
             through: dates.map(|d| d.1),
             undated_replies: 0,
             totals: Totals::default(),
+            daily: dates
+                .into_iter()
+                .flat_map(|(first, last)| first.iter_days().take_while(move |day| *day <= last))
+                .map(|day| (day, Totals::default()))
+                .collect(),
             providers: [Totals::default(); Provider::ALL.len()],
         };
         for row in &self.0 {
@@ -182,7 +190,12 @@ impl Ledger {
                         .into_iter()
                         .flat_map(|c| &c.days)
                         .filter(|day| range.contains(&day.date))
-                        .try_fold(Totals::default(), |t, day| t.add(day.totals))
+                        .try_fold(Totals::default(), |t, day| {
+                            let index = (day.date - start.to_epoch_days()) as usize;
+                            let daily = &mut result.daily[index].1;
+                            *daily = daily.add(day.totals)?;
+                            t.add(day.totals)
+                        })
                         .expect("day counters bounded by checked provider totals")
                 }
             };
