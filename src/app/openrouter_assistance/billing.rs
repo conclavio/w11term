@@ -6,6 +6,7 @@ use openrouter::ledger::{self, Ledger, Period, Provider, Totals};
 
 mod comparison;
 mod daily;
+mod dates;
 mod reminder;
 pub use reminder::Notice;
 
@@ -236,6 +237,7 @@ pub(super) struct Panel {
     setting: Option<Setting>,
     draft: Option<String>,
     period: Period,
+    custom: Option<dates::Range>,
     comparing: bool,
     expanded: bool,
     day: Option<NaiveDate>,
@@ -255,6 +257,7 @@ enum Edit {
     Load,
     Close,
     Period(Option<usize>),
+    Date(dates::Bound, String),
     Compare(bool),
     Expand(bool),
     Day(NaiveDate),
@@ -279,7 +282,8 @@ impl Panel {
     }
 
     fn can_reset(&self) -> bool {
-        self.period == Period::SinceReset
+        self.custom.is_none()
+            && self.period == Period::SinceReset
             && self
                 .snapshot
                 .as_ref()
@@ -319,17 +323,30 @@ impl Panel {
             Edit::Load if !self.confirm => request = Some(Request::Load),
             Edit::Close if !self.confirm => *self = Self::default(),
             Edit::Period(Some(index)) if !self.confirm && self.snapshot.is_some() => {
-                let period = *Period::ALL.get(index)?;
-                if period == self.period {
+                if self.period_index() == Some(index) {
                     return None;
                 }
-                self.period = period;
+                if index == Period::ALL.len() {
+                    self.custom = Some(dates::Range::default());
+                } else {
+                    self.period = *Period::ALL.get(index)?;
+                    self.custom = None;
+                }
                 self.comparing = false;
                 self.day = None;
             }
+            Edit::Date(bound, text) if !self.confirm => {
+                if self.custom.as_mut()?.set(bound, text) {
+                    self.comparing = false;
+                    self.expanded = false;
+                    self.day = None;
+                }
+                // Keep accepting queued keystrokes from these editors.
+                return None;
+            }
             Edit::Compare(open)
                 if self.snapshot.is_some()
-                    && self.period != Period::SinceReset
+                    && (self.custom.is_some() || self.period != Period::SinceReset)
                     && !self.confirm
                     && self.comparing != open =>
             {
@@ -388,11 +405,17 @@ impl Panel {
             ));
             return;
         };
-        let (report, previous) = current.report_with_previous(self.period);
-        let range = match (report.from, report.through) {
-            (Some(from), Some(through)) if from == through => format!("{from} · Local date"),
-            (Some(from), Some(through)) => format!("{from} to {through} · Local dates"),
-            _ => "All recorded replies".to_owned(),
+        let reports = match &self.custom {
+            Some(dates) => dates.reports(current),
+            None => Ok(current.report_with_previous(self.period)),
+        };
+        let range = match (&self.custom, &reports) {
+            (None, Ok((report, _))) => match (report.from, report.through) {
+                (Some(from), Some(through)) if from == through => format!("{from} · Local date"),
+                (Some(from), Some(through)) => format!("{from} to {through} · Local dates"),
+                _ => "All recorded replies".to_owned(),
+            },
+            _ => "Local dates · YYYY-MM-DD".to_owned(),
         };
         let ticket = self.ticket.clone();
         let label = "Usage period";
@@ -408,8 +431,13 @@ impl Panel {
                     ComboBox::new()
                         .grid_column(1)
                         .automation_name(label)
-                        .items_source(Period::ALL.map(|p| p.label()))
-                        .selected_index(Period::ALL.iter().position(|&p| p == self.period))
+                        .items_source(
+                            Period::ALL
+                                .map(|p| p.label())
+                                .into_iter()
+                                .chain(["Custom dates"]),
+                        )
+                        .selected_index(self.period_index())
                         .is_enabled(available && !self.confirm)
                         .on_selection_changed(ctx.callback(move |index: Option<usize>| {
                             message(super::Action::Billing(
@@ -424,45 +452,55 @@ impl Panel {
                         .vertical_alignment(VerticalAlignment::Center),
                 )),
         ));
-        fields.push(line("usage-local", caption("All providers", report.totals)));
+        if let Some(dates) = &self.custom {
+            fields.push(dates.fields(id, self.ticket.clone(), ctx, available));
+        }
+        match &reports {
+            Ok((report, _)) => {
+                fields.push(line("usage-local", caption("All providers", report.totals)))
+            }
+            Err(hint) => fields.push(line("usage-date-error", hint)),
+        }
         self.reminder_fields(current, id, ctx, idle, fields);
-        for provider in Provider::ALL {
-            let used = report.provider(provider);
-            if used.replies > 0 {
+        if let Ok((report, previous)) = reports {
+            for provider in Provider::ALL {
+                let used = report.provider(provider);
+                if used.replies > 0 {
+                    fields.push(line(
+                        &format!("cost-{}", provider.label()),
+                        caption(provider.label(), used),
+                    ));
+                }
+            }
+            if let Some(previous) = previous {
+                fields.push(KeyedView::new(
+                    "usage-comparison",
+                    self.comparison(&previous, &report, id, ctx),
+                ));
+            } else if self.custom.is_some() || self.period != Period::SinceReset {
                 fields.push(line(
-                    &format!("cost-{}", provider.label()),
-                    caption(provider.label(), used),
+                    "usage-history-limit",
+                    "The previous period extends beyond the last 90 local dates.",
                 ));
             }
-        }
-        if let Some(previous) = previous {
-            fields.push(KeyedView::new(
-                "usage-comparison",
-                self.comparison(&previous, &report, id, ctx),
-            ));
-        } else if self.period != Period::SinceReset {
-            fields.push(line(
-                "usage-history-limit",
-                "The previous period extends beyond the last 90 local dates.",
-            ));
-        }
-        if report.daily.len() > 1 && report.totals.replies > 0 {
-            fields.push(KeyedView::new(
-                "usage-daily",
-                self.chart(&report, id, ctx, available),
-            ));
-        }
-        if report.undated_replies > 0 {
-            let count = report.undated_replies;
-            let noun = if count == 1 {
-                "reply appears"
-            } else {
-                "replies appear"
-            };
-            fields.push(line(
-                "usage-undated",
-                format!("{count} undated {noun} only in “Since reset”."),
-            ));
+            if report.daily.len() > 1 && report.totals.replies > 0 {
+                fields.push(KeyedView::new(
+                    "usage-daily",
+                    self.chart(&report, id, ctx, available),
+                ));
+            }
+            if report.undated_replies > 0 {
+                let count = report.undated_replies;
+                let noun = if count == 1 {
+                    "reply appears"
+                } else {
+                    "replies appear"
+                };
+                fields.push(line(
+                    "usage-undated",
+                    format!("{count} undated {noun} only in “Since reset”."),
+                ));
+            }
         }
         fields.push(line("usage-scope", "Completed replies for this Windows user. OpenRouter reports charges. OpenAI estimates use standard text rates. Missing usage, interrupted requests and other clients can make totals differ from your bill."));
         if self.confirm {

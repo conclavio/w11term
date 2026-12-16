@@ -4,7 +4,7 @@ pub mod budget;
 mod calendar;
 use super::{Usage, protected::Store};
 use anyhow::{Context, Result, ensure};
-pub use calendar::{Period, Report};
+pub use calendar::{Period, Report, parse_local_date};
 use chrono::{Local, NaiveDate};
 use serde::{Deserialize, Serialize};
 use std::{

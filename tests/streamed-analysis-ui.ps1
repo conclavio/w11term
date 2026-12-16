@@ -77,6 +77,50 @@ function Wait-UsagePeriod([string]$Expected) {
     }
 }
 
+function Assert-CustomUsagePeriod {
+    $culture = [Globalization.CultureInfo]::InvariantCulture
+    $before = [DateTime]::Today
+    Select-NativeComboItem 'Usage period' 'Custom dates' -Close
+    Wait-UsagePeriod 'Custom dates'
+    $from = Read-AnalysisField 'Usage from'
+    $through = [DateTime]::ParseExact((Read-AnalysisField 'Usage through'), 'yyyy-MM-dd', $culture)
+    $today = [DateTime]::Today
+    if ($through -lt $before -or $through -gt $today -or
+        $from -cne $through.AddDays(-6).ToString('yyyy-MM-dd', $culture)) {
+        throw 'Custom usage dates should start with the last seven local dates'
+    }
+
+    Set-Field 'Usage through' '2025-02-29'
+    $null = Wait-Until 'invalid dates hide stale totals and reset' {
+        $labels = Get-NativeTextLabels
+        ($labels -contains 'Enter both dates as YYYY-MM-DD.') -and
+            !($labels -like 'All providers *') -and !(Find-Element ('Reset usage' + [char]0x2026) $button)
+    }
+    $date = $today.ToString('yyyy-MM-dd', $culture)
+    Set-Field 'Usage from' $date
+    Set-Field 'Usage through' $date
+    $null = Wait-Until 'valid single day restores totals without the multi-day chart' {
+        $labels = Get-NativeTextLabels
+        ($labels -like 'All providers *') -and !($labels -contains 'Enter both dates as YYYY-MM-DD.') -and
+            !(Find-Element 'Daily usage') -and !(Find-Element ('Reset usage' + [char]0x2026) $button)
+    }
+    if ($today -eq $budgetStart) {
+        Wait-UsagePeriod 'Custom dates'
+    } else {
+        # Midnight can split the fixture charges. Compare just the selected date.
+        $json = (& $Cli analysis-usage --from $date --through $date) -join [Environment]::NewLine
+        if ($LASTEXITCODE -ne 0) { throw 'Offline single-day usage failed' }
+        $totals = ($json | ConvertFrom-Json).result.totals
+        $pattern = "All providers $([char]0xb7) $($totals.replies) repl*"
+        if ($totals.priced_replies -gt 0) {
+            $pattern += 'Charged $' + ([decimal]$totals.charged_usd).ToString('0.00#######', $culture) + '*'
+        }
+        $null = Wait-Until 'custom date matches the local portion since midnight' {
+            (Get-NativeTextLabels) -like $pattern
+        }
+    }
+}
+
 function Assert-UsageRow($Row, [int]$Replies, [int]$Tokens, [int]$CostNanos, [int]$Unpriced = 0) {
     $charged = if ($Replies -gt $Unpriced) { '0.022345000' }
     # Only the first two replies in this fixture include both token counts.
@@ -362,6 +406,7 @@ try {
     Wait-UsagePeriod 'Last 7 days'
     Assert-CliUsage -Replies 14 -Tokens 130 -CostNanos 22345000 -Unpriced 11 -LastSevenDays
     Set-NativeExpansion 'Daily usage' $false
+    Assert-CustomUsagePeriod
     Select-NativeComboItem 'Usage period' 'Since reset' -Close
     Wait-UsagePeriod 'Since reset'
     Click ('Reset usage' + [char]0x2026)

@@ -5,6 +5,13 @@ use chrono::{Datelike, Days};
 
 const RETAIN_DAYS: usize = 90;
 
+/// Accept the same fixed-width local date format we display in usage reports.
+pub fn parse_local_date(text: &str) -> Option<NaiveDate> {
+    text.parse::<NaiveDate>()
+        .ok()
+        .filter(|day| text.len() == 10 && day.to_string() == text)
+}
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum Period {
     #[default]

@@ -118,9 +118,7 @@ fn report_fields(report: &ledger::Report, dated: bool, daily: bool) -> Result<se
 }
 
 fn local_date(flag: &str, text: &str) -> Result<NaiveDate> {
-    text.parse::<NaiveDate>()
-        .ok()
-        .filter(|day| text.len() == 10 && day.to_string() == text)
+    ledger::parse_local_date(text)
         .with_context(|| format!("Use a valid YYYY-MM-DD date for {flag}"))
 }
 
