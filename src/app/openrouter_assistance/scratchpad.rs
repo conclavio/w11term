@@ -6,8 +6,10 @@ use w11term::{
     ssh::{ReviewedCheck, TriageTarget},
 };
 
+mod finder;
 mod progress;
 mod results;
+mod search;
 #[cfg(test)]
 mod tests;
 mod view;
@@ -27,6 +29,7 @@ pub(super) struct State {
     summary: std::cell::RefCell<Option<Summary>>,
     editing: Option<Arc<()>>,
     editor_number: u64,
+    finder: Option<finder::Panel>,
 }
 
 struct Notice {
@@ -82,6 +85,11 @@ pub enum Edit {
     Dismiss(Arc<()>),
     ViewResult(Arc<()>),
     Expand(Arc<()>),
+    Find(Arc<()>, u64),
+    Query(Arc<()>, String),
+    Step(Arc<()>, bool),
+    CloseFind(Arc<()>),
+    AttachMatch(Arc<()>, Arc<()>),
     Text(Arc<()>, u64, String),
     Select(Arc<()>, bool),
     Remove(Arc<()>),
@@ -152,6 +160,7 @@ impl State {
     pub(super) fn dismiss(&mut self) {
         self.draft = None;
         self.notice = None;
+        self.finder = None;
         // A restored analysis can reopen the same entry in a new native editor.
         self.editor_number += 1;
         self.revision = Arc::new(());
@@ -421,6 +430,17 @@ impl PageState {
     }
 
     fn edit_scratchpad(&mut self, edit: Edit) {
+        if matches!(
+            edit,
+            Edit::Find(..)
+                | Edit::Query(..)
+                | Edit::Step(..)
+                | Edit::CloseFind(..)
+                | Edit::AttachMatch(..)
+        ) {
+            self.find_scratchpad(edit);
+            return;
+        }
         let can_attach = self.can_attach();
         let pad = &mut self.scratchpad;
         let changed = match edit {
@@ -446,6 +466,7 @@ impl PageState {
                         .is_some_and(|t| Arc::ptr_eq(t, &ticket))
                     {
                         pad.editor_number += 1;
+                        pad.finder = None;
                         pad.editing = Some(ticket);
                     }
                     // Use the already mounted row so the native request runs
@@ -462,6 +483,7 @@ impl PageState {
                     .any(|e| Arc::ptr_eq(&e.ticket, &ticket))
                 {
                     pad.editor_number += 1;
+                    pad.finder = None;
                     pad.editing = if pad
                         .editing
                         .as_ref()
@@ -481,7 +503,11 @@ impl PageState {
                         .as_ref()
                         .is_some_and(|t| Arc::ptr_eq(t, &ticket)) =>
             {
-                pad.results.edit(&ticket, value)
+                if !pad.results.edit(&ticket, value) {
+                    return;
+                }
+                pad.refresh_search();
+                true
             }
             Edit::Select(ticket, checked) => pad.results.include(&ticket, checked),
             Edit::Remove(ticket) => pad.results.remove(&ticket),
@@ -506,6 +532,11 @@ impl PageState {
         if changed {
             pad.notice = None;
             pad.revision = Arc::new(());
+            if pad.editing.is_some() && pad.open_result().is_none() {
+                pad.editing = None;
+                pad.finder = None;
+                pad.editor_number += 1;
+            }
             if pad.results.entries.is_empty() {
                 pad.origin = None;
             }

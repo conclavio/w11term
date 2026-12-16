@@ -3593,6 +3593,7 @@ impl PageState {
             return self.choose_provider_view(id, ctx);
         }
         let idle = self.pending.is_none() && self.loaded && !self.scratchpad.busy();
+        self.scratchpad.focus_finder(ctx);
         let button = panel_button(id, ctx);
         if let Some(preview) = self.pending.as_ref().and_then(|p| p.preview.as_deref()) {
             let caption = if preview.is_empty() {

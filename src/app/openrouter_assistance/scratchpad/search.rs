@@ -1,0 +1,257 @@
+//! Search the current local edit. Never keep an old result or rendered excerpt.
+use super::super::{clip, display_safe, literal_search, passage};
+use std::{fmt::Write, ops::Range};
+
+const INTERVAL: usize = 256;
+const MAX_QUOTE: usize = 8 * 1024;
+
+#[derive(Default)]
+pub(super) struct Search {
+    query: String,
+    error: Option<&'static str>,
+    matches: Option<Matches>,
+}
+
+struct Matches {
+    pattern: regex::Regex,
+    // A two-MiB stream can have two million hits. Keep one offset per
+    // interval, and locate a requested hit within that interval on demand.
+    checkpoints: Vec<usize>,
+    count: usize,
+    at: usize,
+    span: Range<usize>,
+    line: usize,
+}
+
+fn breaks(text: &str) -> usize {
+    text.matches(['\r', '\n']).count() - text.matches("\r\n").count()
+}
+
+impl Search {
+    pub(super) fn query(&self) -> &str {
+        &self.query
+    }
+
+    pub(super) fn error(&self) -> Option<&'static str> {
+        self.error
+    }
+
+    pub(super) fn position(&self) -> Option<(usize, usize)> {
+        let hits = self.matches.as_ref()?;
+        Some((hits.at + 1, hits.count))
+    }
+
+    pub(super) fn update(&mut self, text: &str, query: String) {
+        self.matches = None;
+        self.error = None;
+        self.query = clip(&query, 1024).to_owned();
+        if query.is_empty() {
+            return;
+        }
+        if query.contains(['\r', '\n']) {
+            self.error = Some("Search for text on one line");
+            return;
+        }
+        // Validate the full paste, never search just its clipped prefix.
+        let pattern = match literal_search(&query) {
+            Ok(pattern) => pattern,
+            Err(error) => {
+                self.error = Some(error);
+                return;
+            }
+        };
+        let mut iter = pattern.find_iter(text);
+        let Some(first) = iter.next() else {
+            return;
+        };
+        let mut count = 1usize;
+        let mut checkpoints = vec![first.start()];
+        for hit in iter {
+            if count.is_multiple_of(INTERVAL) {
+                checkpoints.push(hit.start());
+            }
+            count += 1;
+        }
+        self.matches = Some(Matches {
+            pattern,
+            checkpoints,
+            count,
+            at: 0,
+            span: first.range(),
+            line: 1 + breaks(&text[..first.start()]),
+        });
+    }
+
+    pub(super) fn next(&mut self, text: &str, backwards: bool) {
+        let Some(hits) = &mut self.matches else {
+            return;
+        };
+        let at = if backwards {
+            (hits.at + hits.count - 1) % hits.count
+        } else {
+            (hits.at + 1) % hits.count
+        };
+        let start = hits.checkpoints[at / INTERVAL];
+        let Some(found) = text
+            .get(start..)
+            .and_then(|tail| hits.pattern.find_iter(tail).nth(at % INTERVAL))
+        else {
+            self.matches = None;
+            return;
+        };
+        // Count only intervening hard breaks when stepping through many hits
+        // near the end of a large file. A hit cannot straddle a CRLF.
+        let old = hits.span.start;
+        let new = start + found.start();
+        let Some(between) = text.get(old.min(new)..old.max(new)) else {
+            self.matches = None;
+            return;
+        };
+        hits.line = if new >= old {
+            hits.line + breaks(between)
+        } else {
+            hits.line.saturating_sub(breaks(between))
+        };
+        hits.at = at;
+        hits.span = new..start + found.end();
+    }
+
+    pub(super) fn excerpt(&self, text: &str) -> Option<String> {
+        let hits = self.matches.as_ref()?;
+        let matched = text.get(hits.span.clone())?;
+        if hits.pattern.find(matched)?.as_str() != matched {
+            return None;
+        }
+        // Apply display escaping after slicing. If controls expand the quote
+        // beyond its limit, narrow both sides without cutting an escape or hit.
+        let Range { start, end } = hits.span;
+        for side in [1536, 768, 384, 192, 96, 0] {
+            let left = text.ceil_char_boundary(start.saturating_sub(side));
+            let right = text.floor_char_boundary(end + side);
+            let normalize = |s: &str| s.replace("\r\n", "\n").replace('\r', "\n");
+            let mut window = normalize(&text[left..start]);
+            let hit = window.len()..window.len() + matched.len();
+            window.push_str(matched);
+            window.push_str(&normalize(&text[end..right]));
+            let range = passage::bounds(&window, hit.clone()).unwrap_or(0..window.len());
+            let first = hits
+                .line
+                .checked_sub(window[range.start..hit.start].matches('\n').count())?;
+            let mut quote = String::new();
+            if left > 0 || range.start > 0 {
+                quote.push_str("[Earlier text omitted]\n");
+            }
+            let after = right < text.len() || !matches!(&window[range.end..], "" | "\n");
+            for (index, row) in window[range].lines().enumerate() {
+                let _ = writeln!(quote, "{}: {row}", first + index);
+            }
+            if after {
+                quote.push_str("[Later text omitted]");
+            } else {
+                quote.pop();
+            }
+            let safe = display_safe(&quote);
+            if safe.len() <= MAX_QUOTE {
+                return Some(safe);
+            }
+        }
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn literal_matches_wrap_in_both_directions_and_track_the_current_edit() {
+        let mut search = Search::default();
+        let text = "É.*\r\nmiddle\nÉabc\rhidden\nmiddle\r\né.*";
+        search.update(text, "é.*".into());
+        assert_eq!(search.query(), "é.*");
+        assert_eq!(search.position(), Some((1, 2)));
+        assert_eq!(
+            search.excerpt(text).unwrap(),
+            "1: É.*\n2: middle\n3: Éabc\n[Later text omitted]"
+        );
+        search.next(text, true);
+        assert_eq!(search.position(), Some((2, 2)));
+        assert_eq!(
+            search.excerpt(text).unwrap(),
+            "[Earlier text omitted]\n4: hidden\n5: middle\n6: é.*"
+        );
+        search.next(text, false);
+        assert_eq!(search.position(), Some((1, 2)));
+        assert!(search.excerpt("☀").is_none());
+        let edited = "new text\né.* [redacted]\n";
+        search.update(edited, search.query().to_owned());
+        assert_eq!(search.position(), Some((1, 1)));
+        assert_eq!(
+            search.excerpt(edited).unwrap(),
+            "1: new text\n2: é.* [redacted]"
+        );
+    }
+
+    #[test]
+    fn a_focus_in_the_middle_cannot_recover_an_omitted_command_or_private_tail() {
+        let mut search = Search::default();
+        let text = "Command · private\rstatus\r\nstdout\none\rtwo\rhit\nfour\r\nfive\r\nsecret";
+        search.update(text, "HIT".into());
+        assert_eq!(
+            search.excerpt(text).unwrap(),
+            "[Earlier text omitted]\n4: one\n5: two\n6: hit\n7: four\n8: five\n[Later text omitted]"
+        );
+    }
+
+    #[test]
+    fn empty_missing_invalid_or_oversized_queries_clear_the_previous_match() {
+        let text = "雪".repeat(1024);
+        let mut search = Search::default();
+        for invalid in ["\n".to_owned(), text.clone()] {
+            search.update(&text, "雪".into());
+            assert!(search.position().is_some());
+            search.update(&text, invalid);
+            assert!(search.error().is_some());
+            assert!(search.query().len() <= 1024);
+            assert!(search.position().is_none() && search.excerpt(&text).is_none());
+        }
+        for empty in ["", "missing"] {
+            search.update(&text, empty.into());
+            search.next(&text, true);
+            assert!(search.error().is_none());
+            assert!(search.position().is_none() && search.excerpt(&text).is_none());
+        }
+    }
+
+    #[test]
+    fn dense_matches_use_sparse_offsets_and_keep_the_real_line_across_checkpoints() {
+        let text = "x\r\n".repeat(2 * INTERVAL + 1);
+        let mut search = Search::default();
+        search.update(&text, "x".into());
+        assert_eq!(search.matches.as_ref().unwrap().checkpoints.len(), 3);
+        search.next(&text, true);
+        assert_eq!(search.position(), Some((513, 513)));
+        assert!(search.excerpt(&text).unwrap().ends_with("513: x"));
+        search.next(&text, true);
+        assert_eq!(search.position(), Some((512, 513)));
+        assert!(search.excerpt(&text).unwrap().contains("510: x"));
+        search.next(&text, false);
+        assert_eq!(search.position(), Some((513, 513)));
+    }
+
+    #[test]
+    fn large_multibyte_and_control_heavy_rows_preserve_whole_safe_matches() {
+        let mut search = Search::default();
+        let needle = "needle".repeat(160);
+        for side in ["🦀".repeat(262_144), "\x01\u{202e}".repeat(2000)] {
+            let text = format!("{side}{needle}{side}");
+            search.update(&text, needle.clone());
+            let quote = search.excerpt(&text).unwrap();
+            assert!(quote.starts_with("[Earlier text omitted]\n1: "));
+            assert!(quote.ends_with("\n[Later text omitted]"));
+            assert!(quote.contains(&needle));
+            assert!(!quote.contains(['\x01', '\u{202e}']));
+            assert!(quote.len() <= MAX_QUOTE);
+        }
+    }
+}

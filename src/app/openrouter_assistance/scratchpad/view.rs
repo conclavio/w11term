@@ -178,12 +178,19 @@ impl PageState {
             let check = entry.ticket.clone();
             let edit = entry.ticket.clone();
             let remove = entry.ticket.clone();
+            let find = entry.ticket.clone();
+            let number = pad.editor_number;
             let n = index + 1;
             let open = pad.editing.as_ref().is_some_and(|t| Arc::ptr_eq(t, &edit));
             let mut row = vec![KeyedView::new(
                 "header",
                 Grid::new()
-                    .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
+                    .columns([
+                        GridLength::STAR,
+                        GridLength::Auto,
+                        GridLength::Auto,
+                        GridLength::Auto,
+                    ])
                     .column_spacing(6.0)
                     .children((
                         CheckBox::new()
@@ -198,14 +205,30 @@ impl PageState {
                                     .text(&entry.label)
                                     .text_trimming(TextTrimming::CharacterEllipsis),
                             ),
+                        if open && pad.finder.is_none() {
+                            title_tools::button(&format!("Find in scratchpad result {n}"))
+                                .grid_column(1)
+                                .is_enabled(idle)
+                                .on_click(
+                                    ctx.callback(move |_| {
+                                        event(id, Edit::Find(find.clone(), number))
+                                    }),
+                                )
+                                .content(FontIcon::new().glyph("\u{e721}"))
+                                .tooltip_with(title_tools::below(
+                                    "Find in this result and attach nearby lines",
+                                ))
+                        } else {
+                            View::empty()
+                        },
                         Button::new()
-                            .grid_column(1)
+                            .grid_column(2)
                             .is_enabled(idle)
                             .automation_name(format!("Edit scratchpad result {n}"))
                             .on_click(ctx.callback(move |_| event(id, Edit::Expand(edit.clone()))))
                             .content(if open { "Collapse" } else { "View and edit" }),
                         title_tools::button(&format!("Remove scratchpad result {n}"))
-                            .grid_column(2)
+                            .grid_column(3)
                             .is_enabled(idle)
                             .on_click(
                                 ctx.callback(move |_| event(id, Edit::Remove(remove.clone()))),
@@ -216,7 +239,6 @@ impl PageState {
             )];
             if open {
                 let text = entry.ticket.clone();
-                let number = pad.editor_number;
                 row.push(KeyedView::new(
                     format!("editor-{number}"),
                     TextBox::new()
@@ -230,6 +252,9 @@ impl PageState {
                             ctx.callback(move |s| event(id, Edit::Text(text.clone(), number, s))),
                         ),
                 ));
+                if let Some(finder) = &pad.finder {
+                    row.push(KeyedView::new("match", finder.view(id, ctx, self, idle)));
+                }
             }
             let mut anchor = Grid::new();
             if let Some(target) = pad

@@ -4902,6 +4902,8 @@ Scratchpad results stay in memory with the analysis. Editing or clearing the scr
 
 After a reply, w11term unchecks the results you included. New checks stay selected. You can check an earlier result again to reuse it. Edits and redactions made in the attachment apply only to that copy, so check the original before reusing it. Removing the attachment or canceling a request keeps your selection for another try.
 
+For a warning in the middle of a long sample, choose **View and edit** and the magnifying glass beside that result. Search matches literal text without regard to case. Use the arrows to move between occurrences. The preview numbers the lines in the current edit, shows up to two nearby lines on either side and marks omitted text. **Attach match** copies only that preview into the follow-up, even if other results are checked. The original result stays in the scratchpad. Review the excerpt and question before sending.
+
 #### Set the analysis limit and check costs
 
 **Input limit for this analysis** offers 16, 64, 256, 512 or 1,024 KiB. The default is 256 KiB per original input, question or attachment. Total context is four times the selected limit, or 1 MiB by default. Changing the limit requires a new review. If a draft exceeds the limit, you can edit it or raise the limit without discarding your work. Source-specific capture and import limits still apply.

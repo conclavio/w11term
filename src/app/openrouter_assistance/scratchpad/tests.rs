@@ -60,6 +60,106 @@ fn type_text(page: &mut PageState, entry: &Arc<()>, text: &str) {
     ));
 }
 
+fn find_in(page: &mut PageState, ticket: &Arc<()>, phrase: &str) {
+    page.edit_scratchpad(Edit::Expand(ticket.clone()));
+    page.edit_scratchpad(Edit::Find(ticket.clone(), page.scratchpad.editor_number));
+    let panel = page.scratchpad.finder.as_ref().unwrap();
+    page.edit_scratchpad(Edit::Query(panel.ticket.clone(), phrase.into()));
+}
+
+fn attach_match(page: &PageState) -> Edit {
+    let pad = &page.scratchpad;
+    Edit::AttachMatch(
+        pad.finder.as_ref().unwrap().revision.clone(),
+        pad.revision.clone(),
+    )
+}
+
+#[test]
+fn match_attachments_are_scoped_to_the_current_edit_and_never_the_checked_set() {
+    let mut page = page();
+    page.question = "Which line?".into();
+    let current = capture(&mut page, SOURCE, "needle original-secret");
+    capture(&mut page, SOURCE, "unrelated-secret");
+    find_in(&mut page, &current, "needle");
+    let stale = attach_match(&page);
+    type_text(
+        &mut page,
+        &current,
+        "private\none\ntwo\nneedle revised\nfour\nfive\nhidden",
+    );
+    page.edit_scratchpad(stale);
+    assert!(page.attachment.is_none());
+    page.edit_scratchpad(attach_match(&page));
+    let quote = page.draft_text();
+    assert!(quote.contains("4: needle revised"));
+    for hidden in ["private", "secret", "hidden", "uptime"] {
+        assert!(!quote.contains(hidden));
+    }
+    assert!(page.scratchpad.finder.is_none());
+    assert!(page.review.is_none());
+    assert_eq!(page.question, "Which line?");
+    let (ticket, _) = page.begin("waiting", true);
+    page.finish(ticket, Ok(Outcome::Reply(turn().reply)));
+    assert!(!page.scratchpad.results.entries[0].included);
+    assert!(page.scratchpad.results.entries[1].included);
+}
+
+#[test]
+fn moving_a_match_removing_earlier_rows_or_switching_editor_retires_old_clicks() {
+    let mut page = page();
+    let first = capture(&mut page, SOURCE, "first");
+    let current = capture(&mut page, SOURCE, "hit A\n\n\n\n\nhit B");
+    find_in(&mut page, &current, "hit");
+    let stale = attach_match(&page);
+    let panel = page.scratchpad.finder.as_ref().unwrap();
+    page.edit_scratchpad(Edit::Step(panel.revision.clone(), false));
+    page.edit_scratchpad(stale);
+    assert!(page.attachment.is_none());
+    let stale = attach_match(&page);
+    page.edit_scratchpad(Edit::Remove(first));
+    page.edit_scratchpad(stale);
+    assert!(page.attachment.is_none());
+    let stale = attach_match(&page);
+    page.edit_scratchpad(Edit::Expand(current.clone()));
+    assert!(page.scratchpad.finder.is_none());
+    find_in(&mut page, &current, "hit");
+    page.edit_scratchpad(stale);
+    assert!(page.attachment.is_none());
+    page.edit_scratchpad(Edit::Remove(current));
+    assert!(page.scratchpad.finder.is_none());
+    assert!(page.scratchpad.editing.is_none());
+}
+
+#[test]
+fn a_match_keeps_the_partial_warning_and_cannot_replace_a_different_attachment() {
+    let mut page = page();
+    page.scratchpad
+        .results
+        .push(
+            "check",
+            ReviewedCheck {
+                stdout: "one\n\n\n\nneedle".into(),
+                stderr: String::new(),
+                stdout_truncated: false,
+                stderr_truncated: false,
+                partial: true,
+                exit_status: None,
+            },
+        )
+        .unwrap();
+    let entry = page.scratchpad.results.entries[0].ticket.clone();
+    find_in(&mut page, &entry, "needle");
+    page.attachment = Some(Attachment::Command("keep this".into()));
+    page.edit_scratchpad(attach_match(&page));
+    assert_eq!(page.draft_text(), "keep this");
+    page.detach();
+    page.edit_scratchpad(attach_match(&page));
+    assert!(page.draft_text().contains(progress::PARTIAL));
+    assert!(!page.draft_text().contains("Command · check"));
+    assert!(!page.scratchpad.results.entries[0].included);
+}
+
 #[test]
 fn viewing_a_result_is_explicit_and_scoped_to_its_completion_notice() {
     let mut page = page();

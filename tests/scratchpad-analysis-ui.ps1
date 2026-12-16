@@ -28,6 +28,19 @@ function Open-RunReview([int]$Index, [string]$Expected) {
     }
 }
 
+function Read-ScratchpadMatch {
+    try {
+        $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+        $id = [System.Windows.Automation.PropertyCondition]::new(
+            [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'scratchpad-match-preview')
+        $item = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $id)
+        if ($item) { return ($item.Current.Name -replace '\r\n?', "`n").TrimEnd() }
+    } catch {
+        if (!(Test-RetiredNativeProvider $_)) { throw }
+    }
+    return ''
+}
+
 function Send-Reviewed([int]$Index) {
     $null = Wait-Until 'explicit model approval is available' { Find-Element $send $button }
     [IO.File]::WriteAllText((Join-Path $State "approved-$Index"), '')
@@ -229,6 +242,48 @@ try {
         $text.Contains('df -h') -and $text.Contains('disk-result') -and
             $text.Contains('disk-warning') -and $text.Contains('exit 7') -and
             $text -notmatch 'uptime|vmstat|mpstat|Partial output|-private' -and !(Find-Element $send $button)
+    }
+
+    Click 'Remove scratchpad results'
+    $null = Wait-Until 'the full attachment is removed' { !(Find-Element 'Scratchpad results' $edit) }
+    # Leave another result checked. Attaching a match must copy just its preview.
+    (Wait-CheckBox 'Include scratchpad result 1' Off).Toggle()
+    $null = Wait-CheckBox 'Include scratchpad result 1' On
+    Click 'Edit scratchpad result 2'
+    $disk = @(
+        ('Command ' + [char]0xb7 + ' df -h'), 'exit 7', 'stdout', 'disk-result', 'first-before',
+        'needle-first', 'first-after', 'unrelated', 'unrelated', 'private-before',
+        'second-before-two', 'second-before-one', 'NEEDLE-second', 'second-after-one',
+        'second-after-two', 'private-after', 'disk-warning'
+    ) -join "`r"
+    Set-Field 'Scratchpad result 2' $disk
+    Click 'Find in scratchpad result 2'
+    Set-Field 'Find in scratchpad output' 'needle'
+    $null = Wait-Until 'the first match is selected' {
+        (Read-ScratchpadMatch).Contains('6: needle-first')
+    }
+    Click 'Next scratchpad match'
+    $second = Wait-Until 'the second match keeps exactly two rows on both sides' {
+        $text = Read-ScratchpadMatch
+        if ($text.Contains('[Earlier text omitted]') -and $text.Contains('[Later text omitted]') -and
+            $text.Contains('11: second-before-two') -and $text.Contains('12: second-before-one') -and
+            $text.Contains('13: NEEDLE-second') -and $text.Contains('14: second-after-one') -and
+            $text.Contains('15: second-after-two') -and $text -notmatch 'needle-first|private-|df -h|disk-warning') { $text }
+    }
+    Click 'Previous scratchpad match'
+    $null = Wait-Until 'the previous match restores the first preview' {
+        (Read-ScratchpadMatch).Contains('6: needle-first')
+    }
+    Click 'Next scratchpad match'
+    $null = Wait-Until 'the second preview is ready to attach' {
+        (Read-ScratchpadMatch) -ceq $second -and !(Find-Element 'Scratchpad results' $edit)
+    }
+    Click 'Attach match'
+    $null = Wait-Until 'only the preview is staged and the question and full result survive' {
+        $text = Read-AnalysisField 'Scratchpad results'
+        ($text -replace '\r\n?', "`n") -ceq $second -and
+            (Read-AnalysisField 'Ask a follow-up') -ceq 'Keep this question' -and
+            (Read-AnalysisField 'Scratchpad result 2') -ceq $disk -and !(Find-Element $send $button)
     }
 } catch {
     throw "$_ $script:diagnostic"

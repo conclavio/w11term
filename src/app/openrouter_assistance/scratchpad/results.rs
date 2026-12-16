@@ -24,6 +24,10 @@ pub(super) struct Entry {
 }
 
 impl Entry {
+    pub(super) fn partial(&self) -> bool {
+        self.status == super::progress::PARTIAL
+    }
+
     fn label(text: &str, status: &str) -> String {
         let command = text
             .split(['\r', '\n'])
@@ -147,6 +151,12 @@ impl Results {
     pub(super) fn stage_selection(&mut self) {
         for entry in &mut self.entries {
             entry.staged = entry.included;
+        }
+    }
+
+    pub(super) fn stage_match(&mut self, ticket: &Arc<()>) {
+        for entry in &mut self.entries {
+            entry.staged = Arc::ptr_eq(&entry.ticket, ticket);
         }
     }
 
