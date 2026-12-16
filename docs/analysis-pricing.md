@@ -26,6 +26,14 @@ The latest reply shows input and output tokens when available. If the provider o
 
 The Windows user’s DPAPI-protected usage file holds provider totals since reset and up to 90 local days of provider summaries. Each completion prunes older daily summaries while keeping their contributions to **Since reset**. The file omits individual request times, models, hosts, keys and conversation content. Existing totals from builds that recorded no dates stay under **Since reset**. The date filters show only replies recorded with a date.
 
+## Monthly reminder
+
+In **Model settings → Usage on this device**, choose **Set monthly reminder** and enter a USD target. The amount is shared by all analysis tabs on this Windows account. Windows protects it separately in `analysis-budget.dpapi`. Changing the target leaves usage intact. Clearing usage restarts the comparison at zero with the same target.
+
+When you review a request, w11term checks the local files in the background. The line above Send shows recorded spend through the displayed local date. It includes OpenRouter charges and direct OpenAI estimates, with separate labels for each. Replies without a price and older entries without dates are excluded. A missing price can make the remaining amount look too high.
+
+The reminder does not predict the next request, block sending or enforce a provider spending limit. Review again for a fresh snapshot after another window finishes a request or the local month changes. You can also use `w11term-cli analysis-usage --budget` to check the saved target or `--budget 25.00` to try a different amount once.
+
 ## OpenAI estimates
 
 The [local rate table](../src/openrouter/cost.rs) uses [standard text prices](https://developers.openai.com/api/docs/pricing.md) and individual model pages such as [GPT-5 mini](https://developers.openai.com/api/docs/models/gpt-5-mini). A missing or null service tier assumes standard rates. Any explicit tier other than `default`, an unlisted model or snapshot, missing input or output counts, or inconsistent cache counts leaves the price unknown.

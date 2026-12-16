@@ -135,7 +135,7 @@ impl Setting {
         STORE.update(path, |rows| {
             ensure!(
                 rows.first().copied().unwrap_or_default() == self,
-                "Monthly reminder changed. Refresh usage and try again."
+                "Monthly reminder changed in another window. Choose Cancel edit, then Refresh usage and try again."
             );
             rows.clear();
             rows.push(updated);
@@ -148,7 +148,7 @@ impl Setting {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::openrouter::ledger::{self, Period, Provider};
+    use crate::openrouter::ledger::{self, Provider};
     use std::fs;
 
     #[test]
@@ -215,10 +215,7 @@ mod tests {
         assert!(fs::read(&path)?.starts_with(STORE.magic));
         assert!(off.save_at(&path, Some(Target(1))).is_err());
         let ledger = ledger::record_at(&usage, Provider::WebUI, None)?;
-        assert_eq!(
-            ledger.report(Period::ThisMonth).totals.unpriced_replies(),
-            1
-        );
+        assert_eq!(ledger.totals().unpriced_replies(), 1);
         ledger.clear_at(&usage)?;
         assert_eq!(Setting::load_at(&path)?, enabled);
         let disabled = enabled.save_at(&path, None)?;

@@ -11,6 +11,41 @@ $env:W11TERM_DATA_DIR = Join-Path $env:LOCALAPPDATA 'w11term'
 $null = [IO.Directory]::CreateDirectory($env:W11TERM_DATA_DIR)
 $launch = @('--profiles', ('"' + $profiles + '"'), '--demo', '--cols', '130', '--rows', '36')
 $command = 'Draft a Bash command with OpenRouter'
+$budgetStart = [DateTime]::Today
+
+function Test-BudgetMonth {
+    $today = [DateTime]::Today
+    $today.Month -eq $budgetStart.Month -and $today.Year -eq $budgetStart.Year
+}
+
+function Wait-BudgetStatus([switch]$Reached) {
+    $null = Wait-Until 'monthly reminder reflecting completed charges' {
+        $labels = Get-NativeTextLabels
+        # A local month boundary may split our two paid replies.
+        if ($Reached -and !(Test-BudgetMonth)) { return $labels -like 'Monthly budget *$0.02*' }
+        if ($Reached) { return $labels -like 'Monthly budget reached*$0.02*' }
+        $labels -like 'Monthly budget remaining*$0.02*'
+    }
+}
+
+function Assert-CliBudget([switch]$Enabled, [switch]$Reached) {
+    $json = (& $Cli analysis-usage --budget) -join [Environment]::NewLine
+    if ($LASTEXITCODE -ne 0) { throw 'Offline analysis-usage --budget failed' }
+    $response = $json | ConvertFrom-Json
+    if ($response.ok -ne $true -or $response.result.PSObject.Properties.Name -cnotcontains 'budget') {
+        throw 'Expected a monthly budget field in the usage report'
+    }
+    $budget = $response.result.budget
+    if (!$Enabled) {
+        if ($null -ne $budget) { throw 'Expected a null budget when reminders are off' }
+        return
+    }
+    if ($budget.target_usd -isnot [string] -or $budget.target_usd -cne '0.020000000' -or
+        $budget.reached -isnot [bool] -or
+        ((Test-BudgetMonth) -and $budget.reached -ne $Reached.IsPresent)) {
+        throw 'Offline monthly budget disagrees with the fixture charges'
+    }
+}
 
 function Assert-DeviceUsage([int]$Replies) {
     Click 'Usage on this device'
@@ -131,6 +166,14 @@ try {
     Set-MaskedKey
     Click 'Save OpenRouter key'
     $null = Wait-Until 'fixture key saved' { Find-Element 'OpenRouter API key saved' }
+    Assert-CliBudget
+    Click 'Usage on this device'
+    Click 'Set monthly reminder'
+    Set-Field 'Monthly budget in USD' '0.02'
+    Click 'Save reminder'
+    Wait-BudgetStatus
+    Assert-CliBudget -Enabled
+    Click 'Hide usage'
     Set-Field 'OpenRouter model ID' 'fixture/model'
     Set-Field 'OpenRouter request preview' 'show the uptime'
     Click 'Review OpenRouter request'
@@ -174,6 +217,9 @@ try {
     foreach ($index in 2..13) {
         Set-Field 'Ask a follow-up' "check $index"
         Click 'Review follow-up'
+        # The cancelled stream and repeated usage frames must not trip the reminder.
+        if ($index -eq 2) { Wait-BudgetStatus }
+        if ($index -eq 3) { Wait-BudgetStatus -Reached }
         Click 'Send reviewed request'
         $null = Wait-Until "reply $index received" { Find-Element "answer $index" }
         if ($index -eq 2) {
@@ -182,6 +228,8 @@ try {
             }
             Click 'Model settings'
             Assert-DeviceUsage 2
+            Wait-BudgetStatus -Reached
+            Assert-CliBudget -Enabled -Reached
             Assert-CliUsage -Replies 2 -Tokens 100 -CostNanos 22345000
             Click 'Hide model settings'
         } elseif ($index -eq 3) {
@@ -221,6 +269,13 @@ try {
     Set-Field 'Search commands' $command
     Invoke-PaletteResult $command
     Assert-DeviceUsage 14
+    Wait-BudgetStatus -Reached
+    Click 'Edit monthly reminder'
+    Click 'Turn off reminder'
+    $null = Wait-Until 'monthly reminder cleared' {
+        (Find-Element 'Set monthly reminder' $button) -and !((Get-NativeTextLabels) -like 'Monthly budget *$0.02*')
+    }
+    Assert-CliBudget
     Wait-UsagePeriod 'Since reset'
     Select-NativeComboItem 'Usage period' 'Last 7 days' -Close
     Wait-UsagePeriod 'Last 7 days'

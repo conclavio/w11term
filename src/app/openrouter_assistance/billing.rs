@@ -1,11 +1,18 @@
 //! On-demand, device-local usage totals. Re-rendering a reply never writes data.
 use super::*;
 use chrono::NaiveDate;
+use openrouter::ledger::budget::{Setting, Target};
 use openrouter::ledger::{self, Ledger, Period, Provider, Totals};
 
 mod daily;
+mod reminder;
+pub use reminder::Notice;
 
 fn usd(nanos: u64) -> String {
+    usd_total(nanos.into())
+}
+
+fn usd_total(nanos: u128) -> String {
     let digits = format!("{:09}", nanos % 1_000_000_000);
     let end = digits.trim_end_matches('0').len().max(2);
     format!("${}.{}", nanos / 1_000_000_000, &digits[..end])
@@ -83,6 +90,8 @@ fn caption(label: &str, totals: Totals) -> String {
 #[derive(Default)]
 pub(super) struct Panel {
     snapshot: Option<Arc<Ledger>>,
+    setting: Option<Setting>,
+    draft: Option<String>,
     period: Period,
     expanded: bool,
     day: Option<NaiveDate>,
@@ -92,8 +101,13 @@ pub(super) struct Panel {
 
 pub struct Action(Arc<()>, Edit);
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Edit {
+    Start,
+    Amount(String),
+    Dismiss,
+    Save(Option<Target>),
+    Disable,
     Load,
     Close,
     Period(Option<usize>),
@@ -107,11 +121,14 @@ enum Edit {
 enum Request {
     Load,
     Clear(Arc<Ledger>),
+    Save(Setting, Option<Target>),
 }
 
 impl Panel {
-    pub(super) fn loaded(&mut self, ledger: Ledger) {
+    pub(super) fn loaded(&mut self, ledger: Ledger, setting: Option<Setting>) {
         self.snapshot = Some(Arc::new(ledger));
+        self.setting = setting;
+        self.draft = None;
         self.confirm = false;
         self.ticket = Arc::new(());
     }
@@ -130,6 +147,30 @@ impl Panel {
         }
         let mut request = None;
         match edit {
+            Edit::Amount(text) if self.draft.is_some() => {
+                self.draft = Some(text);
+                // TextChanged may queue multiple keystrokes from one editor.
+                return None;
+            }
+            Edit::Dismiss if self.draft.is_some() => self.draft = None,
+            Edit::Disable if self.draft.is_some() && self.setting?.target().is_some() => {
+                request = Some(Request::Save(self.setting?, None));
+            }
+            Edit::Save(Some(target))
+                if self.draft.as_ref()?.parse().ok() == Some(target)
+                    && self.setting?.target() != Some(target) =>
+            {
+                request = Some(Request::Save(self.setting?, Some(target)));
+            }
+            _ if self.draft.is_some() => return None,
+            Edit::Start if !self.confirm && self.snapshot.is_some() => {
+                self.draft = Some(
+                    self.setting?
+                        .target()
+                        .map(Target::dollars)
+                        .unwrap_or_default(),
+                );
+            }
             Edit::Load if !self.confirm => request = Some(Request::Load),
             Edit::Close if !self.confirm => *self = Self::default(),
             Edit::Period(Some(index)) if !self.confirm && self.snapshot.is_some() => {
@@ -173,12 +214,16 @@ impl Panel {
         idle: bool,
         fields: &mut Vec<KeyedView>,
     ) {
+        let available = idle && self.draft.is_none();
         let button = |label: &'static str, edit: Edit| {
             let ticket = self.ticket.clone();
             Button::new()
-                .is_enabled(idle)
+                .is_enabled(available)
                 .on_click(ctx.callback(move |_| {
-                    message(super::Action::Billing(id, Action(ticket.clone(), edit)))
+                    message(super::Action::Billing(
+                        id,
+                        Action(ticket.clone(), edit.clone()),
+                    ))
                 }))
                 .content(label)
         };
@@ -211,7 +256,7 @@ impl Panel {
                         .automation_name(label)
                         .items_source(Period::ALL.map(|p| p.label()))
                         .selected_index(Period::ALL.iter().position(|&p| p == self.period))
-                        .is_enabled(idle && !self.confirm)
+                        .is_enabled(available && !self.confirm)
                         .on_selection_changed(ctx.callback(move |index: Option<usize>| {
                             message(super::Action::Billing(
                                 id,
@@ -226,6 +271,7 @@ impl Panel {
                 )),
         ));
         fields.push(line("usage-local", caption("All providers", report.totals)));
+        self.reminder_fields(current, id, ctx, idle, fields);
         for provider in Provider::ALL {
             let used = report.provider(provider);
             if used.replies > 0 {
@@ -238,7 +284,7 @@ impl Panel {
         if report.daily.len() > 1 && report.totals.replies > 0 {
             fields.push(KeyedView::new(
                 "usage-daily",
-                self.chart(&report, id, ctx, idle),
+                self.chart(&report, id, ctx, available),
             ));
         }
         if report.undated_replies > 0 {
@@ -255,7 +301,7 @@ impl Panel {
         }
         fields.push(line("usage-scope", "Completed replies for this Windows user. OpenRouter reports charges. OpenAI estimates use standard text rates. Missing usage, interrupted requests and other clients can make totals differ from your bill."));
         if self.confirm {
-            fields.push(line("confirm-reset", "Clear usage for all providers and all periods on this device? Saved replies keep their cost details."));
+            fields.push(line("confirm-reset", "Clear usage for all providers and all periods on this device? This restarts monthly tracking. Your reminder and saved replies stay intact."));
         }
         fields.push(KeyedView::new(
             "billing",
@@ -296,13 +342,20 @@ impl PageState {
             Some(Request::Clear(snapshot)) => {
                 let (ticket, _) = self.begin("Clearing local usage…", false);
                 run(ctx, id, ticket, move |_| {
-                    Ok(Outcome::Usage(snapshot.clear()?))
+                    Ok(Outcome::Usage(snapshot.clear()?, Setting::load().ok()))
                 });
             }
             Some(Request::Load) => {
                 let (ticket, _) = self.begin("Reading local usage…", false);
                 run(ctx, id, ticket, move |_| {
-                    Ok(Outcome::Usage(ledger::load()?))
+                    Ok(Outcome::Usage(ledger::load()?, Setting::load().ok()))
+                });
+            }
+            Some(Request::Save(previous, target)) => {
+                let (ticket, _) = self.begin("Updating monthly reminder…", false);
+                run(ctx, id, ticket, move |_| {
+                    let ledger = ledger::load()?;
+                    Ok(Outcome::Usage(ledger, Some(previous.save(target)?)))
                 });
             }
             None => {}
@@ -317,7 +370,7 @@ mod tests {
     #[test]
     fn usage_period_changes_locally_and_survives_refresh() {
         let mut panel = Panel::default();
-        panel.loaded(Ledger::default());
+        panel.loaded(Ledger::default(), Some(Setting::default()));
         let first = panel.ticket.clone();
         let today = Period::ALL.iter().position(|&p| p == Period::Today);
         assert!(
@@ -334,7 +387,7 @@ mod tests {
             panel.apply(Action(pending.clone(), Edit::Load)),
             Some(Request::Load)
         ));
-        panel.loaded(Ledger::default());
+        panel.loaded(Ledger::default(), Some(Setting::default()));
         assert!(panel.apply(Action(pending, Edit::Close)).is_none());
         assert!(panel.snapshot.is_some());
         assert_eq!(panel.period, Period::Today);
@@ -350,7 +403,7 @@ mod tests {
     #[test]
     fn reset_confirmation_locks_period_and_retires_queued_actions_on_cancel() {
         let mut panel = Panel::default();
-        panel.loaded(Ledger::default());
+        panel.loaded(Ledger::default(), Some(Setting::default()));
         panel.confirm = true;
         let prior = panel.ticket.clone();
         let filtered = Period::ALL.iter().position(|&p| p != Period::SinceReset);

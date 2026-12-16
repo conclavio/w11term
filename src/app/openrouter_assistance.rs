@@ -170,6 +170,7 @@ pub enum Action {
     Startup(TabId, startup::Edit),
     Scratchpad(TabId, scratchpad::Edit),
     Billing(TabId, billing::Action),
+    Budget(TabId, billing::Notice),
     InputLimit(TabId, u64, Option<usize>),
     ShowTerminalOutput(TabId, u64),
     TerminalOutput(TabId, Arc<()>, terminal_output::Edit),
@@ -198,7 +199,10 @@ pub enum Action {
 }
 
 pub enum Outcome {
-    Usage(openrouter::ledger::Ledger),
+    Usage(
+        openrouter::ledger::Ledger,
+        Option<openrouter::ledger::budget::Setting>,
+    ),
     Unrecorded(Reply),
     Check(scratchpad::Completed),
     Group(Vec<Result<scratchpad::Completed, String>>),
@@ -538,6 +542,7 @@ impl Turn {
 #[derive(Default)]
 pub(super) struct PageState {
     billing: billing::Panel,
+    reminder: Option<billing::Notice>,
     input_limit: openrouter::InputLimit,
     scratchpad: scratchpad::State,
     find: Option<Box<find::Panel>>,
@@ -1381,8 +1386,10 @@ impl TerminalApp {
             self.resize_command_preview(id);
             return;
         }
-        if !matches!(action, Action::Ready(..) | Action::Preview(..))
-            && matches!(self.tabs.active().map(|tab| &tab.page), Some(Page::OpenRouter(page))
+        if !matches!(
+            action,
+            Action::Ready(..) | Action::Preview(..) | Action::Budget(..)
+        ) && matches!(self.tabs.active().map(|tab| &tab.page), Some(Page::OpenRouter(page))
                 if page.scratchpad.busy())
         {
             return;
@@ -1398,7 +1405,7 @@ impl TerminalApp {
             }
             return;
         }
-        if !matches!(action, Action::Ready(..) | Action::Preview(..))
+        if !matches!(action, Action::Ready(..) | Action::Preview(..) | Action::Budget(..))
             && self.tabs.active().is_some_and(|tab| {
                 matches!(&tab.page, Page::OpenRouter(page)
                     if page.find.is_some() || (page.link_picker.is_some() && !matches!(action, Action::Link(..))))
@@ -1720,6 +1727,7 @@ impl TerminalApp {
                 return;
             }
             Action::Ready(id, ..)
+            | Action::Budget(id, ..)
             | Action::Preview(id, ..)
             | Action::Context(id, _)
             | Action::Billing(id, _)
@@ -1795,6 +1803,7 @@ impl TerminalApp {
             return;
         };
         match action {
+            Action::Budget(_, notice) => page.accept_reminder(notice),
             Action::Preview(_, ticket, text) => {
                 if let Some(pending) = &mut page.pending
                     && Arc::ptr_eq(&ticket, &pending.ticket)
@@ -1875,10 +1884,13 @@ impl TerminalApp {
                     && page.web.is_none()
                     && matches!(page.library, library::Panel::Closed) =>
             {
+                let review_requested = matches!(action, opinion::Action::Review(_));
                 if page.opinion_action(action)
                     && let Some(review) = &page.review
                 {
                     page.apply(id, Action::Send(id, review.ticket()), ctx);
+                } else if review_requested {
+                    page.check_reminder(id, ctx);
                 }
             }
             _ if page.opinion.is_some()
@@ -2275,7 +2287,7 @@ impl PageState {
         }
         let unrecorded = matches!(result, Ok(Outcome::Unrecorded(_)));
         match result {
-            Ok(Outcome::Usage(ledger)) => self.billing.loaded(ledger),
+            Ok(Outcome::Usage(ledger, setting)) => self.usage_loaded(ledger, setting),
             Ok(Outcome::Check(done)) => self.scratchpad.finish(done),
             Ok(Outcome::Group(checks)) => self.scratchpad.finish_group(checks),
             Err(error) if self.scratchpad.busy() => self.scratchpad.fail(error),
@@ -2568,6 +2580,7 @@ impl PageState {
                     Ok(review) => {
                         self.addresses = redaction::Notice::scan(&review, false);
                         self.review = Some(review);
+                        self.check_reminder(id, ctx);
                     }
                     Err(error) => self.status = Some(format!("{error:#}")),
                 }
@@ -3424,6 +3437,9 @@ impl PageState {
                 ));
             }
             fields.extend(self.addresses.view(id, ctx, review, idle));
+            if let Some(notice) = self.reminder_text(review) {
+                fields.push(line("review-budget", notice));
+            }
             let send_label = if review.web_server().is_some_and(|s| !s.is_openai()) {
                 "Send to Open WebUI"
             } else {
