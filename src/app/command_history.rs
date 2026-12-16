@@ -8,7 +8,7 @@ use w11term::terminal::Snapshot;
 use wezterm_term::CompletedCommand;
 
 mod assistance;
-pub(super) use assistance::Excerpt;
+pub(super) use assistance::{Excerpt, comparison as comparison_excerpt};
 mod browser;
 mod compare;
 mod matching_lines;

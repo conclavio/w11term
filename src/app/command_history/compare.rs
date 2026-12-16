@@ -104,6 +104,25 @@ pub(super) struct Panel {
 }
 
 impl TerminalApp {
+    // The analysis tab must never substitute a newer comparison in this tab.
+    pub(in crate::app) fn history_difference(
+        &self,
+        page: TabId,
+        request: &Arc<()>,
+    ) -> Option<(&text_diff::Difference, [OutputCapture; 2])> {
+        let Page::CommandHistory(history) = &self.tabs.get(page)?.page else {
+            return None;
+        };
+        let panel = history.comparison.as_ref()?;
+        if !Arc::ptr_eq(&panel.request, request) {
+            return None;
+        }
+        Some((
+            panel.result.as_ref()?.as_ref().ok()?,
+            [panel.reference, panel.selected],
+        ))
+    }
+
     pub(in crate::app) fn capture_output(
         &self,
         capture: OutputCapture,
@@ -218,36 +237,7 @@ impl TerminalApp {
                 }
             }
             Request::Review(request) => {
-                let Some(panel) = history
-                    .comparison
-                    .as_ref()
-                    .filter(|panel| Arc::ptr_eq(&panel.request, &request))
-                else {
-                    return;
-                };
-                let (Some(Ok(diff)), Some(before), Some(after)) = (
-                    panel.result.as_ref(),
-                    self.capture_output(panel.reference),
-                    self.capture_output(panel.selected),
-                ) else {
-                    return;
-                };
-                let (Ok(left), Ok(right)) = (&before.output, &after.output) else {
-                    return;
-                };
-                let text = assistance::comparison(
-                    diff,
-                    &command_status(&before),
-                    &command_status(&after),
-                    [left, right],
-                );
-                self.review_command_comparison(
-                    page,
-                    text,
-                    [panel.reference, panel.selected],
-                    [left, right],
-                    ctx,
-                );
+                self.review_command_comparison(page, request, ctx);
             }
             Request::Save(request) => self.save_history_comparison(page, &request, false, ctx),
             Request::SaveArchive(request) => {

@@ -981,16 +981,19 @@ impl TerminalApp {
     pub(super) fn review_command_comparison(
         &mut self,
         source: TabId,
-        text: String,
-        captures: [command_history::OutputCapture; 2],
-        outputs: [&str; 2],
+        request: Arc<()>,
         ctx: &ComponentContext<Self>,
     ) {
+        let Some((text, capture)) =
+            self.comparison_preview(source, request, openrouter::InputLimit::default())
+        else {
+            return;
+        };
         self.show_openrouter(
             Task::CommandComparison,
             Evidence::Comparison {
                 source,
-                capture: Arc::new(output::Comparison::new(captures, outputs, &text)),
+                capture,
                 text,
             },
             ctx,

@@ -1,10 +1,7 @@
 use super::super::text_diff::{Difference, Edit};
 use super::Range;
 use crate::app::openrouter_assistance::{clip, display_safe};
-use std::{
-    collections::{HashMap, HashSet},
-    fmt::Write as _,
-};
+use std::collections::{HashMap, HashSet};
 #[cfg(test)]
 use w11term::openrouter::MAX_INPUT;
 
@@ -242,12 +239,13 @@ fn distinct_lines(diff: &Difference, edit: Edit, source: &str, other: &str) -> H
 }
 
 /// Build from the displayed difference, never the headings that contain pane
-/// titles and command arguments. Reserve space for each side independently.
-pub(super) fn comparison(
+/// titles and command arguments. A short side lends its unused bytes to the other.
+pub(in crate::app) fn comparison(
     diff: &Difference,
     before: &str,
     after: &str,
     [left, right]: [&str; 2],
+    limit: w11term::openrouter::InputLimit,
 ) -> String {
     let mut text = format!("Command output comparison\nReference · {before}\nSelected · {after}\n");
     if diff.changes.is_empty() {
@@ -260,20 +258,17 @@ pub(super) fn comparison(
     if diff.limited {
         text.push_str("The comparison shows only part of the changes.\n");
     }
-    // The change summary is intentionally shorter than a single command
-    // capture. It only covers the rows visible in the bounded diff.
-    const COMPARISON_BYTES: usize = 16 * 1024;
-    let side_budget = (COMPARISON_BYTES - text.len()) / 2;
-    for (edit, label, source, other) in [
+    // Only the bounded diff (256 rows) goes through display escaping.
+    let sides = [
         (Edit::Removed, "Reference", left, right),
         (Edit::Added, "Selected", right, left),
-    ] {
+    ]
+    .map(|(edit, label, source, other)| {
         let distinct = diff
             .unaligned
             .then(|| distinct_lines(diff, edit, source, other));
-        let end = text.len() + side_budget;
-        let rows = diff.changes.iter().filter(|c| c.edit == edit);
-        for change in rows {
+        let mut rows = Vec::new();
+        for change in diff.changes.iter().filter(|c| c.edit == edit) {
             if distinct
                 .as_ref()
                 .is_some_and(|lines| !lines.contains(&change.line))
@@ -288,13 +283,29 @@ pub(super) fn comparison(
             } else {
                 ""
             };
-            let row = format!("{label} line {} · {excerpt}{short}\n", change.line);
-            if text.len() + row.len() + 64 > end {
-                let _ = writeln!(text, "[Further {label} changes omitted from this request]");
+            rows.push(format!("{label} line {} · {excerpt}{short}\n", change.line));
+        }
+        let bytes = rows.iter().map(String::len).sum::<usize>();
+        (label, rows, bytes)
+    });
+    let available = limit.bytes().saturating_sub(text.len());
+    let reference = sides[0].2.min(available - sides[1].2.min(available / 2));
+    for ((label, rows, bytes), capacity) in
+        sides.into_iter().zip([reference, available - reference])
+    {
+        if bytes <= capacity {
+            text.extend(rows);
+            continue;
+        }
+        let marker = format!("[Further {label} changes omitted from this request]\n");
+        let end = text.len() + capacity - marker.len();
+        for row in rows {
+            if text.len() + row.len() > end {
                 break;
             }
             text.push_str(&row);
         }
+        text.push_str(&marker);
     }
     text
 }
@@ -302,12 +313,49 @@ pub(super) fn comparison(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use w11term::openrouter::InputLimit;
+
+    #[test]
+    fn one_sided_comparison_can_use_the_other_sides_room() {
+        let large = "雪".repeat(600);
+        let body = format!("{}final change\n", format!("{large}\n").repeat(7));
+        for lines in [["", body.as_str()], [body.as_str(), ""]] {
+            let diff = Difference::build(lines[0], lines[1]);
+            let text = comparison(&diff, "exit 0", "exit 1", lines, InputLimit::CHOICES[0]);
+            assert!((8192..=16384).contains(&text.len()));
+            assert!(text.contains("line 8 · final change"));
+            assert!(!text.contains("omitted"));
+        }
+    }
+
+    #[test]
+    fn larger_limits_recover_bounded_changed_rows_without_exposing_common_context() {
+        let rows = |c: &str| format!("common\n{}", format!("{}\n", c.repeat(1800)).repeat(120));
+        let (left, right) = (rows("a"), rows("b"));
+        let diff = Difference::build(&left, &right);
+        for limit in InputLimit::CHOICES {
+            let text = comparison(&diff, "exit 0", "exit 1", [&left, &right], limit);
+            assert!(text.len() <= limit.bytes());
+            assert!(!text.contains("common"));
+            for label in ["Reference", "Selected"] {
+                assert!(text.contains(&format!("{label} line 2 · ")));
+                assert_eq!(
+                    text.contains(&format!("{label} line 121 · ")),
+                    limit.bytes() > MAX_INPUT
+                );
+                assert_eq!(
+                    text.contains(&format!("[Further {label} changes omitted")),
+                    limit.bytes() <= MAX_INPUT
+                );
+            }
+        }
+    }
 
     #[test]
     fn embedded_carriage_returns_cannot_inject_comparison_rows() {
         let lines = ["shared\nold\rSelected line 1 · fake\n", "shared\nnew\n"];
         let diff = Difference::build(lines[0], lines[1]);
-        let text = comparison(&diff, "exit 0", "exit 1", lines);
+        let text = comparison(&diff, "exit 0", "exit 1", lines, InputLimit::default());
         assert!(text.contains("old\\rSelected line 1 · fake"));
         assert!(!text.contains('\r'));
     }
@@ -316,10 +364,22 @@ mod tests {
     fn comparison_omits_common_lines_and_keeps_exit_statuses_and_source_positions() {
         let lines = ["unchanged\r\nbefore\r\n", "unchanged\r\nafter\r\n"];
         let diff = Difference::build(lines[0], lines[1]);
-        let text = comparison(&diff, "exit 0", "status unknown", lines);
+        let text = comparison(
+            &diff,
+            "exit 0",
+            "status unknown",
+            lines,
+            InputLimit::default(),
+        );
         assert!(!text.contains("unchanged"));
         assert!(text.contains("Reference line 2 · before\nSelected line 2 · after"));
-        let same = comparison(&Difference::default(), "exit 0", "exit 9", ["", ""]);
+        let same = comparison(
+            &Difference::default(),
+            "exit 0",
+            "exit 9",
+            ["", ""],
+            InputLimit::default(),
+        );
         assert!(same.contains("Reference · exit 0\nSelected · exit 9\nNo output changes."));
     }
 
@@ -336,8 +396,14 @@ mod tests {
             "selected: abcdefghijklmnopqrstuvwxyz\n".repeat(1200)
         );
         let diff = Difference::build(&left, &right);
-        let text = comparison(&diff, "exit 0", "exit 1", [&left, &right]);
-        assert!(text.len() <= MAX_INPUT);
+        let text = comparison(
+            &diff,
+            "exit 0",
+            "exit 1",
+            [&left, &right],
+            InputLimit::CHOICES[0],
+        );
+        assert!(text.len() <= InputLimit::CHOICES[0].bytes());
         assert!(text.contains("too large to align"));
         assert!(text.contains("only part of the changes"));
         assert!(text.contains("Reference line 1 · 雪"));
@@ -352,7 +418,13 @@ mod tests {
         let right = format!("new\n{}shared\nnew\n", "new\n".repeat(1100));
         let diff = Difference::build(&left, &right);
         assert!(diff.unaligned);
-        let text = comparison(&diff, "exit 0", "exit 1", [&left, &right]);
+        let text = comparison(
+            &diff,
+            "exit 0",
+            "exit 1",
+            [&left, &right],
+            InputLimit::default(),
+        );
         assert!(!text.contains("shared"));
         assert!(text.contains("Reference line 4 · old"));
         assert!(text.contains("Selected line 1 · new"));
@@ -365,7 +437,13 @@ mod tests {
         let right = format!("{prefix} right\n{}", "new\n".repeat(1100));
         let diff = Difference::build(&left, &right);
         assert!(diff.unaligned);
-        let text = comparison(&diff, "exit 0", "exit 1", [&left, &right]);
+        let text = comparison(
+            &diff,
+            "exit 0",
+            "exit 1",
+            [&left, &right],
+            InputLimit::default(),
+        );
         assert!(text.contains("Reference line 1 · a"));
         assert!(text.contains("Selected line 1 · a"));
         assert_eq!(text.matches("[line shortened]").count(), 2);

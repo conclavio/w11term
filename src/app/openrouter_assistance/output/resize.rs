@@ -6,6 +6,10 @@ impl TerminalApp {
         let Some(page) = self.openrouter_page(id) else {
             return;
         };
+        if page.comparison.is_some() && page.turns.is_empty() {
+            self.resize_comparison_preview(id);
+            return;
+        }
         let Some((pane, generation)) = page.terminal() else {
             return;
         };

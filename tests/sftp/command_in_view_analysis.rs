@@ -1,6 +1,60 @@
 use super::*;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "resizes both sides of an OSC 133 comparison before reviewing only the redacted changes"]
+async fn native_command_comparison_rebuilds_only_untouched_changes() {
+    let (Source::Ssh(ssh), remote, _, server) = fixture_connections(false, 1).await else {
+        unreachable!()
+    };
+    let root = remote.path();
+    let mut history = String::new();
+    for (command, metric, code) in [("baseline", "before", 0), ("retry", "after", 17)] {
+        history.push_str(&format!(
+            "\x1b]133;C;cmdline_url={command}%20--private\x07shared data\r\n"
+        ));
+        for row in 1..=100 {
+            history.push_str(&format!("{metric}-{row} {}\r\n", "z".repeat(82)));
+        }
+        history.push_str(&format!("{metric}-end\x1b]133;D;{code}\x07\r\n"));
+    }
+    history.push_str("comparison-ready\r\n");
+    fs::write(root.join("copy-history.vt"), history).unwrap();
+    let input = root.join("keyboard-input.bin");
+    fs::write(&input, []).unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let dir = state.path();
+    fs::write(
+        dir.join("profiles.json"),
+        json!({"profiles":{"palette-ssh":ssh}}).to_string(),
+    )
+    .unwrap();
+    drive_approved_reviews(
+        dir,
+        "command-comparison-budget-ui.ps1",
+        ["Final comparison [reference:102] [selected:102] [selected:1]"],
+        |_, request| {
+            let messages = request["messages"].as_array().unwrap();
+            let text = messages[1]["content"].as_str().unwrap();
+            assert!(text.len() > 16 * 1024);
+            assert!(text.contains("Reference line 102 · before-end"));
+            assert!(text.contains("Selected line 102 · [redacted]"));
+            assert_eq!(messages[2]["content"], "What changed?");
+            for hidden in [
+                "--private",
+                "shared data",
+                "after-end",
+                "comparison-ready",
+                "changes omitted",
+            ] {
+                assert!(!request.to_string().contains(hidden), "{hidden}");
+            }
+        },
+    );
+    assert!(fs::read(input).unwrap().is_empty());
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "isolates the viewport, older command and latest output using a loopback SSH pane and model"]
 async fn native_scrollback_command_analysis_uses_only_the_chosen_capture() {
     let (Source::Ssh(ssh), remote, _, server) = fixture_connections(false, 1).await else {
