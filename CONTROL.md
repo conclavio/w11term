@@ -5099,7 +5099,9 @@ For another round of measurements, check two or three results and choose **Revie
 
 You can edit the captured output and keep the repeat action. Removing or changing the command in the result permanently removes that action, even if you paste the text back. Use **New SSH scratchpad check** to start a fresh review instead.
 
-To compare two runs, check just those two results and choose **Compare**. For example, run `df -h` before and after freeing disk space. The preview compares your edited copies in scratchpad order. A minus sign marks a line from the earlier result, a plus sign marks a line from the later one, and each line number refers to that result. Editing or changing the selection closes the comparison. Choose **Attach differences** to add exactly the displayed comparison to your follow-up. Review the attachment and question before sending.
+To compare two runs, check just those two results and choose **Compare**. For example, run `df -h` before and after freeing disk space. The preview starts in scratchpad order. A minus sign marks the first result and a plus sign marks the second. Each line number refers to its edited result.
+
+If you collected the current reading first and imported a baseline later, choose **Swap sides** to put the baseline first. With multiple pairs, swapping reverses each pair and keeps your checkboxes and edits. The scratchpad stays in its original order. Editing a result or changing the source selection closes the comparison. Choose **Attach differences** to add the displayed comparison to your follow-up. Review the attachment and question before sending.
 
 After repeating a group, select both readings of each check and choose **Compare 2 pairs** or **Compare 3 pairs**. Each original command must occur exactly twice in the selection. The order of the second group can differ. Editing output keeps the pair available. Changing or removing a command from a result disables automatic matching for that result, even if you later paste the command back. You can still compare any two results explicitly.
 

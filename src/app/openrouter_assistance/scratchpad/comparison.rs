@@ -78,13 +78,16 @@ fn normalized(text: &str) -> Result<String, &'static str> {
 
 impl Preview {
     pub(super) fn build(pairs: Vec<Pair<'_>>) -> Self {
+        Self::from_pairs(pairs.into_iter().map(|pair| (pair, true)))
+    }
+
+    fn from_pairs<'a>(pairs: impl Iterator<Item = (Pair<'a>, bool)>) -> Self {
         let mut preview = Self {
             sections: pairs
-                .into_iter()
-                .map(|pair| Section {
+                .map(|(pair, selected)| Section {
                     numbers: pair.map(|(i, _)| i + 1),
                     tickets: pair.map(|(_, entry)| entry.ticket.clone()),
-                    selected: true,
+                    selected,
                     difference: Self::changes(pair),
                 })
                 .collect(),
@@ -93,6 +96,21 @@ impl Preview {
         };
         preview.refresh();
         preview
+    }
+
+    pub(super) fn swapped(&self, results: &results::Results) -> Option<Self> {
+        // A baseline imported later can come after the current reading.
+        // Recompute from the edits, never by flipping signs in a limited diff.
+        let mut pairs = Vec::with_capacity(self.sections.len());
+        for section in &self.sections {
+            let side = |slot: usize| {
+                let index = section.numbers[slot] - 1;
+                let entry = results.entries.get(index)?;
+                Arc::ptr_eq(&section.tickets[slot], &entry.ticket).then_some((index, entry))
+            };
+            pairs.push(([side(1)?, side(0)?], section.selected));
+        }
+        Some(Self::from_pairs(pairs.into_iter()))
     }
 
     // Toggling a section must not recompute a large diff or touch the source
@@ -203,6 +221,7 @@ impl Preview {
         idle: bool,
     ) -> View {
         let attach = page.scratchpad.revision.clone();
+        let swap = attach.clone();
         let close = attach.clone();
         let fits = self.fits(page.input_limit.bytes());
         let hint = if self.text.is_empty() {
@@ -226,7 +245,12 @@ impl Preview {
         };
         StackPanel::new().spacing(6.0).children((
             Grid::new()
-                .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
+                .columns([
+                    GridLength::STAR,
+                    GridLength::Auto,
+                    GridLength::Auto,
+                    GridLength::Auto,
+                ])
                 .column_spacing(6.0)
                 .children((
                     TextBlock::new()
@@ -246,8 +270,18 @@ impl Preview {
                     } else {
                         View::empty()
                     },
-                    title_tools::button("Close scratchpad comparison")
+                    title_tools::button("Swap scratchpad comparison sides")
                         .grid_column(2)
+                        .is_enabled(idle && page.can_attach_scratchpad())
+                        .on_click(ctx.callback(move |_| event(id, Edit::SwapSides(swap.clone()))))
+                        .content(FontIcon::new().glyph("\u{e8ab}"))
+                        .tooltip_with(title_tools::below(if self.sections.len() > 1 {
+                            "Swap sides for all pairs"
+                        } else {
+                            "Swap sides"
+                        })),
+                    title_tools::button("Close scratchpad comparison")
+                        .grid_column(3)
                         .is_enabled(idle)
                         .on_click(
                             ctx.callback(move |_| event(id, Edit::CloseComparison(close.clone()))),
@@ -268,7 +302,7 @@ impl Preview {
                             .on_is_checked_changed(ctx.callback(move |checked| {
                                 event(id, Edit::SelectPair(revision.clone(), index, checked))
                             }))
-                            .content(format!("{a} ↔ {b}")),
+                            .content(format!("{a} → {b}")),
                     )
                 });
                 StackPanel::new()

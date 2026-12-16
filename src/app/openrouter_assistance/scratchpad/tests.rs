@@ -1051,6 +1051,49 @@ fn compare_selected_stages_only_the_current_edited_changes_and_never_a_stale_pre
 }
 
 #[test]
+fn swapping_a_comparison_keeps_pair_choices_and_retires_the_previous_preview() {
+    let mut page = page();
+    let current = capture_command(&mut page, SOURCE, "df", "private");
+    capture_command(&mut page, SOURCE, "free", "omit current");
+    capture_command(&mut page, SOURCE, "free", "omit baseline");
+    capture_command(&mut page, SOURCE, "df", "baseline");
+    page.edit_scratchpad(Edit::Expand(current.clone()));
+    let edited = page.scratchpad.results.entries[0]
+        .text
+        .replace("private", "current");
+    type_text(&mut page, &current, &edited);
+    page.edit_scratchpad(Edit::Compare(page.scratchpad.revision.clone()));
+    let all = page.scratchpad.revision.clone();
+    page.edit_scratchpad(Edit::SelectPair(all.clone(), 1, false));
+    let initial = page.scratchpad.revision.clone();
+    page.edit_scratchpad(Edit::SwapSides(all));
+    page.edit_scratchpad(Edit::SwapSides(initial.clone()));
+    // A stale toggle, attachment or second swap must not alter the new preview.
+    page.edit_scratchpad(Edit::SelectPair(initial.clone(), 1, true));
+    page.edit_scratchpad(Edit::AttachChanges(initial.clone()));
+    page.edit_scratchpad(Edit::SwapSides(initial));
+    assert!(page.attachment.is_none());
+    assert_eq!(page.scratchpad.results.entries[0].text, edited);
+    assert!(page.scratchpad.results.entries.iter().all(|e| e.included));
+    page.edit_scratchpad(Edit::AttachChanges(page.scratchpad.revision.clone()));
+    let diff = page.attachment.as_deref().unwrap();
+    assert!(diff.contains("- result 4 · + result 1"));
+    assert!(diff.contains("- 4: baseline"), "{diff}");
+    assert!(diff.contains("+ 4: current"), "{diff}");
+    assert!(!diff.contains("private") && !diff.contains("omit"));
+    page.scratchpad.finish_attachment(true);
+    assert_eq!(
+        page.scratchpad
+            .results
+            .entries
+            .iter()
+            .map(|e| e.included)
+            .collect::<Vec<_>>(),
+        [false, true, true, false]
+    );
+}
+
+#[test]
 fn a_late_change_survives_staging_without_the_common_prefix_or_tail() {
     let mut page = page();
     for reading in ["used=41", "used=87"] {

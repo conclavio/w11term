@@ -143,6 +143,7 @@ pub enum Edit {
     AppendResult(Arc<()>, u64, [u8; 32]),
     AppendSelected(Arc<()>, [u8; 32]),
     Compare(Arc<()>),
+    SwapSides(Arc<()>),
     SelectPair(Arc<()>, usize, bool),
     CloseComparison(Arc<()>),
     AttachChanges(Arc<()>),
@@ -777,6 +778,13 @@ impl PageState {
             Edit::Compare(version) if Arc::ptr_eq(&version, &pad.revision) && can_attach => {
                 if let Some(pairs) = pad.results.pairs() {
                     pad.comparison = Some(comparison::Preview::build(pairs));
+                    pad.revision = Arc::new(());
+                }
+                return;
+            }
+            Edit::SwapSides(version) if Arc::ptr_eq(&version, &pad.revision) && can_attach => {
+                if let Some(preview) = &pad.comparison {
+                    pad.comparison = preview.swapped(&pad.results);
                     pad.revision = Arc::new(());
                 }
                 return;

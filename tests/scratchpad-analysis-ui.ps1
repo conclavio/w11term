@@ -1270,6 +1270,15 @@ try {
             $text -notmatch 'tmpfs|Filesystem Size|private|disk-warning|uptime|needle|31G 69G' -and
             !(Find-Element 'Scratchpad results' $edit) -and !(Find-Element $send $button)) { $text }
     }
+    Click 'Swap scratchpad comparison sides'
+    $diff = Wait-Until 'a baseline imported last can be the minus side without changing the readings' {
+        $text = Read-ScratchpadPreview 'scratchpad-differences'
+        if ($text.Contains('- result 4') -and $text.Contains('+ result 2') -and
+            $text.Contains('- 5: /dev/vda1 100G 87G 13G 87% /') -and
+            $text.Contains('+ 5: /dev/vda1 100G 41G 59G 41% /') -and
+            $text -notmatch 'tmpfs|Filesystem Size|private|disk-warning|uptime|needle|31G 69G' -and
+            !(Find-Element 'Scratchpad results' $edit) -and !(Find-Element $send $button)) { $text }
+    }
     Click 'Attach differences'
     $null = Wait-Until 'only the reviewed differences are staged, preserving the follow-up' {
         ((Read-AnalysisField 'Scratchpad results') -replace '\r\n?', "`n") -ceq $diff -and
