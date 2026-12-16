@@ -47,12 +47,17 @@ impl Balance {
 
     // Catalog refresh does not revoke approval. Derive the warning from
     // the price on screen, even if the budget read finished much earlier.
-    fn describe(&self, output: Option<(u64, Option<u64>)>) -> String {
+    fn describe(&self, output: Option<(u64, Option<u64>)>, previous_usage: Option<u64>) -> String {
         let mut label = self.label.clone();
         let remaining = self.remaining;
-        if remaining > 0
-            && let Some((standard, long)) = output
-        {
+        if remaining == 0 {
+            return label;
+        }
+        if previous_usage.is_some_and(|cost| cost >= remaining) {
+            label.push_str(
+                " · At previous usage, this second opinion could use the remaining budget.",
+            );
+        } else if let Some((standard, long)) = output {
             if standard >= remaining {
                 label.push_str(
                     " · At the reply limit, output alone could use the remaining budget.",
@@ -159,7 +164,12 @@ impl PageState {
             .filter(|n| Arc::ptr_eq(&n.ticket, &review.ticket()))?
             .balance
             .as_ref()
-            .map(|balance| balance.describe(self.output_prices(review)))
+            .map(|balance| {
+                balance.describe(
+                    self.output_prices(review),
+                    self.workload_estimate(review).map(|e| e.nanos),
+                )
+            })
     }
 
     pub(in crate::app::openrouter_assistance) fn usage_loaded(
@@ -279,7 +289,7 @@ mod tests {
         let ledger = Ledger::default();
         let target: Target = "0.05".parse().unwrap();
         let remaining = target.nanos();
-        let caption = |cost| summary(target, &ledger).describe(cost);
+        let caption = |cost| summary(target, &ledger).describe(cost, None);
         let plain = caption(None);
         assert!(!plain.contains("reply limit"));
         assert_eq!(caption(Some((remaining - 1, None))), plain);
@@ -292,6 +302,27 @@ mod tests {
                 warning.contains("At the reply limit") && !warning.contains("With long context")
             );
         }
+        assert_eq!(ledger.totals(), Totals::default());
+    }
+
+    #[test]
+    fn previous_usage_warns_once_even_when_input_and_fees_tip_the_balance() {
+        let ledger = Ledger::default();
+        let balance = summary("0.05".parse().unwrap(), &ledger);
+        let output = Some((40_960_000, None));
+        assert_eq!(balance.describe(output, Some(49_999_999)), balance.label);
+        for price in [50_000_000, 52_000_000] {
+            for limit in [output, Some((60_000_000, None)), None] {
+                let text = balance.describe(limit, Some(price));
+                assert!(text.contains("At previous usage"));
+                assert_eq!(text.matches("remaining budget").count(), 1);
+            }
+        }
+        let unavailable = Balance::unavailable();
+        assert_eq!(
+            unavailable.describe(output, Some(52_000_000)),
+            unavailable.label
+        );
         assert_eq!(ledger.totals(), Totals::default());
     }
 

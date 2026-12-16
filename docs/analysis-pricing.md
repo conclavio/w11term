@@ -120,6 +120,8 @@ The reminder also divides the remaining amount evenly across the local days left
 
 For direct OpenAI and built-in OpenRouter requests with an output preview, the reminder flags when a reply at the selected token limit could use up the remaining amount on output alone. It says when this only applies at the long-context rate. Input, cache and other fees are separate. A shorter answer can cost less. The comparison leaves the recorded totals unchanged.
 
+For a second opinion, the reminder also checks the estimate at the original request’s token counts, including uncached input and any known OpenRouter request fee. With $0.05 left, a $0.052 estimate triggers a warning even when output at the reply limit costs only $0.04096. If both comparisons reach the remaining amount, the reminder shows the previous-usage warning once. Neither estimate is recorded as spending.
+
 The reminder does not predict the next request, block sending or enforce a provider spending limit. Review again for a fresh snapshot after another window finishes a request or the local month changes. You can also use `w11term-cli analysis-usage --budget` to check the saved target or `--budget 25.00` to try a different amount once.
 
 ## OpenAI estimates

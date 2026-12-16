@@ -45,6 +45,12 @@ try {
     Set-MaskedKey
     Click 'Save OpenRouter key'
     $null = Wait-Until 'saved provider key' { Find-Element 'OpenRouter API key saved' }
+    Click 'Usage on this device'
+    Click 'Set monthly reminder'
+    Set-Field 'Monthly budget in USD' '0.13'
+    Click 'Save reminder'
+    $null = Wait-Until 'budget saved for second opinion review' { Find-Element 'Edit monthly reminder' $button }
+    Click 'Hide usage'
     Set-Field 'OpenRouter model ID' 'fixture/model'
     Set-Field $preview 'unrelated-evidence'
     Click 'Review OpenRouter request'
@@ -528,6 +534,7 @@ try {
         (Find-Element 'Send reviewed request' $button) -and (Find-Element 'Model fixture/second') -and
             ($names -like 'OpenRouter output at the reply limit * $0.04096 at catalog rates *') -and
             ($names -like '*Estimated $0.052 at previous usage (50,000 input, 100 output, uncached, includes one request fee)') -and
+            ($names -like 'Monthly budget remaining *$0.05 of $0.13*At previous usage, this second opinion could use the remaining budget.*') -and
             ($names -like '*Earlier check *redacted*') -and
             !($names -like '*private-unsent*') -and !($names -like '*Compared conversations*')
     }

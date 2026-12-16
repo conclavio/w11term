@@ -75,6 +75,13 @@ fn description(facts: openrouter::ModelFacts) -> Option<String> {
     Some(format!("OpenRouter catalog · {}", items.join(" · ")))
 }
 
+pub(super) struct WorkloadEstimate {
+    pub(super) nanos: u64,
+    input: u32,
+    output: u32,
+    direct: bool,
+}
+
 impl PageState {
     fn original_workload(&self) -> Option<Order> {
         self.opinion.as_ref()?;
@@ -86,39 +93,53 @@ impl PageState {
         sample::from_reply(self.turns.last()?.reply.usage.as_ref()?, direct)
     }
 
+    /// Use the same measured workload for the price label and the reminder.
+    /// A projection never becomes a recorded charge.
+    pub(super) fn workload_estimate(&self, review: &Review) -> Option<WorkloadEstimate> {
+        if review.web_server() != self.server() {
+            return None;
+        }
+        let Order::Sample {
+            input,
+            output,
+            direct,
+        } = self.original_workload()?
+        else {
+            return None;
+        };
+        let id = review.model();
+        let nanos = if direct {
+            Model::openai_sample_cost(id, input, output)?
+        } else {
+            sample::cost(self.catalog_facts(id)?, input, output)?
+        };
+        Some(WorkloadEstimate {
+            nanos,
+            input,
+            output,
+            direct,
+        })
+    }
+
     /// Compare the reviewed choice even if the list is filtered or a direct
-    /// model was typed by hand. A projection never becomes a recorded charge.
+    /// model was typed by hand.
     pub(super) fn reviewed_model_description(&self, review: &Review) -> Option<String> {
         if review.web_server() != self.server() {
             return None;
         }
-        let id = review.model();
-        let mut text = self.catalog_description(id)?;
-        if let Some(Order::Sample {
-            input,
-            output,
-            direct,
-        }) = self.original_workload()
-        {
-            let price = if direct {
-                Model::openai_sample_cost(id, input, output)
+        let mut text = self.catalog_description(review.model())?;
+        if let Some(estimate) = self.workload_estimate(review) {
+            let basis = if estimate.direct {
+                "uncached"
             } else {
-                self.catalog_facts(id)
-                    .and_then(|facts| sample::cost(facts, input, output))
+                "uncached, includes one request fee"
             };
-            if let Some(nanos) = price {
-                let basis = if direct {
-                    "uncached"
-                } else {
-                    "uncached, includes one request fee"
-                };
-                text.push_str(&format!(
-                    " · Estimated {} at previous usage ({} input, {} output, {basis})",
-                    billing::usd(nanos),
-                    order::digits(input.into()),
-                    order::digits(output.into())
-                ));
-            }
+            text.push_str(&format!(
+                " · Estimated {} at previous usage ({} input, {} output, {basis})",
+                billing::usd(estimate.nanos),
+                order::digits(estimate.input.into()),
+                order::digits(estimate.output.into())
+            ));
         }
         Some(text)
     }
@@ -513,6 +534,7 @@ mod tests {
         let ticket = page.opinion.as_ref().unwrap().ticket.clone();
         page.opinion_action(opinion::Action::Review(ticket));
         let review = page.review.as_ref().unwrap();
+        assert_eq!(page.workload_estimate(review).unwrap().nanos, 100_800_000);
         assert!(
             page.reviewed_model_description(review).unwrap().ends_with(
                 "Estimated $0.1008 at previous usage (50,000 input, 100 output, uncached)"
