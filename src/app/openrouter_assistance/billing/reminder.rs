@@ -12,7 +12,23 @@ fn summary(target: Target, ledger: &Ledger, output: Option<(u64, Option<u64>)>) 
     if month.undated_replies > 0 {
         label.push_str(&format!(" · {} undated excluded", month.undated_replies));
     }
-    let remaining = target.compare(month.totals).remaining;
+    let progress = target.compare(month.totals);
+    let remaining = progress.remaining;
+    if remaining > 0 {
+        let pace = progress.daily_pace(date);
+        if pace.days_remaining == 1 {
+            label.push_str(" · Last day of the month");
+        } else {
+            let amount = pace
+                .per_day
+                .map(usd)
+                .unwrap_or_else(|| "<$0.000000001".into());
+            label.push_str(&format!(
+                " · {amount}/day over {} days including today",
+                pace.days_remaining
+            ));
+        }
+    }
     if remaining > 0
         && let Some((standard, long)) = output
     {

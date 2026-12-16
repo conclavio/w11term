@@ -5152,7 +5152,7 @@ $month | Select-Object period, from, through, undated_replies
 $month.providers | Format-Table provider, replies, charged_usd, estimated_usd
 
 $check = (& $ctl analysis-usage --budget 25.00 | ConvertFrom-Json).result
-$check.budget | Format-List target_usd, counted_usd, remaining_usd, over_usd, reached, unpriced_replies
+$check.budget | Format-List target_usd, counted_usd, remaining_usd, days_remaining, remaining_per_day_usd, over_usd, reached, unpriced_replies
 
 $week = (& $ctl analysis-usage --period last-7-days --daily | ConvertFrom-Json).result
 $week.daily | Format-Table date, replies, total_tokens, charged_usd, estimated_usd, unpriced_replies
@@ -5172,6 +5172,8 @@ The optional `--period` accepts `since-reset`, `today`, `last-7-days`, `last-30-
 Use `--provider openrouter`, `--provider openai`, `--provider compatible` or `--provider webui` to match the provider filter in Model settings. The result identifies the selected `provider`. All totals, days, previous periods and undated counts cover just that provider. Each `providers` array contains one entry even on quiet days. With no date selection the filter applies to **Since reset**. Monthly reminders cover all providers, so use `--period this-month` for a single provider instead of combining the filter with `--budget`.
 
 Use `--budget 25.00` in place of `--period` for a one-time comparison against $25 this local calendar month. It accepts USD 0.01 through 999999.99 and leaves preferences unchanged. Omit the amount to read the saved reminder. The report includes `budget` (null when disabled). `counted_usd` adds reported charges and OpenAI estimates. `reached` includes equality. Both `remaining_usd` and `over_usd` have a floor of zero. Check `unpriced_replies` for missing amounts. This comparison excludes undated replies, and any reset clears earlier spend from it.
+
+`days_remaining` counts the local dates from `through` up to and including the last day of that month. `remaining_per_day_usd` splits the remaining amount evenly over those dates and rounds down to nine decimal places. It is zero at or above the target and null for a positive share below $0.000000001. The daily figure is advisory.
 
 Add `--daily` to any dated period or budget check to include a `daily` array. Each row has a `date` in `YYYY-MM-DD` format, the same fields as `totals` for the providers in scope, and its own `providers` array in the same order as the period report. Rows include empty days in calendar order. Daily rows require a dated range or budget because `since-reset` can include replies outside the retained daily history.
 

@@ -10,6 +10,19 @@ $launch = @('--profiles', ('"' + $profiles + '"'), '--demo', '--cols', '130', '-
 $ledger = Join-Path $env:W11TERM_DATA_DIR 'analysis-usage.dpapi'
 $before = [Convert]::ToBase64String([IO.File]::ReadAllBytes($ledger))
 $month = [IO.File]::GetCreationTime($ledger).ToString('yyyy-MM')
+$culture = [Globalization.CultureInfo]::InvariantCulture
+$report = (& $Cli analysis-usage --budget | ConvertFrom-Json).result
+$through = [DateTime]::ParseExact($report.through, 'yyyy-MM-dd', $culture)
+$count = [DateTime]::DaysInMonth($through.Year, $through.Month) - $through.Day + 1
+$balance = [decimal]::Parse($report.budget.remaining_usd, $culture)
+$pace = [decimal]::Floor($balance * 1000000000 / $count) / 1000000000
+if ($LASTEXITCODE -or $report.budget.days_remaining -ne $count -or
+    $report.budget.remaining_per_day_usd -cne $pace.ToString('0.000000000', $culture)) {
+    throw 'Monthly reminder did not divide the balance through the last local day'
+}
+$paceLabel = if ($count -eq 1) { 'Last day of the month' } else {
+    '$' + $pace.ToString('0.00#######', $culture) + "/day over $count days including today"
+}
 
 # Read the same protected ledger through the offline CLI. Exercise nonzero
 # results as well as a provider that supplied no token or price data.
@@ -54,7 +67,8 @@ try {
         # A local month boundary can move the seed replies into last month.
         $budget = ($month -ne [DateTime]::Today.ToString('yyyy-MM')) -or
             ($labels -like 'Monthly budget remaining*$0.25 of $1.00*$0.50 charged*$0.25 estimated*1 unpriced excluded*')
-        $budget -and ($labels -like 'OpenAI*1 reply*100 tokens (70 input, 30 output)*Estimated $0.25') -and
+        $pacing = ($through.Date -ne [DateTime]::Today) -or ($labels -like "Monthly budget remaining*$paceLabel*")
+        $budget -and $pacing -and ($labels -like 'OpenAI*1 reply*100 tokens (70 input, 30 output)*Estimated $0.25') -and
             !($labels -like 'All providers*4 replies*') -and !(Find-Element $reset $button)
     }
     Select-NativeComboItem 'Usage period' 'Last 7 days' -Close

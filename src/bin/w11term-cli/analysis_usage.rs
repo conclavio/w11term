@@ -22,6 +22,8 @@ Add --daily to a dated period for daily totals by provider, oldest first.
 Use --compare with a dated period for the preceding equal number of days.
 Both periods must fit in the last 90 local dates.
 Use --budget for this month against the saved reminder or enter a one-time USD amount.
+Budget days_remaining includes today. remaining_per_day_usd divides the balance evenly
+through month end, rounded down to nanodollars (null for a positive amount below one).
 Older undated replies count only in since-reset.
 Reported charges and OpenAI estimates are separate. No GUI or network required.
 average_charged_usd and average_estimated_usd each use only replies with that price.
@@ -31,12 +33,15 @@ fn dollars(n: u128) -> String {
     format!("{}.{:09}", n / 1_000_000_000, n % 1_000_000_000)
 }
 
-fn budget(target: Target, totals: Totals) -> serde_json::Value {
+fn budget(target: Target, totals: Totals, through: NaiveDate) -> serde_json::Value {
     let progress = target.compare(totals);
+    let pace = progress.daily_pace(through);
     serde_json::json!({
         "target_usd": dollars(target.nanos().into()),
         "counted_usd": dollars(progress.counted),
         "remaining_usd": dollars(progress.remaining.into()),
+        "days_remaining": pace.days_remaining,
+        "remaining_per_day_usd": pace.per_day.map(|n| dollars(n.into())),
         "over_usd": dollars(progress.over),
         "reached": progress.reached,
         "unpriced_replies": totals.unpriced_replies(),
@@ -252,7 +257,10 @@ pub(super) fn run(args: &[String], stdout: &mut dyn Write) -> Result<()> {
         result["previous"] = report_fields(&prior, true, daily, selected)?;
     }
     if let Some(target) = reminder {
-        result["budget"] = target.map(|t| budget(t, report.totals)).into();
+        let through = report
+            .through
+            .context("Monthly report requires an end date")?;
+        result["budget"] = target.map(|t| budget(t, report.totals, through)).into();
     }
     super::offline::write_reply(stdout, result)
 }
@@ -273,13 +281,36 @@ mod tests {
                 estimated_usd_nanos: 10_000_000,
                 ..Default::default()
             },
+            "2024-02-28".parse().unwrap(),
         );
         assert_eq!(row["target_usd"], "0.020000000");
         assert_eq!(row["counted_usd"], "0.022345000");
         assert_eq!(row["remaining_usd"], "0.000000000");
+        assert_eq!(row["days_remaining"], 2);
+        assert_eq!(row["remaining_per_day_usd"], "0.000000000");
         assert_eq!(row["over_usd"], "0.002345000");
         assert_eq!(row["reached"], true);
         assert_eq!(row["unpriced_replies"], 1);
+    }
+
+    #[test]
+    fn monthly_pace_distinguishes_a_positive_fraction_from_an_exhausted_target() {
+        let row = |cost_usd_nanos| {
+            budget(
+                "1.00".parse().unwrap(),
+                Totals {
+                    cost_usd_nanos,
+                    ..Default::default()
+                },
+                "2026-12-29".parse().unwrap(),
+            )
+        };
+        assert_eq!(row(0)["remaining_per_day_usd"], "0.333333333");
+        assert_eq!(
+            row(999_999_999).get("remaining_per_day_usd"),
+            Some(&serde_json::Value::Null)
+        );
+        assert_eq!(row(1_000_000_000)["remaining_per_day_usd"], "0.000000000");
     }
 
     #[test]

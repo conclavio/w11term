@@ -326,6 +326,20 @@ fn analysis_usage_is_offline_read_only_and_fails_closed_on_invalid_data() {
     let check = &reply["result"]["budget"];
     assert_eq!(check["target_usd"], "2.500000000");
     assert_eq!(check["remaining_usd"], "2.500000000");
+    let through = reply["result"]["through"]
+        .as_str()
+        .unwrap()
+        .parse::<chrono::NaiveDate>()
+        .unwrap();
+    let next_month =
+        (chrono::Datelike::with_day(&through, 1).unwrap() + chrono::Months::new(1)) - through;
+    let days = next_month.num_days();
+    assert_eq!(check["days_remaining"], days);
+    let nanos = 2_500_000_000i64 / days;
+    assert_eq!(
+        check["remaining_per_day_usd"],
+        format!("{}.{:09}", nanos / 1_000_000_000, nanos % 1_000_000_000)
+    );
     assert_eq!(check["reached"], false);
     assert_failure(invoke(&["--budget", "0.001"]), "Enter a USD amount");
     assert_failure(

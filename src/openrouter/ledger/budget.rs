@@ -2,6 +2,7 @@
 //! a ledger reset. No per-request data is needed to compare a target.
 use super::{Store, Totals};
 use anyhow::{Result, ensure};
+use chrono::{Datelike, Month, NaiveDate};
 use serde::{Deserialize, Serialize};
 use std::{
     path::{Path, PathBuf},
@@ -80,6 +81,27 @@ pub struct Progress {
     pub remaining: u64,
     pub over: u128,
     pub reached: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DailyPace {
+    pub days_remaining: u32,
+    /// Whole nanodollars per local day. None means a positive fraction of one.
+    pub per_day: Option<u64>,
+}
+
+impl Progress {
+    /// Use the same inclusive date as the monthly report, even across midnight.
+    pub fn daily_pace(self, through: NaiveDate) -> DailyPace {
+        let month = Month::try_from(through.month() as u8).expect("valid calendar month");
+        let last = month.num_days(through.year()).expect("valid calendar year");
+        let days_remaining = u32::from(last) - through.day0();
+        let amount = self.remaining / u64::from(days_remaining);
+        DailyPace {
+            days_remaining,
+            per_day: (amount != 0 || self.remaining == 0).then_some(amount),
+        }
+    }
 }
 
 /// Retain a revision even when disabled to catch stale changes across windows.
@@ -202,6 +224,44 @@ mod tests {
         let maximum = target.compare(totals);
         assert_eq!(maximum.counted, 2 * u128::from(u64::MAX));
         assert_eq!(maximum.over, maximum.counted - u128::from(CENT));
+    }
+
+    #[test]
+    fn daily_pace_uses_the_inclusive_local_month_and_rounds_down() {
+        let target = Target(100);
+        let progress = target.compare(Totals {
+            replies: 4,
+            priced_replies: 2,
+            estimated_replies: 1,
+            cost_usd_nanos: 500_000_000,
+            estimated_usd_nanos: 250_000_000,
+            ..Default::default()
+        });
+        for (day, count) in [
+            ("2024-02-01", 29),
+            ("2024-02-28", 2),
+            ("2024-02-29", 1),
+            ("2025-02-28", 1),
+            ("2026-04-01", 30),
+            ("2026-12-01", 31),
+            ("2026-12-31", 1),
+        ] {
+            let pace = progress.daily_pace(day.parse().unwrap());
+            assert_eq!(pace.days_remaining, count);
+            assert_eq!(pace.per_day, Some(250_000_000 / u64::from(count)));
+        }
+        let pace = |cost_usd_nanos| {
+            target
+                .compare(Totals {
+                    cost_usd_nanos,
+                    ..Default::default()
+                })
+                .daily_pace("2026-12-30".parse().unwrap())
+                .per_day
+        };
+        assert_eq!(pace(target.nanos() - 1), None);
+        assert_eq!(pace(target.nanos()), Some(0));
+        assert_eq!(pace(target.nanos() + 1), Some(0));
     }
 
     #[test]
