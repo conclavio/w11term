@@ -3,8 +3,82 @@
 use crate::{diagnostic_text::approval_text, ssh::TriageReport};
 use anyhow::{Result, ensure};
 use regex::{Regex, RegexBuilder};
+use std::num::NonZeroUsize;
 
 pub const QUERY_BYTES: usize = 256;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stream {
+    Stdout,
+    Stderr,
+}
+
+impl Stream {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Stdout => "stdout",
+            Self::Stderr => "stderr",
+        }
+    }
+}
+
+/// A location in the original capture, independent of paging and local time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Location {
+    pub check: String,
+    pub stream: Stream,
+    pub line: Option<NonZeroUsize>,
+}
+
+impl Location {
+    pub fn new(check: &str, stream: Option<&str>, line: Option<NonZeroUsize>) -> Result<Self> {
+        ensure!(
+            crate::ssh::triage::PROBES
+                .iter()
+                .any(|&(id, _, _)| id == check),
+            "Unknown --check ID. Choose a Linux triage check such as pidstat or dmesg."
+        );
+        ensure!(
+            stream.is_none() || line.is_some(),
+            "--stream requires --line"
+        );
+        let stream = match stream {
+            Some("stdout") | None => Stream::Stdout,
+            Some("stderr") => Stream::Stderr,
+            _ => anyhow::bail!("Use --stream stdout or --stream stderr"),
+        };
+        Ok(Self {
+            check: check.to_owned(),
+            stream,
+            line,
+        })
+    }
+
+    /// Resolve before publishing a new report or acknowledging a pipe request.
+    pub fn resolve(&self, report: &TriageReport) -> Result<usize> {
+        let (index, sample) = report
+            .collection
+            .samples
+            .iter()
+            .enumerate()
+            .find(|(_, sample)| sample.id == self.check)
+            .ok_or_else(|| anyhow::anyhow!("The requested check is missing from the report"))?;
+        if let Some(line) = self.line {
+            let output = match self.stream {
+                Stream::Stdout => &sample.stdout,
+                Stream::Stderr => &sample.stderr,
+            };
+            ensure!(
+                line.get() <= output.text.len()
+                    && output.text.lines().nth(line.get() - 1).is_some(),
+                "{} {} has no line {line}",
+                self.check,
+                self.stream.as_str()
+            );
+        }
+        Ok(index)
+    }
+}
 
 // A report holds ten small streams of each kind. Keep just the first match
 // per physical line, even when a search for a digit hits every reading.

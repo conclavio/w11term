@@ -12,6 +12,7 @@ pub(super) use w11term::triage_comparison::display_output;
 use w11term::triage_comparison::{
     Comparison as TriageComparison, Scope, local_sample_output, local_window, status_label,
 };
+use w11term::triage_search::{Location, Stream};
 
 pub(super) const LABEL: &str = "Linux performance triage";
 mod batch;
@@ -36,6 +37,7 @@ pub enum Action {
     Progress(Arc<()>, usize, usize),
     Stop(Arc<()>),
     OpenReport(Option<PathBuf>),
+    OpenReportAt(PathBuf, Location),
     OpenBatch(PathBuf),
     OpenBatchReport(Arc<TriageBatch>, usize),
     CompareBatch(Arc<TriageBatch>),
@@ -77,6 +79,7 @@ pub enum Outcome {
         report: Arc<TriageReport>,
         path: Option<PathBuf>,
         source: Option<(Connection, Instant)>,
+        initial: Option<(usize, Option<Focus>)>,
     },
     OpenedBatch(Arc<TriageBatch>),
     OpenedBatchReport {
@@ -252,6 +255,20 @@ impl Panel {
         self.evidence_line = focus;
         self.output_pages =
             [&sample.stdout, &sample.stderr].map(|stream| pages::Pages::new(&stream.text));
+        if let Some(focus) = focus {
+            let (stream, line) = match focus {
+                Focus::Finding(line) | Focus::Stdout(line) => (0, line),
+                Focus::Stderr(line) => (1, line),
+            };
+            let output = [&sample.stdout, &sample.stderr][stream];
+            let start = output
+                .text
+                .split_inclusive('\n')
+                .take(line.saturating_sub(1))
+                .map(str::len)
+                .sum();
+            self.output_pages[stream].reveal(start);
+        }
     }
 
     fn load_report(
@@ -1116,6 +1133,7 @@ impl TerminalApp {
                                     report,
                                     path: None,
                                     source: Some((source, started)),
+                                    initial: None,
                                 },
                             })
                         })
@@ -1321,6 +1339,7 @@ impl TerminalApp {
                 }
             }
             Action::OpenReport(_)
+            | Action::OpenReportAt(..)
             | Action::OpenBatch(_)
             | Action::OpenBundle(_)
             | Action::SaveReport
@@ -1329,6 +1348,7 @@ impl TerminalApp {
             {
                 let recent = match &action {
                     Action::OpenReport(path) => path.clone(),
+                    Action::OpenReportAt(path, _) => Some(path.clone()),
                     Action::OpenBatch(path) | Action::OpenBundle(path) => Some(path.clone()),
                     _ => None,
                 };
@@ -1342,6 +1362,10 @@ impl TerminalApp {
                 let save = matches!(action, Action::SaveReport);
                 let bundle = matches!(action, Action::OpenBundle(_));
                 let batch = matches!(action, Action::OpenBatch(_));
+                let location = match action {
+                    Action::OpenReportAt(_, location) => Some(location),
+                    _ => None,
+                };
                 let report = if save || compare {
                     let Some(Content::Report { report, path }) = &panel.content else {
                         return;
@@ -1415,11 +1439,26 @@ impl TerminalApp {
                                 None if batch => {
                                     Outcome::OpenedBatch(Arc::new(TriageBatch::load(&file)?))
                                 }
-                                None => Outcome::Report {
-                                    report: Arc::new(TriageReport::load(&file)?),
-                                    path: Some(file),
-                                    source: None,
-                                },
+                                None => {
+                                    let report = Arc::new(TriageReport::load(&file)?);
+                                    let initial = if let Some(location) = location {
+                                        let index = location.resolve(&report)?;
+                                        let focus =
+                                            location.line.map(|line| match location.stream {
+                                                Stream::Stdout => Focus::Stdout(line.get()),
+                                                Stream::Stderr => Focus::Stderr(line.get()),
+                                            });
+                                        Some((index, focus))
+                                    } else {
+                                        None
+                                    };
+                                    Outcome::Report {
+                                        report,
+                                        path: Some(file),
+                                        source: None,
+                                        initial,
+                                    }
+                                }
                             }))
                         })()
                         .map_err(|error| format!("{error:#}"));
@@ -1460,8 +1499,12 @@ impl TerminalApp {
                         report,
                         path,
                         source,
+                        initial,
                     })) => {
                         panel.load_report(report, path.clone(), source);
+                        if let Some((index, focus)) = initial {
+                            panel.select_sample(index, focus);
+                        }
                         if let Some(path) = path {
                             panel.status = Some("Opened Linux triage report".into());
                             self.remember_diagnostic(ArtifactKind::TriageReport, [path], ctx);

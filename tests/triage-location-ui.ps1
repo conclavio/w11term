@@ -1,0 +1,83 @@
+[CmdletBinding()]
+param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
+      [Parameter(Mandatory)][string]$State)
+. (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+
+$dot = ' ' + [char]0xb7 + ' '
+[IO.File]::WriteAllText($profiles, '{"startup_profile":"Startup shell","profiles":{"Startup shell":{"backend":"local","executable":"powershell.exe","args":["-NoProfile","-NoLogo"]}}}')
+$ids = @('uptime','dmesg','vmstat','mpstat','pidstat','iostat','free','sar-dev','sar-tcp','top')
+$triage = @{
+    version = 1
+    target = @{
+        connection_generation = 1; host = 'lab.example'; user = 'user'; port = 22
+        host_key_fingerprint = 'SHA256:fixture'; deadline_seconds = 60; max_bytes_per_stream = 16384
+        probes = @($ids | ForEach-Object { @{id = $_; command = $_; sampling = 'Fixture'} })
+    }
+    collection = @{
+        started_unix_ms = 1; finished_unix_ms = 2; supervisor_status = 0
+        samples = @($ids | ForEach-Object { @{
+            id = $_; status = 'ok'; exit_status = 0
+            stdout = @{text = ''; at_byte_limit = $false}; stderr = @{text = ''; at_byte_limit = $false}
+        } })
+    }
+}
+$triage.collection.samples[4].stdout.text = (1..161 | ForEach-Object { "PID $(4000 + $_) worker-$_" }) -join "`r`n"
+$triage.collection.samples[2].stdout.text = 'vmstat selected'
+$triage.collection.samples[2].stderr.text = "counter warning`nmissing counter"
+$file = Join-Path $State 'saved triage.json'
+[IO.File]::WriteAllText($file, ($triage | ConvertTo-Json -Depth 10))
+
+function Test-TriageLaunch([string[]]$Location, [scriptblock]$Verify) {
+    $launch = @('--profiles', ('"' + $profiles + '"'), '--open-triage-report', '"saved triage.json"') + $Location
+    $app = Start-Process -FilePath $Gui -ArgumentList $launch -WorkingDirectory $State `
+        -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
+    try {
+        $null = $app.Handle
+        $window = Wait-InputWindow
+        $null = Wait-Until 'standalone Linux performance triage window' {
+            $app.Refresh()
+            $app.MainWindowTitle -ceq "w11term${dot}Linux performance triage"
+        }
+        & $Verify
+        if ((Control @('list')).sessions.Count -ne 0) { throw 'Opening the report started a terminal session' }
+    } finally {
+        Close-FixtureApp $app
+    }
+}
+
+$result = & $Cli search-linux-triage $file --query 'worker-161' | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0 -or $result.total -ne 1) { throw 'Expected one matching process row' }
+$row = $result.rows[0]
+if ($row.id -cne 'pidstat' -or $row.stream -cne 'stdout' -or $row.line -ne 161) {
+    throw 'Search did not return the original check, stream and line number'
+}
+Test-TriageLaunch @('--check', $row.id, '--stream', $row.stream, '--line', $row.line) {
+    $null = Wait-Until 'matching source line and its original neighbors' {
+        (Find-Element "pidstat${dot}stdout line 161") -and
+            (Find-Element '159: PID 4159 worker-159') -and (Find-Element '160: PID 4160 worker-160') -and
+            (Find-Element '161: PID 4161 worker-161')
+    }
+    Invoke-Button (Wait-Until 'return to the original sample' { Find-Element 'Back to triage report' $button })
+    $null = Wait-Until 'the page containing the selected evidence' {
+        (Find-Element 'stdout page 2 of 2') -and ((Get-NativeTextLabels) -like '*PID 4161 worker-161*')
+    }
+}
+
+Test-TriageLaunch @('--check','vmstat') {
+    $null = Wait-Until 'selecting a check without a line shows both streams' {
+        (Find-Element 'vmstat selected') -and ((Get-NativeTextLabels) -like '*counter warning*missing counter*')
+    }
+}
+
+Test-TriageLaunch @('--check','vmstat','--line','2','--stream','stderr') {
+    $null = Wait-Until 'error line numbers belong to stderr' {
+        (Find-Element "vmstat${dot}stderr line 2") -and (Find-Element '1: counter warning') -and
+            (Find-Element '2: missing counter') -and !(Find-Element 'vmstat selected')
+    }
+}
+
+Test-TriageLaunch @('--check','pidstat','--line','162') {
+    $null = Wait-Until 'a missing line fails instead of opening a nearby row' {
+        ((Get-NativeTextLabels) -like '*has no line 162*') -and !(Find-Element '161: PID 4161 worker-161')
+    }
+}

@@ -2,7 +2,7 @@
 use super::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(in crate::app) enum Focus {
+pub(crate) enum Focus {
     Finding(usize),
     Stdout(usize),
     Stderr(usize),
@@ -84,7 +84,7 @@ pub(super) fn view(
             Border::new()
                 .margin(12.0)
                 .content(diagnostics::header_with_action(
-                    "Cited source",
+                    "Triage source",
                     "Close performance triage",
                     ctx.callback(|_| message(Action::Close)),
                     None,

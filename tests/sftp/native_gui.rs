@@ -353,6 +353,13 @@ fn native_saved_diagnostics_open_directly_without_terminal_panes() {
     drive_gui("diagnostic-launch-ui.ps1", state.path());
 }
 
+#[test]
+#[ignore = "opens saved triage search matches without starting a shell"]
+fn native_triage_search_opens_original_report_lines() {
+    let state = tempfile::tempdir().unwrap();
+    drive_gui("triage-location-ui.ps1", state.path());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "reviews and repeats packet captures, verifies saved reports, and opens a local viewer"]
 async fn native_packet_capture_saves_verified_bytes_and_opens_wireshark() {

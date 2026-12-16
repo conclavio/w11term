@@ -2852,6 +2852,8 @@ Use `w11term.exe` to launch directly into the corresponding offline viewer. Path
 ```powershell
 .\w11term.exe --open-cpu-profile '.\worker profile.folded'
 .\w11term.exe --open-triage-report '.\linux-triage.json'
+.\w11term.exe --open-triage-report '.\linux-triage.json' --check pidstat --line 161
+.\w11term.exe --open-triage-report '.\linux-triage.json' --check dmesg --stream stderr --line 1
 .\w11term.exe --open-health-snapshot '.\ssh-health.json'
 .\w11term.exe --open-packet-capture '.\capture.pcapng'
 .\w11term.exe --open-syscall-trace '.\run.321' --open-syscall-trace '.\run.322'
@@ -4678,6 +4680,17 @@ To narrow a search to one check or stream, use `--check ID` or `--stream stdout|
 ```powershell
 & $ctl search-linux-triage .\linux-triage.json --check pidstat --stream stdout --query=--config
 ```
+
+Open a specific match in its own Windows viewer using the same file. This reads the local report without starting a shell or reconnecting to the host.
+
+```powershell
+$row = $found.rows | Select-Object -First 1
+if ($row) {
+    .\w11term.exe --open-triage-report .\linux-triage.json --check $row.id --stream $row.stream --line $row.line
+}
+```
+
+Use `--check` alone to select an entire check. Adding `--line` highlights a one-based source line with its neighboring rows. The default stream is `stdout`. Use **Back to triage report** to return to the page containing that line. An absent line produces an error. These positions refer to the file as it exists when opened, so use the same unmodified report that you searched.
 
 ### Collect Linux triage across SSH panes
 

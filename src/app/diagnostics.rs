@@ -735,6 +735,11 @@ impl TerminalApp {
     ) {
         match launch {
             DiagnosticLaunch::Open(artifact) => self.open_diagnostic_artifact(&artifact, ctx),
+            DiagnosticLaunch::TriageAt { path, location } => {
+                if self.prepare_saved_triage(Kind::TriageReport) {
+                    self.triage_action(triage::Action::OpenReportAt(path, location), ctx);
+                }
+            }
             DiagnosticLaunch::HealthLogAt { path, location } => {
                 self.open_saved_health_log(path, Some(location), ctx)
             }

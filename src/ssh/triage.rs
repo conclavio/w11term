@@ -45,7 +45,7 @@ const WORKER: &str = include_str!("triage-worker.sh");
 // Keep the supervisor's utility search path and output conventions in a
 // fresh exec. Pipefail preserves dmesg's status through the tail pipeline.
 const RECHECK_PREFIX: &str = "/usr/bin/env -u BASH_ENV -u ENV -u POSIXLY_CORRECT PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C TZ=UTC bash -o pipefail -c ";
-const PROBES: [(&str, &str, &str); 10] = [
+pub(crate) const PROBES: [(&str, &str, &str); 10] = [
     ("uptime", "uptime", "Load and uptime snapshot"),
     ("dmesg", "dmesg -T | tail -n 50", "Recent kernel messages"),
     (
@@ -866,6 +866,51 @@ mod tests {
             collection: parse(wire.as_bytes(), limit).unwrap(),
             findings: Vec::new(),
         }
+    }
+
+    #[test]
+    fn report_locations_round_trip_search_hits_and_reject_missing_lines() {
+        use crate::triage_search::{Location, search};
+        use std::num::NonZeroUsize;
+
+        let mut report = report_fixture(StreamLimit::Kib16);
+        let sample = &mut report.collection.samples[4];
+        sample.stdout.text = "header\r\n\r\nworker\n".into();
+        sample.stderr.text = "worker warning".into();
+        let hits: Vec<_> = search(&report, "worker").unwrap().collect();
+        assert_eq!(hits.len(), 2);
+        for hit in hits {
+            let pos = Location::new("pidstat", Some(hit.stream()), NonZeroUsize::new(hit.line()))
+                .unwrap();
+            assert_eq!(pos.resolve(&report).unwrap(), hit.sample());
+        }
+        let stdout = |n| {
+            Location::new("pidstat", None, NonZeroUsize::new(n))
+                .unwrap()
+                .resolve(&report)
+        };
+        assert_eq!(stdout(2).unwrap(), 4);
+        assert!(stdout(4).is_err());
+        assert!(stdout(usize::MAX).is_err());
+        assert!(
+            Location::new("pidstat", Some("stderr"), NonZeroUsize::new(2))
+                .unwrap()
+                .resolve(&report)
+                .is_err()
+        );
+        assert_eq!(
+            Location::new("top", None, None)
+                .unwrap()
+                .resolve(&report)
+                .unwrap(),
+            9
+        );
+        assert!(
+            Location::new("top", None, NonZeroUsize::new(1))
+                .unwrap()
+                .resolve(&report)
+                .is_err()
+        );
     }
 
     #[test]
