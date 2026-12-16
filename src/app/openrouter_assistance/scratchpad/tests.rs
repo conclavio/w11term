@@ -475,7 +475,7 @@ fn full_results_cannot_expand_an_attached_match_or_overflow_the_selected_budget(
     let first = capture(&mut p, SOURCE, "needle\nprivate");
     find_in(&mut p, &first, "needle");
     let revision = p.scratchpad.finder.as_ref().unwrap().revision.clone();
-    p.edit_scratchpad(Edit::LineOnly(revision, true));
+    p.edit_scratchpad(Edit::ExcerptMode(revision, Some(1)));
     p.edit_scratchpad(attach_match(&p));
     assert!(!p.draft_text().contains("private"));
     if p.scratchpad.editing.is_none() {
@@ -497,6 +497,40 @@ fn full_results_cannot_expand_an_attached_match_or_overflow_the_selected_budget(
 }
 
 #[test]
+fn all_matching_lines_stay_scoped_to_the_current_edited_result_and_reject_stale_actions() {
+    let mut p = page();
+    let first = capture(&mut p, SOURCE, "hidden\nneedle private");
+    let second = capture(&mut p, SOURCE, "needle unrelated");
+    p.edit_scratchpad(Edit::Expand(first.clone()));
+    type_text(&mut p, &first, "needle A\nhidden\nNEEDLE B");
+    p.edit_scratchpad(Edit::FindAll(p.scratchpad.revision.clone()));
+    let ticket = p.scratchpad.finder.as_ref().unwrap().ticket.clone();
+    p.edit_scratchpad(Edit::Query(ticket, "needle".into()));
+    let stale = attach_match(&p);
+    let version = p.scratchpad.finder.as_ref().unwrap().revision.clone();
+    p.edit_scratchpad(Edit::ExcerptMode(version, Some(2)));
+    p.edit_scratchpad(stale);
+    assert!(p.attachment.is_none());
+    let current = |p: &PageState| p.scratchpad.finder.as_ref().unwrap().revision.clone();
+    let stale = attach_match(&p);
+    p.edit_scratchpad(Edit::Step(current(&p), true));
+    p.edit_scratchpad(stale);
+    assert!(p.attachment.is_none());
+    p.edit_scratchpad(Edit::Step(current(&p), false));
+    p.edit_scratchpad(attach_match(&p));
+    assert_eq!(
+        p.draft_text().replace('\r', "\n"),
+        "Scratchpad result 1 · Matching lines\n1: needle A\n3: NEEDLE B"
+    );
+    assert!(!p.scratchpad.results.entries[0].can_append());
+    assert!(Arc::ptr_eq(
+        &p.scratchpad.results.entries[1].ticket,
+        &second
+    ));
+    assert!(p.scratchpad.results.entries[1].can_append());
+}
+
+#[test]
 fn only_the_new_preview_can_be_attached_after_hiding_neighboring_lines() {
     let mut page = page();
     capture(&mut page, SOURCE, "private first\nvalue 50\nprivate tail");
@@ -506,8 +540,8 @@ fn only_the_new_preview_can_be_attached_after_hiding_neighboring_lines() {
     page.edit_scratchpad(Edit::Query(ticket, "value".into()));
     let stale = attach_match(&page);
     let revision = page.scratchpad.finder.as_ref().unwrap().revision.clone();
-    page.edit_scratchpad(Edit::LineOnly(revision.clone(), true));
-    page.edit_scratchpad(Edit::LineOnly(revision, false));
+    page.edit_scratchpad(Edit::ExcerptMode(revision.clone(), Some(1)));
+    page.edit_scratchpad(Edit::ExcerptMode(revision, Some(0)));
     page.edit_scratchpad(stale);
     assert!(page.attachment.is_none());
     page.edit_scratchpad(attach_match(&page));

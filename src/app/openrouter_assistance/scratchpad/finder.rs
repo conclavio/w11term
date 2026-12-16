@@ -300,10 +300,12 @@ impl PageState {
                 panel.step(pad, backwards);
                 panel.revision = Arc::new(());
             }
-            Edit::LineOnly(revision, enabled)
-                if Arc::ptr_eq(&revision, &panel.revision) && panel.search.line_only != enabled =>
+            Edit::ExcerptMode(revision, Some(index))
+                if Arc::ptr_eq(&revision, &panel.revision)
+                    && let Some(&mode) = search::Excerpt::ALL.get(index)
+                    && panel.search.mode != mode =>
             {
-                panel.search.line_only = enabled;
+                panel.search.mode = mode;
                 // An older button may refer to a wider, more sensitive excerpt.
                 panel.revision = Arc::new(());
             }
@@ -362,7 +364,12 @@ impl Panel {
 
     fn quote(&self, index: usize, entry: &results::Entry) -> Option<String> {
         let body = self.search.excerpt(&entry.text)?;
-        let mut heading = format!("Scratchpad result {} · Excerpt", index + 1);
+        let kind = if self.search.mode == search::Excerpt::Matches {
+            "Matching lines"
+        } else {
+            "Excerpt"
+        };
+        let mut heading = format!("Scratchpad result {} · {kind}", index + 1);
         if entry.partial() {
             heading.push('\n');
             heading.push_str(progress::PARTIAL);
@@ -408,6 +415,11 @@ impl Panel {
             } else if self.search.query().is_empty() {
                 status = "Search all local results, including unchecked ones.".into();
             }
+        }
+        if position.is_some() && quote.is_none() && self.search.mode == search::Excerpt::Matches {
+            status.push_str(
+                " · First matching line too long. Choose Line only for a shorter excerpt.",
+            );
         }
         let action = quote
             .as_deref()
@@ -472,18 +484,20 @@ impl Panel {
                         .text(status)
                         .text_wrapping(TextWrapping::Wrap)
                         .vertical_alignment(VerticalAlignment::Center),
-                    if quote.is_some() {
+                    if position.is_some() {
                         let version = self.revision.clone();
-                        CheckBox::new()
+                        let modes = search::Excerpt::ALL;
+                        ComboBox::new()
                             .grid_column(1)
+                            .automation_name("Scratchpad excerpt")
+                            .items_source(modes.map(|mode| mode.label().to_owned()))
+                            .selected_index(modes.iter().position(|mode| *mode == self.search.mode))
                             .is_enabled(idle)
-                            .is_checked(self.search.line_only)
-                            .on_is_checked_changed(ctx.callback(move |checked| {
-                                event(id, Edit::LineOnly(version.clone(), checked))
+                            .on_selection_changed(ctx.callback(move |index: Option<usize>| {
+                                event(id, Edit::ExcerptMode(version.clone(), index))
                             }))
-                            .content("Line only")
                             .tooltip_with(title_tools::below(
-                                "Exclude neighboring lines from this preview and attachment",
+                                "Show nearby context, just this line, or matching lines from this result",
                             ))
                     } else {
                         View::empty()
@@ -498,10 +512,11 @@ impl Panel {
                                     Edit::AttachMatch(revision.clone(), results.clone(), target),
                                 )
                             }))
-                            .content(if target.is_some() {
-                                "Add match"
-                            } else {
-                                "Attach match"
+                            .content(match (target.is_some(), self.search.mode == search::Excerpt::Matches) {
+                                (true, true) => "Add lines",
+                                (false, true) => "Attach lines",
+                                (true, false) => "Add match",
+                                (false, false) => "Attach match",
                             })
                             .tooltip_with(title_tools::below(
                                 "Add only this preview to the follow-up. Keep existing edits.",

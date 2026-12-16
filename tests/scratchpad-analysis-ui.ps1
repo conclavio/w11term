@@ -683,13 +683,27 @@ function Test-InitialScratchpad {
     $null = Wait-Until 'the new search starts on the command' { Find-Element 'Match 1 of 2' }
     Press-Key 0x72
     $null = Wait-Until 'F3 moves to stdout before a model reply exists' { Find-Element 'Match 2 of 2' }
-    (Wait-CheckBox 'Line only' Off).Toggle()
+    $null = Select-NativeComboItem 'Scratchpad excerpt' 'Line only' -Close
     $null = Wait-Until 'line only hides the surrounding output without changing matches' {
         $preview = Read-ScratchpadPreview
         $preview.Contains('uptime-result') -and $preview.Contains('[Earlier text omitted]') -and
             $preview -notmatch 'stdout|uptime -p' -and (Find-Element 'Match 2 of 2')
     }
-    (Wait-CheckBox 'Line only' On).Toggle()
+    $null = Select-NativeComboItem 'Scratchpad excerpt' 'Matching lines' -Close
+    $lines = Wait-Until 'the matching lines preview contains both hits without adjacent output' {
+        $text = Read-ScratchpadPreview
+        if ($text -like '*Matching lines*uptime -p*uptime-result*' -and $text -notmatch 'stdout' -and
+            (Find-Element 'Attach lines' $button)) { $text }
+    }
+    Click 'Attach lines'
+    $null = Wait-Until 'the exact numbered lines are attached without sending' {
+        ((Read-AnalysisField 'Scratchpad results') -replace '\r\n?', "`n") -ceq $lines -and !(Find-Element $send $button)
+    }
+    Click 'Remove scratchpad results'
+    $null = Wait-Until 'removing matching lines leaves the search open' {
+        !(Find-Element 'Scratchpad results' $edit) -and (Find-Element 'Attach lines' $button)
+    }
+    $null = Select-NativeComboItem 'Scratchpad excerpt' 'With context' -Close
     $null = Wait-Until 'restoring context includes the output heading' {
         (Read-ScratchpadPreview).Contains('stdout')
     }

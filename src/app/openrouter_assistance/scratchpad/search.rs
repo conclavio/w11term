@@ -5,9 +5,28 @@ use std::{fmt::Write, ops::Range};
 const INTERVAL: usize = 256;
 const MAX_QUOTE: usize = 8 * 1024;
 
+#[derive(Clone, Copy, Default, Eq, PartialEq)]
+pub(super) enum Excerpt {
+    #[default]
+    Context,
+    Line,
+    Matches,
+}
+
+impl Excerpt {
+    pub(super) const ALL: [Self; 3] = [Self::Context, Self::Line, Self::Matches];
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Context => "With context",
+            Self::Line => "Line only",
+            Self::Matches => "Matching lines",
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Search {
-    pub(super) line_only: bool,
+    pub(super) mode: Excerpt,
     query: String,
     error: Option<&'static str>,
     matches: Option<Matches>,
@@ -26,6 +45,46 @@ struct Matches {
 
 fn breaks(text: &str) -> usize {
     text.matches(['\r', '\n']).count() - text.matches("\r\n").count()
+}
+
+/// Include each matching physical line once. Jump past the whole line even
+/// for dense matches, and stop before copying an oversized or partial line.
+fn matching_lines(text: &str, pattern: &regex::Regex) -> Option<String> {
+    const MORE: &str = "[More matching lines omitted]";
+    let mut body = String::new();
+    let mut offset = 0;
+    let mut number = 1;
+    while let Some(hit) = pattern.find_at(text, offset) {
+        if hit.is_empty() {
+            return None;
+        }
+        let gap = &text[offset..hit.start()];
+        number += breaks(gap);
+        let start = gap.rfind(['\r', '\n']).map_or(offset, |p| offset + p + 1);
+        let end = text[hit.end()..]
+            .find(['\r', '\n'])
+            .map_or(text.len(), |p| hit.end() + p);
+        let row = &text[start..end];
+        let remaining = MAX_QUOTE - body.len() - MORE.len();
+        if row.len() <= remaining {
+            let safe = display_safe(row);
+            let line = format!("{number}: {safe}\n");
+            if line.len() <= remaining {
+                body.push_str(&line);
+                offset = end;
+                continue;
+            }
+        }
+        // Do not make a marker-only attachment. The single-hit modes
+        // can still extract a small window on an oversized line.
+        if body.is_empty() {
+            return None;
+        }
+        body.push_str(MORE);
+        return Some(body);
+    }
+    body.pop();
+    (!body.is_empty()).then_some(body)
 }
 
 impl Search {
@@ -164,6 +223,9 @@ impl Search {
         if hits.pattern.find(matched)?.as_str() != matched {
             return None;
         }
+        if self.mode == Excerpt::Matches {
+            return matching_lines(text, &hits.pattern);
+        }
         // Apply display escaping after slicing. If controls expand the quote
         // beyond its limit, narrow both sides without cutting an escape or hit.
         let Range { start, end } = hits.span;
@@ -175,7 +237,7 @@ impl Search {
             let hit = window.len()..window.len() + matched.len();
             window.push_str(matched);
             window.push_str(&normalize(&text[end..right]));
-            let lines = if self.line_only { 0 } else { 2 };
+            let lines = if self.mode == Excerpt::Line { 0 } else { 2 };
             let range = passage::bounds_with_context(&window, hit.clone(), lines)
                 .unwrap_or(0..window.len());
             let first = hits
@@ -250,7 +312,7 @@ mod tests {
     #[test]
     fn line_only_keeps_the_current_line_and_correct_omission_markers() {
         let mut search = Search {
-            line_only: true,
+            mode: Excerpt::Line,
             ..Default::default()
         };
         let text = "雪 first\r\nprivate name\n雪 middle\rprivate command\r\n雪 last\n";
@@ -269,8 +331,41 @@ mod tests {
             search.excerpt(text).unwrap(),
             "[Earlier text omitted]\n5: 雪 last"
         );
-        search.line_only = false;
+        search.mode = Excerpt::Context;
         assert!(search.excerpt(text).unwrap().contains("4: private command"));
+    }
+
+    #[test]
+    fn collect_matching_lines_once_in_source_order_across_mixed_breaks() {
+        let mut search = Search {
+            mode: Excerpt::Matches,
+            ..Default::default()
+        };
+        let text = "omit\r\nÉ é\rprivate\n\né 雪\r\n\r\nÉ\u{200b}";
+        search.update(text, "é".into());
+        let expected = "2: É é\n5: é 雪\n7: É\\u{200b}";
+        assert_eq!(search.excerpt(text).as_deref(), Some(expected));
+        search.next(text, true);
+        assert_eq!(search.excerpt(text).as_deref(), Some(expected));
+    }
+
+    #[test]
+    fn dense_and_oversized_matches_never_create_a_partial_or_empty_attachment() {
+        let mut search = Search {
+            mode: Excerpt::Matches,
+            ..Default::default()
+        };
+        let dense = "雪雪\n".repeat(4000);
+        search.update(&dense, "雪".into());
+        let quote = search.excerpt(&dense).unwrap();
+        assert!(quote.len() <= MAX_QUOTE);
+        assert!(quote.starts_with("1: 雪雪\n2: 雪雪\n"));
+        assert!(quote.ends_with(": 雪雪\n[More matching lines omitted]"));
+        let long = "雪".repeat(MAX_QUOTE);
+        search.update(&long, "雪".into());
+        assert!(search.excerpt(&long).is_none());
+        search.mode = Excerpt::Line;
+        assert!(search.excerpt(&long).is_some());
     }
 
     #[test]
