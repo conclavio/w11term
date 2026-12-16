@@ -143,14 +143,11 @@ impl Comparison {
         };
         let report = &self.reports[side];
         let sample = &report.collection.samples[change.probe];
-        let mut lines = sample.stdout.text.lines();
-        let mut previous = 0;
         let observations = reading.intervals[side]
             .iter()
             .filter_map(|interval| {
                 let peak = interval.peak;
-                let text = lines.nth(peak.line.checked_sub(previous + 1)?)?.trim();
-                previous = peak.line;
+                let text = self.stdout_line(change.probe, side, peak.line)?;
                 Some(ProcessInterval {
                     interval: interval.number,
                     recorded_clock: interval.clock.format("%H:%M:%S").to_string(),

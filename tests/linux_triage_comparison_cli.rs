@@ -2114,6 +2114,46 @@ fn logical_cpu_comparison_pairs_independent_peaks_and_keeps_incomparable_evidenc
 }
 
 #[test]
+fn process_export_keeps_source_lines_for_many_interleaved_groups() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let mut after = fixture(false);
+    let mut stdout = String::from("17:00:00 UID PID %CPU Command\r\n\r\n");
+    for pid in 1..=200 {
+        stdout.push_str(&format!("17:00:01 99 {pid} 0 worker-{pid}\n"));
+    }
+    for pid in 1..=200 {
+        stdout.push_str(&format!("\r\n 17:00:02 99 {pid} {pid} worker-{pid}\t"));
+    }
+    assert!(stdout.len() < 16 * 1024);
+    after["collection"]["samples"][4]["stdout"]["text"] = json!(stdout);
+    reports(path, after);
+    let output = compare(path, &["--scope", "processes"]);
+    assert!(output.status.success(), "{output:?}");
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let changes = report["changes"].as_array().unwrap();
+    assert_eq!(changes.len(), 200);
+    // Descending peak CPU means each group looks up earlier lines than the last.
+    for (change, pid) in changes.iter().zip((1..=200).rev()) {
+        let side = &change["after"];
+        let observations = side["intervals"]["observations"].as_array().unwrap();
+        assert_eq!(observations.len(), 2);
+        assert_eq!(observations[0]["stdout_line"], pid + 2);
+        assert_eq!(
+            observations[0]["text"],
+            format!("17:00:01 99 {pid} 0 worker-{pid}")
+        );
+        assert_eq!(observations[1]["stdout_line"], pid + 203);
+        assert_eq!(
+            observations[1]["text"],
+            format!("17:00:02 99 {pid} {pid} worker-{pid}")
+        );
+        assert_eq!(side["evidence"]["text"], observations[1]["text"]);
+        assert_eq!(side["evidence"]["stdout_line"], pid + 203);
+    }
+}
+
+#[test]
 fn process_comparison_pairs_command_and_owner_with_each_peaks_pid() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path();
