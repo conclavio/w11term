@@ -87,6 +87,44 @@ fn attach_match(page: &PageState) -> Edit {
 }
 
 #[test]
+fn scratchpad_shortcuts_stay_in_the_open_finder_even_before_a_reply() {
+    use crate::input::{AnalysisFinder, AnalysisKey};
+    let mut page = page();
+    page.loaded = true;
+    page.evidence = "baseline".into();
+    let first = capture(&mut page, SOURCE, "hit first");
+    capture(&mut page, SOURCE, "hit second");
+    let conversation = page.search_target(4).unwrap();
+    page.edit_scratchpad(Edit::FindAll(page.scratchpad.revision.clone()));
+    let all = page.search_target(4).unwrap();
+    assert!(matches!(all.finder, Some(AnalysisFinder::Scratchpad(_))));
+    page.search_key(conversation, AnalysisKey::Find);
+    assert!(page.find.is_none());
+    page.search_key(all, AnalysisKey::Close);
+    assert_eq!(page.search_target(4), Some(conversation));
+    page.edit_scratchpad(Edit::FindAll(page.scratchpad.revision.clone()));
+    let current = page.search_target(4).unwrap();
+    assert_ne!(all, current);
+    let ticket = page.scratchpad.finder.as_ref().unwrap().ticket.clone();
+    page.edit_scratchpad(Edit::Query(ticket, "hit".into()));
+    page.search_key(current, AnalysisKey::Previous);
+    page.search_key(all, AnalysisKey::Next);
+    page.search_key(all, AnalysisKey::Close);
+    assert!(page.attachment.is_none());
+    page.edit_scratchpad(attach_match(&page));
+    assert!(page.draft_text().contains("hit second"));
+    page.detach();
+    page.scratchpad.dismiss();
+    page.turns.clear();
+    assert!(page.search_target(4).is_none());
+    find_in(&mut page, &first, "hit");
+    let local = page.search_target(4).unwrap();
+    assert!(matches!(local.finder, Some(AnalysisFinder::Scratchpad(_))));
+    page.search_key(local, AnalysisKey::Close);
+    assert!(page.search_target(4).is_none() && page.attachment.is_none());
+}
+
+#[test]
 fn search_all_preserves_local_edits_and_only_stages_the_current_match() {
     let mut page = page();
     let first = capture(&mut page, SOURCE, "error first\n1\n2\n3\n4\n5\nerror next");

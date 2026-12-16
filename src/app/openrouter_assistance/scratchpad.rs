@@ -39,6 +39,7 @@ pub(super) struct State {
     editing: Option<Arc<()>>,
     editor_number: u64,
     finder: Option<finder::Panel>,
+    finder_number: u64,
     comparison: Option<comparison::Preview>,
 }
 

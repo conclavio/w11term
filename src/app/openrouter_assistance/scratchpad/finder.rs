@@ -1,6 +1,7 @@
 //! Local search in one expanded result or across all scratchpad edits.
 //! Only the displayed match can be attached, independently of the checkboxes.
 use super::*;
+use crate::input::AnalysisKey;
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 
@@ -30,6 +31,20 @@ struct Across {
 }
 
 impl State {
+    pub(in crate::app::openrouter_assistance) fn search_number(&self) -> Option<u64> {
+        self.finder.as_ref().map(|_| self.finder_number)
+    }
+
+    fn start_search(&mut self, across: bool) {
+        // A close and reopen can leave both the page sequence and the
+        // editor unchanged. Reject shortcuts queued for the earlier finder.
+        self.finder_number += 1;
+        self.finder = Some(Panel {
+            across: across.then(Across::default),
+            ..Default::default()
+        });
+    }
+
     pub(in crate::app::openrouter_assistance) fn focus_finder(
         &self,
         ctx: &mut ViewContext<TerminalApp>,
@@ -70,6 +85,26 @@ impl State {
 }
 
 impl PageState {
+    pub(in crate::app::openrouter_assistance) fn scratchpad_search_key(
+        &mut self,
+        key: AnalysisKey,
+    ) {
+        let Some(panel) = &self.scratchpad.finder else {
+            return;
+        };
+        let edit = match key {
+            AnalysisKey::Find => {
+                let _ = panel.input.request_focus();
+                return;
+            }
+            AnalysisKey::Close => Edit::CloseFind(panel.ticket.clone()),
+            AnalysisKey::Next | AnalysisKey::Previous => {
+                Edit::Step(panel.revision.clone(), key == AnalysisKey::Previous)
+            }
+        };
+        self.find_scratchpad(edit);
+    }
+
     // Bind the button to the editable attachment without retaining another
     // copy of sensitive text. Source revisions alone cannot detect redactions.
     fn match_target(&self, quote: &str) -> Result<Option<[u8; 32]>, &'static str> {
@@ -150,10 +185,7 @@ impl PageState {
                 && pad.results.entries.len() > 1
                 && pad.finder.is_none()
             {
-                pad.finder = Some(Panel {
-                    across: Some(Across::default()),
-                    ..Default::default()
-                });
+                pad.start_search(true);
             }
             return;
         }
@@ -163,7 +195,7 @@ impl PageState {
                 && Arc::ptr_eq(&ticket, &entry.ticket)
                 && pad.finder.is_none()
             {
-                pad.finder = Some(Panel::default());
+                pad.start_search(false);
             }
             return;
         }
@@ -252,6 +284,7 @@ impl Panel {
         ctx: &ViewContext<TerminalApp>,
         page: &PageState,
         idle: bool,
+        find_tag: String,
     ) -> View {
         let pad = &page.scratchpad;
         let ticket = self.ticket.clone();
@@ -305,6 +338,7 @@ impl Panel {
                 .children((
                     TextBox::new()
                         .element_ref(&self.input)
+                        .automation_id(find_tag)
                         .automation_name("Find in scratchpad output")
                         .placeholder_text(if self.all_results() {
                             "Find in all results"

@@ -282,7 +282,13 @@ impl MarkAction {
 pub struct AnalysisTarget {
     pub tab: u64,
     pub sequence: u64,
-    pub open: bool,
+    pub finder: Option<AnalysisFinder>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AnalysisFinder {
+    Conversation,
+    Scratchpad(u64),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1839,7 +1845,7 @@ impl State {
     }
 
     fn watch_find(&self) -> bool {
-        self.search || self.analysis.is_some_and(|target| target.open)
+        self.search || self.analysis.is_some_and(|target| target.finder.is_some())
     }
 
     fn set_modal(&mut self, visible: bool) -> bool {
@@ -1924,7 +1930,10 @@ impl State {
             self.search_field
                 .and_then(|field| field.shortcut(focused, vk, mods))
         } else if let Some(target) = self.analysis.filter(|target| {
-            target.open && self.find_field_focused && self.target.is_none() && !self.modal
+            target.finder.is_some()
+                && self.find_field_focused
+                && self.target.is_none()
+                && !self.modal
         }) {
             match (vk, mods) {
                 (0x0d, KeyModifiers::NONE) => {
@@ -2636,8 +2645,10 @@ impl State {
                     .and_then(|action| {
                         let key = match action {
                             Action::Find => AnalysisKey::Find,
-                            Action::FindNext if target.open => AnalysisKey::Next,
-                            Action::FindPrevious if target.open => AnalysisKey::Previous,
+                            Action::FindNext if target.finder.is_some() => AnalysisKey::Next,
+                            Action::FindPrevious if target.finder.is_some() => {
+                                AnalysisKey::Previous
+                            }
                             Action::FindNext | Action::FindPrevious => return None,
                             other => return Some(Shortcut::from(other)),
                         };
@@ -3654,11 +3665,11 @@ mod tests {
         let closed = AnalysisTarget {
             tab: 9,
             sequence: 12,
-            open: false,
+            finder: None,
         };
         let open = AnalysisTarget {
             sequence: 13,
-            open: true,
+            finder: Some(AnalysisFinder::Conversation),
             ..closed
         };
         let actions = std::rc::Rc::new(RefCell::new(Vec::new()));

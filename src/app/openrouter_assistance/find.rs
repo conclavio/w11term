@@ -1,7 +1,7 @@
 //! Read-only search of the open analysis. Never index unsubmitted edits, keys,
 //! provider settings or unrevealed captures behind a reviewed excerpt.
 use super::*;
-use crate::input::{AnalysisKey, AnalysisTarget};
+use crate::input::{AnalysisFinder, AnalysisKey, AnalysisTarget};
 use matches::{Find, Hit, snippet};
 use std::borrow::Cow;
 use w11term::diagnostic_text::approval_multiline_text;
@@ -69,19 +69,35 @@ impl TerminalApp {
 }
 
 impl PageState {
-    fn search_target(&self, tab: TabId) -> Option<AnalysisTarget> {
-        let open = self.find.is_some();
-        (open || (self.loaded && !self.turns.is_empty() && self.conversation_visible())).then_some(
-            AnalysisTarget {
-                tab,
-                sequence: self.sequence,
-                open,
-            },
-        )
+    pub(super) fn search_target(&self, tab: TabId) -> Option<AnalysisTarget> {
+        let finder = if self.find.is_some() {
+            Some(AnalysisFinder::Conversation)
+        } else if self.loaded
+            && self.conversation_visible()
+            && !self.needs_provider
+            && !self.direct.editing()
+        {
+            let scratchpad = self.scratchpad.search_number();
+            if self.turns.is_empty() && scratchpad.is_none() {
+                return None;
+            }
+            scratchpad.map(AnalysisFinder::Scratchpad)
+        } else {
+            return None;
+        };
+        Some(AnalysisTarget {
+            tab,
+            sequence: self.sequence,
+            finder,
+        })
     }
 
-    fn search_key(&mut self, target: AnalysisTarget, key: AnalysisKey) {
+    pub(super) fn search_key(&mut self, target: AnalysisTarget, key: AnalysisKey) {
         if self.search_target(target.tab) != Some(target) {
+            return;
+        }
+        if matches!(target.finder, Some(AnalysisFinder::Scratchpad(_))) {
+            self.scratchpad_search_key(key);
             return;
         }
         let action = match (key, self.find.as_ref()) {

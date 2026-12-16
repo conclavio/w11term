@@ -334,6 +334,26 @@ function Test-InitialScratchpad {
         (Find-Element $include $button) -and !(Find-Element 'Scratchpad results' $edit) -and
             !(Find-Element 'Copy response' $button) -and !(Find-Element $send $button)
     }
+    Click 'Edit scratchpad result 1'
+    Click 'Find in scratchpad result 1'
+    Set-Field 'Find in scratchpad output' 'uptime'
+    $null = Wait-Until 'the new search starts on the command' { Find-Element 'Match 1 of 2' }
+    Press-Key 0x72
+    $null = Wait-Until 'F3 moves to stdout before a model reply exists' { Find-Element 'Match 2 of 2' }
+    $field = Find-Element 'Find in scratchpad output' $edit
+    $field.SetFocus()
+    $null = Wait-Until 'only the scratchpad search field has focus' {
+        (Find-Element 'Find in scratchpad output' $edit).Current.HasKeyboardFocus
+    }
+    Press-Key 0x0D
+    $null = Wait-Until 'Enter wraps to the first match without attaching' {
+        (Find-Element 'Match 1 of 2') -and !(Find-Element 'Scratchpad results' $edit)
+    }
+    Press-Key 0x1B
+    $null = Wait-Until 'Escape returns to the same edited reading' {
+        !(Find-Element 'Find in scratchpad output' $edit) -and
+            (Read-AnalysisField 'Scratchpad result 1').Contains('uptime-result')
+    }
     Click $include
     $copy = Wait-Until 'an editable result is attached to the first question' {
         $text = Read-AnalysisField 'Scratchpad results'

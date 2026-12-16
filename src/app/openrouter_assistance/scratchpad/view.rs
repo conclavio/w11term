@@ -110,6 +110,7 @@ impl PageState {
         &self,
         id: TabId,
         ctx: &ViewContext<TerminalApp>,
+        app: &TerminalApp,
         idle: bool,
         fields: &mut Vec<KeyedView>,
     ) {
@@ -167,7 +168,7 @@ impl PageState {
         if let Some(finder) = pad.finder.as_ref().filter(|f| f.all_results()) {
             parts.push(KeyedView::new(
                 "all-matches",
-                finder.view(id, ctx, self, idle),
+                finder.view(id, ctx, self, idle, app.keyboard.find_tag()),
             ));
         }
         for (index, entry) in pad.results.entries.iter().enumerate() {
@@ -274,7 +275,10 @@ impl PageState {
                         ),
                 ));
                 if let Some(finder) = pad.finder.as_ref().filter(|f| !f.all_results()) {
-                    row.push(KeyedView::new("match", finder.view(id, ctx, self, idle)));
+                    row.push(KeyedView::new(
+                        "match",
+                        finder.view(id, ctx, self, idle, app.keyboard.find_tag()),
+                    ));
                 }
             }
             let mut anchor = Grid::new();

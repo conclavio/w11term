@@ -3763,7 +3763,7 @@ impl PageState {
             "input-limit",
             self.analysis_limits(id, ctx, idle),
         ));
-        self.scratchpad_fields(id, ctx, idle, &mut fields);
+        self.scratchpad_fields(id, ctx, app, idle, &mut fields);
         self.evidence_fields(id, app, ctx, idle, &mut fields);
         fields.extend(app.packet_attachment_button(ctx));
         fields.extend(app.memory_attachment_button(ctx));
