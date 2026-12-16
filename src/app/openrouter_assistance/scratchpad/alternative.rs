@@ -236,6 +236,7 @@ mod tests {
         let ticket = Arc::new(());
         let original = Arc::<str>::from("mpstat -P ALL 1 5");
         page.scratchpad.draft = Some(Draft {
+            saved: None,
             ticket: ticket.clone(),
             commands: vec!["vmstat".into(), original.clone()],
             previous: Default::default(),

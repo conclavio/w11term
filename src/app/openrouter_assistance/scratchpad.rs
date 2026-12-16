@@ -13,6 +13,7 @@ mod finder;
 mod progress;
 mod results;
 mod review;
+mod saved;
 mod search;
 #[cfg(test)]
 mod tests;
@@ -57,6 +58,7 @@ struct Summary {
 struct Draft {
     ticket: Arc<()>,
     target: Destination,
+    saved: Option<saved::Picker>,
     commands: Vec<Arc<str>>,
     previous: [Option<Arc<str>>; ReviewedCheck::MAX_GROUP],
 }
@@ -87,6 +89,7 @@ pub enum Edit {
         turns: usize,
     },
     Command(Arc<()>, usize, String),
+    Saved(Arc<()>, saved::Action),
     AddCheck(Arc<()>),
     Alternative(Arc<()>, usize, Arc<str>),
     RemoveCheck(Arc<()>, usize),
@@ -394,6 +397,7 @@ impl TerminalApp {
                     state.notice = None;
                     state.draft = Some(Draft {
                         target,
+                        saved: None,
                         ticket: Arc::new(()),
                         commands,
                         previous: Default::default(),

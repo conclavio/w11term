@@ -52,6 +52,46 @@ function Wait-ParallelReview([string[]]$Commands, [bool]$Enabled) {
     }
 }
 
+function Test-SavedScratchpadCommand {
+    if ($env:W11TERM_DATA_DIR -ne (Join-Path $State 'data')) { throw 'Expected isolated saved commands' }
+    $library = Join-Path $env:W11TERM_DATA_DIR 'saved-commands.json'
+    $contents = '[{"name":"Service logs","text":"journalctl -u worker"},{"name":"System load","text":"uptime"}]'
+    [IO.File]::WriteAllText($library, $contents)
+    $open = 'Choose saved command for check 2'
+    $logs = 'Choose saved check Service logs'
+    $query = 'Search saved checks'
+    $first = Read-AnalysisField 'Scratchpad command'
+    Click 'Add check'
+    Set-Field 'Scratchpad command 2' 'manual draft'
+    Click $open
+    $null = Wait-Until 'searching saved commands hides Run and leaves both drafts intact' {
+        (Find-Element $logs $button) -and (Find-Element 'Choose saved check System load' $button) -and
+            !(Find-Element 'Run 2 together' $button) -and !(Find-Element 'Run on SSH' $button)
+    }
+    Click 'Back to check review'
+    Wait-ParallelReview @($first, 'manual draft') $true
+    Click $open
+    Set-Field $query 'srvclgs worker'
+    $null = Wait-Until 'both saved name and command text participate in search' {
+        (Find-Element $logs $button) -and !(Find-Element 'Choose saved check System load' $button)
+    }
+    [IO.File]::WriteAllText($library, $contents.Replace('worker', 'worker-v2'))
+    Click $logs
+    $null = Wait-Until 'stale library entry must be reviewed again' {
+        (Find-Element 'That saved command changed. Review the updated list and choose again.') -and
+            (Find-Element 'journalctl -u worker-v2') -and !(Find-Element 'Run 2 together' $button)
+    }
+    Click $logs
+    Wait-ParallelReview @($first, 'journalctl -u worker-v2') $true
+    Click 'Undo replacement'
+    Wait-ParallelReview @($first, 'manual draft') $true
+    Click 'Remove check 2'
+    $null = Wait-Until 'the original approved target still has only the top draft' {
+        (Find-Element 'Run on SSH' $button) -and (Read-AnalysisField 'Scratchpad command') -ceq $first
+    }
+    if ([IO.File]::ReadAllText($trace)) { throw 'Choosing a saved check submitted a command' }
+}
+
 function Test-TriageRecheck {
     $recheck = 'Recheck in scratchpad'
     $selector = 'Triage samples'
@@ -75,6 +115,7 @@ function Test-TriageRecheck {
     $null = Wait-Until 'the same check is still selected' {
         (Read-AnalysisField 'Scratchpad command').EndsWith("-c 'top -b -n 1 -w 120'")
     }
+    Test-SavedScratchpadCommand
     if ([IO.File]::ReadAllText($trace)) { throw 'Recheck opened a channel without approval' }
     [IO.File]::WriteAllText((Join-Path $peer 'approve-recheck'), '')
     Click 'Run on SSH'

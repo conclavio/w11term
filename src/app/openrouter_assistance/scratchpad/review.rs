@@ -43,6 +43,9 @@ impl Draft {
     }
 
     pub(super) fn view(&self, id: TabId, ctx: &ViewContext<TerminalApp>, page: &PageState) -> View {
+        if let Some(picker) = &self.saved {
+            return picker.view(id, self, ctx);
+        }
         let count = self.commands.len();
         let group = count > 1;
         let capacity = page.scratchpad.capacity();
@@ -56,11 +59,18 @@ impl Draft {
             };
             let editor = self.ticket.clone();
             let remove = self.ticket.clone();
+            let open = self.ticket.clone();
+            let current = command.clone();
             KeyedView::new(
                 index,
                 Grid::new()
                     .rows([GridLength::Auto, GridLength::Auto])
-                    .columns([GridLength::Auto, GridLength::STAR, GridLength::Auto])
+                    .columns([
+                        GridLength::Auto,
+                        GridLength::STAR,
+                        GridLength::Auto,
+                        GridLength::Auto,
+                    ])
                     .column_spacing(if group { 6.0 } else { 0.0 })
                     .children((
                         if group {
@@ -82,9 +92,22 @@ impl Draft {
                             .on_text_changed(ctx.callback(move |text| {
                                 event(id, Edit::Command(editor.clone(), index, text))
                             })),
+                        title_tools::button(&format!("Choose saved command for check {number}"))
+                            .grid_column(2)
+                            .on_click(ctx.callback(move |_| {
+                                event(
+                                    id,
+                                    Edit::Saved(
+                                        open.clone(),
+                                        saved::Action::Open(index, current.clone()),
+                                    ),
+                                )
+                            }))
+                            .content(FontIcon::new().glyph("\u{e8f1}"))
+                            .tooltip_with(title_tools::below("Choose a saved command")),
                         if group {
                             title_tools::button(&format!("Remove check {number}"))
-                                .grid_column(2)
+                                .grid_column(3)
                                 .on_click(ctx.callback(move |_| {
                                     event(id, Edit::RemoveCheck(remove.clone(), index))
                                 }))
@@ -147,6 +170,7 @@ impl State {
     pub(super) fn reviewed(&self, ticket: &Arc<()>, commands: &[Arc<str>]) -> Option<Source> {
         let draft = self.draft.as_ref()?;
         (Arc::ptr_eq(ticket, &draft.ticket)
+            && draft.saved.is_none()
             && (1..=self.capacity()).contains(&commands.len())
             && draft.commands.len() == commands.len()
             && commands
@@ -193,6 +217,14 @@ impl State {
 
 impl PageState {
     pub(super) fn edit_check_review(&mut self, edit: Edit) {
+        if let Some(draft) = self.scratchpad.draft.as_mut() {
+            if let Edit::Saved(owner, action) = edit {
+                return draft.saved_action(owner, action);
+            }
+            if draft.saved.is_some() {
+                return;
+            }
+        }
         if let Edit::Alternative(ticket, index, current) = edit {
             return self.replace_check(ticket, index, current);
         }

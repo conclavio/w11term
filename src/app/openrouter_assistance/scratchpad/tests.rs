@@ -231,6 +231,7 @@ fn run_requires_the_current_confirmation_command_and_capture_limit() {
     let original: Arc<str> = "uptime".into();
     let mut state = State {
         draft: Some(Draft {
+            saved: None,
             ticket: ticket.clone(),
             target: Destination {
                 source: SOURCE,
@@ -283,6 +284,7 @@ fn group_run_requires_the_exact_order_and_current_review_of_every_command() {
     let start = Arc::new(());
     let first = Arc::<str>::from("vmstat 1 3");
     page.scratchpad.draft = Some(Draft {
+        saved: None,
         ticket: start.clone(),
         target: Destination {
             source: SOURCE,
