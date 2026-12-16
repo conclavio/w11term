@@ -545,17 +545,25 @@ impl PageState {
                 .is_some_and(|source| self.check_source() == Some(source))
     }
 
-    fn can_attach_scratchpad(&self) -> bool {
+    fn scratchpad_ready(&self) -> bool {
         self.scratchpad_context()
             && (!self.turns.is_empty() || !self.evidence.trim().is_empty())
-            && self.attachment.is_none()
             && !self.redaction_pending()
+    }
+
+    fn can_attach_scratchpad(&self) -> bool {
+        self.attachment.is_none() && self.scratchpad_ready()
     }
 
     fn repeat_count(&self) -> Option<usize> {
         let pad = &self.scratchpad;
-        if !self.can_attach_scratchpad()
-            || pad.draft.is_some()
+        // A repeat only opens a local command review. An existing scratchpad
+        // draft stays separate until the user explicitly adds new results.
+        if !self.scratchpad_ready()
+            || !matches!(self.attachment, None | Some(Attachment::Scratchpad { .. }))
+            || self.edit_primary
+            || pad.busy()
+            || pad.removal().is_some()
             || pad.finder.is_some()
             || pad.comparison.is_some()
             || self.check_source()? != pad.origin?

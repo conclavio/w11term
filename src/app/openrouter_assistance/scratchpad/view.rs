@@ -487,17 +487,20 @@ impl PageState {
                 anchor.children((StackPanel::new().spacing(6.0).keyed_children(row),)),
             ));
         }
-        if let Some(preview) = &pad.comparison {
-            parts.push(KeyedView::new(
-                "comparison",
-                preview.view(self, id, ctx, idle),
-            ));
-        } else if self.can_attach_scratchpad() {
+        let can_attach = self.can_attach_scratchpad();
+        let selected = self.repeat_count();
+        if pad.comparison.is_none() && (can_attach || selected.is_some()) {
             let version = pad.revision.clone();
-            let (mut caption, excerpt) = pad.summary(self.input_limit.bytes());
+            let (mut caption, excerpt) = if can_attach {
+                pad.summary(self.input_limit.bytes())
+            } else {
+                (
+                    "Repeating keeps your draft. Add new readings when ready.".into(),
+                    None,
+                )
+            };
             let compare = pad.revision.clone();
             let repeat = pad.revision.clone();
-            let selected = self.repeat_count();
             if let Some(count) = selected.filter(|&n| n > pad.capacity()) {
                 caption.push_str(&format!(
                     " · Repeating needs {count} free slots. Remove earlier results first."
@@ -528,7 +531,7 @@ impl PageState {
                         } else {
                             View::empty()
                         },
-                        if let Some(pairs) = pad.results.pairs() {
+                        if can_attach && let Some(pairs) = pad.results.pairs() {
                             let caption = if pairs.len() == 1 {
                                 "Compare".to_owned()
                             } else {
@@ -587,12 +590,18 @@ impl PageState {
                 };
                 parts.push(KeyedView::new("include", buttons));
             }
+        }
+        if let Some(preview) = &pad.comparison {
+            parts.push(KeyedView::new(
+                "comparison",
+                preview.view(self, id, ctx, idle),
+            ));
         } else if self.redaction_pending() {
             parts.push(line(
                 "redaction",
                 "Apply or clear the pending redaction before including scratchpad results.",
             ));
-        } else if self.attachment.is_none() && self.evidence.trim().is_empty() {
+        } else if !can_attach && self.attachment.is_none() && self.evidence.trim().is_empty() {
             parts.push(line(
                 "empty",
                 "Enter the original evidence before including scratchpad results.",
@@ -646,7 +655,7 @@ impl PageState {
                 }
                 Err(reason) => parts.push(line("staged", reason)),
             }
-        } else {
+        } else if self.attachment.is_some() && selected.is_none() {
             let hint = if matches!(self.attachment, Some(Attachment::Scratchpad { .. })) {
                 "Open a new result to add it in full, or use Find to add a match. Your attachment keeps its edits."
             } else {

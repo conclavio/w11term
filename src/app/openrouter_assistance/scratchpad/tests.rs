@@ -1353,6 +1353,72 @@ fn reviewed_repeat_uses_only_the_selected_original_commands_on_the_same_connecti
 }
 
 #[test]
+fn grouped_recheck_preserves_an_edited_baseline_until_explicit_append() {
+    let mut page = page();
+    page.question = "What changed?".into();
+    capture_command(&mut page, SOURCE, "vmstat 1 3", "private baseline");
+    capture_command(&mut page, SOURCE, "mpstat 1 3", "private baseline");
+    let repeat = |p: &PageState| Edit::RecheckSelected(p.scratchpad.revision.clone());
+    let stale = repeat(&page);
+    include(&mut page, false);
+    let masked = "Command · never run this\r[masked baseline]";
+    *page.attachment.as_mut().unwrap().text_mut() = masked.into();
+    assert!(page.check_plan(stale).is_none());
+    assert!(!page.can_attach_scratchpad());
+    assert!(page.selected_addition().is_err());
+    let (source, commands) = page.check_plan(repeat(&page)).unwrap();
+    assert_eq!(source, SOURCE);
+    assert_eq!(
+        commands,
+        vec![Arc::<str>::from("vmstat 1 3"), "mpstat 1 3".into()]
+    );
+    assert!(page.pending.is_none() && !page.scratchpad.busy());
+    assert_eq!(page.draft_text(), masked);
+    capture_command(&mut page, source, &commands[0], "memory after");
+    capture_command(&mut page, source, &commands[1], "cpu after");
+    assert_eq!(page.draft_text(), masked);
+    let addition = page.selected_addition().unwrap();
+    assert_eq!(addition.indices, [2, 3]);
+    page.edit_scratchpad(Edit::AppendSelected(
+        page.scratchpad.revision.clone(),
+        addition.target,
+    ));
+    let draft = page.draft_text();
+    assert!(draft.starts_with(masked) && !draft.contains("private baseline"));
+    assert!(draft.contains("memory after") && draft.contains("cpu after"));
+    assert_eq!(page.question, "What changed?");
+    assert!(page.pending.is_none() && page.selected_addition().is_err());
+}
+
+#[test]
+fn staged_recheck_revalidates_the_editor_connection_and_pending_actions() {
+    let mut page = page();
+    capture(&mut page, SOURCE, "private");
+    capture_command(&mut page, SOURCE, "df -h", "disk");
+    include(&mut page, false);
+    let revision = page.scratchpad.revision.clone();
+    let repeat = || Edit::RecheckSelected(revision.clone());
+    assert!(page.check_plan(repeat()).is_some());
+    page.scratchpad.triage = Some((SOURCE.0, SOURCE.1 + 1));
+    assert!(page.check_plan(repeat()).is_none());
+    page.scratchpad.triage = Some(SOURCE);
+    page.edit_primary = true;
+    assert!(page.check_plan(repeat()).is_none());
+    page.edit_primary = false;
+    page.redact(redaction::Edit::Toggle);
+    page.redact(redaction::Edit::Find("private".into()));
+    assert!(page.redaction_pending() && page.check_plan(repeat()).is_none());
+    page.redact(redaction::Edit::Toggle);
+    assert!(page.check_plan(repeat()).is_some());
+    let ticket = request_removal(&mut page, results::Scope::All);
+    assert!(page.check_plan(repeat()).is_none());
+    page.edit_scratchpad(Edit::FinishRemoval(ticket, false));
+    page.attachment = Some(Attachment::Command("keep this".into()));
+    assert_eq!(page.repeat_count(), None);
+    assert!(page.check_plan(repeat()).is_none());
+}
+
+#[test]
 fn repeating_does_not_silently_drop_a_fourth_check_or_bypass_capacity() {
     let mut page = page();
     for _ in 0..4 {

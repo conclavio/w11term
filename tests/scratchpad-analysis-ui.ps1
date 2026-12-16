@@ -528,20 +528,40 @@ function Test-ParallelChecks {
             (Read-AnalysisField 'Ask a follow-up') -ceq 'Compare all three samples' -and !(Find-Element $send $button)
     }
 
-    Click 'Remove scratchpad results'
-    $null = Wait-Until 'the original checks can be reviewed again after removing their attachment' {
-        !(Find-Element 'Scratchpad results' $edit) -and (Find-Element 'Review selected checks again' $button)
+    $masked = '[masked baseline]'
+    Set-Field 'Scratchpad results' $masked
+    Click 'Review follow-up'
+    $null = Wait-Until 'an edited baseline can be reviewed and the selected checks repeated' {
+        (Read-AnalysisField 'Scratchpad results') -ceq $masked -and (Find-Element $send $button) -and
+            (Find-Element 'Review selected checks again' $button) -and !(Find-Element $include $button)
     }
     Click 'Review selected checks again'
     Wait-ParallelReview $checks $true
+    $null = Wait-Until 'reviewing a repeat invalidates the old send approval and keeps the draft' {
+        !(Find-Element $send $button) -and (Read-AnalysisField 'Scratchpad results') -ceq $masked
+    }
     if ([IO.File]::ReadAllText($trace) -cne $beforeReview) { throw 'The repeat ran without separate approval' }
     [IO.File]::WriteAllText((Join-Path $peer 'parallel-repeat'), '')
     Click 'Run 3 together'
     $compare = 'Compare selected results'
-    $null = Wait-Until 'all six readings are local and available for paired comparison' {
+    $append = 'Add selected scratchpad results'
+    $null = Wait-Until 'all three repeated readings stay local until explicitly appended' {
         [IO.File]::Exists((Join-Path $peer 'scratchpad-repeat-overlap')) -and
-            (Find-Element '6 results') -and (Find-Element $compare $button) -and
-            !(Find-Element 'Scratchpad results' $edit) -and !(Find-Element $send $button)
+            (Find-Element '6 results') -and (Find-Element $append $button) -and
+            (Read-AnalysisField 'Scratchpad results') -ceq $masked -and
+            (Read-AnalysisField 'Ask a follow-up') -ceq 'Compare all three samples' -and
+            !(Find-Element $compare $button) -and !(Find-Element $send $button)
+    }
+    Click $append
+    $null = Wait-Until 'only the repeated readings are added after the masked baseline' {
+        $text = Read-AnalysisField 'Scratchpad results'
+        $text.StartsWith($masked) -and $text -like '*memory-reading-after*core-reading-after*process-reading-after*' -and
+            [regex]::Matches($text, '(memory|core|process)-reading').Count -eq 3 -and
+            !(Find-Element $append $button) -and !(Find-Element $send $button)
+    }
+    Click 'Remove scratchpad results'
+    $null = Wait-Until 'removing the edited attachment makes all six results available for comparison' {
+        !(Find-Element 'Scratchpad results' $edit) -and (Find-Element $compare $button)
     }
     foreach ($n in 1..6) { $null = Wait-CheckBox "Include scratchpad result $n" On }
     $beforePairs = [IO.File]::ReadAllText($trace)
@@ -559,7 +579,6 @@ function Test-ParallelChecks {
         (Wait-CheckBox "Include scratchpad result $n" Off).Toggle()
         $null = Wait-CheckBox "Include scratchpad result $n" On
     }
-    $append = 'Add selected scratchpad results'
     Click $append
     $null = Wait-Until 'append keeps masking and adds only the two newly checked readings in order' {
         $text = Read-AnalysisField 'Scratchpad results'

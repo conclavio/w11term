@@ -5099,6 +5099,8 @@ To sample again, choose **View and edit** and the circular arrow on the result. 
 
 For another round of measurements, check two or three results and choose **Review 2 again** or **Review 3 again**. The commands reopen in scratchpad order, even if the checks originally ran separately. Editing output leaves the original command available. Editing or removing a selected command header disables reuse for the selection. Uncheck that row to use the others. The review requires the same SSH connection and room for every new result. Edit or remove duplicates, then choose **Run 2 together** or **Run 3 together** to collect fresh readings. Cancelling leaves the previous results and your draft question intact.
 
+You can repeat a group while its first readings are attached to a draft. For example, mask a hostname in the attachment, repeat the checks after a change, then choose **Add selected scratchpad results**. The new readings stay local until you add them. The edited first readings stay as you left them. Check the new output for the hostname too, then review the follow-up again before sending.
+
 You can edit the captured output and keep the repeat action. Removing or changing the command in the result permanently removes that action, even if you paste the text back. Use **New SSH scratchpad check** to start a fresh review instead.
 
 To compare two runs, check just those two results and choose **Compare**. For example, run `df -h` before and after freeing disk space. The preview starts in scratchpad order. A minus sign marks the first result and a plus sign marks the second. Each line number refers to its edited result.
