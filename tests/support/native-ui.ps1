@@ -90,8 +90,10 @@ function Close-FixtureApp([Diagnostics.Process]$Process) {
         try {
             $Process.Kill()
         } catch {
-            # Windows can reject termination after the child has already exited.
-            if (!$Process.WaitForExit(1000)) { throw }
+            # Windows can reject termination while the child is already
+            # exiting. Give its handle the same deadline as a successful Kill.
+            if ($Process.WaitForExit(5000)) { return }
+            throw
         }
         if (!$Process.WaitForExit(5000)) {
             throw "Fixture process $($Process.Id) did not exit after termination"

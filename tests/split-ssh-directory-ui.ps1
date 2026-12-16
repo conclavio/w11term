@@ -18,6 +18,7 @@ if ($focusShortcut) {
 }
 $below = 'Split below in current directory'
 $button = [System.Windows.Automation.ControlType]::Button
+$scenarioFailure = $null
 
 function Send-To([int]$Pane, [string]$Text, [string]$Reply) {
     $null = Control @('send-text','--pane',"$Pane",'--no-paste',$Text)
@@ -89,6 +90,14 @@ try {
     $childScreen = (Control @('get-text','--pane',"$child")).text
     if ($originalScreen.Contains('child-live') -or $originalScreen.Contains('workspace-command-started') -or
         $childScreen.Contains('parent-live') -or $childScreen.Contains('current-reported')) { throw 'The two SSH channels mixed output or input' }
+} catch {
+    $scenarioFailure = $_
+    throw
 } finally {
-    Close-FixtureApp $app
+    try { Close-FixtureApp $app } catch {
+        if ($scenarioFailure) {
+            throw "$scenarioFailure at $($scenarioFailure.ScriptStackTrace)`nGUI cleanup also failed: $_"
+        }
+        throw
+    }
 }
