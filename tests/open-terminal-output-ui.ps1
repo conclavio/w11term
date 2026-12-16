@@ -8,6 +8,7 @@ $env:W11TERM_OPENROUTER_FIXTURE_PORT = [IO.File]::ReadAllText((Join-Path $State 
 $base = "http://127.0.0.1:$env:W11TERM_OPENROUTER_FIXTURE_PORT/lab/"
 $preview = 'Open Terminal output preview'
 $draft = 'OpenRouter request preview'
+$limit = 'Input limit for this analysis'
 
 function Invoke-OutputRefresh([string]$Phase) {
     $refresh = Wait-Until "an enabled refresh button for $Phase" {
@@ -26,6 +27,33 @@ function Wait-OutputChoice {
         $use = Find-Element 'Use as evidence' $button
         $keep -and $keep.Current.IsEnabled -and $replace -and $replace.Current.IsEnabled -and
             (!$use -or !$use.Current.IsEnabled)
+    }
+}
+
+function Wait-OversizedOutput {
+    $null = Wait-Until 'the whole edited output remains editable but too large to stage' {
+        $field = Find-Element $preview $edit
+        $use = Find-Element 'Use as evidence' $button
+        $fit = Find-Element 'Fit to limit' $button
+        $field -and $field.Current.IsEnabled -and !$field.GetCurrentPattern($value).Current.IsReadOnly -and
+            $field.GetCurrentPattern($value).Current.Value -ceq $edited -and $use -and !$use.Current.IsEnabled -and
+            $fit -and $fit.Current.IsEnabled -and ((Get-NativeTextLabels) -like "*$bytes of 16384 bytes*")
+    }
+    $null = Wait-CheckBox 'Include the command' Off
+}
+
+function Fit-OutputTail {
+    Click 'Fit to limit'
+    $null = Wait-Until 'fitted preview shows only a marked, read-only tail and can be staged' {
+        $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+        $id = [System.Windows.Automation.PropertyCondition]::new(
+            [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'open-terminal-fitted-output')
+        $first = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $id)
+        $use = Find-Element 'Use as evidence' $button
+        $first -and $first.Current.Name.Contains('earlier output omitted to fit') -and
+            $use -and $use.Current.IsEnabled -and (Find-Element 'Show full output' $button) -and
+            !(Find-Element $preview $edit) -and !(Find-Element 'Include the command') -and
+            ((Get-NativeTextLabels) -like '*final revision*')
     }
 }
 
@@ -132,11 +160,39 @@ try {
     Invoke-OutputRefresh 'refresh-replace'
     Wait-OutputChoice
     Click 'Use latest output'
-    $null = Wait-Until 'replacement uses the latest snapshot for the same command' {
-        !(Find-Element 'Use latest output' $button) -and (Find-Element 'private-command') -and
-            (Read-AnalysisField $preview) -ceq 'latest sample'
+    $latest = Wait-Until 'replacement uses the latest snapshot for the same command' {
+        $text = Read-AnalysisField $preview
+        if (!(Find-Element 'Use latest output' $button) -and (Find-Element 'private-command') -and
+            $text.StartsWith('full-only-prefix') -and $text.EndsWith('latest sample')) { $text }
     }
-    Set-Field $preview 'final revision'
+    $edited = $latest.Replace('latest sample', 'final revision')
+    Set-Field $preview $edited
+    $dot = ' ' + [char]0xb7 + ' '
+    $header = 'Open Terminal' + $dot + 'completed' + $dot + 'exit 0' + $dot + 'untrusted output'
+    $normalized = $edited -replace "`r`n?", "`n"
+    $bytes = [Text.Encoding]::UTF8.GetByteCount("$header`nOutput`n$normalized")
+    $null = Select-NativeComboItem $limit '16 KiB' -Close
+    Wait-OversizedOutput
+    (Wait-CheckBox 'Include the command' Off).Toggle()
+    $withCommand = $bytes + [Text.Encoding]::UTF8.GetByteCount("`nCommand`nprivate-command")
+    $null = Wait-Until 'opting into the command accounts for the full command section' {
+        (Get-NativeTextLabels) -like "*$withCommand of 16384 bytes*"
+    }
+    (Wait-CheckBox 'Include the command' On).Toggle()
+    Wait-OversizedOutput
+    Fit-OutputTail
+    Click 'Show full output'
+    Wait-OversizedOutput
+    Fit-OutputTail
+    $null = Select-NativeComboItem $limit '64 KiB' -Close
+    $null = Wait-Until 'changing the limit restores the full edited copy' {
+        $use = Find-Element 'Use as evidence' $button
+        $use -and $use.Current.IsEnabled -and (Find-Element $preview $edit) -and
+            (Read-AnalysisField $preview) -ceq $edited -and ((Get-NativeTextLabels) -like "*$bytes of 65536 bytes*")
+    }
+    $null = Select-NativeComboItem $limit '16 KiB' -Close
+    Wait-OversizedOutput
+    Fit-OutputTail
     Click 'Use as evidence'
     $capture = Wait-Until 'a labeled, editable draft awaits review' {
         $text = Read-AnalysisField $draft
@@ -147,7 +203,20 @@ try {
             $text
         }
     }
-    foreach ($omitted in 'original sample','edited evidence','changed sample','latest sample',
+    $null = Wait-Until 'the new analysis retains the chosen input limit' {
+        $combo = Find-Element $limit ([System.Windows.Automation.ControlType]::ComboBox)
+        if ($combo) {
+            $selection = $combo.GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection()
+            $selection.Count -eq 1 -and $selection[0].Current.Name -ceq '16 KiB'
+        }
+    }
+    $staged = $capture -replace "`r`n?", "`n"
+    $prefix = "$header${dot}earlier output omitted to fit`nOutput`n"
+    if (!$staged.StartsWith($prefix) -or [Text.Encoding]::UTF8.GetByteCount($staged) -gt 16384 -or
+        $staged.Length -lt 15000 -or !$normalized.EndsWith($staged.Substring($prefix.Length))) {
+        throw 'The draft must contain the labeled tail of the edited output within the selected limit'
+    }
+    foreach ($omitted in 'original sample','edited evidence','changed sample','latest sample','full-only-prefix',
              'private-command','process-1','/private/log-file','fixture-check','PRVTCMD',
              'router-only-key','terminal-only-key','session-123','127.0.0.1','/lab/') {
         if ($capture.Contains($omitted)) { throw 'Unselected command, metadata or unedited output leaked into the draft' }

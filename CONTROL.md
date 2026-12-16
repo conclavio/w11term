@@ -5064,7 +5064,9 @@ While viewing a run, **Refresh command output** reads another snapshot of that s
 
 The preview keeps the most recent output, identifies partial results and shows the status and exit code when available. Edit out sensitive text. The command is optional and initially excluded. **Use as evidence** attaches the edited text to an eligible first question or follow-up. Otherwise it starts a new draft and keeps your previous edits in **Recent analyses**. Review the evidence and model destination before sending. Connection details, log paths and process IDs are never added as metadata. They can still appear in the command or output itself.
 
-The client accepts up to 256 commands, 1 MiB per response, 100 output chunks and 256 KiB of decoded output. Evidence including the optional command and source label must fit in 256 KiB. An incompatible or oversized response stops the import.
+**Input limit for this analysis** counts the output, source label and optional command together. When your draft exceeds the limit, edit it, raise the limit or choose **Fit to limit**. The fitted preview keeps the end of your edited text and marks where earlier output was omitted. **Show full output** restores the complete edited draft. Changing the limit also returns to the full draft. The command is never shortened to make room. Choose **Use as evidence** only after checking the version you want to share.
+
+The Open Terminal connection accepts up to 256 commands, 1 MiB per response, 100 output chunks and 256 KiB of decoded output. These source limits stay in place when you change the analysis budget. An incompatible or oversized response stops the import.
 
 ### Ask an Open WebUI model
 

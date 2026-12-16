@@ -1935,6 +1935,9 @@ impl PageState {
     fn change_input_limit(&mut self, limit: openrouter::InputLimit) {
         self.input_limit = limit;
         self.scratchpad.changed_limit();
+        if let Some(panel) = &mut self.terminal_output {
+            panel.changed_limit();
+        }
         if let Some(web) = &mut self.web {
             web.changed_limit();
         }

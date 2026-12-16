@@ -114,7 +114,18 @@ impl Panel {
             if let Some(row) = self.rows.get(preview.index) {
                 let include = self.ticket.clone();
                 let text = self.ticket.clone();
-                let reason = preview.as_evidence(&row.command).err();
+                let plan = preview.plan(&row.command, page.input_limit);
+                let selected = plan.selected(self.fitted);
+                let action = |label: &'static str, enabled: bool, edit: fn(Arc<()>) -> Edit| {
+                    let owner = self.ticket.clone();
+                    let revision = self.staging.clone();
+                    Button::new()
+                        .is_enabled(idle && enabled)
+                        .on_click(
+                            ctx.callback(move |_| event(id, owner.clone(), edit(revision.clone()))),
+                        )
+                        .content(label)
+                };
                 let hint = if let Some(target) = page.quote_target() {
                     format!(
                         "Attach the edited output to your {target}. Check it for secrets before sending."
@@ -149,48 +160,99 @@ impl Panel {
                 }
                 fields.push(line("result", status));
                 fields.push(KeyedView::new(
-                    format!("output-{}", self.editor_revision),
-                    TextBox::new()
-                        .automation_name("Open Terminal output preview")
-                        .height(200.0)
-                        .accepts_return(true)
-                        .text_wrapping(TextWrapping::Wrap)
-                        .text(&preview.text)
-                        .is_enabled(idle)
-                        .on_text_changed(
-                            ctx.callback(move |s| event(id, text.clone(), Edit::Text(s))),
-                        ),
+                    "allowance",
+                    page.input_limit_control(id, ctx, idle),
                 ));
-                fields.push(KeyedView::new(
-                    "include",
-                    CheckBox::new()
-                        .is_checked(preview.include_command)
-                        .is_enabled(idle)
-                        .on_is_checked_changed(ctx.callback(move |checked| {
-                            event(id, include.clone(), Edit::Include(checked))
-                        }))
-                        .content("Include the command"),
-                ));
-                let limit = if preview.include_command {
-                    usize::MAX
+                if self.fitted {
+                    fields.push(line("tail", "Review the latest output that fits. Your full edited text is still available."));
+                    fields.push(KeyedView::new(
+                        "fitted",
+                        ScrollViewer::new()
+                            .max_height(240.0)
+                            .content(selectable_text(
+                                selected.unwrap_or_default(),
+                                "open-terminal-fitted-output",
+                            )),
+                    ));
                 } else {
-                    160
-                };
-                fields.push(KeyedView::new(
-                    "command",
-                    ScrollViewer::new().max_height(100.0).content(
-                        TextBlock::new()
-                            .text(approval_text_preview(&row.command, limit))
-                            .text_wrapping(TextWrapping::Wrap),
+                    fields.push(KeyedView::new(
+                        format!("output-{}", self.editor_revision),
+                        TextBox::new()
+                            .automation_name("Open Terminal output preview")
+                            .height(200.0)
+                            .accepts_return(true)
+                            .text_wrapping(TextWrapping::Wrap)
+                            .text(&preview.text)
+                            .is_enabled(idle)
+                            .on_text_changed(
+                                ctx.callback(move |s| event(id, text.clone(), Edit::Text(s))),
+                            ),
+                    ));
+                    fields.push(KeyedView::new(
+                        "include",
+                        CheckBox::new()
+                            .is_checked(preview.include_command)
+                            .is_enabled(idle)
+                            .on_is_checked_changed(ctx.callback(move |checked| {
+                                event(id, include.clone(), Edit::Include(checked))
+                            }))
+                            .content("Include the command"),
+                    ));
+                    let limit = if preview.include_command {
+                        usize::MAX
+                    } else {
+                        160
+                    };
+                    fields.push(KeyedView::new(
+                        "command",
+                        ScrollViewer::new()
+                            .max_height(100.0)
+                            .content(selectable_text(
+                                &approval_text_preview(&row.command, limit),
+                                "",
+                            )),
+                    ));
+                }
+                let size = selected.map_or(plan.bytes, str::len);
+                fields.push(line(
+                    "size",
+                    format!(
+                        "{size} of {} bytes · Includes the header and any selected command",
+                        page.input_limit.bytes()
                     ),
                 ));
-                fields.push(KeyedView::new(
-                    "use",
-                    button("Use as evidence", idle && reason.is_none(), |_| Edit::Use),
-                ));
-                if let Some(reason) = reason {
+                if plan.oversized && !self.fitted {
+                    let reason = if plan.text.is_some() {
+                        "Raise the input limit, shorten the text or keep only the latest output that fits."
+                    } else if preview.include_command {
+                        "Too little space for output. Raise the input limit, shorten the text or omit the command."
+                    } else {
+                        "Raise the input limit or shorten the text."
+                    };
                     fields.push(line("reason", reason));
                 }
+                fields.push(KeyedView::new(
+                    "use",
+                    StackPanel::new()
+                        .spacing(8.0)
+                        .orientation(Orientation::Horizontal)
+                        .children((
+                            action("Use as evidence", selected.is_some(), Edit::Use),
+                            if plan.selected(true).is_some() {
+                                action(
+                                    if self.fitted {
+                                        "Show full output"
+                                    } else {
+                                        "Fit to limit"
+                                    },
+                                    true,
+                                    Edit::Fit,
+                                )
+                            } else {
+                                View::empty()
+                            },
+                        )),
+                ));
             } else {
                 fields.push(line(
                     "missing",

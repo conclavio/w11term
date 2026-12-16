@@ -108,7 +108,8 @@ mod tests {
         panel.received(snapshot("part two", Some(1)));
         assert_eq!(panel.editor_revision, 1);
         assert!(panel.latest.is_none());
-        let result = panel.preview.unwrap().as_evidence("test job").unwrap();
+        let plan = panel.preview.unwrap().plan("test job", Default::default());
+        let result = plan.selected(false).unwrap();
         assert!(result.contains("exit 1") && result.contains("test job"));
         assert!(result.ends_with("part two") && !result.contains("part one"));
     }
@@ -119,12 +120,12 @@ mod tests {
         panel.received(snapshot("secret\r\nvalue", None));
         panel.preview.as_mut().unwrap().text.clear();
         panel.received(snapshot("secret\nvalue", Some(0)));
-        let result = panel
+        let plan = panel
             .preview
             .as_ref()
             .unwrap()
-            .as_evidence("private")
-            .unwrap();
+            .plan("private", Default::default());
+        let result = plan.selected(false).unwrap();
         assert!(result.contains("exit 0") && result.ends_with("Output\n"));
         assert!(!result.contains("secret") && !result.contains("private"));
         assert!(panel.latest.is_none());
@@ -139,18 +140,22 @@ mod tests {
         panel.received(snapshot("secret and more", Some(7)));
         let ticket = panel.ticket.clone();
         assert_eq!(panel.requested_index(Edit::Refresh), None);
-        for stale in [Edit::Back, Edit::Use, Edit::Text("late".into())] {
+        for stale in [
+            Edit::Back,
+            Edit::Use(panel.staging.clone()),
+            Edit::Text("late".into()),
+        ] {
             assert!(panel.resolve_refresh(stale).is_none());
         }
         panel.resolve_refresh(Edit::Keep).unwrap();
         assert!(!Arc::ptr_eq(&ticket, &panel.ticket));
         assert!(panel.latest.is_none());
-        let result = panel
+        let plan = panel
             .preview
             .as_ref()
             .unwrap()
-            .as_evidence("private")
-            .unwrap();
+            .plan("private", Default::default());
+        let result = plan.selected(false).unwrap();
         assert!(result.contains("running") && result.contains("earlier snapshot"));
         assert!(result.ends_with("masked") && !result.contains("exit 7"));
         assert!(!result.contains("secret"));
@@ -158,7 +163,8 @@ mod tests {
         panel.resolve_refresh(Edit::Replace).unwrap();
         assert!(panel.latest.is_none());
         assert_eq!(panel.editor_revision, 1);
-        let result = panel.preview.unwrap().as_evidence("private").unwrap();
+        let plan = panel.preview.unwrap().plan("private", Default::default());
+        let result = plan.selected(false).unwrap();
         assert!(result.contains("exit 3") && result.ends_with("most recent"));
         assert!(!result.contains("earlier snapshot") && !result.contains("private"));
     }

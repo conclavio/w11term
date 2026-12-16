@@ -58,13 +58,19 @@ fn serve(listener: TcpListener, root: &Path) -> TcpListener {
     let mut running = original.clone();
     running["status"] = json!("running");
     running["exit_code"] = json!(null);
+    // The last refresh spans both sides of the 16 KiB analysis limit.
+    // Keep distinct markers at either end to catch prefix/tail confusion.
+    let readings: String = (1..=400)
+        .map(|n| format!("interval={n:03} cpu=2.00% memory=6528MiB io_wait=0.01%\n"))
+        .collect();
+    let latest = output(&format!("full-only-prefix\n{readings}latest "));
     let status = "/lab/execute/process-1/status?wait=0&tail=100";
     for (action, path, reply) in [
         ("list", "/lab/execute", json!(commands)),
         ("read", status, running),
         ("refresh-same", status, original),
         ("refresh-keep", status, output("changed ")),
-        ("refresh-replace", status, output("latest ")),
+        ("refresh-replace", status, latest),
     ] {
         let deadline = std::time::Instant::now() + Duration::from_secs(120);
         let mut client = loop {

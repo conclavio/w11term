@@ -4,6 +4,7 @@ use super::*;
 use openrouter::webui::terminal::{Connection, Output, Process};
 
 mod browser;
+mod budget;
 mod refresh;
 mod view;
 
@@ -20,6 +21,10 @@ pub(super) struct Panel {
     preview: Option<Preview>,
     latest: Option<Preview>,
     editor_revision: u64,
+    // Only staging actions depend on edits. Keep the text editor mounted
+    // and responsive while retiring callbacks from a previous allowance.
+    staging: Arc<()>,
+    fitted: bool,
 }
 
 struct Preview {
@@ -47,7 +52,8 @@ pub enum Edit {
     Replace,
     Text(String),
     Include(bool),
-    Use,
+    Fit(Arc<()>),
+    Use(Arc<()>),
 }
 
 pub enum Change {
@@ -68,50 +74,38 @@ impl Preview {
         let text = display_safe(&output.text)
             .replace("\r\n", "\r")
             .replace('\n', "\r");
-        // Retain the tail, including the last error and exit diagnostics.
-        // Leave room for the evidence header, even on truncated responses.
-        let start = text.ceil_char_boundary(text.len().saturating_sub(openrouter::MAX_INPUT - 256));
+        // The transport bounds decoded output. Keep that whole snapshot
+        // editable even when the current analysis has a smaller allowance.
         Self {
             index,
             status,
-            truncated: output.truncated || start != 0,
-            original: refresh::fingerprint(&text[start..]),
+            truncated: output.truncated,
+            original: refresh::fingerprint(&text),
             earlier: false,
-            text: text[start..].into(),
+            text,
             include_command: false,
         }
-    }
-
-    fn as_evidence(&self, command: &str) -> Result<String, String> {
-        const TOO_LONG: &str =
-            "Shorten the preview or omit the command to fit the 256 KiB evidence limit.";
-        // Only CRLF normalization can shrink a pasted edit. Bound the work
-        // before revealing invisible characters as the analysis editor does.
-        if self.text.len() > 2 * openrouter::MAX_INPUT {
-            return Err(TOO_LONG.into());
-        }
-        let mut result = format!("Open Terminal · {} · untrusted output", self.status);
-        if self.earlier {
-            result.push_str(" · earlier snapshot");
-        }
-        if self.truncated {
-            result.push_str(" · earlier output omitted");
-        }
-        if self.include_command {
-            result.push_str("\nCommand\n");
-            result.push_str(&display_safe(command));
-        }
-        result.push_str("\nOutput\n");
-        result.push_str(&display_safe(&self.text));
-        let result = result.replace("\r\n", "\n").replace('\r', "\n");
-        if result.len() > openrouter::MAX_INPUT {
-            return Err(TOO_LONG.into());
-        }
-        Ok(result)
     }
 }
 
 impl Panel {
+    pub(in crate::app::openrouter_assistance) fn changed_limit(&mut self) {
+        self.reset_staging();
+    }
+
+    fn reset_staging(&mut self) {
+        self.staging = Arc::new(());
+        self.fitted = false;
+    }
+
+    fn toggle_fit(&mut self, revision: &Arc<()>, plan: &budget::Evidence) {
+        if Arc::ptr_eq(&self.staging, revision) && plan.selected(true).is_some() {
+            self.fitted = !self.fitted;
+            self.ticket = Arc::new(());
+            self.staging = Arc::new(());
+        }
+    }
+
     fn refresh_matches(&mut self) {
         self.browser.refresh(
             self.rows
@@ -168,6 +162,7 @@ impl PageState {
             return;
         };
         panel.ticket = Arc::new(());
+        panel.reset_staging();
         match change {
             Change::Listed(connection, rows) => {
                 panel.connection = Some(connection);
@@ -230,6 +225,7 @@ impl PageState {
         let setup = panel.connection.is_none();
         match edit {
             Edit::Back if !setup => {
+                panel.reset_staging();
                 if panel.preview.take().is_none() {
                     panel.connection = None;
                     panel.rows.clear();
@@ -301,49 +297,65 @@ impl PageState {
                     Ok(Outcome::TerminalOutput(Change::Loaded(index, output)))
                 });
             }
-            Edit::Text(text) => {
-                if let Some(preview) = &mut panel.preview {
+            Edit::Text(text) if !panel.fitted => {
+                if let Some(preview) = &mut panel.preview
+                    && preview.text != text
+                {
                     preview.text = text;
+                    panel.reset_staging();
                 }
             }
-            Edit::Include(include) => {
-                if let Some(preview) = &mut panel.preview {
+            Edit::Include(include) if !panel.fitted => {
+                if let Some(preview) = &mut panel.preview
+                    && preview.include_command != include
+                {
                     preview.include_command = include;
+                    panel.reset_staging();
                 }
             }
-            Edit::Use => {
+            Edit::Fit(ref version) | Edit::Use(ref version)
+                if Arc::ptr_eq(version, &panel.staging) =>
+            {
                 let Some(preview) = &panel.preview else {
                     return;
                 };
                 let Some(row) = panel.rows.get(preview.index) else {
                     return;
                 };
-                let Ok(text) = preview.as_evidence(&row.command) else {
+                let plan = preview.plan(&row.command, self.input_limit);
+                if matches!(edit, Edit::Fit(_)) {
+                    panel.toggle_fit(version, &plan);
+                    return;
+                }
+                let Some(text) = plan.selected(panel.fitted) else {
                     return;
                 };
-                self.terminal_output = None;
-                if self.quote_target().is_some() {
-                    self.stage_excerpt(Attachment::TerminalOutput {
-                        terminal_output: text,
-                    });
-                } else {
-                    self.switch_away();
-                    self.set_settings_visible(
-                        !self.can_submit() || self.selected_model().is_empty(),
-                    );
-                    self.pane = None;
-                    self.source_tab = None;
-                    self.task = Some(Task::Explain);
-                    self.set_evidence(Ok(text));
-                    self.input_edited = true;
-                }
-                self.status = Some(
-                    "Open Terminal output staged. Review the text and destination before sending."
-                        .into(),
-                );
+                self.stage_terminal_output(text.to_owned());
             }
             _ => {}
         }
+    }
+
+    fn stage_terminal_output(&mut self, text: String) {
+        self.terminal_output = None;
+        if self.quote_target().is_some() {
+            self.stage_excerpt(Attachment::TerminalOutput {
+                terminal_output: text,
+            });
+        } else {
+            let limit = self.input_limit;
+            self.switch_away();
+            self.input_limit = limit;
+            self.set_settings_visible(!self.can_submit() || self.selected_model().is_empty());
+            self.pane = None;
+            self.source_tab = None;
+            self.task = Some(Task::Explain);
+            self.set_evidence(Ok(text));
+            self.input_edited = true;
+        }
+        self.status = Some(
+            "Open Terminal output staged. Review the text and destination before sending.".into(),
+        );
     }
 }
 
@@ -397,20 +409,22 @@ mod tests {
             include_command: false,
         };
         assert!(preview.text.len() < openrouter::MAX_INPUT);
-        assert!(preview.as_evidence("").is_err());
+        assert!(preview.plan("", Default::default()).oversized);
         preview.text = "\u{200b}\r\nfinal error".into();
-        let visible = preview.as_evidence("").unwrap();
+        let plan = preview.plan("", Default::default());
+        let visible = plan.selected(false).unwrap();
         assert!(visible.ends_with("\\u{200b}\nfinal error"));
         preview
             .text
             .push_str(&"x".repeat(openrouter::MAX_INPUT - visible.len()));
-        let full = preview.as_evidence("").unwrap();
+        let plan = preview.plan("", Default::default());
+        let full = plan.selected(false).unwrap();
         assert_eq!(full.len(), openrouter::MAX_INPUT);
         let mut page = PageState::default();
-        assert_eq!(page.prepare_text(&full), full.replace('\n', "\r"));
+        assert_eq!(page.prepare_text(full), full.replace('\n', "\r"));
         assert!(page.status.is_none());
         preview.text.push('x');
-        assert!(preview.as_evidence("").is_err());
+        assert!(preview.plan("", Default::default()).oversized);
     }
 
     #[test]
@@ -427,16 +441,24 @@ mod tests {
                 truncated: false,
             },
         );
-        let text = preview.as_evidence("private").unwrap();
+        let plan = preview.plan("private", Default::default());
+        assert!(plan.selected(false).is_none());
+        assert!(!preview.truncated);
+        let text = plan.selected(true).unwrap();
         assert!(text.contains("exit 2") && text.contains("earlier output omitted"));
         assert!(text.ends_with("\nfinal error") && !text.contains("private"));
         preview.include_command = true;
         assert!(
             preview
-                .as_evidence("private")
+                .plan("private", Default::default())
+                .selected(true)
                 .unwrap()
                 .contains("\nCommand\nprivate\n")
         );
-        assert!(preview.as_evidence(&"x".repeat(400)).is_err());
+        let larger = preview.plan("private", openrouter::InputLimit::CHOICES[3]);
+        let complete = larger.selected(false).unwrap();
+        assert!(!complete.contains("omitted"));
+        assert!(complete.ends_with(&preview.text.replace('\r', "\n")));
+        assert!(larger.selected(true).is_none());
     }
 }
