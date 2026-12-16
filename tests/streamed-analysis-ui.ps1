@@ -6,11 +6,26 @@ $edit = [System.Windows.Automation.ControlType]::Edit
 $value = [System.Windows.Automation.ValuePattern]::Pattern
 $providerKey = 'sk-or-v1-w11term-fixture'
 $env:W11TERM_OPENROUTER_FIXTURE_PORT = [IO.File]::ReadAllText((Join-Path $State 'port'))
-$app = Start-Process -FilePath $Gui -ArgumentList @('--profiles', ('"' + $profiles + '"'), '--demo', '--cols', '130', '--rows', '36') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
+$env:LOCALAPPDATA = Join-Path $State 'LocalAppData'
+$env:W11TERM_DATA_DIR = Join-Path $env:LOCALAPPDATA 'w11term'
+$null = [IO.Directory]::CreateDirectory($env:W11TERM_DATA_DIR)
+$launch = @('--profiles', ('"' + $profiles + '"'), '--demo', '--cols', '130', '--rows', '36')
+$command = 'Draft a Bash command with OpenRouter'
+
+function Assert-DeviceUsage([int]$Replies) {
+    Click 'Usage on this device'
+    $prefix = "OpenRouter $([char]0xb7) $Replies replies"
+    $null = Wait-Until "one charge per completed reply across $Replies replies" {
+        foreach ($label in Get-NativeTextLabels) {
+            if ($label.Contains($prefix) -and $label.Contains('$0.022345')) { return $true }
+        }
+    }
+}
+
+$app = Start-Process -FilePath $Gui -ArgumentList $launch -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
     $window = Wait-AnalysisWindow
     Press-Key 0x76
-    $command = 'Draft a Bash command with OpenRouter'
     Set-Field 'Search commands' $command
     Invoke-PaletteResult $command
     Set-MaskedKey
@@ -37,6 +52,7 @@ try {
     [IO.File]::WriteAllText((Join-Path $State 'received'), '')
     $null = Wait-Until 'preview becomes Markdown with final usage' {
         if (!(Find-Element 'Tokens 78 total') -or !(Find-Element 'Copy response' $button)) { return $false }
+        if (!(Find-Element 'Charged $0.012345')) { return $false }
         # The native Markdown renderer includes paragraph breaks in accessible names.
         $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
         $names = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition) |
@@ -60,6 +76,13 @@ try {
         Click 'Review follow-up'
         Click 'Send reviewed request'
         $null = Wait-Until "reply $index received" { Find-Element "answer $index" }
+        if ($index -eq 2) {
+            Click 'Model settings'
+            Assert-DeviceUsage 2
+            Click 'Hide model settings'
+        } elseif ($index -eq 3) {
+            $null = Wait-Until 'an explicitly free reply shows zero cost' { Find-Element 'Charged $0.00' }
+        }
     }
     Set-Field 'Ask a follow-up' 'next check'
     $null = Wait-Until 'full context explains why review is unavailable' {
@@ -80,4 +103,14 @@ try {
     [IO.File]::WriteAllText((Join-Path $State 'latest-approved'), '')
     Click 'Send reviewed request'
     $null = Wait-Until 'the recent history was explicitly sent' { Find-Element 'answer 14' }
+} finally { Close-FixtureApp $app }
+
+# Dropping the first reply from the context must leave its charge on disk.
+$app = Start-Process -FilePath $Gui -ArgumentList $launch -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'reopen.log')
+try {
+    $window = Wait-AnalysisWindow
+    Press-Key 0x76
+    Set-Field 'Search commands' $command
+    Invoke-PaletteResult $command
+    Assert-DeviceUsage 14
 } finally { Close-FixtureApp $app }

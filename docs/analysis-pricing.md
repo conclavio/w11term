@@ -1,0 +1,23 @@
+# Analysis pricing
+
+Pricing snapshot checked on December 15, 2026.
+
+w11term tracks completed analysis requests on this Windows account. Every follow-up or second opinion is a separate request. Reopening a saved answer preserves its original cost and does not count it again. For streamed replies, later usage fields update earlier ones. Repeated events count once. Cancelled or incomplete requests can still incur provider charges that w11term never receives.
+
+| Destination | How the price is determined |
+| --- | --- |
+| OpenRouter | The account charge in [`usage.cost`](https://openrouter.ai/docs/guides/guides/usage-accounting). An explicit zero counts as free. A missing charge stays unknown, even if an upstream cost is present. |
+| OpenAI at `https://api.openai.com/v1` | An estimate using the returned model ID and [Chat Completions token counts](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create/). |
+| Other compatible servers and Open WebUI | Token counts when supplied. Prices stay unknown even if the server reports a familiar model ID. |
+
+Amounts are stored in billionths of a US dollar. OpenRouter decimals are rounded once to that precision. Invalid amounts, overflow and positive values that would round to zero remain unpriced.
+
+## OpenAI estimates
+
+The [local rate table](../src/openrouter/cost.rs) uses [standard text prices](https://developers.openai.com/api/docs/pricing.md) and individual model pages such as [GPT-5 mini](https://developers.openai.com/api/docs/models/gpt-5-mini). A missing or null service tier assumes standard rates. Any explicit tier other than `default`, an unlisted model or snapshot, missing input or output counts, or inconsistent cache counts leaves the price unknown.
+
+- Subtract cached reads and cache writes from prompt tokens before charging ordinary input. Missing cache counters count as zero. Apply the model's cached input price to reads and the [default 30-minute write price](https://developers.openai.com/api/docs/guides/prompt-caching) to supported writes.
+- Charge completion tokens once, including reasoning tokens already in that count.
+- Above 272,000 prompt tokens, apply long-context rates to the entire request for models with a published long-context price.
+
+Account discounts, regional premiums and other billing adjustments can change the invoice. Check provider billing records for actual spend.

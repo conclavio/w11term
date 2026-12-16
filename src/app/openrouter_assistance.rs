@@ -14,6 +14,7 @@ use w11term::{
 };
 use zeroize::Zeroizing;
 
+mod billing;
 mod citations;
 mod command;
 mod context;
@@ -157,6 +158,7 @@ pub enum Action {
     WebModel(TabId, openrouter::webui::Server, String),
     Direct(TabId, direct::Action),
     Startup(TabId, startup::Edit),
+    Billing(TabId, billing::Action),
     ShowTerminalOutput(TabId, u64),
     TerminalOutput(TabId, Arc<()>, terminal_output::Edit),
     UseRouter(TabId),
@@ -184,6 +186,8 @@ pub enum Action {
 }
 
 pub enum Outcome {
+    Usage(openrouter::ledger::Ledger),
+    Unrecorded(Reply),
     Startup(startup::Saved),
     Direct(direct::Outcome),
     TerminalOutput(terminal_output::Change),
@@ -497,6 +501,7 @@ impl Turn {
 
 #[derive(Default)]
 pub(super) struct PageState {
+    billing: billing::Panel,
     find: Option<Box<find::Panel>>,
     opinion: Option<Box<opinion::Panel>>,
     picker: Option<context::Picker>,
@@ -1634,6 +1639,7 @@ impl TerminalApp {
             Action::Ready(id, ..)
             | Action::Preview(id, ..)
             | Action::Context(id, _)
+            | Action::Billing(id, _)
             | Action::Opinion(id, _)
             | Action::Library(id, _)
             | Action::WebUi(id, _)
@@ -1681,6 +1687,7 @@ impl TerminalApp {
                 | Action::UseRouter(_)
                 | Action::TrimLog(..)
                 | Action::Context(..)
+                | Action::Billing(..)
                 | Action::Opinion(..)
                 | Action::Catalog(..)
                 | Action::ReviewSuggested(..)
@@ -1812,6 +1819,11 @@ impl TerminalApp {
             _ if !matches!(page.library, library::Panel::Closed) => (),
             Action::Direct(_, action) => page.direct_action(id, action, ctx),
             Action::Startup(_, edit) => page.update_startup(id, edit, ctx),
+            Action::Billing(_, edit)
+                if page.show_settings && page.pending.is_none() && !page.direct.editing() =>
+            {
+                page.billing_action(id, edit, ctx)
+            }
             _ if page.needs_provider && !matches!(action, Action::UseRouter(_)) => (),
             Action::Expand(_, sequence, section, open) if sequence == page.sequence => {
                 if open {
@@ -2135,7 +2147,9 @@ impl PageState {
             return;
         }
         self.status = None;
+        let unrecorded = matches!(result, Ok(Outcome::Unrecorded(_)));
         match result {
+            Ok(Outcome::Usage(ledger)) => self.billing.loaded(ledger),
             Ok(Outcome::Startup(saved)) => self.finish_startup(saved),
             Ok(Outcome::Inserted(target, prepare)) => {
                 self.reviewed_prompt = Some(target.prompt);
@@ -2225,7 +2239,12 @@ impl PageState {
             }
             Ok(Outcome::Captured(Err(error))) => self.status = Some(error.into()),
             Ok(Outcome::SourceViewport(capture)) => self.receive_viewport(capture),
-            Ok(Outcome::Reply(mut reply)) => {
+            Ok(Outcome::Reply(mut reply) | Outcome::Unrecorded(mut reply)) => {
+                if unrecorded {
+                    self.status = Some(
+                        "Reply received. Its usage could not be added to local totals.".into(),
+                    );
+                }
                 reply.text = display_safe(&reply.text);
                 if let Some(panel) = &mut self.opinion {
                     panel.receive(reply);
@@ -2257,6 +2276,7 @@ impl PageState {
 
     fn set_settings_visible(&mut self, visible: bool) {
         if !visible {
+            self.billing = Default::default();
             self.key = Zeroizing::default();
             self.direct = direct::State::default();
         }
@@ -2441,14 +2461,22 @@ impl PageState {
                 })
                 .ok();
                 run(ctx, id, ticket, move |stopped| {
-                    review
-                        .submit_with_preview(
-                            || stopped() || cancel.load(Ordering::Acquire),
-                            |text| {
-                                *latest.lock().unwrap() = Some(preview_tail(text).to_owned());
-                            },
-                        )
-                        .map(Outcome::Reply)
+                    let provider = review.provider();
+                    let reply = review.submit_with_preview(
+                        || stopped() || cancel.load(Ordering::Acquire),
+                        |text| {
+                            *latest.lock().unwrap() = Some(preview_tail(text).to_owned());
+                        },
+                    )?;
+                    // Account once, after the full reply, even if this tab goes
+                    // away before the completion can be delivered to the UI.
+                    Ok(
+                        if openrouter::ledger::record(provider, reply.usage.as_ref()).is_ok() {
+                            Outcome::Reply(reply)
+                        } else {
+                            Outcome::Unrecorded(reply)
+                        },
+                    )
                 });
             }
             Action::Copy(_) => {
@@ -3023,6 +3051,7 @@ impl PageState {
                     fields.push(line("usage", format!("Tokens {}", pieces.join(" · "))));
                 }
             }
+            fields.push(line("price", billing::price(reply)));
             fields.push(KeyedView::new(
                 "copy",
                 StackPanel::new()
@@ -3503,6 +3532,7 @@ impl PageState {
         self.settings_fields(id, ctx, idle, &mut fields);
         if self.show_settings && self.loaded && !self.direct.editing() {
             fields.push(self.startup_control(id, ctx, idle));
+            self.billing.fields(id, ctx, idle, &mut fields);
         }
         fields.push(line("purpose", task.purpose()));
         self.answer_fields(

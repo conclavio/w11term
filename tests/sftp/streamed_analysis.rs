@@ -26,8 +26,11 @@ fn native_stream_preview_is_ephemeral_until_the_reply_finishes() {
             assert_eq!(request["stream"], true);
             assert_eq!(request["messages"].as_array().unwrap().len(), 2);
             assert!(!request.to_string().contains("Discard this"));
-            let first =
+            let mut first =
                 json!({"choices":[{"delta":{"content":preview,"reasoning":"private thoughts"}}]});
+            if gate == "cancelled" {
+                first["usage"] = json!({"total_tokens":43,"cost":1.25});
+            }
             write!(client, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n: OPENROUTER PROCESSING\n\ndata: {first}\n\n").unwrap();
             let deadline = std::time::Instant::now() + Duration::from_secs(25);
             while !path.join(gate).is_file() {
@@ -38,8 +41,12 @@ fn native_stream_preview_is_ephemeral_until_the_reply_finishes() {
                 std::thread::sleep(Duration::from_millis(30));
             }
             let last = json!({"choices":[{"delta":{"content":"\n\nComplete text"},"finish_reason":"stop"}]});
-            let usage = json!({"choices":[{"delta":{"content":""},"finish_reason":"stop"}],"usage":{"total_tokens":78}});
-            let delivered = write!(client, "data: {last}\n\ndata: {usage}\n\ndata: [DONE]\n\n");
+            // Repeated cumulative usage frames still belong to a single reply.
+            let usage = json!({"choices":[{"delta":{"content":""},"finish_reason":"stop"}],"usage":{"total_tokens":78,"cost":0.012345}});
+            let delivered = write!(
+                client,
+                "data: {last}\n\ndata: {usage}\n\ndata: {usage}\n\ndata: [DONE]\n\n"
+            );
             if gate == "received" {
                 delivered.unwrap();
             }
@@ -68,7 +75,13 @@ fn native_stream_preview_is_ephemeral_until_the_reply_finishes() {
                     format!("check {index}")
                 );
             }
-            let reply = json!({"choices":[{"message":{"content":format!("answer {index}")},"finish_reason":"stop"}]}).to_string();
+            let mut reply = json!({"choices":[{"message":{"content":format!("answer {index}")},"finish_reason":"stop"}]});
+            if index == 2 {
+                reply["usage"] = json!({"total_tokens":22,"cost":0.01});
+            } else if index == 3 {
+                reply["usage"] = json!({"total_tokens":30,"cost":0});
+            }
+            let reply = reply.to_string();
             write!(client, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len()).unwrap();
         }
     });

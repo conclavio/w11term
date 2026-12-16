@@ -1,7 +1,7 @@
 //! Model requests are independent of chat import and export. The exact server
 //! revision shown for review is required again when unlocking the credential.
 use super::{Server, connection};
-use crate::openrouter::{Reply, stream};
+use crate::openrouter::{Reply, cost, stream};
 use anyhow::{Result, bail, ensure};
 use url::Url;
 
@@ -71,7 +71,9 @@ impl Target {
         )?;
         model_status(status, provider)?;
         ensure!(!cancelled(), "{provider} request cancelled");
-        response.finish().map_err(invalid)
+        response
+            .finish(cost::provider(Some(&self.server)))
+            .map_err(invalid)
     }
 }
 
@@ -111,6 +113,39 @@ mod tests {
             assert!(!valid_model(model));
         }
     }
+    #[test]
+    fn only_official_openai_requests_a_final_usage_frame() {
+        use crate::openrouter::ledger::Provider;
+
+        for (address, expected) in [
+            ("https://api.openai.com/v1/", Provider::OpenAI),
+            ("https://api.openai.com/v2/", Provider::Compatible),
+            ("https://example.org/v1/", Provider::Compatible),
+        ] {
+            let server = serde_json::from_value(serde_json::json!({
+                "address": address, "name": "OpenAI", "revision": 1, "is_openai": true
+            }))
+            .unwrap();
+            let review = Review::prepare_via(
+                Task::Draft,
+                Preferences {
+                    model: "gpt-4.1".into(),
+                    require_zdr: false,
+                },
+                "show current load".into(),
+                Some(server),
+            )
+            .unwrap();
+            assert_eq!(review.provider(), expected);
+            let body: serde_json::Value = serde_json::from_slice(&review.body().unwrap()).unwrap();
+            if expected == Provider::OpenAI {
+                assert_eq!(body["stream_options"]["include_usage"], true);
+            } else {
+                assert!(body.get("stream_options").is_none());
+            }
+        }
+    }
+
     #[test]
     fn web_request_preserves_the_review_without_router_policy_tools_or_chat_writes() {
         let prefs = Preferences {

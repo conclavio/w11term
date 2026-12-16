@@ -1,0 +1,344 @@
+//! Completed requests on this Windows account, aggregated by provider family.
+//! No prompts, model IDs, endpoints, credentials, timestamps or per-call log.
+use super::{Usage, protected::Store};
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs::TryLockError,
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub enum Provider {
+    OpenRouter,
+    OpenAI,
+    Compatible,
+    WebUI,
+}
+
+impl Provider {
+    pub const ALL: [Self; 4] = [
+        Self::OpenRouter,
+        Self::OpenAI,
+        Self::Compatible,
+        Self::WebUI,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::OpenRouter => "OpenRouter",
+            Self::OpenAI => "OpenAI",
+            Self::Compatible => "OpenAI compatible",
+            Self::WebUI => "Open WebUI",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Totals {
+    pub replies: u64,
+    /// Includes explicitly free replies. Estimates are counted separately.
+    pub priced_replies: u64,
+    pub cost_usd_nanos: u64,
+    pub estimated_replies: u64,
+    pub estimated_usd_nanos: u64,
+    pub token_replies: u64,
+    pub total_tokens: u64,
+    pub prompt_tokens: u64,
+    pub completion_tokens: u64,
+    pub cached_tokens: u64,
+}
+
+impl Totals {
+    pub fn unpriced_replies(self) -> u64 {
+        self.replies
+            .saturating_sub(self.priced_replies)
+            .saturating_sub(self.estimated_replies)
+    }
+
+    pub fn unmetered_replies(self) -> u64 {
+        self.replies.saturating_sub(self.token_replies)
+    }
+
+    fn one(provider: Provider, usage: Option<&Usage>) -> Self {
+        let mut row = Self {
+            replies: 1,
+            ..Self::default()
+        };
+        let Some(usage) = usage else {
+            return row;
+        };
+        row.prompt_tokens = usage.prompt_tokens.unwrap_or_default();
+        row.completion_tokens = usage.completion_tokens.unwrap_or_default();
+        row.cached_tokens = usage.cached_tokens.unwrap_or_default();
+        if let Some(tokens) = usage.tokens() {
+            row.token_replies = 1;
+            row.total_tokens = tokens;
+        }
+        if usage.provider == Some(provider)
+            && let Some(cost) = usage.cost_usd_nanos
+        {
+            match provider {
+                Provider::OpenRouter => {
+                    row.priced_replies = 1;
+                    row.cost_usd_nanos = cost;
+                }
+                Provider::OpenAI => {
+                    row.estimated_replies = 1;
+                    row.estimated_usd_nanos = cost;
+                }
+                Provider::Compatible | Provider::WebUI => {}
+            }
+        }
+        row
+    }
+
+    fn add(self, other: Self) -> Result<Self> {
+        let sum = |a: u64, b| a.checked_add(b).context("Analysis usage counter overflow");
+        Ok(Self {
+            replies: sum(self.replies, other.replies)?,
+            priced_replies: sum(self.priced_replies, other.priced_replies)?,
+            cost_usd_nanos: sum(self.cost_usd_nanos, other.cost_usd_nanos)?,
+            estimated_replies: sum(self.estimated_replies, other.estimated_replies)?,
+            estimated_usd_nanos: sum(self.estimated_usd_nanos, other.estimated_usd_nanos)?,
+            token_replies: sum(self.token_replies, other.token_replies)?,
+            total_tokens: sum(self.total_tokens, other.total_tokens)?,
+            prompt_tokens: sum(self.prompt_tokens, other.prompt_tokens)?,
+            completion_tokens: sum(self.completion_tokens, other.completion_tokens)?,
+            cached_tokens: sum(self.cached_tokens, other.cached_tokens)?,
+        })
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Row {
+    provider: Provider,
+    // Distinguish a cleared and rebuilt ledger even when its counters match.
+    revision: u64,
+    totals: Totals,
+}
+
+const STORE: Store<Row> = Store {
+    label: "analysis usage",
+    magic: b"W11TERM-ANALYSIS-USAGE-1\n",
+    max_bytes: 16 * 1024,
+    validate,
+};
+
+fn path() -> Result<PathBuf> {
+    Ok(crate::keys::data_dir()?.join("analysis-usage.dpapi"))
+}
+
+fn sum(rows: &[Row]) -> Result<Totals> {
+    rows.iter()
+        .try_fold(Totals::default(), |total, row| total.add(row.totals))
+}
+
+fn validate(rows: &[Row]) -> Result<()> {
+    for (i, row) in rows.iter().enumerate() {
+        let t = row.totals;
+        ensure!(
+            !rows[..i].iter().any(|other| other.provider == row.provider)
+                && t.replies > 0
+                && t.token_replies <= t.replies
+                && (t.token_replies > 0 || t.total_tokens == 0)
+                && t.priced_replies <= t.replies
+                && t.estimated_replies <= t.replies - t.priced_replies
+                && (t.priced_replies == 0 || row.provider == Provider::OpenRouter)
+                && (t.estimated_replies == 0 || row.provider == Provider::OpenAI)
+                && (t.priced_replies > 0 || t.cost_usd_nanos == 0)
+                && (t.estimated_replies > 0 || t.estimated_usd_nanos == 0),
+            "Invalid analysis usage totals"
+        );
+    }
+    sum(rows)?;
+    Ok(())
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Ledger(Vec<Row>);
+
+impl Ledger {
+    pub fn totals(&self) -> Totals {
+        sum(&self.0).expect("aggregate checked when loading or updating the ledger")
+    }
+
+    pub fn provider(&self, provider: Provider) -> Totals {
+        self.0
+            .iter()
+            .find(|row| row.provider == provider)
+            .map(|row| row.totals)
+            .unwrap_or_default()
+    }
+
+    /// Only after the user confirms this exact snapshot.
+    pub fn clear(&self) -> Result<Self> {
+        self.clear_at(&path()?)
+    }
+
+    fn clear_at(&self, path: &Path) -> Result<Self> {
+        STORE
+            .update(path, |rows| {
+                ensure!(
+                    *rows == self.0,
+                    "Usage changed. Refresh the totals and confirm again."
+                );
+                rows.clear();
+                Ok(())
+            })
+            .map(Self)
+    }
+}
+
+pub fn load() -> Result<Ledger> {
+    STORE.load(&path()?).map(Ledger)
+}
+
+/// Call on the request worker once after validating the complete network reply.
+/// Loading or branching a conversation must never record its old replies.
+pub fn record(provider: Provider, usage: Option<&Usage>) -> Result<Ledger> {
+    record_at(&path()?, provider, usage)
+}
+
+fn record_at(path: &Path, provider: Provider, usage: Option<&Usage>) -> Result<Ledger> {
+    let one = Totals::one(provider, usage);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let result = STORE.update(path, |rows| {
+            let revision = rand::random();
+            if let Some(row) = rows.iter_mut().find(|row| row.provider == provider) {
+                row.totals = row.totals.add(one)?;
+                row.revision = revision;
+            } else {
+                rows.push(Row {
+                    provider,
+                    revision,
+                    totals: one,
+                });
+            }
+            Ok(())
+        });
+        // Other windows can finish at the same time. Retry only a failed
+        // lock acquisition, before the edit has run, never a failed write.
+        match result {
+            Err(error)
+                if matches!(
+                    error.downcast_ref::<TryLockError>(),
+                    Some(TryLockError::WouldBlock)
+                ) && Instant::now() < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(20))
+            }
+            other => return other.map(Ledger),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn usage(provider: Provider, cost: u64) -> Usage {
+        Usage {
+            provider: Some(provider),
+            cost_usd_nanos: Some(cost),
+            prompt_tokens: Some(8),
+            completion_tokens: Some(3),
+            cached_tokens: Some(5),
+            ..Usage::default()
+        }
+    }
+
+    #[test]
+    fn prices_distinguish_free_estimated_and_unreported() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("usage.dpapi");
+        let router = Provider::OpenRouter;
+        record_at(&path, router, Some(&usage(router, 0)))?;
+        record_at(&path, router, Some(&usage(router, 123)))?;
+        record_at(&path, router, None)?;
+        record_at(&path, Provider::OpenAI, Some(&usage(Provider::OpenAI, 456)))?;
+        record_at(
+            &path,
+            Provider::Compatible,
+            Some(&usage(Provider::Compatible, 500)),
+        )?;
+        let ledger = record_at(&path, Provider::WebUI, Some(&usage(router, 999)))?;
+        let total = ledger.totals();
+        assert_eq!(total.replies, 6);
+        assert_eq!((total.priced_replies, total.cost_usd_nanos), (2, 123));
+        assert_eq!(
+            (total.estimated_replies, total.estimated_usd_nanos),
+            (1, 456)
+        );
+        assert_eq!(total.unpriced_replies(), 3);
+        assert_eq!(total.unmetered_replies(), 1);
+        assert_eq!((total.total_tokens, total.cached_tokens), (55, 25));
+        assert_eq!(ledger.provider(router).replies, 3);
+        assert_eq!(ledger.provider(router).unpriced_replies(), 1);
+        assert_eq!(ledger.provider(Provider::OpenAI).cost_usd_nanos, 0);
+        assert_eq!(ledger.provider(Provider::Compatible).unpriced_replies(), 1);
+        assert_eq!(ledger.provider(Provider::WebUI).unpriced_replies(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn reads_and_stale_confirmations_never_change_totals() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("usage.dpapi");
+        let provider = Provider::OpenRouter;
+        let initial = record_at(&path, provider, None)?;
+        let bytes = fs::read(&path)?;
+        assert!(bytes.starts_with(STORE.magic));
+        assert!(!bytes.windows(10).any(|s| s == b"OpenRouter"));
+        assert_eq!(Ledger(STORE.load(&path)?), initial);
+        assert_eq!(fs::read(&path)?, bytes);
+        let updated = record_at(&path, provider, None)?;
+        assert!(initial.clear_at(&path).is_err());
+        assert_eq!(updated.clear_at(&path)?, Ledger::default());
+        assert!(STORE.load(&path)?.is_empty());
+        let same_totals = record_at(&path, provider, None)?;
+        assert_eq!(initial.totals(), same_totals.totals());
+        assert!(initial.clear_at(&path).is_err());
+        assert_eq!(Ledger(STORE.load(&path)?), same_totals);
+        Ok(())
+    }
+
+    #[test]
+    fn simultaneous_completions_accumulate_under_the_writer_lock() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("usage.dpapi");
+        std::thread::scope(|scope| {
+            let finish = || record_at(&path, Provider::OpenAI, None);
+            let other = scope.spawn(finish);
+            finish()?;
+            other.join().unwrap()
+        })?;
+        assert_eq!(Ledger(STORE.load(&path)?).totals().replies, 2);
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_or_overflowing_updates_leave_the_original_file_untouched() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("usage.dpapi");
+        let mut data = Usage {
+            total_tokens: Some(u64::MAX),
+            ..Usage::default()
+        };
+        record_at(&path, Provider::OpenRouter, Some(&data))?;
+        let before = fs::read(&path)?;
+        data.total_tokens = Some(1);
+        assert!(record_at(&path, Provider::OpenRouter, Some(&data)).is_err());
+        assert!(record_at(&path, Provider::WebUI, Some(&data)).is_err());
+        assert_eq!(fs::read(&path)?, before);
+        fs::write(&path, b"damaged")?;
+        assert!(record_at(&path, Provider::OpenAI, None).is_err());
+        assert_eq!(fs::read(&path)?, b"damaged");
+        Ok(())
+    }
+}

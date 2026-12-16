@@ -11,6 +11,9 @@ use std::{
 };
 use zeroize::Zeroizing;
 
+mod cost;
+pub use cost::Usage;
+pub mod ledger;
 mod protected;
 pub mod questions;
 pub mod saved;
@@ -846,6 +849,10 @@ impl Review {
         self.web.as_ref().map(|web| &web.server)
     }
 
+    pub fn provider(&self) -> ledger::Provider {
+        cost::provider(self.web_server())
+    }
+
     pub fn ticket(&self) -> std::sync::Arc<()> {
         self.ticket.clone()
     }
@@ -885,6 +892,9 @@ impl Review {
         if self.web_server().is_some_and(webui::Server::is_openai) {
             body["max_completion_tokens"] = 4096.into();
             body["store"] = false.into();
+            if self.provider() == ledger::Provider::OpenAI {
+                body["stream_options"] = serde_json::json!({ "include_usage": true });
+            }
         } else {
             body["max_tokens"] = 4096.into();
         }
@@ -929,15 +939,8 @@ impl Review {
         )?;
         check_status(status, self.preferences.require_zdr)?;
         ensure!(!cancelled(), "OpenRouter request cancelled");
-        response.finish()
+        response.finish(self.provider())
     }
-}
-
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Usage {
-    pub prompt_tokens: Option<u64>,
-    pub completion_tokens: Option<u64>,
-    pub total_tokens: Option<u64>,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -955,12 +958,18 @@ fn reply_model<'de, D: Deserializer<'de>>(input: D) -> Result<Option<String>, D:
     Ok(Option::<String>::deserialize(input)?.filter(|label| webui::Upload::includes_model(label)))
 }
 
-fn parse_reply(bytes: &[u8]) -> Result<Reply> {
+fn parse_reply(bytes: &[u8], provider: ledger::Provider) -> Result<Reply> {
     #[derive(Deserialize)]
     struct Response {
         #[serde(default, deserialize_with = "reply_model")]
         model: Option<String>,
-        usage: Option<Usage>,
+        usage: Option<cost::WireUsage>,
+        #[serde(
+            default,
+            rename = "service_tier",
+            deserialize_with = "cost::nonstandard"
+        )]
+        nonstandard: bool,
         choices: Vec<Choice>,
         error: Option<serde::de::IgnoredAny>,
     }
@@ -999,8 +1008,13 @@ fn parse_reply(bytes: &[u8]) -> Result<Reply> {
     Ok(Reply {
         truncated: choice.finish_reason.as_deref() == Some("length"),
         text,
+        usage: cost::finalize(
+            response.usage,
+            provider,
+            response.model.as_deref(),
+            response.nonstandard,
+        ),
         model: response.model,
-        usage: response.usage,
     })
 }
 
@@ -1443,6 +1457,7 @@ mod tests {
     fn length_limited_replies_are_marked() {
         let answer = parse_reply(
             br#"{"choices":[{"message":{"content":"part one"},"finish_reason":"length"}]}"#,
+            ledger::Provider::OpenRouter,
         )
         .unwrap();
         assert!(answer.truncated);
@@ -1584,13 +1599,20 @@ mod tests {
                 .to_string()
                 .contains("redirect")
         );
-        assert!(parse_reply(br#"{"choices":[{"message":{"tool_calls":[{}]}}]}"#).is_err());
+        assert!(
+            parse_reply(
+                br#"{"choices":[{"message":{"tool_calls":[{}]}}]}"#,
+                ledger::Provider::OpenRouter
+            )
+            .is_err()
+        );
         let reply = parse_reply(
             br#"{
             "model":"provider/model",
             "choices":[{"message":{"content":"printf 'from the provider'"}}],
             "usage":{"prompt_tokens":10,"completion_tokens":2,"total_tokens":12}
         }"#,
+            ledger::Provider::OpenRouter,
         )
         .unwrap();
         assert_eq!(reply.text, "printf 'from the provider'");

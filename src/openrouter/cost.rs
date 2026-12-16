@@ -1,0 +1,337 @@
+//! Accounting is based on the reviewed destination, not the model's display label.
+//! Store the result in the reply so reopening it never reprices old conversations.
+use super::{ledger::Provider, webui};
+use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Usage {
+    pub prompt_tokens: Option<u64>,
+    pub completion_tokens: Option<u64>,
+    pub total_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cached_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<Provider>,
+    /// Reported by OpenRouter or estimated at OpenAI list prices, in billionths of USD.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_usd_nanos: Option<u64>,
+}
+
+impl Usage {
+    pub fn tokens(&self) -> Option<u64> {
+        self.total_tokens
+            .or_else(|| self.prompt_tokens?.checked_add(self.completion_tokens?))
+    }
+}
+
+pub(super) fn provider(server: Option<&webui::Server>) -> Provider {
+    match server {
+        None => Provider::OpenRouter,
+        Some(s) if !s.is_openai() => Provider::WebUI,
+        Some(s) if s.address.trim_end_matches('/') == "https://api.openai.com/v1" => {
+            Provider::OpenAI
+        }
+        Some(_) => Provider::Compatible,
+    }
+}
+
+// Keep the wire type separate. An endpoint cannot set the persisted provider,
+// currency or amount directly. The raw JSON decimal avoids a trip through f64.
+#[derive(Default, Deserialize)]
+pub(super) struct WireUsage {
+    prompt_tokens: Option<u64>,
+    completion_tokens: Option<u64>,
+    total_tokens: Option<u64>,
+    #[serde(default, deserialize_with = "prompt_details")]
+    prompt_tokens_details: PromptDetails,
+    cost: Option<Box<RawValue>>,
+}
+
+#[derive(Default, Deserialize)]
+struct PromptDetails {
+    cached_tokens: Option<u64>,
+    cache_write_tokens: Option<u64>,
+    #[serde(skip)]
+    invalid: bool,
+}
+
+// A compatible endpoint may send unrelated metadata in these optional fields.
+// Malformed pricing details should suppress the estimate and leave text usable.
+fn prompt_details<'de, D: serde::Deserializer<'de>>(input: D) -> Result<PromptDetails, D::Error> {
+    let Some(raw) = Option::<&RawValue>::deserialize(input)? else {
+        return Ok(PromptDetails::default());
+    };
+    Ok(serde_json::from_str(raw.get()).unwrap_or(PromptDetails {
+        invalid: true,
+        ..PromptDetails::default()
+    }))
+}
+
+pub(super) fn nonstandard<'de, D: serde::Deserializer<'de>>(input: D) -> Result<bool, D::Error> {
+    Ok(Option::<serde_json::Value>::deserialize(input)?.is_some_and(|tier| tier != "default"))
+}
+
+impl WireUsage {
+    // SSE usage events are cumulative snapshots. A later event can supply only
+    // the final cost or token total, and a repeated snapshot must not add to it.
+    pub(super) fn merge(&mut self, next: Self) {
+        self.prompt_tokens = next.prompt_tokens.or(self.prompt_tokens);
+        self.completion_tokens = next.completion_tokens.or(self.completion_tokens);
+        self.total_tokens = next.total_tokens.or(self.total_tokens);
+        let details = next.prompt_tokens_details;
+        let old = &mut self.prompt_tokens_details;
+        old.invalid |= details.invalid;
+        old.cached_tokens = details.cached_tokens.or(old.cached_tokens);
+        old.cache_write_tokens = details.cache_write_tokens.or(old.cache_write_tokens);
+        if next.cost.is_some() {
+            self.cost = next.cost;
+        }
+    }
+}
+
+pub(super) fn finalize(
+    usage: Option<WireUsage>,
+    provider: Provider,
+    model: Option<&str>,
+    nonstandard: bool,
+) -> Option<Usage> {
+    let raw = usage?;
+    let details = raw.prompt_tokens_details;
+    let mut result = Usage {
+        prompt_tokens: raw.prompt_tokens,
+        completion_tokens: raw.completion_tokens,
+        total_tokens: raw.total_tokens,
+        cached_tokens: details.cached_tokens,
+        provider: Some(provider),
+        cost_usd_nanos: None,
+    };
+    result.cost_usd_nanos = match provider {
+        // https://openrouter.ai/docs/guides/guides/usage-accounting
+        // Account charge, not the upstream vendor's inference cost.
+        Provider::OpenRouter => raw.cost.as_deref().and_then(|cost| nanos(cost.get())),
+        Provider::OpenAI if !nonstandard && !details.invalid => {
+            model.and_then(|id| estimate(id, &result, details.cache_write_tokens.unwrap_or(0)))
+        }
+        _ => None,
+    };
+    Some(result)
+}
+
+// Input is already a validated JSON value. Accept only nonnegative numbers,
+// including exponential notation. Round once at the nanodollar boundary and
+// never turn a positive amount below our precision into a reported free call.
+fn nanos(raw: &str) -> Option<u64> {
+    if raw.len() > 64 || !raw.as_bytes().first()?.is_ascii_digit() {
+        return None;
+    }
+    let (decimal, exponent) = match raw.split_once(['e', 'E']) {
+        Some((decimal, exp)) => (decimal, exp.parse::<i32>().ok()?),
+        None => (raw, 0),
+    };
+    let (integer, fraction) = decimal.split_once('.').unwrap_or((decimal, ""));
+    let digits = format!("{integer}{fraction}");
+    let digits = digits.trim_start_matches('0');
+    if digits.is_empty() {
+        return Some(0);
+    }
+    let shift = exponent.checked_add(9 - fraction.len() as i32)?;
+    if shift >= 0 {
+        return digits
+            .parse::<u64>()
+            .ok()?
+            .checked_mul(10u64.checked_pow(shift as u32)?);
+    }
+    let keep = digits.len().checked_sub(shift.unsigned_abs() as usize)?;
+    let whole = if keep == 0 {
+        0
+    } else {
+        digits[..keep].parse::<u64>().ok()?
+    };
+    let rounded = whole.checked_add(u64::from(digits.as_bytes()[keep] >= b'5'))?;
+    (rounded != 0).then_some(rounded)
+}
+
+// Standard Chat Completions text rates as of 2026-12-15.
+// https://developers.openai.com/api/docs/pricing.md and individual model pages
+// https://developers.openai.com/api/docs/models/{id} for older models and snapshots.
+// Each triple is ordinary input, cached input and output in nanodollars per token.
+// Exact IDs only: a newer snapshot or similarly named fine-tune may cost differently.
+fn estimate(model: &str, usage: &Usage, writes: u64) -> Option<u64> {
+    let prompt = usage.prompt_tokens?;
+    let completion = usage.completion_tokens?;
+    let cached = usage.cached_tokens.unwrap_or(0);
+    let ordinary = prompt.checked_sub(cached)?.checked_sub(writes)?;
+    let (input, read, output) = match model {
+        "gpt-6.3-astra" | "gpt-6.2-astra" => (8_000, 400, 40_000),
+        "gpt-6.2-sol" | "gpt-6.1-sol" => (2_000, 100, 10_000),
+        "gpt-6.1-terra" => (1_000, 50, 5_000),
+        "gpt-6-astra" => (10_000, 1_000, 50_000),
+        "gpt-6-sol" => (2_000, 200, 10_000),
+        "gpt-6-luna" => (100, 10, 500),
+        "gpt-5.6-sol" | "gpt-5.5" | "gpt-5.5-2026-04-23" => (5_000, 500, 30_000),
+        "gpt-5.6-terra" => (2_000, 200, 12_000),
+        "gpt-5.6-luna" => (200, 20, 1_200),
+        "gpt-5.4" | "gpt-5.4-2026-03-05" => (2_500, 250, 15_000),
+        "gpt-5.4-mini" | "gpt-5.4-mini-2026-03-17" => (750, 75, 4_500),
+        "gpt-5.4-nano" | "gpt-5.4-nano-2026-03-17" => (200, 20, 1_250),
+        "gpt-5.2" | "gpt-5.2-2025-12-11" | "gpt-5.2-chat-latest" | "gpt-5.3-chat-latest" => {
+            (1_750, 175, 14_000)
+        }
+        "gpt-5.1"
+        | "gpt-5.1-2025-11-13"
+        | "gpt-5.1-chat-latest"
+        | "gpt-5"
+        | "gpt-5-2025-08-07"
+        | "gpt-5-chat-latest" => (1_250, 125, 10_000),
+        "gpt-5-mini" | "gpt-5-mini-2025-08-07" => (250, 25, 2_000),
+        "gpt-5-nano" | "gpt-5-nano-2025-08-07" => (50, 5, 400),
+        "gpt-4.1" | "gpt-4.1-2025-04-14" | "o3" | "o3-2025-04-16" => (2_000, 500, 8_000),
+        "gpt-4.1-mini" | "gpt-4.1-mini-2025-04-14" => (400, 100, 1_600),
+        "gpt-4.1-nano" | "gpt-4.1-nano-2025-04-14" => (100, 25, 400),
+        "gpt-4o" | "gpt-4o-2024-08-06" | "gpt-4o-2024-11-20" => (2_500, 1_250, 10_000),
+        "gpt-4o-mini" | "gpt-4o-mini-2024-07-18" => (150, 75, 600),
+        "o4-mini" | "o4-mini-2025-04-16" => (1_100, 275, 4_400),
+        "o3-mini" | "o3-mini-2025-01-31" | "o1-mini" | "o1-mini-2024-09-12" => (1_100, 550, 4_400),
+        "o1" | "o1-2024-12-17" => (15_000, 7_500, 60_000),
+        _ => return None,
+    };
+    let cache_writes = model.starts_with("gpt-6") || model.starts_with("gpt-5.6-");
+    if writes > 0 && !cache_writes {
+        return None;
+    }
+    let long = prompt > 272_000
+        && (cache_writes
+            || matches!(
+                model,
+                "gpt-5.5" | "gpt-5.5-2026-04-23" | "gpt-5.4" | "gpt-5.4-2026-03-05"
+            ));
+    let (input, read, output) = if long {
+        (input * 2, read * 2, output * 3 / 2)
+    } else {
+        (input, read, output)
+    };
+    // https://developers.openai.com/api/docs/guides/prompt-caching
+    // Chat uses the default 30-minute write rate. Completion already includes reasoning.
+    ordinary
+        .checked_mul(input)?
+        .checked_add(cached.checked_mul(read)?)?
+        .checked_add(writes.checked_mul(input * 5 / 4)?)?
+        .checked_add(completion.checked_mul(output)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn json(provider: Provider, usage: &str) -> Usage {
+        let body = format!(
+            r#"{{"model":"gpt-5-mini-2025-08-07","choices":[{{"message":{{"content":"ok"}}}}],"usage":{usage}}}"#
+        );
+        crate::openrouter::parse_reply(body.as_bytes(), provider)
+            .unwrap()
+            .usage
+            .unwrap()
+    }
+
+    #[test]
+    fn router_takes_the_account_charge_even_when_it_is_zero() {
+        for (raw, expected) in [
+            ("0", Some(0)),
+            ("0.000000001", Some(1)),
+            ("1.2345678905", Some(1_234_567_891)),
+            ("123e-7", Some(12_300)),
+            ("9.99E+1", Some(99_900_000_000)),
+            ("18446744073.709551615", Some(u64::MAX)),
+            ("18446744073.709551616", None),
+            ("-0.50", None),
+            ("null", None),
+            ("true", None),
+            ("1e-11", None),
+            ("1e200", None),
+            ("{}", None),
+        ] {
+            let wire =
+                format!(r#"{{"cost":{raw},"cost_details":{{"upstream_inference_cost":42}}}}"#);
+            assert_eq!(
+                json(Provider::OpenRouter, &wire).cost_usd_nanos,
+                expected,
+                "{raw}"
+            );
+        }
+        assert_eq!(json(Provider::OpenRouter, "{}").cost_usd_nanos, None);
+    }
+
+    #[test]
+    fn only_the_reviewed_destination_determines_pricing() {
+        let wire = r#"{"prompt_tokens":1000,"completion_tokens":10,
+            "prompt_tokens_details":{"cached_tokens":400},
+            "completion_tokens_details":{"reasoning_tokens":8},
+            "cost":0.25,"provider":"OpenRouter","cost_usd_nanos":7}"#;
+        for (provider, expected) in [
+            (Provider::OpenRouter, Some(250_000_000)),
+            (Provider::OpenAI, Some(180_000)),
+            (Provider::Compatible, None),
+            (Provider::WebUI, None),
+        ] {
+            let result = json(provider, wire);
+            assert_eq!(result.tokens(), Some(1010));
+            assert_eq!(result.cached_tokens, Some(400));
+            assert_eq!(result.provider, Some(provider));
+            assert_eq!(result.cost_usd_nanos, expected);
+            let saved = serde_json::to_vec(&result).unwrap();
+            assert_eq!(serde_json::from_slice::<Usage>(&saved).unwrap(), result);
+        }
+        let old: Usage = serde_json::from_str(r#"{"total_tokens":23}"#).unwrap();
+        assert_eq!(old.tokens(), Some(23));
+        assert_eq!(old.provider, None);
+        assert_eq!(old.cost_usd_nanos, None);
+    }
+
+    #[test]
+    fn long_context_uses_all_input_and_changes_only_listed_rates() {
+        let mut usage = Usage {
+            prompt_tokens: Some(272_000),
+            cached_tokens: Some(2_000),
+            completion_tokens: Some(100),
+            ..Usage::default()
+        };
+        assert_eq!(estimate("gpt-5.4", &usage, 0), Some(677_000_000));
+        usage.prompt_tokens = Some(272_001);
+        assert_eq!(estimate("gpt-5.4", &usage, 0), Some(1_353_255_000));
+        assert_eq!(estimate("gpt-4.1", &usage, 0), Some(541_802_000));
+        // Writes and reads each replace ordinary input tokens.
+        usage.prompt_tokens = Some(5_000);
+        assert_eq!(estimate("gpt-5.6-sol", &usage, 1_000), Some(20_250_000));
+        assert_eq!(estimate("gpt-5.6-sol", &usage, 3_001), None);
+    }
+
+    #[test]
+    fn unsupported_rates_incomplete_usage_and_overflow_remain_unpriced() {
+        for (model, tier) in [
+            ("gpt-4o-unknown", "null"),
+            ("gpt-5.4", r#""flex""#),
+            ("gpt-5.4", r#""priority""#),
+            ("gpt-5.4", r#""other""#),
+            ("gpt-5.4", "42"),
+        ] {
+            let raw = format!(
+                r#"{{"model":"{model}","service_tier":{tier},"choices":[{{"message":{{"content":"ok"}}}}],"usage":{{"prompt_tokens":5,"completion_tokens":2}}}}"#
+            );
+            let usage = crate::openrouter::parse_reply(raw.as_bytes(), Provider::OpenAI)
+                .unwrap()
+                .usage
+                .unwrap();
+            assert_eq!(usage.cost_usd_nanos, None);
+            assert_eq!(usage.tokens(), Some(7));
+        }
+        for wire in [
+            r#"{"total_tokens":100}"#,
+            r#"{"prompt_tokens":12,"completion_tokens":7,"prompt_tokens_details":"unknown"}"#,
+            r#"{"prompt_tokens":12,"completion_tokens":7,"prompt_tokens_details":{"cached_tokens":13}}"#,
+            r#"{"prompt_tokens":18446744073709551615,"completion_tokens":7}"#,
+        ] {
+            assert_eq!(json(Provider::OpenAI, wire).cost_usd_nanos, None);
+        }
+    }
+}

@@ -1,0 +1,223 @@
+//! On-demand, device-local usage totals. Re-rendering a reply never writes data.
+use super::*;
+use openrouter::ledger::{self, Ledger, Provider, Totals};
+
+fn usd(nanos: u64) -> String {
+    let digits = format!("{:09}", nanos % 1_000_000_000);
+    let end = digits.trim_end_matches('0').len().max(2);
+    format!("${}.{}", nanos / 1_000_000_000, &digits[..end])
+}
+
+pub(super) fn price(reply: &Reply) -> String {
+    let Some((provider, amount)) = reply
+        .usage
+        .as_ref()
+        .and_then(|u| u.provider.zip(u.cost_usd_nanos))
+    else {
+        return "Cost unavailable".into();
+    };
+    match provider {
+        Provider::OpenRouter => format!("Charged {}", usd(amount)),
+        Provider::OpenAI => format!("Estimated {} · OpenAI list prices", usd(amount)),
+        _ => "Cost unavailable".into(),
+    }
+}
+
+fn caption(label: &str, totals: Totals) -> String {
+    let count = totals.replies;
+    let mut pieces = vec![
+        label.into(),
+        format!("{count} {}", if count == 1 { "reply" } else { "replies" }),
+    ];
+    if totals.token_replies > 0 {
+        pieces.push(format!("{} tokens", totals.total_tokens));
+        if totals.cached_tokens != 0 {
+            pieces.push(format!("{} cached", totals.cached_tokens));
+        }
+    }
+    if totals.unmetered_replies() > 0 {
+        pieces.push(format!(
+            "{} without token counts",
+            totals.unmetered_replies()
+        ));
+    }
+    if totals.priced_replies > 0 {
+        pieces.push(format!("Charged {}", usd(totals.cost_usd_nanos)));
+    }
+    if totals.estimated_replies > 0 {
+        pieces.push(format!("Estimated {}", usd(totals.estimated_usd_nanos)));
+    }
+    if totals.unpriced_replies() > 0 {
+        pieces.push(format!("{} unpriced", totals.unpriced_replies()));
+    }
+    pieces.join(" · ")
+}
+
+#[derive(Default)]
+pub(super) struct Panel {
+    snapshot: Option<Arc<Ledger>>,
+    confirm: bool,
+}
+
+pub enum Action {
+    Load,
+    Close,
+    Confirm(Arc<Ledger>),
+    Cancel,
+    Clear(Arc<Ledger>),
+}
+
+impl Panel {
+    pub(super) fn loaded(&mut self, ledger: Ledger) {
+        self.snapshot = Some(Arc::new(ledger));
+        self.confirm = false;
+    }
+
+    pub(super) fn fields(
+        &self,
+        id: TabId,
+        ctx: &ViewContext<TerminalApp>,
+        idle: bool,
+        fields: &mut Vec<KeyedView>,
+    ) {
+        let button = |label: &'static str, action: fn() -> Action| {
+            Button::new()
+                .is_enabled(idle)
+                .on_click(ctx.callback(move |_| message(super::Action::Billing(id, action()))))
+                .content(label)
+        };
+        let Some(current) = &self.snapshot else {
+            fields.push(KeyedView::new(
+                "billing",
+                button("Usage on this device", || Action::Load),
+            ));
+            return;
+        };
+        let totals = current.totals();
+        fields.push(line("usage-local", caption("All providers", totals)));
+        for provider in Provider::ALL {
+            let used = current.provider(provider);
+            if used.replies > 0 {
+                fields.push(line(
+                    &format!("cost-{}", provider.label()),
+                    caption(provider.label(), used),
+                ));
+            }
+        }
+        fields.push(line("usage-scope", "Completed replies for this Windows user since the last reset. OpenRouter reports charges. OpenAI estimates use standard text rates. Missing usage, interrupted requests and other clients can make totals differ from your bill."));
+        let snapshot = current.clone();
+        let confirm = self.confirm;
+        if confirm {
+            fields.push(line("confirm-reset","Clear usage totals for all providers on this device? Saved replies keep their cost details."));
+        }
+        fields.push(KeyedView::new(
+            "billing",
+            StackPanel::new()
+                .orientation(Orientation::Horizontal)
+                .spacing(8.0)
+                .children((
+                    if confirm {
+                        button("Keep totals", || Action::Cancel)
+                    } else {
+                        button("Hide usage", || Action::Close)
+                    },
+                    if !confirm {
+                        button("Refresh usage", || Action::Load)
+                    } else {
+                        View::empty()
+                    },
+                    if totals.replies > 0 {
+                        Button::new()
+                            .is_enabled(idle)
+                            .on_click(ctx.callback(move |_| {
+                                message(super::Action::Billing(
+                                    id,
+                                    if confirm {
+                                        Action::Clear(snapshot.clone())
+                                    } else {
+                                        Action::Confirm(snapshot.clone())
+                                    },
+                                ))
+                            }))
+                            .content(if confirm {
+                                "Clear all totals"
+                            } else {
+                                "Reset usage…"
+                            })
+                    } else {
+                        View::empty()
+                    },
+                )),
+        ));
+    }
+}
+
+impl PageState {
+    pub(super) fn billing_action(
+        &mut self,
+        id: TabId,
+        action: Action,
+        ctx: &ComponentContext<TerminalApp>,
+    ) {
+        let matches = |s: &Arc<Ledger>| {
+            self.billing
+                .snapshot
+                .as_ref()
+                .is_some_and(|l| Arc::ptr_eq(l, s))
+        };
+        match action {
+            Action::Close => self.billing = Panel::default(),
+            Action::Confirm(snapshot) if matches(&snapshot) => self.billing.confirm = true,
+            Action::Cancel => self.billing.confirm = false,
+            Action::Clear(snapshot) if self.billing.confirm && matches(&snapshot) => {
+                self.billing.confirm = false;
+                let (ticket, _) = self.begin("Clearing local usage…", false);
+                run(ctx, id, ticket, move |_| {
+                    Ok(Outcome::Usage(snapshot.clear()?))
+                });
+            }
+            Action::Load => {
+                let (ticket, _) = self.begin("Reading local usage…", false);
+                run(ctx, id, ticket, move |_| {
+                    Ok(Outcome::Usage(ledger::load()?))
+                });
+            }
+            _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn show_billed_and_estimated_separately_without_rounding_small_prices_to_zero() {
+        assert_eq!(usd(0), "$0.00");
+        assert_eq!(usd(1), "$0.000000001");
+        assert_eq!(usd(12_345_000), "$0.012345");
+        assert_eq!(usd(11_100_000_000), "$11.10");
+        let line = caption(
+            "All",
+            Totals {
+                replies: 4,
+                priced_replies: 1,
+                estimated_replies: 1,
+                estimated_usd_nanos: 500_000,
+                token_replies: 3,
+                total_tokens: 999,
+                ..Default::default()
+            },
+        );
+        for s in [
+            "4 replies",
+            "999 tokens",
+            "Charged $0.00",
+            "Estimated $0.0005",
+            "2 unpriced",
+            "1 without token counts",
+        ] {
+            assert!(line.contains(s), "{line}");
+        }
+    }
+}

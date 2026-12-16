@@ -1,6 +1,6 @@
 //! Incremental Chat Completions decoding. Keep transport fragments separate from
 //! UTF-8 text and publish only assistant content, never reasoning or raw errors.
-use super::{Reply, Usage, parse_reply};
+use super::{Reply, cost, ledger::Provider, parse_reply};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, de::IgnoredAny};
 
@@ -16,7 +16,8 @@ pub(super) struct Response {
     event: Vec<u8>,
     text: String,
     model: Option<String>,
-    usage: Option<Usage>,
+    usage: Option<cost::WireUsage>,
+    nonstandard: bool,
     truncated: Option<bool>,
     done: bool,
 }
@@ -25,7 +26,13 @@ pub(super) struct Response {
 struct Chunk {
     #[serde(default, deserialize_with = "super::reply_model")]
     model: Option<String>,
-    usage: Option<Usage>,
+    usage: Option<cost::WireUsage>,
+    #[serde(
+        default,
+        rename = "service_tier",
+        deserialize_with = "cost::nonstandard"
+    )]
+    nonstandard: bool,
     error: Option<IgnoredAny>,
     sources: Option<IgnoredAny>,
     #[serde(default)]
@@ -151,18 +158,19 @@ impl Response {
                 self.truncated = Some(limited);
             }
         }
-        if chunk.usage.is_some() {
-            self.usage = chunk.usage;
+        if let Some(usage) = chunk.usage {
+            self.usage.get_or_insert_default().merge(usage);
         }
+        self.nonstandard |= chunk.nonstandard;
         if chunk.model.is_some() {
             self.model = chunk.model;
         }
         Ok(())
     }
 
-    pub(super) fn finish(self) -> Result<Reply> {
+    pub(super) fn finish(self, provider: Provider) -> Result<Reply> {
         if self.json == Some(true) {
-            return parse_reply(&self.buffer);
+            return parse_reply(&self.buffer, provider);
         }
         ensure!(
             self.done && self.buffer.is_empty() && self.event.is_empty(),
@@ -171,8 +179,13 @@ impl Response {
         ensure!(!self.text.trim().is_empty(), "OpenRouter returned no text");
         Ok(Reply {
             text: self.text,
+            usage: cost::finalize(
+                self.usage,
+                provider,
+                self.model.as_deref(),
+                self.nonstandard,
+            ),
             model: self.model,
-            usage: self.usage,
             truncated: self.truncated == Some(true),
         })
     }
@@ -189,7 +202,7 @@ mod tests {
     fn read(bytes: &[u8]) -> Result<Reply> {
         let mut reply = Response::default();
         reply.push(bytes, &mut |_| {})?;
-        reply.finish()
+        reply.finish(Provider::OpenRouter)
     }
 
     #[test]
@@ -223,7 +236,7 @@ mod tests {
                 .push(bytes, &mut |text| assert!(!text.contains("private")))
                 .unwrap();
         }
-        assert_eq!(response.finish().unwrap().text, "Hello");
+        assert_eq!(response.finish(Provider::WebUI).unwrap().text, "Hello");
         let mut error = Response::webui();
         assert!(
             error
@@ -252,7 +265,7 @@ data: {{"choices":[{{"delta":{{"content":""}},"finish_reason":"length"}}],"usage
                 .unwrap();
         }
         assert_eq!(seen, ["Hello", "Hello café 雪"]);
-        let answer = reply.finish().unwrap();
+        let answer = reply.finish(Provider::OpenRouter).unwrap();
         assert_eq!(answer.text, "Hello café 雪");
         assert!(answer.truncated);
         assert_eq!(answer.model.as_deref(), Some("fixture"));
@@ -267,6 +280,42 @@ data: {{"choices":[{{"delta":{{"content":""}},"finish_reason":"length"}}],"usage
         assert!(!reply.truncated);
         let reply = read(br#" {"choices":[{"message":{"content":"complete"}}]}"#).unwrap();
         assert_eq!(reply.text, "complete");
+    }
+
+    #[test]
+    fn partial_and_repeated_usage_frames_are_snapshots_even_after_the_stop() {
+        let initial = r#"{"model":"gpt-4.1","service_tier":"default","choices":[],"usage":{"prompt_tokens":100,"prompt_tokens_details":{"cached_tokens":40},"completion_tokens":3}}"#;
+        let final_counts =
+            r#"{"choices":[],"usage":{"completion_tokens":5,"total_tokens":105,"cost":1.7e-6}}"#;
+        let wire = format!(
+            "{START}data: {initial}\n\n{STOP}data: {final_counts}\n\ndata: {final_counts}\n\n{DONE}"
+        );
+        for (provider, expected) in [(Provider::OpenRouter, 1700), (Provider::OpenAI, 180_000)] {
+            let mut response = Response::default();
+            for bytes in wire.as_bytes().chunks(7) {
+                response.push(bytes, &mut |_| {}).unwrap();
+            }
+            let usage = response.finish(provider).unwrap().usage.unwrap();
+            assert_eq!(usage.provider, Some(provider));
+            assert_eq!(usage.prompt_tokens, Some(100));
+            assert_eq!(usage.cached_tokens, Some(40));
+            assert_eq!(usage.completion_tokens, Some(5));
+            assert_eq!(usage.tokens(), Some(105));
+            assert_eq!(usage.cost_usd_nanos, Some(expected));
+        }
+    }
+
+    #[test]
+    fn a_late_default_tier_cannot_erase_a_nonstandard_price() {
+        let delta =
+            r#"{"model":"gpt-4.1","service_tier":"flex","choices":[{"delta":{"content":"hi"}}]}"#;
+        let usage = r#"{"service_tier":"default","choices":[],"usage":{"prompt_tokens":4,"completion_tokens":1}}"#;
+        let wire = format!("data: {delta}\n\n{STOP}data: {usage}\n\n{DONE}");
+        let mut response = Response::default();
+        response.push(wire.as_bytes(), &mut |_| {}).unwrap();
+        let answer = response.finish(Provider::OpenAI).unwrap();
+        assert_eq!(answer.text, "hi");
+        assert_eq!(answer.usage.unwrap().cost_usd_nanos, None);
     }
 
     #[test]
