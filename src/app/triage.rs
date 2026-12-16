@@ -50,6 +50,7 @@ pub enum Action {
     ExportComparison,
     SaveComparisonBundle,
     ComparisonChange(Arc<[usize]>, usize),
+    ComparisonPage(Arc<[usize]>, usize),
     ComparisonFilter(Arc<()>, compare::EditFilter),
     ComparisonIntervalsExpanded(Arc<()>, bool),
     ComparisonIntervalSelected(Arc<TriageComparison>, Option<usize>),
@@ -1197,6 +1198,11 @@ impl TerminalApp {
             Action::ComparisonChange(marker, index) if panel.pending.is_none() => {
                 if let Some(comparison) = &mut panel.comparison {
                     comparison.select(&marker, index);
+                }
+            }
+            Action::ComparisonPage(marker, start) if panel.pending.is_none() => {
+                if let Some(comparison) = &mut panel.comparison {
+                    comparison.turn_page(&marker, start);
                 }
             }
             Action::ComparisonFilter(visit, edit) if panel.pending.is_none() => {

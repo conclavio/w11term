@@ -52,9 +52,16 @@ fn native_triage_comparison_links_require_the_reviewed_pair_and_order() {
         };
         report["collection"]["samples"][5]["stdout"]["text"] =
             json!(format!("Device r/s %util\nprivate-volume 2 {busy}\n"));
-        report["collection"]["samples"][4]["stdout"]["text"] = json!(format!(
+        let mut processes = format!(
             "08:59:58 UID PID %CPU Command\n08:59:59 0 77 160.0 root worker\n08:59:59 1000 32 40.0 render worker\n09:00:01 1000 {reading} render worker\n09:00:02 0 77 150.0 root worker\n{appeared}"
-        ));
+        );
+        // Peak CPU puts these groups between root and render, making the
+        // cited process the first item on page two. Reuse the last interval.
+        for pid in 1000..1049 {
+            processes.push_str(&format!("09:00:02 1000 {pid} 110.0 helper-{pid}\n"));
+        }
+        assert!(processes.len() <= 16 * 1024);
+        report["collection"]["samples"][4]["stdout"]["text"] = json!(processes);
         fs::write(dir.join(filename), serde_json::to_vec(&report).unwrap()).unwrap();
     }
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
@@ -84,6 +91,7 @@ fn native_triage_comparison_links_require_the_reviewed_pair_and_order() {
             );
             for hidden in [
                 "root worker",
+                "helper-",
                 "private-",
                 "unrelated data",
                 "SHA256:fixture",

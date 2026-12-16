@@ -9,6 +9,7 @@ use w11term::triage_comparison::{
 };
 
 mod interval_chart;
+mod list_page;
 mod review_intervals;
 
 const NOT_OBSERVED: &str = "Process not observed";
@@ -23,7 +24,8 @@ pub struct Comparison {
     pub(super) model: Arc<TriageComparison>,
     pub(super) filter: Filter,
     visit: Arc<()>,
-    visible: Arc<[usize]>,
+    filtered: Vec<usize>,
+    page: list_page::Page,
     selected: Option<usize>,
     swapped: bool,
     intervals_expanded: bool,
@@ -108,13 +110,14 @@ impl Comparison {
 
     pub(super) fn restore(model: TriageComparison, filter: Filter) -> Self {
         let model = Arc::new(model);
-        let visible: Arc<[_]> = model.matching_rows(&filter).into();
-        let selected = visible.first().copied();
+        let filtered = model.matching_rows(&filter);
+        let selected = filtered.first().copied();
         Self {
             model,
             filter,
             visit: Arc::new(()),
-            visible,
+            page: list_page::Page::containing(&filtered, selected),
+            filtered,
             selected,
             swapped: false,
             intervals_expanded: false,
@@ -123,9 +126,13 @@ impl Comparison {
     }
 
     pub fn select(&mut self, marker: &Arc<[usize]>, index: usize) {
-        if Arc::ptr_eq(&self.visible, marker)
-            && let Some(&row) = self.visible.get(index)
-        {
+        if let Some(row) = self.page.select(marker, index) {
+            self.selected = Some(row);
+        }
+    }
+
+    pub(super) fn turn_page(&mut self, marker: &Arc<[usize]>, start: usize) {
+        if let Some(row) = self.page.turn(&self.filtered, marker, start) {
             self.selected = Some(row);
         }
     }
@@ -165,11 +172,12 @@ impl Comparison {
     }
 
     fn refresh_visible(&mut self) {
-        self.visible = self.model.matching_rows(&self.filter).into();
+        self.filtered = self.model.matching_rows(&self.filter);
         self.selected = self
             .selected
-            .filter(|row| self.visible.contains(row))
-            .or_else(|| self.visible.first().copied());
+            .filter(|row| self.filtered.contains(row))
+            .or_else(|| self.filtered.first().copied());
+        self.page = list_page::Page::containing(&self.filtered, self.selected);
     }
 
     pub(super) fn set_scope(&mut self, revision: &Arc<TriageComparison>, scope: Scope) {
@@ -349,11 +357,11 @@ impl Comparison {
             scope.list_label()
         };
         let _ = writeln!(preview, "\n{section}");
-        if self.visible.is_empty() {
+        if self.filtered.is_empty() {
             let _ = writeln!(preview, "{}", self.model.empty_result_message());
         }
         for index in self.selected.into_iter().chain(
-            self.visible
+            self.filtered
                 .iter()
                 .copied()
                 .filter(|&i| Some(i) != self.selected),
@@ -498,24 +506,25 @@ impl Comparison {
                         .content("Changes only"),
                 )),
         ));
-        if self.visible.is_empty() {
+        if self.filtered.is_empty() {
             fields.push(detail("compare-empty", self.model.empty_result_message()));
             return fields;
         }
-        if self.visible.len() != self.model.changes().len() {
+        if self.filtered.len() != self.model.changes().len() {
             fields.push(detail(
                 "compare-count",
                 format!(
                     "Showing {} of {} rows",
-                    self.visible.len(),
+                    self.filtered.len(),
                     self.model.changes().len()
                 ),
             ));
         }
-        let marker = self.visible.clone();
+        fields.extend(self.page.controls(self.filtered.len(), idle, ctx));
+        let marker = self.page.rows.clone();
         let selected = self
             .selected
-            .and_then(|row| self.visible.iter().position(|&index| index == row));
+            .and_then(|row| self.page.rows.iter().position(|&index| index == row));
         fields.push(KeyedView::new(
             "compare-changes",
             ListView::new()
@@ -529,7 +538,7 @@ impl Comparison {
                 }))
                 .collection_slot(
                     ListViewSlot::Items,
-                    self.visible.iter().map(|&index| {
+                    self.page.rows.iter().map(|&index| {
                         let change = &self.model.changes()[index];
                         let mut title = self.model.title(change);
                         if let Some(delta) = change.delta {

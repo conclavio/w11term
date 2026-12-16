@@ -10,6 +10,8 @@ $dot = ' ' + [char]0xb7 + ' '
 $preview = 'OpenRouter request preview'
 $inspect = 'Inspect triage change 1'
 $filter = 'Filter triage comparisons'
+$firstPage = 'Rows 1' + [char]0x2013 + '50 of 52'
+$lastPage = 'Rows 51' + [char]0x2013 + '52 of 52'
 function Get-Draft {
     $field = Find-Element $preview $edit
     if ($field) { $field.GetCurrentPattern($value).Current.Value }
@@ -24,10 +26,24 @@ try {
     $windowId = ((Control @('list-windows')).windows | Select-Object -First 1).window_id
     Open-Report
     Select-NativeComboItem 'Triage comparison view' 'Processes' -Close
-    $null = Wait-Until 'the two pidstat rows' { Find-Element 'Process CPU measurements' }
+    $null = Wait-Until 'the highest CPU measurement and the first 50 groups' {
+        (Find-Element 'Process CPU measurements') -and (Find-Element $firstPage) -and
+            (Find-Element "Before${dot}160.0%${dot}PID 77") -and
+            !(Find-Element 'Previous comparison page' $button).Current.IsEnabled
+    }
+    Click 'Next comparison page'
+    $null = Wait-Until 'the second page selects its first process and ends the list' {
+        (Find-Element $lastPage) -and (Find-Element "After${dot}105.0%${dot}PID 88") -and
+            !(Find-Element 'Next comparison page' $button).Current.IsEnabled
+    }
+    Click 'Previous comparison page'
+    $null = Wait-Until 'the first page restores its leading measurement' {
+        (Find-Element $firstPage) -and (Find-Element "Before${dot}160.0%${dot}PID 77")
+    }
     Set-Field $filter 'render'
     $null = Wait-Until 'one filtered process with both peak readings' {
-        (Find-Element "Before${dot}40.0%${dot}PID 32") -and (Find-Element "After${dot}105.0%${dot}PID 88")
+        (Find-Element "Before${dot}40.0%${dot}PID 32") -and (Find-Element "After${dot}105.0%${dot}PID 88") -and
+            !(Find-Element 'Next comparison page' $button)
     }
     Click ('Review comparison with OpenRouter' + [char]0x2026)
     $null = Wait-Until 'only filtered evidence is included' {
@@ -64,7 +80,7 @@ try {
         $question = Find-Element 'Ask a follow-up' $edit
         $question -and $question.GetCurrentPattern($value).Current.Value -ceq 'Was this sustained?' -and
             (Find-Element "Before${dot}40.0%${dot}PID 32") -and (Find-Element "After${dot}105.0%${dot}PID 88") -and
-            !(Find-Element $preview $edit)
+            (Find-Element $lastPage) -and !(Find-Element $preview $edit)
     }
     Click 'Inspect pidstat interval 2'
     $null = Wait-Until 'citation opens both contributing pidstat rows at the same ordinal' {
