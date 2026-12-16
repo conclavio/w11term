@@ -51,6 +51,44 @@ use std::{
 };
 
 #[test]
+#[ignore = "reconciles changes in reply count and cost per reply with the offline usage CLI"]
+fn native_usage_comparison_explains_opposing_cost_changes() {
+    use w11term::openrouter::{
+        Usage,
+        ledger::{self, Provider},
+    };
+    let state = tempfile::tempdir().unwrap();
+    let data = state.path().join("data");
+    fs::create_dir(&data).unwrap();
+    let today = chrono::Local::now().date_naive();
+    for (days, provider, cost, input, output) in [
+        (10, Provider::OpenRouter, 400_000_000, 100, 20),
+        (10, Provider::OpenAI, 100_000_000, 20, 10),
+        (10, Provider::OpenAI, 100_000_000, 60, 20),
+        (2, Provider::OpenRouter, 500_000_000, 110, 30),
+        (2, Provider::OpenRouter, 0, 50, 10),
+        (2, Provider::OpenAI, 250_000_000, 70, 30),
+    ] {
+        ledger::record_fixture_day(
+            &data,
+            today - chrono::Days::new(days),
+            provider,
+            Some(&Usage {
+                provider: Some(provider),
+                prompt_tokens: Some(input),
+                completion_tokens: Some(output),
+                cost_usd_nanos: Some(cost),
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    }
+    ledger::record_fixture_day(&data, today, Provider::WebUI, None).unwrap();
+    fs::write(state.path().join("profiles.json"), br#"{"profiles":{}}"#).unwrap();
+    super::drive_gui("analysis-spend-comparison-ui.ps1", state.path());
+}
+
+#[test]
 #[ignore = "filters device usage and daily comparisons without narrowing the monthly reminder"]
 fn native_usage_filter_isolates_provider_trends_and_keeps_the_global_budget() {
     use w11term::openrouter::{

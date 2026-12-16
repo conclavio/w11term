@@ -20,6 +20,8 @@ Periods use local calendar dates. The last 7 and 30 days include today.
 Use --from and --through together for an inclusive range of local dates.
 Add --daily to a dated period for daily totals by provider, oldest first.
 Use --compare with a dated period for the preceding equal number of days.
+spend_changes separates reply_count_effect_usd at the previous average from
+average_cost_effect_usd at the selected count for fully priced providers in both periods.
 Both periods must fit in the last 90 local dates.
 Use --budget for this month against the saved reminder or enter a one-time USD amount.
 Budget days_remaining includes today. remaining_per_day_usd divides the balance evenly
@@ -31,6 +33,30 @@ Free replies count. A missing average or a positive one that rounds to zero is n
 
 fn dollars(n: u128) -> String {
     format!("{}.{:09}", n / 1_000_000_000, n % 1_000_000_000)
+}
+
+fn spend_changes(previous: &ledger::Report, selected: &ledger::Report) -> Vec<serde_json::Value> {
+    let signed = |change: ledger::AmountChange| {
+        let sign = if change.negative { "-" } else { "" };
+        format!("{sign}{}", dollars(change.nanos))
+    };
+    [Provider::OpenRouter, Provider::OpenAI]
+        .into_iter()
+        .filter_map(|provider| {
+            let before = previous.provider(provider);
+            let after = selected.provider(provider);
+            let change = after.spend_change_from(before, provider)?;
+            Some(serde_json::json!({
+                "provider": provider,
+                "basis": if provider == Provider::OpenRouter { "charged" } else { "estimated" },
+                "previous_replies": before.replies,
+                "selected_replies": after.replies,
+                "change_usd": signed(change.total),
+                "reply_count_effect_usd": signed(change.reply_count),
+                "average_cost_effect_usd": signed(change.average_cost),
+            }))
+        })
+        .collect()
 }
 
 fn budget(target: Target, totals: Totals, through: NaiveDate) -> serde_json::Value {
@@ -255,6 +281,7 @@ pub(super) fn run(args: &[String], stdout: &mut dyn Write) -> Result<()> {
     if compare {
         let prior = prior.context("The comparison extends beyond the last 90 local dates. Choose a shorter or more recent period.")?;
         result["previous"] = report_fields(&prior, true, daily, selected)?;
+        result["spend_changes"] = spend_changes(&prior, &report).into();
     }
     if let Some(target) = reminder {
         let through = report

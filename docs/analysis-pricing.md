@@ -50,6 +50,10 @@ Choose a provider beside **Usage period** to filter the totals, daily chart, day
 
 The provider summary shows an average for two or more priced replies. For example, an OpenRouter charge of $0.50, a free reply and an unpriced reply average $0.25 across the two known prices. The OpenAI estimate has its own average. Each period uses its underlying totals so a quiet day and a busy day get the correct weight. The comparison reports a change only when both periods have complete prices for that provider. The averages are calculated locally from existing totals without retaining individual requests.
 
+Expand **Compare with previous…** to see how the number of replies and average cost per reply affected spending. Suppose one reply cost $0.40 last week and two replies cost $0.50 this week. At the old average, the extra reply would have added $0.40. This week’s lower average offset $0.30, leaving a $0.10 increase. The breakdown alone cannot tell you whether the model, its rates or the amount of text changed.
+
+The comparison keeps OpenRouter charges and OpenAI estimates separate. Each provider needs at least one reply and complete prices in both periods. The app omits the explanation when both effects are zero.
+
 **Model settings → Usage on this device** and [`w11term-cli analysis-usage --period`](../CONTROL.md#set-the-analysis-limit-and-check-costs) use the same daily totals. w11term assigns the local Windows date at completion, so a request that crosses midnight counts on the following day. Traveling or changing the Windows time zone leaves the dates of earlier replies intact. A provider’s billing period can use a different time zone.
 
 The Windows user’s DPAPI-protected usage file holds provider totals since reset and up to 90 local days of provider summaries. Each completion prunes older daily summaries while keeping their contributions to **Since reset**. The file omits individual request times, models, hosts, keys and conversation content. Existing totals from builds that recorded no dates stay under **Since reset**. The date filters show only replies recorded with a date.

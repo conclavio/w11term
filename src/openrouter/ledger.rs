@@ -2,9 +2,11 @@
 //! Date-only summaries, no prompts, models, endpoints, credentials or per-call log.
 pub mod budget;
 mod calendar;
+mod change;
 use super::{Usage, protected::Store};
 use anyhow::{Context, Result, ensure};
 pub use calendar::{Period, Report, parse_local_date};
+pub use change::{AmountChange, SpendChange};
 use chrono::{Local, NaiveDate};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -282,6 +284,20 @@ pub fn load() -> Result<Ledger> {
 /// Loading or branching a conversation must never record its old replies.
 pub fn record(provider: Provider, usage: Option<&Usage>) -> Result<Ledger> {
     record_at(&path()?, provider, usage)
+}
+
+/// Seed a dated reading in an isolated native UI fixture without changing
+/// the system clock or duplicating the protected ledger format in the test.
+#[cfg(feature = "ui-smoke")]
+#[doc(hidden)]
+pub fn record_fixture_day(
+    data: &Path,
+    date: NaiveDate,
+    provider: Provider,
+    usage: Option<&Usage>,
+) -> Result<()> {
+    record_on(&data.join("analysis-usage.dpapi"), provider, usage, date)?;
+    Ok(())
 }
 
 fn record_at(path: &Path, provider: Provider, usage: Option<&Usage>) -> Result<Ledger> {

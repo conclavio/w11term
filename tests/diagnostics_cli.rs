@@ -293,6 +293,8 @@ fn analysis_usage_is_offline_read_only_and_fails_closed_on_invalid_data() {
         assert_eq!(prior["through"], first.pred_opt().unwrap().to_string());
         assert_eq!(prior["totals"], *totals);
         assert_eq!(prior["providers"], report["providers"]);
+        assert!(report.get("spend_changes").is_none());
+        assert_eq!(current["spend_changes"], json!([]));
         if args.contains(&"--daily") {
             assert_eq!(prior["daily"].as_array().unwrap().len(), 7);
             assert_eq!(prior["daily"][0]["date"], prior["from"]);

@@ -1,0 +1,55 @@
+param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
+      [Parameter(Mandatory)][string]$State)
+. (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+. (Join-Path $PSScriptRoot 'support/analysis.ps1')
+$edit = [System.Windows.Automation.ControlType]::Edit
+$value = [System.Windows.Automation.ValuePattern]::Pattern
+$command = 'Draft a Bash command with OpenRouter'
+$launch = @('--profiles', ('"' + $profiles + '"'), '--demo', '--cols', '130', '--rows', '36')
+$ledger = Join-Path $env:W11TERM_DATA_DIR 'analysis-usage.dpapi'
+$before = [Convert]::ToBase64String([IO.File]::ReadAllBytes($ledger))
+
+$report = (& $Cli analysis-usage --period last-7-days --compare | ConvertFrom-Json).result
+$router, $direct = $report.spend_changes
+if ($LASTEXITCODE -or $report.spend_changes.Count -ne 2 -or
+    $router.provider -cne 'OpenRouter' -or $router.basis -cne 'charged' -or
+    $router.previous_replies -ne 1 -or $router.selected_replies -ne 2 -or
+    $router.change_usd -cne '0.100000000' -or $router.reply_count_effect_usd -cne '0.400000000' -or
+    $router.average_cost_effect_usd -cne '-0.300000000' -or
+    $direct.provider -cne 'OpenAI' -or $direct.basis -cne 'estimated' -or
+    $direct.previous_replies -ne 2 -or $direct.selected_replies -ne 1 -or
+    $direct.change_usd -cne '0.050000000' -or $direct.reply_count_effect_usd -cne '-0.100000000' -or
+    $direct.average_cost_effect_usd -cne '0.150000000') {
+    throw 'Offline provider change components do not reconcile'
+}
+$filtered = (& $Cli analysis-usage --period last-7-days --provider openrouter --compare --daily | ConvertFrom-Json).result
+if ($LASTEXITCODE -or $filtered.spend_changes.Count -ne 1 -or $filtered.spend_changes[0].provider -cne 'OpenRouter') {
+    throw 'Comparison ignored the provider filter'
+}
+
+$app = Start-Process -FilePath $Gui -ArgumentList $launch -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
+try {
+    $window = Wait-AnalysisWindow
+    Press-Key 0x76
+    Set-Field 'Search commands' $command
+    Invoke-PaletteResult $command
+    Click 'Usage on this device'
+    Select-NativeComboItem 'Usage period' 'Last 7 days' -Close
+    Set-NativeExpansion 'Compare with previous 7 days' $true
+    $less = [char]0x2212
+    $charge = 'OpenRouter charges +$0.10*previous average +$0.40*average cost ' + $less + '$0.30'
+    $estimate = 'OpenAI estimates +$0.05*previous average ' + $less + '$0.10*average cost +$0.15'
+    $null = Wait-Until 'charges and estimates have independent explanations' {
+        $labels = Get-NativeTextLabels
+        ($labels -like $charge) -and ($labels -like $estimate) -and ($labels -contains 'Unpriced replies')
+    }
+    Select-NativeComboItem 'Usage provider' 'OpenRouter' -Close
+    Set-NativeExpansion 'Compare with previous 7 days' $true
+    $null = Wait-Until 'the selected provider has the same explanation' {
+        $labels = Get-NativeTextLabels
+        ($labels -like $charge) -and !($labels -like $estimate) -and !($labels -contains 'Unpriced replies')
+    }
+    if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($ledger)) -cne $before) {
+        throw 'Comparing spend changed the ledger'
+    }
+} finally { Close-FixtureApp $app }

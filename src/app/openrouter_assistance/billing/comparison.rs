@@ -143,6 +143,37 @@ fn range(report: &ledger::Report) -> String {
     }
 }
 
+fn signed(change: ledger::AmountChange) -> String {
+    let sign = if change.negative {
+        "−"
+    } else if change.nanos == 0 {
+        ""
+    } else {
+        "+"
+    };
+    format!("{sign}{}", usd_total(change.nanos))
+}
+
+fn explanation(provider: Provider, before: Totals, after: Totals) -> Option<String> {
+    let change = after.spend_change_from(before, provider)?;
+    if change.total.nanos == 0 && change.reply_count.nanos == 0 {
+        return None;
+    }
+    let label = match provider {
+        Provider::OpenRouter => "OpenRouter charges",
+        Provider::OpenAI => "OpenAI estimates",
+        _ => return None,
+    };
+    Some(format!(
+        "{label} {} · {} → {} replies\nReply count at the previous average {} · Change in average cost {}",
+        signed(change.total),
+        before.replies,
+        after.replies,
+        signed(change.reply_count),
+        signed(change.average_cost),
+    ))
+}
+
 fn table(previous: &ledger::Report, selected: &ledger::Report) -> View {
     let widths = [1.55, 1.0, 1.0, 1.0];
     let columns = ["Recorded usage", "Previous", "Selected", "Change"].map(str::to_owned);
@@ -156,10 +187,25 @@ fn table(previous: &ledger::Report, selected: &ledger::Report) -> View {
             daily::table_row(cells, false, widths),
         ));
     }
+    let details = |provider| {
+        explanation(
+            provider,
+            previous.provider(provider),
+            selected.provider(provider),
+        )
+        .map_or_else(View::empty, |text| {
+            TextBlock::new()
+                .text(text)
+                .text_wrapping(TextWrapping::Wrap)
+                .into()
+        })
+    };
     StackPanel::new().spacing(8.0).children((
         TextBlock::new()
             .text(format!("Previous · {}\nSelected · {}", range(previous), range(selected)))
             .text_wrapping(TextWrapping::Wrap),
+        details(Provider::OpenRouter),
+        details(Provider::OpenAI),
         StackPanel::new().spacing(1.0).keyed_children(fields),
         TextBlock::new().font_size(12.0)
             .text("Change is selected minus previous. A dash means a value is unavailable. Averages include free replies and exclude unknown prices. Partial values omit missing data. Periods including today are still in progress.")
@@ -207,6 +253,36 @@ impl Panel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explain_offsetting_changes_but_skip_incomplete_and_unchanged_prices() {
+        let before = Totals {
+            replies: 1,
+            priced_replies: 1,
+            cost_usd_nanos: 400_000_000,
+            ..Default::default()
+        };
+        let after = Totals {
+            replies: 2,
+            priced_replies: 2,
+            ..before
+        };
+        let text = explanation(Provider::OpenRouter, before, after).unwrap();
+        assert!(text.contains("OpenRouter charges $0.00 · 1 → 2 replies"));
+        assert!(text.contains("previous average +$0.40") && text.ends_with("average cost −$0.40"));
+        assert!(explanation(Provider::OpenRouter, before, before).is_none());
+        assert!(
+            explanation(
+                Provider::OpenRouter,
+                Totals {
+                    replies: 2,
+                    ..before
+                },
+                after
+            )
+            .is_none()
+        );
+    }
 
     #[test]
     fn per_reply_changes_need_complete_prices_in_each_provider_period() {
