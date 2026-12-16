@@ -2940,9 +2940,11 @@ In a process memory history comparison, expand **Memory budgets** to enter peak 
 
 To compare two readings in a completed or saved recording, choose **Use memory sample as baseline**, select a different measured reading, then choose **Compare memory samples**. The pinned reading is Before, even if it happened later. Gaps cannot be compared. The comparison labels show the scheduled slot number and offset. Swap, filter, or save the displayed pair as a process memory comparison archive. **Back to memory samples** restores the original pin and selection.
 
-With an active SSH pane matching the recording’s host, account and port, **Journal between memory samples…** opens the system or kernel journal for the two observation times. The query includes both boundary seconds. It follows the recording order even if you reverse the comparison. The option stays hidden if the clock went backward between those samples, the range exceeds five minutes, or the reports were opened separately. **Back to memory history** returns to the comparison.
+With an active SSH pane matching the recording’s host, account and port, **Journal between memory samples…** opens the system, kernel or service journal for the two observation times. The query includes both boundary seconds. It follows the recording order even if you reverse the comparison. The option stays hidden if the clock went backward between those samples, the range exceeds five minutes, or the reports were opened separately. **Back to memory history** returns to the comparison.
 
-In a process memory recording or comparison, **Journal around memory peak…** opens a five-minute system or kernel journal window centered on the recorded RSS, PSS, or private swap peak. A comparison lists the matching Before and After peaks separately. The menu requires an active SSH pane with the recorded host, account, and port. **Back to memory history** returns to the same recording or comparison.
+In a process memory recording or comparison, **Journal around memory peak…** opens a five-minute system, kernel or service journal window centered on the recorded RSS, PSS, or private swap peak. A comparison lists the matching Before and After peaks separately. The menu requires an active SSH pane with the recorded host, account, and port. **Back to memory history** returns to the same recording or comparison.
+
+**Service journal** finds units in the newest 2,048 entries in the selected interval, including services that have since disappeared. Choose **Current services** to browse installed and loaded units while keeping the same time range.
 
 Add `--compare-with AFTER` to either command to compare two reports with `REPORT` as Before. A successful control reply includes `comparison: true`. Process bytes can be compared across different recorded identities. A cgroup delta requires the same recorded endpoint and the same cgroup or parent path. Unavailable readings and unlimited settings keep their own labels. Local memory events and reclaim counts remain cumulative totals.
 
@@ -4556,7 +4558,9 @@ The direct request uses `verb: "ssh-process-storage-record"` with `pane`, `conne
 
 ### Read the journal around a process storage peak
 
-In a process storage history, completed recording, or comparison, choose **Journal around storage peak…** and select a read or write peak with its system or kernel journal. A comparison labels the eligible peaks Before or After. A peak needs a measured rate and an active SSH pane whose host, account, and port match the capture. The journal uses that pane's existing SSH connection on a separate channel.
+In a process storage history, completed recording, or comparison, choose **Journal around storage peak…** and select a read or write peak with its system, kernel or service journal. A comparison labels the eligible peaks Before or After. A peak needs a measured rate and an active SSH pane whose host, account, and port match the capture. The journal uses that pane's existing SSH connection on a separate channel.
+
+**Service journal** finds units in the newest 2,048 entries in the selected interval, including services that have since disappeared. Choose **Current services** to browse installed and loaded units while keeping the same time range.
 
 The viewer starts with a five-minute range centered on the peak sample's recorded time. Equal peaks use the newest sample. The displayed range uses the Windows machine's local time and offset. **Back to storage history** restores the original view and its budget inputs. Switching panes or disconnecting also returns you to the capture.
 

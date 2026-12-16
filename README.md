@@ -1643,7 +1643,7 @@ Use **Record process memory** in the same header to sample every five seconds fo
 
 To see what changed during a spike, pin a reading with **Use memory sample as baseline**. Select the peak and choose **Compare memory samples**. You can filter for changes, swap the readings, or save a comparison containing just those two samples. **Back to memory samples** restores your place. This works offline, too.
 
-To check for related events, open **Journal between memory samples…** in that comparison. Choose the system or kernel journal. This uses the matching active SSH session and keeps the terminal available.
+To check for related events, open **Journal between memory samples…** in that comparison. Choose the system, kernel or service journal. This uses the matching active SSH session and keeps the terminal available.
 
 Pick a measured sample and choose **Review memory recording with OpenRouter…** beside its timestamp. The draft includes all scheduled readings and the selected sample’s detailed counters. Try asking “Did memory return to its earlier level after the spike?” Missing samples and early stops are marked. When a reply cites a reading, expand **Cited evidence** to select the original sample in Health without losing an unfinished question.
 
@@ -1667,7 +1667,7 @@ Use `w11term-cli check-ssh-process-memory-histories BEFORE AFTER --max-rss-peak-
 
 Expand **Memory budgets** in Diagnostics to enter those limits beside the comparison. The result updates as you edit or swap the recordings. **Save memory budget report…** exports the same JSON as the CLI.
 
-Choose **Journal around memory peak…** on a memory recording or comparison to see the system or kernel journal around an RSS, PSS, or private swap peak. The menu offers peaks from recordings that match the active SSH pane. **Back to memory history** restores the selected sample or comparison and its budget inputs.
+Choose **Journal around memory peak…** on a memory recording or comparison to see the system, kernel or service journal around an RSS, PSS, or private swap peak. The menu offers peaks from recordings that match the active SSH pane. **Back to memory history** restores the selected sample or comparison and its budget inputs.
 
 In **Diagnostics overview**, choose **Compare saved diagnostics…** and select two process memory reports. Expand a group of counters for the Before and After values. **Changes only** hides unchanged rows, and **Swap Before and After memory reports** reverses the comparison. Both samples show their own endpoint, PID, start tick, and time, so you can compare across a restart. Cgroup byte and pressure deltas require matching endpoints and group paths. Local event and reclaim counters are shown as recorded totals.
 
@@ -1697,7 +1697,9 @@ Choose **Save reopenable process storage comparison…** to keep both histories 
 
 Expand **Peak budgets** in the comparison to enter read or write increase limits. The viewer shows each result and how many buckets were measured in Before and After. Choose **Save budget report…** to export the result in the CLI's JSON format. [Process storage history budgets](CONTROL.md#check-saved-process-storage-history-budgets)
 
-Choose **Journal around storage peak…** to read the system or kernel journal around the recorded read or write peak. The menu offers peaks from the captures that match the active SSH pane. **Back to storage history** restores the recording or comparison with its budget inputs. [Process storage peak logs](CONTROL.md#read-the-journal-around-a-process-storage-peak)
+Choose **Journal around storage peak…** to read the system, kernel or service journal around the recorded read or write peak. The menu offers peaks from the captures that match the active SSH pane. **Back to storage history** restores the recording or comparison with its budget inputs. [Process storage peak logs](CONTROL.md#read-the-journal-around-a-process-storage-peak)
+
+**Service journal** finds units in the newest 2,048 entries in the selected interval, including services that have since disappeared. Choose **Current services** to browse installed and loaded units while keeping the same time range.
 
 Use `w11term-cli ssh-process-storage-record` to capture a process’s I/O rates for a fixed duration from a script. It samples over the pane’s existing SSH connection with the sidebar closed and writes the same history format as the toolbar. [Timed process storage recordings](CONTROL.md#record-process-storage-io-for-a-fixed-duration)
 

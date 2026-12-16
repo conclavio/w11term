@@ -137,7 +137,7 @@ pub(super) struct Peak {
 pub struct PeakRequest {
     visit: Arc<()>,
     peak: Peak,
-    scope: HostJournal,
+    scope: JournalSourceKind,
 }
 
 pub(super) fn peak_button(
@@ -191,7 +191,7 @@ impl Component for PeakMenu {
             .peaks
             .iter()
             .flat_map(|&peak| {
-                HostJournal::OPTIONS
+                JournalSourceKind::OPTIONS
                     .map(|scope| (format!("{} · {}", peak.label, scope.label()), peak, scope))
             })
             .collect();
@@ -251,10 +251,16 @@ impl TerminalApp {
             &diagnostics::safe_text(host),
             port,
         );
+        // Discover services from the recorded interval. A current PID lookup
+        // could identify an unrelated process on a host that reused the PID.
+        let destination = match request.scope {
+            JournalSourceKind::Host(scope) => LogDestination::Host(scope),
+            JournalSourceKind::Service => LogDestination::Service,
+        };
         self.open_saved_health_logs(
             request.peak.source,
             endpoint,
-            LogDestination::Host(request.scope).browser(request.peak.range, back, None),
+            destination.interval_browser(request.peak.range, back, None),
         );
     }
 

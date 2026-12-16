@@ -1048,7 +1048,7 @@ async fn native_ssh_health_comparison_peaks_open_the_matching_system_journal() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "opens system and kernel journals around process storage peaks on the matching SSH pane"]
+#[ignore = "opens system, kernel and service journals around storage peaks on the matching SSH pane"]
 async fn native_ssh_process_storage_peaks_open_the_matching_system_journal() {
     use std::num::NonZeroU32;
     use w11term::ssh::health::{
@@ -1069,7 +1069,8 @@ async fn native_ssh_process_storage_peaks_open_the_matching_system_journal() {
         (
             "log-history-journal-windows",
             "--since=@1767225900 --until=@1767226199.999999 --system\n\
-             --since=@1767225900 --until=@1767226199.999999 --system -- _TRANSPORT=kernel\n",
+             --since=@1767225900 --until=@1767226199.999999 --system -- _TRANSPORT=kernel\n\
+             --since=@1767225900 --until=@1767226199.999999 --unit='retired@disk.service'\n",
         ),
         (
             "log-history-journal-window-0",
@@ -1078,6 +1079,26 @@ async fn native_ssh_process_storage_peaks_open_the_matching_system_journal() {
         (
             "log-history-journal-window-1",
             "2026-01-01T00:07:35+0000 kernel: block device timeout\n",
+        ),
+        (
+            "log-history-journal-window-2",
+            "2026-01-01T00:07:35+0000 retired worker flushed writes\n",
+        ),
+        (
+            "journal-services-command",
+            "LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --system --no-pager --quiet --reverse --output=json \
+             --output-fields=_SYSTEMD_UNIT,UNIT,OBJECT_SYSTEMD_UNIT,COREDUMP_UNIT,_PID,_UID,MESSAGE_ID --lines=2049 \
+             --since=@1767225900 --until=@1767226199.999999",
+        ),
+        ("journal-services-trace", ""),
+        (
+            "journal-services-output",
+            "{\"_SYSTEMD_UNIT\":\"retired@disk.service\"}\n",
+        ),
+        ("services-mode", "sample"),
+        (
+            "services-output",
+            "w11term-systemd-services-v1\nloaded\nworker@demo.service loaded active running Demo worker\ninstalled\nworker@demo.service enabled enabled\nend\n",
         ),
         ("log-history-trace", ""),
         ("pty-trace", ""),
@@ -1133,11 +1154,17 @@ async fn native_ssh_process_storage_peaks_open_the_matching_system_journal() {
 
     let shell = fs::read_to_string(root.join("pty-trace")).unwrap();
     assert_eq!(shell.lines().count(), 1);
-    assert!(
-        fs::read_to_string(root.join("services-trace"))
-            .unwrap()
-            .is_empty()
+    let current = fs::read_to_string(root.join("services-trace")).unwrap();
+    assert_eq!(current.lines().count(), 1);
+    assert_ne!(
+        current.trim().strip_prefix("services ").unwrap(),
+        shell.trim()
     );
+    let scans = fs::read_to_string(root.join("journal-services-trace")).unwrap();
+    assert_eq!(scans.lines().count(), 2);
+    for scan in scans.lines() {
+        assert_ne!(scan.split_once(' ').unwrap().0, shell.trim());
+    }
     let trace = fs::read_to_string(root.join("log-history-trace")).unwrap();
     let commands: Vec<_> = trace
         .lines()
@@ -1159,6 +1186,10 @@ async fn native_ssh_process_storage_peaks_open_the_matching_system_journal() {
         [
             summer.as_str(),
             &format!("{winter} -- _TRANSPORT=kernel"),
+            &format!(
+                "{} --unit='retired@disk.service'",
+                winter.strip_suffix(" --system").unwrap()
+            ),
             winter.as_str(),
         ]
     );
