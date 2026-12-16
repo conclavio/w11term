@@ -118,13 +118,25 @@ function Write-Snapshot([switch]$Second, [switch]$Cooled, [switch]$Replaced, [sw
     [IO.File]::WriteAllText((Join-Path $fixture 'health-sample'), ($lines -join "`n") + "`n")
 }
 
+function Show-HealthRow($Element, [hashtable]$Search) {
+    # Search from the top in fractions of a viewport. SmallIncrement can
+    # spend the entire timeout reaching the process table at high DPI.
+    if (!$Search.scroll -or !$Search.scroll.Current.VerticallyScrollable) {
+        Move-NativeControlIntoView $Element $Search
+        return
+    }
+    $view = $Search.scroll.Current
+    $next = $view.VerticalScrollPercent + [Math]::Max(1.0, $view.VerticalViewSize / 4.0)
+    $Search.scroll.SetScrollPercent(-1, [Math]::Min(100.0, $next))
+}
+
 function Click-Health([string]$Name) {
     $scroll = @{ scroll = $null }
     $null = Wait-Until "invoke enabled Health button '$Name'" {
         $element = Find-Element $Name $button
         if (!$element -or !$element.Current.IsEnabled) { return }
         if ($element.Current.IsOffscreen) {
-            Move-NativeControlIntoView $element $scroll
+            Show-HealthRow $element $scroll
             return
         }
         # A background sample can disable Refresh between IsEnabled and Invoke.
@@ -232,9 +244,15 @@ try {
     $waitingForTraffic = 'Waiting for comparable traffic samples' + [char]0x2026
     Click-Health 'Show history for eth0'
     $null = Wait-Until 'network history waits for comparable rates' { Find-Element $waitingForTraffic }
+    # Let the five-second sampler consume each new interval once. Racing it
+    # with manual Refresh can immediately replace the rates with zero deltas.
     Write-Snapshot -Second
-    Click-Health 'Refresh SSH Health'
     $null = Wait-Until 'the combined CPU usage uses two snapshots' { Find-Element '25%' }
+    # Keep the measured interval on screen while UI Automation walks the
+    # network, disk and pressure rows. A periodic sample of the exact same
+    # fixture uptime would clear all the rates before the checks finish.
+    Remove-Item -LiteralPath $release -ErrorAction Stop
+    [IO.File]::WriteAllText($mode, 'hold')
     $null = Wait-Until 'per-interface traffic distinguishes zero from reset and replacement' {
         (Find-Element "eth0${dot}RX 2.0 KiB/s${dot}TX 0 B/s") -and
             (Find-Element "lo${dot}$measuring") -and (Find-Element "veth0${dot}$measuring")
@@ -298,8 +316,6 @@ try {
     Set-NativeExpansion 'Pressure stalls' $false
     if (Get-ProcessProbes) { throw 'Health requested process data while CPU and Memory were collapsed' }
 
-    Remove-Item -LiteralPath $release -ErrorAction Stop
-    [IO.File]::WriteAllText($mode, 'hold')
     Set-NativeExpansion 'CPU' $true
     $null = Wait-Until 'expanding CPU requests process data' { Get-ProcessProbes | Select-Object -First 1 }
     Assert-LiveShell $remote 'shell-live-during-process-scan/'
@@ -317,7 +333,6 @@ try {
     }
     Write-ProcessSnapshot -Second
     Write-Snapshot -Cooled
-    Click-Health 'Refresh SSH Health'
     $null = Wait-Until 'the current CPU cools off while history retains the spike' {
         (Find-Element '0%') -and !(Find-Element '25%') -and
             (Find-Element "Total CPU history${dot}Peak 25%" -Visible) -and
@@ -354,14 +369,29 @@ try {
     $null = Wait-Until 'memory chart edges align' {
         Test-ChartEdges @("RAM used history$($dot)Peak 75%","Swap used history$($dot)Peak 75%","Major page faults history$($dot)Peak 20.000 faults/s")
     }
-    $memoryScroll = @{}
-    $null = Wait-Until 'memory ranks by reported RSS while CPU is collapsed' {
-        Move-NativeControlIntoView (Find-Element 'database') $memoryScroll
-        (Test-RankedRow '33' 'database' 'RSS' '500.0 MiB') -and
-            (Find-Element 'Resident memory includes shared pages')
+    $memoryScroll = @{ scroll = $null }
+    $inspectMemory = "Inspect memory process checker busy${dot}PID 42"
+    try {
+        $null = Wait-Until 'memory ranks by reported RSS while CPU is collapsed' {
+            # Reveal the second row button before measuring the first row.
+            # Its text can still be clipped when the first row enters view.
+            $row = Find-Element $inspectMemory $button
+            if (!$row) { return }
+            if ($row.Current.IsOffscreen) {
+                Show-HealthRow $row $memoryScroll
+                return
+            }
+            (Test-RankedRow '33' 'database' 'RSS' '500.0 MiB') -and
+                (Find-Element 'Resident memory includes shared pages')
+        }
+    } catch {
+        $cells = foreach ($label in 'PID','Name','RSS','33','database','500.0 MiB',$inspectMemory,'Resident memory includes shared pages') {
+            $item = Find-Element $label
+            if (!$item) { "$label missing" } else { "$label $($item.Current.BoundingRectangle) offscreen=$($item.Current.IsOffscreen)" }
+        }
+        throw "$_ Memory table at $($memoryScroll.scroll.Current.VerticalScrollPercent)%: $($cells -join ', ')"
     }
-    if ($memoryScroll.scroll) { $memoryScroll.scroll.SetScrollPercent(-1, 0) }
-    Click-Health "Inspect memory process checker busy${dot}PID 42"
+    Click-Health $inspectMemory
     [IO.File]::WriteAllText((Join-Path $fixture 'process-service-current-start'), '7')
     [IO.File]::WriteAllText((Join-Path $fixture 'services-mode'), 'sample')
     $serviceTrace = Join-Path $fixture 'services-trace'
@@ -439,6 +469,8 @@ try {
     $null = Wait-Until 'mount ID, device number and path reach the tool-only disk channel' {
         Get-Content -LiteralPath $diskTrace | Where-Object { $_ -match $rootScan }
     }
+    $browseScan = 'Open scanned directory in Files'
+    if (Find-Element $browseScan $button) { throw 'A pending disk scan offered an SFTP handoff' }
     Assert-LiveShell $remote 'shell-live-during-disk-scan/'
     [IO.File]::WriteAllText($diskMode, 'sample')
     [IO.File]::WriteAllText($diskRelease, '')
@@ -469,6 +501,21 @@ try {
     Click-Health 'Scan directory logs'
     $null = Wait-Until 'a partial child scan still shows finished directories' {
         (Find-Element 'Partial disk scan') -and (Find-Element 'Scan directory old' $button)
+    }
+    $beforeFiles = @(Get-Content -LiteralPath $diskTrace | Where-Object { $_ -match '^scan ' }).Count
+    Click-Health $browseScan
+    $null = Wait-Until 'Files lists the scanned directory under the mount with a space' {
+        (Find-Element 'disk-scan-note.txt') -and (Find-Element 'Close files' $button) -and
+            !(Find-Element 'Scan directory old' $button)
+    }
+    Assert-LiveShell $remote 'shell-live-during-scan-files/'
+    Click-Health 'Close files'
+    $null = Wait-Until 'closing Files restores the same partial scan and its parent navigation' {
+        (Find-Element 'Partial disk scan') -and (Find-Element 'Scan directory old' $button) -and
+            (Find-Element $browseScan $button) -and !(Find-Element 'Close files' $button)
+    }
+    if (@(Get-Content -LiteralPath $diskTrace | Where-Object { $_ -match '^scan ' }).Count -ne $beforeFiles) {
+        throw 'Browsing the scanned directory unnecessarily repeated the disk scan'
     }
     Click-Health 'Up'
     $null = Wait-Until 'Up rescans the parent on the same mount' {

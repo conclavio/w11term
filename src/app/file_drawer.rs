@@ -6077,7 +6077,7 @@ impl TerminalApp {
                 self.keyboard.finish_drawer_edit();
             }
             if files_closed {
-                self.resume_compose_after_files(pane, connection_generation);
+                self.resume_health_after_files(pane, connection_generation);
             }
         }
         if let Some((profile, connection, path, text)) = dotfile_excerpt {

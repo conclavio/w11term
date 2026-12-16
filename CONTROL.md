@@ -2832,6 +2832,8 @@ Expanding **CPU** or **Memory** also collects process details. Each ranking show
 
 In **Disk**, select a mount to scan its allocated space and rank the immediate directories by size. Select a directory to drill down one level, use **Up** to return to its parent, or choose **Mounts** to switch filesystems. Scans use Bash, GNU coreutils, and `findmnt` on the host. They use the SSH account's read access, stay on the selected filesystem, and run only on request. **Stop disk scan** cancels the request. When a time, output, or access limit interrupts the scan, completed directory results remain visible with a **Partial disk scan** label.
 
+After a complete or partial scan in **Disk** or **Disk I/O**, choose the folder icon **Open scanned directory in Files** to browse it over SFTP. Close Files to return to the same scan and continue navigating. This action is available when Files can use the exact remote path on the same SSH connection.
+
 ### Open SSH diagnostics
 
 You can also drop a `.w11diff` onto **Diagnostics overview** or use

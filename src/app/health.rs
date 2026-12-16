@@ -244,7 +244,7 @@ pub(super) struct Panel {
     pinned_saved_log: Option<Connection>,
     log_comparison_origin: Option<log_comparison::Origin>,
     command_logs: Option<command_logs::Context>,
-    compose_files_return: Option<Connection>,
+    files_return: Option<Connection>,
     capture_return: Option<Capture>,
     pub(super) trace_draft: Option<syscall_view::ProcessDraft>,
     baseline_picker: Option<Arc<()>>,
@@ -346,7 +346,7 @@ impl Panel {
         self.pinned_saved_log = None;
         self.log_comparison_origin = None;
         self.command_logs = None;
-        self.compose_files_return = None;
+        self.files_return = None;
         self.capture_return = None;
         self.resize.close();
         self.timer = None;
@@ -1055,7 +1055,7 @@ impl TerminalApp {
         self.health.close(&mut self.diagnostic_control);
     }
 
-    fn show_files_from_compose(
+    fn show_files_from_health(
         &mut self,
         source: Connection,
         action: FileAction,
@@ -1068,16 +1068,16 @@ impl TerminalApp {
             self.tabs.active().map(|tab| &tab.page),
             Some(Page::Terminal(live)) if live.session.pane_id == source.pane && live.files.open
         ) {
-            self.health.compose_files_return = Some(source);
+            self.health.files_return = Some(source);
         } else {
             self.health.open = true;
         }
     }
 
-    pub(super) fn resume_compose_after_files(&mut self, pane: u64, generation: Option<u64>) {
+    pub(super) fn resume_health_after_files(&mut self, pane: u64, generation: Option<u64>) {
         let Some(source) = self
             .health
-            .compose_files_return
+            .files_return
             .take_if(|source| source.pane == pane)
         else {
             return;
@@ -1568,6 +1568,9 @@ impl TerminalApp {
             .unwrap_or("Select a connected Linux SSH pane");
         let mut body = Vec::new();
         let can_export = self.export.pending.is_none();
+        let files_allowed = health
+            .connection
+            .is_some_and(|source| self.can_reveal_health_path(source));
         if !reviewing_journal {
             body.extend(health.recording.status(can_export, ctx));
         }
@@ -1583,18 +1586,14 @@ impl TerminalApp {
         } else if let Some(tool) = process_tool {
             body.extend(tool.view(self.can_start_analysis(), ctx));
         } else if let Some(inventory) = inventory {
-            body.extend(
-                inventory.view(
-                    self,
-                    health.connection.is_some(),
-                    self.control_connection().is_some() && !health.inventory_control.busy(),
-                    can_export,
-                    health
-                        .connection
-                        .is_some_and(|source| self.can_reveal_health_path(source)),
-                    ctx,
-                ),
-            );
+            body.extend(inventory.view(
+                self,
+                health.connection.is_some(),
+                self.control_connection().is_some() && !health.inventory_control.busy(),
+                can_export,
+                files_allowed,
+                ctx,
+            ));
         } else if let Some(inspection) = inspection {
             body.extend(inspection.view(self, ctx));
         } else if let Some(processes) = processes {
@@ -1608,7 +1607,7 @@ impl TerminalApp {
             body.extend(sampling_label(health, can_export, false, ctx));
             body.push(KeyedView::new(
                 "device-mounts",
-                device_mounts.view(health, ctx),
+                device_mounts.view(health, files_allowed, ctx),
             ));
         } else {
             body.extend(sampling_label(health, can_export, true, ctx));
@@ -1617,6 +1616,7 @@ impl TerminalApp {
                     health,
                     reading,
                     self.packet_capture.pending.is_none(),
+                    files_allowed,
                     ctx,
                 ));
             }
@@ -1826,6 +1826,7 @@ fn health_resources(
     health: &Panel,
     reading: &Reading,
     capture_idle: bool,
+    files_allowed: bool,
     ctx: &ViewContext<TerminalApp>,
 ) -> [KeyedView; 8] {
     let snapshot = &reading.snapshot;
@@ -1930,7 +1931,7 @@ fn health_resources(
                         .virtual_source(reading.mounts.all.clone())
                         .into()
                 },
-                |disk| disk.view(ctx),
+                |disk| disk.view(files_allowed, ctx),
             );
             disk::with_coverage(snapshot, body)
         }),

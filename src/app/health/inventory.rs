@@ -4357,7 +4357,7 @@ impl TerminalApp {
         } else {
             FileAction::Reveal(source.pane, source.generation, directory, None)
         };
-        self.show_files_from_compose(source, action, ctx);
+        self.show_files_from_health(source, action, ctx);
     }
 
     fn follow_health_log(&mut self, visit: &Arc<()>, ctx: &ComponentContext<Self>) {

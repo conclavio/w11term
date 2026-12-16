@@ -610,6 +610,9 @@ async fn native_ssh_health_samples_without_blocking_the_shell() {
     let root = remote.path();
     fs::write(root.join("health-trace"), []).unwrap();
     fs::write(root.join("disk-trace"), []).unwrap();
+    let logs = root.join("data archive/logs");
+    fs::create_dir_all(&logs).unwrap();
+    fs::write(logs.join("disk-scan-note.txt"), "log directory").unwrap();
     fs::write(root.join("pty-trace"), []).unwrap();
     let state = tempfile::tempdir().unwrap();
     fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();

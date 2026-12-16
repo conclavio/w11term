@@ -17,6 +17,7 @@ pub enum Action {
         path: RemotePath,
     },
     Child(Arc<()>, RemotePath),
+    Browse(Arc<()>),
     Up(Arc<()>),
     Retry(Arc<()>),
     Stop(Arc<()>),
@@ -79,7 +80,12 @@ impl DeviceMounts {
         self.device.number
     }
 
-    pub(super) fn view(&self, health: &Panel, ctx: &ViewContext<TerminalApp>) -> View {
+    pub(super) fn view(
+        &self,
+        health: &Panel,
+        files_allowed: bool,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> View {
         let visit = self.visit.clone();
         let back = Button::new()
             .style(ButtonStyle::Subtle)
@@ -90,7 +96,7 @@ impl DeviceMounts {
         let body = match health.reading.as_ref() {
             Some(reading) if self.available(&reading.snapshot) => {
                 let mounts = if let Some(scan) = &health.disk {
-                    scan.view(ctx)
+                    scan.view(files_allowed, ctx)
                 } else if let Some(rows) = reading.mounts.for_device(self.number()) {
                     ItemsRepeater::new().virtual_source(rows.clone()).into()
                 } else if inventory_incomplete(&reading.snapshot) {
@@ -143,6 +149,13 @@ fn message(action: Action) -> Message {
 
 fn path_label(path: &str) -> String {
     diagnostics::safe_text(path).replace('\t', "\\t")
+}
+
+// A Linux scan can represent arbitrary filename bytes. Never use the
+// lossy path label, or a normalized substitute, as an SFTP destination.
+fn files_path(raw: &[u8]) -> Option<&str> {
+    let path = str::from_utf8(raw).ok()?;
+    (!path.contains('\\') && w11term::profiles::bookmark_directory(path)? == path).then_some(path)
 }
 
 pub(super) struct MountRows {
@@ -326,7 +339,14 @@ impl Navigation {
         };
     }
 
-    pub(super) fn view(&self, ctx: &ViewContext<TerminalApp>) -> View {
+    fn files_directory(&self) -> Option<&str> {
+        if !matches!(self.phase, Phase::Ready { .. }) {
+            return None;
+        }
+        files_path(self.location.directory.as_bytes())
+    }
+
+    pub(super) fn view(&self, files_allowed: bool, ctx: &ViewContext<TerminalApp>) -> View {
         let ticket = self.ticket.clone();
         let mounts = Button::new()
             .style(ButtonStyle::Subtle)
@@ -348,6 +368,17 @@ impl Navigation {
                 .style(ButtonStyle::Subtle)
                 .on_click(ctx.callback(move |_| message(Action::Retry(ticket.clone()))))
                 .content("Rescan")
+        };
+        let files = if self.files_directory().is_some() {
+            let ticket = self.ticket.clone();
+            process_tools::button(
+                "Open scanned directory in Files",
+                "\u{e838}",
+                files_allowed,
+                ctx.callback(move |_| message(Action::Browse(ticket.clone()))),
+            )
+        } else {
+            View::empty()
         };
         let body: View = match &self.phase {
             Phase::Scanning { .. } => caption("Scanning allocated disk space…").into(),
@@ -378,7 +409,7 @@ impl Navigation {
             StackPanel::new()
                 .orientation(Orientation::Horizontal)
                 .spacing(3.0)
-                .children((mounts, up, control)),
+                .children((mounts, up, control, files)),
             TextBlock::new()
                 .text(path_label(&self.location.directory.display()))
                 .text_wrapping(TextWrapping::Wrap),
@@ -448,6 +479,23 @@ impl TerminalApp {
             return;
         };
         let location = match action {
+            Action::Browse(ticket) => {
+                if let Some(disk) = &health.disk
+                    && Arc::ptr_eq(&ticket, &disk.ticket)
+                    && disk.location.device_number == scope
+                    && let Some(directory) = disk.files_directory()
+                    && self.can_reveal_health_path(connection)
+                {
+                    let action = FileAction::Reveal(
+                        connection.pane,
+                        connection.generation,
+                        directory.into(),
+                        None,
+                    );
+                    self.show_files_from_health(connection, action, ctx);
+                }
+                return;
+            }
             Action::Mount {
                 pane,
                 generation,
@@ -563,5 +611,23 @@ impl TerminalApp {
             },
             rejected,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sftp_requires_an_exact_unambiguous_scan_path() {
+        for path in ["/", "/data archive/logs", "/var/log/雪 'daily'"] {
+            assert_eq!(files_path(path.as_bytes()), Some(path));
+        }
+        for path in [
+            "relative", "/a/../b", "/a/./b", "/a//b", "/a/", "/a\\b", "/a\tb", "/a\nb",
+        ] {
+            assert_eq!(files_path(path.as_bytes()), None);
+        }
+        assert_eq!(files_path(b"/a/\xff"), None);
     }
 }
