@@ -1,0 +1,78 @@
+param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
+      [Parameter(Mandatory)][string]$State)
+. (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+. (Join-Path $PSScriptRoot 'support/analysis.ps1')
+$edit = [System.Windows.Automation.ControlType]::Edit
+$value = [System.Windows.Automation.ValuePattern]::Pattern
+$providerKey = 'sk-or-v1-w11term-fixture'
+$env:W11TERM_OPENROUTER_FIXTURE_PORT = [IO.File]::ReadAllText((Join-Path $State 'port'))
+$env:LOCALAPPDATA = Join-Path $State 'LocalAppData'
+$env:W11TERM_DATA_DIR = Join-Path $env:LOCALAPPDATA 'w11term'
+$null = [IO.Directory]::CreateDirectory($env:W11TERM_DATA_DIR)
+$launch = @('--profiles', ('"' + $profiles + '"'), '--demo', '--cols', '130', '--rows', '36')
+$command = 'Explain visible pane with OpenRouter'
+$question = 'Question or context (optional)'
+$preview = 'OpenRouter request preview'
+
+function Assert-LimitedUsage([int]$Count, [int]$CompletionTokens, [int]$CostNanos) {
+    if ($env:W11TERM_DATA_DIR -ne (Join-Path $State 'LocalAppData\w11term') -or
+        ![IO.File]::Exists((Join-Path $env:W11TERM_DATA_DIR 'analysis-usage.dpapi'))) {
+        throw 'Expected a private ledger for this fixture'
+    }
+    $json = (& $Cli analysis-usage) -join [Environment]::NewLine
+    if ($LASTEXITCODE -ne 0) { throw 'Offline analysis-usage failed' }
+    $report = ($json | ConvertFrom-Json).result
+    $router = @($report.providers | Where-Object provider -ceq 'OpenRouter')
+    if ($router.Count -ne 1) { throw 'Expected one OpenRouter usage row' }
+    foreach ($row in $report.totals, $router[0]) {
+        if ($row.replies -ne $Count -or $row.priced_replies -ne $Count -or
+            $row.prompt_tokens -ne (100 * $Count) -or $row.completion_tokens -ne $CompletionTokens -or
+            $row.total_tokens -ne (100 * $Count + $CompletionTokens) -or $row.cost_usd_nanos -ne $CostNanos) {
+            throw "Usage after $Count completed requests did not match the reported tokens and charges"
+        }
+    }
+}
+
+function Send-LimitedReview([int]$Index) {
+    Click 'Review OpenRouter request'
+    $null = Wait-Until 'a fresh request is ready for approval' { Find-Element 'Send reviewed request' $button }
+    [IO.File]::WriteAllText((Join-Path $State "approved-$Index"), '')
+    Click 'Send reviewed request'
+}
+
+$app = Start-Process -FilePath $Gui -ArgumentList $launch -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
+try {
+    $window = Wait-AnalysisWindow
+    Press-Key 0x76
+    Set-Field 'Search commands' $command
+    Invoke-PaletteResult $command
+    Set-MaskedKey
+    Click 'Save OpenRouter key'
+    $null = Wait-Until 'fixture key saved' { Find-Element 'OpenRouter API key saved' }
+    Set-Field 'OpenRouter model ID' 'fixture/model'
+    Set-Field $preview 'load average 2.0'
+    Set-Field $question 'What should I check?'
+    Send-LimitedReview 0
+    $null = Wait-Until 'the completed response reports a charge without an answer' {
+        $labels = (Get-NativeTextLabels) -join ' '
+        $labels.Contains('Output limit reached before any answer text.') -and
+            $labels.Contains('Usage recorded') -and $labels.Contains('$0.012345') -and
+            !$labels.Contains('private reasoning') -and !(Find-Element 'Copy response' $button) -and
+            !(Find-Element 'Ask a follow-up' $edit) -and !(Find-Element 'Send reviewed request' $button)
+    }
+    if ((Read-AnalysisField $question) -cne 'What should I check?' -or
+        (Read-AnalysisField $preview) -cne 'load average 2.0') {
+        throw 'The empty reply consumed the original draft'
+    }
+    Assert-LimitedUsage 1 4096 12345000
+    Send-LimitedReview 1
+    $null = Wait-Until 'only the retry created a conversation turn' {
+        $labels = Get-NativeTextLabels
+        ($labels -like 'Context with original input * 1 of 12 prior replies *') -and
+            (Find-Element 'Copy response' $button) -and (Find-Element 'Charged $0.002') -and
+            (Find-Element ('Tokens 100 input ' + [char]0xb7 + ' 4 output ' + [char]0xb7 + ' 104 total'))
+    }
+    Assert-LimitedUsage 2 4100 14345000
+} finally {
+    Close-FixtureApp $app
+}

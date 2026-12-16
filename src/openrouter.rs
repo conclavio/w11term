@@ -1068,6 +1068,38 @@ pub struct Reply {
     pub usage: Option<Usage>,
 }
 
+/// A completed request with provider usage and no answer to add to the
+/// conversation. Only the validated counters survive, never reasoning text.
+#[derive(Debug)]
+pub struct LimitedAnswer(pub Usage);
+
+impl std::fmt::Display for LimitedAnswer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Output limit reached before any answer text.")
+    }
+}
+
+impl std::error::Error for LimitedAnswer {}
+
+impl Reply {
+    fn require_text(self, tool_call: bool) -> Result<Self> {
+        if !self.text.trim().is_empty() {
+            return Ok(self);
+        }
+        if self.truncated
+            && !tool_call
+            && let Some(usage) = self.usage
+            && (usage.cost_usd_nanos.is_some()
+                || usage.total_tokens.is_some()
+                || usage.prompt_tokens.is_some()
+                || usage.completion_tokens.is_some())
+        {
+            return Err(LimitedAnswer(usage).into());
+        }
+        bail!("OpenRouter returned no text")
+    }
+}
+
 // The reported name is optional metadata. Discard an unusable label without
 // losing the answer or preventing access to an older saved conversation.
 fn reply_model<'de, D: Deserializer<'de>>(input: D) -> Result<Option<String>, D::Error> {
@@ -1098,6 +1130,8 @@ fn parse_reply(bytes: &[u8], provider: ledger::Provider) -> Result<Reply> {
     #[derive(Deserialize)]
     struct Message {
         content: Option<String>,
+        tool_calls: Option<serde::de::IgnoredAny>,
+        function_call: Option<serde::de::IgnoredAny>,
     }
     let response: Response = serde_json::from_slice(bytes)
         .map_err(|_| anyhow::anyhow!("Invalid OpenRouter response"))?;
@@ -1117,14 +1151,10 @@ fn parse_reply(bytes: &[u8], provider: ledger::Provider) -> Result<Reply> {
         ),
         "OpenRouter could not complete the reply"
     );
-    let text = choice
-        .message
-        .content
-        .filter(|text| !text.trim().is_empty())
-        .context("OpenRouter returned no text")?;
-    Ok(Reply {
+    let tool_call = choice.message.tool_calls.is_some() || choice.message.function_call.is_some();
+    Reply {
         truncated: choice.finish_reason.as_deref() == Some("length"),
-        text,
+        text: choice.message.content.unwrap_or_default(),
         usage: cost::finalize(
             response.usage,
             provider,
@@ -1132,7 +1162,8 @@ fn parse_reply(bytes: &[u8], provider: ledger::Provider) -> Result<Reply> {
             response.nonstandard,
         ),
         model: response.model,
-    })
+    }
+    .require_text(tool_call)
 }
 
 fn check_status(status: u32, zdr: bool) -> Result<()> {

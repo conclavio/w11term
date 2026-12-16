@@ -19,6 +19,7 @@ pub(super) struct Response {
     usage: Option<cost::WireUsage>,
     nonstandard: bool,
     truncated: Option<bool>,
+    tool_call: bool,
     done: bool,
 }
 
@@ -51,6 +52,8 @@ struct Choice {
 #[derive(Deserialize)]
 struct Delta {
     content: Option<String>,
+    tool_calls: Option<IgnoredAny>,
+    function_call: Option<IgnoredAny>,
 }
 
 impl Response {
@@ -139,6 +142,10 @@ impl Response {
         );
         if let Some(choice) = chunk.choices.into_iter().next() {
             ensure!(choice.index == 0, "{INVALID}");
+            self.tool_call |= choice
+                .delta
+                .as_ref()
+                .is_some_and(|delta| delta.tool_calls.is_some() || delta.function_call.is_some());
             if let Some(content) = choice
                 .delta
                 .and_then(|delta| delta.content)
@@ -177,8 +184,7 @@ impl Response {
             self.done && self.buffer.is_empty() && self.event.is_empty(),
             "{INCOMPLETE}"
         );
-        ensure!(!self.text.trim().is_empty(), "OpenRouter returned no text");
-        Ok(Reply {
+        Reply {
             text: self.text,
             usage: cost::finalize(
                 self.usage,
@@ -188,7 +194,8 @@ impl Response {
             ),
             model: self.model,
             truncated: self.truncated == Some(true),
-        })
+        }
+        .require_text(self.tool_call)
     }
 }
 
@@ -204,6 +211,58 @@ mod tests {
         let mut reply = Response::default();
         reply.push(bytes, &mut |_| {})?;
         reply.finish(Provider::OpenRouter)
+    }
+
+    #[test]
+    fn a_completed_output_limit_preserves_only_metered_usage_for_an_empty_answer() {
+        let usage = r#"{"prompt_tokens":100,"completion_tokens":4096,"cost":0.012345}"#;
+        let frame = format!("data: {{\"choices\":[],\"usage\":{usage}}}\n\n");
+        let limit = "data: {\"choices\":[{\"delta\":{\"reasoning\":\"private\"},\"finish_reason\":\"length\"}]}\n\n";
+        let json = format!(
+            r#"{{"model":"gpt-5-mini-2025-08-07","choices":[{{"message":{{"content":null,"reasoning":"private"}},"finish_reason":"length"}}],"usage":{usage}}}"#
+        );
+        let stream = format!("{limit}{frame}{frame}{DONE}");
+        for data in [&json, &stream] {
+            let error = read(data.as_bytes()).err().unwrap();
+            let limited = error
+                .downcast_ref::<crate::openrouter::LimitedAnswer>()
+                .unwrap();
+            assert_eq!(limited.0.cost_usd_nanos, Some(12_345_000));
+            assert_eq!(limited.0.tokens(), Some(4196));
+            assert!(!format!("{error:#}").contains("private"));
+        }
+        let error = parse_reply(json.as_bytes(), Provider::OpenAI)
+            .err()
+            .unwrap();
+        let limited = error
+            .downcast_ref::<crate::openrouter::LimitedAnswer>()
+            .unwrap();
+        assert_eq!(limited.0.provider, Some(Provider::OpenAI));
+        assert!(
+            limited
+                .0
+                .cost_usd_nanos
+                .is_some_and(|n| n > 0 && n != 12_345_000)
+        );
+    }
+
+    #[test]
+    fn no_missing_or_invalid_completion_is_mistaken_for_a_metered_limit() {
+        let limit = "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}]}\n\n";
+        let cost = "data: {\"choices\":[],\"usage\":{\"cost\":0.5}}\n\n";
+        let tools = "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{}]}}]}\n\n";
+        for data in [
+            format!("{limit}{cost}"),
+            format!("{limit}{cost}data: {{\"error\":{{}}}}\n\n{DONE}"),
+            format!("{STOP}{cost}{DONE}"),
+            format!("{limit}{DONE}"),
+            format!("{tools}{limit}{cost}{DONE}"),
+            r#"{"choices":[{"message":{"function_call":{}},"finish_reason":"length"}],"usage":{"cost":0.5}}"#.to_owned(),
+            r#"{"choices":[{"message":{},"finish_reason":"length"}],"error":{},"usage":{"cost":0.5}}"#.to_owned(),
+        ] {
+            let error = read(data.as_bytes()).err().unwrap();
+            assert!(!error.is::<crate::openrouter::LimitedAnswer>());
+        }
     }
 
     #[test]

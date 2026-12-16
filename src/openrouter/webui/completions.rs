@@ -73,7 +73,13 @@ impl Target {
         ensure!(!cancelled(), "{provider} request cancelled");
         response
             .finish(cost::provider(Some(&self.server)))
-            .map_err(invalid)
+            .map_err(|error| {
+                if error.is::<crate::openrouter::LimitedAnswer>() {
+                    error
+                } else {
+                    invalid(error)
+                }
+            })
     }
 }
 

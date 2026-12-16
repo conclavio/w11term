@@ -19,11 +19,11 @@ fn usd_total(nanos: u128) -> String {
 }
 
 pub(super) fn price(reply: &Reply) -> String {
-    let Some((provider, amount)) = reply
-        .usage
-        .as_ref()
-        .and_then(|u| u.provider.zip(u.cost_usd_nanos))
-    else {
+    price_for_usage(reply.usage.as_ref())
+}
+
+fn price_for_usage(usage: Option<&openrouter::Usage>) -> String {
+    let Some((provider, amount)) = usage.and_then(|u| u.provider.zip(u.cost_usd_nanos)) else {
         return "Cost unavailable".into();
     };
     match provider {
@@ -31,6 +31,21 @@ pub(super) fn price(reply: &Reply) -> String {
         Provider::OpenAI => format!("Estimated {} · OpenAI list prices", usd(amount)),
         _ => "Cost unavailable".into(),
     }
+}
+
+pub(super) fn account_limited_answer(provider: Provider, error: anyhow::Error) -> anyhow::Error {
+    let Some(limit) = error.downcast_ref::<openrouter::LimitedAnswer>() else {
+        return error;
+    };
+    let usage = &limit.0;
+    let recorded = if ledger::record(provider, Some(usage)).is_ok() {
+        "Usage recorded"
+    } else {
+        "Could not add usage to local totals"
+    };
+    let price = price_for_usage(Some(usage));
+    let counts = tokens(usage).map_or_else(String::new, |s| format!(" · {s}"));
+    anyhow::anyhow!("{limit} {recorded} · {price}{counts}. Review again to retry.")
 }
 
 pub(super) fn tokens(usage: &openrouter::Usage) -> Option<String> {

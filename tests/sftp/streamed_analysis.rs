@@ -1,6 +1,77 @@
 use super::*;
 
 #[test]
+#[ignore = "accounts for a completed empty stream without adding a fake answer to the retry"]
+fn native_limited_answer_keeps_the_draft_and_records_usage_once() {
+    let state = tempfile::tempdir().unwrap();
+    let dir = state.path();
+    fs::write(dir.join("profiles.json"), br#"{"profiles":{}}"#).unwrap();
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    fs::write(
+        dir.join("port"),
+        listener.local_addr().unwrap().port().to_string(),
+    )
+    .unwrap();
+    let root = dir.to_owned();
+    let server = std::thread::spawn(move || {
+        let mut original = None;
+        for index in 0..2 {
+            let deadline = std::time::Instant::now() + Duration::from_secs(120);
+            let mut client = loop {
+                match listener.accept() {
+                    Ok((client, _)) => break client,
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        assert!(std::time::Instant::now() < deadline, "missing POST {index}");
+                        std::thread::sleep(Duration::from_millis(25));
+                    }
+                    Err(e) => panic!("{e}"),
+                }
+            };
+            assert!(root.join(format!("approved-{index}")).is_file());
+            client.set_nonblocking(false).unwrap();
+            client
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let (method, headers, body) = receive(&mut client);
+            assert_eq!(method, "POST /api/v1/chat/completions HTTP/1.1");
+            assert!(headers.contains("text/event-stream"));
+            let request: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(request["stream"], true);
+            let messages = request["messages"].as_array().unwrap();
+            assert_eq!(messages.len(), 3);
+            assert_eq!(messages[1]["content"], "load average 2.0");
+            assert_eq!(messages[2]["content"], "What should I check?");
+            let (answer, usage) = if let Some(first) = &original {
+                assert_eq!(&request, first);
+                (
+                    json!({"choices":[{"delta":{"content":"Retry answered"},"finish_reason":"stop"}]}),
+                    json!({"prompt_tokens":100,"completion_tokens":4,"total_tokens":104,"cost":0.002}),
+                )
+            } else {
+                original = Some(request);
+                (
+                    json!({"choices":[{"delta":{"content":"","reasoning":"private reasoning"},"finish_reason":"length"}]}),
+                    json!({"prompt_tokens":100,"completion_tokens":4096,"total_tokens":4196,"cost":0.012345}),
+                )
+            };
+            // Two cumulative usage frames still represent one completed request.
+            let final_usage = json!({"choices":[],"usage":usage});
+            write!(
+                client,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {answer}\n\ndata: {final_usage}\n\ndata: {final_usage}\n\ndata: [DONE]\n\n"
+            ).unwrap();
+        }
+        listener
+    });
+    super::super::drive_gui("limited-analysis-ui.ps1", dir);
+    assert_eq!(
+        server.join().unwrap().accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+}
+
+#[test]
 #[ignore = "drives the native analysis preview against a gated local streaming endpoint"]
 fn native_stream_preview_is_ephemeral_until_the_reply_finishes() {
     let state = tempfile::tempdir().unwrap();

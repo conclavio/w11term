@@ -4,6 +4,8 @@ Pricing snapshot checked on December 15, 2026.
 
 w11term tracks completed analysis requests on this Windows account. Every follow-up or second opinion is a separate request. Reopening a saved answer preserves its original cost and does not count it again. For streamed replies, later usage fields update earlier ones. Repeated events count once. Cancelled or incomplete requests can still incur provider charges that w11term never receives.
 
+If a completed request hits its output limit before returning any answer text, w11term can still receive token counts or a charge. The review shows those amounts and adds that request to **Usage on this device**. The conversation stays unchanged and your question and attachments remain editable. Review again to retry. A retry is a separate request and can incur another charge. The device and CLI reply counts include these metered requests even though they add no answer to the conversation.
+
 | Destination | How the price is determined |
 | --- | --- |
 | OpenRouter | The account charge in [`usage.cost`](https://openrouter.ai/docs/guides/guides/usage-accounting). An explicit zero counts as free. A missing charge stays unknown, even if an upstream cost is present. |
