@@ -26,6 +26,9 @@ import time
 
 args = sys.argv[1:]
 if args == ["--version"]:
+    if "W11TERM_TEST_PERF_STUB" in os.environ:
+        print("WARNING: perf not found for kernel", file=sys.stderr)
+        sys.exit(1)
     sys.exit(0)
 if args[0] == "record":
     assert "--no-inherit" not in args and "-p" not in args
@@ -120,6 +123,11 @@ def fixture():
             "PATH=/usr/sbin:", f"PATH={shlex.quote(str(root))}:/usr/sbin:", 1
         )
         argv = ["quote' and $(literal)", "", "-literal", "two\nlines"]
+        missing = run(supervisor, "inspect", root, "./cpu worker", ["", "", ""], argv,
+                      env={**env, "W11TERM_TEST_PERF_STUB": "1"})
+        assert missing.returncode == 0 and not missing.stderr, missing
+        assert missing.stdout.startswith(b"w11term-perf-unavailable-v1\t"), missing
+        assert not (root / "args.json").exists()
         preview = run(supervisor, "inspect", root, "./cpu worker", ["", "", ""], argv, env=env)
         assert preview.returncode == 0, preview.stderr
         reviewed, rest = paths(preview.stdout)

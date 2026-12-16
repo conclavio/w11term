@@ -38,7 +38,7 @@ emit_process() {
 ulimit -c 0
 read_process
 if [[ $mode == inspect ]]; then
-    perf --version >/dev/null
+    review_perf
     emit_process
     exit 0
 fi

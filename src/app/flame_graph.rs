@@ -5,7 +5,7 @@ use w11term::cpu_profile::flame_graph::{Differential, ProfileSide, ROW_HEIGHT, R
 use w11term::cpu_profile::{FilteredComparison, Profile, Search, SymbolComparison, sample_share};
 use w11term::diagnostic_history::Kind as ArtifactKind;
 use w11term::options::CaptureFiles;
-use w11term::ssh::{CaptureStop, CpuProfileCaptureReport, CpuProfileSummary};
+use w11term::ssh::{CaptureStop, CpuProfileCaptureReport, CpuProfileSummary, PerfUnavailable};
 
 mod capture;
 mod compare;
@@ -61,6 +61,7 @@ pub enum Outcome {
     ComparisonReport(ProfileSide, report::Verified),
     Processes(capture_process::Picker),
     Reviewed(Box<capture::Review>),
+    PerfUnavailable(Connection, PerfUnavailable),
     Destination(Box<capture::Recording>),
     Captured(Arc<Profile>, PathBuf, Box<CapturedProfile>),
     Exported,
@@ -1537,6 +1538,11 @@ impl TerminalApp {
                     Ok(Some(Outcome::Reviewed(review))) => {
                         if let Some(form) = &mut panel.capture {
                             form.reviewed(*review);
+                        }
+                    }
+                    Ok(Some(Outcome::PerfUnavailable(connection, help))) => {
+                        if let Some(form) = &mut panel.capture {
+                            form.perf_unavailable(connection, help);
                         }
                     }
                     Ok(Some(Outcome::Captured(profile, path, capture))) => {

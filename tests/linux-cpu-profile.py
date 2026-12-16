@@ -4,6 +4,7 @@ import base64
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -76,6 +77,30 @@ else:
 """
 
 
+def missing_perf_test(root, target_pid):
+    # Exclude any real perf binary, even on the CI host that runs live captures.
+    tools = root / "tools"
+    tools.mkdir()
+    for name in "uname bash timeout base64 mktemp mkfifo rm cat wc sleep".split():
+        (tools / name).symlink_to(shutil.which(name))
+    marker = root / "executed"
+    apt = tools / "apt-get"
+    apt.write_text(f"#!/bin/sh\necho package-manager > {marker}\n")
+    apt.chmod(0o700)
+    release = root / "os-release"
+    release.write_text(f'NAME=$(echo unsafe > {marker})\nID="ubuntu"\n')
+    supervisor = SUPERVISOR.replace("/usr/sbin:/usr/bin:/sbin:/bin", str(tools))
+    probe = worker().replace("/etc/os-release", str(release))
+    result = subprocess.run(
+        ["/bin/sh", "-c", supervisor, "w11term-cpu-profile", probe, "6",
+         "inspect", target_pid, "0", "2", "99", "fp", "64", "16"],
+        capture_output=True, timeout=12, check=True,
+    )
+    expected = f"w11term-perf-unavailable-v1\tubuntu\tapt-get\t{os.geteuid()}\n"
+    assert result.stdout == expected.encode(), result
+    assert not marker.exists(), "review executed os-release or the package manager"
+
+
 def fixture_tests():
     with tempfile.TemporaryDirectory(prefix="w11term-perf-test.") as root:
         root = Path(root)
@@ -86,6 +111,7 @@ def fixture_tests():
         # Use an awkward Linux comm to test /proc/<pid>/stat parsing.
         Path("/proc/self/comm").write_text("cpu) work\nname")
         target_pid = str(os.getpid())
+        missing_perf_test(root, target_pid)
         env = {
             **os.environ,
             "W11TERM_TEST_PID": target_pid,

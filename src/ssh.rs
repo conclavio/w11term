@@ -42,7 +42,8 @@ pub use triage::cpu_profile::launch::{CpuLaunchOptions, CpuLaunchPlan, CpuWorklo
 pub use triage::cpu_profile::{
     CpuCaptureSettings, CpuProfileCaptureReport, CpuProfilePlan, CpuProfileReportArtifact,
     CpuProfileReportReview, CpuProfileReportTarget, CpuProfileSampling, CpuProfileSamplingField,
-    CpuProfileSummary, PERF_DATA_TRANSFER_SECONDS, PerfDataArtifact, verify_cpu_profile_report,
+    CpuProfileSummary, PERF_DATA_TRANSFER_SECONDS, PerfDataArtifact, PerfUnavailable,
+    verify_cpu_profile_report,
 };
 pub use triage::packet_capture::{
     BudgetTarget as PacketBudgetTarget, Capture as PacketCapture,

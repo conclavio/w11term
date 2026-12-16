@@ -162,6 +162,7 @@ impl Target {
                 REVIEW_BYTES,
             )
             .await?;
+        super::perf::check_review(&stdout)?;
         let (resolved, remainder) = command_header(&stdout)?;
         ensure!(remainder.is_empty(), "Unexpected CPU command review output");
         let (host, user, port, fingerprint) = self.link.verified_endpoint();

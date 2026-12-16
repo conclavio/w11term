@@ -9,7 +9,7 @@ use w11term::{
     diagnostic_text::approval_text,
     ssh::{
         CaptureStop, CpuCaptureSettings, CpuLaunchOptions, CpuLaunchPlan, CpuProfileCaptureReport,
-        CpuProfilePlan, TriageTarget,
+        CpuProfilePlan, PerfUnavailable, TriageTarget,
     },
 };
 
@@ -34,6 +34,7 @@ pub enum Action {
     TargetMode(usize),
     KeepRaw(bool),
     Review,
+    CopyPerfInstall,
     Record,
 }
 
@@ -103,6 +104,7 @@ pub(super) struct Form {
     original: Option<ProfileSource>,
     pub(super) picker: Option<capture_process::Picker>,
     review: Option<Review>,
+    missing_perf: Option<(Connection, PerfUnavailable)>,
     pub(super) scroll_revision: u64,
 }
 
@@ -119,6 +121,7 @@ impl Form {
             original: None,
             picker: None,
             review: None,
+            missing_perf: None,
             scroll_revision: 0,
         }
     }
@@ -186,6 +189,17 @@ impl Form {
     pub(super) fn reviewed(&mut self, review: Review) {
         self.review = Some(review);
         self.scroll_revision = self.scroll_revision.wrapping_add(1);
+    }
+
+    pub(super) fn perf_unavailable(&mut self, connection: Connection, help: PerfUnavailable) {
+        self.missing_perf = Some((connection, help));
+        self.scroll_revision = self.scroll_revision.wrapping_add(1);
+    }
+
+    fn perf_help(&self, active: Option<Connection>) -> Option<PerfUnavailable> {
+        self.missing_perf
+            .filter(|(connection, _)| Some(*connection) == active)
+            .map(|(_, help)| help)
     }
 
     fn from_report(report: &CpuProfileCaptureReport, original: ProfileSource) -> Self {
@@ -483,6 +497,15 @@ impl Form {
                 },
             ));
         }
+        if idle && let Some(help) = self.perf_help(active) {
+            fields.push(text("perf-unavailable", help.to_string()));
+            fields.push(KeyedView::new(
+                "copy-perf-install",
+                Button::new()
+                    .on_click(ctx.callback(|_| send(Action::CopyPerfInstall)))
+                    .content("Copy perf install command"),
+            ));
+        }
         if let Some(review) = &self.review {
             let ready = Some(review.connection) == active;
             review.plan.describe(&mut fields);
@@ -771,6 +794,20 @@ impl TerminalApp {
                 }
             }
             Action::Review => self.review_cpu_capture(ctx),
+            Action::CopyPerfInstall => {
+                if let Some(help) = self
+                    .flame_graph
+                    .capture
+                    .as_ref()
+                    .and_then(|form| form.perf_help(self.profile_connection()))
+                {
+                    self.flame_graph.status =
+                        Some(match w11term::clipboard::write(&help.install_command()) {
+                            Ok(()) => "Copied the perf install command. Nothing was run.".into(),
+                            Err(error) => format!("Could not copy the install command. {error}"),
+                        });
+                }
+            }
             Action::Record => self.record_cpu_capture(ctx),
         }
     }
@@ -865,6 +902,7 @@ impl TerminalApp {
         };
         if let Some(form) = &mut self.flame_graph.capture {
             form.review = None;
+            form.missing_perf = None;
             form.picker = None;
         }
         let ticket = self.flame_graph.begin("Reviewing the CPU profile target…");
@@ -875,7 +913,11 @@ impl TerminalApp {
         ctx.spawn_background_with_rejection(
             move |_| {
                 let result = (|| -> anyhow::Result<_> {
-                    let plan = options.preview(target)?;
+                    let plan = match options.preview(target) {
+                        Ok(plan) => plan,
+                        Err(error) => return error.downcast::<PerfUnavailable>()
+                            .map(|help| Some(Outcome::PerfUnavailable(connection, help))),
+                    };
                     if let Some(expected) = expected_start {
                         anyhow::ensure!(
                             matches!(&plan, ReviewedTarget::Process(plan) if plan.process_start_ticks == expected),

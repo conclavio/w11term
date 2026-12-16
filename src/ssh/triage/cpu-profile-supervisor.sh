@@ -8,6 +8,10 @@ if [ "$(uname -s)" != Linux ]; then
     exit 2
 fi
 for tool in bash timeout perf base64 mktemp mkfifo rm cat wc sleep; do
+    # The review worker checks both missing perf and unusable kernel wrappers.
+    if [ "$tool" = perf ] && [ "$3" = inspect ]; then
+        continue
+    fi
     if ! command -v "$tool" >/dev/null; then
         printf 'CPU profiling requires %s.\n' "$tool" >&2
         exit 2
