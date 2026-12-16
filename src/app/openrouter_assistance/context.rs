@@ -230,6 +230,22 @@ impl PageState {
         self.projected_usage(&|_| true)
     }
 
+    /// Saved transcripts contain completed text, not the original draft's
+    /// settings. Reuse the review byte accounting including attachment labels.
+    /// A history over the hard cap still opens intact with its usual warning.
+    pub(super) fn fit_saved_context(&mut self) {
+        for limit in openrouter::InputLimit::CHOICES {
+            if limit.bytes() < openrouter::MAX_INPUT {
+                continue;
+            }
+            self.input_limit = limit;
+            let usage = self.context_usage();
+            if usage.oversized.is_none() && usage.bytes <= limit.context() {
+                break;
+            }
+        }
+    }
+
     fn projected_usage(&self, keep: &dyn Fn(usize) -> bool) -> Usage {
         let mut bytes = 0;
         let mut replies = 0;

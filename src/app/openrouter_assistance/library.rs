@@ -248,10 +248,12 @@ impl PageState {
     fn restore(&mut self, entry: Entry) {
         let origin = entry.origin();
         self.open_detached(entry.transcript);
+        self.fit_saved_context();
         self.saved_origin = Some(origin);
         self.status = Some(format!(
-            "Opened {} · Local copy",
-            approval_text_preview(&entry.title, 96)
+            "Opened {} · Local copy · {} input limit",
+            approval_text_preview(&entry.title, 96),
+            self.input_limit.label()
         ));
     }
 
@@ -1241,6 +1243,60 @@ mod tests {
         );
         assert!(page.bound_to(42, 7) && page.review.is_none());
         assert_eq!(page.question, "Compare these readings");
+    }
+
+    #[test]
+    fn saved_analysis_fits_each_completed_input_and_counts_quoted_context() {
+        use openrouter::MAX_INPUT;
+        let reopen = |evidence: &str, question: &str, attachment: &str, replies: usize| {
+            let mut page = PageState::default();
+            page.restore(Entry {
+                id: 1,
+                title: "Measurements".into(),
+                saved_at: 0,
+                transcript: Transcript {
+                    task: Task::Viewport,
+                    evidence: evidence.into(),
+                    turns: (0..replies)
+                        .map(|_| Exchange {
+                            question: question.into(),
+                            attachment: Some(Attachment::Command(attachment.into())),
+                            reply: Reply {
+                                text: "answer".into(),
+                                model: None,
+                                truncated: false,
+                                usage: None,
+                            },
+                        })
+                        .collect(),
+                },
+            });
+            assert!(page.review.is_none() && page.pane.is_none());
+            assert_eq!(page.turns.len(), replies);
+            page
+        };
+        let exact = "x".repeat(MAX_INPUT);
+        let larger = format!("{exact}雪");
+        assert_eq!(
+            reopen(&exact, &exact, &exact, 1).input_limit.bytes(),
+            MAX_INPUT
+        );
+        for mut page in [
+            reopen(&larger, "why", "log", 1),
+            reopen("evidence", &larger, "log", 1),
+            reopen("evidence", "why", &larger, 1),
+            // Four fields fit individually and leave 52 bytes after the
+            // replies and evidence. The two attachment headers exceed that.
+            reopen("data", &exact, &exact[..MAX_INPUT - 34], 2),
+        ] {
+            assert_eq!(page.input_limit.bytes(), 512 * 1024);
+            page.question = "Why?".into();
+            assert!(page.context_usage().warning().is_none());
+        }
+        let full = reopen("data", &exact, &exact, 9);
+        assert_eq!(full.input_limit.bytes(), openrouter::HARD_INPUT);
+        assert!(full.context_usage().warning().is_some());
+        assert_eq!(full.turns[8].question, exact);
     }
 
     #[test]

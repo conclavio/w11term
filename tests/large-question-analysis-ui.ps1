@@ -71,6 +71,44 @@ try {
     $null = Wait-Until 'the new review includes both questions and the previous reply' {
         Find-Element "$inputBytes original input$dot$bothQuestions questions and attachments$dot$replyBytes previous replies"
     }
+
+    # Only the first exchange was sent. Leave a smaller allowance in the
+    # current draft so reopening cannot pass by inheriting its selection.
+    Click ('Save analysis' + [char]0x2026)
+    Set-Field 'Analysis name' 'Oversized question'
+    Click 'Save protected copy'
+    $null = Wait-Until 'the completed exchange is saved locally' {
+        Find-Element 'Analysis saved for this Windows user'
+    }
+    $null = Select-NativeComboItem $limit '256 KiB' -Close
+    $null = Wait-Until 'the smaller allowance blocks the unsent follow-up' {
+        $reviewButton = Find-Element 'Review follow-up' $button
+        $reviewButton -and !$reviewButton.Current.IsEnabled -and !(Find-Element 'Send reviewed request' $button)
+    }
+    Click 'Saved analyses'
+    Click 'Open saved analysis Oversized question'
+    $null = Wait-Until 'the saved exchange opens at 512 KiB without the unsent draft or approval' {
+        try {
+            $box = Find-Element $limit ([System.Windows.Automation.ControlType]::ComboBox)
+            $selection = $null
+            if (!$box -or !$box.TryGetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern, [ref]$selection) -or !$selection) { return }
+            $chosen = @($selection.Current.GetSelection())
+            $chosen.Count -eq 1 -and $chosen[0].Current.Name -ceq '512 KiB' -and
+                (Find-Element 'Large question received') -and (Read-AnalysisField 'Ask a follow-up') -ceq '' -and
+                !(Find-Element 'Send reviewed request' $button)
+        } catch {
+            if (!(Test-RetiredNativeProvider $_)) { throw }
+        }
+    }
+    $short = 'What changed?'
+    Set-Field 'Ask a follow-up' $short
+    Click 'Review follow-up'
+    $resumedBytes = $questionBytes + [Text.Encoding]::UTF8.GetByteCount($short)
+    $null = Wait-Until 'the original question and short follow-up await separate approval' {
+        $send = Find-Element 'Send reviewed request' $button
+        $send -and $send.Current.IsEnabled -and
+            (Find-Element "$inputBytes original input$dot$resumedBytes questions and attachments$dot$replyBytes previous replies")
+    }
 } finally {
     Close-FixtureApp $app
 }

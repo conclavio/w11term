@@ -4964,6 +4964,8 @@ To compare several passages in one request, move to another match or search a di
 
 **Input limit for this analysis** offers 16, 64, 256, 512 or 1,024 KiB. The default is 256 KiB per original input, question or attachment. Total context is four times the selected limit, or 1 MiB by default. Changing the limit requires a new review. If a draft exceeds the limit, you can edit it or raise the limit without discarding your work. Source-specific capture and import limits still apply.
 
+Opening a saved analysis selects the smallest limit of 256 KiB or more that fits its completed inputs and conversation. For example, a saved 300 KiB question reopens at 512 KiB. The original text stays intact. If the history still exceeds the maximum, choose fewer replies before continuing. Each new request needs your review.
+
 **Reply limit** starts at 4,096 tokens per response. For a long report or a model that spends much of the allowance on reasoning, choose 8,192 or 16,384 tokens. This setting applies to the current analysis, including follow-ups and second opinions. Recent analyses restore the setting in this window. New analyses start at 4,096.
 
 Changing the reply limit keeps your draft and clears the previous approval. Check the limit shown beside the model before sending. A higher maximum can increase cost. Some models allow fewer tokens or count the input and reply together. If a request used its allowance without returning any text, adjust the draft or limit and review it again. Each retry needs a separate Send and may incur another charge.
