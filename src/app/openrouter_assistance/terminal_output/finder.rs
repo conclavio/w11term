@@ -12,18 +12,25 @@ pub(super) struct Finder {
 }
 
 impl Finder {
-    fn evidence(&self, preview: &Preview, command: &str, limit: InputLimit) -> Option<String> {
+    fn evidence(
+        &self,
+        preview: &Preview,
+        command: &str,
+        limit: InputLimit,
+    ) -> Option<line_search::Quote> {
         let mut header = preview.header(command, None);
         header.push_str(match self.search.mode {
             Excerpt::Matches => "[Matching lines from edited output]\n",
             _ => "[Excerpt from edited output]\n",
         });
         let room = limit.bytes().checked_sub(header.len())?;
-        header.push_str(&self.search.for_output(&preview.text, room)?);
-        Some(header)
+        let mut quote = self.search.for_output(&preview.text, room)?;
+        header.push_str(&quote.text);
+        quote.text = header;
+        Some(quote)
     }
 
-    fn status(&self) -> String {
+    fn status(&self, quote: Option<&line_search::Quote>) -> String {
         if let Some(error) = self.search.error() {
             return error.into();
         }
@@ -32,9 +39,14 @@ impl Finder {
                 "Search your edited output. The search phrase stays local.".into()
             }
             None => "No matching text in this output.".into(),
-            Some((_, n)) if self.search.mode == Excerpt::Matches => {
-                format!("{n} matches · Each matching line appears once")
-            }
+            Some((_, n)) if self.search.mode == Excerpt::Matches => match quote {
+                Some(q) if q.limited => format!(
+                    "{n} matches · {} lines shown · More matching lines omitted",
+                    q.rows.len()
+                ),
+                Some(q) => format!("{n} matches · {} lines shown", q.rows.len()),
+                None => format!("{n} matches"),
+            },
             Some((at, count)) => format!("Match {at} of {count}"),
         }
     }
@@ -110,7 +122,9 @@ impl Panel {
             }
             Edit::Use(version) if Arc::ptr_eq(&self.staging, &version) => {
                 let row = self.rows.get(preview.index)?;
-                return finder.evidence(preview, &row.command, limit);
+                return finder
+                    .evidence(preview, &row.command, limit)
+                    .map(|q| q.text);
             }
             _ => {}
         }
@@ -193,8 +207,9 @@ impl Panel {
                         })),
                 )),
         ));
-        fields.push(line("matches", finder.status()));
-        let Some(text) = finder.evidence(preview, &row.command, page.input_limit) else {
+        let quote = finder.evidence(preview, &row.command, page.input_limit);
+        fields.push(line("matches", finder.status(quote.as_ref())));
+        let Some(text) = quote.map(|q| q.text) else {
             if finder.search.position().is_some() {
                 fields.push(line("overflow", "This excerpt does not fit. Try Line only, or go back to raise the input limit or omit the command."));
             }
@@ -254,7 +269,8 @@ mod tests {
         let limit = InputLimit::CHOICES[0];
         let text = finder
             .evidence(&preview, "sensitive command", limit)
-            .unwrap();
+            .unwrap()
+            .text;
         assert!(
             text.contains("exit 1 · untrusted output · earlier snapshot · earlier output omitted")
         );
@@ -267,6 +283,7 @@ mod tests {
             finder
                 .evidence(&preview, "test job", limit)
                 .unwrap()
+                .text
                 .contains("\nCommand\ntest job\n")
         );
         assert!(
@@ -283,12 +300,19 @@ mod tests {
         finder.search.mode = Excerpt::Matches;
         finder.search.update(&preview.text, "error".into());
         let small = InputLimit::CHOICES[0];
-        let text = finder.evidence(&preview, "", small).unwrap();
+        let quote = finder.evidence(&preview, "", small).unwrap();
+        assert!(
+            finder
+                .status(Some(&quote))
+                .contains("More matching lines omitted")
+        );
+        let text = quote.text;
         assert!(text.len() <= small.bytes() && text.len() > 15_000);
         assert!(text.ends_with("[More matching lines omitted]"));
         let text = finder
             .evidence(&preview, "", InputLimit::default())
-            .unwrap();
+            .unwrap()
+            .text;
         assert!(text.ends_with("3000: error 雪"));
     }
 

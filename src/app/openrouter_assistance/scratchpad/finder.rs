@@ -45,6 +45,7 @@ struct Preview {
     text: String,
     coverage: Vec<(Arc<()>, Vec<usize>)>,
     skipped: bool,
+    limited: bool,
 }
 
 impl Preview {
@@ -55,6 +56,7 @@ impl Preview {
         self.text.push_str(&quote.text);
         self.coverage.push((entry.ticket.clone(), quote.rows));
         self.skipped |= quote.skipped;
+        self.limited |= quote.limited;
     }
 }
 
@@ -133,6 +135,16 @@ impl PageState {
         self.find_scratchpad(edit);
     }
 
+    fn excerpt_room(&self) -> usize {
+        let used = match &self.attachment {
+            Some(Attachment::Scratchpad { scratchpad }) if !scratchpad.is_empty() => {
+                editor_text(scratchpad).len() + 2
+            }
+            _ => 0,
+        };
+        self.input_limit.bytes().saturating_sub(used)
+    }
+
     // Bind the button to the editable attachment without retaining another
     // copy of sensitive text. Source revisions alone cannot detect redactions.
     fn addition_target(&self, quote: &str) -> Result<Option<[u8; 32]>, &'static str> {
@@ -168,7 +180,7 @@ impl PageState {
         if !Arc::ptr_eq(&revision, &panel.revision) || !Arc::ptr_eq(&results, &pad.revision) {
             return;
         }
-        let Ok(preview) = panel.preview(pad) else {
+        let Ok(preview) = panel.preview(pad, self.excerpt_room()) else {
             return;
         };
         if self.addition_target(&preview.text) != Ok(target) {
@@ -412,14 +424,19 @@ impl Panel {
         &self,
         index: usize,
         entry: &results::Entry,
+        room: usize,
     ) -> Result<search::Quote, &'static str> {
         let covered = entry
             .shared_lines()
             .ok_or("This result is already in the draft. Remove the attachment to start over.")?;
         let quote = self
             .search
-            .quote(&entry.text, covered)
-            .ok_or("Matching line too long. Choose Line only for a shorter excerpt.")?;
+            .quote(
+                &entry.text,
+                covered,
+                room.saturating_sub(self.heading(index, entry).len()),
+            )
+            .ok_or("The first matching line does not fit. Raise the limit or choose Line only.")?;
         if quote.rows.is_empty() {
             return Err("Already covered by this draft. Earlier edits are preserved.");
         }
@@ -432,6 +449,11 @@ impl Panel {
         entry: &results::Entry,
         mut quote: search::Quote,
     ) -> search::Quote {
+        quote.text.insert_str(0, &self.heading(index, entry));
+        quote
+    }
+
+    fn heading(&self, index: usize, entry: &results::Entry) -> String {
         let kind = if self.search.mode == search::Excerpt::Matches {
             "Matching lines"
         } else {
@@ -445,15 +467,16 @@ impl Panel {
         if entry.truncated {
             heading.push_str("\nCapture truncated");
         }
-        quote.text = format!("{heading}\n{}", quote.text);
-        quote
+        heading.push('\n');
+        heading
     }
 
-    fn preview(&self, pad: &State) -> Result<Preview, String> {
+    fn preview(&self, pad: &State, room: usize) -> Result<Preview, String> {
         let mut preview = Preview::default();
         if let Some(across) = self.across.as_ref().filter(|a| a.checked) {
             // The current occurrence can belong to an unchecked result. Use
             // only its search pattern, never its offsets or source text.
+            let mut pending = Vec::new();
             for &index in &across.rows {
                 let entry = pad.results.entries.get(index).ok_or("Result removed.")?;
                 if !entry.included {
@@ -463,16 +486,48 @@ impl Panel {
                     preview.skipped = true;
                     continue;
                 };
-                let Some(quote) = self.search.matches_for(&entry.text, covered) else {
-                    return Err(format!(
-                        "Matching line too long in result {}. Uncheck it or choose Line only.",
-                        index + 1
-                    ));
-                };
-                if quote.rows.is_empty() {
-                    preview.skipped = true;
-                    continue;
+                pending.push((index, entry, covered, self.heading(index, entry)));
+            }
+            // Reserve a fair share for each checked reading. Once a smaller
+            // reading fits in full its spare space goes back to larger ones.
+            // At most one pass per result, with the combined preview bounded.
+            let mut remaining = room;
+            let mut finished = Vec::new();
+            while !pending.is_empty() {
+                let count = pending.len();
+                let share = remaining.saturating_sub((finished.len() + count - 1) * 2) / count;
+                let mut retry = Vec::new();
+                for (index, entry, covered, heading) in pending {
+                    let quote = self.search.matches_for(
+                        &entry.text,
+                        covered,
+                        share.saturating_sub(heading.len()),
+                    );
+                    match quote {
+                        Some(quote) if quote.rows.is_empty() => preview.skipped = true,
+                        Some(quote) if !quote.limited => {
+                            remaining -= heading.len() + quote.text.len();
+                            finished.push((index, entry, quote));
+                        }
+                        other => retry.push(((index, entry, covered, heading), other)),
+                    }
                 }
+                if retry.len() == count {
+                    for ((index, entry, _, _), quote) in retry {
+                        let Some(quote) = quote else {
+                            return Err(format!(
+                                "Result {} needs more space. Raise the limit, uncheck a result or choose Line only.",
+                                index + 1
+                            ));
+                        };
+                        finished.push((index, entry, quote));
+                    }
+                    break;
+                }
+                pending = retry.into_iter().map(|(source, _)| source).collect();
+            }
+            finished.sort_by_key(|(index, _, _)| *index);
+            for (index, entry, quote) in finished {
                 preview.add(entry, self.label(index, entry, quote));
             }
             if preview.coverage.is_empty() {
@@ -485,7 +540,7 @@ impl Panel {
             }
         } else {
             let (index, entry) = self.current(pad).ok_or("No matches")?;
-            preview.add(entry, self.quote(index, entry)?);
+            preview.add(entry, self.quote(index, entry, room)?);
         }
         Ok(preview)
     }
@@ -527,7 +582,7 @@ impl Panel {
                 status = "Search all local results, including unchecked ones.".into();
             }
         }
-        let quote = position.and_then(|_| match self.preview(pad) {
+        let quote = position.and_then(|_| match self.preview(pad, page.excerpt_room()) {
             Ok(quote) => {
                 if self.checked() {
                     status = format!(
@@ -535,6 +590,9 @@ impl Panel {
                         quote.coverage.len(),
                         quote.text.len()
                     );
+                }
+                if quote.limited {
+                    status.push_str(" · More matching lines omitted");
                 }
                 if quote.skipped {
                     status.push_str(" · Previously included lines skipped");

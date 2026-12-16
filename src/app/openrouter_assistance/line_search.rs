@@ -3,6 +3,8 @@ use super::{clip, display_safe, literal_search, passage};
 use std::{collections::BTreeSet, fmt::Write, ops::Range};
 
 const INTERVAL: usize = 256;
+// A single occurrence shows a small window even when the analysis allows
+// much more. Matching lines use the caller's actual remaining allowance.
 const MAX_QUOTE: usize = 8 * 1024;
 
 #[derive(Clone, Copy, Default, Eq, PartialEq)]
@@ -52,6 +54,7 @@ pub(super) struct Quote {
     pub(super) text: String,
     pub(super) rows: Vec<usize>,
     pub(super) skipped: bool,
+    pub(super) limited: bool,
 }
 
 /// Include each matching physical line once. Jump past the whole line even
@@ -82,11 +85,13 @@ fn matching_lines(
             continue;
         }
         let row = &text[start..end];
-        let remaining = limit.saturating_sub(quote.text.len() + MORE.len());
+        // Do not reserve a marker until another uncovered row actually
+        // exists. A last line can occupy the final byte of the allowance.
+        let remaining = limit.saturating_sub(quote.text.len());
         if row.len() <= remaining {
             let safe = display_safe(row);
             let line = format!("{number}: {safe}\n");
-            if line.len() <= remaining {
+            if line.len() <= remaining + 1 {
                 quote.text.push_str(&line);
                 quote.rows.push(number);
                 continue;
@@ -94,9 +99,17 @@ fn matching_lines(
         }
         // Do not make a marker-only attachment. The single-hit modes
         // can still extract a small window on an oversized line.
-        if quote.text.is_empty() {
+        while quote.text.len() + MORE.len() > limit {
+            quote.rows.pop()?;
+            quote.text.pop();
+            quote
+                .text
+                .truncate(quote.text.rfind('\n').map_or(0, |n| n + 1));
+        }
+        if quote.rows.is_empty() {
             return None;
         }
+        quote.limited = true;
         quote.text.push_str(MORE);
         return Some(quote);
     }
@@ -236,34 +249,37 @@ impl Search {
 
     #[cfg(test)]
     fn excerpt(&self, text: &str) -> Option<String> {
-        self.quote(text, &BTreeSet::new()).map(|q| q.text)
+        self.quote(text, &BTreeSet::new(), MAX_QUOTE)
+            .map(|q| q.text)
     }
 
-    pub(super) fn matches_for(&self, text: &str, covered: &BTreeSet<usize>) -> Option<Quote> {
-        matching_lines(text, &self.matches.as_ref()?.pattern, covered, MAX_QUOTE)
+    pub(super) fn matches_for(
+        &self,
+        text: &str,
+        covered: &BTreeSet<usize>,
+        allowance: usize,
+    ) -> Option<Quote> {
+        matching_lines(text, &self.matches.as_ref()?.pattern, covered, allowance)
     }
 
-    pub(super) fn for_output(&self, text: &str, limit: usize) -> Option<String> {
-        let quote = match self.mode {
-            Excerpt::Matches => matching_lines(
-                text,
-                &self.matches.as_ref()?.pattern,
-                &BTreeSet::new(),
-                limit,
-            )?,
-            _ => self.quote(text, &BTreeSet::new())?,
-        };
-        (!quote.text.is_empty() && quote.text.len() <= limit).then_some(quote.text)
+    pub(super) fn for_output(&self, text: &str, limit: usize) -> Option<Quote> {
+        let quote = self.quote(text, &BTreeSet::new(), limit)?;
+        (!quote.text.is_empty() && quote.text.len() <= limit).then_some(quote)
     }
 
-    pub(super) fn quote(&self, text: &str, covered: &BTreeSet<usize>) -> Option<Quote> {
+    pub(super) fn quote(
+        &self,
+        text: &str,
+        covered: &BTreeSet<usize>,
+        allowance: usize,
+    ) -> Option<Quote> {
         let hits = self.matches.as_ref()?;
         let matched = text.get(hits.span.clone())?;
         if hits.pattern.find(matched)?.as_str() != matched {
             return None;
         }
         if self.mode == Excerpt::Matches {
-            return self.matches_for(text, covered);
+            return self.matches_for(text, covered, allowance);
         }
         // Never offer a context-only addition if the actual hit is covered.
         if covered.contains(&hits.line) {
@@ -385,6 +401,30 @@ mod tests {
         );
         search.mode = Excerpt::Context;
         assert!(search.excerpt(text).unwrap().contains("4: private command"));
+    }
+
+    #[test]
+    fn an_exact_fit_keeps_the_last_line_and_omissions_release_its_coverage() {
+        let mut search = Search {
+            mode: Excerpt::Matches,
+            ..Default::default()
+        };
+        let single = format!("x{}", "a".repeat(8188));
+        search.update(&single, "x".into());
+        let quote = search.for_output(&single, 8192).unwrap();
+        assert_eq!(quote.text.len(), 8192);
+        assert!(!quote.limited);
+        assert!(search.for_output(&single, 8191).is_none());
+        let text = format!("x0\n{single}\nx1");
+        search.update(&text, "x".into());
+        let exact = "1: x0\n".len() + 8192;
+        let prefix = text.strip_suffix("\nx1").unwrap();
+        let quote = search.for_output(prefix, exact).unwrap();
+        assert_eq!(quote.rows, [1, 2]);
+        let shorter = search.for_output(&text, exact).unwrap();
+        assert!(shorter.limited);
+        assert_eq!(shorter.rows, [1]);
+        assert_eq!(shorter.text, "1: x0\n[More matching lines omitted]");
     }
 
     #[test]

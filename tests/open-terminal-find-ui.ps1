@@ -84,9 +84,17 @@ try {
     Click $find
     Set-Field $query 'fault'
     $null = Select-NativeComboItem $mode 'Matching lines' -Close
+    Set-Field $query 'unrelated'
+    $null = Wait-Until 'a long match list uses the selected allowance and marks missing lines' {
+        $labels = (Get-NativeTextLabels) -join ' '
+        $labels -match '1280 matches .* [0-9]+ lines shown .* More matching lines omitted' -and
+            $labels.Contains('400: unrelated startup counters') -and $labels.Contains('[More matching lines omitted]') -and
+            !$labels.Contains('unrelated cleanup counters') -and !$labels.Contains('private-original')
+    }
+    Set-Field $query 'fault'
     $null = Wait-Until 'both reviewed lines are available together' {
         $labels = (Get-NativeTextLabels) -join ' '
-        $labels.Contains($first) -and $labels.Contains($second) -and
+        $labels.Contains($first) -and $labels.Contains($second) -and !$labels.Contains('More matching lines omitted') -and
             !$labels.Contains('first context') -and !$labels.Contains('second context') -and
             (Find-Element 'Use as evidence' $button).Current.IsEnabled
     }

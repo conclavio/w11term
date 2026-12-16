@@ -601,6 +601,61 @@ fn checked_matches_follow_result_edits_selection_and_staged_line_coverage() {
 }
 
 #[test]
+fn a_checked_excerpt_uses_spare_space_and_retires_the_old_limit() {
+    let mut p = page();
+    p.input_limit = InputLimit::CHOICES[0];
+    capture(&mut p, SOURCE, &format!("hit {}\n", "x".repeat(11_000)));
+    capture(&mut p, SOURCE, "hit tiny");
+    p.edit_scratchpad(Edit::FindAll(p.scratchpad.revision.clone()));
+    let ticket = p.scratchpad.finder.as_ref().unwrap().ticket.clone();
+    p.edit_scratchpad(Edit::Query(ticket, "hit".into()));
+    let revision = p.scratchpad.finder.as_ref().unwrap().revision.clone();
+    p.edit_scratchpad(Edit::ExcerptMode(revision, Some(3)));
+    let stale = attach_match(&p);
+    p.change_input_limit(InputLimit::default());
+    p.edit_scratchpad(stale);
+    assert!(p.attachment.is_none());
+    p.change_input_limit(InputLimit::CHOICES[0]);
+    p.edit_scratchpad(attach_match(&p));
+    assert!(p.draft_text().contains(&"x".repeat(11_000)));
+    assert!(p.draft_text().ends_with("hit tiny"));
+    assert!(!p.draft_text().contains("omitted"));
+}
+
+#[test]
+fn checked_matching_lines_share_space_and_append_only_uncovered_rows() {
+    let mut p = page();
+    p.input_limit = InputLimit::CHOICES[0];
+    for name in ["before", "after"] {
+        let output = (1..=1200)
+            .map(|n| format!("hit {name} {n} 雪\n"))
+            .collect::<String>();
+        capture(&mut p, SOURCE, &output);
+    }
+    p.edit_scratchpad(Edit::FindAll(p.scratchpad.revision.clone()));
+    let ticket = p.scratchpad.finder.as_ref().unwrap().ticket.clone();
+    p.edit_scratchpad(Edit::Query(ticket, "hit".into()));
+    let revision = p.scratchpad.finder.as_ref().unwrap().revision.clone();
+    p.edit_scratchpad(Edit::ExcerptMode(revision, Some(3)));
+    p.edit_scratchpad(attach_match(&p));
+    let first = p.draft_text().to_owned();
+    assert!((16_000..=16_384).contains(&first.len()));
+    assert_eq!(first.matches("[More matching lines omitted]").count(), 2);
+    assert!(first.contains("hit before 1 雪") && first.contains("hit after 1 雪"));
+    *p.attachment.as_mut().unwrap().text_mut() = "masked\r\nfirst batch".into();
+    p.change_input_limit(InputLimit::default());
+    p.edit_scratchpad(attach_match(&p));
+    let next = p.draft_text();
+    assert!(next.starts_with("masked\rfirst batch\r\r"));
+    assert!(!next.contains("hit before 1 雪") && !next.contains("hit after 1 雪"));
+    assert!(!next.contains("[More matching lines omitted]"));
+    assert_eq!(
+        first.matches("hit ").count() + next.matches("hit ").count(),
+        2400
+    );
+}
+
+#[test]
 fn checked_matches_are_atomic_with_a_small_budget_or_an_oversized_line() {
     let mut p = page();
     p.input_limit = InputLimit::CHOICES[0];
@@ -738,7 +793,7 @@ fn neighboring_matches_cannot_restore_deleted_or_masked_rows_even_after_renumber
         .finder
         .as_ref()
         .unwrap()
-        .quote(0, &p.scratchpad.results.entries[0])
+        .quote(0, &p.scratchpad.results.entries[0], p.input_limit.bytes())
         .unwrap();
     assert!(quote.skipped && quote.text.contains("hit safe"));
     assert!(!quote.text.contains("removed") && !quote.text.contains("hit masked"));
@@ -795,7 +850,11 @@ fn matching_windows_obey_the_exact_combined_utf8_limit_and_block_duplicates_and_
         .finder
         .as_ref()
         .unwrap()
-        .quote(0, &page.scratchpad.results.entries[0])
+        .quote(
+            0,
+            &page.scratchpad.results.entries[0],
+            page.input_limit.bytes(),
+        )
         .unwrap()
         .text
         .replace('\n', "\r");
