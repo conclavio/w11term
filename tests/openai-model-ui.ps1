@@ -34,6 +34,7 @@ function Review-DirectDraft {
         (Find-Element "Destination $base/chat/completions") -and (Find-Element 'Model gpt-4.1') -and
             ((Get-NativeTextLabels) -like 'OpenAI compatible*') -and (Find-Element $send $button) -and
             !((Get-NativeTextLabels) -like 'OpenRouter catalog*') -and
+            !((Get-NativeTextLabels) -like 'OpenAI standard rates*') -and
             !((Get-NativeTextLabels) -like 'Estimated output at the reply limit*')
     }
 }
@@ -104,6 +105,24 @@ try {
     if ((Read-AnalysisField 'OpenAI API base URL') -cne 'https://api.openai.com/v1') {
         throw 'First use did not offer the official API base URL'
     }
+    # Save a dummy credential for a local review. Never list models or send
+    # a request until the destination has been changed to the loopback server.
+    Set-Field 'OpenAI model ID' 'gpt-4.1'
+    Set-MaskedKey 'OpenAI API key' 'local-review-only'
+    Click 'Save and use OpenAI'
+    Wait-DirectDraft
+    $standard = 'OpenAI standard rates * $2.00 input / $8.00 output per 1M tokens'
+    $null = Wait-Until 'manual IDs have local prices before a catalog refresh' {
+        (Get-NativeTextLabels) -like $standard
+    }
+    Click 'Review OpenAI request'
+    $null = Wait-Until 'the official destination has the same rates and output estimate' {
+        $labels = Get-NativeTextLabels
+        (Find-Element 'Destination https://api.openai.com/v1/chat/completions') -and
+            @($labels -like $standard).Count -eq 1 -and
+            ($labels -like 'Estimated output at the reply limit * $0.032768 *')
+    }
+    Click 'Edit OpenAI connection'
     Set-Field 'OpenAI API base URL' $base
     # The model name alone must never trigger direct OpenAI pricing.
     Set-Field 'OpenAI model ID' 'gpt-4.1'

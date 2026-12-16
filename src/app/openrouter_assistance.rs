@@ -2506,6 +2506,9 @@ impl PageState {
                 });
                 for model in &mut catalog.models {
                     model.name = approval_text_preview(&model.name, 120);
+                    if let Some(server) = self.server() {
+                        model.facts = server.openai_rates(&model.id).unwrap_or_default();
+                    }
                 }
                 let models: Arc<[Model]> = catalog.models.into();
                 let current = self
@@ -3573,7 +3576,7 @@ impl PageState {
                     ),
                 ),
             ]);
-            if review.web_server().is_none()
+            if review.web_server() == self.server()
                 && let Some(description) = self.catalog_description(review.model())
             {
                 fields.push(line("review-catalog", description));

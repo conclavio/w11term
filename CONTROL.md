@@ -5425,6 +5425,8 @@ w11term encrypts the names and transcripts together using Windows user protectio
 
 ### Use OpenAI directly
 
+When the destination is the official OpenAI API, entering a known model ID shows its standard text rates from the [local pricing table](docs/analysis-pricing.md#check-a-model-before-sending). After **Refresh OpenAI models**, sort the list by **Lowest input rate** or **Lowest output rate**. Unknown rates sort last. Model selection and sending remain separate actions.
+
 Choose **Model settings → Use OpenAI**. Leave the API base at `https://api.openai.com/v1` for OpenAI or enter a trusted compatible server's API base, including its version path. A full URL ending in `/chat/completions` also works. HTTPS is required except for `http://127.0.0.1`. Enter the API key for that endpoint and choose **Save and use OpenAI**. You can enter a model ID here or choose **Refresh OpenAI models** after saving. Choose a text model that supports [Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create). The [models endpoint](https://developers.openai.com/api/reference/resources/models/methods/list) can also list models that serve other purposes.
 
 **Use OpenRouter** switches back for this analysis. **Use OpenAI** reloads your last direct connection. Each switch preserves the draft and clears its approval. Check the exact URL, model and messages before sending. Follow-ups can include replies from a different provider. Use **Choose replies…** to limit the history. The direct request uses `store: false` and a 4,096-token completion limit. The destination's retention rules apply. OpenRouter routing preferences stay with OpenRouter.

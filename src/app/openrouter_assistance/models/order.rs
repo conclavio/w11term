@@ -77,6 +77,7 @@ impl ModelPicker {
         id: TabId,
         ctx: &ViewContext<TerminalApp>,
         owner: Option<Arc<()>>,
+        server: Option<openrouter::webui::Server>,
         idle: bool,
         sample: Option<Order>,
     ) -> View {
@@ -89,18 +90,21 @@ impl ModelPicker {
         if choices.len() < 2 {
             return View::empty();
         }
+        let direct = server.is_some();
         ComboBox::new()
             .grid_column(1)
-            .automation_name("Sort OpenRouter models")
+            .automation_name(if direct { "Sort OpenAI models" } else { "Sort OpenRouter models" })
             .items_source(choices.iter().map(|o| o.label()).collect::<Vec<_>>())
             .selected_index(choices.iter().position(|&o| o == self.order))
             .is_enabled(idle)
             .on_selection_changed(ctx.callback(move |index: Option<usize>| {
                 index.and_then(|i| choices.get(i)).map_or(Message::ControlIdle, |&order| {
-                    message(Action::Catalog(id, owner.clone(), None, Change::Order(catalog.clone(), order)))
+                    message(Action::Catalog(id, owner.clone(), server.clone(), Change::Order(catalog.clone(), order)))
                 })
             }))
-            .tooltip_with(title_tools::below(if sample.is_some() {
+            .tooltip_with(title_tools::below(if direct {
+                "Local OpenAI standard text rates in USD per million tokens. Long-context rates can be higher."
+            } else if sample.is_some() {
                 "Rates are USD per million tokens. Cost at last usage includes one request fee. Incomplete prices, conditional rates and insufficient context are marked No estimate."
             } else {
                 "Rates are USD per million tokens. Request fees and conditional rates can change the final cost."

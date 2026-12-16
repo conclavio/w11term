@@ -421,6 +421,24 @@ fn cost(tokens: u64, rate: u64) -> Result<u64, EstimateIssue> {
     tokens.checked_mul(rate).ok_or(EstimateIssue::Overflow)
 }
 
+impl webui::Server {
+    /// Standard text prices for the exact direct API destination. The account
+    /// catalog supplies IDs only, never prices or the identity of a provider.
+    pub fn openai_rates(&self, model: &str) -> Option<super::ModelFacts> {
+        let rates = text_rates(model).ok()?;
+        let target = webui::completions::Target::new(self.clone(), model).ok()?;
+        if provider(Some(&target)) != Provider::OpenAI {
+            return None;
+        }
+        Some(super::ModelFacts {
+            input_per_million_nanos: Some(cost(1_000_000, rates.input).ok()?),
+            output_per_million_nanos: Some(cost(1_000_000, rates.output).ok()?),
+            conditional: rates.long_output.is_some(),
+            ..Default::default()
+        })
+    }
+}
+
 impl Review {
     /// Output alone at the full reviewed token limit, in billionths of USD.
     /// Show a second amount only for a distinct long-context rate. The actual

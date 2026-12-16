@@ -36,6 +36,10 @@ If the provider supplies usage without visible answer text, check the message in
 
 ## Check a model before sending
 
+For a direct OpenAI connection, type an exact model ID in **Model settings** to see standard input and output prices from the local table. No catalog request is needed for that lookup. A model with a higher long-context rate is flagged. During review, check the output costs at the selected reply limit.
+
+Choose **Refresh OpenAI models**, then **Lowest input rate** or **Lowest output rate** to compare known standard rates in USD per million tokens. Models outside the local table sort last with **Rate unknown**. Sorting leaves the selected model and request approval alone. Only the official Chat Completions destination uses these local rates. Open WebUI and other compatible endpoints do not inherit them from a model name.
+
 In OpenRouter settings, choose **Refresh model catalog**. Select a model or enter its exact ID. The same details follow that ID into the request review and the second opinion picker. A model outside the current filter can still show its details if its ID is in the loaded catalog.
 
 When the catalog includes context sizes, **Any context** beside model search lets you narrow the list. Select **1M+ tokens** to show models that advertise at least 1,000,000 tokens. The other choices start at 64,000, 128,000, 256,000 and 512,000 tokens. Combine this with a name or ID search. Models with unknown sizes reappear when you return to **Any context**.

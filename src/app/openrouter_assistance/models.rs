@@ -84,6 +84,22 @@ impl PageState {
     }
 
     pub(super) fn catalog_description(&self, id: &str) -> Option<String> {
+        if let Some(active) = &self.web_model {
+            if !active.current {
+                return None;
+            }
+            let rates = active.server.openai_rates(id.trim())?;
+            return Some(format!(
+                "OpenAI standard rates · {} input / {} output per 1M tokens{}",
+                billing::usd(rates.input_per_million_nanos?),
+                billing::usd(rates.output_per_million_nanos?),
+                if rates.conditional {
+                    " · Higher rates for long context"
+                } else {
+                    ""
+                }
+            ));
+        }
         description(self.catalog_facts(id)?)
     }
 
@@ -205,7 +221,14 @@ impl PageState {
                     "Refresh model catalog"
                 }),
         ));
-        let Some(picker) = picker else { return };
+        let Some(picker) = picker else {
+            if self.review.is_none()
+                && let Some(description) = self.catalog_description(model)
+            {
+                fields.push(line("model-facts", description));
+            }
+            return;
+        };
         let filter_owner = owner.clone();
         let minimum = if !web && picker.has_context_sizes() {
             let owner = owner.clone();
@@ -262,7 +285,14 @@ impl PageState {
                 )),
         ));
         let ids = picker.ids.clone();
-        let order = picker.order_control(id, ctx, owner.clone(), idle, self.original_workload());
+        let order = picker.order_control(
+            id,
+            ctx,
+            owner.clone(),
+            server.clone(),
+            idle,
+            self.original_workload(),
+        );
         // Cloning the configured control shares the reactor's source strings.
         let list = picker
             .control
@@ -323,6 +353,71 @@ mod tests {
                 shortened: false,
             })),
         );
+    }
+
+    #[test]
+    fn direct_sorting_uses_only_known_rates_for_the_resolved_openai_api() {
+        let mut page = PageState::default();
+        let catalog = || {
+            ["unlisted", "gpt-4.1", "gpt-5.4-mini", "gpt-5.4"]
+                .map(|id| Model {
+                    id: id.into(),
+                    name: String::new(),
+                    // Ignore price claims in the account catalog.
+                    facts: openrouter::ModelFacts {
+                        input_per_million_nanos: Some(0),
+                        ..Default::default()
+                    },
+                })
+                .to_vec()
+        };
+        let server = |address: &str, direct: bool| -> openrouter::webui::Server {
+            serde_json::from_value(serde_json::json!({
+                "address": address, "name":"account", "revision":1, "is_openai":direct
+            }))
+            .unwrap()
+        };
+        page.use_server(server("https://api.openai.com/v1/", true).into());
+        page.set_model("gpt-4.1".into());
+        assert_eq!(
+            page.catalog_description(" gpt-4.1 ").as_deref(),
+            Some("OpenAI standard rates · $2.00 input / $8.00 output per 1M tokens")
+        );
+        assert!(
+            page.catalog_description("gpt-5.4")
+                .unwrap()
+                .contains("Higher rates")
+        );
+        assert!(page.catalog_description("gpt-4.1-extra").is_none());
+        receive_models(&mut page, catalog());
+        let picker = page.selected_picker().as_ref().unwrap();
+        let old = picker.ids.clone();
+        let rates = picker.catalog.clone();
+        page.catalog_change(None, Change::Order(rates.clone(), Order::Output));
+        assert_eq!(
+            &*page.selected_picker().as_ref().unwrap().ids,
+            ["gpt-5.4-mini", "gpt-4.1", "gpt-5.4", "unlisted"]
+        );
+        page.catalog_change(None, Change::Pick(old, 0));
+        assert_eq!(page.selected_model(), "gpt-4.1");
+        page.catalog_change(None, Change::Filter("gpt".into()));
+        receive_models(&mut page, catalog());
+        let picker = page.selected_picker().as_ref().unwrap();
+        assert_eq!(&*picker.ids, ["gpt-5.4-mini", "gpt-4.1", "gpt-5.4"]);
+        for (address, direct) in [
+            ("https://api.openai.com/v1/", false),
+            ("https://api.openai.com/v1", true),
+            ("https://api.openai.com:8443/v1/", true),
+            ("https://example.org/v1/", true),
+        ] {
+            page.use_server(server(address, direct).into());
+            receive_models(&mut page, catalog());
+            page.catalog_change(None, Change::Order(rates.clone(), Order::Input));
+            let picker = page.selected_picker().as_ref().unwrap();
+            assert!(!Order::Input.available(&picker.catalog));
+            assert!(picker.order == Order::Best);
+            assert!(page.catalog_description("gpt-4.1").is_none());
+        }
     }
 
     #[test]
