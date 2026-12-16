@@ -5018,6 +5018,8 @@ For a period covering multiple dates with at least one recorded reply, expand **
 
 Expand **Compare with previous 7 days** under **Last 7 days** to see two weeks side by side. Other dated periods use the same number of days immediately before the selected range. The table shows the local dates and subtracts the previous value from the selected value. OpenRouter charges and OpenAI estimates stay separate. A dash means a value is unavailable. Partial totals show what was recorded, with no change calculated for incomplete figures. Resetting usage can remove earlier readings.
 
+**Input tokens** and **Output tokens** show whether larger requests or longer answers drove a change. Each period needs consistent counts for all its replies to show a breakdown. If only one period qualifies, you can see its counts with dashes in the other period and change columns.
+
 Use `w11term-cli analysis-usage` to read the same totals with the GUI open or closed. This offline command reads the current Windows user's usage ledger and, for `--budget` without an amount, the local reminder setting. It never contacts a provider, loads conversation content or resets counters.
 
 ```powershell

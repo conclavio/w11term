@@ -260,6 +260,18 @@ try {
             Wait-BudgetStatus -Reached
             Assert-CliBudget -Enabled -Reached
             Assert-CliUsage -Replies 2 -Tokens 100 -CostNanos 22345000
+            Select-NativeComboItem 'Usage period' 'Last 7 days' -Close
+            $null = Wait-Until 'comparison for the first two replies' {
+                Find-Element 'Compare with previous 7 days'
+            }
+            Set-NativeExpansion 'Compare with previous 7 days' $true
+            $null = Wait-Until 'the complete period shows separate input and output' {
+                $labels = Get-NativeTextLabels
+                ($labels -contains 'Input tokens') -and ($labels -contains '80') -and
+                    ($labels -contains 'Output tokens') -and ($labels -contains '20')
+            }
+            Set-NativeExpansion 'Compare with previous 7 days' $false
+            Select-NativeComboItem 'Usage period' 'Since reset' -Close
             Click 'Hide model settings'
         } elseif ($index -eq 3) {
             $null = Wait-Until 'an explicitly free reply shows zero cost' { Find-Element 'Charged $0.00' }
@@ -340,7 +352,8 @@ try {
     $null = Wait-Until 'the comparison shows the reply change and marks incomplete charges' {
         $labels = Get-NativeTextLabels
         ($labels -like 'Previous *Selected *') -and ($labels -contains '+14') -and
-            ($labels -contains '$0.022345 (partial)') -and ($labels -contains '130 (partial)')
+            ($labels -contains '$0.022345 (partial)') -and ($labels -contains '130 (partial)') -and
+            !($labels -contains 'Input tokens') -and !($labels -contains 'Output tokens')
     }
     Set-NativeExpansion 'Compare with previous 7 days' $false
     Set-NativeExpansion 'Daily usage' $true

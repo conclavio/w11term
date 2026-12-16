@@ -47,6 +47,32 @@ fn cells(label: &str, [before, after]: [Reading; 2], format: fn(u64) -> String) 
     ]
 }
 
+fn token_rows(totals: [Totals; 2]) -> Vec<[String; 4]> {
+    let count = |n: u64| n.to_string();
+    let mut rows = vec![cells(
+        "Tokens",
+        totals.map(|t| Reading::measured(t.total_tokens, t.token_replies, t.replies)),
+        count,
+    )];
+    // Component sums may include legacy or partial replies. They are usable
+    // only on the side where every reply has a consistent breakdown.
+    let parts = totals.map(|t| {
+        if t.has_token_breakdown() {
+            [
+                Reading::Complete(t.prompt_tokens),
+                Reading::Complete(t.completion_tokens),
+            ]
+        } else {
+            [Reading::Missing; 2]
+        }
+    });
+    if totals.iter().any(|t| t.has_token_breakdown()) {
+        rows.push(cells("Input tokens", parts.map(|p| p[0]), count));
+        rows.push(cells("Output tokens", parts.map(|p| p[1]), count));
+    }
+    rows
+}
+
 fn rows(reports: [&ledger::Report; 2]) -> Vec<[String; 4]> {
     let count = |n: u64| n.to_string();
     let totals = reports.map(|r| r.totals);
@@ -78,11 +104,7 @@ fn rows(reports: [&ledger::Report; 2]) -> Vec<[String; 4]> {
             count,
         ));
     }
-    rows.push(cells(
-        "Tokens",
-        totals.map(|t| Reading::measured(t.total_tokens, t.token_replies, t.replies)),
-        count,
-    ));
+    rows.extend(token_rows(totals));
     if totals.iter().any(|t| t.unmetered_replies() > 0) {
         rows.push(cells(
             "Missing token totals",
@@ -165,6 +187,34 @@ impl Panel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn input_and_output_changes_require_complete_counts_on_both_sides() {
+        let full = |input, output| Totals {
+            replies: 1,
+            token_replies: 1,
+            split_replies: 1,
+            prompt_tokens: input,
+            completion_tokens: output,
+            total_tokens: input + output,
+            ..Default::default()
+        };
+        let before = full(80, 20);
+        let after = full(120, 0);
+        let rows = token_rows([before, after]);
+        assert_eq!(rows[0], ["Tokens", "100", "120", "+20"]);
+        assert_eq!(rows[1], ["Input tokens", "80", "120", "+40"]);
+        assert_eq!(rows[2], ["Output tokens", "20", "0", "−20"]);
+        let old = Totals {
+            split_replies: 0,
+            ..before
+        };
+        let rows = token_rows([old, after]);
+        assert_eq!(rows[0], ["Tokens", "100", "120", "+20"]);
+        assert_eq!(rows[1], ["Input tokens", "—", "120", "—"]);
+        assert_eq!(rows[2], ["Output tokens", "—", "0", "—"]);
+        assert_eq!(token_rows([old, Totals::default()]).len(), 1);
+    }
 
     #[test]
     fn differences_are_exact_and_require_two_complete_readings() {
