@@ -1,11 +1,14 @@
-//! One explicitly reviewed SSH exec on the live triage connection. No PTY,
+//! Explicitly reviewed SSH execs on the live triage connection. No PTY,
 //! prompt injection, retries or command input. Dropping the channel stops
 //! collection, but cannot guarantee termination of a remote command.
 use super::Target;
 use crate::session::ClipboardPaste;
 use anyhow::{Context, Result, anyhow, bail, ensure};
+use futures_util::future::join_all;
 use russh::ChannelMsg;
-use std::{collections::VecDeque, future::poll_fn, pin::pin, task::Poll, time::Duration};
+use std::{
+    collections::VecDeque, future::poll_fn, pin::pin, sync::Arc, task::Poll, time::Duration,
+};
 use tokio::{
     sync::{oneshot, watch},
     time::{self, Instant},
@@ -44,6 +47,8 @@ pub struct ReviewedCheck {
 }
 
 impl ReviewedCheck {
+    pub const MAX_GROUP: usize = 3;
+
     pub fn validate(command: &str) -> Result<()> {
         // Split for validation only. str::lines would hide CR in CRLF pairs.
         // An optional final LF terminates the last line without adding one.
@@ -58,6 +63,49 @@ impl ReviewedCheck {
             "Use up to 32 lines and 4096 bytes with LF line breaks and no other controls or hidden formatting."
         );
         Ok(())
+    }
+}
+
+struct Prepared<'a> {
+    command: &'a str,
+    capture: Capture,
+    keep: oneshot::Receiver<()>,
+}
+
+impl<'a> Prepared<'a> {
+    fn new(command: &'a str, limit: usize, keep: oneshot::Receiver<()>) -> Result<Self> {
+        ReviewedCheck::validate(command)?;
+        Ok(Self {
+            command,
+            capture: Capture::new(limit)?,
+            keep,
+        })
+    }
+
+    fn group(
+        commands: &'a [Arc<str>],
+        limit: usize,
+        keep: Vec<oneshot::Receiver<()>>,
+    ) -> Result<Vec<Self>> {
+        ensure!(
+            (1..=ReviewedCheck::MAX_GROUP).contains(&commands.len()),
+            "Choose between one and {} reviewed SSH checks.",
+            ReviewedCheck::MAX_GROUP
+        );
+        ensure!(
+            commands.len() == keep.len(),
+            "Each reviewed SSH check needs its own collection control."
+        );
+        // Collect eagerly: a malformed last command must prevent the first exec.
+        commands
+            .iter()
+            .zip(keep)
+            .enumerate()
+            .map(|(index, (command, signal))| {
+                Self::new(command, limit, signal)
+                    .with_context(|| format!("Checking SSH command {}", index + 1))
+            })
+            .collect()
     }
 }
 
@@ -98,37 +146,80 @@ impl Target {
         progress: impl FnMut(ReviewedProgress),
         keep: oneshot::Receiver<()>,
     ) -> Result<ReviewedCheck> {
-        ReviewedCheck::validate(command)?;
-        let capture = Capture::new(limit)?;
+        let job = Prepared::new(command, limit, keep)?;
         let _busy = self.link.try_lock_diagnostic()?;
-        super::super::NETWORK.block_on(async {
-            let mut guard = Guard {
-                lease: self.lease.clone(),
-                cancelled: &cancelled,
-                deadline: Instant::now() + DEADLINE,
-            };
-            let mut session = guard
-                .wait(self.link.open_session())
-                .await?
-                .context("Opening an SSH channel for the reviewed command")?;
-            let channel = session.channel();
-            guard
-                .wait(channel.exec(true, command))
-                .await?
-                .context("Queueing the reviewed SSH command")?;
-            guard
-                .wait(async {
-                    channel
-                        .eof()
-                        .await
-                        .context("Closing stdin for the SSH check")?;
-                    capture
-                        .collect(async || channel.wait().await, progress, keep)
-                        .await
-                })
-                .await
-                .context("The SSH check was sent. The remote command may still be running")?
-        })
+        super::super::NETWORK.block_on(self.run_prepared(
+            job,
+            &cancelled,
+            progress,
+            Instant::now() + DEADLINE,
+        ))
+    }
+
+    /// Run one approved group on a worker thread. Each command has its own
+    /// channel and per-stream limit. Progress uses zero-based command indices.
+    /// A channel failure leaves sibling results intact, in review order.
+    pub fn run_reviewed_group(
+        &self,
+        commands: &[Arc<str>],
+        limit: usize,
+        cancelled: impl Fn() -> bool,
+        progress: impl Fn(usize, ReviewedProgress),
+        keep: Vec<oneshot::Receiver<()>>,
+    ) -> Result<Vec<Result<ReviewedCheck>>> {
+        let jobs = Prepared::group(commands, limit, keep)?;
+        // One transport-wide diagnostic reservation covers the whole group.
+        // No sibling competes for it, and unrelated captures remain excluded.
+        let _busy = self.link.try_lock_diagnostic()?;
+        let deadline = Instant::now() + DEADLINE;
+        let report = &progress;
+        let futures = jobs.into_iter().enumerate().map(|(index, job)| {
+            self.run_prepared(
+                job,
+                &cancelled,
+                move |sample| report(index, sample),
+                deadline,
+            )
+        });
+        Ok(super::super::NETWORK.block_on(join_all(futures)))
+    }
+
+    async fn run_prepared(
+        &self,
+        job: Prepared<'_>,
+        cancelled: &dyn Fn() -> bool,
+        progress: impl FnMut(ReviewedProgress),
+        deadline: Instant,
+    ) -> Result<ReviewedCheck> {
+        let Prepared {
+            command,
+            capture,
+            keep,
+        } = job;
+        let mut guard = Guard {
+            lease: self.lease.clone(),
+            cancelled,
+            deadline,
+        };
+        let mut session = guard
+            .wait_with_keep(self.link.open_session(), Some(&keep))
+            .await?
+            .context("Opening an SSH channel for the reviewed command")?;
+        let channel = session.channel();
+        guard
+            .wait_with_keep(channel.exec(true, command), Some(&keep))
+            .await?
+            .context("Queueing the reviewed SSH command")?;
+        let sent = "The SSH check was sent. The remote command may still be running";
+        guard
+            .wait_with_keep(channel.eof(), Some(&keep))
+            .await
+            .context(sent)?
+            .context("Closing stdin for the SSH check")?;
+        guard
+            .wait(capture.collect(async || channel.wait().await, progress, keep))
+            .await
+            .context(sent)?
     }
 }
 
@@ -140,6 +231,14 @@ struct Guard<'a> {
 
 impl Guard<'_> {
     async fn wait<T>(&mut self, operation: impl Future<Output = T>) -> Result<T> {
+        self.wait_with_keep(operation, None).await
+    }
+
+    async fn wait_with_keep<T>(
+        &mut self,
+        operation: impl Future<Output = T>,
+        keep: Option<&oneshot::Receiver<()>>,
+    ) -> Result<T> {
         let mut operation = pin!(operation);
         let cancelled = self.cancelled;
         let deadline = self.deadline;
@@ -153,6 +252,12 @@ impl Guard<'_> {
                 return Poll::Ready(Err(anyhow!(
                     "The SSH check reached its 180-second deadline"
                 )));
+            }
+            // Another channel may already have output when the user keeps
+            // the group. Avoid dispatching a late command after that request.
+            // A sender dropped without a signal is still empty.
+            if keep.is_some_and(|signal| !signal.is_empty()) {
+                return Poll::Ready(Err(anyhow!("No SSH output to keep.")));
             }
             operation.as_mut().poll(cx).map(Ok)
         });
@@ -349,6 +454,101 @@ impl Capture {
 mod tests {
     use super::*;
     use std::{cell::Cell, future::pending};
+
+    #[test]
+    fn all_commands_and_matching_controls_are_required_before_group_dispatch() {
+        let signals = |n| (0..n).map(|_| oneshot::channel().1).collect::<Vec<_>>();
+        let mut commands = ["first", "second", "third", "fourth"].map(Arc::<str>::from);
+        for len in [0, 4] {
+            assert!(Prepared::group(&commands[..len], MIN_STREAM_BYTES, signals(len)).is_err());
+        }
+        for len in 1..=ReviewedCheck::MAX_GROUP {
+            let jobs = Prepared::group(&commands[..len], MAX_STREAM_BYTES, signals(len)).unwrap();
+            assert_eq!(jobs.len(), len);
+            for (job, command) in jobs.iter().zip(&commands) {
+                assert_eq!(job.command, &**command);
+                assert_eq!(job.capture.limit, MAX_STREAM_BYTES);
+            }
+            for wrong in [len - 1, len + 1] {
+                assert!(
+                    Prepared::group(&commands[..len], MIN_STREAM_BYTES, signals(wrong)).is_err()
+                );
+            }
+        }
+        assert!(Prepared::group(&commands[..3], MAX_STREAM_BYTES + 1, signals(3)).is_err());
+        commands[2] = "hidden\u{202e}direction".into();
+        let error = Prepared::group(&commands[..3], MIN_STREAM_BYTES, signals(3))
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("command 3"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn keep_during_setup_preempts_late_dispatch_but_dropping_the_sender_does_not() {
+        let (_tx, lease) = watch::channel(());
+        let mut guard = Guard {
+            lease,
+            cancelled: &|| false,
+            deadline: Instant::now() + DEADLINE,
+        };
+        let (sender, keep) = oneshot::channel();
+        let opening = guard.wait_with_keep(pending::<()>(), Some(&keep));
+        let (result, ()) = tokio::join!(opening, async {
+            time::sleep(Duration::from_millis(10)).await;
+            sender.send(()).unwrap();
+        });
+        assert!(result.unwrap_err().to_string().contains("No SSH output"));
+        let queued: Result<()> = guard
+            .wait_with_keep(async { panic!("sent after Keep") }, Some(&keep))
+            .await;
+        assert!(queued.is_err());
+        let (sender, keep) = oneshot::channel();
+        drop(sender);
+        guard.wait_with_keep(async {}, Some(&keep)).await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn group_keep_preserves_completed_and_partial_siblings_when_one_has_no_output() {
+        let commands = ["slow", "quiet", "fast"].map(Arc::<str>::from);
+        let (senders, signals): (Vec<_>, Vec<_>) =
+            commands.iter().map(|_| oneshot::channel()).unzip();
+        let jobs = Prepared::group(&commands, MIN_STREAM_BYTES, signals).unwrap();
+        let group = join_all(jobs.into_iter().map(|mut job| async move {
+            if job.command != "quiet" {
+                job.capture.push(ChannelMsg::Data {
+                    data: job.command.as_bytes().to_vec().into(),
+                })?;
+            }
+            job.capture
+                .collect(
+                    async || {
+                        if job.command == "fast" {
+                            Some(ChannelMsg::Close)
+                        } else {
+                            pending().await
+                        }
+                    },
+                    |_| {},
+                    job.keep,
+                )
+                .await
+        }));
+        let (checks, ()) = tokio::join!(group, async {
+            time::sleep(PROGRESS_PERIOD).await;
+            for sender in senders {
+                let _ = sender.send(());
+            }
+        });
+        let mut results = checks.into_iter();
+        let partial = results.next().unwrap().unwrap();
+        assert!(partial.partial);
+        assert_eq!(partial.stdout, "slow");
+        let empty = results.next().unwrap().unwrap_err();
+        assert!(empty.to_string().contains("No SSH output"));
+        let complete = results.next().unwrap().unwrap();
+        assert!(!complete.partial);
+        assert_eq!(complete.stdout, "fast");
+    }
 
     #[test]
     fn accepts_reviewed_blocks_with_lf_breaks_and_space_indentation() {

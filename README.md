@@ -2774,6 +2774,14 @@ cargo run --example ssh_probe -- --profile play-6789
 cargo run --example ssh_probe -- --profile play-6792
 ```
 
+To verify parallel SSH checks against an authorized Linux test account, set `W11TERM_TEST_SSH_DESTINATION` to `user@host:port`, `W11TERM_TEST_SSH_IDENTITY` to a private key path and `W11TERM_TEST_SSH_HOST_KEY` to the independently verified `SHA256:` fingerprint. Run the opt-in test with
+
+```powershell
+cargo test --locked --test reviewed_ssh_group -- --ignored --exact reviewed_checks_overlap_on_linux --nocapture
+```
+
+This test opens a shell and three exec channels on one connection. It runs short `vmstat`, `mpstat` and `pidstat` samples and discards their readings on the server. If a utility is absent, its channel reads a corresponding `/proc` file twice instead. The test uses server uptime to verify that all three intervals overlap, reports which utilities were present and makes no model requests.
+
 The terminal core is vendored from commit `e2a98e1b8af156988ad0ac778658ac27b60a55fb` with embedding fixes and extensions; see `vendor/wezterm-term/PATCHES.md`. The escape parser is also vendored at that revision for animation controls and extended placement parameters. The other shared crates remain pinned to that revision. `Cargo.lock` pins the resolved dependency graph. Treat upgrades as compatibility changes and rerun protocol and visual checks.
 
 ## License
