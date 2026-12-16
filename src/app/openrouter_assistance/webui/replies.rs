@@ -128,11 +128,6 @@ impl Batch {
                 omitted: self.omitted,
             },
         );
-        // Default checking applies to new text only. Revealing older replies
-        // must never add them to a quote or overwrite a reviewed excerpt.
-        for message in &mut all.messages {
-            message.quote = Quote::Omit;
-        }
         if let Some(recent) = current {
             all.messages.append(&mut recent.messages);
             all.page = recent.page;
@@ -213,7 +208,8 @@ impl PageState {
                     } else {
                         "New messages since your read mark"
                     };
-                    web.reader = Some(Reader::new(title.into(), chat));
+                    web.reader =
+                        Some(Reader::new(title.into(), chat).with_recent(self.input_limit));
                 }
                 web.replies = Some(Batch {
                     ticket: Arc::new(()),

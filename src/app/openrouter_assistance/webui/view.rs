@@ -80,7 +80,7 @@ impl Panel {
                 fields.push(batch.controls(id, self.reader.as_ref(), idle, ctx));
             }
             if let Some(reader) = &self.reader {
-                reader.fields(&mut fields, id, idle, page.quote_target(), ctx);
+                reader.fields(&mut fields, id, idle, page, ctx);
             } else if idle {
                 let retry = chat.clone();
                 fields.push(KeyedView::new(
@@ -152,7 +152,7 @@ impl Panel {
                 if let Some(location) = &self.location {
                     location.controls(&mut fields, reader, id, idle, ctx);
                     if !location.confirming() {
-                        reader.fields(&mut fields, id, idle, page.quote_target(), ctx);
+                        reader.fields(&mut fields, id, idle, page, ctx);
                     }
                 }
             } else {
@@ -296,12 +296,14 @@ impl Reader {
         fields: &mut Vec<KeyedView>,
         id: TabId,
         idle: bool,
-        quote_target: Option<&'static str>,
+        page: &PageState,
         ctx: &ViewContext<TerminalApp>,
     ) {
         if self.branch_header(fields, id, idle, ctx) {
             return;
         }
+        let quote_target = page.quote_target();
+        let limit = page.input_limit;
         let (selected, bytes) = self.selection();
         fields.push(line("reader-info", if quote_target.is_some() {
             "Attach checked messages to your question or start a new draft. Your earlier conversation stays in Recent analyses. Check the selected destination before sending."
@@ -316,11 +318,12 @@ impl Reader {
         }
         let ticket = self.ticket.clone();
         let attach_ticket = self.ticket.clone();
-        let ready = idle && (1..=openrouter::MAX_INPUT).contains(&bytes);
+        let ready = idle && (1..=limit.bytes()).contains(&bytes);
         fields.push(KeyedView::new(
             "import",
             StackPanel::new().spacing(6.0).children((
-                self.selection_header(id, selected, bytes, ctx),
+                page.input_limit_control(id, ctx, idle),
+                self.selection_header(id, selected, bytes, limit, ctx),
                 StackPanel::new()
                     .orientation(Orientation::Horizontal)
                     .spacing(8.0)
@@ -377,7 +380,8 @@ impl Reader {
         for index in visible {
             let item = &self.messages[index];
             let ticket = self.ticket.clone();
-            let view = self.render_message(index, idle, |block| block.buttons(id, idle, ctx));
+            let view =
+                self.render_message(index, idle, |block| block.buttons(id, idle, limit, ctx));
             fields.push(KeyedView::new(
                 format!("msg-{index}"),
                 Border::new()

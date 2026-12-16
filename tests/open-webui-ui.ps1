@@ -419,6 +419,21 @@ try {
         $attach = Find-Element 'Attach to follow-up' $button
         $attach -and !$attach.Current.IsEnabled -and !(Find-Element 'Use whole chat message 2' $button)
     }
+    $null = Select-NativeComboItem 'Input limit for this analysis' '512 KiB' -Close
+    $null = Wait-Until 'raising the limit permits the selected whole reply' {
+        $attach = Find-Element 'Attach to follow-up' $button
+        $attach -and $attach.Current.IsEnabled -and
+            ((Get-NativeTextLabels) -like '* of 524288 bytes*') -and
+            !(Find-Element 'Use whole chat message 2' $button)
+    }
+    $null = Select-NativeComboItem 'Input limit for this analysis' '256 KiB' -Close
+    $null = Wait-Until 'lowering the limit keeps the selection and blocks the whole reply' {
+        $attach = Find-Element 'Attach to follow-up' $button
+        $attach -and !$attach.Current.IsEnabled -and
+            ((Get-NativeTextLabels) -like '* of 262144 bytes*') -and
+            !(Find-Element 'Use whole chat message 2' $button)
+    }
+    Assert-Idle 7
     Click 'Back to chat messages'
     Click 'Quote excerpt'
     $null = Wait-Until 'restored editable excerpt' { Find-Element 'Use whole chat message 2' $button }

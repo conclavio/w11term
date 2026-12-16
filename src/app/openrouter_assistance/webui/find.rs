@@ -205,12 +205,13 @@ mod tests {
                 omitted: false,
             },
         )
+        .with_recent(InputLimit::default())
     }
 
     #[test]
     fn case_insensitive_literal_hits_wrap_and_reveal_the_right_page() {
         let mut reader = reader();
-        let initial = reader.quoted();
+        let initial = reader.quoted(InputLimit::default());
         reader.find_message(Edit::Text("[io]".into()));
         let revision = reader.find.revision.clone();
         assert_eq!((reader.find.at, reader.find.hits.len()), (2, 3));
@@ -229,7 +230,7 @@ mod tests {
         assert_eq!(reader.page, 2);
         assert_eq!(reader.visible(), 0..1);
         assert!(!reader.find.active());
-        assert_eq!(reader.quoted(), initial);
+        assert_eq!(reader.quoted(InputLimit::default()), initial);
     }
 
     #[test]
@@ -245,7 +246,7 @@ mod tests {
         let first = reader.find.current().unwrap();
         reader.find_message(Edit::Quote(revision, first));
         assert_eq!(reader.review_page, Some(0));
-        let quoted = reader.quoted().unwrap();
+        let quoted = reader.quoted(InputLimit::default()).unwrap();
         assert_eq!(reader.selection(), (2, quoted.len()));
         assert!(quoted.starts_with("Assistant\nother\n\nUser\n[Excerpt from lines 1–3]"));
         assert!(!quoted.contains("fourth"));
@@ -271,7 +272,7 @@ mod tests {
         assert_eq!(reader.visible(), 1..13);
         assert!(
             reader
-                .quoted()
+                .quoted(InputLimit::default())
                 .unwrap()
                 .starts_with("User\nfrom the middle\n")
         );

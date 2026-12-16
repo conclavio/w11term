@@ -2,6 +2,18 @@ use super::*;
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag};
 use url::Url;
 
+mod bounded;
+
+/// Display the complete, already sanitized text without asking WinUI to
+/// measure an arbitrarily large selection in a single control.
+pub(in crate::app) fn selectable_text(text: &str, id: &'static str) -> View {
+    bounded::plain(text, id, TextWrapping::Wrap, None)
+}
+
+pub(in crate::app) fn selectable_heading(text: &str) -> View {
+    bounded::plain(text, "", TextWrapping::Wrap, Some(FontWeight::SEMI_BOLD))
+}
+
 const MAX_EVENTS: usize = 6_000;
 const MAX_DEPTH: usize = 32;
 const MAX_COLUMNS: usize = 24;
@@ -132,22 +144,24 @@ fn render_blocks(nodes: &[Node], tool: &mut CodeTool<'_>) -> Vec<View> {
     for (position, node) in nodes.iter().enumerate() {
         if let Some(block) = render_block(node, tool) {
             if start < position {
-                blocks.push(
-                    paragraph(
-                        &nodes[start..position],
-                        14.0,
-                        false,
-                        "sftp-markdown-paragraph",
-                    )
-                    .into(),
-                );
+                blocks.push(paragraph(
+                    &nodes[start..position],
+                    14.0,
+                    false,
+                    "sftp-markdown-paragraph",
+                ));
             }
             blocks.push(block);
             start = position + 1;
         }
     }
     if start < nodes.len() {
-        blocks.push(paragraph(&nodes[start..], 14.0, false, "sftp-markdown-paragraph").into());
+        blocks.push(paragraph(
+            &nodes[start..],
+            14.0,
+            false,
+            "sftp-markdown-paragraph",
+        ));
     }
     blocks
 }
@@ -165,7 +179,7 @@ fn render_block(node: &Node, tool: &mut CodeTool<'_>) -> Option<View> {
         return None;
     };
     Some(match tag {
-        Tag::Paragraph => paragraph(nodes, 14.0, false, "sftp-markdown-paragraph").into(),
+        Tag::Paragraph => paragraph(nodes, 14.0, false, "sftp-markdown-paragraph"),
         Tag::Heading { level, .. } => {
             let size = match level {
                 HeadingLevel::H1 => 26.0,
@@ -174,7 +188,7 @@ fn render_block(node: &Node, tool: &mut CodeTool<'_>) -> Option<View> {
                 HeadingLevel::H4 => 17.0,
                 HeadingLevel::H5 | HeadingLevel::H6 => 15.0,
             };
-            paragraph(nodes, size, true, "sftp-markdown-heading").into()
+            paragraph(nodes, size, true, "sftp-markdown-heading")
         }
         Tag::BlockQuote(_) => Border::new()
             .border_brush(Color::rgb(120, 120, 120))
@@ -182,12 +196,7 @@ fn render_block(node: &Node, tool: &mut CodeTool<'_>) -> Option<View> {
             .padding(Thickness::xy(10.0, 2.0))
             .content(block_stack(render_blocks(nodes, tool))),
         Tag::CodeBlock(kind) => code_block(kind, nodes, tool),
-        Tag::HtmlBlock => TextBlock::new()
-            .text(plain(nodes))
-            .text_wrapping(TextWrapping::Wrap)
-            .is_text_selection_enabled(true)
-            .automation_id("sftp-markdown-literal-html")
-            .into(),
+        Tag::HtmlBlock => selectable_text(&plain(nodes), "sftp-markdown-literal-html"),
         Tag::List(first) => list(*first, nodes, tool),
         Tag::Table(columns) => table(columns.len(), nodes),
         _ => return None,
@@ -209,6 +218,9 @@ fn code_block(kind: &CodeBlockKind<'_>, nodes: &[Node], tool: &mut CodeTool<'_>)
         CodeBlockKind::Fenced(info) => info.split_whitespace().next(),
         CodeBlockKind::Indented => None,
     };
+    // Fences may also carry an arbitrarily long token. Keep the original
+    // language for action eligibility, and bound only its single-line label.
+    let label = language.map(|s| w11term::diagnostic_text::approval_text_preview(s, 96));
     let text = plain(nodes);
     let code = text.trim_end_matches(['\r', '\n']);
     if !code.trim().is_empty()
@@ -221,24 +233,28 @@ fn code_block(kind: &CodeBlockKind<'_>, nodes: &[Node], tool: &mut CodeTool<'_>)
                     TextBlock::new()
                         .font_size(12.0)
                         .vertical_alignment(VerticalAlignment::Center)
-                        .text(language.unwrap_or_default()),
+                        .text(label.unwrap_or_default()),
                     StackPanel::new().grid_column(1).children((action,)),
                 )),
         );
-    } else if let Some(label) = language {
+    } else if let Some(label) = label {
         blocks.push(TextBlock::new().font_size(12.0).text(label).into());
     }
-    blocks.push(
+    // Keep one tool action for the entire snippet. Exceptionally long
+    // lines need a bounded width as well as a bounded height.
+    blocks.push(if code.lines().any(|line| line.len() > 1024) {
+        selectable_text(code, "sftp-markdown-code")
+    } else {
         ScrollViewer::new()
             .horizontal_scroll_bar_visibility(ScrollBarVisibility::Auto)
             .vertical_scroll_bar_visibility(ScrollBarVisibility::Disabled)
-            .content(
-                TextBlock::new()
-                    .text(code)
-                    .is_text_selection_enabled(true)
-                    .automation_id("sftp-markdown-code"),
-            ),
-    );
+            .content(bounded::plain(
+                code,
+                "sftp-markdown-code",
+                TextWrapping::NoWrap,
+                None,
+            ))
+    });
     Border::new()
         .padding(Thickness::xy(10.0, 5.0))
         .border_brush(Color::rgb(120, 120, 120))
@@ -318,15 +334,10 @@ fn table(columns: usize, nodes: &[Node]) -> View {
         )
 }
 
-fn paragraph(nodes: &[Node], size: f64, bold: bool, id: &'static str) -> RichTextBlock {
+fn paragraph(nodes: &[Node], size: f64, bold: bool, id: &'static str) -> View {
     let mut inlines = Vec::new();
     append_inlines(nodes, bold, false, &mut inlines);
-    RichTextBlock::new()
-        .font_size(size)
-        .text_wrapping(TextWrapping::Wrap)
-        .is_text_selection_enabled(true)
-        .automation_id(id)
-        .paragraphs(RichText::single_paragraph(inlines))
+    bounded::rich(inlines, size, id)
 }
 
 fn append_inlines(nodes: &[Node], bold: bool, italic: bool, out: &mut Vec<RichTextInline>) {
@@ -440,6 +451,28 @@ fn web_link(target: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn large_ssh_advice_keeps_exactly_one_action_for_each_complete_code_block() {
+        let long = "z".repeat(256 * 1024);
+        let rows = "echo 雪\n".repeat(400);
+        let source = format!("**{long}**\nmore\n\n~~~bash\n{long}\n~~~\n\n~~~sh\n{rows}~~~");
+        let mut actions = Vec::new();
+        assert!(
+            Document::response(&source, &mut |code, lang| {
+                actions.push((lang.unwrap().to_owned(), code.to_owned()));
+                Some(View::empty())
+            })
+            .is_some()
+        );
+        assert_eq!(
+            actions,
+            [
+                ("bash".into(), long),
+                ("sh".into(), rows.trim_end().to_owned())
+            ]
+        );
+    }
 
     #[test]
     fn response_actions_receive_the_displayed_blocks_only() {

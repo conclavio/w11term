@@ -46,12 +46,12 @@ impl Position {
 }
 
 fn quoted(text: &str) -> View {
-    ScrollViewer::new().max_height(170.0).content(
-        TextBlock::new()
-            .text(w11term::diagnostic_text::approval_multiline_text(text))
-            .text_wrapping(TextWrapping::Wrap)
-            .is_text_selection_enabled(true),
-    )
+    ScrollViewer::new()
+        .max_height(170.0)
+        .content(selectable_text(
+            &w11term::diagnostic_text::approval_multiline_text(text),
+            "",
+        ))
 }
 
 pub(super) fn fields(
@@ -208,13 +208,9 @@ pub(super) fn fields(
     if !turn.question.is_empty() {
         fields.push(KeyedView::new(
             "question",
-            TextBlock::new()
-                .text(w11term::diagnostic_text::approval_multiline_text(
-                    &turn.question,
-                ))
-                .font_weight(FontWeight::SEMI_BOLD)
-                .text_wrapping(TextWrapping::Wrap)
-                .is_text_selection_enabled(true),
+            question_text(&w11term::diagnostic_text::approval_multiline_text(
+                &turn.question,
+            )),
         ));
     }
     let response = answer.get_or_init(|| read_only_answer(&turn.reply.text));

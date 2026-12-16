@@ -32,11 +32,6 @@ impl Location {
         let Some(mut fresh) = Reader::from_history(old.title.clone(), history) else {
             return "Could not read the refreshed chat.".into();
         };
-        // Default selection is for an initial open only. Never add material
-        // to a pending quote just because the server returned it.
-        for message in &mut fresh.messages {
-            message.quote = Quote::Omit;
-        }
         if !old.active_path() || !version.extends(&self.version) {
             self.replacement = Some(Box::new((fresh, version)));
             return "The active branch changed. Loading it clears the current selection and search.".into();

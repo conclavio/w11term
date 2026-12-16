@@ -65,13 +65,7 @@ impl Reader {
                 }))
             })
         };
-        let view = markdown.unwrap_or_else(|| {
-            TextBlock::new()
-                .text(&item.text)
-                .is_text_selection_enabled(true)
-                .text_wrapping(TextWrapping::Wrap)
-                .into()
-        });
+        let view = markdown.unwrap_or_else(|| selectable_text(&item.text, ""));
         *cached = Some(Rendered {
             ticket: self.ticket.clone(),
             idle,
@@ -140,6 +134,7 @@ impl PageState {
             };
             if !Arc::ptr_eq(&ticket, &prompt.ticket)
                 || prompt.sequence != self.sequence
+                || !prompt.block.fits(self.input_limit)
                 || !reader.displays(&prompt.block)
                 || (attach && (target.is_none() || target != prompt.target))
             {
@@ -160,7 +155,7 @@ impl PageState {
                     Err(_) => "Could not copy code to the clipboard.".into(),
                 });
             }
-            Edit::Quote(block) if block.fits() && reader.displays(&block) => {
+            Edit::Quote(block) if block.fits(self.input_limit) && reader.displays(&block) => {
                 self.review = None;
                 reader.code = Some(Prompt {
                     ticket: Arc::new(()),
@@ -175,13 +170,19 @@ impl PageState {
 }
 
 impl Block {
-    fn fits(&self) -> bool {
-        self.snippet.len() <= openrouter::MAX_INPUT
+    fn fits(&self, limit: InputLimit) -> bool {
+        self.snippet.len() <= limit.bytes()
     }
 
-    pub(super) fn buttons(self, id: TabId, idle: bool, ctx: &ViewContext<TerminalApp>) -> View {
+    pub(super) fn buttons(
+        self,
+        id: TabId,
+        idle: bool,
+        limit: InputLimit,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> View {
         let copy = self.clone();
-        let fits = self.fits();
+        let fits = self.fits(limit);
         StackPanel::new()
             .orientation(Orientation::Horizontal)
             .spacing(6.0)
@@ -200,9 +201,9 @@ impl Block {
                         ctx.callback(move |_| event(id, Action::Code(Edit::Quote(self.clone())))),
                     )
                     .content(if fits {
-                        "Quote this block"
+                        "Quote this block".to_owned()
                     } else {
-                        "Over 256 KiB"
+                        format!("Over {}", limit.label())
                     }),
             ))
     }
@@ -242,10 +243,7 @@ impl Prompt {
                             button("Draft with this block", Edit::Draft),
                             button("Cancel", Edit::Cancel),
                         )),
-                    TextBlock::new()
-                        .text(self.block.snippet.as_ref())
-                        .is_text_selection_enabled(true)
-                        .text_wrapping(TextWrapping::Wrap),
+                    selectable_text(&self.block.snippet, ""),
                 )),
         )
     }
@@ -334,13 +332,13 @@ mod tests {
         let mut chat = reader();
         chat.messages[0].quote = Quote::Excerpt("keep this".into());
         chat.find_message(find::Edit::Text("After".into()));
-        let old = chat.quoted().unwrap();
+        let old = chat.quoted(InputLimit::default()).unwrap();
         let first = blocks(&chat, 1).remove(0);
         let mut page = page(chat);
         page.code_action(Edit::Quote(first.clone()));
         let ticket = prompt(&page);
         page.code_action(Edit::Cancel(ticket.clone()));
-        assert_eq!(current(&page).quoted().unwrap(), old);
+        assert_eq!(current(&page).quoted(page.input_limit).unwrap(), old);
         assert_eq!(current(&page).visible(), 1..2);
         page.code_action(Edit::Quote(first));
         assert!(current(&page).code.is_none());
@@ -406,6 +404,35 @@ mod tests {
         assert_eq!(page.question, "Compare these");
         assert_eq!(page.turns.len(), 1);
         assert!(page.web.is_none() && page.review.is_none() && page.pending.is_none());
+    }
+
+    #[test]
+    fn code_quote_rechecks_the_current_limit_and_carries_it_into_the_draft() {
+        let mut chat = reader();
+        let code = "α".repeat(openrouter::MAX_INPUT / 2 + 1);
+        chat.messages[1].text = format!("    {code}");
+        let old = blocks(&chat, 1).remove(0);
+        let mut page = page(chat);
+        page.input_limit = InputLimit::CHOICES[0];
+        page.code_action(Edit::Quote(old.clone()));
+        assert!(current(&page).code.is_none());
+
+        let large = InputLimit::CHOICES[3];
+        page.input_limit = large;
+        page.web.as_mut().unwrap().changed_limit();
+        page.code_action(Edit::Quote(old));
+        assert!(current(&page).code.is_none());
+        let fresh = blocks(current(&page), 1).remove(0);
+        page.code_action(Edit::Quote(fresh));
+        let ticket = prompt(&page);
+        page.input_limit = InputLimit::default();
+        page.code_action(Edit::Draft(ticket.clone()));
+        assert!(current(&page).code.is_some());
+        page.input_limit = large;
+        page.code_action(Edit::Draft(ticket));
+        assert_eq!(page.evidence, code);
+        assert_eq!(page.input_limit, large);
+        assert!(page.pending.is_none() && page.review.is_none());
     }
 
     #[test]

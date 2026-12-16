@@ -56,6 +56,7 @@ impl Reader {
         id: TabId,
         count: usize,
         bytes: usize,
+        limit: InputLimit,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         let (edit, name, caption, glyph, hidden) = if let Some(page) = self.review_page {
@@ -79,14 +80,14 @@ impl Reader {
                 count - visible,
             )
         };
-        let mut info = format!("{bytes} of {} bytes", openrouter::MAX_INPUT);
+        let mut info = format!("{bytes} of {} bytes", limit.bytes());
         if hidden > 0 {
             let _ = write!(info, " · {hidden} selected outside this view");
         }
         info.push_str(if count == 0 {
             " · Check at least one message."
-        } else if bytes > openrouter::MAX_INPUT {
-            " · Remove messages to fit the 256 KiB limit."
+        } else if bytes > limit.bytes() {
+            " · Remove messages, quote an excerpt or raise the input limit."
         } else if self.review_page.is_none() {
             " · Up to two recent messages are checked initially."
         } else {
@@ -228,14 +229,12 @@ impl Reader {
                                         true,
                                     )),
                                 )),
-                            ScrollViewer::new().max_height(180.0).content(
-                                TextBlock::new()
-                                    .is_text_selection_enabled(true)
-                                    .text(w11term::diagnostic_text::approval_multiline_text(
-                                        item.body(),
-                                    ))
-                                    .text_wrapping(TextWrapping::Wrap),
-                            ),
+                            ScrollViewer::new()
+                                .max_height(180.0)
+                                .content(selectable_text(
+                                    &w11term::diagnostic_text::approval_multiline_text(item.body()),
+                                    "",
+                                )),
                         )),
                     ),
             ));
@@ -286,7 +285,7 @@ mod tests {
         assert_eq!(reader.review_page, Some(0));
         assert_eq!(reader.selection().0, 12);
         edit(&mut reader, Edit::Clear);
-        assert!(reader.review_page.is_none() && reader.quoted().is_none());
+        assert!(reader.review_page.is_none() && reader.quoted(InputLimit::default()).is_none());
         assert_eq!(reader.visible(), 3..4);
     }
 }

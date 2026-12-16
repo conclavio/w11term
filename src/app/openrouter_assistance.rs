@@ -1,4 +1,5 @@
 use super::*;
+use file_drawer::markdown::{selectable_heading as question_text, selectable_text};
 use std::{
     fmt::Write as _,
     sync::atomic::{AtomicBool, Ordering},
@@ -426,12 +427,12 @@ impl Turn {
                 SlotView::new(ExpanderSlot::Header, TextBlock::new().text(output.label())),
                 SlotView::new(
                     ExpanderSlot::Content,
-                    ScrollViewer::new().max_height(200.0).content(
-                        TextBlock::new()
-                            .text(w11term::diagnostic_text::approval_multiline_text(output))
-                            .text_wrapping(TextWrapping::Wrap)
-                            .is_text_selection_enabled(true),
-                    ),
+                    ScrollViewer::new()
+                        .max_height(200.0)
+                        .content(selectable_text(
+                            &w11term::diagnostic_text::approval_multiline_text(output),
+                            "",
+                        )),
                 ),
             ])
     }
@@ -502,13 +503,7 @@ impl Turn {
                         )
                     },
                 )
-                .unwrap_or_else(|| {
-                    TextBlock::new()
-                        .text(&self.reply.text)
-                        .is_text_selection_enabled(true)
-                        .text_wrapping(TextWrapping::Wrap)
-                        .into()
-                });
+                .unwrap_or_else(|| selectable_text(&self.reply.text, ""));
                 Formatted {
                     view,
                     snippets,
@@ -1355,6 +1350,9 @@ impl TerminalApp {
         {
             page.input_limit = *limit;
             page.scratchpad.changed_limit();
+            if let Some(web) = &mut page.web {
+                web.changed_limit();
+            }
             page.review = None;
             page.status = None;
             return;
@@ -2107,7 +2105,9 @@ impl PageState {
     fn start_quoted_analysis(&mut self, text: String) {
         self.web = None;
         self.library = library::Panel::Closed;
+        let limit = self.input_limit;
         self.switch_away();
+        self.input_limit = limit;
         self.set_settings_visible(!self.can_submit() || self.selected_model().is_empty());
         self.pane = None;
         self.source_tab = None;
@@ -3010,14 +3010,14 @@ impl PageState {
                         ),
                         SlotView::new(
                             ExpanderSlot::Content,
-                            ScrollViewer::new().max_height(200.0).content(
-                                TextBlock::new()
-                                    .text(w11term::diagnostic_text::approval_multiline_text(
+                            ScrollViewer::new()
+                                .max_height(200.0)
+                                .content(selectable_text(
+                                    &w11term::diagnostic_text::approval_multiline_text(
                                         &self.evidence.replace('\r', "\n"),
-                                    ))
-                                    .is_text_selection_enabled(true)
-                                    .text_wrapping(TextWrapping::Wrap),
-                            ),
+                                    ),
+                                    "",
+                                )),
                         ),
                     ]),
             ));
@@ -3032,14 +3032,11 @@ impl PageState {
                             KeyedView::new(
                                 i,
                                 StackPanel::new().spacing(6.0).children((
-                                    TextBlock::new()
-                                        .text(if turn.question.is_empty() {
-                                            task.purpose()
-                                        } else {
-                                            &turn.question
-                                        })
-                                        .font_weight(FontWeight::SEMI_BOLD)
-                                        .text_wrapping(TextWrapping::Wrap),
+                                    question_text(if turn.question.is_empty() {
+                                        task.purpose()
+                                    } else {
+                                        &turn.question
+                                    }),
                                     turn.attachment_view(self.expander(
                                         id,
                                         Section::Attachment(i),
@@ -3078,7 +3075,10 @@ impl PageState {
                 ));
             }
             if !question.is_empty() {
-                fields.push(line("asked", display_safe(question)));
+                fields.push(KeyedView::new(
+                    "asked",
+                    selectable_text(&display_safe(question), ""),
+                ));
             }
             if turn.attachment.is_some() {
                 fields.push(KeyedView::new(
@@ -3340,11 +3340,7 @@ impl PageState {
                 KeyedView::new(
                     "reviewed-input",
                     ScrollViewer::new().max_height(170.0).content(
-                        TextBlock::new()
-                            .automation_id("openrouter-reviewed-input")
-                            .text(review.preview())
-                            .text_wrapping(TextWrapping::Wrap)
-                            .is_text_selection_enabled(true),
+                        selectable_text(review.preview(), "openrouter-reviewed-input"),
                     ),
                 ),
             ]);
@@ -3360,12 +3356,9 @@ impl PageState {
                 ));
                 fields.push(KeyedView::new(
                     "context",
-                    ScrollViewer::new().max_height(200.0).content(
-                        TextBlock::new()
-                            .text(context)
-                            .text_wrapping(TextWrapping::Wrap)
-                            .is_text_selection_enabled(true),
-                    ),
+                    ScrollViewer::new()
+                        .max_height(200.0)
+                        .content(selectable_text(&context, "")),
                 ));
             }
             fields.extend(self.addresses.view(id, ctx, review, idle));
@@ -3730,13 +3723,8 @@ fn run(
 // Read-only answers never expose clipboard or SSH actions from a live turn.
 fn read_only_answer(answer: &str) -> View {
     let text = display_safe(answer);
-    file_drawer::markdown::Document::response(&text, &mut |_, _| None).unwrap_or_else(|| {
-        TextBlock::new()
-            .text(text)
-            .is_text_selection_enabled(true)
-            .text_wrapping(TextWrapping::Wrap)
-            .into()
-    })
+    file_drawer::markdown::Document::response(&text, &mut |_, _| None)
+        .unwrap_or_else(|| selectable_text(&text, ""))
 }
 
 fn line(key: &str, text: impl Into<String>) -> KeyedView {
