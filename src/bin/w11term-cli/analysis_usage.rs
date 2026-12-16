@@ -29,7 +29,9 @@ through month end, rounded down to nanodollars (null for a positive amount below
 Older undated replies count only in since-reset.
 Reported charges and OpenAI estimates are separate. No GUI or network required.
 average_charged_usd and average_estimated_usd each use only replies with that price.
-Free replies count. A missing average or a positive one that rounds to zero is null.";
+Free replies count. average_tokens, average_input_tokens and average_output_tokens
+are per reply, rounded to hundredths, and require complete counts for that metric.
+A missing average or a positive one that rounds to zero is null.";
 
 fn dollars(n: u128) -> String {
     format!("{}.{:09}", n / 1_000_000_000, n % 1_000_000_000)
@@ -84,6 +86,9 @@ struct Summary {
     estimated_usd: Option<String>,
     average_charged_usd: Option<String>,
     average_estimated_usd: Option<String>,
+    average_tokens: Option<String>,
+    average_input_tokens: Option<String>,
+    average_output_tokens: Option<String>,
 }
 
 impl From<Totals> for Summary {
@@ -99,6 +104,9 @@ impl From<Totals> for Summary {
                 .then(|| dollars(totals.estimated_usd_nanos.into())),
             average_charged_usd: totals.average_charge_nanos().map(|n| dollars(n.into())),
             average_estimated_usd: totals.average_estimate_nanos().map(|n| dollars(n.into())),
+            average_tokens: totals.average_tokens().map(|n| n.to_string()),
+            average_input_tokens: totals.average_input_tokens().map(|n| n.to_string()),
+            average_output_tokens: totals.average_output_tokens().map(|n| n.to_string()),
         }
     }
 }
@@ -355,6 +363,37 @@ mod tests {
         assert_eq!(row.estimated_usd.as_deref(), Some("9007199.254740993"));
         assert_eq!(row.unpriced_replies, 1);
         assert_eq!(row.unmetered_replies, 2);
+    }
+
+    #[test]
+    fn token_averages_are_decimal_strings_and_unknown_splits_remain_null() {
+        let mut t = Totals {
+            replies: 2,
+            token_replies: 2,
+            total_tokens: 3,
+            prompt_tokens: 3,
+            ..Default::default()
+        };
+        let legacy = serde_json::to_value(Summary::from(t)).unwrap();
+        assert_eq!(legacy["average_tokens"], "1.50");
+        assert_eq!(
+            legacy.get("average_input_tokens"),
+            Some(&serde_json::Value::Null)
+        );
+        assert_eq!(
+            legacy.get("average_output_tokens"),
+            Some(&serde_json::Value::Null)
+        );
+        t.split_replies = 2;
+        let full = serde_json::to_value(Summary::from(t)).unwrap();
+        assert_eq!(full["average_input_tokens"], "1.50");
+        assert_eq!(full["average_output_tokens"], "0.00");
+        t.replies += 1;
+        let partial = serde_json::to_value(Summary::from(t)).unwrap();
+        assert_eq!(
+            partial.get("average_tokens"),
+            Some(&serde_json::Value::Null)
+        );
     }
 
     #[test]

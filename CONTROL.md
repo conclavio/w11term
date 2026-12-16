@@ -5207,6 +5207,21 @@ Version 1 includes `totals` and a `providers` row for each of `OpenRouter`, `Ope
 
 Each summary also includes `average_charged_usd` for OpenRouter and `average_estimated_usd` for OpenAI. Divide the respective total by `priced_replies` or `estimated_replies` to reproduce the mean. Amounts round once to nine decimal places, with ties rounded up. A mean is `null` when there are no applicable replies or when a positive mean would round to zero.
 
+`average_tokens`, `average_input_tokens` and `average_output_tokens` are decimal strings in tokens per reply. Each uses the aggregate count divided by all replies in that summary, rounded to two places with ties up. The value is `null` for an empty summary, incomplete counts or a positive mean that would round to zero. Input and output require a consistent breakdown for every reply. Older records may still support `average_tokens`. The comparison in Model settings subtracts the displayed averages when both periods have data.
+
+```powershell
+$usage = (w11term-cli analysis-usage --period last-7-days --provider openrouter --compare | ConvertFrom-Json).result
+$usage.previous, $usage | ForEach-Object {
+    [pscustomobject]@{
+        From = $_.from
+        Through = $_.through
+        Replies = $_.totals.replies
+        InputPerReply = $_.totals.average_input_tokens
+        OutputPerReply = $_.totals.average_output_tokens
+    }
+} | Format-Table
+```
+
 #### Ask a follow-up
 
 Use **Ask a follow-up** and **Review follow-up** to continue. The live context count includes the original input, up to 12 prior replies with their questions and attachments, and your current draft, including attachment labels. The editor explains what to shorten when you reach a limit. **Edit evidence and start over** creates a new draft from the same evidence.

@@ -3,11 +3,13 @@
 pub mod budget;
 mod calendar;
 mod change;
+mod means;
 use super::{Usage, protected::Store};
 use anyhow::{Context, Result, ensure};
 pub use calendar::{Period, Report, parse_local_date};
 pub use change::{AmountChange, SpendChange};
 use chrono::{Local, NaiveDate};
+pub use means::TokenMean;
 use serde::{Deserialize, Serialize};
 use std::{
     fs::TryLockError,

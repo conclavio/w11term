@@ -52,6 +52,8 @@ The provider summary shows an average for two or more priced replies. For exampl
 
 Expand **Compare with previous…** to see how the number of replies and average cost per reply affected spending. Suppose one reply cost $0.40 last week and two replies cost $0.50 this week. At the old average, the extra reply would have added $0.40. This week’s lower average offset $0.30, leaving a $0.10 increase. The breakdown alone cannot tell you whether the model, its rates or the amount of text changed.
 
+To see whether requests grew, select a provider and compare **Input per reply** with **Output per reply**. For example, if input rose from 100 tokens across one reply to 160 across two, the average fell from 100 to 80. Each period uses its own totals and reply count. The comparison skips these rows when both periods have at most one reply. A dash means a count is unavailable. Older records can have a total without a reliable input and output split.
+
 The comparison keeps OpenRouter charges and OpenAI estimates separate. Each provider needs at least one reply and complete prices in both periods. The app omits the explanation when both effects are zero.
 
 **Model settings → Usage on this device** and [`w11term-cli analysis-usage --period`](../CONTROL.md#set-the-analysis-limit-and-check-costs) use the same daily totals. w11term assigns the local Windows date at completion, so a request that crosses midnight counts on the following day. Traveling or changing the Windows time zone leaves the dates of earlier replies intact. A provider’s billing period can use a different time zone.

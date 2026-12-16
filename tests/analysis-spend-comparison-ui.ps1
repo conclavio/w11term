@@ -26,6 +26,16 @@ $filtered = (& $Cli analysis-usage --period last-7-days --provider openrouter --
 if ($LASTEXITCODE -or $filtered.spend_changes.Count -ne 1 -or $filtered.spend_changes[0].provider -cne 'OpenRouter') {
     throw 'Comparison ignored the provider filter'
 }
+if ($null -ne $report.totals.average_tokens -or
+    $report.previous.totals.average_tokens -cne '76.67' -or
+    $filtered.previous.totals.average_input_tokens -cne '100.00' -or
+    $filtered.totals.average_tokens -cne '100.00' -or
+    $filtered.totals.average_input_tokens -cne '80.00' -or
+    $filtered.totals.average_output_tokens -cne '20.00' -or
+    $filtered.providers[0].average_input_tokens -cne '80.00' -or
+    @($filtered.daily | Where-Object average_tokens -CEQ '100.00').Count -ne 1) {
+    throw 'Per-reply counts must use complete periods and the selected provider'
+}
 
 $app = Start-Process -FilePath $Gui -ArgumentList $launch -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
@@ -47,7 +57,10 @@ try {
     Set-NativeExpansion 'Compare with previous 7 days' $true
     $null = Wait-Until 'the selected provider has the same explanation' {
         $labels = Get-NativeTextLabels
-        ($labels -like $charge) -and !($labels -like $estimate) -and !($labels -contains 'Unpriced replies')
+        ($labels -like $charge) -and !($labels -like $estimate) -and !($labels -contains 'Unpriced replies') -and
+            ($labels -contains 'Tokens per reply') -and ($labels -contains 'Input per reply') -and
+            ($labels -contains 'Output per reply') -and ($labels -contains '80.00') -and
+            ($labels -contains ($less + '20.00'))
     }
     if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($ledger)) -cne $before) {
         throw 'Comparing spend changed the ledger'

@@ -27,14 +27,18 @@ impl Reading {
     }
 }
 
+fn change_sign<T: Ord>(a: T, b: T) -> &'static str {
+    match b.cmp(&a) {
+        std::cmp::Ordering::Greater => "+",
+        std::cmp::Ordering::Less => "−",
+        std::cmp::Ordering::Equal => "",
+    }
+}
+
 fn cells(label: &str, [before, after]: [Reading; 2], format: fn(u64) -> String) -> [String; 4] {
     let change = match (before, after) {
         (Reading::Complete(a), Reading::Complete(b)) => {
-            let sign = match b.cmp(&a) {
-                std::cmp::Ordering::Greater => "+",
-                std::cmp::Ordering::Less => "−",
-                std::cmp::Ordering::Equal => "",
-            };
+            let sign = change_sign(a, b);
             format!("{sign}{}", format(b.abs_diff(a)))
         }
         _ => "—".into(),
@@ -69,6 +73,30 @@ fn token_rows(totals: [Totals; 2]) -> Vec<[String; 4]> {
     if totals.iter().any(|t| t.has_token_breakdown()) {
         rows.push(cells("Input tokens", parts.map(|p| p[0]), count));
         rows.push(cells("Output tokens", parts.map(|p| p[1]), count));
+    }
+    if totals.iter().any(|t| t.replies > 1) {
+        for (label, [previous, current]) in [
+            ("Tokens per reply", totals.map(Totals::average_tokens)),
+            ("Input per reply", totals.map(Totals::average_input_tokens)),
+            (
+                "Output per reply",
+                totals.map(Totals::average_output_tokens),
+            ),
+        ] {
+            if previous.is_none() && current.is_none() {
+                continue;
+            }
+            let show =
+                |m: Option<ledger::TokenMean>| m.map_or_else(|| "—".into(), |n| n.to_string());
+            let change = match (previous, current) {
+                (Some(a), Some(b)) => {
+                    let sign = change_sign(a, b);
+                    format!("{sign}{}", b.abs_diff(a))
+                }
+                _ => "—".into(),
+            };
+            rows.push([label.into(), show(previous), show(current), change]);
+        }
     }
     rows
 }
@@ -208,7 +236,7 @@ fn table(previous: &ledger::Report, selected: &ledger::Report) -> View {
         details(Provider::OpenAI),
         StackPanel::new().spacing(1.0).keyed_children(fields),
         TextBlock::new().font_size(12.0)
-            .text("Change is selected minus previous. A dash means a value is unavailable. Averages include free replies and exclude unknown prices. Partial values omit missing data. Periods including today are still in progress.")
+            .text("Change is selected minus previous. A dash means a value is unavailable. Price averages include free replies and exclude unknown prices. Tokens per reply require complete counts. Partial values omit missing data. Today is still in progress.")
             .text_wrapping(TextWrapping::Wrap),
     ))
 }
@@ -337,6 +365,43 @@ mod tests {
         assert_eq!(rows[1], ["Input tokens", "—", "120", "—"]);
         assert_eq!(rows[2], ["Output tokens", "—", "0", "—"]);
         assert_eq!(token_rows([old, Totals::default()]).len(), 1);
+    }
+
+    #[test]
+    fn token_averages_can_fall_as_totals_rise_and_require_complete_periods() {
+        let a = Totals {
+            replies: 1,
+            token_replies: 1,
+            split_replies: 1,
+            total_tokens: 120,
+            prompt_tokens: 100,
+            completion_tokens: 20,
+            ..Default::default()
+        };
+        let b = Totals {
+            replies: 2,
+            token_replies: 2,
+            split_replies: 2,
+            total_tokens: 201,
+            prompt_tokens: 160,
+            completion_tokens: 41,
+            ..Default::default()
+        };
+        assert_eq!(token_rows([a, a]).len(), 3);
+        let rows = token_rows([a, b]);
+        assert_eq!(rows[3], ["Tokens per reply", "120.00", "100.50", "−19.50"]);
+        assert_eq!(rows[4], ["Input per reply", "100.00", "80.00", "−20.00"]);
+        assert_eq!(rows[5], ["Output per reply", "20.00", "20.50", "+0.50"]);
+        let old = Totals {
+            split_replies: 0,
+            ..a
+        };
+        let rows = token_rows([old, b]);
+        assert_eq!(rows[4], ["Input per reply", "—", "80.00", "—"]);
+        let partial = Totals { replies: 3, ..b };
+        let rows = token_rows([a, partial]);
+        assert_eq!(rows[3], ["Tokens per reply", "120.00", "—", "—"]);
+        assert_eq!(token_rows([partial, partial]).len(), 1);
     }
 
     #[test]
