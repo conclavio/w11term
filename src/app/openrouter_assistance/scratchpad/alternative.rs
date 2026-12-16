@@ -1,6 +1,6 @@
-//! Offer a local alternative only for a simple command that was unavailable
-//! in this SSH report. Output, prompts and report command strings are never
-//! used as shell code. Substitution changes the review and never dispatches it.
+//! Group local probes from a live triage report and offer alternatives for
+//! missing utilities. Output, prompts and report command strings are never
+//! used as shell code. Adding a check only changes the local review.
 use super::*;
 use std::sync::Weak;
 use w11term::ssh::TriageSampleStatus;
@@ -18,6 +18,20 @@ struct Alternative {
     name: &'static str,
     detail: &'static str,
     command: &'static str,
+}
+
+enum Related {
+    Recheck(&'static str),
+    Substitute(Alternative),
+}
+
+impl Related {
+    fn label(&self) -> String {
+        match self {
+            Self::Recheck(command) => format!("Recheck {command}"),
+            Self::Substitute(option) => format!("{} · {}", option.check, option.name),
+        }
+    }
 }
 
 fn alternative(command: &str) -> Option<Alternative> {
@@ -135,8 +149,15 @@ impl Draft {
         missing_tool(self.live_report(page)?.as_ref(), self.commands.get(index)?)
     }
 
-    fn other_missing(&self, page: &PageState) -> Vec<(usize, Alternative)> {
-        if self.previous.iter().all(Option::is_none)
+    fn other_checks(&self, page: &PageState) -> Vec<(usize, Related)> {
+        // A canonical probe can also be waiting behind Undo. Keep the
+        // simple Add check button for ordinary hand-written reviews.
+        let rechecking = self
+            .commands
+            .iter()
+            .chain(self.previous.iter().flatten())
+            .any(|command| TriageReport::recheck_label(command).is_some());
+        if (!rechecking && self.previous.iter().all(Option::is_none))
             || self.commands.len() >= page.scratchpad.capacity()
             || self
                 .commands
@@ -155,16 +176,19 @@ impl Draft {
             .iter()
             .enumerate()
             .filter_map(|(index, sample)| {
-                if sample.status != TriageSampleStatus::Missing {
-                    return None;
-                }
                 let original = report.recheck_command(index)?;
-                let option = alternative(&original)?;
-                if self
-                    .commands
-                    .iter()
-                    .any(|cmd| cmd.as_ref() == option.command || cmd.as_ref() == original)
-                    || !seen.insert(option.command)
+                let probe = TriageReport::recheck_label(&original)?;
+                let (command, option) = if sample.status == TriageSampleStatus::Missing {
+                    let replacement = alternative(probe)?;
+                    (replacement.command, Related::Substitute(replacement))
+                } else if rechecking {
+                    (probe, Related::Recheck(probe))
+                } else {
+                    return None;
+                };
+                if self.commands.iter().any(|cmd| {
+                    cmd.trim() == command || cmd.trim() == original || cmd.trim() == probe
+                }) || !seen.insert(command)
                 {
                     return None;
                 }
@@ -181,7 +205,7 @@ impl Draft {
     ) -> View {
         const CUSTOM: &str = "Custom command";
         let ticket = self.ticket.clone();
-        let options = self.other_missing(page);
+        let options = self.other_checks(page);
         if options.is_empty() {
             return Button::new()
                 .is_enabled(self.commands.iter().all(|s| !s.trim().is_empty()))
@@ -201,7 +225,7 @@ impl Draft {
         }) {
             let labels = options
                 .into_iter()
-                .map(|(index, option)| (index, format!("{} · {}", option.check, option.name)))
+                .map(|(index, option)| (index, option.label()))
                 .collect::<Vec<_>>();
             let mut items = labels
                 .iter()
@@ -314,10 +338,10 @@ impl PageState {
         if !Arc::ptr_eq(&draft.ticket, &ticket) || !report.ptr_eq(&self.report) {
             return;
         }
-        // Only a live canonical probe can supply the original for Undo.
+        // Recheck the menu against the current edits, report and capacity.
         // The callback carries an index, never a shell command.
         let Some((_, option)) = draft
-            .other_missing(self)
+            .other_checks(self)
             .into_iter()
             .find(|(i, _)| *i == index)
         else {
@@ -327,8 +351,13 @@ impl PageState {
             return;
         };
         let draft = self.scratchpad.draft.as_mut().unwrap();
-        draft.previous[draft.commands.len()] = Some(original.into());
-        draft.commands.push(option.command.into());
+        match option {
+            Related::Recheck(_) => draft.commands.push(original.into()),
+            Related::Substitute(option) => {
+                draft.previous[draft.commands.len()] = Some(original.into());
+                draft.commands.push(option.command.into());
+            }
+        }
         draft.ticket = Arc::new(());
     }
 
@@ -468,27 +497,13 @@ mod tests {
         }
     }
 
-    #[test]
-    fn grouped_replacements_require_the_current_report_and_retire_the_old_run() {
-        let mut report = performance::tests::report();
-        let data = Arc::get_mut(&mut report).unwrap();
-        for (index, probe) in [
-            (3, "mpstat -P ALL 1 5"),
-            (4, "pidstat 1 5"),
-            (5, "iostat -xz -y 1 5"),
-            (6, "free -m; ignored"),
-            (7, "sar -n DEV 1 5"),
-            (9, "top -b -n 1 -w 120"),
-        ] {
-            data.target.probes[index].command = probe.into();
-            data.collection.samples[index].status = TriageSampleStatus::Missing;
-        }
+    fn live_draft(report: &Arc<TriageReport>, index: usize) -> (PageState, Draft) {
         let mut page = PageState::default();
         page.task = Some(Task::Triage);
-        page.report = Arc::downgrade(&report);
+        page.report = Arc::downgrade(report);
         let source = (41, report.target.connection_generation);
         page.scratchpad.triage = Some(source);
-        let original = Arc::<str>::from(report.recheck_command(3).unwrap());
+        let original = Arc::<str>::from(report.recheck_command(index).unwrap());
         let mut draft = Draft {
             saved: None,
             choices: None,
@@ -504,9 +519,100 @@ mod tests {
             },
         };
         draft.prefer_missing_alternative(&page);
+        (page, draft)
+    }
+
+    #[test]
+    fn grouped_rechecks_mix_live_probes_and_substitutes_without_reusing_stale_actions() {
+        let mut report = performance::tests::report();
+        let data = Arc::get_mut(&mut report).unwrap();
+        for (index, probe, status) in [
+            (2, "vmstat 1 5", TriageSampleStatus::Ok),
+            (3, "mpstat -P ALL 1 5", TriageSampleStatus::Missing),
+            (4, "pidstat 1 5", TriageSampleStatus::Ok),
+            (6, "free -m; ignored", TriageSampleStatus::Ok),
+            (9, "top -b -n 1 -w 120", TriageSampleStatus::OutputLimit),
+        ] {
+            data.target.probes[index].command = probe.into();
+            data.collection.samples[index].status = status;
+        }
+        let (mut page, draft) = live_draft(&report, 9);
+        let labels = draft
+            .other_checks(&page)
+            .into_iter()
+            .map(|(_, choice)| choice.label())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            labels,
+            [
+                "Recheck vmstat 1 5",
+                "mpstat · /proc/stat",
+                "Recheck pidstat 1 5"
+            ]
+        );
+        let ticket = draft.ticket.clone();
+        let source = draft.target.source;
+        let original = draft.commands.clone();
+        page.scratchpad.draft = Some(draft);
+        let add =
+            |ticket: &Arc<()>, i| Edit::AddAlternative(ticket.clone(), Arc::downgrade(&report), i);
+        page.scratchpad.triage = None;
+        page.edit_check_review(add(&ticket, 2));
+        page.scratchpad.triage = Some(source);
+        page.edit_check_review(Edit::AddAlternative(ticket.clone(), Weak::new(), 2));
+        page.edit_check_review(add(&ticket, 9));
+        page.edit_check_review(add(&ticket, 6));
+        assert_eq!(page.scratchpad.reviewed(&ticket, &original), Some(source));
+
+        // Editing a command retains the ticket. Recompute eligibility even
+        // when the click was queued by a flyout on the old canonical probe.
+        page.edit_check_review(Edit::Command(ticket.clone(), 0, "manual".into()));
+        page.edit_check_review(add(&ticket, 2));
+        assert_eq!(page.scratchpad.draft.as_ref().unwrap().commands.len(), 1);
+        page.edit_check_review(Edit::Command(ticket.clone(), 0, original[0].to_string()));
+        page.edit_check_review(add(&ticket, 2));
+        page.edit_check_review(add(&ticket, 4));
+        let draft = page.scratchpad.draft.as_ref().unwrap();
+        assert_eq!(draft.commands.len(), 2);
+        assert_eq!(
+            draft.commands[1].as_ref(),
+            report.recheck_command(2).unwrap()
+        );
+        assert!(draft.previous.iter().all(Option::is_none));
+        assert!(page.scratchpad.reviewed(&ticket, &original).is_none());
+        let next = draft.ticket.clone();
+        page.edit_check_review(add(&next, 2));
+        page.edit_check_review(add(&next, 3));
+        let draft = page.scratchpad.draft.as_ref().unwrap();
+        assert_eq!(draft.commands[2].as_ref(), intervals::CPU);
+        assert_eq!(
+            draft.previous[2].as_deref(),
+            report.recheck_command(3).as_deref()
+        );
+        assert!(draft.other_checks(&page).is_empty());
+        assert!(page.pending.is_none() && page.attachment.is_none());
+    }
+
+    #[test]
+    fn grouped_replacements_require_the_current_report_and_retire_the_old_run() {
+        let mut report = performance::tests::report();
+        let data = Arc::get_mut(&mut report).unwrap();
+        for (index, probe) in [
+            (3, "mpstat -P ALL 1 5"),
+            (4, "pidstat 1 5"),
+            (5, "iostat -xz -y 1 5"),
+            (6, "free -m; ignored"),
+            (7, "sar -n DEV 1 5"),
+            (9, "top -b -n 1 -w 120"),
+        ] {
+            data.target.probes[index].command = probe.into();
+            data.collection.samples[index].status = TriageSampleStatus::Missing;
+        }
+        let (mut page, mut draft) = live_draft(&report, 3);
+        let source = draft.target.source;
         let available = |draft: &Draft| {
             draft
-                .other_missing(&page)
+                .other_checks(&page)
                 .into_iter()
                 .map(|(i, _)| i)
                 .collect::<Vec<_>>()
@@ -537,7 +643,7 @@ mod tests {
         page.edit_check_review(add(&second, 7));
         let draft = page.scratchpad.draft.as_ref().unwrap();
         assert_eq!(draft.commands.len(), 3);
-        assert!(draft.other_missing(&page).is_empty());
+        assert!(draft.other_checks(&page).is_empty());
         let undo = Edit::Alternative(draft.ticket.clone(), 1, draft.commands[1].clone());
         page.edit_check_review(undo);
         let draft = page.scratchpad.draft.as_ref().unwrap();

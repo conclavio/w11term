@@ -61,7 +61,7 @@ function Test-SavedScratchpadCommand {
     $logs = 'Choose saved check Service logs'
     $query = 'Search saved checks'
     $first = Read-AnalysisField 'Scratchpad command'
-    Click 'Add check'
+    Invoke-NativeFlyoutAction 'Add check' 'Custom command' 'Recheck vmstat 1 5'
     Set-Field 'Scratchpad command 2' 'manual draft'
     Click $open
     $null = Wait-Until 'searching saved commands hides Run and leaves both drafts intact' {
@@ -352,6 +352,23 @@ function Test-TriageRecheck {
         (Read-AnalysisField 'Scratchpad command').EndsWith("-c 'top -b -n 1 -w 120'") -and
             (Find-Element 'Run on SSH' $button) -and !(Find-Element $selector)
     }
+    $top = Read-AnalysisField 'Scratchpad command'
+    $vmstat = $top.Replace("'top -b -n 1 -w 120'", "'vmstat 1 5'")
+    $pidstat = $top.Replace("'top -b -n 1 -w 120'", "'pidstat 1 5'")
+    Invoke-NativeFlyoutAction 'Add check' 'Recheck vmstat 1 5' 'Custom command'
+    Wait-ParallelReview @($top, $vmstat) $true
+    Invoke-NativeFlyoutAction 'Add check' 'Recheck pidstat 1 5' 'Custom command'
+    Wait-ParallelReview @($top, $vmstat, $pidstat) $true
+    if ((Find-Element 'Undo replacement' $button) -or (Find-Element 'Add check' $button)) {
+        throw 'A group of three original probes should have no replacements or fourth slot'
+    }
+    Click 'Remove check 3'
+    Wait-ParallelReview @($top, $vmstat) $true
+    Invoke-NativeFlyoutAction 'Add check' ('mpstat ' + [char]0xb7 + ' /proc/stat') 'Custom command'
+    Wait-ParallelReview @($top, $vmstat, $fallback) $true
+    Click 'Undo replacement'
+    Wait-ParallelReview @($top, $vmstat, $top.Replace("'top -b -n 1 -w 120'", "'mpstat -P ALL 1 5'")) $true
+    if ([IO.File]::ReadAllText($trace)) { throw 'Grouping editable triage checks ran a command' }
     Click 'Cancel'
     $null = Wait-Until 'cancelling preserves the question' {
         !(Find-Element 'Scratchpad command' $edit) -and (Find-Element 'Show source report' $button) -and
