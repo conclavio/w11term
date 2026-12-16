@@ -35,6 +35,7 @@ fn capture(page: &mut PageState, source: Source, text: &str) -> Arc<()> {
             stderr: String::new(),
             stdout_truncated: false,
             stderr_truncated: false,
+            partial: false,
             exit_status: Some(0),
         },
     });

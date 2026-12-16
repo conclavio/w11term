@@ -34,22 +34,44 @@ function Send-Reviewed([int]$Index) {
     Click $send
 }
 
-function Wait-CheckProgress([switch]$WithWarning) {
+function Wait-CheckProgress([switch]$WithWarning, [switch]$Partial) {
+    $out = if ($Partial) { 'mpstat-private' } else { 'vmstat-private' }
+    $err = if ($Partial) { 'partial-private' } else { 'warning-private' }
     $null = Wait-Until 'live check shows escaped output, byte counts and a running clock' {
         try {
             $labels = (Get-NativeTextLabels) -join ' '
-            if (!$labels.Contains('stdout 18 B') -or !$labels.Contains('vmstat-private\u{1b}[0m') -or
+            if (!$labels.Contains('stdout 18 B') -or !$labels.Contains($out + '\u{1b}[0m') -or
                 !$labels.Contains(' / 180 s') -or !(Find-Element 'Stop collecting' $button) -or
-                (Find-Element $include $button) -or (Find-Element $send $button)) { return $false }
+                (!$Partial -and (Find-Element $include $button)) -or (Find-Element $send $button)) { return $false }
             if ($WithWarning) {
-                return $labels.Contains('stderr 19 B') -and $labels.Contains('warning-private\u{202e}x') -and
+                return $labels.Contains('stderr 19 B') -and $labels.Contains($err + '\u{202e}x') -and
                     $labels -match '\b[1-9][0-9]* s / 180 s\b' -and !$labels.Contains([char]0x202e) -and
                     !$labels.Contains([char]0x1b)
             }
-            !$labels.Contains('warning-private')
+            !$labels.Contains($err)
         } catch {
             if (!(Test-RetiredNativeProvider $_)) { throw }
         }
+    }
+}
+
+function Start-Sample([switch]$Partial) {
+    $gate = if ($Partial) { 'partial-run' } else { 'sample-run' }
+    $command = if ($Partial) { 'mpstat 1 5' } else { 'vmstat 1 5' }
+    Open-RunReview 0 'uptime'
+    Set-Field 'Scratchpad command' $command
+    if (!$Partial -and [IO.File]::ReadAllText($trace)) { throw 'An unapproved command reached SSH' }
+    [IO.File]::WriteAllText((Join-Path $peer $gate), '')
+    Click 'Run on SSH'
+    Wait-CheckProgress -Partial:$Partial
+    [IO.File]::WriteAllText((Join-Path $peer "$gate-release-stderr"), '')
+    Wait-CheckProgress -Partial:$Partial -WithWarning
+}
+
+function Release-LateOutput([string]$Gate) {
+    [IO.File]::WriteAllText((Join-Path $peer "$Gate-release-late"), '')
+    $null = Wait-Until "the $Gate check attempted to finish after collection stopped" {
+        [IO.File]::Exists((Join-Path $peer "$Gate-late-attempted"))
     }
 }
 
@@ -71,24 +93,14 @@ try {
 
     Open-RunReview 0 'uptime'
     Click 'Cancel'
-    Open-RunReview 0 'uptime'
-    Set-Field 'Scratchpad command' 'vmstat 1 5'
-    if ([IO.File]::ReadAllText($trace)) { throw 'An unapproved command reached SSH' }
-    [IO.File]::WriteAllText((Join-Path $peer 'sample-run'), '')
-    Click 'Run on SSH'
-    Wait-CheckProgress
-    [IO.File]::WriteAllText((Join-Path $peer 'release-stderr'), '')
-    Wait-CheckProgress -WithWarning
+    Start-Sample
     Click 'Stop collecting'
     $null = Wait-Until 'stop releases the worker and discards provisional output' {
         (Find-Element 'Stopped collecting. The remote command may still be running.') -and
             !(Find-Element 'Stop collecting' $button) -and !(Find-Element 'Scratchpad') -and
             !(Find-Element 'View result' $button) -and !((Get-NativeTextLabels) -like '*-private*')
     }
-    [IO.File]::WriteAllText((Join-Path $peer 'release-late'), '')
-    $null = Wait-Until 'the old command attempted to finish after stop' {
-        [IO.File]::Exists((Join-Path $peer 'late-attempted'))
-    }
+    Release-LateOutput 'sample-run'
     Open-RunReview 0 'uptime'
     Set-Field 'Scratchpad command' 'uptime -p'
     if ([IO.File]::ReadAllText($trace).Trim() -cne 'vmstat 1 5') { throw 'Expected only the stopped check' }
@@ -150,6 +162,21 @@ try {
             if (!(Test-RetiredNativeProvider $_)) { throw }
         }
     }
+    Start-Sample -Partial
+    Click 'Keep partial'
+    $null = Wait-Until 'the third result is local and available for review' {
+        (Find-Element '3 results') -and (Find-Element 'View result' $button) -and
+            !(Find-Element 'Scratchpad results' $edit) -and !(Find-Element $send $button)
+    }
+    $null = Wait-CheckBox 'Include scratchpad result 3' Off
+    Release-LateOutput 'partial-run'
+    Click 'View result'
+    $null = Wait-Until 'the partial check kept both streams without a late success status' {
+        $text = Read-AnalysisField 'Scratchpad result 3'
+        $text.Contains('Partial output') -and $text.Contains('mpstat 1 5') -and
+            $text.Contains('mpstat-private') -and $text.Contains('partial-private') -and
+            !$text.Contains('late-private') -and !$text.Contains('exit 0')
+    }
     Set-Field 'Ask a follow-up' 'What do both results mean?'
     $null = Wait-Until 'the default attachment allowance is 256 KiB' {
         (Get-NativeTextLabels) -like '*bytes selected*256 KiB limit*'
@@ -164,7 +191,8 @@ try {
         $text.Contains('uptime -p') -and $text.Contains('uptime-result') -and $text.Contains('df -h') -and
             $text.Contains('disk-result') -and $text.Contains('disk-warning') -and $text.Contains('exit 7') -and
             !$text.Contains('not a command') -and !$text.Contains('-private') -and
-            !$text.Contains('vmstat 1 5') -and !(Find-Element $send $button)
+            !$text.Contains('vmstat 1 5') -and !$text.Contains('mpstat 1 5') -and
+            !$text.Contains('Partial output') -and !(Find-Element $send $button)
     }
     Click 'Review follow-up'
     Send-Reviewed 1

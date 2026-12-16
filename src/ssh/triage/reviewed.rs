@@ -7,7 +7,7 @@ use anyhow::{Context, Result, anyhow, bail, ensure};
 use russh::ChannelMsg;
 use std::{collections::VecDeque, future::poll_fn, pin::pin, task::Poll, time::Duration};
 use tokio::{
-    sync::watch,
+    sync::{oneshot, watch},
     time::{self, Instant},
 };
 
@@ -37,7 +37,9 @@ pub struct ReviewedCheck {
     pub stderr: String,
     pub stdout_truncated: bool,
     pub stderr_truncated: bool,
-    /// None if the channel ended or hit the hard limit before an exit status.
+    /// True only when an explicit Keep request ended collection early.
+    pub partial: bool,
+    /// Always None for a partial capture, even if the server sent a status before EOF.
     pub exit_status: Option<u32>,
 }
 
@@ -81,6 +83,21 @@ impl Target {
         cancelled: impl Fn() -> bool,
         progress: impl FnMut(ReviewedProgress),
     ) -> Result<ReviewedCheck> {
+        let (_, keep) = oneshot::channel();
+        self.run_reviewed_check_with_keep(command, limit, cancelled, progress, keep)
+    }
+
+    /// Sending on the one-shot ends collection and returns the captured prefixes.
+    /// Dropping its sender does nothing. Cancellation still discards the result.
+    /// Closing the SSH channel cannot guarantee the remote command has stopped.
+    pub fn run_reviewed_check_with_keep(
+        &self,
+        command: &str,
+        limit: usize,
+        cancelled: impl Fn() -> bool,
+        progress: impl FnMut(ReviewedProgress),
+        keep: oneshot::Receiver<()>,
+    ) -> Result<ReviewedCheck> {
         ReviewedCheck::validate(command)?;
         let capture = Capture::new(limit)?;
         let _busy = self.link.try_lock_diagnostic()?;
@@ -106,7 +123,7 @@ impl Target {
                         .await
                         .context("Closing stdin for the SSH check")?;
                     capture
-                        .collect(async || channel.wait().await, progress)
+                        .collect(async || channel.wait().await, progress, keep)
                         .await
                 })
                 .await
@@ -227,9 +244,33 @@ impl Capture {
 
     async fn collect(
         mut self,
+        next: impl AsyncFnMut() -> Option<ChannelMsg>,
+        progress: impl FnMut(ReviewedProgress),
+        keep: oneshot::Receiver<()>,
+    ) -> Result<ReviewedCheck> {
+        // The outer Guard checks lease, cancellation and deadline first. Keep
+        // can wake an idle read, but a dropped sender only disables its branch.
+        // The read borrows the sole capture so stopping it never copies output.
+        let partial = tokio::select! {
+            biased;
+            Ok(()) = keep => true,
+            result = self.read(next, progress) => {
+                result?;
+                false
+            }
+        };
+        ensure!(
+            !partial || self.received() != 0,
+            "No SSH output to keep. The remote command may still be running."
+        );
+        Ok(self.finish(partial))
+    }
+
+    async fn read(
+        &mut self,
         mut next: impl AsyncFnMut() -> Option<ChannelMsg>,
         mut progress: impl FnMut(ReviewedProgress),
-    ) -> Result<ReviewedCheck> {
+    ) -> Result<()> {
         let mut timer = time::interval_at(Instant::now() + PROGRESS_PERIOD, PROGRESS_PERIOD);
         timer.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
         let mut published = 0;
@@ -250,7 +291,7 @@ impl Capture {
             }
         }
         self.publish(&mut published, &mut progress);
-        Ok(self.finish())
+        Ok(())
     }
 
     fn received(&self) -> usize {
@@ -290,7 +331,7 @@ impl Capture {
         Ok((self.eof && self.exited) || self.received() > 4 * self.limit)
     }
 
-    fn finish(self) -> ReviewedCheck {
+    fn finish(self, partial: bool) -> ReviewedCheck {
         let (stdout, stdout_truncated) = self.stdout.finish(self.limit);
         let (stderr, stderr_truncated) = self.stderr.finish(self.limit);
         ReviewedCheck {
@@ -298,7 +339,8 @@ impl Capture {
             stderr,
             stdout_truncated,
             stderr_truncated,
-            exit_status: self.exit_status,
+            partial,
+            exit_status: if partial { None } else { self.exit_status },
         }
     }
 }
@@ -372,7 +414,7 @@ mod tests {
             };
             assert!(!capture.push(first).unwrap());
             assert!(capture.push(second).unwrap());
-            let result = capture.finish();
+            let result = capture.finish(false);
             assert_eq!(result.exit_status, Some(7));
             assert_eq!(result.stdout, "雪");
             assert_eq!(result.stderr, "error");
@@ -408,7 +450,7 @@ mod tests {
                     .push(ChannelMsg::ExitStatus { exit_status: 7 })
                     .unwrap()
             );
-            let result = capture.finish();
+            let result = capture.finish(false);
             assert_eq!(result.stdout.len(), limit);
             assert_eq!(result.stderr.len(), limit);
             assert!(result.stdout_truncated && !result.stderr_truncated);
@@ -436,7 +478,7 @@ mod tests {
                 .unwrap()
         );
         assert!(capture.push(stdout(2 * limit)).unwrap());
-        let result = capture.finish();
+        let result = capture.finish(false);
         assert_eq!(result.stdout.len(), limit);
         assert_eq!(
             result.stderr.len(),
@@ -446,7 +488,7 @@ mod tests {
         assert_eq!(result.exit_status, None);
         let mut closed = Capture::new(limit).unwrap();
         assert!(closed.push(ChannelMsg::Close).unwrap());
-        assert_eq!(closed.finish().exit_status, None);
+        assert_eq!(closed.finish(false).exit_status, None);
         assert!(
             Capture::new(limit)
                 .unwrap()
@@ -462,6 +504,7 @@ mod tests {
         let worker = Capture::new(MIN_STREAM_BYTES).unwrap().collect(
             async || incoming.recv().await,
             |sample| report.send(sample).unwrap(),
+            oneshot::channel().1,
         );
         let remote = async {
             tx.send(ChannelMsg::Data {
@@ -512,7 +555,11 @@ mod tests {
         let mut samples = Vec::new();
         let result = Capture::new(limit)
             .unwrap()
-            .collect(async || messages.next(), |sample| samples.push(sample))
+            .collect(
+                async || messages.next(),
+                |sample| samples.push(sample),
+                oneshot::channel().1,
+            )
             .await
             .unwrap();
         assert_eq!(samples.len(), 1);
@@ -524,6 +571,123 @@ mod tests {
         assert_eq!(sample.stderr_tail, "�".repeat(TAIL_BYTES / 3));
         assert_eq!(result.stdout, "x".repeat(limit));
         assert!(result.stdout_truncated && result.stderr_truncated);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn keep_wakes_a_quiet_read_and_returns_prefixes_without_an_early_exit_code() {
+        let limit = MIN_STREAM_BYTES;
+        let mut capture = Capture::new(limit).unwrap();
+        for message in [
+            ChannelMsg::Data {
+                data: vec![b'x'; limit].into(),
+            },
+            ChannelMsg::Data {
+                data: b"preview only".to_vec().into(),
+            },
+            ChannelMsg::ExtendedData {
+                ext: 1,
+                data: vec![0xe9, 0x9b].into(),
+            },
+            ChannelMsg::ExtendedData {
+                ext: 1,
+                data: vec![0xaa].into(),
+            },
+            ChannelMsg::ExitStatus { exit_status: 0 },
+        ] {
+            assert!(!capture.push(message).unwrap());
+        }
+        let (sender, keep) = oneshot::channel();
+        let mut samples = Vec::new();
+        let worker = capture.collect(async || pending().await, |s| samples.push(s), keep);
+        let request = async {
+            time::sleep(PROGRESS_PERIOD + Duration::from_millis(25)).await;
+            sender.send(()).unwrap();
+        };
+        let (result, ()) =
+            time::timeout(PROGRESS_PERIOD * 3, async { tokio::join!(worker, request) })
+                .await
+                .unwrap();
+        assert_eq!(samples.len(), 1);
+        assert!(samples[0].stdout_tail.ends_with("preview only"));
+        let check = result.unwrap();
+        assert!(check.partial);
+        assert_eq!(check.exit_status, None);
+        assert_eq!(check.stdout, "x".repeat(limit));
+        assert_eq!(check.stderr, "雪");
+        assert!(check.stdout_truncated && !check.stderr_truncated);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn keep_needs_bytes_and_only_an_explicit_signal_wins_over_ready_eof() {
+        let (sender, keep) = oneshot::channel();
+        sender.send(()).unwrap();
+        let empty = Capture::new(MIN_STREAM_BYTES)
+            .unwrap()
+            .collect(async || None, |_| {}, keep)
+            .await;
+        assert!(empty.unwrap_err().to_string().contains("No SSH output"));
+
+        for explicit in [false, true] {
+            let mut capture = Capture::new(MIN_STREAM_BYTES).unwrap();
+            capture
+                .push(ChannelMsg::ExtendedData {
+                    ext: 1,
+                    data: b"diagnostic".to_vec().into(),
+                })
+                .unwrap();
+            capture
+                .push(ChannelMsg::ExitStatus { exit_status: 0 })
+                .unwrap();
+            let (sender, keep) = oneshot::channel();
+            if explicit {
+                sender.send(()).unwrap();
+            } else {
+                drop(sender);
+            }
+            let check = capture
+                .collect(async || Some(ChannelMsg::Eof), |_| {}, keep)
+                .await
+                .unwrap();
+            assert_eq!(check.partial, explicit);
+            assert_eq!(check.exit_status, (!explicit).then_some(0));
+            assert_eq!(check.stderr, "diagnostic");
+            assert!(check.stdout.is_empty());
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cancellation_stale_lease_and_deadline_preempt_a_ready_keep() {
+        for (cancel, stale, expected) in [
+            (true, false, "Stopped"),
+            (false, true, "changed"),
+            (false, false, "deadline"),
+        ] {
+            let (tx, lease) = watch::channel(());
+            if stale {
+                tx.send_replace(());
+            }
+            let mut guard = Guard {
+                lease,
+                cancelled: &|| cancel,
+                deadline: if cancel || stale {
+                    Instant::now() + DEADLINE
+                } else {
+                    Instant::now()
+                },
+            };
+            let mut capture = Capture::new(MIN_STREAM_BYTES).unwrap();
+            capture
+                .push(ChannelMsg::Data {
+                    data: b"private".to_vec().into(),
+                })
+                .unwrap();
+            let (sender, keep) = oneshot::channel();
+            sender.send(()).unwrap();
+            let result = guard
+                .wait(capture.collect(async || None, |_| {}, keep))
+                .await;
+            assert!(result.unwrap_err().to_string().contains(expected));
+        }
     }
 
     #[tokio::test(start_paused = true)]
@@ -541,8 +705,11 @@ mod tests {
             })
             .unwrap();
         let mut samples = Vec::new();
-        let worker =
-            guard.wait(capture.collect(async || pending().await, |sample| samples.push(sample)));
+        let worker = guard.wait(capture.collect(
+            async || pending().await,
+            |sample| samples.push(sample),
+            oneshot::channel().1,
+        ));
         let (result, ()) = tokio::join!(worker, async {
             time::sleep(PROGRESS_PERIOD * 3).await;
             tx.send_replace(());

@@ -3729,6 +3729,7 @@ impl server::Handler for Peer {
         if self.root.join("scratchpad-exec").is_file() {
             let (approval, output, status) = match command {
                 b"vmstat 1 5" => ("sample-run", "vmstat-private\x1b[0m", 0),
+                b"mpstat 1 5" => ("partial-run", "mpstat-private\x1b[0m", 0),
                 b"uptime -p" => ("first-run", "uptime-result\n", 0),
                 b"df -h" => ("second-run", "disk-result\n", 7),
                 _ => {
@@ -3749,31 +3750,40 @@ impl server::Handler for Peer {
             )?;
             s.channel_success(c)?;
             s.data(c, output.as_bytes().to_vec())?;
-            if command == b"vmstat 1 5" {
+            if matches!(command, b"vmstat 1 5" | b"mpstat 1 5") {
                 // The client closes stdin immediately. Hold stdout open and
                 // let the UI witness each stage before the next one arrives.
                 self.keep_after_eof.insert(c);
                 let peer = s.handle();
                 let root = self.root.clone();
+                let warning = if command == b"mpstat 1 5" {
+                    "partial-private\u{202e}x"
+                } else {
+                    "warning-private\u{202e}x"
+                };
                 tokio::spawn(async move {
                     let mut poll = tokio::time::interval(Duration::from_millis(20));
+                    let gate = |step: &str| root.join(format!("{approval}-{step}"));
                     let stages = async {
-                        while !root.join("release-stderr").is_file() {
+                        while !gate("release-stderr").is_file() {
                             poll.tick().await;
                         }
-                        let warning = "warning-private\u{202e}x".as_bytes().to_vec();
-                        if peer.extended_data(c, 1, warning).await.is_err() {
+                        if peer
+                            .extended_data(c, 1, warning.as_bytes().to_vec())
+                            .await
+                            .is_err()
+                        {
                             return;
                         }
-                        while !root.join("release-late").is_file() {
+                        while !gate("release-late").is_file() {
                             poll.tick().await;
                         }
-                        // Stop may have already closed the channel. Either
-                        // way, these bytes can never join a subsequent run.
+                        // Neither a stopped nor a partially kept check can
+                        // accept more bytes or a late success status.
                         let _ = peer.data(c, b"late-private".to_vec()).await;
                         let _ = peer.exit_status_request(c, 0).await;
                         let _ = peer.close(c).await;
-                        let _ = fs::write(root.join("late-attempted"), []);
+                        let _ = fs::write(gate("late-attempted"), []);
                     };
                     let _ = tokio::time::timeout(Duration::from_secs(60), stages).await;
                 });

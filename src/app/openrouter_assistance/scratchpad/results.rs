@@ -24,11 +24,16 @@ impl Entry {
     fn label(text: &str, status: &str) -> String {
         let command = text
             .split(['\r', '\n'])
-            .next()
+            .find(|line| !line.is_empty() && *line != super::progress::PARTIAL)
             .and_then(|line| line.strip_prefix(COMMAND))
             .filter(|command| !command.trim().is_empty())
             .unwrap_or("Edited check");
-        format!("{} · {status}", approval_text_preview(command, 100))
+        let preview = approval_text_preview(command, 100);
+        if status == super::progress::PARTIAL {
+            format!("Partial · {preview}")
+        } else {
+            format!("{preview} · {status}")
+        }
     }
 }
 
@@ -87,11 +92,13 @@ impl Results {
                 "Scratchpad holds {MAX_CHECKS} results. Remove a result before running another check."
             ));
         }
-        let status = check.exit_status.map_or_else(
-            || "exit status unavailable".to_owned(),
-            |code| format!("exit {code}"),
-        );
-        let mut text = format!("{COMMAND}{command}\n{status}");
+        let status = super::progress::status(&check);
+        // Keep the partial marker at the front even for a long excerpted command.
+        let mut text = if check.partial {
+            format!("{status}\n{COMMAND}{command}")
+        } else {
+            format!("{COMMAND}{command}\n{status}")
+        };
         stream(&mut text, "stdout", &check.stdout, check.stdout_truncated);
         stream(&mut text, "stderr", &check.stderr, check.stderr_truncated);
         let text = display_safe(&text)
@@ -101,7 +108,7 @@ impl Results {
             ticket: Arc::new(()),
             label: Entry::label(&text, &status),
             text,
-            included: true,
+            included: !check.partial,
             status,
         });
         Ok(())
@@ -240,8 +247,30 @@ mod tests {
             stderr: stderr.into(),
             stdout_truncated: false,
             stderr_truncated: false,
+            partial: false,
             exit_status,
         }
+    }
+
+    #[test]
+    fn a_short_excerpt_keeps_the_partial_warning_even_with_a_long_command() {
+        let mut results = Results::default();
+        for _ in 0..MAX_CHECKS {
+            let mut partial = check(&"x".repeat(4096), "", None);
+            partial.partial = true;
+            results.push(&"a".repeat(3000), partial).unwrap();
+        }
+        assert!(results.excerpt(16384).is_err());
+        for entry in &mut results.entries {
+            assert!(entry.label.starts_with("Partial · "));
+            entry.included = true;
+        }
+        let excerpt = results.excerpt(16384).unwrap();
+        assert_eq!(
+            excerpt.matches(super::super::progress::PARTIAL).count(),
+            MAX_CHECKS
+        );
+        assert!(excerpt.len() <= 16384);
     }
 
     #[test]

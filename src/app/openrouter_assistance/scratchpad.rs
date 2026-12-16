@@ -72,6 +72,7 @@ pub enum Edit {
     Run(Arc<()>, Arc<str>),
     Cancel(Arc<()>),
     Stop(Arc<()>),
+    Keep(Arc<()>),
     Tick(Arc<()>),
     Dismiss(Arc<()>),
     ViewResult(Arc<()>),
@@ -163,7 +164,12 @@ impl State {
     }
 
     pub(super) fn finish(&mut self, done: Completed) {
+        let keeping = self.keeping();
         self.running = None;
+        let partial = done.check.partial;
+        if partial && !keeping {
+            return self.fail("Unrequested partial output discarded.".into());
+        }
         let summary = progress::completed(&done.check);
         if let Err(problem) = self.results.push(&done.command, done.check) {
             return self.fail(problem);
@@ -171,8 +177,15 @@ impl State {
         self.origin = Some(done.source);
         self.revision = Arc::new(());
         let n = self.results.entries.len();
+        let detail = if partial {
+            "Unchecked · The command may still be running."
+        } else if keeping {
+            "Finished before collection stopped · Added to scratchpad"
+        } else {
+            "Added to scratchpad"
+        };
         self.notice = Some(Notice {
-            message: format!("Check {n} · {summary} · Added to scratchpad"),
+            message: format!("Check {n} · {summary} · {detail}"),
             ticket: self.results.entries[n - 1].ticket.clone(),
             anchor: Some(ElementRef::new()),
         });
@@ -243,9 +256,13 @@ impl TerminalApp {
         let Some(Page::OpenRouter(page)) = self.tabs.active().map(|entry| &entry.page) else {
             return;
         };
-        if let Edit::Stop(owner) = edit {
+        if let Edit::Stop(owner) | Edit::Keep(owner) = &edit {
             if let Some(page) = self.openrouter_page(id) {
-                page.stop_check(&owner);
+                if matches!(edit, Edit::Keep(_)) {
+                    page.keep_check(owner);
+                } else {
+                    page.stop_check(owner);
+                }
             }
             return;
         }
@@ -276,17 +293,18 @@ impl TerminalApp {
                 let limit = page.input_limit.bytes();
                 let (request, cancel) = page.begin("Running the reviewed SSH check…", true);
                 page.status = None;
-                let progress = progress::Running::new(request.clone(), &command);
+                let (progress, keep) = progress::Running::new(request.clone(), &command);
                 let latest = progress.latest.clone();
                 page.pending.as_mut().unwrap().preview_timer = progress.timer(id, ctx);
                 page.scratchpad.running = Some(progress);
                 run(ctx, id, request, move |stopped| {
                     let cancel = cancel.unwrap();
-                    let check = target.run_reviewed_check_with_progress(
+                    let check = target.run_reviewed_check_with_keep(
                         &command,
                         limit,
                         || stopped() || cancel.load(Ordering::Acquire),
                         |sample| *latest.lock().unwrap() = Some(sample),
+                        keep,
                     )?;
                     Ok(Outcome::Check(Completed {
                         source: bound,

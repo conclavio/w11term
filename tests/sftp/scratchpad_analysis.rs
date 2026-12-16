@@ -35,11 +35,11 @@ async fn native_triage_scratchpad_runs_reviewed_commands_and_shares_both_results
         std::io::ErrorKind::WouldBlock
     );
     assert_eq!(transports.load(Ordering::Relaxed), 1);
-    // Interactive shell, triage, one stopped check and two completed ones.
-    assert_eq!(channels.load(Ordering::Relaxed), 5);
+    // Interactive shell, triage, one stopped, two completed and one partially kept check.
+    assert_eq!(channels.load(Ordering::Relaxed), 6);
     assert_eq!(
         fs::read(peer.join("scratchpad-exec")).unwrap(),
-        b"vmstat 1 5\nuptime -p\ndf -h\n"
+        b"vmstat 1 5\nuptime -p\ndf -h\nmpstat 1 5\n"
     );
     assert!(
         fs::read(peer.join("keyboard-input.bin"))
@@ -63,7 +63,7 @@ fn serve(listener: TcpListener, root: &Path) -> TcpListener {
         .iter()
         .enumerate()
     {
-        let deadline = std::time::Instant::now() + Duration::from_secs(120);
+        let deadline = std::time::Instant::now() + Duration::from_secs(180);
         let mut client = loop {
             match listener.accept() {
                 Ok((client, _)) => break client,
@@ -83,8 +83,17 @@ fn serve(listener: TcpListener, root: &Path) -> TcpListener {
         assert_eq!(method, "POST /api/v1/chat/completions HTTP/1.1");
         assert!(headers.contains("authorization: bearer w11term-fixture-key\r\n"));
         let payload = String::from_utf8_lossy(&body);
-        for omitted in ["vmstat-private", "warning-private", "late-private"] {
-            assert!(!payload.contains(omitted));
+        for omitted in [
+            "vmstat-private",
+            "warning-private",
+            "mpstat-private",
+            "partial-private",
+            "late-private",
+        ] {
+            assert!(
+                !payload.contains(omitted),
+                "unexpected {omitted} in POST {index}"
+            );
         }
         let request: Value = serde_json::from_slice(&body).unwrap();
         let messages = request["messages"].as_array().unwrap();
@@ -117,9 +126,11 @@ fn serve(listener: TcpListener, root: &Path) -> TcpListener {
                 assert!(evidence.contains(expected), "missing {expected}");
             }
             assert!(!evidence.contains("not a command"));
-            // The original triage report also references vmstat. Only the
+            // The original triage report references both sampling tools. Only the
             // completed commands should be present in the new attachment.
             assert!(!evidence.contains("vmstat 1 5"));
+            assert!(!evidence.contains("mpstat 1 5"));
+            assert!(!evidence.contains("Partial output"));
             assert_eq!(
                 messages[5],
                 json!({"role":"user","content":"What do both results mean?"})
