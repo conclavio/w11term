@@ -20,6 +20,79 @@ fn add(row: &mut Row, day: NaiveDate, one: Totals) {
 }
 
 #[test]
+fn custom_dates_keep_local_boundaries_and_distinct_sources_of_spend() -> Result<()> {
+    let today = date("2024-03-02");
+    let mut router = provider_row(Provider::OpenRouter);
+    let mut direct = provider_row(Provider::OpenAI);
+    for (day, cost) in [("2024-02-28", 1), ("2024-02-29", 2), ("2024-03-02", 4)] {
+        add(
+            &mut router,
+            date(day),
+            Totals {
+                replies: 1,
+                priced_replies: 1,
+                cost_usd_nanos: cost,
+                ..Default::default()
+            },
+        );
+    }
+    add(
+        &mut direct,
+        date("2024-03-01"),
+        Totals {
+            replies: 1,
+            estimated_replies: 1,
+            estimated_usd_nanos: 8,
+            ..Default::default()
+        },
+    );
+    let ledger = Ledger(vec![router, direct]);
+    let (days, previous) = ledger.between_on(date("2024-02-29"), date("2024-03-01"), today)?;
+    assert_eq!(days.daily.len(), 2);
+    assert_eq!(days.totals.replies, 2);
+    assert_eq!(days.totals.cost_usd_nanos, 2);
+    assert_eq!(days.totals.estimated_usd_nanos, 8);
+    assert_eq!(
+        days.day_provider(date("2024-03-01"), Provider::OpenAI),
+        Some(days.provider(Provider::OpenAI))
+    );
+    let previous = previous.unwrap();
+    assert_eq!(previous.from, Some(date("2024-02-27")));
+    assert_eq!(previous.through, Some(date("2024-02-28")));
+    assert_eq!(previous.totals.cost_usd_nanos, 1);
+    assert_eq!(previous.daily[0].1, Totals::default());
+    Ok(())
+}
+
+#[test]
+fn custom_dates_never_extend_the_retained_window() {
+    let ledger = Ledger::default();
+    let today = date("2026-01-01");
+    let oldest = today - Days::new(89);
+    let (full, prior) = ledger.between_on(oldest, today, today).unwrap();
+    assert_eq!(full.daily.len(), 90);
+    assert!(prior.is_none());
+    let (first, prior) = ledger.between_on(oldest, oldest, today).unwrap();
+    assert_eq!(first.daily.len(), 1);
+    assert!(prior.is_none());
+    let (_, prior) = ledger
+        .between_on(today - Days::new(44), today, today)
+        .unwrap();
+    assert_eq!(prior.unwrap().from, Some(oldest));
+    assert!(
+        ledger
+            .between_on(oldest - Days::new(1), today, today)
+            .is_err()
+    );
+    assert!(
+        ledger
+            .between_on(today, today + Days::new(1), today)
+            .is_err()
+    );
+    assert!(ledger.between_on(today, oldest, today).is_err());
+}
+
+#[test]
 fn comparisons_are_adjacent_calendar_days_and_never_include_pruned_dates() {
     let ledger = Ledger::default();
     for (period, today, first, last) in [

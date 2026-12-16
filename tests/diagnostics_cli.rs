@@ -23,17 +23,85 @@ fn result(directory: &Path, args: &[&str]) -> Value {
     reply["result"].clone()
 }
 
+fn usage_command(directory: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_w11term-cli"))
+        .env("W11TERM_DATA_DIR", directory)
+        .arg("analysis-usage")
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn analysis_usage_accepts_inclusive_local_dates_and_checks_the_comparison_window() {
+    use chrono::{Days, Local};
+
+    let data = tempfile::tempdir().unwrap();
+    let invoke = |args: &[&str]| usage_command(data.path(), args);
+    let today = Local::now().date_naive();
+    let ago = |days| (today - Days::new(days)).to_string();
+    let from = ago(2);
+    let through = ago(1);
+    let output = invoke(&[
+        "--from",
+        &from,
+        "--through",
+        &through,
+        "--daily",
+        "--compare",
+    ]);
+    assert!(
+        output.status.success() && output.stderr.is_empty(),
+        "{output:?}"
+    );
+    let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(reply["ok"], true);
+    let current = &reply["result"];
+    assert_eq!(current["version"], 1);
+    assert_eq!(current["period"], "custom");
+    assert_eq!(current["undated_replies"], 0);
+    for (range, first) in [(current, 2), (&current["previous"], 4)] {
+        assert_eq!(range["from"], ago(first));
+        assert_eq!(range["through"], ago(first - 1));
+        assert_eq!(range["totals"]["replies"], 0);
+        assert_eq!(range["providers"].as_array().unwrap().len(), 4);
+        let days = range["daily"].as_array().unwrap();
+        assert_eq!(days.len(), 2);
+        for (day, bound) in days.iter().zip(["from", "through"]) {
+            let mut expected = range["totals"].clone();
+            expected["date"] = range[bound].clone();
+            expected["providers"] = range["providers"].clone();
+            assert_eq!(*day, expected);
+        }
+    }
+    assert_failure(invoke(&["--from", &from]), "--through");
+    assert_failure(invoke(&["--through", &through]), "--from");
+    let future = (today + Days::new(2)).to_string();
+    for args in [
+        &["--from", "not-a-date", "--through", &through][..],
+        &["--from", &from, "--through", "2025-02-29"],
+        &["--from", &through, "--through", &from],
+        &["--from", &from, "--through", &future],
+        &["--from", &ago(90), "--through", &through],
+        // The selected days fit, but the preceding four would include expired dates.
+        &["--from", &ago(88), "--through", &ago(85), "--compare"],
+        &["--from", &from, "--through", &through, "--period", "today"],
+        &["--from", &from, "--through", &through, "--budget", "10"],
+    ] {
+        let rejected = invoke(args);
+        assert_eq!(rejected.status.code(), Some(1), "{args:?}: {rejected:?}");
+        assert!(rejected.stdout.is_empty());
+        let error: Value = serde_json::from_slice(&rejected.stderr).unwrap();
+        assert_eq!(error["ok"], false);
+        assert!(!error["error"].as_str().unwrap().is_empty());
+    }
+    assert_eq!(fs::read_dir(data.path()).unwrap().count(), 0);
+}
+
 #[test]
 fn analysis_usage_is_offline_read_only_and_fails_closed_on_invalid_data() {
     let data = tempfile::tempdir().unwrap();
-    let invoke = |args: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_w11term-cli"))
-            .env("W11TERM_DATA_DIR", data.path())
-            .arg("analysis-usage")
-            .args(args)
-            .output()
-            .unwrap()
-    };
+    let invoke = |args: &[&str]| usage_command(data.path(), args);
     let output = invoke(&[]);
     assert!(
         output.status.success() && output.stderr.is_empty(),

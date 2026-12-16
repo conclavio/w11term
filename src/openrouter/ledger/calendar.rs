@@ -186,7 +186,41 @@ impl Ledger {
     }
 
     fn compare_on(&self, period: Period, today: NaiveDate) -> (Report, Option<Report>) {
-        let dates = period.dates(today);
+        self.compare_dates(period.dates(today), today)
+    }
+
+    /// Both bounds are inclusive local dates. Refuse expired days instead
+    /// of returning apparent zero spend for a period no longer on disk.
+    pub fn report_between(
+        &self,
+        from: NaiveDate,
+        through: NaiveDate,
+    ) -> Result<(Report, Option<Report>)> {
+        self.between_on(from, through, Local::now().date_naive())
+    }
+
+    fn between_on(
+        &self,
+        from: NaiveDate,
+        through: NaiveDate,
+        today: NaiveDate,
+    ) -> Result<(Report, Option<Report>)> {
+        ensure!(
+            from <= through,
+            "The start date must be on or before the end date"
+        );
+        ensure!(
+            through <= today && (today - from).num_days() < RETAIN_DAYS as i64,
+            "Choose dates within the last {RETAIN_DAYS} local dates, including today"
+        );
+        Ok(self.compare_dates(Some((from, through)), today))
+    }
+
+    fn compare_dates(
+        &self,
+        dates: Option<(NaiveDate, NaiveDate)>,
+        today: NaiveDate,
+    ) -> (Report, Option<Report>) {
         let prior = dates.and_then(|(start, end)| {
             let span = (end - start).num_days() as u64 + 1;
             let from = start.checked_sub_days(Days::new(span))?;

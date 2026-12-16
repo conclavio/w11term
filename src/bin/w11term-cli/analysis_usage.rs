@@ -1,5 +1,6 @@
 //! Read the same protected snapshot as Model settings without invoking a GUI.
 use anyhow::{Context, Result, bail};
+use chrono::NaiveDate;
 use serde::Serialize;
 use std::io::Write;
 use w11term::openrouter::ledger::{
@@ -9,10 +10,12 @@ use w11term::openrouter::ledger::{
 
 pub(super) const VERB: &str = "analysis-usage";
 pub(super) const HELP: &str = "w11term-cli analysis-usage [--period PERIOD] [--daily] [--compare]
+w11term-cli analysis-usage --from YYYY-MM-DD --through YYYY-MM-DD [--daily] [--compare]
 w11term-cli analysis-usage --budget [USD] [--daily]
 Read this Windows user's local totals by provider. The default is since reset.
 Choose since-reset, today, last-7-days, last-30-days, this-month or last-month.
 Periods use local calendar dates. The last 7 and 30 days include today.
+Use --from and --through together for an inclusive range of local dates.
 Add --daily to a dated period for daily totals by provider, oldest first.
 Use --compare with a dated period for the preceding equal number of days.
 Both periods must fit in the last 90 local dates.
@@ -114,6 +117,18 @@ fn report_fields(report: &ledger::Report, dated: bool, daily: bool) -> Result<se
     Ok(fields)
 }
 
+fn local_date(flag: &str, text: &str) -> Result<NaiveDate> {
+    text.parse::<NaiveDate>()
+        .ok()
+        .filter(|day| text.len() == 10 && day.to_string() == text)
+        .with_context(|| format!("Use a valid YYYY-MM-DD date for {flag}"))
+}
+
+enum Window {
+    Named(Period),
+    Custom(NaiveDate, NaiveDate),
+}
+
 pub(super) fn run(args: &[String], stdout: &mut dyn Write) -> Result<()> {
     let mut period_args = args;
     let (mut daily, mut compare) = (false, false);
@@ -138,45 +153,47 @@ pub(super) fn run(args: &[String], stdout: &mut dyn Write) -> Result<()> {
         *seen = true;
         period_args = rest;
     }
-    if compare && !matches!(period_args, [flag, _] if flag == "--period") {
-        bail!("--compare requires --period with a dated range");
+    if compare && matches!(period_args, [flag, ..] if flag == "--budget") {
+        bail!("--compare requires --period with a dated range or --from and --through");
     }
     let mut reminder = None;
-    let period = match period_args {
-        [] => Period::default(),
+    let window = match period_args {
+        [] => Window::Named(Period::default()),
         [flag] if flag == "--budget" => {
             reminder = Some(Setting::load()?.target());
-            Period::ThisMonth
+            Window::Named(Period::ThisMonth)
         }
         [flag, value] if flag == "--budget" => {
             reminder = Some(Some(value.parse::<Target>().map_err(anyhow::Error::msg)?));
-            Period::ThisMonth
+            Window::Named(Period::ThisMonth)
         }
-        [flag, value] if flag == "--period" => Period::ALL
+        [flag, value] if flag == "--period" => Window::Named(Period::ALL
             .into_iter()
             .find(|p| p.slug() == value)
-            .context("Choose --period since-reset, today, last-7-days, last-30-days, this-month or last-month")?,
-        _ => bail!("Expected analysis-usage [--period PERIOD | --budget [USD]] [--daily] [--compare]"),
+            .context("Choose --period since-reset, today, last-7-days, last-30-days, this-month or last-month")?),
+        [a, x, b, y] if a == "--from" && b == "--through" => {
+            Window::Custom(local_date(a, x)?, local_date(b, y)?)
+        }
+        [a, x, b, y] if a == "--through" && b == "--from" => {
+            Window::Custom(local_date(b, y)?, local_date(a, x)?)
+        }
+        _ => bail!("Expected analysis-usage [--period PERIOD | --from YYYY-MM-DD --through YYYY-MM-DD | --budget [USD]] [--daily] [--compare]"),
     };
-    if daily && period == Period::SinceReset {
-        bail!(
-            "--daily requires --period today, last-7-days, last-30-days, this-month or last-month"
-        );
-    }
-    if compare && period == Period::SinceReset {
-        bail!("--compare requires --period with a dated range");
+    if (daily || compare) && matches!(window, Window::Named(Period::SinceReset)) {
+        let flag = if compare { "--compare" } else { "--daily" };
+        bail!("{flag} requires --period with a dated range or --from and --through");
     }
     let snapshot = ledger::load()?;
-    let (report, prior) = if compare {
-        snapshot.report_with_previous(period)
-    } else {
-        (snapshot.report(period), None)
+    let (slug, (report, prior)) = match window {
+        Window::Named(period) if compare => (period.slug(), snapshot.report_with_previous(period)),
+        Window::Named(period) => (period.slug(), (snapshot.report(period), None)),
+        Window::Custom(from, through) => ("custom", snapshot.report_between(from, through)?),
     };
     let mut result = report_fields(&report, !args.is_empty(), daily)?;
     result["version"] = 1.into();
     // Preserve the original version 1 shape for scripts without --period.
     if !args.is_empty() {
-        result["period"] = period.slug().into();
+        result["period"] = slug.into();
         result["undated_replies"] = report.undated_replies.into();
     }
     if compare {

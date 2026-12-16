@@ -5122,6 +5122,17 @@ Use `--budget 25.00` in place of `--period` for a one-time comparison against $2
 
 Add `--daily` to any dated period or budget check to include a `daily` array. Each row has a `date` in `YYYY-MM-DD` format, the same fields as `totals` summed across providers, and its own `providers` array in the same order as the period report. Rows include empty days in calendar order. The flag requires an explicit period or budget because `since-reset` can include replies outside the retained daily history.
 
+For specific local calendar dates, use `--from` and `--through` together in place of `--period`. Both endpoints count. The result uses `period: custom` and includes the same provider totals, optional daily rows and optional comparison as a named period. The dates and any comparison must fit in the last 90 local dates, including today. Dates use the Windows time zone at completion, so a provider statement using another time zone can group charges differently.
+
+```powershell
+# Check the two most recent complete local days against the two days before them.
+$today = (Get-Date).Date
+$start = $today.AddDays(-2).ToString("yyyy-MM-dd")
+$end = $today.AddDays(-1).ToString("yyyy-MM-dd")
+$usage = (& $ctl analysis-usage --from $start --through $end --daily --compare | ConvertFrom-Json).result
+$usage.daily | Format-Table date, replies, charged_usd, estimated_usd, unpriced_replies
+```
+
 To check which provider accounted for a spike, select a date under **Daily usage**. The table shows replies, tokens and costs by active provider. Missing token counts and unpriced replies are marked separately. The CLI includes all four rows even on quiet days.
 
 ```powershell
