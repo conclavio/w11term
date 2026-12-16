@@ -708,6 +708,15 @@ try {
     $ssh = (Sessions | Where-Object label -eq 'palette-ssh').id
     $null = Control @('wait-ssh-connected','--pane',"$ssh",'--timeout','15')
     Run-Palette 'Linux performance triage'
+    # These two scenarios serve exactly 16 KiB for top. An unsuccessful
+    # command below the requested stream limit is a normal command error.
+    if ([IO.File]::Exists((Join-Path $peer 'scratchpad-initial')) -or
+        [IO.File]::Exists((Join-Path $peer 'scratchpad-recheck'))) {
+        $null = Select-NativeComboItem 'Triage limit per stream' '16 KiB' -Close
+        $null = Wait-Until '16 KiB per stream for the clipped top fixture' {
+            Find-Element ('60-second deadline ' + [char]0xb7 + ' up to 320 KiB across 10 checks')
+        }
+    }
     Click 'Run triage'
     Click ('Review report with OpenRouter' + [char]0x2026)
     if ([IO.File]::Exists((Join-Path $peer 'scratchpad-initial'))) {
