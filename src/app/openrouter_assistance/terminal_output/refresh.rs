@@ -25,7 +25,17 @@ impl Panel {
         }
     }
 
-    pub(super) fn received(&mut self, mut new: Preview) -> Option<&'static str> {
+    pub(super) fn receive_preview(&mut self, new: Preview) -> Option<String> {
+        let notice = self.received(new);
+        if !self.can_follow() {
+            self.stop_following();
+        } else if self.follow.is_some() {
+            return None;
+        }
+        notice.map(str::to_owned)
+    }
+
+    fn received(&mut self, mut new: Preview) -> Option<&'static str> {
         let Some(previous) = self.preview.as_mut() else {
             self.preview = Some(new);
             return None;
@@ -33,6 +43,7 @@ impl Panel {
         let edited = fingerprint(&previous.text) != previous.original;
         if previous.original == new.original {
             previous.status = new.status;
+            previous.running = new.running;
             previous.truncated = new.truncated;
             previous.earlier = false;
             return Some(if edited {
@@ -95,6 +106,42 @@ mod tests {
                 truncated: false,
             },
         )
+    }
+
+    #[test]
+    fn following_only_a_running_job_keeps_one_owner_until_completion() {
+        let mut panel = Panel::default();
+        assert!(!panel.can_follow());
+        panel.receive_preview(snapshot("first", None));
+        assert!(panel.can_follow());
+        let before = panel.ticket.clone();
+        assert!(panel.start_following(|_| {}));
+        let ticket = panel.ticket.clone();
+        assert!(!Arc::ptr_eq(&before, &ticket));
+        assert!(panel.receive_preview(snapshot("more", None)).is_none());
+        assert!(panel.follow.is_some() && Arc::ptr_eq(&ticket, &panel.ticket));
+        panel.receive_preview(snapshot("more", Some(0)));
+        assert!(!panel.can_follow() && panel.follow.is_none());
+        assert!(!Arc::ptr_eq(&ticket, &panel.ticket));
+        assert_eq!(panel.preview.unwrap().text, "more");
+    }
+
+    #[test]
+    fn follow_stops_on_a_limit_change_or_conflict_without_overwriting_edits() {
+        let mut panel = Panel::default();
+        panel.receive_preview(snapshot("private", None));
+        assert!(panel.start_following(|_| {}));
+        let old = panel.ticket.clone();
+        panel.changed_limit();
+        assert!(panel.follow.is_none() && !Arc::ptr_eq(&panel.ticket, &old));
+        panel.preview.as_mut().unwrap().text = "removed".into();
+        assert!(panel.start_following(|_| {}));
+        panel.receive_preview(snapshot("private and more", None));
+        assert!(!panel.can_follow() && panel.follow.is_none());
+        assert_eq!(panel.preview.as_ref().unwrap().text, "removed");
+        assert!(panel.latest.is_some());
+        panel.resolve_refresh(Edit::Keep).unwrap();
+        assert!(!panel.can_follow());
     }
 
     #[test]
@@ -212,14 +259,17 @@ mod tests {
         let mut panel = Box::<Panel>::default();
         panel.received(snapshot("first", None));
         panel.preview.as_mut().unwrap().text = "edited".into();
+        assert!(panel.start_following(|_| {}));
         page.terminal_output = Some(panel);
         let (old, _) = page.begin("reading", true);
         let (current, _) = page.begin("reading", true);
         page.finish(old, Err("stale".into()));
         assert!(page.pending.is_some());
+        assert!(page.terminal_output.as_ref().unwrap().follow.is_some());
         page.finish(current, Err("refresh failed".into()));
         assert_eq!(page.status.as_deref(), Some("refresh failed"));
         let panel = page.terminal_output.as_ref().unwrap();
+        assert!(panel.follow.is_none());
         assert!(panel.latest.is_none());
         assert_eq!(panel.preview.as_ref().unwrap().text, "edited");
     }

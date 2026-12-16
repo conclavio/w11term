@@ -135,8 +135,41 @@ try {
         (Find-Element 'Read output for command 29' $button) -and
         (Find-Element $row $button) -and !(Find-Element 'Read output for command 1' $button)
     }
+    Set-Field $filter 'PRVTCMD RUNNING'
+    $null = Wait-Until 'the running filter isolates command 28' {
+        (Find-Element 'Read output for command 28' $button) -and
+            !(Find-Element 'Read output for command 29' $button) -and !(Find-Element $row $button)
+    }
+    [IO.File]::WriteAllText((Join-Path $State 'read-live'), '')
+    Click 'Read output for command 28'
+    $follow = Wait-Until 'a running snapshot offers follow without starting it' {
+        $start = Find-Element 'Follow until finished' $button
+        if ($start -and $start.Current.IsEnabled -and (Read-AnalysisField $preview) -ceq 'live initial' -and
+            !(Find-Element 'Stop following' $button)) { $start }
+    }
+    [IO.File]::WriteAllText((Join-Path $State 'follow'), '')
+    Invoke-Button $follow
+    $null = Wait-Until 'following replaces the running snapshot and blocks staging' {
+        $stop = Find-Element 'Stop following' $button
+        $use = Find-Element 'Use as evidence' $button
+        $stop -and $stop.Current.IsEnabled -and (!$use -or !$use.Current.IsEnabled) -and
+            (Read-AnalysisField $preview) -ceq 'live intermediate'
+    }
+    [IO.File]::WriteAllText((Join-Path $State 'follow-observed'), '')
+    $null = Wait-Until 'the last poll restores an editable final snapshot without staging it' {
+        if (!(Find-Element ('failed ' + [char]0xb7 + ' exit 1'))) { return }
+        $field = Find-Element $preview $edit
+        $use = Find-Element 'Use as evidence' $button
+        $field -and $field.Current.IsEnabled -and !$field.GetCurrentPattern($value).Current.IsReadOnly -and
+            $field.GetCurrentPattern($value).Current.Value -ceq 'live final' -and $use -and $use.Current.IsEnabled -and
+            !(Find-Element 'Stop following' $button) -and !(Find-Element 'Follow until finished' $button)
+    }
+    Click 'Back'
+    $null = Wait-Until 'the finished command no longer matches the original running filter' {
+        (Find-Element 'No matching commands') -and (Read-AnalysisField $filter) -ceq 'PRVTCMD RUNNING'
+    }
     Set-Field $filter 'PRVTCMD COMPLETED'
-    $null = Wait-Until 'status excludes the running command' {
+    $null = Wait-Until 'status excludes the failed command' {
         (Find-Element 'Read output for command 29' $button) -and (Find-Element $row $button) -and
         !(Find-Element 'Read output for command 28' $button)
     }
@@ -244,6 +277,7 @@ try {
     }
     foreach ($omitted in 'large-result-start','original sample','edited evidence','changed sample','latest sample','full-only-prefix',
              'private-command','process-1','/private/log-file','fixture-check','PRVTCMD',
+             'live initial','live intermediate','live final',
              'router-only-key','terminal-only-key','session-123','127.0.0.1','/lab/') {
         if ($capture.Contains($omitted)) { throw 'Unselected command, metadata or unedited output leaked into the draft' }
     }

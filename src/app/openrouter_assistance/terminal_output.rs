@@ -1,6 +1,7 @@
 //! Import a snapshot of an existing Open Terminal run. No model or SSH key
 //! reaches this client, and the connection is dropped on close or attachment.
 use super::*;
+use crate::ui_timer::RetryTimer;
 use openrouter::webui::terminal::{Connection, Output, Process};
 
 mod browser;
@@ -25,11 +26,13 @@ pub(super) struct Panel {
     // and responsive while retiring callbacks from a previous allowance.
     staging: Arc<()>,
     fitted: bool,
+    follow: Option<RetryTimer>,
 }
 
 struct Preview {
     index: usize,
     status: String,
+    running: bool,
     truncated: bool,
     text: String,
     original: [u8; 32],
@@ -48,6 +51,9 @@ pub enum Edit {
     Page(u64, usize),
     Read(u64, usize),
     Refresh(u64),
+    Follow,
+    Poll,
+    StopFollowing,
     Keep,
     Replace,
     Text(String),
@@ -67,6 +73,7 @@ fn event(id: TabId, ticket: Arc<()>, edit: Edit) -> Message {
 
 impl Preview {
     fn new(index: usize, output: Output) -> Self {
+        let running = output.status == "running" && output.exit_code.is_none();
         let mut status = output.status;
         if let Some(code) = output.exit_code {
             status.push_str(&format!(" · exit {code}"));
@@ -79,6 +86,7 @@ impl Preview {
         Self {
             index,
             status,
+            running,
             truncated: output.truncated,
             original: refresh::fingerprint(&text),
             earlier: false,
@@ -89,8 +97,40 @@ impl Preview {
 }
 
 impl Panel {
+    fn can_follow(&self) -> bool {
+        !self.fitted
+            && self.latest.is_none()
+            && self
+                .preview
+                .as_ref()
+                .is_some_and(|preview| !preview.earlier && preview.running)
+    }
+
+    fn start_following(&mut self, send: impl Fn(Arc<()>) + 'static) -> bool {
+        // One ticket per follow session. Each read still has an independent
+        // worker ticket. Never let an old timer refresh a different preview.
+        let ticket = Arc::new(());
+        let owner = ticket.clone();
+        let Ok(timer) = RetryTimer::with_next_delay(3000, move || {
+            send(owner.clone());
+            3000
+        }) else {
+            return false;
+        };
+        self.ticket = ticket;
+        self.follow = Some(timer);
+        true
+    }
+
+    pub(super) fn stop_following(&mut self) {
+        if self.follow.take().is_some() {
+            self.ticket = Arc::new(());
+        }
+    }
+
     pub(in crate::app::openrouter_assistance) fn changed_limit(&mut self) {
         // Retire reads and refreshes queued under the previous allowance.
+        self.stop_following();
         self.browser.revision += 1;
         self.reset_staging();
     }
@@ -163,10 +203,13 @@ impl PageState {
         let Some(panel) = self.terminal_output.as_mut() else {
             return;
         };
-        panel.ticket = Arc::new(());
+        if panel.follow.is_none() {
+            panel.ticket = Arc::new(());
+        }
         panel.reset_staging();
         match change {
             Change::Listed(connection, rows) => {
+                panel.stop_following();
                 panel.connection = Some(connection);
                 panel.rows = rows;
                 panel.refresh_matches();
@@ -185,11 +228,9 @@ impl PageState {
                     row.exit_code = output.exit_code;
                     panel.refresh_matches();
                 }
-                self.status = panel
-                    .received(Preview::new(index, output))
-                    .map(str::to_owned);
+                self.status = panel.receive_preview(Preview::new(index, output));
             }
-            _ => {}
+            _ => panel.stop_following(),
         }
     }
 
@@ -215,6 +256,27 @@ impl PageState {
             self.status = None;
             return;
         }
+        // A user can leave or stop even while a GET is in flight. Retire its
+        // ticket before returning control to the editable preview.
+        let edit = if panel.follow.is_some() {
+            match edit {
+                Edit::Poll if self.pending.is_none() => Edit::Refresh(panel.browser.revision),
+                Edit::StopFollowing | Edit::Back => {
+                    panel.stop_following();
+                    if let Some(cancel) = self.pending.take().and_then(|p| p.cancel) {
+                        cancel.store(true, Ordering::Release);
+                    }
+                    self.status = None;
+                    if matches!(edit, Edit::StopFollowing) {
+                        return;
+                    }
+                    Edit::Back
+                }
+                _ => return,
+            }
+        } else {
+            edit
+        };
         if self.pending.is_some() {
             return;
         }
@@ -257,6 +319,16 @@ impl PageState {
                 });
             }
             other if setup => panel.update_setup(other),
+            Edit::Follow if panel.can_follow() => {
+                let sender = ctx.sender();
+                self.status = if panel.start_following(move |ticket| {
+                    sender.send(event(id, ticket, Edit::Poll));
+                }) {
+                    None
+                } else {
+                    Some("Could not start automatic refresh. Refresh the command manually.".into())
+                };
+            }
             Edit::Filter(text) if panel.preview.is_none() && panel.browser.filter != text => {
                 panel.browser.filter = text;
                 panel.browser.page = 0;
@@ -404,6 +476,7 @@ mod tests {
         let mut preview = Preview {
             index: 0,
             status: "done".into(),
+            running: false,
             truncated: false,
             original: [0; 32],
             earlier: false,

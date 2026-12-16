@@ -2274,6 +2274,11 @@ impl PageState {
             return;
         }
         self.status = None;
+        if result.is_err()
+            && let Some(panel) = &mut self.terminal_output
+        {
+            panel.stop_following();
+        }
         if self.scratchpad.stopping() {
             // The matching worker has released the SSH diagnostic lock. A
             // completed result queued just before Stop must also be discarded.

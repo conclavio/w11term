@@ -39,11 +39,24 @@ fn serve(listener: TcpListener, root: &Path) -> TcpListener {
             })
         })
         .collect();
+    let live = json!({
+        "id":"live", "command":"private-command-live", "status":"running", "exit_code":null
+    });
     commands.extend([
-        json!({"id":"live", "command":"private-command-live", "status":"running", "exit_code":null}),
+        live.clone(),
         json!({"id":"old", "command":"private-command-old", "status":"completed", "exit_code":7}),
         command.clone(),
     ]);
+    let live_output = |text: &str| {
+        let mut result = live.clone();
+        result["output"] = json!([{"type":"stdout","data":text}]);
+        result["next_offset"] = json!(1);
+        result["truncated"] = json!(false);
+        result
+    };
+    let mut finished = live_output("live final");
+    finished["status"] = json!("failed");
+    finished["exit_code"] = json!(1);
     let output = |prefix: &str| {
         let mut result = command.clone();
         result["output"] = json!([
@@ -67,9 +80,13 @@ fn serve(listener: TcpListener, root: &Path) -> TcpListener {
         .map(|n| format!("interval={n:03} cpu=2.00% memory=6528MiB io_wait=0.01%\n"))
         .collect();
     let latest = output(&format!("full-only-prefix\n{readings}latest "));
+    let live_status = "/lab/execute/live/status?wait=0&tail=100";
     let status = "/lab/execute/process-1/status?wait=0&tail=100";
     for (action, path, reply) in [
         ("list", "/lab/execute", json!(commands)),
+        ("read-live", live_status, live_output("live initial")),
+        ("follow", live_status, live_output("live intermediate")),
+        ("follow", live_status, finished),
         ("read", status, running.clone()),
         ("retry-read", status, running),
         ("refresh-same", status, original),
@@ -98,6 +115,14 @@ fn serve(listener: TcpListener, root: &Path) -> TcpListener {
         assert!(headers.contains("authorization: bearer terminal-only-key\r\n"));
         assert!(headers.contains("x-session-id: session-123\r\n"));
         assert!(!headers.contains("router-only-key") && !headers.contains("w11term-fixture-key"));
+        if action == "follow" && reply["status"] == "failed" {
+            // A slow UIA client must still be able to inspect the running preview.
+            let until = std::time::Instant::now() + Duration::from_secs(10);
+            while !root.join("follow-observed").is_file() {
+                assert!(std::time::Instant::now() < until, "missing running preview");
+                std::thread::sleep(Duration::from_millis(25));
+            }
+        }
         let reply = reply.to_string();
         write!(
             client,

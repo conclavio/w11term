@@ -5120,7 +5120,9 @@ Only runs in that session with an empty user ID are visible here. Open Terminal 
 
 Choose **List commands**. The filter searches the complete command line, status and exit code locally. Try `journalctl running` or `build exit 1`. It accepts the command palette’s fuzzy matches and exclusions. Use the arrows to page through 12 results at a time. Filtering and paging make no requests. Choose a command to read its output. **Back** returns to the filtered list. **Refresh** updates the list and keeps the filter.
 
-These are [read-only requests](https://github.com/open-webui/open-terminal/blob/main/open_terminal/main.py) to `GET /execute` and `GET /execute/{id}/status?wait=0&tail=100`. There is no background polling. Closing the panel discards the connection. The model cannot start commands, send input or open an SSH connection through this panel.
+These are [read-only requests](https://github.com/open-webui/open-terminal/blob/main/open_terminal/main.py) to `GET /execute` and `GET /execute/{id}/status?wait=0&tail=100`. Closing the panel discards the connection. The model cannot start commands, send input or open an SSH connection through this panel.
+
+For a running command, choose **Follow until finished** to refresh its output every three seconds while the tab is active. This is off by default. w11term skips checks while a read is pending and stops when the command finishes, an error occurs or a change conflicts with your edits. Choose **Stop following** to edit or attach the latest snapshot at any time. **Back** and **Close** also stop polling. The command keeps running on the server. Following never attaches output or sends it to a model.
 
 While viewing a run, **Refresh command output** reads another snapshot of that same command. If only its exit status changes, your edits stay in place. If the output changed after you edited it, choose **Keep edits** to retain the earlier snapshot and its status, or **Use latest output** to discard those edits. The latter can reveal text you removed. Check the refreshed output before attaching it. A failed refresh leaves the existing preview intact.
 

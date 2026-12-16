@@ -7,7 +7,8 @@ impl Panel {
         page: &PageState,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
-        let idle = page.pending.is_none() && self.latest.is_none();
+        let following = self.follow.is_some();
+        let idle = !following && page.pending.is_none() && self.latest.is_none();
         let button = |label: &str, enabled: bool, edit: fn(Arc<()>) -> Edit| {
             let ticket = self.ticket.clone();
             let destination = self.destination.clone();
@@ -19,7 +20,29 @@ impl Panel {
                 .content(label)
         };
         let back = if self.connection.is_some() {
-            button("Back", idle, |_| Edit::Back)
+            button("Back", idle || following, |_| Edit::Back)
+        } else {
+            View::empty()
+        };
+        let follow = if following || self.can_follow() {
+            let (label, glyph) = if following {
+                ("Stop following", "\u{e769}")
+            } else {
+                ("Follow until finished", "\u{e768}")
+            };
+            let ticket = self.ticket.clone();
+            title_tools::button(label)
+                .is_enabled(idle || following)
+                .on_click(ctx.callback(move |_| {
+                    let edit = if following {
+                        Edit::StopFollowing
+                    } else {
+                        Edit::Follow
+                    };
+                    event(id, ticket.clone(), edit)
+                }))
+                .content(FontIcon::new().glyph(glyph))
+                .tooltip_with(title_tools::below(label))
         } else {
             View::empty()
         };
@@ -51,7 +74,12 @@ impl Panel {
                         .grid_column(1)
                         .orientation(Orientation::Horizontal)
                         .spacing(8.0)
-                        .children((refresh, back, button("Close", true, |_| Edit::Close))),
+                        .children((
+                            follow,
+                            refresh,
+                            back,
+                            button("Close", true, |_| Edit::Close),
+                        )),
                 )),
         )];
         if let Some(connection) = &self.connection {
@@ -149,6 +177,8 @@ impl Panel {
                                 button("Use latest output", true, |_| Edit::Replace),
                             )),
                     ));
+                } else if following {
+                    fields.push(line("following", "Checking every 3 seconds while this tab is active. Stop following to edit or use the output."));
                 } else {
                     fields.push(line("destination", hint));
                 }
