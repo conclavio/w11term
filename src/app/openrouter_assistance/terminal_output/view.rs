@@ -20,11 +20,14 @@ impl Panel {
                 )
                 .content(label)
         };
-        let back = if self.connection.is_some() {
-            button("Back", idle || following, |_| Edit::Back)
-        } else {
-            View::empty()
-        };
+        let collecting = !self.collection.is_empty();
+        let reviewing = self.collection.reviewing;
+        let back =
+            if self.connection.is_some() && (!collecting || reviewing || self.preview.is_some()) {
+                button("Back", idle || following, |_| Edit::Back)
+            } else {
+                View::empty()
+            };
         let follow = if following || self.can_follow() {
             let (label, glyph) = if following {
                 ("Stop following", "\u{e769}")
@@ -47,7 +50,7 @@ impl Panel {
         } else {
             View::empty()
         };
-        let refresh = if self.connection.is_some() && self.preview.is_none() {
+        let refresh = if self.connection.is_some() && self.preview.is_none() && !reviewing {
             button("Refresh", idle, Edit::List)
         } else if self.preview.is_some() && self.finder.is_none() {
             let label = "Refresh command output";
@@ -94,7 +97,15 @@ impl Panel {
                             follow,
                             refresh,
                             back,
-                            button("Close", true, |_| Edit::Close),
+                            button(
+                                if collecting {
+                                    "Discard and close"
+                                } else {
+                                    "Close"
+                                },
+                                true,
+                                |_| Edit::Close,
+                            ),
                         )),
                 )),
         )];
@@ -109,6 +120,7 @@ impl Panel {
         }
 
         let mut fields = Vec::new();
+        self.collection_fields(id, page, ctx, idle, &mut header, &mut fields);
         if self.connection.is_none() {
             let address = self.ticket.clone();
             let session = self.ticket.clone();
@@ -165,13 +177,16 @@ impl Panel {
                         )),
                 ),
             ]);
+        } else if reviewing {
+            // The local review replaces the list, including its read controls.
         } else if let Some(finder) = &self.finder {
             self.search_fields(finder, id, page, ctx, find_tag, &mut fields);
         } else if let Some(preview) = &self.preview {
             if let Some(row) = self.rows.get(preview.index) {
                 let include = self.ticket.clone();
                 let text = self.ticket.clone();
-                let plan = preview.plan_fit(&row.command, page.input_limit, self.portion);
+                let room = self.collection.room(page.input_limit);
+                let plan = preview.plan_bytes(&row.command, room, self.portion);
                 let selected = plan.selected(self.fitted);
                 let action = |label: &'static str, enabled: bool, edit: fn(Arc<()>) -> Edit| {
                     let owner = self.ticket.clone();
@@ -183,7 +198,9 @@ impl Panel {
                         )
                         .content(label)
                 };
-                let hint = if let Some(target) = page.quote_target() {
+                let hint = if collecting {
+                    "Keep this edited output with the other runs, then review the collection before attaching it.".into()
+                } else if let Some(target) = page.quote_target() {
                     format!(
                         "Attach the edited output to your {target}. Check it for secrets before sending."
                     )
@@ -281,7 +298,7 @@ impl Panel {
                     "size",
                     format!(
                         "{size} of {} bytes · Includes the header and any selected command",
-                        page.input_limit.bytes()
+                        room
                     ),
                 ));
                 if plan.oversized && !self.fitted {
@@ -317,7 +334,12 @@ impl Panel {
                         .spacing(8.0)
                         .orientation(Orientation::Horizontal)
                         .children((
-                            action("Use as evidence", selected.is_some(), Edit::Use),
+                            if collecting {
+                                View::empty()
+                            } else {
+                                action("Use as evidence", selected.is_some(), Edit::Use)
+                            },
+                            action("Keep and browse", selected.is_some(), Edit::KeepRun),
                             if self.fitted || plan.selected(true).is_some() {
                                 action(
                                     if self.fitted {
@@ -341,6 +363,12 @@ impl Panel {
                 ));
             }
         } else if self.rows.is_empty() {
+            if collecting {
+                header.push(KeyedView::new(
+                    "import-limit",
+                    page.input_limit_control(id, ctx, idle),
+                ));
+            }
             fields.push(line(
                 "instructions",
                 "No commands found. Check the server and session ID. Only runs without an Open WebUI user ID are visible here.",
@@ -357,11 +385,15 @@ impl Panel {
             }
             for &index in self.browser.visible() {
                 let row = &self.rows[index];
+                let kept = self.collection.contains(&row.run_id());
                 let ticket = self.ticket.clone();
-                let status = match row.exit_code {
+                let mut status = match row.exit_code {
                     Some(code) => format!("{} · exit {code}", row.status),
                     None => row.status.clone(),
                 };
+                if kept {
+                    status.push_str(" · Already kept");
+                }
                 fields.push(KeyedView::new(
                     format!("process-{index}"),
                     Button::new()
@@ -369,7 +401,7 @@ impl Panel {
                         .style(ButtonStyle::Subtle)
                         .horizontal_alignment(HorizontalAlignment::Stretch)
                         .horizontal_content_alignment(HorizontalAlignment::Left)
-                        .is_enabled(idle)
+                        .is_enabled(idle && !kept)
                         .on_click(ctx.callback(move |_| {
                             event(id, ticket.clone(), Edit::Read(revision, index))
                         }))
@@ -389,6 +421,8 @@ impl Panel {
         // and focused. The list and the editable preview have separate roots.
         let body = if self.connection.is_none() {
             "setup".into()
+        } else if reviewing {
+            "review-outputs".into()
         } else if self.finder.is_some() {
             "output-find".into()
         } else if self.preview.is_some() {

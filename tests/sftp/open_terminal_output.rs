@@ -24,16 +24,27 @@ fn native_open_terminal_find_stages_only_matching_edited_lines() {
         result["output"] = json!([{"type":"stdout","data":text}]);
         result["next_offset"] = json!(1);
         result["truncated"] = json!(false);
+        let second = json!({
+            "id":"process-2","command":"approved check","status":"completed","exit_code":0
+        });
+        let mut next = second.clone();
+        next["next_offset"] = json!(1);
+        next["truncated"] = json!(false);
+        next["output"] = json!([{"type":"stdout","data":"second private-original"}]);
+        let second_path = "/lab/execute/process-2/status?wait=0&tail=100";
         serve_requests(
             listener,
             root,
             [
-                ("list", "/lab/execute", json!([command])),
+                ("list", "/lab/execute", json!([command, second])),
                 (
                     "read",
                     "/lab/execute/process-1/status?wait=0&tail=100",
                     result,
                 ),
+                ("reorder", "/lab/execute", json!([second, command])),
+                ("second", second_path, next.clone()),
+                ("reread", second_path, next),
             ],
         )
     });

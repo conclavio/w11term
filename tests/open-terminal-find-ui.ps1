@@ -71,7 +71,7 @@ try {
     $null = Wait-Until 'terminal credentials ready' { Find-Element 'API key and session ID' }
     [IO.File]::WriteAllText((Join-Path $State 'list'), '')
     Click 'List commands'
-    $null = Wait-Until 'the one terminal command' { Find-Element 'Read output for command 1' $button }
+    $null = Wait-Until 'the first terminal command' { Find-Element 'Read output for command 1' $button }
     [IO.File]::WriteAllText((Join-Path $State 'read'), '')
     Click 'Read output for command 1'
     $raw = Read-AnalysisField $preview
@@ -156,17 +156,68 @@ try {
         $labels.Contains('643: divider') -and $labels.Contains($first) -and $labels.Contains($second) -and
             (Find-Element 'Keep excerpt' $button) -and (Find-Element 'Use kept excerpts' $button)
     }
-    Click 'Use kept excerpts'
-    $draft = Wait-Until 'only the two numbered lines reach the editable draft without sending' {
+    Click 'Keep and browse'
+    $null = Wait-Until 'keeping reviewed excerpts returns to the list without a second read' {
+        $one = Find-Element 'Read output for command 1' $button
+        $two = Find-Element 'Read output for command 2' $button
+        $one -and !$one.Current.IsEnabled -and $two -and $two.Current.IsEnabled -and
+            (Find-Element 'Review kept outputs' $button) -and !(Find-Element $query $edit)
+    }
+    [IO.File]::WriteAllText((Join-Path $State 'reorder'), '')
+    Click 'Refresh'
+    $null = Wait-Until 'the kept run follows its identity when list order changes' {
+        $one = Find-Element 'Read output for command 1' $button
+        $two = Find-Element 'Read output for command 2' $button
+        $one -and $one.Current.IsEnabled -and $two -and !$two.Current.IsEnabled
+    }
+    [IO.File]::WriteAllText((Join-Path $State 'second'), '')
+    Click 'Read output for command 1'
+    $null = Wait-CheckBox 'Include the command' Off
+    Set-Field $preview 'removed draft'
+    Click 'Keep and browse'
+    Click 'Review kept outputs'
+    $null = Wait-Until 'the collection has two reviewed parts and no pending match or original text' {
+        $labels = (Get-NativeTextLabels) -join ' '
+        $labels.Contains($first) -and $labels.Contains($second) -and $labels.Contains('removed draft') -and
+            !$labels.Contains('divider') -and !$labels.Contains('private-original') -and
+            !(Find-Element 'Read output for command 1' $button)
+    }
+    Click 'Remove kept output 2'
+    $null = Wait-Until 'only the first edited output remains' {
+        $labels = (Get-NativeTextLabels) -join ' '
+        $labels.Contains($first) -and $labels.Contains($second) -and !$labels.Contains('removed draft') -and
+            !(Find-Element 'Remove kept output 2' $button)
+    }
+    Click 'Back'
+    [IO.File]::WriteAllText((Join-Path $State 'reread'), '')
+    Click 'Read output for command 1'
+    $null = Wait-Until 'a removed command can be read again only by explicit request' {
+        (Read-AnalysisField $preview) -ceq 'second private-original' -and !(Find-Element 'Use as evidence' $button)
+    }
+    Set-Field $preview 'approved second reading'
+    (Wait-CheckBox 'Include the command' Off).Toggle()
+    $null = Wait-CheckBox 'Include the command' On
+    Click 'Keep and browse'
+    Click 'Review kept outputs'
+    $null = Wait-Until 'the two frozen outputs and the second command are ready to stage' {
+        $labels = (Get-NativeTextLabels) -join ' '
+        $labels.Contains($first) -and $labels.Contains($second) -and $labels.Contains('approved second reading') -and
+            $labels.Contains('approved check') -and !$labels.Contains('private-original') -and
+            !$labels.Contains('private-command') -and !(Find-Element 'Send reviewed request' $button)
+    }
+    Click 'Use kept outputs'
+    $draft = Wait-Until 'the two reviewed runs reach one editable draft without sending' {
         $text = (Read-AnalysisField 'OpenRouter request preview') -replace '\r\n?', [char]10
         $review = Find-Element 'Review OpenRouter request' $button
-        if ($text.StartsWith('Open Terminal') -and $text.LastIndexOf('Open Terminal') -eq 0 -and
+        if ($text.StartsWith('Open Terminal') -and [regex]::Matches($text, 'Open Terminal').Count -eq 2 -and
             $text.Contains($first) -and $text.IndexOf($first) -eq $text.LastIndexOf($first) -and
-            $text.EndsWith($second) -and $text.IndexOf($second) -eq $text.LastIndexOf($second) -and
+            $text.Contains($second + [char]10 + [char]10 + 'Open Terminal') -and
+            $text.IndexOf($second) -eq $text.LastIndexOf($second) -and
+            $text.Contains('Command' + [char]10 + 'approved check') -and $text.EndsWith('approved second reading') -and
             $review -and $review.Current.IsEnabled -and !(Find-Element 'Send reviewed request' $button)) { $text }
     }
     foreach ($omitted in 'private-original','recovery unknown','first context','second context','divider',
-             'unrelated','private-command','process-1','/private/log-file','router-only-key','terminal-only-key',
+             'unrelated','private-command','process-1','process-2','removed draft','/private/log-file','router-only-key','terminal-only-key',
              'session-123','127.0.0.1','/lab/') {
         if ($draft.Contains($omitted)) { throw 'Unselected output or private metadata reached the draft' }
     }

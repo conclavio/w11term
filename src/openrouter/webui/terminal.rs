@@ -35,6 +35,30 @@ pub struct Process {
     pub exit_code: Option<i32>,
 }
 
+/// A local identity for one run across command-list refreshes. Keeps neither
+/// the connection headers nor a copy of the original command.
+pub struct RunId {
+    owner: Arc<()>,
+    id: String,
+}
+
+impl Process {
+    pub fn run_id(&self) -> RunId {
+        RunId {
+            owner: self.owner.clone(),
+            id: self.id.clone(),
+        }
+    }
+}
+
+impl PartialEq for RunId {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.owner, &other.owner) && self.id == other.id
+    }
+}
+
+impl Eq for RunId {}
+
 pub struct Output {
     pub text: String,
     pub truncated: bool,
@@ -284,6 +308,23 @@ mod tests {
         assert!(connection().status_url(&p).is_err());
         assert!(public.list(|| true).is_err());
         assert!(public.output(&p, || true).is_err());
+    }
+
+    #[test]
+    fn run_identity_survives_reordering_only_on_the_same_connection() {
+        let conn = connection();
+        let key = conn.parse_list(LIST).unwrap()[0].run_id();
+        let rows = conn
+            .parse_list(
+                br#"[
+            {"id":"process-2","command":"uptime","status":"completed","exit_code":0},
+            {"id":"process-1","command":"uptime","status":"completed","exit_code":0}
+        ]"#,
+            )
+            .unwrap();
+        assert!(key != rows[0].run_id());
+        assert!(key == rows[1].run_id());
+        assert!(key != connection().parse_list(LIST).unwrap()[0].run_id());
     }
 
     #[test]

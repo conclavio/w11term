@@ -12,6 +12,8 @@ const SEPARATOR: &str = "\n\n";
 pub(super) struct Finder {
     search: Search,
     input: ElementRef<TextBox>,
+    // Fixed while Find is open. The earlier runs stay in their own collection.
+    reserved: usize,
     // Only kept text can enter the combined draft. Undo removes the last
     // append and releases exactly its source rows for a new search.
     kept: String,
@@ -30,7 +32,9 @@ impl Finder {
             Excerpt::Matches => "[Matching lines from edited output]\n",
             _ => "[Excerpt from edited output]\n",
         });
-        let room = limit.bytes().checked_sub(self.kept.len() + header.len())?;
+        let room = limit
+            .bytes()
+            .checked_sub(self.reserved + self.kept.len() + header.len())?;
         let mut quote = if self.kept.is_empty() {
             self.search.for_output(&preview.text, room)?
         } else {
@@ -118,7 +122,10 @@ impl Panel {
         self.search_number += 1;
         self.ticket = Arc::new(());
         self.staging = Arc::new(());
-        self.finder = Some(Finder::default());
+        self.finder = Some(Finder {
+            reserved: self.collection.reserved(),
+            ..Default::default()
+        });
     }
 
     pub(in crate::app::openrouter_assistance) fn search_key(&mut self, key: AnalysisKey) {
@@ -154,6 +161,12 @@ impl Panel {
     pub(super) fn search_edit(&mut self, edit: Edit, limit: InputLimit) -> Option<String> {
         let finder = self.finder.as_mut()?;
         let preview = self.preview.as_ref()?;
+        // A pending match cannot replace or silently join the kept excerpts.
+        let edit = match edit {
+            Edit::KeepRun(version) if finder.kept.is_empty() => Edit::Use(version),
+            Edit::KeepRun(version) => Edit::UseKept(version),
+            edit => edit,
+        };
         match edit {
             Edit::Back => self.close_search(),
             Edit::Query(text) if finder.search.query() != text => {
@@ -185,8 +198,9 @@ impl Panel {
                 self.staging = Arc::new(());
             }
             Edit::UseKept(version) if Arc::ptr_eq(&self.staging, &version) => {
-                return (!finder.kept.is_empty() && finder.kept.len() <= limit.bytes())
-                    .then(|| finder.kept.clone());
+                return (!finder.kept.is_empty()
+                    && finder.kept.len() + finder.reserved <= limit.bytes())
+                .then(|| finder.kept.clone());
             }
             Edit::Use(version)
                 if Arc::ptr_eq(&self.staging, &version) && finder.kept.is_empty() =>
@@ -310,7 +324,8 @@ impl Panel {
                 .on_click(ctx.callback(move |_| event(id, owner.clone(), edit(version.clone()))))
                 .content(label)
         };
-        let limit = page.input_limit.bytes();
+        let limit = self.collection.room(page.input_limit);
+        let collecting = !self.collection.is_empty();
         let kept = !finder.kept.is_empty();
         if let Some(quote) = quote {
             if !quote.rows.is_empty() {
@@ -338,10 +353,15 @@ impl Panel {
                         .orientation(Orientation::Horizontal)
                         .spacing(8.0)
                         .children((
-                            if kept {
+                            if kept || collecting {
                                 View::empty()
                             } else {
                                 action("Use as evidence", Edit::Use, true)
+                            },
+                            if kept {
+                                View::empty()
+                            } else {
+                                action("Keep and browse", Edit::KeepRun, true)
                             },
                             action("Keep excerpt", Edit::KeepExcerpt, true),
                         )),
@@ -375,11 +395,16 @@ impl Panel {
                     .orientation(Orientation::Horizontal)
                     .spacing(8.0)
                     .children((
-                        action(
-                            "Use kept excerpts",
-                            Edit::UseKept,
-                            finder.kept.len() <= limit,
-                        ),
+                        if collecting {
+                            View::empty()
+                        } else {
+                            action(
+                                "Use kept excerpts",
+                                Edit::UseKept,
+                                finder.kept.len() <= limit,
+                            )
+                        },
+                        action("Keep and browse", Edit::KeepRun, finder.kept.len() <= limit),
                         action("Undo last excerpt", Edit::UndoExcerpt, true),
                     )),
             ));

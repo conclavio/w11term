@@ -6,6 +6,7 @@ use openrouter::webui::terminal::{Connection, Output, Process};
 
 mod browser;
 mod budget;
+mod collection;
 mod finder;
 mod refresh;
 mod view;
@@ -26,6 +27,7 @@ pub(super) struct Panel {
     connection: Option<Arc<Connection>>,
     rows: Vec<Process>,
     browser: browser::Browser,
+    collection: collection::Collection,
     preview: Option<Preview>,
     latest: Option<Preview>,
     editor_revision: u64,
@@ -76,6 +78,10 @@ pub enum Edit {
     KeepExcerpt(Arc<()>),
     UndoExcerpt(Arc<()>),
     UseKept(Arc<()>),
+    KeepRun(Arc<()>),
+    ReviewOutputs,
+    RemoveOutput(Arc<()>, usize),
+    UseOutputs(Arc<()>),
     Portion(Arc<()>, usize),
     Fit(Arc<()>),
     Use(Arc<()>),
@@ -251,6 +257,13 @@ impl PageState {
         panel.finder = None;
         match change {
             Change::Listed(connection, rows) => {
+                if panel
+                    .connection
+                    .as_ref()
+                    .is_some_and(|current| !Arc::ptr_eq(current, &connection))
+                {
+                    return;
+                }
                 panel.stop_following();
                 panel.connection = Some(connection);
                 panel.rows = rows;
@@ -328,24 +341,45 @@ impl PageState {
             }
             return;
         }
+        if panel.collection.reviewing {
+            if let Some(text) = panel.collection_edit(edit, self.input_limit) {
+                self.stage_terminal_output(text);
+            }
+            return;
+        }
+        let collect = matches!(edit, Edit::KeepRun(_));
+        // Never let single-output actions bypass an existing collection.
+        if !panel.collection.is_empty() && matches!(edit, Edit::Use(_) | Edit::UseKept(_)) {
+            return;
+        }
         if panel.finder.is_some() {
             if let Some(text) = panel.search_edit(edit, self.input_limit) {
-                self.stage_terminal_output(text);
+                self.accept_terminal_output(text, collect);
             }
             return;
         }
         let setup = panel.connection.is_none();
         match edit {
             Edit::Find(version) if Arc::ptr_eq(&version, &panel.staging) => panel.open_search(),
-            Edit::Back if !setup => {
+            Edit::ReviewOutputs
+                if !setup && panel.preview.is_none() && !panel.collection.is_empty() =>
+            {
+                panel.ticket = Arc::new(());
                 panel.reset_staging();
-                if panel.preview.take().is_none() {
+                panel.collection.reviewing = true;
+                self.status = None;
+            }
+            Edit::Back if !setup => {
+                if panel.preview.is_none() {
+                    if !panel.collection.is_empty() {
+                        return;
+                    }
                     panel.connection = None;
                     panel.rows.clear();
                     panel.browser = browser::Browser::default();
                     panel.clear_key();
                 }
-                panel.ticket = Arc::new(());
+                panel.return_to_list();
                 self.status = None;
             }
             Edit::List(destination) if panel.can_list(&destination) => {
@@ -396,6 +430,9 @@ impl PageState {
                 let Some(row) = panel.rows.get(index).cloned() else {
                     return;
                 };
+                if panel.collection.contains(&row.run_id()) {
+                    return;
+                }
                 let refreshing = panel.preview.is_some();
                 let limit = self.input_limit;
                 let (ticket, cancel) = self.begin(
@@ -442,7 +479,7 @@ impl PageState {
             Edit::Portion(version, index) if panel.preview.is_some() => {
                 panel.change_portion(&version, index);
             }
-            Edit::Fit(ref version) | Edit::Use(ref version)
+            Edit::Fit(ref version) | Edit::Use(ref version) | Edit::KeepRun(ref version)
                 if Arc::ptr_eq(version, &panel.staging) =>
             {
                 let Some(preview) = &panel.preview else {
@@ -451,7 +488,11 @@ impl PageState {
                 let Some(row) = panel.rows.get(preview.index) else {
                     return;
                 };
-                let plan = preview.plan_fit(&row.command, self.input_limit, panel.portion);
+                let plan = preview.plan_bytes(
+                    &row.command,
+                    panel.collection.room(self.input_limit),
+                    panel.portion,
+                );
                 if matches!(edit, Edit::Fit(_)) {
                     panel.toggle_fit(version, &plan);
                     return;
@@ -459,9 +500,25 @@ impl PageState {
                 let Some(text) = plan.selected(panel.fitted) else {
                     return;
                 };
-                self.stage_terminal_output(text.to_owned());
+                self.accept_terminal_output(text.to_owned(), collect);
             }
             _ => {}
+        }
+    }
+
+    fn accept_terminal_output(&mut self, text: String, collect: bool) {
+        if !collect {
+            return self.stage_terminal_output(text);
+        }
+        let Some(panel) = &mut self.terminal_output else {
+            return;
+        };
+        let Some(row) = panel.preview.as_ref().and_then(|p| panel.rows.get(p.index)) else {
+            return;
+        };
+        if panel.collection.keep(row.run_id(), text, self.input_limit) {
+            panel.return_to_list();
+            self.status = None;
         }
     }
 

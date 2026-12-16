@@ -1,6 +1,7 @@
 //! Plan the exact evidence from the user's current edits. A fitted copy
 //! never reads the original snapshot, and never changes those edits.
 use super::*;
+#[cfg(test)]
 use openrouter::InputLimit;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -95,8 +96,12 @@ impl Preview {
         self.plan_fit(command, limit, Fit::End)
     }
 
-    pub(super) fn plan_fit(&self, command: &str, limit: InputLimit, fit: Fit) -> Evidence {
-        let limit = limit.bytes();
+    #[cfg(test)]
+    fn plan_fit(&self, command: &str, limit: InputLimit, fit: Fit) -> Evidence {
+        self.plan_bytes(command, limit.bytes(), fit)
+    }
+
+    pub(super) fn plan_bytes(&self, command: &str, limit: usize, fit: Fit) -> Evidence {
         let mut header = self.header(command, None);
         let (size, output) = measure(&self.text, limit);
         let bytes = header.len() + size;
