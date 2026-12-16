@@ -630,6 +630,7 @@ fn disk_value(row: &Row<'_>, metric: Metric) -> Option<f64> {
 }
 
 fn disk(sample: &Sample, summary: &mut Vec<Finding>) {
+    let start = summary.len();
     let rows = DiskRows::new(sample);
     if let Some(DiskPeak {
         line,
@@ -676,16 +677,59 @@ fn disk(sample: &Sample, summary: &mut Vec<Finding>) {
             Measurement::new(value, Metric::IoLatency).on(device),
         );
     }
-    if rows.0.is_empty() {
+    if summary.len() == start {
+        let (line, reason) =
+            if sample.stdout.at_byte_limit || sample.status == SampleStatus::OutputLimit {
+                (None, "Capture limit reached without usable device readings")
+            } else if let Some(line) = empty_device_table(sample) {
+                (
+                    Some(line),
+                    "Only device headers were captured. The -z option can omit inactive devices.",
+                )
+            } else {
+                (None, "No recognized device readings")
+            };
         add(
             summary,
             Resource::Disk,
             sample,
-            None,
+            line,
             "iostat coverage",
-            "No recognized device rows",
+            reason,
         );
     }
+}
+
+// With -z, iostat can print a series of empty device tables interleaved
+// with avg-cpu blocks. Do not mistake a malformed device row for inactivity.
+fn empty_device_table(sample: &Sample) -> Option<usize> {
+    let mut first = None;
+    let mut cpu_columns: Option<usize> = None;
+    for (line, text) in lines(sample) {
+        let mut fields = text.split_ascii_whitespace();
+        let Some(name) = fields.next() else { continue };
+        if let Some(count) = cpu_columns.take() {
+            let mut values = std::iter::once(name).chain(fields);
+            if values.clone().count() != count || !values.all(|s| numeric(s).is_some()) {
+                return None;
+            }
+        } else if matches!(name, "Device" | "Device:") {
+            if !fields.any(|s| {
+                matches!(
+                    s,
+                    "%util" | "aqu-sz" | "avgqu-sz" | "await" | "r_await" | "w_await"
+                )
+            }) {
+                return None;
+            }
+            first.get_or_insert(line);
+        } else if name == "avg-cpu:" && fields.clone().any(|s| s == "%idle") {
+            cpu_columns = Some(fields.count());
+        } else if first.is_some() || name != "Linux" {
+            return None;
+        }
+    }
+    if cpu_columns.is_some() { None } else { first }
 }
 
 fn interfaces(sample: &Sample, summary: &mut Vec<Finding>) {
@@ -1128,6 +1172,54 @@ mod tests {
             assert_eq!(result.sample_id, id);
             assert_eq!(result.stdout_line, Some(line));
         }
+    }
+
+    #[test]
+    fn iostat_header_only_intervals_are_explained_without_inventing_zero_usage() {
+        let empty = concat!(
+            "Linux 6.8 (fixture) 12/16/26 x86_64 (8 CPU)\n\n",
+            "avg-cpu: %user %system %idle\n1.0 0.0 99.0\n\n",
+            "Device r/s aqu-sz %util\n\n",
+            "avg-cpu: %user %system %idle\n0 0 100\n\n",
+            "Device: r/s aqu-sz %util\n",
+        );
+        let findings = collect(vec![sample("iostat", empty)]);
+        assert_eq!(findings.len(), 1);
+        let coverage = finding(&findings, "iostat coverage");
+        assert_eq!(coverage.stdout_line, Some(6));
+        assert!(coverage.value.contains("-z"));
+        assert!(coverage.measurement.is_none());
+        let active = collect(vec![sample("iostat", &format!("{empty}sda 1 0.25 7\n"))]);
+        assert_eq!(
+            finding(&active, "Peak device busy time").stdout_line,
+            Some(12)
+        );
+        assert!(!active.iter().any(|f| f.label == "iostat coverage"));
+    }
+
+    #[test]
+    fn incomplete_or_unsupported_iostat_tables_never_imply_inactivity() {
+        for output in [
+            "",
+            "Device r/s\nsda 2\n",
+            "Device r/s %util\nsda 2 ??\n",
+            "Device r/s %util\navg-cpu: %idle\nbad\n",
+            "Device unknown\n",
+        ] {
+            let findings = collect(vec![sample("iostat", output)]);
+            assert_eq!(
+                finding(&findings, "iostat coverage").value,
+                "No recognized device readings"
+            );
+        }
+        let mut capped = sample("iostat", "Device r/s %util\nsda 2 1");
+        capped.stdout.at_byte_limit = true;
+        let findings = collect(vec![capped]);
+        assert!(
+            finding(&findings, "iostat coverage")
+                .value
+                .contains("Capture limit")
+        );
     }
 
     #[test]
