@@ -2146,6 +2146,7 @@ impl PageState {
     }
 
     fn detach(&mut self) {
+        self.scratchpad.finish_attachment(false);
         self.edit_primary = false;
         self.prepare_result = false;
         self.staged_review = false;
@@ -2366,6 +2367,9 @@ impl PageState {
                 if let Some(panel) = &mut self.opinion {
                     panel.receive(reply);
                     return;
+                }
+                if matches!(self.attachment, Some(Attachment::Scratchpad { .. })) {
+                    self.scratchpad.finish_attachment(true);
                 }
                 self.command = None;
                 self.alternates.clear();

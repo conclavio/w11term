@@ -218,6 +218,82 @@ fn queued_actions_cannot_share_a_changed_selection_or_override_a_staged_copy() {
 }
 
 #[test]
+fn a_reply_retires_only_the_attached_checks_and_never_reuses_an_original_after_redaction() {
+    let mut page = page();
+    let original = capture(&mut page, SOURCE, "private-original");
+    let unstaged = capture(&mut page, SOURCE, "also-private");
+    page.edit_scratchpad(Edit::Select(unstaged.clone(), false));
+    include(&mut page, false);
+    *page.attachment.as_mut().unwrap().text_mut() = "redacted copy".into();
+    capture(&mut page, SOURCE, "new result");
+    page.edit_scratchpad(Edit::Select(unstaged, true));
+    let stale = page.scratchpad.revision.clone();
+    let before = page.scratchpad.summary(page.input_limit.bytes());
+    let (ticket, _) = page.begin("waiting", true);
+    page.finish(ticket, Ok(Outcome::Reply(turn().reply)));
+    assert_eq!(
+        page.turns.last().unwrap().attachment.as_deref(),
+        Some("redacted copy")
+    );
+    assert_ne!(before, page.scratchpad.summary(page.input_limit.bytes()));
+    page.edit_scratchpad(Edit::Include(stale, false));
+    assert!(page.attachment.is_none());
+    include(&mut page, false);
+    let text = page.attachment.as_deref().unwrap();
+    assert!(!text.contains("private-original"));
+    assert!(text.contains("also-private") && text.contains("new result"));
+    page.detach();
+    page.edit_scratchpad(Edit::Select(original, true));
+    include(&mut page, false);
+    assert!(page.draft_text().contains("private-original"));
+}
+
+#[test]
+fn detaching_failed_and_late_requests_preserve_the_selection_until_a_successful_retry() {
+    let mut page = page();
+    capture(&mut page, SOURCE, "retry this");
+    include(&mut page, false);
+    page.detach();
+    assert!(page.scratchpad.results.entries[0].included);
+    include(&mut page, false);
+    let (cancelled, _) = page.begin("waiting", true);
+    page.pending = None;
+    let (failed, _) = page.begin("waiting", true);
+    page.finish(cancelled, Ok(Outcome::Reply(turn().reply)));
+    page.finish(failed, Err("try again".into()));
+    assert!(page.scratchpad.results.entries[0].included);
+    assert!(page.draft_text().contains("retry this"));
+    page.switch_away();
+    page.resume(page.sequence);
+    assert!(page.draft_text().contains("retry this"));
+    let (retry, _) = page.begin("waiting", true);
+    page.finish(retry, Ok(Outcome::Unrecorded(turn().reply)));
+    assert!(!page.scratchpad.results.entries[0].included);
+    assert!(page.status.as_deref().unwrap().contains("local totals"));
+}
+
+#[test]
+fn excerpt_tracking_follows_the_result_across_removals_and_respects_explicit_reselection() {
+    let mut page = page();
+    page.input_limit = InputLimit::CHOICES[0];
+    let removed = capture(&mut page, SOURCE, "remove this");
+    capture(&mut page, SOURCE, &"x".repeat(20_000));
+    let reuse = capture(&mut page, SOURCE, "select this again");
+    include(&mut page, true);
+    assert!(
+        page.draft_text()
+            .contains("[Middle of this result omitted]")
+    );
+    page.edit_scratchpad(Edit::Remove(removed));
+    page.edit_scratchpad(Edit::Select(reuse.clone(), false));
+    page.edit_scratchpad(Edit::Select(reuse, true));
+    let (ticket, _) = page.begin("waiting", true);
+    page.finish(ticket, Ok(Outcome::Reply(turn().reply)));
+    assert!(!page.scratchpad.results.entries[0].included);
+    assert!(page.scratchpad.results.entries[1].included);
+}
+
+#[test]
 fn only_the_current_editor_can_replace_text_after_collapse_or_resume() {
     let mut page = page();
     let first = capture(&mut page, SOURCE, "private");

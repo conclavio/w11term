@@ -136,7 +136,7 @@ impl PageState {
                         .content("Clear scratchpad"),
                 )),
         )];
-        parts.push(line("note", "Local to this analysis. Edit or uncheck results, then include a copy in your follow-up."));
+        parts.push(line("note", "Edit or uncheck local results before including a copy. After a reply, select a result again to reuse it."));
         for (index, entry) in pad.results.entries.iter().enumerate() {
             let check = entry.ticket.clone();
             let edit = entry.ticket.clone();

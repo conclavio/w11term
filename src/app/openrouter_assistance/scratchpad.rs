@@ -138,6 +138,12 @@ impl State {
         self.running.is_some() || self.draft.is_some()
     }
 
+    pub(super) fn finish_attachment(&mut self, sent: bool) {
+        if self.results.finish_selection(sent) {
+            self.revision = Arc::new(());
+        }
+    }
+
     pub(super) fn dismiss(&mut self) {
         self.draft = None;
         self.notice = None;
@@ -457,6 +463,7 @@ impl PageState {
                 if let Ok(scratchpad) = selected {
                     pad.dismiss();
                     self.stage_excerpt(Attachment::Scratchpad { scratchpad });
+                    self.scratchpad.results.stage_selection();
                 }
                 return;
             }

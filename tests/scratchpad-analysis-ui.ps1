@@ -197,6 +197,22 @@ try {
     Click 'Review follow-up'
     Send-Reviewed 1
     $null = Wait-Until 'combined evidence reached the model' { Find-Element 'Combined results reviewed' }
+
+    foreach ($n in 1..3) {
+        $null = Wait-CheckBox "Include scratchpad result $n" Off
+    }
+    $null = Wait-Until 'no previous results are staged or available for automatic inclusion' {
+        !(Find-Element 'Scratchpad results' $edit) -and !(Find-Element $include $button)
+    }
+    (Wait-CheckBox 'Include scratchpad result 2' Off).Toggle()
+    $null = Wait-CheckBox 'Include scratchpad result 2' On
+    Click $include
+    $null = Wait-Until 'only the reselected disk check is staged for another follow-up' {
+        $text = Read-AnalysisField 'Scratchpad results'
+        $text.Contains('df -h') -and $text.Contains('disk-result') -and
+            $text.Contains('disk-warning') -and $text.Contains('exit 7') -and
+            $text -notmatch 'uptime|vmstat|mpstat|Partial output|-private' -and !(Find-Element $send $button)
+    }
 } catch {
     throw "$_ $script:diagnostic"
 } finally {

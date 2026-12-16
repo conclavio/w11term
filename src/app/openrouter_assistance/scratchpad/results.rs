@@ -17,6 +17,9 @@ pub(super) struct Entry {
     pub(super) label: String,
     pub(super) text: String,
     pub(super) included: bool,
+    // Belongs to this local result even if another row is removed or added
+    // while a separate, editable copy is attached to a follow-up.
+    staged: bool,
     status: String,
 }
 
@@ -109,6 +112,7 @@ impl Results {
             label: Entry::label(&text, &status),
             text,
             included: !check.partial,
+            staged: false,
             status,
         });
         Ok(())
@@ -135,7 +139,26 @@ impl Results {
             return false;
         };
         entry.included = included;
+        // A new explicit selection is for the next attachment.
+        entry.staged = false;
         true
+    }
+
+    pub(super) fn stage_selection(&mut self) {
+        for entry in &mut self.entries {
+            entry.staged = entry.included;
+        }
+    }
+
+    pub(super) fn finish_selection(&mut self, sent: bool) -> bool {
+        let mut changed = false;
+        for entry in &mut self.entries {
+            if std::mem::take(&mut entry.staged) && sent && entry.included {
+                entry.included = false;
+                changed = true;
+            }
+        }
+        changed
     }
 
     pub(super) fn remove(&mut self, ticket: &Arc<()>) -> bool {
