@@ -1050,6 +1050,11 @@ fn row(
         "{task} · {count} {} · {time}",
         if count == 1 { "reply" } else { "replies" }
     );
+    if let Some(cost) = billing::recorded_cost(item.transcript.turns.iter().map(|turn| &turn.reply))
+    {
+        summary.push_str(" · ");
+        summary.push_str(&cost);
+    }
     if let Some(snippet) = snippet {
         summary.push('\n');
         summary.push_str(snippet);

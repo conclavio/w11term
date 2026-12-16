@@ -217,6 +217,26 @@ fn usage_caption(label: &str, totals: Totals, split: bool) -> String {
     if missing > 0 {
         pieces.push(format!("{missing} without a token total"));
     }
+    append_costs(&mut pieces, totals);
+    pieces.join(" · ")
+}
+
+/// A projection of this conversation only. Branches can share past replies,
+/// so the list must never add the costs of its entries together.
+pub(super) fn recorded_cost<'a>(replies: impl Iterator<Item = &'a Reply>) -> Option<String> {
+    let totals = Totals::conversation(replies).ok()?;
+    if totals.replies == 0 {
+        return None;
+    }
+    if totals.priced_replies == 0 && totals.estimated_replies == 0 {
+        return Some("Unpriced".into());
+    }
+    let mut pieces = Vec::new();
+    append_costs(&mut pieces, totals);
+    Some(pieces.join(" · "))
+}
+
+fn append_costs(pieces: &mut Vec<String>, totals: Totals) {
     if totals.priced_replies > 0 {
         pieces.push(format!("Charged {}", usd(totals.cost_usd_nanos)));
     }
@@ -226,7 +246,6 @@ fn usage_caption(label: &str, totals: Totals, split: bool) -> String {
     if totals.unpriced_replies() > 0 {
         pieces.push(format!("{} unpriced", totals.unpriced_replies()));
     }
-    pieces.join(" · ")
 }
 
 #[derive(Default)]

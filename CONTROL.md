@@ -5087,6 +5087,8 @@ To find a previous diagnosis, type a phrase such as `WQ_UNBOUND` in **Search rec
 
 Search runs on this PC over the original input, questions, attachments and replies in completed exchanges. It skips unsent text and makes no requests to a provider or to Open WebUI.
 
+Each row in **Recent analyses** and **Saved analyses** shows the charges and estimates recorded for its completed replies. **Unpriced** means the cost is unknown. A reported zero appears as **Charged $0.00**. Branches can share earlier replies, so adding the rows can count a charge twice. Use **Usage on this device** for spending across conversations.
+
 To ask about a disagreement, preview the other answer in **Recent analyses**. Choose the paperclip beside **Open conversation** to attach the displayed reply to your first question about a visible pane, selection or completed command, or to a follow-up. Finish or remove any pending attachment first. The editable excerpt contains up to the first 1 MiB of the displayed reply. The other conversation’s questions, attachments, model label and unsent edits stay behind. A reply can repeat private details, so check the quote before you send it. The provider sees it as untrusted commentary from a different analysis. Removing the source from the list leaves the staged text in place. Use **Remove recent reply** to discard the quote.
 
 When you find a phrase in a long reply, open the matching preview and choose **Quote matching lines**. This keeps the match and up to two nearby lines on either side. The excerpt labels the original line numbers and marks omitted text. The option appears only when it shortens a reply. Matches in questions, original inputs and attachments help you find the exchange and stay out of this quote.

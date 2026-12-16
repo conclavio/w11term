@@ -177,6 +177,10 @@ impl Analysis {
         if self.draft.is_some() {
             label.push_str("  ·  Draft");
         }
+        if let Some(cost) = billing::recorded_cost(self.turns.iter().map(|turn| &turn.reply)) {
+            label.push_str("  ·  ");
+            label.push_str(&cost);
+        }
         match self.turns.len() {
             0 => (),
             1 => label.push_str("  ·  1 reply"),
@@ -490,6 +494,49 @@ mod tests {
 
     fn ticket(page: &PageState) -> Arc<()> {
         page.recent_panel.as_ref().unwrap().ticket.clone()
+    }
+
+    #[test]
+    fn recent_costs_follow_recorded_providers_and_only_include_submitted_turns() {
+        use openrouter::ledger::Provider;
+        let priced = |provider, nanos| {
+            let mut item = turn("private answer");
+            item.reply.usage = Some(openrouter::Usage {
+                provider: Some(provider),
+                cost_usd_nanos: Some(nanos),
+                ..Default::default()
+            });
+            item
+        };
+        let mut page = PageState::default();
+        page.question = "draft".into();
+        page.switch_away();
+        let draft = page.recent[0].details();
+        assert!(draft.contains("Draft"));
+        assert!(!draft.contains("Unpriced"));
+        assert!(!draft.contains('$'));
+
+        page.turns = vec![
+            priced(Provider::OpenRouter, 15_000_000),
+            priced(Provider::OpenAI, 500_000),
+            turn("legacy"),
+        ];
+        page.switch_away();
+        let entry = page
+            .recent
+            .iter_mut()
+            .find(|entry| entry.turns.len() == 3)
+            .unwrap();
+        assert!(
+            entry
+                .label()
+                .contains("Charged $0.015 · Estimated $0.0005 · 1 unpriced")
+        );
+        entry.turns = vec![priced(Provider::OpenRouter, 0)];
+        assert!(entry.details().contains("Charged $0.00"));
+        entry.turns = vec![turn("legacy")];
+        assert!(entry.details().contains("Unpriced"));
+        assert!(!entry.details().contains('$'));
     }
 
     #[test]

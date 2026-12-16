@@ -283,6 +283,27 @@ try {
     [IO.File]::WriteAllText((Join-Path $State 'latest-approved'), '')
     Click 'Send reviewed request'
     $null = Wait-Until 'the recent history was explicitly sent' { Find-Element 'answer 14' }
+    Click ('Save analysis' + [char]0x2026)
+    Set-Field 'Analysis name' 'Shortened history'
+    Click 'Save protected copy'
+    $null = Wait-Until 'analysis saved locally' { Find-Element 'Analysis saved for this Windows user' }
+    Click 'Saved analyses'
+    $null = Wait-Until 'the saved copy shows the cost of the shortened conversation' {
+        $item = Find-Element 'Open saved analysis Shortened history' $button
+        if (!$item) { return $false }
+        $names = $item.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition) |
+            ForEach-Object { $_.Current.Name }
+        $names -like '*13 replies*Charged $0.01 *11 unpriced'
+    }
+    Click 'Back to analysis'
+    Click 'Edit evidence and start over'
+    Click 'Recent analyses'
+    $null = Wait-Until 'the shortened conversation keeps only its own charges in Recent analyses' {
+        $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+        $buttons = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ControlTypeProperty, $button)
+        $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $buttons) |
+            Where-Object { $_.Current.Name -like '*Charged $0.01 *11 unpriced*13 replies' } | Select-Object -First 1
+    }
 } finally { Close-FixtureApp $app }
 
 # Dropping the first reply from the context must leave its charge on disk.
