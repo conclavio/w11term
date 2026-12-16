@@ -72,26 +72,46 @@ try {
     $null = Control @('send-text','--pane',"$remote",'--no-paste','--base64',$payload)
     $null = Control @('wait-for-text','--pane',"$remote",'--timeout','3',$marker)
     $readPeak = "Storage read rate history${dot}Peak 1.0 KiB/s"
+    $firstRate = "Read 1.0 KiB/s${dot}Write 2.0 KiB/s over 5.00 s"
     $null = Wait-Until 'the two storage histories show the five-second rates' {
         (Find-Element $readPeak) -and (Find-Element "Storage write rate history${dot}Peak 2.0 KiB/s") -and
-            (Find-Element "Latest${dot}Read 1.0 KiB/s${dot}Write 2.0 KiB/s over 5.00 s")
+            (Find-Element "Latest${dot}$firstRate")
     }
     if (!(Find-Element $manual)) { throw 'The live charts replaced the manual snapshot' }
 
+    # The fixture reads the counters before logging each request. Advance them on
+    # those acknowledgments so the first reply after a timeout is a new baseline.
+    [IO.File]::WriteAllText((Join-Path $fixture 'skip-storage-watch'), '')
+    $null = Wait-Until 'the SSH fixture withholds one storage reply' {
+        Test-Path -LiteralPath (Join-Path $fixture 'skipped-storage-watch')
+    }
+    $missed = Watch-Requests
+    Write-Counters 115 409600 819200
+    $null = Wait-Until 'the watch requests a fresh baseline without manual intervention' {
+        (Watch-Requests) -gt $missed
+    }
+    Write-Counters 120 412160 824320
+    $recoveredRate = "Read 512 B/s${dot}Write 1.0 KiB/s over 5.00 s"
+    $null = Wait-Until 'the watch recovers without a spike from the missing interval' {
+        (Find-Element "Latest${dot}$recoveredRate") -and (Find-Element $readPeak) -and
+            (Find-Element "Storage write rate history${dot}Peak 2.0 KiB/s") -and (Find-Element $manual)
+    }
+
     Click-Inspector 'Pause storage history' 'Resume storage history'
     $paused = Watch-Requests
-    Write-Counters 115 409600 819200
+    Write-Counters 130 819200 1638400
     Start-Sleep -Seconds 6
     if ((Watch-Requests) -ne $paused -or !(Find-Element $readPeak)) {
         throw 'Pause continued sampling or discarded the recent rates'
     }
     Click-Inspector 'Resume storage history' 'Pause storage history'
     $null = Wait-Until 'resume reads a fresh baseline' { (Watch-Requests) -gt $paused }
-    Write-Counters 120 409600 834560
+    Write-Counters 135 819200 1653760
     $writePeak = "Storage write rate history${dot}Peak 3.0 KiB/s"
+    $resumedRate = "Read 0 B/s${dot}Write 3.0 KiB/s over 5.00 s"
     $null = Wait-Until 'resume leaves out I/O while paused and retains the read peak' {
         (Find-Element $readPeak) -and (Find-Element $writePeak) -and
-            (Find-Element "Latest${dot}Read 0 B/s${dot}Write 3.0 KiB/s over 5.00 s")
+            (Find-Element "Latest${dot}$resumedRate")
     }
     [IO.File]::WriteAllText($counters, 'changed')
     $null = Wait-Until 'a reused PID stops collection and leaves the chart visible' {
@@ -111,16 +131,23 @@ try {
     $null = Wait-Until 'the history file is published' { [IO.File]::Exists($reportFile) }
     $report = [IO.File]::ReadAllText($reportFile) | ConvertFrom-Json
     $last = $report.buckets[-1]
-    $samples = @($report.buckets | Where-Object { $null -ne $_ })
+    $slots = @(0..($report.buckets.Count - 1) | Where-Object { $null -ne $report.buckets[$_] })
+    if ($slots.Count -ne 3 -or ($slots[1] - $slots[0]) -lt 3 -or ($slots[2] - $slots[1]) -lt 2) {
+        throw "Expected three rates separated by timeout, baseline and pause gaps. Measured slots: $slots"
+    }
+    $first = $report.buckets[$slots[0]]
+    $recovered = $report.buckets[$slots[1]]
     $when = [DateTimeOffset]::Parse($last.sampled_at, [Globalization.CultureInfo]::InvariantCulture)
     if ($report.kind -cne 'w11term-ssh-process-storage-history' -or $report.schema_version -ne 1 -or
         $report.process.pid -ne 42 -or $report.process.start_time_ticks -ne 7 -or $report.status -cne 'stopped' -or
-        $report.bucket_seconds -ne 5 -or $report.buckets.Count -ne 24 -or $samples.Count -lt 2 -or
-        $samples[0].read_bytes_per_second -ne 1024 -or $report.buckets[-2] -ne $null -or
+        $report.bucket_seconds -ne 5 -or $report.buckets.Count -ne 24 -or
+        $first.read_bytes_per_second -ne 1024 -or $first.write_bytes_per_second -ne 2048 -or
+        $recovered.read_bytes_per_second -ne 512 -or $recovered.write_bytes_per_second -ne 1024 -or
+        $first.interval_seconds -ne 5 -or $recovered.interval_seconds -ne 5 -or
         $null -eq $last.read_bytes_per_second -or $last.read_bytes_per_second -ne 0 -or
         $last.write_bytes_per_second -ne 3072 -or $last.interval_seconds -ne 5 -or
         $when.Offset -ne [TimeZoneInfo]::Local.GetUtcOffset($when.UtcDateTime)) {
-        throw 'The history file did not preserve its identity, rates, pause gap and local offset'
+        throw 'The history file did not preserve its identity, rates and local offset'
     }
 
     Click-Inspector 'Back to process details'
@@ -135,13 +162,13 @@ try {
     if ($opened.kind -cne 'health-process-storage-history') { throw 'Control did not open the storage history' }
     $localSampleTime = $when.ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz', [cultureinfo]::InvariantCulture)
     $null = Wait-Until 'the offline viewer restores the history and exact sample rows' {
+        $labels = @(Get-NativeTextLabels)
         (Find-Element 'Saved process storage I/O history') -and
             (Find-Element "PID 42${dot}Start time 7 ticks") -and
             (Find-Element 'Stopped when saved') -and (Find-Element $readPeak) -and (Find-Element $writePeak) -and
-            (Find-Element 'No measured interval') -and
-            (Get-NativeTextLabels | Where-Object {
-                $_.Contains($localSampleTime) -and $_.Contains("Read 0 B/s${dot}Write 3.0 KiB/s over 5.00 s")
-            })
+            @($labels -ceq 'No measured interval').Count -eq 21 -and
+            ($labels -clike "*$firstRate") -and ($labels -clike "*$recoveredRate") -and
+            ($labels -clike "*$localSampleTime*$resumedRate")
     }
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"

@@ -2708,6 +2708,11 @@ impl server::Handler for Peer {
                 "{c}"
             )?;
             s.channel_success(c)?;
+            let missed = self.root.join("skip-storage-watch");
+            if missed.is_file() {
+                fs::rename(missed, self.root.join("skipped-storage-watch"))?;
+                return Ok(());
+            }
             if response == b"changed" {
                 s.extended_data(c, 1, b"This PID now belongs to a different process. Select a current process in SSH Health.\n".to_vec())?;
                 s.exit_status_request(c, 1)?;

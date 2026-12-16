@@ -164,6 +164,26 @@ impl Target {
         })
     }
 
+    /// A missed watch deadline leaves a gap, including time spent waiting
+    /// behind other probes on this connection.
+    pub fn process_storage_watch_slot_blocking(
+        self,
+        pid: NonZeroU32,
+        started: u64,
+        deadline: std::time::Instant,
+        mut cancel: oneshot::Receiver<()>,
+    ) -> Result<Option<StorageSample>> {
+        super::super::NETWORK.block_on(async move {
+            tokio::select! {
+                biased;
+                _ = &mut cancel => anyhow::bail!("SSH process storage I/O was canceled"),
+                result = super::record::sample_recording_slot(
+                    deadline.into(), self.process_storage_sample(pid, started)
+                ) => result,
+            }
+        })
+    }
+
     async fn process_storage_sample(&self, pid: NonZeroU32, started: u64) -> Result<StorageSample> {
         let command = format!(
             "/bin/sh -c {} w11term-health-process-io {pid} {started} watch",

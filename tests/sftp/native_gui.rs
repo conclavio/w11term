@@ -1276,7 +1276,8 @@ async fn native_ssh_process_storage_history_pauses_resumes_and_stops_on_reuse() 
     assert_eq!(pty.lines().count(), 1);
     let shell = pty.trim();
     let trace = fs::read_to_string(root.join("process-storage-watch-trace")).unwrap();
-    assert!(trace.lines().count() >= 5, "{trace}");
+    assert!(root.join("skipped-storage-watch").is_file());
+    assert!(trace.lines().count() >= 8, "{trace}");
     assert!(trace.lines().all(|channel| channel != shell), "{trace}");
     assert_eq!(accepted.load(Ordering::Relaxed), 1);
     server.abort();

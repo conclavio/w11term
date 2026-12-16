@@ -84,7 +84,7 @@ pub enum Action {
     Page(Arc<()>, usize),
     WatchStorage(Arc<()>, bool),
     SaveStorageHistory(Arc<()>),
-    StorageSample(Arc<()>, Result<StorageSample, String>),
+    StorageSample(Arc<()>, Result<Option<StorageSample>, String>),
     Loaded(Arc<()>, Result<Box<Reading>, String>),
 }
 
