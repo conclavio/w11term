@@ -5410,6 +5410,8 @@ Choose **Model settings → Use OpenAI**. Leave the API base at `https://api.ope
 
 Under **Model settings → Open Terminal output**, enter the base URL of the [Open Terminal service](https://docs.openwebui.com/features/open-terminal/). Include any path prefix. Use HTTPS or local HTTP on `127.0.0.1`. The optional key belongs to this service alone and stays in memory while the panel is open. Enter the session ID if the commands are scoped to a session. Leave it empty for the default session. Changing the URL clears the key and session ID.
 
+Check the label beside **List commands** before you connect. It shows whether the request will include an API key, a session ID, both or neither. The label reflects the fields you entered. The service checks them when you request the list.
+
 Only runs in that session with an empty user ID are visible here. Open Terminal [filters runs by both user and session](https://github.com/open-webui/open-terminal/blob/main/open_terminal/main.py#L1618-L1631). w11term connects directly without an Open WebUI user ID, so a command run on behalf of a named WebUI user can be absent even when the session ID matches.
 
 Choose **List commands**. The filter searches the complete command line, status and exit code locally. Try `journalctl running` or `build exit 1`. It accepts the command palette’s fuzzy matches and exclusions. Use the arrows to page through 12 results at a time. Filtering and paging make no requests. Choose a command to read its output. **Back** returns to the filtered list. **Refresh** updates the list and keeps the filter.

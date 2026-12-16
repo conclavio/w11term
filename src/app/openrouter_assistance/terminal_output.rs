@@ -178,6 +178,15 @@ impl Panel {
         }
     }
 
+    fn access_label(&self) -> &'static str {
+        match (self.key.is_empty(), self.session.trim().is_empty()) {
+            (true, true) => "No API key or session ID",
+            (true, false) => "Session ID only",
+            (false, true) => "API key only",
+            (false, false) => "API key and session ID",
+        }
+    }
+
     fn can_list(&self, owner: &Arc<()>) -> bool {
         self.preview.is_none() && Arc::ptr_eq(owner, &self.destination)
     }
@@ -453,17 +462,23 @@ mod tests {
         assert!(panel.can_list(&old));
         assert_eq!(panel.session, "session-one");
         assert_eq!(panel.key.as_str(), "key-one");
+        assert_eq!(panel.access_label(), "API key and session ID");
+        panel.update_setup(Edit::Session(old.clone(), "  ".into()));
+        assert_eq!(panel.access_label(), "API key only");
 
         panel.update_setup(Edit::Address("https://example.org/second".into()));
         assert!(!panel.can_list(&old));
         assert!(panel.session.is_empty() && panel.key.is_empty());
+        assert_eq!(panel.access_label(), "No API key or session ID");
         let current = panel.destination.clone();
         panel.update_setup(Edit::Session(current.clone(), "session-two".into()));
+        assert_eq!(panel.access_label(), "Session ID only");
         panel.update_setup(Edit::Key(current.clone(), Zeroizing::new("key-two".into())));
         panel.update_setup(Edit::Session(old.clone(), "late-session".into()));
         panel.update_setup(Edit::Key(old.clone(), Zeroizing::new("late-key".into())));
         assert_eq!(panel.session, "session-two");
         assert_eq!(panel.key.as_str(), "key-two");
+        assert_eq!(panel.access_label(), "API key and session ID");
         assert!(panel.can_list(&current));
 
         panel.update_setup(Edit::Address(first.into()));

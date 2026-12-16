@@ -90,6 +90,7 @@ try {
         $list -and $list.Current.IsEnabled
     }
     Set-Field 'Open Terminal session ID' 'session-123'
+    $null = Wait-Until 'the request state has accepted the session ID' { Find-Element 'Session ID only' }
     # Listing also allows anonymous access. Write the entire fixture key in
     # one UIA operation so a partial sequence of WM_CHAR messages cannot
     # enable the request with an incomplete credential. Never read it back.
@@ -101,9 +102,9 @@ try {
     $null = Wait-Until 'Open Terminal key has focus' { $keyField.Current.HasKeyboardFocus }
     $keyField.GetCurrentPattern($value).SetValue('terminal-only-key')
     $null = Press-FocusedKey 0x09
-    $null = Wait-Until 'keyboard focus moved beyond the Open Terminal key' {
+    $null = Wait-Until 'both credentials reached the request state after leaving the key field' {
         $field = Find-Element 'Open Terminal API key' $edit
-        $field -and !$field.Current.HasKeyboardFocus
+        $field -and !$field.Current.HasKeyboardFocus -and (Find-Element 'API key and session ID')
     }
     [IO.File]::WriteAllText((Join-Path $State 'list'), '')
     Click 'List commands'

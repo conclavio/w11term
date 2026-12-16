@@ -136,7 +136,17 @@ impl Panel {
                 ),
                 KeyedView::new(
                     "list",
-                    button("List commands", idle && !self.address.trim().is_empty(), Edit::List),
+                    Grid::new()
+                        .columns([GridLength::Auto, GridLength::STAR])
+                        .column_spacing(12.0)
+                        .children((
+                            button("List commands", idle && !self.address.trim().is_empty(), Edit::List),
+                            TextBlock::new()
+                                .grid_column(1)
+                                .vertical_alignment(VerticalAlignment::Center)
+                                .text_wrapping(TextWrapping::Wrap)
+                                .text(self.access_label()),
+                        )),
                 ),
             ]);
         } else if let Some(preview) = &self.preview {
