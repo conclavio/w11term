@@ -6,7 +6,7 @@ use w11term::ssh::TriageSampleStatus;
 
 struct Alternative {
     check: &'static str,
-    label: &'static str,
+    name: &'static str,
     detail: &'static str,
     command: &'static str,
 }
@@ -25,40 +25,40 @@ fn alternative(command: &str) -> Option<Alternative> {
     {
         return None;
     }
-    let (check, label, detail, replacement) = match name {
+    let (check, name, detail, replacement) = match name {
         "mpstat" => (
             "mpstat",
-            "Use /proc/stat",
+            "/proc/stat",
             "Read cumulative per-CPU counters twice, two seconds apart.",
             "grep '^cpu' /proc/stat && sleep 2 && grep '^cpu' /proc/stat",
         ),
         "vmstat" => (
             "vmstat",
-            "Use /proc/vmstat",
+            "/proc/vmstat",
             "Sample paging and swap counters twice, two seconds apart.",
             "grep -E '^(pswpin|pswpout|pgmajfault|pgpgin|pgpgout) ' /proc/vmstat && sleep 2 && grep -E '^(pswpin|pswpout|pgmajfault|pgpgin|pgpgout) ' /proc/vmstat",
         ),
         "pidstat" | "top" => (
             if name == "pidstat" { "pidstat" } else { "top" },
-            "Use ps",
+            "ps",
             "Take one process snapshot. CPU is averaged over each process lifetime.",
             "ps -eo pid,comm,pcpu,rss --sort=-pcpu | head -n 16",
         ),
         "free" => (
             "free",
-            "Use /proc/meminfo",
+            "/proc/meminfo",
             "Read current memory and swap counters.",
             "cat /proc/meminfo",
         ),
         "uptime" => (
             "uptime",
-            "Use /proc/loadavg",
+            "/proc/loadavg",
             "Read the load averages only.",
             "cat /proc/loadavg",
         ),
         "iostat" => (
             "iostat",
-            "Use /proc/diskstats",
+            "/proc/diskstats",
             "Read cumulative device counters twice, two seconds apart.",
             "cat /proc/diskstats && sleep 2 && cat /proc/diskstats",
         ),
@@ -67,13 +67,13 @@ fn alternative(command: &str) -> Option<Alternative> {
             match arguments.nth(1)? {
                 "DEV" => (
                     "sar-dev",
-                    "Use /proc/net/dev",
+                    "/proc/net/dev",
                     "Read interface counters twice, two seconds apart.",
                     "cat /proc/net/dev && sleep 2 && cat /proc/net/dev",
                 ),
                 "TCP" | "TCP,ETCP" => (
                     "sar-tcp",
-                    "Use /proc/net/snmp",
+                    "/proc/net/snmp",
                     "Read cumulative TCP counters twice. Extended counters are omitted.",
                     "grep '^Tcp:' /proc/net/snmp && sleep 2 && grep '^Tcp:' /proc/net/snmp",
                 ),
@@ -84,10 +84,28 @@ fn alternative(command: &str) -> Option<Alternative> {
     };
     Some(Alternative {
         check,
-        label,
+        name,
         detail,
         command: replacement,
     })
+}
+
+fn missing_tool(report: &TriageReport, command: &str) -> Option<Alternative> {
+    let option = alternative(command)?;
+    report
+        .collection
+        .samples
+        .iter()
+        .any(|s| s.id == option.check && s.status == TriageSampleStatus::Missing)
+        .then_some(option)
+}
+
+pub(in crate::app::openrouter_assistance) fn recheck_hint(
+    report: &TriageReport,
+    command: &str,
+) -> Option<(&'static str, &'static str)> {
+    let option = missing_tool(report, command)?;
+    Some((option.name, option.detail))
 }
 
 impl Draft {
@@ -96,15 +114,24 @@ impl Draft {
             return None;
         }
         let report = page.report.upgrade()?;
-        let option = alternative(self.commands.get(index)?)?;
-        (report.target.connection_generation == self.target.source.1
-            && report.target.host_key_fingerprint == self.target.fingerprint
-            && report
-                .collection
-                .samples
-                .iter()
-                .any(|s| s.id == option.check && s.status == TriageSampleStatus::Missing))
-        .then_some(option)
+        if report.target.connection_generation != self.target.source.1
+            || report.target.host_key_fingerprint != self.target.fingerprint
+        {
+            return None;
+        }
+        missing_tool(&report, self.commands.get(index)?)
+    }
+
+    // Only the single canonical check selected in the live report starts
+    // on an alternative. Commands from a reply or editor remain untouched.
+    pub(super) fn prefer_missing_alternative(&mut self, page: &PageState) {
+        if let [command] = self.commands.as_slice()
+            && TriageReport::recheck_label(command).is_some()
+            && let Some(option) = self.missing(page, 0)
+        {
+            self.previous[0] = Some(command.clone());
+            self.commands[0] = Arc::from(option.command);
+        }
     }
 
     pub(super) fn alternative_view(
@@ -114,15 +141,18 @@ impl Draft {
         ctx: &ViewContext<TerminalApp>,
         index: usize,
     ) -> View {
-        let (label, note) = if self.previous[index].is_some() {
+        let (label, note) = if let Some(original) = &self.previous[index] {
             (
-                "Undo replacement",
-                "Review the replacement before running.".to_owned(),
+                "Undo replacement".to_owned(),
+                alternative(original).map_or_else(
+                    || "Review the replacement before running.".to_owned(),
+                    |option| format!("{} is missing. {}", option.check, option.detail),
+                ),
             )
         } else if let Some(option) = self.missing(page, index) {
             let tool = option.check.split('-').next().unwrap();
             (
-                option.label,
+                format!("Use {}", option.name),
                 format!("Triage could not find {tool}. {}", option.detail),
             )
         } else {
@@ -220,6 +250,28 @@ mod tests {
             "mpstat $(id)",
         ] {
             assert!(alternative(cmd).is_none(), "{cmd}");
+        }
+    }
+
+    #[test]
+    fn canonical_recheck_offers_substitutes_only_for_missing_probes_even_when_empty() {
+        let mut report = performance::tests::report();
+        let report = Arc::get_mut(&mut report).unwrap();
+        for (index, probe, name) in [
+            (3, "mpstat -P ALL 1 5", "/proc/stat"),
+            (4, "pidstat 1 5", "ps"),
+            (5, "iostat -xz -y 1 5", "/proc/diskstats"),
+            (7, "sar -n DEV 1 5", "/proc/net/dev"),
+            (8, "sar -n TCP,ETCP 1 5", "/proc/net/snmp"),
+        ] {
+            report.target.probes[index].command = probe.into();
+            let command = report.recheck_command(index).unwrap();
+            assert!(recheck_hint(report, &command).is_none());
+            let sample = &mut report.collection.samples[index];
+            sample.stdout.text.clear();
+            sample.stderr.text.clear();
+            sample.status = TriageSampleStatus::Missing;
+            assert_eq!(recheck_hint(report, &command).unwrap().0, name);
         }
     }
 

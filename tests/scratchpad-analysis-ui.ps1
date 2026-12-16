@@ -230,6 +230,30 @@ function Test-TriageRecheck {
         (Find-Element $recheck $button) -and (Find-Element $selector)
     }
     Set-Field 'Ask a follow-up' 'What changed in top?'
+    # The fixture returned exit 127 for mpstat with both output streams empty.
+    $null = Select-NativeComboItem $selector ('mpstat ' + [char]0xb7 + ' Utility missing') -Close
+    Click 'Review /proc/stat alternative'
+    $fallback = "grep '^cpu' /proc/stat && sleep 2 && grep '^cpu' /proc/stat"
+    $null = Wait-Until 'a missing check opens its substitute for review' {
+        (Read-AnalysisField 'Scratchpad command') -ceq $fallback -and
+            (Find-Element 'Undo replacement' $button) -and (Find-Element 'Run on SSH' $button)
+    }
+    Click 'Undo replacement'
+    $null = Wait-Until 'undo restores the built-in mpstat recheck' {
+        (Read-AnalysisField 'Scratchpad command').EndsWith("-c 'mpstat -P ALL 1 5'") -and
+            (Find-Element 'Use /proc/stat' $button)
+    }
+    Click 'Use /proc/stat'
+    $null = Wait-Until 'the substitute can be selected again' {
+        (Read-AnalysisField 'Scratchpad command') -ceq $fallback
+    }
+    Click 'Cancel'
+    $null = Wait-Until 'cancelling the substitute preserves the follow-up without staging results' {
+        (Find-Element 'Show source report' $button) -and !(Find-Element 'Scratchpad results' $edit) -and
+            !(Find-Element $send $button) -and (Read-AnalysisField 'Ask a follow-up') -ceq 'What changed in top?'
+    }
+    if ([IO.File]::ReadAllText($trace)) { throw 'Reviewing the missing check ran an SSH command' }
+    Click 'Show source report'
     $null = Select-NativeComboItem $selector ('top ' + [char]0xb7 + ' Output limit') -Close
     Click $recheck
     $null = Wait-Until 'the top check opens in a separate editable draft' {

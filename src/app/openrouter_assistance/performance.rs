@@ -263,21 +263,30 @@ impl TerminalApp {
         let recheck = if self
             .suggestion_source(target.source)
             .is_some_and(|(_, live)| !live.read_only.get())
-            && report.recheck_command(target.sample).is_some()
+            && let Some(command) = report.recheck_command(target.sample)
         {
             let owner = Arc::downgrade(report);
-            title_tools::button("Recheck in scratchpad")
-                .on_click(ctx.callback(move |_| {
-                    message(Action::Scratchpad(
-                        target.tab,
-                        scratchpad::Edit::RecheckSample(target, owner.clone()),
-                    ))
-                }))
-                .content(FontIcon::new().glyph("\u{e768}"))
-                .tooltip_with(title_tools::below(format!(
-                    "Review a fresh {} check with the scratchpad output limit",
-                    report.collection.samples[target.sample].id
-                )))
+            let review = ctx.callback(move |_| {
+                message(Action::Scratchpad(
+                    target.tab,
+                    scratchpad::Edit::RecheckSample(target, owner.clone()),
+                ))
+            });
+            if let Some((name, detail)) = scratchpad::recheck_hint(report, &command) {
+                Button::new()
+                    .automation_name(format!("Review {name} alternative"))
+                    .on_click(review)
+                    .content(format!("Review {name}…"))
+                    .tooltip_with(title_tools::below(detail))
+            } else {
+                title_tools::button("Recheck in scratchpad")
+                    .on_click(review)
+                    .content(FontIcon::new().glyph("\u{e768}"))
+                    .tooltip_with(title_tools::below(format!(
+                        "Review a fresh {} check with the scratchpad output limit",
+                        report.collection.samples[target.sample].id
+                    )))
+            }
         } else {
             View::empty()
         };

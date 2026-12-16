@@ -8,6 +8,7 @@ use w11term::{
 
 mod activity;
 mod alternative;
+pub(super) use alternative::recheck_hint;
 mod choices;
 mod comparison;
 mod finder;
@@ -487,14 +488,18 @@ impl TerminalApp {
                 Ok((target, _)) => {
                     page.review = None;
                     state.notice = None;
-                    state.draft = Some(Draft {
+                    let mut draft = Draft {
                         target,
                         saved: None,
                         choices,
                         ticket: Arc::new(()),
                         commands,
                         previous: Default::default(),
-                    });
+                    };
+                    if close_report {
+                        draft.prefer_missing_alternative(page);
+                    }
+                    page.scratchpad.draft = Some(draft);
                     if close_report {
                         self.set_diagnostics_drawer(None);
                     }
