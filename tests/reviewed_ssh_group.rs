@@ -14,7 +14,7 @@ use w11term::{
     session::Session,
     ssh::{
         TriageTarget,
-        health::{ProcessScope, Processes},
+        health::{ProcessScope, Processes, TimerUnit},
     },
 };
 
@@ -86,6 +86,53 @@ fn scratchpad_health_readings_on_linux() -> Result<()> {
         "No CPU interval observed"
     );
     println!("Collected two comparable Health snapshots on one SSH session.");
+    Ok(())
+}
+
+#[test]
+#[ignore = "needs a verified Linux systemd host with a visible process tree and timers"]
+fn health_inventory_links_on_systemd_linux() -> Result<()> {
+    let (pane, target) = verified_session()?;
+    let generation = target.preview().connection_generation;
+    let (_cancel, receiver) = oneshot::channel();
+    let sample = pane
+        .health_target(generation)?
+        .sample_blocking(ProcessScope::Basic, receiver)?;
+    let Processes::Sample(processes) = sample.processes else {
+        anyhow::bail!("SSH Health could not read the process list");
+    };
+    let readings = processes.readings(None);
+    let pids: std::collections::HashSet<_> =
+        readings.iter().map(|(process, _)| process.pid).collect();
+    ensure!(
+        readings.iter().any(|(process, _)| process
+            .parent_pid
+            .is_some_and(|parent| parent > 0 && parent != process.pid && pids.contains(&parent))),
+        "No visible child and parent pair in the same sample"
+    );
+    let (_cancel, receiver) = oneshot::channel();
+    let inventory = pane
+        .health_target(generation)?
+        .systemd_timers_blocking(true, receiver)?;
+    ensure!(
+        inventory.installed_complete,
+        "Installed timer list incomplete"
+    );
+    ensure!(
+        inventory
+            .rows
+            .iter()
+            .any(|row| row.listed_by_manager && row.can_inspect()),
+        "No inspectable timer listed by systemd"
+    );
+    for row in inventory.rows.iter().filter(|row| row.can_inspect()) {
+        ensure!(
+            TimerUnit::parse_instance(&row.name).is_ok_and(|unit| unit.name() == row.name),
+            "An inspectable timer could not be looked up by its exact name"
+        );
+    }
+    ensure!(pane.ssh_connection_generation() == Some(generation));
+    println!("Verified a parent and child pair and systemd timer names on one SSH session.");
     Ok(())
 }
 

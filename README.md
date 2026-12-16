@@ -2790,6 +2790,14 @@ cargo test --locked --test reviewed_ssh_group -- --ignored --exact scratchpad_he
 
 This opens one verified shell and takes two Health samples about a second apart. It checks the connection, uptime and any reported boot ID, verifies that CPU counters advanced and confirms both samples excluded process collection. It sends nothing to a model and prints no readings.
 
+On a Linux host running systemd with at least one inspectable timer and a visible parent and child process, you can also check the data behind the SSH Health lookups.
+
+```powershell
+cargo test --locked --test reviewed_ssh_group -- --ignored --exact health_inventory_links_on_systemd_linux --nocapture
+```
+
+This reads one process sample and the loaded and installed timer lists on the verified connection. It checks for a parent and child in the same sample and validates exact names of inspectable timers. It changes no units and prints no process or timer names.
+
 The terminal core is vendored from commit `e2a98e1b8af156988ad0ac778658ac27b60a55fb` with embedding fixes and extensions; see `vendor/wezterm-term/PATCHES.md`. The escape parser is also vendored at that revision for animation controls and extended placement parameters. The other shared crates remain pinned to that revision. `Cargo.lock` pins the resolved dependency graph. Treat upgrades as compatibility changes and rerun protocol and visual checks.
 
 ## License
