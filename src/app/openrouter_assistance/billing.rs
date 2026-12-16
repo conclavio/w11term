@@ -23,12 +23,27 @@ pub(super) fn price(reply: &Reply) -> String {
     }
 }
 
+pub(super) fn tokens(usage: &openrouter::Usage) -> Option<String> {
+    let mut pieces = Vec::new();
+    for (value, label) in [
+        (usage.prompt_tokens, "input"),
+        (usage.completion_tokens, "output"),
+        (usage.tokens(), "total"),
+        (usage.cached_tokens.filter(|&n| n > 0), "cached"),
+    ] {
+        if let Some(tokens) = value {
+            pieces.push(format!("{tokens} {label}"));
+        }
+    }
+    (!pieces.is_empty()).then(|| format!("Tokens {}", pieces.join(" · ")))
+}
+
 pub(super) fn conversation(turns: &[Turn]) -> Option<String> {
     if turns.len() < 2 {
         return None;
     }
     let totals = Totals::conversation(turns.iter().map(|t| &t.reply)).ok()?;
-    (totals.priced_replies + totals.estimated_replies > 0)
+    (totals.token_replies > 0 || totals.priced_replies + totals.estimated_replies > 0)
         .then(|| caption("Current conversation", totals))
 }
 
@@ -201,6 +216,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn token_labels_derive_missing_totals_without_counting_cached_input_twice() {
+        let mut usage = openrouter::Usage::default();
+        assert_eq!(tokens(&usage), None);
+        usage.prompt_tokens = Some(12);
+        assert_eq!(tokens(&usage).as_deref(), Some("Tokens 12 input"));
+        usage.completion_tokens = Some(5);
+        usage.cached_tokens = Some(3);
+        assert_eq!(
+            tokens(&usage).as_deref(),
+            Some("Tokens 12 input · 5 output · 17 total · 3 cached")
+        );
+        usage.total_tokens = Some(19);
+        assert!(tokens(&usage).unwrap().contains("19 total"));
+    }
+
+    #[test]
     fn path_totals_exclude_dropped_replies_and_keep_old_token_only_records_unpriced() {
         let turn = |provider, amount| Turn {
             question: String::new(),
@@ -233,6 +264,18 @@ mod tests {
         assert!(!shortened.contains("Charged"));
         assert!(shortened.contains("80 tokens"));
         assert!(conversation(&turns[2..]).is_none());
+
+        let mut unpriced = [turn(Some(Provider::WebUI), None), turn(None, None)];
+        unpriced[1].reply.usage = None;
+        unpriced[0].reply.usage.as_mut().unwrap().total_tokens = Some(0);
+        assert_eq!(
+            conversation(&unpriced).as_deref(),
+            Some(
+                "Current conversation · 2 replies · 0 tokens · 1 without token counts · 2 unpriced"
+            )
+        );
+        unpriced[0].reply.usage = None;
+        assert_eq!(conversation(&unpriced), None);
     }
 
     #[test]

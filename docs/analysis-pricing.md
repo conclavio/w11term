@@ -14,6 +14,8 @@ Amounts are stored in billionths of a US dollar. OpenRouter decimals are rounded
 
 ## Conversation and device totals
 
+The latest reply shows input and output tokens when available. If the provider omits the total, w11term adds those two counts. Cached tokens are part of the input and count only once. After a follow-up, **Current conversation** shows token totals even when the service supplies no prices. A reply without counts is marked separately from a reported zero.
+
 **Current conversation** sums the replies on the current branch. You can also check individual reply prices in Earlier replies, the second-opinion comparison, Recent analyses and Saved analyses. Choosing fewer replies changes the conversation subtotal. The device totals still include every recorded completion, including the unchosen second opinion. Resetting device totals leaves saved replies intact.
 
 ## OpenAI estimates

@@ -120,11 +120,19 @@ fn serve(listener: TcpListener, root: &Path) {
             } else {
                 "Review from another model"
             };
-            (
-                "application/json",
-                json!({"choices":[{"message":{"content":text},"finish_reason":"stop"}]})
-                    .to_string(),
-            )
+            let mut answer =
+                json!({"choices":[{"message":{"content":text},"finish_reason":"stop"}]});
+            if index == 1 {
+                // The first reply had no usage. This one omits total_tokens
+                // and supplies a cost that is not an OpenRouter charge.
+                answer["usage"] = json!({
+                    "prompt_tokens": 12,
+                    "prompt_tokens_details": {"cached_tokens": 3},
+                    "completion_tokens": 5,
+                    "cost": 0.42
+                });
+            }
+            ("application/json", answer.to_string())
         };
         write!(client,"HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",reply.len()).unwrap();
     }

@@ -3176,20 +3176,8 @@ impl PageState {
                     "The model reached its reply limit. Commands may be incomplete. Review a continuation or ask your own follow-up.",
                 ));
             }
-            if let Some(usage) = &reply.usage {
-                let mut pieces = Vec::new();
-                for (value, label) in [
-                    (usage.prompt_tokens, "input"),
-                    (usage.completion_tokens, "output"),
-                    (usage.total_tokens, "total"),
-                ] {
-                    if let Some(tokens) = value {
-                        pieces.push(format!("{tokens} {label}"));
-                    }
-                }
-                if !pieces.is_empty() {
-                    fields.push(line("usage", format!("Tokens {}", pieces.join(" · "))));
-                }
+            if let Some(label) = reply.usage.as_ref().and_then(billing::tokens) {
+                fields.push(line("usage", label));
             }
             fields.push(line("price", billing::price(reply)));
             if let Some(total) = billing::conversation(&self.turns) {

@@ -117,7 +117,12 @@ try {
     Set-Field 'Ask a follow-up' 'Which mount?'
     Click 'Review follow-up'
     Send-ToFixture 1
-    $null = Wait-Until 'a follow-up can return plain JSON' { Find-Element 'Original answer' }
+    $dot = ' ' + [char]0xb7 + ' '
+    $tokens = @('Tokens 12 input', '5 output', '17 total', '3 cached') -join $dot
+    $conversation = @('Current conversation', '2 replies', '17 tokens', '3 cached', '1 without token counts', '2 unpriced') -join $dot
+    $null = Wait-Until 'the JSON follow-up counts cached input once and leaves both replies unpriced' {
+        (Find-Element 'Original answer') -and (Find-Element $tokens) -and (Find-Element $conversation)
+    }
     Set-Field 'Ask a follow-up' 'private draft'
     Click 'Get a second opinion'
     $null = Wait-Until 'second opinion starts with the whole cached catalog' {
@@ -131,14 +136,14 @@ try {
     Send-ToFixture 2
     Click 'Use second answer'
     $null = Wait-Until 'comparison keeps the question and uses the same server' {
-        (Find-Element 'Review from another model') -and
+        (Find-Element 'Review from another model') -and !(Find-Element $conversation) -and
             (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -ceq 'private draft'
     }
     Click 'Model settings'
     Click 'Use OpenRouter'
     Resume-Analysis 'Open WebUI'
     $null = Wait-Until 'the original conversation resumes on the original server and primary model' {
-        (Find-Element 'Original answer') -and (Find-Element 'Model local:latest') -and
+        (Find-Element 'Original answer') -and (Find-Element 'Model local:latest') -and (Find-Element $conversation) -and
             !(Find-Element $send $button) -and !(Find-Element 'Send reviewed request' $button)
     }
     Resume-Analysis 'OpenRouter'
