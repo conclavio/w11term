@@ -67,6 +67,7 @@ pub enum Action {
     LocalTimestamps(bool),
     Resource(usize),
     Finding(usize),
+    InspectProcess(NonZeroU32, Weak<TriageReport>),
     Profile(NonZeroU32, Weak<TriageReport>),
     Trace(NonZeroU32, Weak<TriageReport>),
     TraceReady(Arc<()>, NonZeroU32, Result<u64, String>),
@@ -276,7 +277,7 @@ impl Panel {
             self.activity = None;
             self.last_path = Some(path.clone());
         }
-        self.busy_processes = source.map_or_else(Vec::new, |_| processes::busy_processes(&report));
+        self.busy_processes = processes::busy_processes(&report);
         self.profile_source = source;
         self.trace = trace::State::default();
         self.content = Some(Content::Report { report, path });
@@ -748,10 +749,13 @@ impl Panel {
             return;
         }
         let ready = active.is_some() && active == self.profile_source.map(|(source, _)| source);
+        let saved = self.profile_source.is_none();
         fields.push(detail("busy-processes", "Busy processes during triage"));
         fields.push(detail(
             "profile-hint",
-            if ready {
+            if saved {
+                "Select a process to inspect its CPU reading in the saved report."
+            } else if ready {
                 self.trace.notice.as_deref().unwrap_or(
                     "Select a row for CPU profiling or the trace icon for a timed syscall trace.",
                 )
@@ -769,23 +773,33 @@ impl Panel {
         for process in &self.busy_processes {
             let pid = process.pid;
             let owner = Arc::downgrade(report);
-            let trace_owner = owner.clone();
-            let trace = format!("Trace syscalls for PID {pid}");
             let label = display_output(&format!(
                 "{} · PID {pid} · {}",
                 process.command,
                 process.cpu_label()
             ));
-            fields.push(KeyedView::new(
-                format!("profile-pid-{pid}"),
-                trace::row(
+            let row = health::ranking_row(
+                &pid.to_string(),
+                &display_output(&process.command),
+                &process.value(),
+                false,
+            );
+            let (content, action) = if saved {
+                (
                     health::process_button(
-                        health::ranking_row(
-                            &pid.to_string(),
-                            &display_output(&process.command),
-                            &process.value(),
-                            false,
-                        ),
+                        row,
+                        format!("Inspect {label}"),
+                        true,
+                        ctx.callback(move |_| message(Action::InspectProcess(pid, owner.clone()))),
+                    ),
+                    View::empty(),
+                )
+            } else {
+                let trace_owner = owner.clone();
+                let trace = format!("Trace syscalls for PID {pid}");
+                (
+                    health::process_button(
+                        row,
                         format!("Profile {label}"),
                         ready,
                         ctx.callback(move |_| message(Action::Profile(pid, owner.clone()))),
@@ -798,7 +812,11 @@ impl Panel {
                         )
                         .content(FontIcon::new().glyph("\u{e9d9}"))
                         .tooltip_with(title_tools::below(trace)),
-                ),
+                )
+            };
+            fields.push(KeyedView::new(
+                format!("profile-pid-{pid}"),
+                trace::row(content, action),
             ));
         }
     }
@@ -1196,6 +1214,23 @@ impl TerminalApp {
             Action::Resource(index) if panel.comparison.is_none() => {
                 if let Some(resource) = TriageResource::ALL.get(index) {
                     panel.resource = *resource;
+                }
+            }
+            Action::InspectProcess(pid, owner) => {
+                if panel.profile_source.is_none()
+                    && panel.resource == TriageResource::Cpu
+                    && let Some((report, _, None | Some(Focus::Finding(_)))) =
+                        panel.report_selection()
+                    && owner.ptr_eq(&Arc::downgrade(report))
+                    && let Some((probe, line)) = panel
+                        .busy_processes
+                        .iter()
+                        .find(|process| process.pid == pid)
+                        .map(processes::Process::evidence)
+                    && let Some(index) =
+                        report.collection.samples.iter().position(|s| s.id == probe)
+                {
+                    panel.inspect_source(index, Focus::Stdout(line));
                 }
             }
             Action::Finding(index) if panel.comparison.is_none() => {

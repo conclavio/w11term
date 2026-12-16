@@ -23,6 +23,22 @@ try {
     $window = Wait-AnalysisWindow
     $windowId = ((Control @('list-windows')).windows | Select-Object -First 1).window_id
     Open-Report
+    $worker = "worker-142${dot}PID 4142${dot}98.0% peak CPU"
+    $null = Wait-Until 'saved CPU ranking offers local inspection only' {
+        (Find-Element "Inspect $worker" $button) -and !(Find-Element "Profile $worker" $button) -and
+            !(Find-Element 'Trace syscalls for PID 4142' $button)
+    }
+    Click "Inspect $worker"
+    $null = Wait-Until 'the saved process opens at its exact original peak' {
+        (Find-Element "pidstat${dot}stdout line 144") -and
+            ((Get-NativeTextLabels) -like '*144: 09:00:01 1000 4142*worker-142*')
+    }
+    Click 'Back to triage report'
+    $null = Wait-Until 'returning reveals the recorded interval on the original page' {
+        (Find-Element 'stdout page 1 of 2') -and (Find-Element "Inspect $worker" $button) -and
+            ((Get-NativeTextLabels) -like '*UID PID %usr*worker-142*')
+    }
+    $null = Select-NativeComboItem $selector ('uptime' + $dot + 'OK') -Close
     $search = 'Search triage output'
     Click 'Find in triage report'
     Set-Field $search '%USR'

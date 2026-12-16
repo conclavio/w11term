@@ -4582,6 +4582,8 @@ Findings summarize observed CPU activity and runnable tasks, available memory an
 
 In a single report, **CPU** shows the peak busy time, I/O wait, and steal time observed across logical CPUs. Select a peak to see its original `mpstat` row. Each peak can occur on a different CPU or in a different interval. Busy time excludes idle, I/O wait, and steal time. The analysis preview prioritizes these rows when space is limited.
 
+When you reopen a report, **Busy processes during triage** lists up to five PIDs by peak recorded CPU usage. Select a row to inspect the exact `pidstat` line with nearby readings. If no busy intervals were available, the table uses the `top` snapshot and labels the column **top CPU**. Opening a saved process stays local. Profiling and syscall tracing are available from the original live report.
+
 If **Disk** shows only device headers, select the finding to inspect the first table. The standard `iostat -z` option can omit inactive devices. A table without readings supplies no utilization measurement. The report distinguishes that case from an unrecognized format or a capture that reached its limit before recording a usable reading.
 
 Choose **Compare reports** to use the displayed report as **Before** and open a saved JSON report as **After**. The offline view shows changes in check status, sampling commands, and reported observations. Choose a change to see the two values and their source output lines or excerpts. Numeric deltas require matching sampling commands and complete output on both sides. Disk and interface deltas also require the same recorded endpoint and device name. Returning to the original report restores its sample selection.

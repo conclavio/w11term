@@ -156,8 +156,9 @@ fn native_triage_sample_follows_the_reviewed_report() {
         cores.push_str(&format!(
             "09:00:01 {cpu} {user}.00 0.00 2.00 0.00 0.00 0.00 0.00 0.00 0.00 {idle}.00\n"
         ));
+        let busy = if cpu == 142 { 98 } else { 0 };
         workers.push_str(&format!(
-            "09:00:01 1000 {} 0.00 0.00 0.00 0.00 0.00 {cpu} worker-{cpu}\n",
+            "09:00:01 1000 {} {busy}.00 0.00 0.00 0.00 {busy}.00 {cpu} worker-{cpu}\n",
             4000 + cpu
         ));
     }

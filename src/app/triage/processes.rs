@@ -3,8 +3,8 @@ use w11term::ssh::{TriagePidstatRow, TriageReport, TriageSampleStatus};
 
 #[derive(Clone, Copy)]
 enum Source {
-    Interval,
-    Snapshot,
+    Interval(usize),
+    Snapshot(usize),
 }
 
 pub(super) struct Process {
@@ -15,10 +15,18 @@ pub(super) struct Process {
 }
 
 impl Process {
+    /// Probe ID and one-based stdout line of the displayed CPU reading.
+    pub(super) fn evidence(&self) -> (&'static str, usize) {
+        match self.source {
+            Source::Interval(line) => ("pidstat", line),
+            Source::Snapshot(line) => ("top", line),
+        }
+    }
+
     pub(super) fn column(&self) -> &'static str {
         match self.source {
-            Source::Interval => "Peak CPU",
-            Source::Snapshot => "top CPU",
+            Source::Interval(_) => "Peak CPU",
+            Source::Snapshot(_) => "top CPU",
         }
     }
 
@@ -28,8 +36,8 @@ impl Process {
 
     pub(super) fn cpu_label(&self) -> String {
         let measurement = match self.source {
-            Source::Interval => "peak CPU",
-            Source::Snapshot => "CPU in top snapshot",
+            Source::Interval(_) => "peak CPU",
+            Source::Snapshot(_) => "CPU in top snapshot",
         };
         format!("{} {measurement}", self.value())
     }
@@ -53,17 +61,22 @@ fn sample_text<'a>(report: &'a TriageReport, id: &str) -> &'a str {
     else {
         return "";
     };
-    let may_end_mid_row = sample.stdout.at_byte_limit
-        || matches!(
-            sample.status,
-            TriageSampleStatus::Incomplete
-                | TriageSampleStatus::TimedOut
-                | TriageSampleStatus::Failed
-        );
-    complete_lines(&sample.stdout.text, may_end_mid_row)
+    complete_lines(
+        &sample.stdout.text,
+        sample.status,
+        sample.stdout.at_byte_limit,
+    )
 }
 
-fn complete_lines(output: &str, may_end_mid_row: bool) -> &str {
+fn complete_lines(output: &str, status: TriageSampleStatus, at_byte_limit: bool) -> &str {
+    let may_end_mid_row = at_byte_limit
+        || matches!(
+            status,
+            TriageSampleStatus::Incomplete
+                | TriageSampleStatus::TimedOut
+                | TriageSampleStatus::OutputLimit
+                | TriageSampleStatus::Failed
+        );
     if may_end_mid_row && !output.ends_with('\n') {
         output
             .rsplit_once('\n')
@@ -81,7 +94,7 @@ fn rank_pidstat<'a>(rows: impl Iterator<Item = TriagePidstatRow<'a>>) -> Vec<Pro
             row.pid,
             row.cpu,
             row.command,
-            Source::Interval,
+            Source::Interval(row.line),
         );
     }
     rank(processes)
@@ -90,8 +103,9 @@ fn rank_pidstat<'a>(rows: impl Iterator<Item = TriagePidstatRow<'a>>) -> Vec<Pro
 fn parse_top(output: &str) -> Vec<Process> {
     let mut lines = output
         .lines()
-        .map(|line| line.split_ascii_whitespace().collect::<Vec<_>>());
-    let Some((columns, pid, cpu, command)) = lines.find_map(|fields| {
+        .enumerate()
+        .map(|(index, line)| (index + 1, line.split_ascii_whitespace().collect::<Vec<_>>()));
+    let Some((columns, pid, cpu, command)) = lines.find_map(|(_, fields)| {
         let index = |name: &str| fields.iter().position(|field| *field == name);
         Some((
             fields.len(),
@@ -103,7 +117,7 @@ fn parse_top(output: &str) -> Vec<Process> {
         return Vec::new();
     };
     let mut processes = BTreeMap::new();
-    for fields in lines.take_while(|fields| !fields.is_empty()) {
+    for (line, fields) in lines.take_while(|(_, fields)| !fields.is_empty()) {
         let Some(extra) = fields.len().checked_sub(columns) else {
             continue;
         };
@@ -118,7 +132,7 @@ fn parse_top(output: &str) -> Vec<Process> {
             field(pid),
             field(cpu),
             &fields[command..=command + extra],
-            Source::Snapshot,
+            Source::Snapshot(line),
         );
     }
     rank(processes)
@@ -194,6 +208,7 @@ mod tests {
             "06:30:01 AM 1000 80 3.0 0.0 0.0 0.0 3.0 3 helper\n",
             "06:30:02 AM 1000 42 90.0 20.0 0.0 0.0 110.0 3 two words\n",
             "06:30:02 AM 1000 99 0.0 0.0 0.0 0.0 0.0 3 idle\n",
+            "06:30:03 AM 1000 42 90.0 20.0 0.0 0.0 110.0 3 tied later\n",
             "Average: 1000 80 200.0 0.0 0.0 0.0 200.0 - helper\n",
         )));
         assert_eq!(processes.len(), 2);
@@ -202,7 +217,9 @@ mod tests {
         assert_eq!(processes[0].cpu_label(), "110.0% peak CPU");
         assert_eq!(processes[0].column(), "Peak CPU");
         assert_eq!(processes[0].value(), "110.0%");
+        assert_eq!(processes[0].evidence(), ("pidstat", 5));
         assert_eq!(processes[1].cpu_label(), "3.0% peak CPU");
+        assert_eq!(processes[1].evidence(), ("pidstat", 4));
     }
 
     #[test]
@@ -217,16 +234,27 @@ mod tests {
             "bad root NaN 56 1.0\n",
             "too large root 200.0 4294967295 1.0\n",
             "helper test 9.1 80 0.1\n",
+            "later tie root 120.3 42 1.0\n",
             "truncated test 500.0 33 0.1",
         );
-        let processes = parse_top(complete_lines(output, true));
+        let processes = parse_top(complete_lines(
+            output,
+            TriageSampleStatus::OutputLimit,
+            false,
+        ));
         assert_eq!(processes.len(), 2);
         assert_eq!(processes[0].pid.get(), 42);
         assert_eq!(processes[0].command, "two words");
         assert_eq!(processes[0].cpu_label(), "120.3% CPU in top snapshot");
         assert_eq!(processes[0].column(), "top CPU");
         assert_eq!(processes[0].value(), "120.3%");
+        assert_eq!(processes[0].evidence(), ("top", 5));
         assert_eq!(processes[1].pid.get(), 80);
-        assert_eq!(parse_top(complete_lines(output, false))[0].pid.get(), 33);
+        assert_eq!(processes[1].evidence(), ("top", 9));
+        let capped = parse_top(complete_lines(output, TriageSampleStatus::Ok, true));
+        assert_eq!(capped.len(), 2);
+        let full = parse_top(complete_lines(output, TriageSampleStatus::Ok, false));
+        assert_eq!(full[0].pid.get(), 33);
+        assert_eq!(full[0].evidence(), ("top", 11));
     }
 }
