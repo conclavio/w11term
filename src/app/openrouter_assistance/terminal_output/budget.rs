@@ -3,10 +3,18 @@
 use super::*;
 use openrouter::InputLimit;
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(super) enum Fit {
+    #[default]
+    End,
+    Start,
+    Both,
+}
+
 pub(super) struct Evidence {
     pub(super) bytes: usize,
     pub(super) oversized: bool,
-    // The entire evidence when it fits, or an explicitly marked tail.
+    // The entire evidence when it fits, or an explicitly marked excerpt.
     // Never shorten a command to make it fit.
     pub(super) text: Option<String>,
 }
@@ -31,17 +39,49 @@ fn measure(mut text: &str, limit: usize) -> (usize, String) {
     (prefix + tail.len(), tail)
 }
 
+// Prefer complete rows. If one line fills the entire allowance, keep
+// the part that fits rather than just a leading or trailing newline.
+fn first_rows(text: &str, room: usize) -> &str {
+    let end = text.floor_char_boundary(room.min(text.len()));
+    let head = &text[..end];
+    if !text[end..].starts_with('\n')
+        && let Some((rows, _)) = head.rsplit_once('\n')
+        && !rows.trim().is_empty()
+    {
+        &head[..rows.len() + 1]
+    } else {
+        head
+    }
+}
+
+fn last_rows(text: &str, room: usize) -> &str {
+    let start = text.ceil_char_boundary(text.len().saturating_sub(room));
+    let tail = &text[start..];
+    if !text[..start].ends_with('\n')
+        && let Some((_, rows)) = tail.split_once('\n')
+        && !rows.trim().is_empty()
+    {
+        rows
+    } else {
+        tail
+    }
+}
+
 impl Preview {
-    fn header(&self, command: &str, fit: bool) -> String {
+    fn header(&self, command: &str, fit: Option<Fit>) -> String {
         let mut result = format!("Open Terminal · {} · untrusted output", self.status);
         if self.earlier {
             result.push_str(" · earlier snapshot");
         }
-        if fit {
-            result.push_str(" · earlier output omitted to fit");
-        } else if self.truncated {
+        if self.truncated && fit != Some(Fit::End) {
             result.push_str(" · earlier output omitted");
         }
+        result.push_str(match fit {
+            None => "",
+            Some(Fit::End) => " · earlier output omitted to fit",
+            Some(Fit::Start) => " · later output omitted to fit",
+            Some(Fit::Both) => " · middle output omitted to fit",
+        });
         if self.include_command {
             result.push_str("\nCommand\n");
             result.push_str(&visible(command));
@@ -50,34 +90,51 @@ impl Preview {
         result
     }
 
+    #[cfg(test)]
     pub(super) fn plan(&self, command: &str, limit: InputLimit) -> Evidence {
+        self.plan_fit(command, limit, Fit::End)
+    }
+
+    pub(super) fn plan_fit(&self, command: &str, limit: InputLimit, fit: Fit) -> Evidence {
         let limit = limit.bytes();
-        let mut header = self.header(command, false);
+        let mut header = self.header(command, None);
         let (size, output) = measure(&self.text, limit);
         let bytes = header.len() + size;
         let oversized = bytes > limit;
-        let body = if oversized {
-            header = self.header(command, true);
+        let text = if oversized {
+            header = self.header(command, Some(fit));
             let room = limit.saturating_sub(header.len());
-            let start = output.ceil_char_boundary(output.len().saturating_sub(room));
-            let tail = &output[start..];
-            // Prefer whole recent lines, but keep part of an especially
-            // long final error instead of returning only a trailing newline.
-            if !output[..start].ends_with('\n')
-                && let Some((_, rows)) = tail.split_once('\n')
-                && !rows.trim().is_empty()
-            {
-                rows
-            } else {
-                tail
-            }
+            // measure may have discarded the prefix of a huge paste. Only
+            // normalize enough of the edited text to fill the available room.
+            let prefix = (fit != Fit::End && output.len() < size)
+                .then(|| visible(&self.text[..self.text.floor_char_boundary(2 * room)]));
+            let first = prefix.as_deref().unwrap_or(&output);
+            let (start, end) = match fit {
+                Fit::End => ("", last_rows(&output, room)),
+                Fit::Start => (first_rows(first, room), ""),
+                Fit::Both => {
+                    let available = room.saturating_sub(MIDDLE.len() + 1);
+                    let head = first_rows(first, available / 2);
+                    (head, last_rows(&output, available - head.len()))
+                }
+            };
+            let usable = (fit == Fit::End || !start.trim().is_empty())
+                && (fit == Fit::Start || !end.trim().is_empty());
+            usable.then(|| {
+                header.push_str(start);
+                if fit == Fit::Both {
+                    if !start.ends_with('\n') {
+                        header.push('\n');
+                    }
+                    header.push_str(MIDDLE);
+                }
+                header.push_str(end);
+                header
+            })
         } else {
-            &output
+            header.push_str(&output);
+            Some(header)
         };
-        let text = (!oversized || !body.trim().is_empty()).then(|| {
-            header.push_str(body);
-            header
-        });
         Evidence {
             bytes,
             oversized,
@@ -85,6 +142,8 @@ impl Preview {
         }
     }
 }
+
+const MIDDLE: &str = "[middle output omitted to fit]\n";
 
 impl Evidence {
     pub(super) fn selected(&self, fit: bool) -> Option<&str> {
@@ -154,7 +213,7 @@ mod tests {
         let plan = preview.plan("secret", limit);
         assert_eq!(
             plan.bytes,
-            preview.header("", false).len() + 32768 + 64001 + "final error 雪\n".len()
+            preview.header("", None).len() + 32768 + 64001 + "final error 雪\n".len()
         );
         let selected = plan.selected(true).unwrap();
         assert!(selected.ends_with("earlier output omitted to fit\nOutput\nfinal error 雪\n"));
@@ -162,6 +221,80 @@ mod tests {
         preview.include_command = true;
         let no_space = preview.plan(&"雪".repeat(5461), limit);
         assert!(no_space.selected(false).is_none() && no_space.selected(true).is_none());
+    }
+
+    #[test]
+    fn start_and_both_use_only_edits_and_mark_upstream_and_local_omissions() {
+        let limit = InputLimit::CHOICES[0];
+        let mut preview = snapshot("private original");
+        preview.truncated = true;
+        preview.include_command = true;
+        preview.text = format!(
+            "masked header 雪\r\n{}\r\nlast error\r\n",
+            "界".repeat(40_000)
+        );
+        let end = preview.plan("check", limit);
+        for (fit, marker, body) in [
+            (Fit::Start, "later", "masked header 雪\n"),
+            (
+                Fit::Both,
+                "middle",
+                "masked header 雪\n[middle output omitted to fit]\nlast error\n",
+            ),
+        ] {
+            let plan = preview.plan_fit("check", limit, fit);
+            assert_eq!(plan.bytes, end.bytes);
+            assert!(plan.selected(false).is_none());
+            let text = plan.selected(true).unwrap();
+            assert!(text.len() <= limit.bytes());
+            assert!(text.ends_with(&format!(
+                "earlier output omitted · {marker} output omitted to fit\nCommand\ncheck\nOutput\n{body}"
+            )));
+            assert!(!text.contains("private"));
+        }
+        let full = preview.plan_fit("check", InputLimit::CHOICES[3], Fit::Both);
+        assert!(
+            full.selected(false)
+                .unwrap()
+                .contains("earlier output omitted\nCommand\ncheck")
+        );
+        assert!(full.selected(true).is_none());
+    }
+
+    #[test]
+    fn both_ends_of_a_single_long_line_fit_without_splitting_unicode_or_the_command() {
+        let limit = InputLimit::CHOICES[0];
+        let mut preview = snapshot(&format!("first{}last", "雪".repeat(20_000)));
+        preview.include_command = true;
+        let plan = preview.plan_fit("uname -a", limit, Fit::Both);
+        let text = plan.selected(true).unwrap();
+        assert!((limit.bytes() - 5..=limit.bytes()).contains(&text.len()));
+        assert!(text.contains("Command\nuname -a\nOutput\nfirst雪"));
+        assert!(text.contains("雪\n[middle output omitted to fit]\n雪"));
+        assert!(text.ends_with("雪last"));
+        for fit in [Fit::End, Fit::Start, Fit::Both] {
+            let no_room = preview.plan_fit(&"x".repeat(limit.bytes()), limit, fit);
+            assert!(no_room.text.is_none());
+        }
+    }
+
+    #[test]
+    fn both_needs_visible_text_on_each_side_of_the_omission_marker() {
+        let limit = InputLimit::CHOICES[0];
+        let spaces = " ".repeat(limit.bytes());
+        for (edit, available) in [
+            (format!("{spaces}last"), Fit::End),
+            (format!("first{spaces}"), Fit::Start),
+        ] {
+            let preview = snapshot(&edit);
+            assert!(preview.plan_fit("", limit, Fit::Both).text.is_none());
+            assert!(
+                preview
+                    .plan_fit("", limit, available)
+                    .selected(true)
+                    .is_some()
+            );
+        }
     }
 
     #[test]

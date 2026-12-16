@@ -238,7 +238,7 @@ try {
         if (!(Find-Element 'Use latest output' $button) -and (Find-Element 'private-command') -and
             $text.StartsWith('full-only-prefix') -and $text.EndsWith('latest sample')) { $text }
     }
-    $edited = $latest.Replace('latest sample', 'final revision')
+    $edited = $latest.Replace('full-only-prefix', 'reviewed beginning').Replace('latest sample', 'final revision')
     Set-Field $preview $edited
     $dot = ' ' + [char]0xb7 + ' '
     $header = 'Open Terminal' + $dot + 'completed' + $dot + 'exit 0' + $dot + 'untrusted output'
@@ -254,8 +254,24 @@ try {
     (Wait-CheckBox 'Include the command' On).Toggle()
     Wait-OversizedOutput
     Fit-OutputTail
+    $portion = 'Open Terminal output to keep'
+    $null = Select-NativeComboItem $portion 'Start only' -Close
+    $null = Wait-Until 'the start uses the edited prefix and omits the edited end' {
+        $labels = Get-NativeTextLabels
+        ($labels -like '*later output omitted to fit*') -and ($labels -like '*reviewed beginning*') -and
+            !($labels -like '*final revision*') -and !($labels -like '*full-only-prefix*')
+    }
+    $null = Select-NativeComboItem $portion 'Start and end' -Close
+    $null = Wait-Until 'the excerpt marks a gap between both edited ends' {
+        $labels = (Get-NativeTextLabels) -join " "
+        $labels.Contains('reviewed beginning') -and $labels.Contains('[middle output omitted to fit]') -and
+            $labels.Contains('final revision') -and !$labels.Contains('interval=200') -and
+            !$labels.Contains('full-only-prefix') -and !$labels.Contains('latest sample') -and
+            (Find-Element 'Use as evidence' $button).Current.IsEnabled
+    }
     Click 'Show full output'
     Wait-OversizedOutput
+    $null = Select-NativeComboItem $portion 'End only' -Close
     Fit-OutputTail
     $null = Select-NativeComboItem $limit '64 KiB' -Close
     $null = Wait-Until 'changing the limit restores the full edited copy' {
@@ -283,7 +299,7 @@ try {
         $staged.Length -lt 15000 -or !$normalized.EndsWith($staged.Substring($prefix.Length))) {
         throw 'The draft must contain the labeled tail of the edited output within the selected limit'
     }
-    foreach ($omitted in 'large-result-start','original sample','edited evidence','changed sample','latest sample','full-only-prefix',
+    foreach ($omitted in 'large-result-start','original sample','edited evidence','changed sample','latest sample','full-only-prefix','reviewed beginning',
              'private-command','process-1','/private/log-file','fixture-check','PRVTCMD',
              'live initial','live intermediate','live final',
              'router-only-key','terminal-only-key','session-123','127.0.0.1','/lab/') {

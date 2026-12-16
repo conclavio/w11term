@@ -9,6 +9,12 @@ mod budget;
 mod refresh;
 mod view;
 
+const PORTIONS: [(budget::Fit, &str); 3] = [
+    (budget::Fit::End, "End only"),
+    (budget::Fit::Start, "Start only"),
+    (budget::Fit::Both, "Start and end"),
+];
+
 #[derive(Default)]
 pub(super) struct Panel {
     ticket: Arc<()>,
@@ -26,6 +32,7 @@ pub(super) struct Panel {
     // and responsive while retiring callbacks from a previous allowance.
     staging: Arc<()>,
     fitted: bool,
+    portion: budget::Fit,
     follow: Option<RetryTimer>,
 }
 
@@ -58,6 +65,7 @@ pub enum Edit {
     Replace,
     Text(String),
     Include(bool),
+    Portion(Arc<()>, usize),
     Fit(Arc<()>),
     Use(Arc<()>),
 }
@@ -138,10 +146,22 @@ impl Panel {
     fn reset_staging(&mut self) {
         self.staging = Arc::new(());
         self.fitted = false;
+        self.portion = budget::Fit::End;
+    }
+
+    fn change_portion(&mut self, revision: &Arc<()>, index: usize) {
+        if let Some(&(portion, _)) = PORTIONS.get(index)
+            && self.portion != portion
+            && Arc::ptr_eq(revision, &self.staging)
+        {
+            self.portion = portion;
+            // A pending Use must still refer to exactly the text it showed.
+            self.staging = Arc::new(());
+        }
     }
 
     fn toggle_fit(&mut self, revision: &Arc<()>, plan: &budget::Evidence) {
-        if Arc::ptr_eq(&self.staging, revision) && plan.selected(true).is_some() {
+        if Arc::ptr_eq(&self.staging, revision) && (self.fitted || plan.selected(true).is_some()) {
             self.fitted = !self.fitted;
             self.ticket = Arc::new(());
             self.staging = Arc::new(());
@@ -399,6 +419,9 @@ impl PageState {
                     panel.reset_staging();
                 }
             }
+            Edit::Portion(version, index) if panel.preview.is_some() => {
+                panel.change_portion(&version, index);
+            }
             Edit::Fit(ref version) | Edit::Use(ref version)
                 if Arc::ptr_eq(version, &panel.staging) =>
             {
@@ -408,7 +431,7 @@ impl PageState {
                 let Some(row) = panel.rows.get(preview.index) else {
                     return;
                 };
-                let plan = preview.plan(&row.command, self.input_limit);
+                let plan = preview.plan_fit(&row.command, self.input_limit, panel.portion);
                 if matches!(edit, Edit::Fit(_)) {
                     panel.toggle_fit(version, &plan);
                     return;
@@ -448,6 +471,28 @@ impl PageState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn changing_the_excerpt_retires_old_staging_and_the_limit_restores_the_default() {
+        let mut panel = Panel {
+            fitted: true,
+            ..Default::default()
+        };
+        let end = panel.staging.clone();
+        panel.change_portion(&end, 1);
+        assert!(panel.fitted);
+        assert!(!Arc::ptr_eq(&end, &panel.staging));
+        panel.change_portion(&end, 2);
+        assert_eq!(panel.portion, budget::Fit::Start);
+        let start = panel.staging.clone();
+        panel.change_portion(&start, 2);
+        assert_eq!(panel.portion, budget::Fit::Both);
+        let both = panel.staging.clone();
+        panel.changed_limit();
+        panel.change_portion(&both, 1);
+        assert!(!panel.fitted);
+        assert_eq!(panel.portion, budget::Fit::End);
+    }
 
     #[test]
     fn changing_the_url_retires_the_session_key_and_queued_list_request() {

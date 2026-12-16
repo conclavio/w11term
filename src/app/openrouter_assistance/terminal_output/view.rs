@@ -153,7 +153,7 @@ impl Panel {
             if let Some(row) = self.rows.get(preview.index) {
                 let include = self.ticket.clone();
                 let text = self.ticket.clone();
-                let plan = preview.plan(&row.command, page.input_limit);
+                let plan = preview.plan_fit(&row.command, page.input_limit, self.portion);
                 let selected = plan.selected(self.fitted);
                 let action = |label: &'static str, enabled: bool, edit: fn(Arc<()>) -> Edit| {
                     let owner = self.ticket.clone();
@@ -205,7 +205,11 @@ impl Panel {
                     page.input_limit_control(id, ctx, idle),
                 ));
                 if self.fitted {
-                    fields.push(line("tail", "Review the latest output that fits. Your full edited text is still available."));
+                    fields.push(line("tail", if selected.is_some() {
+                        "Review this excerpt before attaching it. Your full edited text is still available."
+                    } else {
+                        "No text fits this selection. Choose another section or show the full output."
+                    }));
                     fields.push(KeyedView::new(
                         "fitted",
                         ScrollViewer::new()
@@ -264,14 +268,31 @@ impl Panel {
                 ));
                 if plan.oversized && !self.fitted {
                     let reason = if plan.text.is_some() {
-                        "Raise the input limit, shorten the text or keep only the latest output that fits."
+                        "Raise the input limit, shorten the text or choose which part to keep and select Fit to limit."
                     } else if preview.include_command {
-                        "Too little space for output. Raise the input limit, shorten the text or omit the command."
+                        "No text fits this selection. Choose another section, raise the input limit or omit the command."
                     } else {
-                        "Raise the input limit or shorten the text."
+                        "No text fits this selection. Choose another section, raise the input limit or shorten the text."
                     };
                     fields.push(line("reason", reason));
                 }
+                let portion = if plan.oversized {
+                    let ticket = self.ticket.clone();
+                    let version = self.staging.clone();
+                    ComboBox::new()
+                        .automation_name("Open Terminal output to keep")
+                        .items_source(PORTIONS.map(|(_, title)| title).to_vec())
+                        .selected_index(PORTIONS.iter().position(|&(fit, _)| fit == self.portion))
+                        .is_enabled(idle)
+                        .on_selection_changed(ctx.callback(move |index: Option<usize>| {
+                            index.map_or(Message::ControlIdle, |i| {
+                                event(id, ticket.clone(), Edit::Portion(version.clone(), i))
+                            })
+                        }))
+                        .tooltip_with(title_tools::below("Choose which parts of your edited output to keep when fitting the input limit."))
+                } else {
+                    View::empty()
+                };
                 fields.push(KeyedView::new(
                     "use",
                     StackPanel::new()
@@ -279,7 +300,7 @@ impl Panel {
                         .orientation(Orientation::Horizontal)
                         .children((
                             action("Use as evidence", selected.is_some(), Edit::Use),
-                            if plan.selected(true).is_some() {
+                            if self.fitted || plan.selected(true).is_some() {
                                 action(
                                     if self.fitted {
                                         "Show full output"
@@ -292,6 +313,7 @@ impl Panel {
                             } else {
                                 View::empty()
                             },
+                            portion,
                         )),
                 ));
             } else {
