@@ -150,6 +150,7 @@ pub enum Action {
 }
 
 struct Pending {
+    source: Connection,
     ticket: Arc<()>,
     _cancel: oneshot::Sender<()>,
     processes: ProcessScope,
@@ -250,6 +251,10 @@ pub(super) struct Panel {
     baseline_picker: Option<Arc<()>>,
     baseline_error: Option<String>,
     connection: Option<Connection>,
+    // Live measurements belong to the transport. Actions still belong to a
+    // specific pane and generation, including when splitting a shell.
+    transport: Option<u64>,
+    suspended_reading: Option<Box<Reading>>,
     endpoint: Option<String>,
     expanded: [bool; 6],
     core_page: usize,
@@ -356,6 +361,19 @@ impl Panel {
     }
 
     fn select(&mut self, connection: Option<Connection>, endpoint: Option<String>) {
+        self.transport = None;
+        self.suspended_reading = None;
+        self.pending = None;
+        self.reading = None;
+        self.sampling = live_sampling::Schedule::default();
+        self.history = resource_history::History::default();
+        self.network_history = None;
+        self.disk_history = None;
+        self.error = None;
+        self.reset_pane(connection, endpoint);
+    }
+
+    fn reset_pane(&mut self, connection: Option<Connection>, endpoint: Option<String>) {
         self.trace_draft = None;
         if connection.is_none() || self.connection != connection {
             self.service_preferences = Default::default();
@@ -372,21 +390,40 @@ impl Panel {
         } else if let Some(inventory) = &mut self.inventory {
             inventory.reset();
         }
-        if let Some(processes) = &mut self.processes {
-            *processes = process_list::Browser::new(None);
+        if let Some(processes) = &mut self.processes
+            && (self.reading.is_none() || processes.inspection().is_some())
+        {
+            *processes = process_list::Browser::new(self.reading.as_ref());
         }
         self.endpoint = endpoint;
-        self.pending = None;
-        self.reading = None;
         self.disk = None;
         self.device_mounts = None;
-        self.sampling = live_sampling::Schedule::default();
-        self.history = resource_history::History::default();
-        self.network_history = None;
-        self.disk_history = None;
-        self.error = None;
         self.baseline_picker = None;
         self.baseline_error = None;
+    }
+
+    fn select_live(&mut self, connection: Connection, endpoint: String, transport: u64) {
+        if self.transport == Some(transport) {
+            if let Some(reading) = self.suspended_reading.take() {
+                self.reading = Some(*reading);
+                if let Some(browser) = &mut self.processes {
+                    browser.replace(self.reading.as_ref());
+                }
+            }
+            self.reset_pane(Some(connection), Some(endpoint));
+        } else {
+            self.select(Some(connection), Some(endpoint));
+            self.transport = Some(transport);
+        }
+    }
+
+    // A new split receives focus before SSH has acknowledged its shell. Hide
+    // the old sample until we know whether the new pane reused its transport.
+    fn suspend_live(&mut self) {
+        self.suspended_reading = self.reading.take().map(Box::new);
+        self.pending = None;
+        self.error = None;
+        self.reset_pane(None, None);
     }
 
     fn resource_is_open(&self, resource: Resource, source: flame_graph::Connection) -> bool {
@@ -577,6 +614,9 @@ impl Panel {
                 self.sampling
                     .completed(pending.slot_at, pending.processes, requested, now);
             }
+            // Closing the original shell can invalidate its sample lease while
+            // a sibling is still connected. Retry on the current pane.
+            Err(_) if pending.source != connection => self.refresh_live_sample(),
             Err(error) => self.sample_failed(error, now),
         }
     }
@@ -1330,17 +1370,31 @@ impl TerminalApp {
         }
     }
 
-    fn select_health_connection(&mut self, connection: Option<Connection>) {
-        let endpoint = connection.and_then(|connection| {
-            let session = self.triage_session()?;
-            if session.pane_id != connection.pane {
-                return None;
-            }
-            let link = session.ssh_connection_at(connection.generation)?;
-            let (host, user, port, _) = link.verified_endpoint();
-            Some(diagnostics::ssh_endpoint(user, host, port))
+    fn select_health_connection(&mut self, connection: Connection, ctx: &ComponentContext<Self>) {
+        let link = self.triage_session().and_then(|session| {
+            (session.pane_id == connection.pane)
+                .then(|| session.ssh_connection_at(connection.generation))?
         });
-        self.health.select(connection, endpoint);
+        let Some(link) = link else {
+            self.health.select(None, None);
+            return;
+        };
+        let (host, user, port, _) = link.verified_endpoint();
+        self.health.select_live(
+            connection,
+            diagnostics::ssh_endpoint(user, host, port),
+            link.transport_id(),
+        );
+        if let Some(reading) = &mut self.health.reading {
+            // Virtual mount rows capture the original pane in their callbacks.
+            reading.mounts = disk::MountRows::new(
+                &reading.snapshot.mounts,
+                reading.snapshot.block_io.as_ref(),
+                Some(&reading.mounts),
+                connection,
+                ctx.sender(),
+            );
+        }
     }
 
     pub(super) fn reconcile_health(&mut self, ctx: &ComponentContext<Self>) {
@@ -1449,12 +1503,32 @@ impl TerminalApp {
                 generation,
             })
         });
-        if self.health.connection != connection {
+        if self.health.connection != connection
+            || (connection.is_none() && self.health.transport.is_some())
+        {
             // A historical log range belongs to the pane used to open it.
             if self.return_from_saved_health_logs() {
                 return;
             }
-            self.select_health_connection(connection);
+            if let Some(connection) = connection {
+                self.select_health_connection(connection, ctx);
+            } else if self.health.transport.is_some()
+                && self.triage_session().is_some_and(|session| {
+                    matches!(
+                        session.events.ssh_connection_phase(),
+                        Some(w11term::events::SshConnectionPhase::Connecting)
+                    )
+                })
+            {
+                if self.health.connection.is_some() {
+                    self.health.suspend_live();
+                }
+            } else {
+                self.health.select(None, None);
+            }
+            if self.health.connection.is_none() {
+                return;
+            }
         }
         if self.health.trace_draft.is_some() {
             // Keep the inspected sample intact until the user returns or
@@ -1502,6 +1576,7 @@ impl TerminalApp {
         let processes = self.health.process_scope();
         let slot_at = self.health.sampling.begin(processes, Instant::now());
         self.health.pending = Some(Pending {
+            source: connection,
             ticket: ticket.clone(),
             _cancel: cancel,
             processes,

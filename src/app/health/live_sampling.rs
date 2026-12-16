@@ -66,7 +66,56 @@ impl Schedule {
 
 #[cfg(test)]
 mod tests {
+    use super::super::{Connection, Panel, Pending};
     use super::*;
+
+    #[test]
+    fn only_an_authenticated_sibling_inherits_the_pending_probe_and_schedule() {
+        let mut panel = Panel::default();
+        let first = Connection {
+            pane: 1,
+            generation: 3,
+        };
+        let sibling = Connection {
+            pane: 2,
+            generation: 1,
+        };
+        let switch = |panel: &mut Panel, pane, transport| {
+            panel.select_live(pane, "demo@host:22".into(), transport);
+        };
+        switch(&mut panel, first, 11);
+        let start = Instant::now();
+        panel
+            .sampling
+            .completed(start, ProcessScope::None, ProcessScope::None, start);
+        let (cancel, mut canceled) = tokio::sync::oneshot::channel();
+        panel.pending = Some(Pending {
+            source: first,
+            ticket: std::sync::Arc::new(()),
+            _cancel: cancel,
+            processes: ProcessScope::None,
+            slot_at: start,
+            started_at: chrono::Local::now().fixed_offset(),
+        });
+        switch(&mut panel, sibling, 11);
+        assert!(panel.connection == Some(sibling));
+        assert!(panel.pending.is_some());
+        assert!(panel.sampling.is_waiting(start));
+        switch(
+            &mut panel,
+            Connection {
+                generation: 2,
+                ..sibling
+            },
+            12,
+        );
+        assert!(panel.pending.is_none());
+        assert!(matches!(
+            canceled.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Closed)
+        ));
+        assert!(!panel.sampling.is_waiting(start));
+    }
 
     #[test]
     fn probe_latency_and_ui_timer_jitter_do_not_move_the_schedule() {

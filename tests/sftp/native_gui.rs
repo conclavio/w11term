@@ -599,6 +599,33 @@ async fn native_ssh_health_peak_processes_follow_the_selected_interval() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "checks live Health history on shared and independent SSH shells"]
+async fn native_ssh_health_follows_shared_shells_only() {
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (Source::Ssh(ssh), remote, _, server) =
+        fixture_counting_accepts(false, 2, accepted.clone()).await
+    else {
+        unreachable!()
+    };
+    let root = remote.path();
+    fs::write(root.join("health-trace"), []).unwrap();
+    fs::write(root.join("health-mode"), "sample").unwrap();
+    fs::write(root.join("pty-trace"), []).unwrap();
+    let state = tempfile::tempdir().unwrap();
+    fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
+    drive_mixed_gui("ssh-health-split-ui.ps1", &ssh, state.path());
+    assert_eq!(accepted.load(Ordering::Relaxed), 2);
+    assert_eq!(
+        fs::read_to_string(root.join("pty-trace"))
+            .unwrap()
+            .lines()
+            .count(),
+        3
+    );
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "checks native resource trees and cancellation over a tool-only SSH channel"]
 async fn native_ssh_health_samples_without_blocking_the_shell() {
     let accepted = Arc::new(AtomicUsize::new(0));

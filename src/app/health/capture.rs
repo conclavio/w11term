@@ -118,6 +118,7 @@ mod tests {
             open: true,
             connection: Some(source),
             pending: Some(Pending {
+                source,
                 ticket: Arc::new(()),
                 _cancel: cancel,
                 processes: ProcessScope::None,
