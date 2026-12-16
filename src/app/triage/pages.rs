@@ -78,13 +78,22 @@ impl Pages {
         }
     }
 
-    pub(super) fn apply(&mut self, turn: &Turn) {
+    pub(super) fn reveal(&mut self, offset: usize) {
+        self.current = self
+            .starts
+            .partition_point(|&start| start <= offset)
+            .saturating_sub(1);
+    }
+
+    pub(super) fn apply(&mut self, turn: &Turn) -> bool {
         if Arc::ptr_eq(&self.starts, &turn.starts)
             && self.current == turn.from
             && turn.to < self.starts.len()
         {
             self.current = turn.to;
+            return true;
         }
+        false
     }
 
     pub(super) fn controls(
@@ -125,6 +134,27 @@ impl Pages {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reveal_chooses_the_page_containing_the_original_utf8_offset() {
+        let text = format!("{}{}\r\nneedle", "α\n".repeat(LINES), "β".repeat(BYTES));
+        let mut pages = Pages::new(&text);
+        for offset in [
+            text.find("needle").unwrap(),
+            LINES * 3 + BYTES,
+            LINES * 3,
+            0,
+        ] {
+            pages.reveal(offset);
+            let start = pages.starts[pages.current];
+            let end = pages
+                .starts
+                .get(pages.current + 1)
+                .copied()
+                .unwrap_or(text.len());
+            assert!((start..end).contains(&offset));
+        }
+    }
 
     fn round_trip(text: &str) -> usize {
         let mut pages = Pages::new(text);

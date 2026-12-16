@@ -4654,7 +4654,11 @@ Long samples have previous and next arrows above each stream. Each page displays
 
 The collector uses a sibling SSH channel with a 60-second client deadline and a 50-second remote collection deadline. It runs the ten checklist probes in parallel with Bash and GNU coreutils in a private temporary directory. The report keeps the verified endpoint, commands, timing, output, and individual outcomes such as missing utilities or denied kernel logs. It marks streams that reached their byte limit and keeps the original bytes in base64 when they contain invalid UTF-8. Saved JSON can be larger than the captured bytes. Use a matching or newer build to reopen large reports and comparisons. [Linux Performance Analysis in 60,000 Milliseconds](https://www.brendangregg.com/Articles/Netflix_Linux_Perf_Analysis_60s.pdf)
 
-#### Search a saved Linux performance report
+#### Search a Linux performance report
+
+In a live or reopened report, choose **Find in triage report** beside **Triage samples**. Type part of a process name, PID or message. The arrows move through matching lines across all checks and wrap at each end. Each match shows its check, stream and original line number. The sample and page change automatically. The highlighted excerpt uses original output, even when the surrounding sample shows local timestamps.
+
+Close search to stay on that page. Selecting another sample or paging manually also ends the search. Search stays local and does not filter the report saved to disk or the evidence prepared by **Review report with OpenRouter…**.
 
 Use `search-linux-triage` to search the captured output of all ten checks on Windows, with the GUI closed and no SSH connection. The search treats the query as literal text, ignores case and uses the original timestamps. Supply one nonblank line of up to 256 UTF-8 bytes. Each matching line appears once, in check order with standard output before standard error.
 

@@ -92,6 +92,7 @@ impl TerminalApp {
         };
         match result {
             Ok(started) => {
+                self.triage.search = None;
                 self.triage.trace.draft =
                     Some(syscall_view::ProcessDraft::new(source, pid, started))
             }

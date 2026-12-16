@@ -23,6 +23,36 @@ try {
     $window = Wait-AnalysisWindow
     $windowId = ((Control @('list-windows')).windows | Select-Object -First 1).window_id
     Open-Report
+    $search = 'Search triage output'
+    Click 'Find in triage report'
+    Set-Field $search '%USR'
+    $firstHit = "1 of 2${dot}mpstat${dot}stdout line 1"
+    $lastHit = "2 of 2${dot}pidstat${dot}stdout line 1"
+    $null = Wait-Until 'case-insensitive search finds both CPU headings' { Find-Element $firstHit }
+    Click 'Previous triage match'
+    $null = Wait-Until 'previous wraps to the last matching check' { Find-Element $lastHit }
+    Click 'Next triage match'
+    $null = Wait-Until 'next wraps to the first matching check' { Find-Element $firstHit }
+    Set-Field $search 'worker-159'
+    $null = Wait-Until 'a match opens the original page with the surrounding process rows' {
+        (Find-Element "1 of 1${dot}pidstat${dot}stdout line 161") -and
+            (Find-Element 'stdout page 2 of 2') -and
+            ((Get-NativeTextLabels) -like '*worker-158*worker-159*')
+    }
+    Set-Field $search 'absent-fixture-text'
+    $null = Wait-Until 'a query with no hits clears the previous match' {
+        (Find-Element 'No matching lines') -and !(Find-Element "1 of 1${dot}pidstat${dot}stdout line 161")
+    }
+    Set-Field $search 'missing counter'
+    $null = Wait-Until 'search includes the error stream of another check' {
+        (Find-Element "1 of 1${dot}vmstat${dot}stderr line 1") -and
+            ((Get-NativeTextLabels) -like '*first row*private-row*third row*')
+    }
+    Click 'Close triage search'
+    $null = Wait-Until 'closing search keeps the matching sample and leaves analysis closed' {
+        !(Find-Element $search $edit) -and (Find-Element 'Find in triage report' $button) -and
+            (Find-Element 'missing counter') -and !(Find-Element $preview $edit)
+    }
     $null = Select-NativeComboItem $selector ('mpstat' + $dot + 'OK') -Close
     $null = Wait-Until 'the first page starts with the CPU header' {
         (Find-Element 'stdout page 1 of 2') -and

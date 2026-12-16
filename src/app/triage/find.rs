@@ -1,0 +1,294 @@
+//! Report-wide, local search. Only the current query may move the viewer.
+use super::*;
+use crate::ui_timer::RetryTimer;
+use w11term::triage_search::{Hit, search};
+
+pub enum Event {
+    Open(Weak<TriageReport>),
+    Query(Arc<()>, String),
+    Start(Arc<()>),
+    Ready(Arc<()>, Result<Vec<Hit>, String>),
+    Step(Arc<()>, bool),
+    Close(Arc<()>),
+}
+
+fn send(event: Event) -> Message {
+    message(Action::Find(event))
+}
+
+#[derive(Default)]
+pub(super) struct Search {
+    // Editing retains the field identity but retires navigation callbacks
+    // and work from the previous query, including repeats of the same text.
+    field: Arc<()>,
+    revision: Arc<()>,
+    query: String,
+    timer: Option<RetryTimer>,
+    status: String,
+    hits: Vec<Hit>,
+    current: usize,
+}
+
+impl Search {
+    pub(super) fn close(&self) -> Message {
+        send(Event::Close(self.field.clone()))
+    }
+
+    fn edit(&mut self, value: String) {
+        self.query = value;
+        self.revision = Arc::new(());
+        self.timer = None;
+        self.current = 0;
+        self.hits = Vec::new();
+        self.status = if self.query.trim().is_empty() {
+            String::new()
+        } else {
+            "Searching…".into()
+        };
+    }
+
+    fn finish(&mut self, revision: &Arc<()>, result: Result<Vec<Hit>, String>) -> bool {
+        if !Arc::ptr_eq(revision, &self.revision) {
+            return false;
+        }
+        self.status = match result {
+            Err(error) => error,
+            Ok(hits) if hits.is_empty() => "No matching lines".into(),
+            Ok(hits) => {
+                self.hits = hits;
+                String::new()
+            }
+        };
+        true
+    }
+
+    fn step(&mut self, revision: &Arc<()>, next: bool) -> bool {
+        let n = self.hits.len();
+        if n == 0 || !Arc::ptr_eq(revision, &self.revision) {
+            return false;
+        }
+        self.current = if next {
+            self.current + 1
+        } else {
+            self.current + n - 1
+        } % n;
+        true
+    }
+
+    pub(super) fn fields(
+        &self,
+        report: &TriageReport,
+        fields: &mut Vec<KeyedView>,
+        ctx: &ViewContext<TerminalApp>,
+    ) {
+        let field = self.field.clone();
+        let close = self.field.clone();
+        let button = |label: &'static str, glyph: &'static str, next: bool| {
+            let revision = self.revision.clone();
+            title_tools::button(label)
+                .is_enabled(self.hits.len() > 1)
+                .on_click(ctx.callback(move |_| send(Event::Step(revision.clone(), next))))
+                .content(FontIcon::new().glyph(glyph))
+                .tooltip_with(title_tools::below(label))
+        };
+        fields.push(KeyedView::new(
+            "triage-find",
+            Grid::new()
+                .columns([GridLength::STAR, GridLength::Auto])
+                .column_spacing(4.0)
+                .children((
+                    TextBox::new()
+                        .automation_name("Search triage output")
+                        .automation_id(crate::input::TRIAGE_SEARCH_TAG)
+                        .placeholder_text("Find in all checks")
+                        .text(&self.query)
+                        .on_text_changed(
+                            ctx.callback(move |text| send(Event::Query(field.clone(), text))),
+                        ),
+                    StackPanel::new()
+                        .grid_column(1)
+                        .orientation(Orientation::Horizontal)
+                        .children((
+                            button("Previous triage match", "\u{e70e}", false),
+                            button("Next triage match", "\u{e70d}", true),
+                            title_tools::button("Close triage search")
+                                .on_click(ctx.callback(move |_| send(Event::Close(close.clone()))))
+                                .content(FontIcon::new().glyph("\u{e711}"))
+                                .tooltip_with(title_tools::below("Close triage search")),
+                        )),
+                )),
+        ));
+        if let Some(&hit) = self.hits.get(self.current) {
+            let sample = &report.collection.samples[hit.sample()];
+            fields.push(detail(
+                "find-position",
+                format!(
+                    "{} of {} · {} · {} line {}",
+                    self.current + 1,
+                    self.hits.len(),
+                    sample.id,
+                    hit.stream(),
+                    hit.line()
+                ),
+            ));
+            fields.push(KeyedView::new(
+                "find-excerpt",
+                Border::new()
+                    .background(Color::rgb(36, 66, 89))
+                    .padding(Thickness::uniform(8.0))
+                    .content(
+                        TextBlock::new()
+                            .text(hit.excerpt(report))
+                            .text_wrapping(TextWrapping::Wrap)
+                            .is_text_selection_enabled(true),
+                    ),
+            ));
+        } else {
+            fields.push(detail(
+                "find-position",
+                if self.status.is_empty() {
+                    "Search original output and errors · Ignore case"
+                } else {
+                    self.status.as_str()
+                },
+            ));
+        }
+    }
+}
+
+pub(super) fn button(owner: Weak<TriageReport>, ctx: &ViewContext<TerminalApp>) -> View {
+    let label = "Find in triage report";
+    title_tools::button(label)
+        .on_click(ctx.callback(move |_| send(Event::Open(owner.clone()))))
+        .content(FontIcon::new().glyph("\u{e721}"))
+        .tooltip_with(title_tools::below(label))
+}
+
+impl Panel {
+    pub(super) fn find_event(&mut self, event: Event, ctx: &ComponentContext<TerminalApp>) {
+        let Some((report, _, None | Some(Focus::Finding(_)))) = self.report_selection() else {
+            return;
+        };
+        let report = report.clone();
+        if let Event::Open(owner) = event {
+            if owner.ptr_eq(&Arc::downgrade(&report)) && self.search.is_none() {
+                self.search = Some(Search::default());
+            }
+            return;
+        }
+        let Some(state) = self.search.as_mut() else {
+            return;
+        };
+        match event {
+            Event::Close(field) if Arc::ptr_eq(&field, &state.field) => {
+                self.search = None;
+                return;
+            }
+            Event::Query(field, text)
+                if Arc::ptr_eq(&field, &state.field) && state.query != text =>
+            {
+                state.edit(text);
+                if state.query.trim().is_empty() {
+                    return;
+                }
+                let sender = ctx.sender();
+                let revision = state.revision.clone();
+                state.timer = RetryTimer::new(move || {
+                    sender.send(send(Event::Start(revision.clone())));
+                })
+                .ok();
+                if state.timer.is_some() {
+                    return;
+                }
+                // If Windows cannot allocate a debounce timer, still search.
+            }
+            Event::Start(revision)
+                if Arc::ptr_eq(&revision, &state.revision) && state.timer.is_some() =>
+            {
+                state.timer = None;
+            }
+            Event::Ready(revision, result) => {
+                if state.finish(&revision, result) {
+                    self.reveal_match();
+                }
+                return;
+            }
+            Event::Step(revision, next) => {
+                if state.step(&revision, next) {
+                    self.reveal_match();
+                }
+                return;
+            }
+            _ => return,
+        }
+        let query = state.query.clone();
+        let revision = Arc::downgrade(&state.revision);
+        let rejected = send(Event::Ready(
+            state.revision.clone(),
+            Err("Search worker unavailable. Edit the query to retry.".into()),
+        ));
+        ctx.spawn_background_with_rejection(
+            move |scope| {
+                let result = search(&report, &query)
+                    .map(|hits| {
+                        hits.take_while(|_| !scope.is_cancelled() && revision.strong_count() > 0)
+                            .collect()
+                    })
+                    .map_err(|error| error.to_string());
+                revision
+                    .upgrade()
+                    .map_or(Message::ControlIdle, |id| send(Event::Ready(id, result)))
+            },
+            rejected,
+        );
+    }
+
+    fn reveal_match(&mut self) {
+        let Some(state) = self.search.take() else {
+            return;
+        };
+        if let Some(&hit) = state.hits.get(state.current) {
+            if self.sample != hit.sample() {
+                self.select_sample(hit.sample(), None);
+            }
+            self.evidence_line = None;
+            self.output_pages[usize::from(hit.stream() == "stderr")].reveal(hit.offset());
+        }
+        self.search = Some(state);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn editing_the_same_query_again_retires_stale_worker_replies() {
+        let mut search = Search::default();
+        search.edit("pid".into());
+        let old = search.revision.clone();
+        search.edit("disk".into());
+        search.edit("pid".into());
+        assert!(!search.finish(&old, Err("old failure".into())));
+        assert!(!search.finish(&old, Ok(Vec::new())));
+        assert_eq!(search.status, "Searching…");
+        let current = search.revision.clone();
+        assert!(search.finish(&current, Ok(Vec::new())));
+        assert_eq!(search.status, "No matching lines");
+        assert!(!search.step(&current, true));
+    }
+
+    #[test]
+    fn leaving_the_report_drops_search_state_and_worker_ownership() {
+        let mut panel = Panel {
+            open: true,
+            search: Some(Search::default()),
+            ..Default::default()
+        };
+        let revision = Arc::downgrade(&panel.search.as_ref().unwrap().revision);
+        panel.set_open(false);
+        assert!(revision.upgrade().is_none());
+        assert!(panel.search.is_none());
+        assert!(panel.keyboard_search().is_none());
+    }
+}

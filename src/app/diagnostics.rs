@@ -843,7 +843,7 @@ impl TerminalApp {
             self.diagnostics_recent.bundle_job = None;
             self.close_deployment_package_preview();
         }
-        self.triage.open = drawer == Some(Drawer::Triage);
+        self.triage.set_open(drawer == Some(Drawer::Triage));
         self.triage.profile_return = None;
         self.flame_graph.divider.cancel();
         self.flame_graph.open = drawer == Some(Drawer::FlameGraph);

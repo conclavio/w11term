@@ -500,6 +500,7 @@ pub enum SearchField {
     LogComparison(u64),
     HealthInventory,
     TriageComparison,
+    TriageSearch,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -513,6 +514,7 @@ enum SearchFieldOwner {
     LogComparison(u64),
     HealthInventory,
     TriageComparison,
+    TriageSearch,
 }
 
 impl SearchField {
@@ -531,6 +533,7 @@ impl SearchField {
             Self::LogComparison(id) => SearchFieldOwner::LogComparison(id),
             Self::HealthInventory => SearchFieldOwner::HealthInventory,
             Self::TriageComparison => SearchFieldOwner::TriageComparison,
+            Self::TriageSearch => SearchFieldOwner::TriageSearch,
         }
     }
 
@@ -605,6 +608,7 @@ pub const FILE_LOG_TIME_TAG: &str = "sftp-log-time";
 pub const LOG_COMPARISON_FILTER_TAG: &str = "w11term-log-comparison-filter";
 pub const LOG_COMPARISON_GROUPING_TAG: &str = "w11term-log-comparison-grouping";
 pub const TRIAGE_COMPARISON_FILTER_TAG: &str = "w11term-triage-comparison-filter";
+pub const TRIAGE_SEARCH_TAG: &str = "w11term-triage-search";
 
 pub fn file_search_tag(pane: u64) -> String {
     format!("w11term-sftp-query-{pane}")
@@ -1047,6 +1051,7 @@ impl KeyboardBridge {
                 SearchFieldOwner::LogComparison(_) => LOG_COMPARISON_FILTER_TAG.into(),
                 SearchFieldOwner::HealthInventory => HEALTH_INVENTORY_FILTER_TAG.into(),
                 SearchFieldOwner::TriageComparison => TRIAGE_COMPARISON_FILTER_TAG.into(),
+                SearchFieldOwner::TriageSearch => TRIAGE_SEARCH_TAG.into(),
             };
             let mut tags = vec![(primary, FocusedField::Primary)];
             match owner {

@@ -17,6 +17,7 @@ pub(super) const LABEL: &str = "Linux performance triage";
 mod batch;
 mod batch_budget;
 mod compare;
+mod find;
 mod pages;
 mod processes;
 mod source;
@@ -56,6 +57,7 @@ pub enum Action {
     ComparisonIntervalSelected(Arc<TriageComparison>, Option<usize>),
     ComparisonScope(Arc<TriageComparison>, Scope),
     Sample(usize),
+    Find(find::Event),
     OutputPage(pages::Turn),
     BackToSample,
     LocalTimestamps(bool),
@@ -130,6 +132,7 @@ pub(super) struct Panel {
     comparison: Option<compare::Comparison>,
     sample: usize,
     output_pages: [pages::Pages; 2],
+    search: Option<find::Search>,
     original_timestamps: bool,
     resource: TriageResource,
     evidence_line: Option<Focus>,
@@ -165,6 +168,13 @@ fn endpoint(plan: &TriagePlan) -> String {
 }
 
 impl Panel {
+    pub(super) fn set_open(&mut self, open: bool) {
+        self.open = open;
+        if !open {
+            self.search = None;
+        }
+    }
+
     pub(super) fn saved_open_blocker(&self, kind: ArtifactKind) -> Option<&'static str> {
         (matches!(kind, ArtifactKind::TriageReport | ArtifactKind::TriageBatch | ArtifactKind::TriageComparisonBundle)
             && self.trace.draft.as_ref().is_some_and(|draft| !draft.is_pristine()))
@@ -173,6 +183,11 @@ impl Panel {
 
     pub(super) fn back_message(&self) -> Message {
         if self.pending.is_none() {
+            if let Some(search) = &self.search
+                && self.report_selection().is_some()
+            {
+                return search.close();
+            }
             if self.report_selection().is_some_and(
                 |(_, _, focus)| matches!(focus, Some(f) if !matches!(f, Focus::Finding(_))),
             ) {
@@ -213,8 +228,14 @@ impl Panel {
             .then_some(report)
     }
 
-    pub(super) fn has_comparison_filter(&self) -> bool {
-        self.open && self.comparison.is_some()
+    pub(super) fn keyboard_search(&self) -> Option<SearchField> {
+        if self.open && self.comparison.is_some() {
+            Some(SearchField::TriageComparison)
+        } else if self.search.is_some() && self.report_selection().is_some() {
+            Some(SearchField::TriageSearch)
+        } else {
+            None
+        }
     }
 
     fn select_sample(&mut self, index: usize, focus: Option<Focus>) {
@@ -225,6 +246,7 @@ impl Panel {
             return;
         };
         self.sample = index;
+        self.search = None;
         self.evidence_line = focus;
         self.output_pages =
             [&sample.stdout, &sample.stderr].map(|stream| pages::Pages::new(&stream.text));
@@ -252,6 +274,7 @@ impl Panel {
     }
 
     fn begin(&mut self, status: &str) -> Arc<()> {
+        self.search = None;
         let ticket = Arc::new(());
         self.pending = Some(ticket.clone());
         self.status = Some(status.into());
@@ -592,7 +615,7 @@ impl Panel {
         fields.push(KeyedView::new(
             "samples",
             Grid::new()
-                .columns([GridLength::STAR, GridLength::Auto])
+                .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
                 .column_spacing(4.0)
                 .children((
                     ComboBox::new()
@@ -608,8 +631,17 @@ impl Panel {
                             })
                         })),
                     attach,
+                    StackPanel::new().grid_column(2).children((
+                        match (self.search.is_none(), self.report_source()) {
+                            (true, Some(owner)) => find::button(Arc::downgrade(owner), ctx),
+                            _ => View::empty(),
+                        },
+                    )),
                 )),
         ));
+        if let Some(search) = &self.search {
+            search.fields(report, fields, ctx);
+        }
         let Some((probe, sample)) = report
             .target
             .probes
@@ -896,6 +928,10 @@ impl TerminalApp {
         if self.triage.trace.draft.is_some() && !matches!(action, Action::Close) {
             return;
         }
+        if let Action::Find(event) = action {
+            self.triage.find_event(event, ctx);
+            return;
+        }
         if let Action::TraceReady(ticket, pid, result) = action {
             self.finish_triage_trace_lookup(ticket, pid, result);
             return;
@@ -989,6 +1025,7 @@ impl TerminalApp {
                         },
                         plan,
                     };
+                    self.triage.search = None;
                     if baseline.is_some() {
                         self.triage.repeat = Some(review);
                     } else {
@@ -1098,7 +1135,7 @@ impl TerminalApp {
                 if !matches!(panel.evidence_line, Some(Focus::Finding(_))) {
                     panel.evidence_line = None;
                 }
-                panel.open = false;
+                panel.set_open(false);
                 self.close_empty_diagnostics_window(ctx);
             }
             Action::Progress(ticket, count, total) => {
@@ -1131,7 +1168,9 @@ impl TerminalApp {
                 ) =>
             {
                 for pages in &mut panel.output_pages {
-                    pages.apply(&turn);
+                    if pages.apply(&turn) {
+                        panel.search = None;
+                    }
                 }
             }
             Action::LocalTimestamps(local) => panel.original_timestamps = !local,

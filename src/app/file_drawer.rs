@@ -4286,7 +4286,7 @@ impl TerminalApp {
             self.command_reference.close();
             self.health.close(&mut self.diagnostic_control);
             self.diagnostics_open = false;
-            self.triage.open = false;
+            self.triage.set_open(false);
             self.packet_capture.open = false;
             self.flame_graph.divider.cancel();
             self.flame_graph.open = false;
