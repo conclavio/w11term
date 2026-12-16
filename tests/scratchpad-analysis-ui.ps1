@@ -417,6 +417,16 @@ function Test-InitialScratchpad {
     $null = Wait-Until 'the new search starts on the command' { Find-Element 'Match 1 of 2' }
     Press-Key 0x72
     $null = Wait-Until 'F3 moves to stdout before a model reply exists' { Find-Element 'Match 2 of 2' }
+    (Wait-CheckBox 'Line only' Off).Toggle()
+    $null = Wait-Until 'line only hides the surrounding output without changing matches' {
+        $preview = Read-ScratchpadPreview
+        $preview.Contains('uptime-result') -and $preview.Contains('[Earlier text omitted]') -and
+            $preview -notmatch 'stdout|uptime -p' -and (Find-Element 'Match 2 of 2')
+    }
+    (Wait-CheckBox 'Line only' On).Toggle()
+    $null = Wait-Until 'restoring context includes the output heading' {
+        (Read-ScratchpadPreview).Contains('stdout')
+    }
     $field = Find-Element 'Find in scratchpad output' $edit
     $field.SetFocus()
     $null = Wait-Until 'only the scratchpad search field has focus' {

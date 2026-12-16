@@ -7,6 +7,7 @@ const MAX_QUOTE: usize = 8 * 1024;
 
 #[derive(Default)]
 pub(super) struct Search {
+    pub(super) line_only: bool,
     query: String,
     error: Option<&'static str>,
     matches: Option<Matches>,
@@ -174,7 +175,9 @@ impl Search {
             let hit = window.len()..window.len() + matched.len();
             window.push_str(matched);
             window.push_str(&normalize(&text[end..right]));
-            let range = passage::bounds(&window, hit.clone()).unwrap_or(0..window.len());
+            let lines = if self.line_only { 0 } else { 2 };
+            let range = passage::bounds_with_context(&window, hit.clone(), lines)
+                .unwrap_or(0..window.len());
             let first = hits
                 .line
                 .checked_sub(window[range.start..hit.start].matches('\n').count())?;
@@ -242,6 +245,32 @@ mod tests {
             search.excerpt(text).unwrap(),
             "[Earlier text omitted]\n4: one\n5: two\n6: hit\n7: four\n8: five\n[Later text omitted]"
         );
+    }
+
+    #[test]
+    fn line_only_keeps_the_current_line_and_correct_omission_markers() {
+        let mut search = Search {
+            line_only: true,
+            ..Default::default()
+        };
+        let text = "雪 first\r\nprivate name\n雪 middle\rprivate command\r\n雪 last\n";
+        search.update(text, "雪".into());
+        assert_eq!(
+            search.excerpt(text).unwrap(),
+            "1: 雪 first\n[Later text omitted]"
+        );
+        search.next(text, false);
+        assert_eq!(
+            search.excerpt(text).unwrap(),
+            "[Earlier text omitted]\n3: 雪 middle\n[Later text omitted]"
+        );
+        search.next(text, false);
+        assert_eq!(
+            search.excerpt(text).unwrap(),
+            "[Earlier text omitted]\n5: 雪 last"
+        );
+        search.line_only = false;
+        assert!(search.excerpt(text).unwrap().contains("4: private command"));
     }
 
     #[test]

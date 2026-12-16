@@ -212,6 +212,13 @@ impl PageState {
                 panel.step(pad, backwards);
                 panel.revision = Arc::new(());
             }
+            Edit::LineOnly(revision, enabled)
+                if Arc::ptr_eq(&revision, &panel.revision) && panel.search.line_only != enabled =>
+            {
+                panel.search.line_only = enabled;
+                // An older button may refer to a wider, more sensitive excerpt.
+                panel.revision = Arc::new(());
+            }
             _ => {}
         }
         pad.finder = Some(panel);
@@ -370,15 +377,32 @@ impl Panel {
                         )),
                 )),
             Grid::new()
-                .columns([GridLength::STAR, GridLength::Auto])
+                .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
+                .column_spacing(6.0)
                 .children((
                     TextBlock::new()
                         .text(status)
                         .text_wrapping(TextWrapping::Wrap)
                         .vertical_alignment(VerticalAlignment::Center),
+                    if quote.is_some() {
+                        let version = self.revision.clone();
+                        CheckBox::new()
+                            .grid_column(1)
+                            .is_enabled(idle)
+                            .is_checked(self.search.line_only)
+                            .on_is_checked_changed(ctx.callback(move |checked| {
+                                event(id, Edit::LineOnly(version.clone(), checked))
+                            }))
+                            .content("Line only")
+                            .tooltip_with(title_tools::below(
+                                "Exclude neighboring lines from this preview and attachment",
+                            ))
+                    } else {
+                        View::empty()
+                    },
                     if let Some(target) = action {
                         Button::new()
-                            .grid_column(1)
+                            .grid_column(2)
                             .is_enabled(idle)
                             .on_click(ctx.callback(move |_| {
                                 event(

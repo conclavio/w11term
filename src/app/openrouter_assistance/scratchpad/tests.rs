@@ -170,6 +170,29 @@ fn search_all_preserves_local_edits_and_only_stages_the_current_match() {
 }
 
 #[test]
+fn only_the_new_preview_can_be_attached_after_hiding_neighboring_lines() {
+    let mut page = page();
+    capture(&mut page, SOURCE, "private first\nvalue 50\nprivate tail");
+    capture(&mut page, SOURCE, "private second\nvalue 80\nprivate tail");
+    page.edit_scratchpad(Edit::FindAll(page.scratchpad.revision.clone()));
+    let ticket = page.scratchpad.finder.as_ref().unwrap().ticket.clone();
+    page.edit_scratchpad(Edit::Query(ticket, "value".into()));
+    let stale = attach_match(&page);
+    let revision = page.scratchpad.finder.as_ref().unwrap().revision.clone();
+    page.edit_scratchpad(Edit::LineOnly(revision.clone(), true));
+    page.edit_scratchpad(Edit::LineOnly(revision, false));
+    page.edit_scratchpad(stale);
+    assert!(page.attachment.is_none());
+    page.edit_scratchpad(attach_match(&page));
+    let revision = page.scratchpad.finder.as_ref().unwrap().revision.clone();
+    page.edit_scratchpad(Edit::Step(revision, false));
+    page.edit_scratchpad(attach_match(&page));
+    let staged = page.attachment.as_deref().unwrap();
+    assert!(staged.contains("value 50") && staged.contains("value 80"));
+    assert!(!staged.contains("private") && !staged.contains("stdout"));
+}
+
+#[test]
 fn match_attachments_are_scoped_to_the_current_edit_and_never_the_checked_set() {
     let mut page = page();
     page.question = "Which line?".into();
