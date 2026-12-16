@@ -1,11 +1,8 @@
 //! Compare selected edits locally. The exact preview is the only
 //! material that can become an attachment. Never recover a command or stream.
-use super::super::difference::{append_changes, normalized};
+use super::super::difference::{self, append_changes};
 use super::*;
-use crate::app::text_diff::Difference;
 use std::fmt::Write;
-
-mod filter;
 
 pub(super) struct Preview {
     sections: Vec<Section>,
@@ -133,12 +130,7 @@ impl Preview {
         swap: bool,
         query: &str,
     ) -> Result<Self, &'static str> {
-        if query.contains(['\r', '\n']) {
-            return Err("Filter by text on one line.");
-        }
-        let pattern = (!query.is_empty())
-            .then(|| literal_search(query))
-            .transpose()?;
+        let pattern = difference::pattern(query)?;
         // A baseline imported later can come after the current reading.
         // Recompute from the edits, never by flipping signs in a limited diff.
         let mut pairs = Vec::with_capacity(self.sections.len());
@@ -219,16 +211,7 @@ impl Preview {
             a + 1,
             b + 1
         );
-        let diff = if let Some(pattern) = pattern {
-            let (diff, [left, right]) = filter::compare(&before.text, &after.text, pattern)?;
-            let _ = write!(
-                text,
-                "\nMatching lines only · {left} before · {right} after"
-            );
-            diff
-        } else {
-            Difference::review_output(&normalized(&before.text)?, &normalized(&after.text)?)
-        };
+        let diff = difference::compare(&before.text, &after.text, pattern, &mut text)?;
         for (i, entry) in entries {
             if entry.partial() {
                 let _ = write!(text, "\nResult {} · {}", i + 1, progress::PARTIAL);
@@ -404,6 +387,8 @@ impl Preview {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::text_diff::Difference;
+    use difference::normalized;
 
     #[test]
     fn invisible_edits_are_distinct_from_literal_escape_sequences() {

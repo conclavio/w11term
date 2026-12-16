@@ -103,10 +103,24 @@ impl Panel {
     }
 
     pub(super) fn collection_edit(&mut self, edit: Edit, limit: InputLimit) -> Option<String> {
-        if let Some(preview) = &self.collection.comparison {
+        if let Some(preview) = &mut self.collection.comparison {
             match edit {
                 Edit::Back => {
                     self.collection.comparison = None;
+                    self.ticket = Arc::new(());
+                    self.reset_staging();
+                }
+                Edit::ComparisonQuery(query) => {
+                    if preview.edit(query) {
+                        self.reset_staging();
+                    }
+                }
+                Edit::FilterComparison(version, clear) if Arc::ptr_eq(&version, &self.staging) => {
+                    let [(_, first), (_, second)] = self.collection.entries.as_slice() else {
+                        return None;
+                    };
+                    preview.apply(first, second, clear);
+                    // Retire queued text changes alongside the old stage action.
                     self.ticket = Arc::new(());
                     self.reset_staging();
                 }
@@ -172,10 +186,12 @@ impl Panel {
                 "review-changes",
                 preview.controls(self, id, page.input_limit, idle, ctx),
             ));
-            fields.push(KeyedView::new(
-                "changed-lines",
-                selectable_text(&preview.text, "open-terminal-changes"),
-            ));
+            if !preview.text.is_empty() {
+                fields.push(KeyedView::new(
+                    "changed-lines",
+                    selectable_text(&preview.text, "open-terminal-changes"),
+                ));
+            }
             return;
         }
         let limit = page.input_limit.bytes();

@@ -3,6 +3,8 @@ use crate::app::text_diff::{Difference, Edit as Change};
 use std::fmt::Write;
 use w11term::openrouter;
 
+mod filter;
+
 pub(super) fn normalized(text: &str) -> Result<String, &'static str> {
     // A user can paste much more text than SSH can supply. Bound both the
     // UTF-8 conversion and the diff engine's vector of borrowed lines.
@@ -19,6 +21,36 @@ pub(super) fn normalized(text: &str) -> Result<String, &'static str> {
     // Also escape literal backslashes, so an invisible character cannot
     // compare equal to a typed escape. The diff expects CRLF separators.
     Ok(w11term::diagnostic_text::approval_multiline_text(&text).replace('\n', "\r\n"))
+}
+
+pub(super) fn pattern(query: &str) -> Result<Option<regex::Regex>, &'static str> {
+    if query.contains(['\r', '\n']) {
+        return Err("Filter by text on one line.");
+    }
+    (!query.is_empty())
+        .then(|| super::literal_search(query))
+        .transpose()
+}
+
+pub(super) fn compare(
+    first: &str,
+    second: &str,
+    pattern: Option<&regex::Regex>,
+    header: &mut String,
+) -> Result<Difference, &'static str> {
+    if let Some(pattern) = pattern {
+        let (diff, [left, right]) = filter::compare(first, second, pattern)?;
+        let _ = write!(
+            header,
+            "\nMatching lines only · {left} before · {right} after"
+        );
+        Ok(diff)
+    } else {
+        Ok(Difference::review_output(
+            &normalized(first)?,
+            &normalized(second)?,
+        ))
+    }
 }
 
 pub(super) fn append_changes(text: &mut String, diff: Difference) {

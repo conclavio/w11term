@@ -82,6 +82,8 @@ pub enum Edit {
     KeepRun(Arc<()>),
     ReviewOutputs,
     CompareOutputs(Arc<()>),
+    ComparisonQuery(String),
+    FilterComparison(Arc<()>, bool),
     UseChanges(Arc<()>),
     SwapOutputs(Arc<()>, usize),
     RemoveOutput(Arc<()>, usize),
