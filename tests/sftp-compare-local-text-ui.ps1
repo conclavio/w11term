@@ -39,7 +39,10 @@ function Wait-RemotePreview {
     }
 }
 function Wait-Differences {
-    $field = Wait-Until 'selectable changed lines are displayed' {
+    $field = Wait-Until 'selectable differences for the selected local file' {
+        # The picker can close while the old linux.txt differences are still
+        # on screen. Wait for the new file label before reading the result.
+        if (!(Find-Element 'Local file  different [local].txt')) { return }
         $item = Find-Element 'Text differences'
         if ($item -and $item.Current.AutomationId -eq 'sftp-text-differences') { $item }
     }
