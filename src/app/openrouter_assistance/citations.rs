@@ -149,6 +149,13 @@ impl PageState {
                     ctx.callback(move |_| message(Action::InspectComparedLog(citation))),
                 );
             }
+        } else if self.task == Some(Task::SyscallSummary) {
+            for (citation, label) in self.timing_citations(id, app) {
+                add(
+                    label,
+                    ctx.callback(move |_| message(Action::InspectTiming(citation))),
+                );
+            }
         } else if self.task == Some(Task::SyscallComparison) {
             for citation in self.syscall_citations(id, app) {
                 add(
@@ -254,6 +261,8 @@ impl PageState {
             "Inspect the original log locally, including any text removed before sending. Choose Back to interval to see chart citations."
         } else if self.task == Some(Task::LogComparison) {
             "Open the original local log, including any redacted text. Before and After use the order in the reviewed request."
+        } else if self.task == Some(Task::SyscallSummary) {
+            "Return to the reviewed ranking and select this syscall. The original calls are visible only in the local viewer."
         } else if self.task == Some(Task::SyscallComparison) {
             "Open the original comparison at this change. A pair link selects the reviewed calls. Local records can include details removed from the request."
         } else if self.task == Some(Task::PacketComparison) {

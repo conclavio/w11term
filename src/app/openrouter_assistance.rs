@@ -46,6 +46,7 @@ mod suggestion;
 mod terminal_output;
 pub(crate) use suggestion::ExampleReview;
 pub(super) mod syscalls;
+mod timings;
 pub(super) mod triage_changes;
 pub(super) mod watch;
 mod webui;
@@ -129,6 +130,7 @@ pub enum Action {
     AttachPacketRange(packets::Citation),
     AttachWatchPoint(watch::Target),
     InspectSyscall(syscalls::Citation),
+    InspectTiming(timings::Citation),
     AttachSyscall(syscalls::Target),
     Opinion(TabId, opinion::Action),
     Context(TabId, context::Action),
@@ -361,6 +363,7 @@ enum Evidence {
     },
     SyscallSummary {
         source: TabId,
+        capture: timings::Source,
         text: String,
     },
     MissingSelection,
@@ -608,6 +611,7 @@ pub(super) struct PageState {
     interval_source: Option<health_interval::Source>,
     memory_source: Option<memory::Source>,
     syscall_source: Option<syscalls::Source>,
+    timing_source: Option<timings::Source>,
     compared_logs: Option<log_comparison::Source>,
     cpu_comparison: Option<cpu_comparison::Source>,
     triage_changes: Option<triage_changes::Source>,
@@ -996,11 +1000,18 @@ impl TerminalApp {
         &mut self,
         source: TabId,
         text: String,
+        summary: std::sync::Weak<w11term::syscall_trace::Summary>,
+        sort: w11term::syscall_trace::SummarySort,
         ctx: &ComponentContext<Self>,
     ) {
+        let capture = timings::Source::new(summary, sort, &text);
         self.show_openrouter(
             Task::SyscallSummary,
-            Evidence::SyscallSummary { source, text },
+            Evidence::SyscallSummary {
+                source,
+                capture,
+                text,
+            },
             ctx,
         );
     }
@@ -1331,7 +1342,12 @@ impl TerminalApp {
                 page.syscall_source = Some(capture.clone());
                 Some(*source)
             }
-            Evidence::SyscallSummary { source, .. } => Some(*source),
+            Evidence::SyscallSummary {
+                source, capture, ..
+            } => {
+                page.timing_source = Some(capture.clone());
+                Some(*source)
+            }
             _ => None,
         };
         page.evidence.clear();
@@ -1607,6 +1623,10 @@ impl TerminalApp {
             }
             Action::InspectSyscall(citation) => {
                 self.inspect_syscall_citation(*citation, ctx);
+                return;
+            }
+            Action::InspectTiming(citation) => {
+                self.inspect_timing_citation(*citation, ctx);
                 return;
             }
             Action::AttachSyscall(target) => {

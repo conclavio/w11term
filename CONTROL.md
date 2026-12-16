@@ -4218,6 +4218,8 @@ Choose **Calls at or above p95** to inspect individual calls in trace order. Thi
 
 Choose **Review timing summary…** to open an editable model draft for one trace. The preview marks the selected syscall and includes the current page of up to 48 rows in rank order, plus totals for the applied scope. Change the sort or apply a PID before opening the draft to narrow the question. Process IDs, trace filenames, paths, commands and original records stay local. Check the syscall names and edit or redact the preview before sending. **Back to syscall viewer** returns to your selection.
 
+When a reply cites a row such as `[syscall:2]`, expand **Cited evidence** to select that syscall in the local timing summary. The viewer restores the reviewed sort and page. Only unique, unchanged rows in the approved draft can produce links. Applying a different PID or replacing the trace retires those links. Saved copies keep the text without access to the original records.
+
 Use `inspect-syscall-trace` for the same summary offline. Repeat `--trace` for the files of a split run. In the JSON, durations are decimal strings in nanoseconds or `null` when unavailable. The slowest call includes one-based file positions in argument order and original line numbers. Add `--output-file` to save the report to a new file.
 
 ```powershell

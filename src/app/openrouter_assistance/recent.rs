@@ -105,6 +105,7 @@ pub(super) struct Analysis {
     interval_source: Option<health_interval::Source>,
     memory_source: Option<memory::Source>,
     syscall_source: Option<syscalls::Source>,
+    timing_source: Option<timings::Source>,
     compared_logs: Option<log_comparison::Source>,
     cpu_comparison: Option<cpu_comparison::Source>,
     triage_changes: Option<triage_changes::Source>,
@@ -237,6 +238,7 @@ impl PageState {
         self.interval_source = None;
         self.memory_source = None;
         self.syscall_source = None;
+        self.timing_source = None;
         self.compared_logs = None;
         self.cpu_comparison = None;
         self.triage_changes = None;
@@ -296,6 +298,7 @@ impl PageState {
                 interval_source: self.interval_source.clone(),
                 memory_source: self.memory_source.clone(),
                 syscall_source: self.syscall_source.clone(),
+                timing_source: self.timing_source.clone(),
                 compared_logs: self.compared_logs.clone(),
                 cpu_comparison: self.cpu_comparison.clone(),
                 triage_changes: self.triage_changes.clone(),
@@ -344,6 +347,7 @@ impl PageState {
         self.interval_source = saved.interval_source;
         self.memory_source = saved.memory_source;
         self.syscall_source = saved.syscall_source;
+        self.timing_source = saved.timing_source;
         self.compared_logs = saved.compared_logs;
         self.cpu_comparison = saved.cpu_comparison;
         self.triage_changes = saved.triage_changes;

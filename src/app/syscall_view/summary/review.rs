@@ -36,8 +36,57 @@ impl TerminalApp {
         }
         if let Some(text) = page.timing.timing_review() {
             page.status = None;
-            self.review_syscall_summary(tab, text, ctx);
+            self.review_syscall_summary(tab, text, target.summary, target.sort, ctx);
         }
+    }
+
+    pub(in crate::app) fn timing_review_live(&self, tab: TabId, summary: &Weak<Summary>) -> bool {
+        let Some(Page::SyscallTrace(page)) = self.tabs.get(tab).map(|t| &t.page) else {
+            return false;
+        };
+        page.pending.is_none()
+            && !page.capture.open
+            && !page.comparison.open
+            && page.timing.open
+            && page
+                .timing
+                .ranked
+                .as_ref()
+                .is_some_and(|ranked| summary.ptr_eq(&Arc::downgrade(&ranked.summary)))
+    }
+
+    pub(in crate::app) fn reveal_timing_row(
+        &mut self,
+        tab: TabId,
+        summary: &Weak<Summary>,
+        sort: SummarySort,
+        rank: usize,
+        ctx: &ComponentContext<Self>,
+    ) {
+        if !self.timing_review_live(tab, summary) {
+            return;
+        }
+        let Some(page) = self.syscall_page(tab) else {
+            return;
+        };
+        let Some(ranked) = &page.timing.ranked else {
+            return;
+        };
+        if !(1..=ranked.order.len()).contains(&rank) {
+            return;
+        }
+        let pid = ranked.summary.pid;
+        page.timing.tail = None;
+        if ranked.sort == sort {
+            page.timing.focus_rank(rank - 1);
+        } else {
+            // Use the same live summary and recompute the reviewed sort off
+            // the UI thread. The editable PID may contain an unapplied change.
+            self.rank_syscalls(tab, pid, sort, rank - 1, ctx);
+        }
+        self.tabs.select(tab);
+        self.sync_selection(ctx);
+        self.activate(ctx);
     }
 }
 
