@@ -90,9 +90,16 @@ try {
         $list -and $list.Current.IsEnabled
     }
     Set-Field 'Open Terminal session ID' 'session-123'
-    Set-MaskedKey 'Open Terminal API key' 'terminal-only-key'
-    # List also supports anonymous access. Wait for the input queue to process
-    # the final fixture character before invoking it via another UIA channel.
+    # Listing also allows anonymous access. Write the entire fixture key in
+    # one UIA operation so a partial sequence of WM_CHAR messages cannot
+    # enable the request with an incomplete credential. Never read it back.
+    $keyField = Wait-Until 'editable, masked Open Terminal key' {
+        $field = Find-Element 'Open Terminal API key' $edit
+        if ($field -and $field.Current.IsPassword -and $field.Current.IsEnabled) { $field }
+    }
+    $keyField.SetFocus()
+    $null = Wait-Until 'Open Terminal key has focus' { $keyField.Current.HasKeyboardFocus }
+    $keyField.GetCurrentPattern($value).SetValue('terminal-only-key')
     $null = Press-FocusedKey 0x09
     $null = Wait-Until 'keyboard focus moved beyond the Open Terminal key' {
         $field = Find-Element 'Open Terminal API key' $edit
