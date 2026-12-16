@@ -58,7 +58,9 @@ fn serve_catalog_and_request(listener: TcpListener, root: &Path) -> TcpListener 
     let data = json!({"data":[
         {"id":"fixture/router","name":"Lab","context_length":1048576,
          "pricing":{"prompt":"2.5e-6","completion":"0.00001","overrides":[{"min_prompt_tokens":200000}]}},
-        {"id":"fixture/other","name":"Other"}
+        {"id":"fixture/other","name":"Other"},
+        {"id":"fixture/value","name":"Value","context_length":131072,
+         "pricing":{"prompt":"0.00000025","completion":"0.00002"}}
     ]}).to_string();
     write!(catalog, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{data}", data.len()).unwrap();
     drop(catalog);

@@ -38,6 +38,10 @@ When the catalog includes context sizes, **Any context** beside model search let
 
 Filtering leaves your model ID and the local input limit unchanged. Pick a model from the list to change which one receives the request. The second opinion picker has its own filter.
 
+Choose **Best match** beside the model list to change its order. **Lowest input rate** helps compare large prompts, **Lowest output rate** helps compare long replies, and **Largest context** puts the widest windows first. Each row shows the selected rate in USD per million tokens or the context size in tokens. Models with missing values come last. The list only offers an order when the catalog includes that information.
+
+Sorting compares one base rate at a time. Check both rates, request fees and any conditions under the selected model. Reordering the list leaves the selected ID and request approval unchanged.
+
 The [OpenRouter model catalog](https://openrouter.ai/docs/guides/overview/models) supplies the context window in tokens and base token prices. w11term displays rates in USD per million tokens, any nonzero request fee and a notice for conditional pricing. For instance, a longer prompt can change the rate. Unavailable values are omitted. An explicit zero rate applies only to that component.
 
 The catalog is a snapshot from your last refresh. A context window counts tokens, while the local input limit counts UTF-8 bytes. Neither the catalog rates nor the text size determine the recorded charge. Usage totals use the charge OpenRouter reports after the request.

@@ -1,11 +1,14 @@
 //! Shared catalog controls. Filters and selections stay local to the editor
 //! that raised the event, even when a cached list is reused.
 use super::*;
+mod order;
+pub use order::Order;
 
 pub enum Change {
     Refresh,
     Filter(String),
     Minimum(Arc<[Model]>, usize),
+    Order(Arc<[Model]>, Order),
     Pick(Arc<[String]>, usize),
 }
 
@@ -30,11 +33,7 @@ fn description(facts: openrouter::ModelFacts) -> Option<String> {
     use billing::usd;
     let mut items = Vec::new();
     if let Some(tokens) = facts.context_tokens {
-        let mut digits = tokens.to_string();
-        for pos in (1..digits.len()).rev().skip(2).step_by(3) {
-            digits.insert(pos, ',');
-        }
-        items.push(format!("{digits} context tokens"));
+        items.push(format!("{} context tokens", order::digits(tokens)));
     }
     let mut rates = Vec::new();
     if let Some(input) = facts.input_per_million_nanos {
@@ -106,6 +105,16 @@ impl PageState {
                     && picker.has_context_sizes()
                 {
                     picker.minimum_context = minimum;
+                    picker.filter(picker.filter.clone());
+                }
+            }
+            Change::Order(catalog, order) => {
+                let picker = picker.as_mut()?;
+                if Arc::ptr_eq(&picker.catalog, &catalog)
+                    && order != picker.order
+                    && order.available(&catalog)
+                {
+                    picker.order = order;
                     picker.filter(picker.filter.clone());
                 }
             }
@@ -219,31 +228,36 @@ impl PageState {
                 )),
         ));
         let ids = picker.ids.clone();
+        let order = picker.order_control(id, ctx, owner.clone(), idle);
+        // Cloning the configured control shares the reactor's source strings.
+        let list = picker
+            .control
+            .clone()
+            .automation_name(if direct {
+                "OpenAI model catalog"
+            } else if web {
+                "Open WebUI model catalog"
+            } else {
+                "OpenRouter model catalog"
+            })
+            .selected_index(picker.index_of(model))
+            .is_enabled(idle && !picker.ids.is_empty())
+            .on_selection_changed(ctx.callback(move |index: Option<usize>| {
+                index.map_or(Message::ControlIdle, |index| {
+                    message(Action::Catalog(
+                        id,
+                        owner.clone(),
+                        server.clone(),
+                        Change::Pick(ids.clone(), index),
+                    ))
+                })
+            }));
         fields.push(KeyedView::new(
             "model-catalog",
-            // Cloning the configured control shares the reactor's source strings.
-            picker
-                .control
-                .clone()
-                .automation_name(if direct {
-                    "OpenAI model catalog"
-                } else if web {
-                    "Open WebUI model catalog"
-                } else {
-                    "OpenRouter model catalog"
-                })
-                .selected_index(picker.index_of(model))
-                .is_enabled(idle && !picker.ids.is_empty())
-                .on_selection_changed(ctx.callback(move |index: Option<usize>| {
-                    index.map_or(Message::ControlIdle, |index| {
-                        message(Action::Catalog(
-                            id,
-                            owner.clone(),
-                            server.clone(),
-                            Change::Pick(ids.clone(), index),
-                        ))
-                    })
-                })),
+            Grid::new()
+                .column_spacing(8.0)
+                .columns([GridLength::STAR, GridLength::Auto])
+                .children((list, order)),
         ));
         if self.review.is_none()
             && let Some(description) = self.catalog_description(model)
@@ -361,6 +375,12 @@ mod tests {
         assert_eq!(ids.len(), 2);
         page.opinion_action(opinion::Action::Review(panel.ticket.clone()));
         assert!(page.review.is_some());
+        let catalog = page.model_picker.as_ref().unwrap().catalog.clone();
+        page.catalog_change(owner.clone(), Change::Order(catalog, Order::Context));
+        assert!(page.review.is_some());
+        let panel = page.opinion.as_ref().unwrap();
+        assert_eq!(panel.picker.as_ref().unwrap().ids[0], "other/name");
+        assert!(page.model_picker.as_ref().unwrap().order == Order::Best);
         assert!(page.catalog_change(None, Change::Refresh).is_none());
         page.catalog_change(owner.clone(), Change::Filter("other".into()));
         page.catalog_change(owner.clone(), Change::Pick(ids, 1));

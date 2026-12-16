@@ -50,7 +50,7 @@ try {
     $null = Wait-Until 'router credential saved' { Find-Element 'OpenRouter API key saved' }
     [IO.File]::WriteAllText((Join-Path $State 'catalog'), '')
     Click 'Refresh model catalog'
-    $null = Wait-Until 'catalog loaded' { Find-Element 'Loaded 2 OpenRouter models' }
+    $null = Wait-Until 'catalog loaded' { Find-Element 'Loaded 3 OpenRouter models' }
     $facts = 'OpenRouter catalog*1,048,576 context tokens*$2.50 input / $10.00 output per 1M tokens*Rates vary by condition'
     Set-Field 'OpenRouter model ID' 'fixture/router'
     $null = Wait-Until 'catalog context and base pricing match the exact ID' { (Get-NativeTextLabels) -like $facts }
@@ -58,15 +58,26 @@ try {
     $null = Wait-Until 'missing rates do not inherit a previous price' { !((Get-NativeTextLabels) -like 'OpenRouter catalog*') }
     $null = Select-NativeComboItem 'Minimum model context' '1M+ tokens' -Close
     $null = Wait-Until 'only a reported million-token model remains and the manual ID stays intact' {
-        (Find-Element '1 of 2 models') -and (Read-AnalysisField 'OpenRouter model ID') -ceq 'fixture/other' -and
+        (Find-Element '1 of 3 models') -and (Read-AnalysisField 'OpenRouter model ID') -ceq 'fixture/other' -and
             !((Get-NativeTextLabels) -like 'OpenRouter catalog*')
     }
     Set-Field 'Filter OpenRouter models' 'other'
-    $null = Wait-Until 'text search combines with the context filter' { Find-Element '0 of 2 models' }
+    $null = Wait-Until 'text search combines with the context filter' { Find-Element '0 of 3 models' }
     $null = Select-NativeComboItem 'Minimum model context' 'Any context' -Close
-    $null = Wait-Until 'resetting the floor includes models with unknown sizes' { Find-Element '1 of 2 models' }
+    $null = Wait-Until 'resetting the floor includes models with unknown sizes' { Find-Element '1 of 3 models' }
     Set-Field 'Filter OpenRouter models' ''
-    Set-Field 'OpenRouter model ID' 'fixture/router'
+    $null = Select-NativeComboItem 'Sort OpenRouter models' 'Lowest input rate' -Close
+    $dot = ' ' + [char]0xb7 + ' '
+    $null = Select-NativeComboItem 'OpenRouter model catalog' ('$0.25/1M' + $dot + 'Value' + $dot + 'fixture/value') -Close
+    $null = Wait-Until 'the price label is separate from the selected model ID' {
+        (Read-AnalysisField 'OpenRouter model ID') -ceq 'fixture/value'
+    }
+    $null = Select-NativeComboItem 'Sort OpenRouter models' 'Lowest output rate' -Close
+    if ((Read-AnalysisField 'OpenRouter model ID') -cne 'fixture/value') { throw 'Sort changed model ID' }
+    $null = Select-NativeComboItem 'OpenRouter model catalog' ('$10.00/1M' + $dot + 'Lab' + $dot + 'fixture/router') -Close
+    $null = Wait-Until 'output rate sort selects the intended model' {
+        (Read-AnalysisField 'OpenRouter model ID') -ceq 'fixture/router'
+    }
     Click 'Save OpenRouter settings'
     $null = Wait-Until 'router model saved' { Find-Element 'OpenRouter settings saved' }
     $keyHash = Get-FixtureDigest $routerKey

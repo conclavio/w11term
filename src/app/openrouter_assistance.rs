@@ -250,6 +250,7 @@ fn preview_tail(text: &str) -> &str {
 
 struct ModelPicker {
     catalog: Arc<[Model]>,
+    order: models::Order,
     minimum_context: u64,
     filter: String,
     control: ComboBox,
@@ -267,6 +268,7 @@ impl ModelPicker {
     fn from_catalog(catalog: Arc<[Model]>) -> Self {
         let mut picker = Self {
             catalog,
+            order: models::Order::Best,
             minimum_context: 0,
             filter: String::new(),
             control: ComboBox::new(),
@@ -290,17 +292,13 @@ impl ModelPicker {
                 Some((rank, model))
             })
             .collect();
-        // Catalog order breaks ties, including when the filter is empty.
-        results.sort_by_key(|(rank, _)| *rank);
+        // Preserve fuzzy ranking and then catalog order within each value.
+        results.sort_by_key(|(rank, model)| (self.order.key(model.facts), *rank));
         let mut labels = Vec::with_capacity(results.len());
         let mut ids = Vec::with_capacity(results.len());
-        for (_, Model { id, name, .. }) in results {
-            labels.push(if name.is_empty() {
-                id.clone()
-            } else {
-                format!("{name} · {id}")
-            });
-            ids.push(id.clone());
+        for (_, model) in results {
+            labels.push(self.order.row(model));
+            ids.push(model.id.clone());
         }
         self.control = ComboBox::new().items_source(labels);
         // Each filtered list gets a new identity so callbacks from a previous
@@ -2522,6 +2520,9 @@ impl PageState {
                     if let Some(previous) = current.as_ref() {
                         if picker.has_context_sizes() {
                             picker.minimum_context = previous.minimum_context;
+                        }
+                        if previous.order.available(&picker.catalog) {
+                            picker.order = previous.order;
                         }
                         picker.filter(previous.filter.clone());
                     }
