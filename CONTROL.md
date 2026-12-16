@@ -4962,7 +4962,9 @@ Under **Select scratchpad results**, choose **Select latest per check** for a cu
 
 To see changes instead, choose **Select latest pairs**. This selects the two most recent completed readings of each repeated command. If more than three commands qualify, **Select latest 3 pairs** prioritizes the commands with the newest readings. Check the selection and choose **Compare**.
 
-Both options match exact commands, including arguments and case. A finished check with a nonzero exit code qualifies. Partial results, imported shell history and changed command headers are skipped. Changing the selection leaves existing attachments alone and runs nothing.
+Both options treat **SSH Health** as a separate check. For example, if you collected Health and ran the same command before and after a restart, **Select latest pairs** selects four readings. Choose **Compare 2 pairs** to see each change separately. Even after editing, a Health reading can only match another Health reading and cannot be run as a command.
+
+Command matching includes arguments and case. A finished check with a nonzero exit code qualifies. Partial results, empty readings, imported shell history and changed command headers are skipped. Changing the selection leaves existing attachments alone and runs nothing.
 
 Use the result numbers above the comparison to include or skip individual pairs. The preview and its byte count follow that selection. **Attach differences** needs at least one changed pair and a preview that fits the input limit. After a successful follow-up, the readings for skipped pairs stay checked for your next question.
 

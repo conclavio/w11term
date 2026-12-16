@@ -39,6 +39,13 @@ enum Origin {
     Health,
 }
 
+// Comparison keys are deliberately separate from commands we can re-run.
+#[derive(PartialEq, Eq)]
+pub(super) enum CheckKey {
+    Command(Arc<str>),
+    Health,
+}
+
 #[derive(Default, PartialEq, Eq)]
 enum Staged {
     #[default]
@@ -153,6 +160,14 @@ impl Entry {
 
     pub(super) fn can_recheck(&self) -> bool {
         self.original.is_some()
+    }
+
+    pub(super) fn check_key(&self) -> Option<CheckKey> {
+        match self.source {
+            Origin::Health => Some(CheckKey::Health),
+            Origin::Check => self.command().map(CheckKey::Command),
+            Origin::Shell(_) => None,
+        }
     }
 
     pub(super) fn command(&self) -> Option<Arc<str>> {
@@ -330,23 +345,21 @@ impl Results {
             .is_some_and(|entry| entry.set_included(included))
     }
 
-    // Rank exact commands by their newest eligible reading, whether or not
+    // Rank distinct checks by their newest eligible reading, whether or not
     // a second sample is available for comparison.
-    fn latest_by_command(&self) -> Vec<(usize, Option<usize>)> {
-        let mut readings: Vec<(Arc<str>, usize, Option<usize>)> = Vec::new();
+    fn latest_by_check(&self) -> Vec<(usize, Option<usize>)> {
+        let mut readings: Vec<(CheckKey, usize, Option<usize>)> = Vec::new();
         for (index, entry) in self.entries.iter().enumerate().rev() {
             if !entry.finished() {
                 continue;
             }
-            // Match approved commands just like Results::pairs(). Never use
-            // local names, imported shell text or a restored command header.
-            let Some(command) = entry.command() else {
+            let Some(check) = entry.check_key() else {
                 continue;
             };
-            if let Some((_, _, earlier)) = readings.iter_mut().find(|(key, ..)| *key == command) {
+            if let Some((_, _, earlier)) = readings.iter_mut().find(|(key, ..)| *key == check) {
                 earlier.get_or_insert(index);
             } else {
-                readings.push((command, index, None));
+                readings.push((check, index, None));
             }
         }
         readings
@@ -356,7 +369,7 @@ impl Results {
     }
 
     pub(super) fn selection_options(&self) -> [(Group, &'static str, bool); 5] {
-        let latest = self.latest_by_command();
+        let latest = self.latest_by_check();
         let count = latest
             .iter()
             .filter(|(_, earlier)| earlier.is_some())
@@ -391,13 +404,13 @@ impl Results {
         let mut selected = [false; MAX_CHECKS];
         match group {
             Group::Latest => {
-                for (index, _) in self.latest_by_command() {
+                for (index, _) in self.latest_by_check() {
                     selected[index] = true;
                 }
             }
             Group::LatestPairs => {
                 for (before, after) in self
-                    .latest_by_command()
+                    .latest_by_check()
                     .into_iter()
                     .filter_map(|(after, before)| Some((before?, after)))
                     .take(ReviewedCheck::MAX_GROUP)
@@ -611,6 +624,35 @@ mod tests {
         let pairs = results.pairs().unwrap();
         assert_eq!(pairs[0].map(|(index, _)| index), [0, 2]);
         assert_eq!(pairs[1].map(|(index, _)| index), [4, 6]);
+    }
+
+    #[test]
+    fn health_and_commands_with_the_same_text_are_distinct_checks() {
+        let mut results = Results::default();
+        for i in 0..3 {
+            if i != 0 {
+                results
+                    .push("SSH Health snapshot", check("same", "", Some(0)))
+                    .unwrap();
+            }
+            let mut health = Entry::health("sample".into(), "local".into());
+            // Even an edited copy of a command header cannot change the source.
+            health.text = "Command · SSH Health snapshot\rsame".into();
+            assert!(health.command().is_none());
+            results.entries.push(health);
+        }
+        results
+            .entries
+            .push(Entry::health("  ".into(), "local".into()));
+        assert!(results.select_group(Group::Latest));
+        for (i, entry) in results.entries.iter().enumerate() {
+            assert_eq!(entry.included, matches!(i, 3 | 4));
+        }
+        assert!(results.select_group(Group::LatestPairs));
+        let pairs = results.pairs().unwrap();
+        assert_eq!(pairs.len(), 2);
+        assert_eq!(pairs[0].map(|(i, _)| i), [1, 3]);
+        assert_eq!(pairs[1].map(|(i, _)| i), [2, 4]);
     }
 
     #[test]

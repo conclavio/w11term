@@ -282,7 +282,10 @@ mod tests {
         let staged = results.combined(16384).unwrap();
         assert!(staged.contains("changed"));
         assert!(!staged.contains("local time"));
-        assert!(!results.select_group(results::Group::Latest));
+        assert!(results.select_group(results::Group::Latest));
+        assert!(!results.entries[0].included && results.entries[1].included);
+        assert!(results.select_group(results::Group::LatestPairs));
+        assert!(page.repeat_count().is_none());
     }
 
     #[test]

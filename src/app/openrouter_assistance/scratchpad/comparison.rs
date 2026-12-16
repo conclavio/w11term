@@ -33,22 +33,21 @@ impl results::Results {
             4 | 6 => {}
             _ => return None,
         }
-        // Match original approved commands, never labels, output, or a header
-        // reconstructed by hand. Require exactly two occurrences per command.
-        let commands = selected
+        // Require exactly two readings per check. Never pair by label or output.
+        let keys = selected
             .iter()
-            .map(|(_, e)| e.command())
+            .map(|(_, e)| e.check_key())
             .collect::<Option<Vec<_>>>()?;
         let mut pairs = Vec::with_capacity(selected.len() / 2);
-        for (index, command) in commands.iter().enumerate() {
-            if commands[..index].contains(command) {
+        for (index, key) in keys.iter().enumerate() {
+            if keys[..index].contains(key) {
                 continue;
             }
-            let mut matches = commands
+            let mut matches = keys
                 .iter()
                 .enumerate()
                 .skip(index + 1)
-                .filter(|(_, candidate)| *candidate == command);
+                .filter(|(_, candidate)| *candidate == key);
             let (next, _) = matches.next()?;
             if matches.next().is_some() {
                 return None;

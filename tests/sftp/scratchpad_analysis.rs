@@ -113,16 +113,17 @@ async fn exercise(scenario: Scenario) {
     );
     assert_eq!(transports.load(Ordering::Relaxed), 1);
     if health {
-        // One interactive session, one triage report and one process-free Health probe.
-        assert_eq!(channels.load(Ordering::Relaxed), 3);
+        // Interactive session, triage and exactly two explicit Health samples.
+        assert_eq!(channels.load(Ordering::Relaxed), 4);
         let trace = fs::read_to_string(peer.join("health-trace")).unwrap();
         // Channel-close events for all session channels share this trace.
-        let mut requests = trace.lines().filter(|line| !line.starts_with("close "));
+        let requests: Vec<_> = trace
+            .lines()
+            .filter(|line| !line.starts_with("close "))
+            .collect();
+        assert_eq!(requests.len(), 2, "{trace}");
         assert!(
-            requests
-                .next()
-                .is_some_and(|line| line.starts_with("probe "))
-                && requests.next().is_none(),
+            requests.iter().all(|line| line.starts_with("probe ")),
             "{trace}"
         );
         assert!(fs::read(peer.join("scratchpad-exec")).unwrap().is_empty());

@@ -138,6 +138,28 @@ function Test-SavedScratchpadCommand {
     if ([IO.File]::ReadAllText($trace)) { throw 'Choosing a saved check submitted a command' }
 }
 
+# The results sit below a long reply. Walk back from the bottom in
+# overlapping pages rather than restarting at the top on each action.
+function Invoke-ScratchpadPreset([string]$Preset) {
+    $name = 'Select scratchpad results'
+    $trigger = Wait-Until 'scratchpad selection menu' { Find-Element $name $button }
+    if ($trigger.Current.IsOffscreen) {
+        $scroll = Wait-Until 'scrollable scratchpad' { Find-NativeVerticalScroll $trigger }
+        $scroll.SetScrollPercent(-1, 100)
+        $null = Wait-Until 'scratchpad selection menu in the viewport' {
+            if (!$trigger.Current.IsOffscreen) { return $true }
+            $view = $scroll.Current.VerticalViewSize
+            $percent = $scroll.Current.VerticalScrollPercent
+            $script:diagnostic = "menu=$($trigger.Current.BoundingRectangle) scroll=$percent view=$view"
+            if ($view -gt 0 -and $view -lt 100 -and $percent -gt 0) {
+                $step = 75.0 * $view / (100 - $view)
+                $scroll.SetScrollPercent(-1, [Math]::Max(0.0, $percent - $step))
+            }
+        } -TimeoutSeconds 45
+    }
+    Invoke-Button (Get-NativeMenuAction $name $Preset)
+}
+
 function Test-HealthScratchpad {
     $question = 'Compare this reading with triage'
     Set-Field 'Ask a follow-up' $question
@@ -158,7 +180,24 @@ function Test-HealthScratchpad {
     if (Find-Element 'Review scratchpad check 1 again' $button) {
         throw 'A Health snapshot should never become a runnable command'
     }
-    Set-Field 'Scratchpad result 1' ($reading.Replace('7.25', '[masked load]'))
+    Click 'Edit scratchpad result 1'
+    Click 'Collect SSH Health'
+    $null = Wait-Until 'two local Health snapshots' { Find-Element '2 results' }
+    Invoke-ScratchpadPreset 'Select latest per check'
+    $null = Wait-CheckBox 'Include scratchpad result 1' Off
+    $null = Wait-CheckBox 'Include scratchpad result 2' On
+    Invoke-ScratchpadPreset 'Select latest pairs'
+    $null = Wait-CheckBox 'Include scratchpad result 1' On
+    $null = Wait-CheckBox 'Include scratchpad result 2' On
+    if (!(Find-Element 'Compare selected results' $button) -or
+        (Find-Element 'Review selected checks again' $button)) {
+        throw 'Health pairs should allow comparison without command execution'
+    }
+    Invoke-ScratchpadPreset 'Select latest per check'
+    $null = Wait-CheckBox 'Include scratchpad result 1' Off
+    Click 'Edit scratchpad result 2'
+    $latest = Read-AnalysisField 'Scratchpad result 2'
+    Set-Field 'Scratchpad result 2' ($latest.Replace('7.25', '[masked load]'))
     Click $include
     $null = Wait-Until 'only the edited snapshot is staged and the question is preserved' {
         $text = Read-AnalysisField 'Scratchpad results'
@@ -378,27 +417,6 @@ function Test-ParallelChecks {
     }
     foreach ($n in 1..6) { $null = Wait-CheckBox "Include scratchpad result $n" On }
     $beforePairs = [IO.File]::ReadAllText($trace)
-    # The six results sit below a long reply. Walk back from the bottom in
-    # overlapping pages rather than restarting at the top on each action.
-    function Invoke-ScratchpadPreset([string]$Preset) {
-        $name = 'Select scratchpad results'
-        $trigger = Wait-Until 'scratchpad selection menu' { Find-Element $name $button }
-        if ($trigger.Current.IsOffscreen) {
-            $scroll = Wait-Until 'scrollable scratchpad' { Find-NativeVerticalScroll $trigger }
-            $scroll.SetScrollPercent(-1, 100)
-            $null = Wait-Until 'scratchpad selection menu in the viewport' {
-                if (!$trigger.Current.IsOffscreen) { return $true }
-                $view = $scroll.Current.VerticalViewSize
-                $percent = $scroll.Current.VerticalScrollPercent
-                $script:diagnostic = "menu=$($trigger.Current.BoundingRectangle) scroll=$percent view=$view"
-                if ($view -gt 0 -and $view -lt 100 -and $percent -gt 0) {
-                    $step = 75.0 * $view / (100 - $view)
-                    $scroll.SetScrollPercent(-1, [Math]::Max(0.0, $percent - $step))
-                }
-            } -TimeoutSeconds 45
-        }
-        Invoke-Button (Get-NativeMenuAction $name $Preset)
-    }
     Invoke-ScratchpadPreset 'Clear selection'
     foreach ($n in 1..6) { $null = Wait-CheckBox "Include scratchpad result $n" Off }
     Invoke-ScratchpadPreset 'Select latest per check'
