@@ -32,14 +32,14 @@ pub use docker::{
     ComposeActivityScope, ComposeConfiguration, ComposeConfigurationSource, ComposeDependencies,
     ComposeDependency, ComposeDependencyReplica, ComposeLogFailure, ComposeLogSnapshot,
     ComposeLogSource, ComposeReplicaSummary, ComposeResourceUse, ComposeResources, Container,
-    ContainerDetails, ContainerDiskRow, ContainerEvent, ContainerEventsWindow,
-    ContainerHealthCheck, ContainerHealthChecks, ContainerId, ContainerProcess, ContainerProcesses,
-    ContainerRestartChange, ContainerRestartPolicy, ContainerUsage, ContainerUsageSnapshot,
-    DockerBuildCacheDiskUsage, DockerContainerDiskUsage, DockerDiskUsage, DockerEvent,
-    DockerEventResource, DockerImageConsumers, DockerImageDetails, DockerImageDiskUsage,
-    DockerImageId, DockerImageRow, DockerNetworkDetails, DockerNetworkEndpoint, DockerNetworkId,
-    DockerNetworkRow, DockerVolumeDetails, DockerVolumeDiskUsage, DockerVolumeName,
-    DockerVolumeRow, DockerVolumeTarget, ImageDiskRow,
+    ContainerDetails, ContainerDiskRow, ContainerEvent, ContainerEventsWindow, ContainerFilter,
+    ContainerFilterState, ContainerHealthCheck, ContainerHealthChecks, ContainerId,
+    ContainerProcess, ContainerProcesses, ContainerRestartChange, ContainerRestartPolicy,
+    ContainerUsage, ContainerUsageSnapshot, DockerBuildCacheDiskUsage, DockerContainerDiskUsage,
+    DockerDiskUsage, DockerEvent, DockerEventResource, DockerImageConsumers, DockerImageDetails,
+    DockerImageDiskUsage, DockerImageId, DockerImageRow, DockerNetworkDetails,
+    DockerNetworkEndpoint, DockerNetworkId, DockerNetworkRow, DockerVolumeDetails,
+    DockerVolumeDiskUsage, DockerVolumeName, DockerVolumeRow, DockerVolumeTarget, ImageDiskRow,
 };
 pub use docker::{ContainerFilesystemChange, FilesystemChangeKind};
 pub use follow::{LogFollow, LogFollowSnapshot, LogFollowState, LogFollowUpdate};

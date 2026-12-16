@@ -2806,6 +2806,16 @@ To see what a supervisor started, select its numeric PID in the terminal and cho
 
 In **Services**, type `unit:worker@blue.service` to match a complete systemd unit name. In **Containers**, use `name:web` for an exact Docker name or `id:a1b2` for a full ID or prefix. Names are case-sensitive. An ID prefix shows every match. Combine these filters with ordinary search words, such as `name:web running`. Filtering runs locally on the current list and stays in effect when you refresh it.
 
+The following Docker filters work in **Containers**, including project and service views, and in live usage snapshots and recordings. Combine terms with spaces to require all of them. Type the field names in lowercase.
+
+| Search | Matches |
+| --- | --- |
+| `state:running` | The exact lifecycle state, independent of the image or container name |
+| `health:healthy` | Containers reporting healthy. Other values are `unhealthy`, `starting` and `none` (no health status shown) |
+| `attention:true` | Dead, restarting or unhealthy containers. Use `attention:false` for the rest |
+| `name:web id:A1B2` | The exact name and a case-insensitive hexadecimal ID prefix |
+| `state:running health:unhealthy nginx` | Running containers reporting unhealthy whose inventory text contains nginx |
+
 You can also select a service instance such as `worker@blue.service` or a 12- or 64-digit hexadecimal Docker ID on one visible terminal row. Choose **Find selected service in SSH Health** or **Find selected container in SSH Health** in the command palette. This opens the matching list with an editable filter. Service lookup includes stopped units and keeps your sort order. The selected text stays local. Opening logs, inspecting a row, and changing service state are separate actions.
 
 Select any row under **Top CPU processes** or **Top memory processes** to see that live process’s executable, owner, working directory and arguments. The row stays bound to the SSH pane, connection, PID and process start time. A refresh can change the order without changing the target. **Back to Health** restores the expanded charts. Opening the same inspector from **Processes** still returns to the filtered list.
@@ -3450,7 +3460,7 @@ Use `ssh-docker-usage-snapshot` with an already connected SSH pane. The command 
 w11term-cli --pid 12345 ssh-docker-usage-snapshot --pane 7 --connection-generation 2 --compose-project edge --filter web --sort memory --output-file before.json
 ```
 
-Use `--compose-project` to restrict the capture to an exact project, and `--compose-service` with a project to select the service replicas. The optional case-insensitive `--filter` matches all terms against the same container inventory fields as Health. The requested scope must match between 1 and 32 containers. Containers that return no stats are present with a missing usage reading. The default order is CPU usage, with `memory` and `memory-limit` also available through `--sort`.
+Use `--compose-project` to restrict the capture to an exact project, and `--compose-service` with a project to select the service replicas. The optional `--filter` uses the [Health inventory filters](#view-ssh-health). Free text is case-insensitive. For example, `--filter "name:web state:running"` excludes `web-shadow`. The requested scope must match between 1 and 32 containers. Containers that return no stats are present with a missing usage reading. The default order is CPU usage, with `memory` and `memory-limit` also available through `--sort`.
 
 Without `--output-file`, the reply includes `result.snapshot`. Saving writes the same JSON format as **Save Docker usage snapshot…** to a new file and returns `result.snapshot_path`. Both replies include the pane and its connection generation. Direct control clients use `"verb":"ssh-docker-usage-snapshot"` with `pane`, optional `connection_generation`, `sort`, an absolute `output_file`, and an optional `scope` object with `filter`, `compose_project`, and `compose_service`. The wire sort values are `cpu`, `memory_used`, and `memory_limit`.
 
@@ -3471,6 +3481,8 @@ Use `--archive` to produce the same portable JSON as **Save reopenable Docker us
 ### Record Docker usage over time
 
 Use `ssh-docker-usage-record` on a connected pane with the same scope and sort options as a single snapshot. Specify a multiple of five seconds from 5 through 115. The recording schedules a sample at the start and every five seconds through the requested endpoint. It lists and matches the containers again at each sample, so replacements and disappearances remain visible as changes in full container IDs.
+
+A filter such as `--filter "state:running health:unhealthy"` tracks the containers that meet those conditions at each sample. To follow the same container through changes in health, use its full `id:` alone. To follow a replacement with the same name, use `name:` instead.
 
 ```powershell
 w11term-cli --pid 12345 ssh-docker-usage-record --pane 7 --seconds 30 --compose-project edge --output-file incident.json

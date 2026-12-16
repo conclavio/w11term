@@ -10378,13 +10378,7 @@ async fn native_ssh_system_journal_reads_and_follows_without_the_service_list() 
     server.abort();
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "filters Docker containers and reads both log streams over a bounded sibling SSH channel"]
-async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
-    let (Source::Ssh(ssh), remote, _, server) = fixture_server(false).await else {
-        unreachable!()
-    };
-    let root = remote.path();
+fn write_docker_inventory(root: &Path) -> (String, String) {
     let selected = format!("{}1", "a".repeat(63));
     let sibling = format!("{}2", "a".repeat(63));
     fs::write(root.join("docker-id"), &selected).unwrap();
@@ -10411,6 +10405,43 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
         rows.map(|row| row.to_string()).join("\n"),
     )
     .unwrap();
+    (selected, sibling)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "keeps an exact Docker inventory filter through Health, timed usage and CLI capture"]
+async fn native_ssh_docker_inventory_filter_scopes_usage_and_recording() {
+    let (Source::Ssh(ssh), remote, _, server) = fixture_server(false).await else {
+        unreachable!()
+    };
+    let root = remote.path();
+    let (selected, _) = write_docker_inventory(root);
+    fs::write(root.join("docker-mode"), "ok").unwrap();
+    fs::write(root.join("docker-trace"), []).unwrap();
+    fs::write(root.join("docker-ranking-mode"), "ok").unwrap();
+    let state = tempfile::tempdir().unwrap();
+    fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
+    drive_mixed_gui("ssh-docker-inventory-filter-ui.ps1", &ssh, state.path());
+
+    // CLI snapshot, Health ranking and both five-second recording samples.
+    // The sibling has the same 63-digit prefix. Verify every full ID on SSH.
+    let trace = fs::read_to_string(root.join("docker-ranking-trace")).unwrap();
+    let ids: Vec<_> = trace
+        .lines()
+        .map(|line| line.split_once(" ok ").unwrap().1)
+        .collect();
+    assert_eq!(ids, [selected.as_str(); 4], "{trace}");
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "filters Docker containers and reads both log streams over a bounded sibling SSH channel"]
+async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
+    let (Source::Ssh(ssh), remote, _, server) = fixture_server(false).await else {
+        unreachable!()
+    };
+    let root = remote.path();
+    let (selected, sibling) = write_docker_inventory(root);
     fs::write(root.join("docker-mode"), "hold").unwrap();
     fs::write(root.join("docker-inspect-mode"), "ok").unwrap();
     fs::write(root.join("docker-compose-config-mode"), "hold").unwrap();

@@ -20,7 +20,7 @@ use w11term::ssh::health::{
 use w11term::ssh::health::{
     ComposeDependencies, ComposeDependency, ComposeDependencyReplica, ComposeReplicaSummary,
 };
-use w11term::ssh::health::{ContainerFilesystemChange, FilesystemChangeKind};
+use w11term::ssh::health::{ContainerFilesystemChange, ContainerFilterState, FilesystemChangeKind};
 
 mod boots;
 mod compose_configuration;
@@ -675,6 +675,7 @@ pub enum ServiceOrder {
 }
 
 pub struct Row {
+    container_state: ContainerFilterState,
     service_status: ServiceStatus,
     started_us: Option<u64>,
     target: InventoryTarget,
@@ -932,6 +933,7 @@ impl From<Service> for Row {
             status.push_str(&installed);
         }
         Self {
+            container_state: Default::default(),
             service_status,
             started_us,
             name: service.unit.name().into(),
@@ -945,6 +947,7 @@ impl From<Service> for Row {
 
 impl From<Container> for Row {
     fn from(container: Container) -> Self {
+        let container_state = ContainerFilterState::from(&container);
         let running = container.state == "running";
         let needs_attention = container.needs_attention();
         let (status, description) = container.inventory_labels();
@@ -958,6 +961,7 @@ impl From<Container> for Row {
                 needs_attention,
             });
         Self {
+            container_state,
             service_status: ServiceStatus::default(),
             started_us: None,
             name: container.name,
@@ -2827,7 +2831,7 @@ impl Browser {
                 .automation_id(crate::input::HEALTH_INVENTORY_FILTER_TAG)
                 .placeholder_text(match self.kind {
                     Kind::Systemd => "Filter services or unit:ssh.service",
-                    Kind::Docker => "Filter containers, id:… or name:…",
+                    Kind::Docker => "Filter by name:, id:, state:, health: or attention:",
                 })
                 .on_text_changed(
                     ctx.callback(move |query| {
@@ -3926,6 +3930,7 @@ impl TerminalApp {
                                 .units
                                 .into_iter()
                                 .map(|unit| Row {
+                                    container_state: Default::default(),
                                     service_status: ServiceStatus::default(),
                                     started_us: None,
                                     name: unit.name().into(),

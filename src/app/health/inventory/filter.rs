@@ -1,47 +1,55 @@
 //! Inventory searches stay local, including explicit identity filters.
 use super::{Kind, Row};
 
-enum Identity<'a> {
-    Unit(&'a str),
-    Name(&'a str),
-    ContainerId(String),
-}
+use w11term::ssh::health::ContainerFilter;
 
-pub(super) struct Filter<'a> {
-    identities: Vec<Identity<'a>>,
-    words: Vec<String>,
+pub(super) enum Filter<'a> {
+    Services {
+        units: Vec<&'a str>,
+        words: Vec<String>,
+    },
+    Docker(ContainerFilter<'a>),
 }
 
 impl<'a> Filter<'a> {
     pub(super) fn new(kind: Kind, query: &'a str) -> Self {
-        let mut identities = Vec::new();
+        if kind == Kind::Docker {
+            return Self::Docker(ContainerFilter::new(query));
+        }
+        let mut units = Vec::new();
         let mut words = Vec::new();
         for term in query.split_whitespace() {
-            match (kind, term.split_once(':')) {
-                (Kind::Systemd, Some(("unit", unit))) => identities.push(Identity::Unit(unit)),
-                (Kind::Docker, Some(("name", name))) => identities.push(Identity::Name(name)),
-                (Kind::Docker, Some(("id", id))) => {
-                    identities.push(Identity::ContainerId(id.to_ascii_lowercase()))
-                }
-                _ => words.push(term.to_lowercase()),
+            if let Some(unit) = term.strip_prefix("unit:") {
+                units.push(unit);
+            } else {
+                words.push(term.to_lowercase());
             }
         }
-        Self { identities, words }
+        Self::Services { units, words }
     }
 
     pub(super) fn matches(&self, row: &Row) -> bool {
-        self.identities.iter().all(|identity| match identity {
-            Identity::Unit(unit) => row.target.id() == *unit,
-            Identity::Name(name) => row.name == *name,
-            Identity::ContainerId(id) => !id.is_empty() && row.target.id().starts_with(id),
-        }) && row.matches_terms(&self.words)
+        match self {
+            Self::Services { units, words } => {
+                units.iter().all(|unit| row.target.id() == *unit) && row.matches_terms(words)
+            }
+            Self::Docker(filter) => filter.matches(
+                &row.name,
+                row.target.id(),
+                &row.container_state,
+                &row.status,
+                &row.description,
+                row.compose.as_ref().map(|c| c.project.as_str()),
+            ),
+        }
     }
 
     pub(super) fn matches_timer(&self, timer: &super::SystemdTimer) -> bool {
-        self.identities
-            .iter()
-            .all(|identity| matches!(identity, Identity::Unit(unit) if timer.name == *unit))
-            && self.words.iter().all(|word| {
+        let Self::Services { units, words } = self else {
+            return false;
+        };
+        units.iter().all(|unit| timer.name == *unit)
+            && words.iter().all(|word| {
                 timer.name.to_ascii_lowercase().contains(word)
                     || timer
                         .installed
@@ -62,6 +70,7 @@ mod tests {
 
     fn row(name: &str, target: InventoryTarget) -> Row {
         Row {
+            container_state: Default::default(),
             service_status: ServiceStatus::default(),
             started_us: None,
             target,
@@ -148,6 +157,33 @@ mod tests {
         assert!(browser.service_order == ServiceOrder::Recent);
         assert!(Arc::ptr_eq(&visit, &browser.visit));
         assert!(!Arc::ptr_eq(&ticket, &browser.filter_ticket));
+    }
+
+    #[test]
+    fn inventory_uses_exact_health_and_state_after_display_conversion() {
+        let mut browser = Browser::new(Kind::Docker);
+        let build = |name: &str, id: char, health: &str| {
+            super::super::Container {
+                id: ContainerId::parse(id.to_string().repeat(64)).unwrap(),
+                name: name.into(),
+                image: "healthy:web".into(),
+                state: "running".into(),
+                status: format!("Up 1 hour ({health})"),
+                ports: String::new(),
+                compose: None,
+            }
+            .into()
+        };
+        browser.set_rows(vec![
+            build("web", 'a', "healthy"),
+            build("web-shadow", 'b', "unhealthy"),
+        ]);
+        browser.query = "health:healthy state:running web".into();
+        browser.update_matches();
+        assert_eq!(browser.matches, [0]);
+        browser.query = "attention:true id:B name:web-shadow".into();
+        browser.update_matches();
+        assert_eq!(browser.matches, [1]);
     }
 
     #[test]
