@@ -5008,7 +5008,13 @@ $check.budget | Format-List target_usd, counted_usd, remaining_usd, over_usd, re
 
 $week = (& $ctl analysis-usage --period last-7-days --daily | ConvertFrom-Json).result
 $week.daily | Format-Table date, replies, total_tokens, charged_usd, estimated_usd, unpriced_replies
+
+# Compare two adjacent weeks from a single local snapshot.
+$usage = (& $ctl analysis-usage --period last-7-days --compare | ConvertFrom-Json).result
+$usage.previous.totals, $usage.totals | Format-Table replies, charged_usd, estimated_usd, unpriced_replies
 ```
+
+Add `--compare` to a dated `--period` to receive a `previous` object with inclusive local dates `from` and `through`, `totals` and `providers`. The two ranges cover the same number of calendar days. For example, on March 10, `this-month` compares March 1–10 with the ten days ending on the last day of February. Add `--daily` to include daily rows in both ranges. The comparison requires both ranges to fit within the last 90 local dates, so `last-month` can be unavailable near the end of a long month. Neither `since-reset` nor `--budget` supports `--compare`.
 
 The optional `--period` accepts `since-reset`, `today`, `last-7-days`, `last-30-days`, `this-month` or `last-month`. When specified, the response also includes `period`, inclusive local dates `from` and `through` (`YYYY-MM-DD`, both null for `since-reset`), and the number of legacy `undated_replies` across all providers. The default command keeps its original JSON fields.
 

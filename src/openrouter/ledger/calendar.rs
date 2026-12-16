@@ -174,7 +174,29 @@ impl Ledger {
     }
 
     fn report_on(&self, period: Period, today: NaiveDate) -> Report {
+        self.report_for_dates(period.dates(today))
+    }
+
+    /// Anchor both reports to the same local day even across midnight.
+    /// Never show pruned dates as a quiet part of the comparison.
+    pub fn report_with_previous(&self, period: Period) -> (Report, Option<Report>) {
+        self.compare_on(period, Local::now().date_naive())
+    }
+
+    fn compare_on(&self, period: Period, today: NaiveDate) -> (Report, Option<Report>) {
         let dates = period.dates(today);
+        let prior = dates.and_then(|(start, end)| {
+            let span = (end - start).num_days() as u64 + 1;
+            let from = start.checked_sub_days(Days::new(span))?;
+            if (today - from).num_days() >= RETAIN_DAYS as i64 {
+                return None;
+            }
+            Some(self.report_for_dates(Some((from, start.pred_opt()?))))
+        });
+        (self.report_for_dates(dates), prior)
+    }
+
+    fn report_for_dates(&self, dates: Option<(NaiveDate, NaiveDate)>) -> Report {
         let daily: Vec<_> = dates
             .into_iter()
             .flat_map(|(first, last)| first.iter_days().take_while(move |day| *day <= last))

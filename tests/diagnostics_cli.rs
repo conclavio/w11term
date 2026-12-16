@@ -133,6 +133,45 @@ fn analysis_usage_is_offline_read_only_and_fails_closed_on_invalid_data() {
         }
         assert_eq!(days[6]["date"], dated["through"]);
     }
+    for args in [
+        vec!["--period", "last-7-days", "--compare"],
+        vec!["--daily", "--compare", "--period", "last-7-days"],
+        vec!["--compare", "--period", "last-7-days", "--daily"],
+        vec!["--period", "last-7-days", "--daily", "--compare"],
+    ] {
+        let output = invoke(&args);
+        assert!(
+            output.status.success() && output.stderr.is_empty(),
+            "{output:?}"
+        );
+        let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let current = &reply["result"];
+        let prior = &current["previous"];
+        let first: chrono::NaiveDate = current["from"].as_str().unwrap().parse().unwrap();
+        assert_eq!(prior["from"], (first - chrono::Days::new(7)).to_string());
+        assert_eq!(prior["through"], first.pred_opt().unwrap().to_string());
+        assert_eq!(prior["totals"], *totals);
+        assert_eq!(prior["providers"], report["providers"]);
+        if args.contains(&"--daily") {
+            assert_eq!(prior["daily"].as_array().unwrap().len(), 7);
+            assert_eq!(prior["daily"][0]["date"], prior["from"]);
+            assert_eq!(prior["daily"][6]["date"], prior["through"]);
+            assert_eq!(prior["daily"][0]["providers"], report["providers"]);
+        } else {
+            assert!(prior.get("daily").is_none());
+        }
+    }
+    for args in [
+        vec!["--compare"],
+        vec!["--compare", "--period", "since-reset"],
+        vec!["--budget", "2.50", "--compare"],
+    ] {
+        assert_failure(invoke(&args), "--compare requires --period");
+    }
+    assert_failure(
+        invoke(&["--compare", "--period", "today", "--compare"]),
+        "Expected analysis-usage",
+    );
     let disabled = invoke(&["--budget"]);
     assert!(disabled.status.success());
     let empty: Value = serde_json::from_slice(&disabled.stdout).unwrap();

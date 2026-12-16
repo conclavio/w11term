@@ -8,12 +8,14 @@ use w11term::openrouter::ledger::{
 };
 
 pub(super) const VERB: &str = "analysis-usage";
-pub(super) const HELP: &str = "w11term-cli analysis-usage [--period PERIOD] [--daily]
+pub(super) const HELP: &str = "w11term-cli analysis-usage [--period PERIOD] [--daily] [--compare]
 w11term-cli analysis-usage --budget [USD] [--daily]
 Read this Windows user's local totals by provider. The default is since reset.
 Choose since-reset, today, last-7-days, last-30-days, this-month or last-month.
 Periods use local calendar dates. The last 7 and 30 days include today.
 Add --daily to a dated period for daily totals by provider, oldest first.
+Use --compare with a dated period for the preceding equal number of days.
+Both periods must fit in the last 90 local dates.
 Use --budget for this month against the saved reminder or enter a one-time USD amount.
 Older undated replies count only in since-reset.
 Reported charges and OpenAI estimates are separate. No GUI or network required.";
@@ -97,12 +99,48 @@ fn daily_rows(report: &ledger::Report) -> Vec<Daily> {
         .collect()
 }
 
+fn report_fields(report: &ledger::Report, dated: bool, daily: bool) -> Result<serde_json::Value> {
+    let mut fields = serde_json::json!({
+        "totals": Summary::from(report.totals),
+        "providers": breakdown(|provider| report.provider(provider)),
+    });
+    if dated {
+        fields["from"] = report.from.map(|day| day.to_string()).into();
+        fields["through"] = report.through.map(|day| day.to_string()).into();
+    }
+    if daily {
+        fields["daily"] = serde_json::to_value(daily_rows(report))?;
+    }
+    Ok(fields)
+}
+
 pub(super) fn run(args: &[String], stdout: &mut dyn Write) -> Result<()> {
-    let (period_args, daily) = match args {
-        [flag, rest @ ..] if flag == "--daily" => (rest, true),
-        [rest @ .., flag] if flag == "--daily" => (rest, true),
-        _ => (args, false),
-    };
+    let mut period_args = args;
+    let (mut daily, mut compare) = (false, false);
+    // Remove switches at the edges, keeping --period and its value together.
+    loop {
+        let (flag, rest) = match period_args {
+            [flag, rest @ ..] | [rest @ .., flag]
+                if matches!(flag.as_str(), "--daily" | "--compare") =>
+            {
+                (flag, rest)
+            }
+            _ => break,
+        };
+        let seen = if flag == "--daily" {
+            &mut daily
+        } else {
+            &mut compare
+        };
+        if *seen {
+            bail!("Expected analysis-usage with only one {flag}");
+        }
+        *seen = true;
+        period_args = rest;
+    }
+    if compare && !matches!(period_args, [flag, _] if flag == "--period") {
+        bail!("--compare requires --period with a dated range");
+    }
     let mut reminder = None;
     let period = match period_args {
         [] => Period::default(),
@@ -118,29 +156,32 @@ pub(super) fn run(args: &[String], stdout: &mut dyn Write) -> Result<()> {
             .into_iter()
             .find(|p| p.slug() == value)
             .context("Choose --period since-reset, today, last-7-days, last-30-days, this-month or last-month")?,
-        _ => bail!("Expected analysis-usage [--period PERIOD | --budget [USD]] [--daily]"),
+        _ => bail!("Expected analysis-usage [--period PERIOD | --budget [USD]] [--daily] [--compare]"),
     };
     if daily && period == Period::SinceReset {
         bail!(
             "--daily requires --period today, last-7-days, last-30-days, this-month or last-month"
         );
     }
-    let report = ledger::load()?.report(period);
-    let providers = breakdown(|provider| report.provider(provider));
-    let mut result = serde_json::json!({
-        "version": 1,
-        "totals": Summary::from(report.totals),
-        "providers": providers,
-    });
+    if compare && period == Period::SinceReset {
+        bail!("--compare requires --period with a dated range");
+    }
+    let snapshot = ledger::load()?;
+    let (report, prior) = if compare {
+        snapshot.report_with_previous(period)
+    } else {
+        (snapshot.report(period), None)
+    };
+    let mut result = report_fields(&report, !args.is_empty(), daily)?;
+    result["version"] = 1.into();
     // Preserve the original version 1 shape for scripts without --period.
     if !args.is_empty() {
         result["period"] = period.slug().into();
-        result["from"] = report.from.map(|day| day.to_string()).into();
-        result["through"] = report.through.map(|day| day.to_string()).into();
         result["undated_replies"] = report.undated_replies.into();
     }
-    if daily {
-        result["daily"] = serde_json::to_value(daily_rows(&report))?;
+    if compare {
+        let prior = prior.context("The comparison extends beyond the last 90 local dates. Choose a shorter or more recent period.")?;
+        result["previous"] = report_fields(&prior, true, daily)?;
     }
     if let Some(target) = reminder {
         result["budget"] = target.map(|t| budget(t, report.totals)).into();

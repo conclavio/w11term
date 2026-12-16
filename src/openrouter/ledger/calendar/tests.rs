@@ -20,6 +20,80 @@ fn add(row: &mut Row, day: NaiveDate, one: Totals) {
 }
 
 #[test]
+fn comparisons_are_adjacent_calendar_days_and_never_include_pruned_dates() {
+    let ledger = Ledger::default();
+    for (period, today, first, last) in [
+        (Period::Today, "2026-01-01", "2025-12-31", "2025-12-31"),
+        (Period::Last7Days, "2024-03-11", "2024-02-27", "2024-03-04"),
+        (Period::Last30Days, "2026-01-30", "2025-12-02", "2025-12-31"),
+        (Period::ThisMonth, "2024-03-01", "2024-02-29", "2024-02-29"),
+        (Period::ThisMonth, "2024-03-31", "2024-01-30", "2024-02-29"),
+        (Period::LastMonth, "2026-08-28", "2026-05-31", "2026-06-30"),
+    ] {
+        let (current, prior) = ledger.compare_on(period, date(today));
+        let prior = prior.unwrap();
+        assert_eq!(prior.from, Some(date(first)));
+        assert_eq!(prior.through, Some(date(last)));
+        assert_eq!(prior.through.unwrap().succ_opt(), current.from);
+        assert_eq!(prior.daily.len(), current.daily.len());
+    }
+    let today = date("2026-08-29");
+    for period in [Period::LastMonth, Period::SinceReset] {
+        let (current, prior) = ledger.compare_on(period, today);
+        assert!(prior.is_none());
+        assert_eq!(current.daily, ledger.report_on(period, today).daily);
+    }
+}
+
+#[test]
+fn previous_period_keeps_free_estimated_and_unknown_replies_separate() {
+    let mut router = provider_row(Provider::OpenRouter);
+    router.totals.replies = 3; // Legacy replies with no calendar date.
+    let mut direct = provider_row(Provider::OpenAI);
+    let mut other = provider_row(Provider::Compatible);
+    let free = Totals {
+        replies: 1,
+        priced_replies: 1,
+        ..Default::default()
+    };
+    let estimate = Totals {
+        replies: 1,
+        estimated_replies: 1,
+        estimated_usd_nanos: 6,
+        ..Default::default()
+    };
+    add(&mut router, date("2026-01-01"), free);
+    add(&mut direct, date("2026-01-07"), estimate);
+    add(
+        &mut other,
+        date("2026-01-07"),
+        Totals::one(Provider::Compatible, None),
+    );
+    add(
+        &mut router,
+        date("2026-01-08"),
+        Totals {
+            cost_usd_nanos: 7,
+            ..free
+        },
+    );
+    let ledger = Ledger(vec![router, direct, other]);
+    let (current, prior) = ledger.compare_on(Period::Last7Days, date("2026-01-14"));
+    let prior = prior.unwrap();
+    assert_eq!(prior.undated_replies, 3);
+    assert_eq!(prior.totals.replies, 3);
+    assert_eq!(prior.totals.unpriced_replies(), 1);
+    assert_eq!(prior.provider(Provider::OpenRouter), free);
+    assert_eq!(
+        prior.day_provider(date("2026-01-07"), Provider::OpenAI),
+        Some(estimate)
+    );
+    assert_eq!(prior.daily[1].1, Totals::default());
+    assert_eq!(current.totals.replies, 1);
+    assert_eq!(current.totals.cost_usd_nanos, 7);
+}
+
+#[test]
 fn ranges_use_inclusive_calendar_days_across_dst_leap_days_and_new_year() {
     let today = date("2024-03-11");
     for (period, first, last) in [
