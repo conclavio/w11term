@@ -142,22 +142,34 @@ function Test-SavedScratchpadCommand {
 # overlapping pages rather than restarting at the top on each action.
 function Invoke-ScratchpadPreset([string]$Preset, [switch]$Cleanup) {
     $name = if ($Cleanup) { 'Clean up scratchpad' } else { 'Select scratchpad results' }
-    $trigger = Wait-Until 'scratchpad selection menu' { Find-Element $name $button }
-    if ($trigger.Current.IsOffscreen) {
-        $scroll = Wait-Until 'scrollable scratchpad' { Find-NativeVerticalScroll $trigger }
-        $scroll.SetScrollPercent(-1, 100)
-        $null = Wait-Until 'scratchpad selection menu in the viewport' {
-            if (!$trigger.Current.IsOffscreen) { return $true }
-            $view = $scroll.Current.VerticalViewSize
-            $percent = $scroll.Current.VerticalScrollPercent
-            $script:diagnostic = "menu=$($trigger.Current.BoundingRectangle) scroll=$percent view=$view"
-            if ($view -gt 0 -and $view -lt 100 -and $percent -gt 0) {
-                $step = 75.0 * $view / (100 - $view)
-                $scroll.SetScrollPercent(-1, [Math]::Max(0.0, $percent - $step))
+    # A new reading or selection can finish layout after the first visibility
+    # check. Reveal the current button as part of opening the flyout. Retry
+    # scrolling only, never the action that selects or removes readings.
+    $search = @{ scroll = $null }
+    $item = Get-NativeMenuAction $name $Preset -Reveal {
+        try {
+            $trigger = Find-Element $TriggerName $button
+            if (!$trigger -or !$trigger.Current.IsEnabled -or !$trigger.Current.IsOffscreen) { return }
+            if (!$search.scroll -or !$search.scroll.Current.VerticallyScrollable) {
+                $search.scroll = Find-NativeVerticalScroll $trigger
+                if ($search.scroll) { $search.scroll.SetScrollPercent(-1, 100) }
+                return
             }
-        } -TimeoutSeconds 45
+            $view = $search.scroll.Current.VerticalViewSize
+            $percent = $search.scroll.Current.VerticalScrollPercent
+            $script:diagnostic = "menu=$($trigger.Current.BoundingRectangle) scroll=$percent view=$view"
+            if ($view -gt 0 -and $view -lt 100) {
+                $step = 75.0 * $view / (100 - $view)
+                $target = if ($percent -le 0) { 100 } else { [Math]::Max(0.0, $percent - $step) }
+                $search.scroll.SetScrollPercent(-1, $target)
+            }
+        } catch {
+            if ($_.Exception.GetBaseException() -isnot [System.InvalidOperationException] -and
+                !(Test-RetiredNativeProvider $_)) { throw }
+            $search.scroll = $null
+        }
     }
-    Invoke-Button (Get-NativeMenuAction $name $Preset)
+    Invoke-Button $item
 }
 
 function Test-HealthScratchpad {
