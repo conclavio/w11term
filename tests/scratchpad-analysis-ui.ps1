@@ -308,6 +308,17 @@ function Test-TriageRecheck {
     $null = Wait-Until 'the substitute can be selected again' {
         (Read-AnalysisField 'Scratchpad command') -ceq $fallback
     }
+    Invoke-NativeFlyoutAction 'Add check' ('iostat ' + [char]0xb7 + ' /proc/diskstats') 'Custom command'
+    $null = Wait-Until 'two independent alternatives are available for review' {
+        (Find-Element 'Run 2 together' $button) -and
+            (Read-AnalysisField 'Scratchpad command 2') -ceq 'cat /proc/diskstats && sleep 2 && cat /proc/diskstats'
+    }
+    Invoke-NativeFlyoutAction 'Add check' ('sar-dev ' + [char]0xb7 + ' /proc/net/dev') 'Custom command'
+    $null = Wait-Until 'a full batch has no fourth slot and still needs approval' {
+        (Find-Element 'Run 3 together' $button) -and !(Find-Element 'Add check' $button) -and
+            (Read-AnalysisField 'Scratchpad command') -ceq $fallback -and
+            (Read-AnalysisField 'Scratchpad command 3') -ceq 'cat /proc/net/dev && sleep 2 && cat /proc/net/dev'
+    }
     Click 'Cancel'
     $null = Wait-Until 'cancelling the substitute preserves the follow-up without staging results' {
         (Find-Element 'Show source report' $button) -and !(Find-Element 'Scratchpad results' $edit) -and

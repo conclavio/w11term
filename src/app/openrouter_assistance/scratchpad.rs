@@ -43,6 +43,7 @@ pub(super) struct State {
     revision: Arc<()>,
     summary: std::cell::RefCell<Option<Summary>>,
     selection_menu: std::cell::RefCell<Option<view::SelectionMenu>>,
+    alternative_menu: std::cell::RefCell<Option<alternative::AddMenu>>,
     removal: Option<Removal>,
     editing: Option<Arc<()>>,
     editor_number: u64,
@@ -119,6 +120,7 @@ pub enum Edit {
     Saved(Arc<()>, saved::Action),
     SaveCommand(Arc<()>, Arc<()>),
     AddCheck(Arc<()>),
+    AddAlternative(Arc<()>, std::sync::Weak<TriageReport>, usize),
     Alternative(Arc<()>, usize, Arc<str>),
     RemoveCheck(Arc<()>, usize),
     Run(Arc<()>, Vec<Arc<str>>),
@@ -230,6 +232,7 @@ impl State {
     pub(super) fn dismiss(&mut self) {
         self.history = None;
         self.draft = None;
+        self.alternative_menu.take();
         self.notice = None;
         self.activity = None;
         self.finder = None;

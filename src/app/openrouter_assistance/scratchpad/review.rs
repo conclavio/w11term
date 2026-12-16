@@ -126,7 +126,6 @@ impl Draft {
             )
         });
         let cancel = self.ticket.clone();
-        let add = self.ticket.clone();
         let run = self.ticket.clone();
         let commands = self.commands.clone();
         let hint = if count == capacity {
@@ -150,9 +149,7 @@ impl Draft {
             StackPanel::new().orientation(Orientation::Horizontal).spacing(8.0).children((
                 Button::new().on_click(ctx.callback(move |_| event(id, Edit::Cancel(cancel.clone())))).content("Cancel"),
                 if count < capacity {
-                    Button::new().is_enabled(self.commands.iter().all(|s| !s.trim().is_empty()))
-                        .on_click(ctx.callback(move |_| event(id, Edit::AddCheck(add.clone()))))
-                        .content("Add check")
+                    self.add_control(page, id, ctx)
                 } else { View::empty() },
                 Button::new().is_enabled(problem.is_none())
                     .on_click(ctx.callback(move |_| event(id, Edit::Run(run.clone(), commands.clone()))))
@@ -238,6 +235,9 @@ impl PageState {
         }
         if let Edit::Alternative(ticket, index, current) = edit {
             return self.replace_check(ticket, index, current);
+        }
+        if let Edit::AddAlternative(ticket, report, index) = edit {
+            return self.add_alternative(ticket, report, index);
         }
         if matches!(edit, Edit::Review(_)) {
             // The Markdown buttons carry the identity of a rendered code block.

@@ -2,7 +2,16 @@
 //! in this SSH report. Output, prompts and report command strings are never
 //! used as shell code. Substitution changes the review and never dispatches it.
 use super::*;
+use std::sync::Weak;
 use w11term::ssh::TriageSampleStatus;
+
+pub(super) struct AddMenu {
+    id: TabId,
+    ticket: Arc<()>,
+    report: Weak<TriageReport>,
+    indices: Vec<usize>,
+    menu: Menu,
+}
 
 struct Alternative {
     check: &'static str,
@@ -109,7 +118,7 @@ pub(in crate::app::openrouter_assistance) fn recheck_hint(
 }
 
 impl Draft {
-    fn missing(&self, page: &PageState, index: usize) -> Option<Alternative> {
+    fn live_report(&self, page: &PageState) -> Option<Arc<TriageReport>> {
         if page.task != Some(Task::Triage) || page.scratchpad.triage != Some(self.target.source) {
             return None;
         }
@@ -119,7 +128,114 @@ impl Draft {
         {
             return None;
         }
-        missing_tool(&report, self.commands.get(index)?)
+        Some(report)
+    }
+
+    fn missing(&self, page: &PageState, index: usize) -> Option<Alternative> {
+        missing_tool(self.live_report(page)?.as_ref(), self.commands.get(index)?)
+    }
+
+    fn other_missing(&self, page: &PageState) -> Vec<(usize, Alternative)> {
+        if self.previous.iter().all(Option::is_none)
+            || self.commands.len() >= page.scratchpad.capacity()
+            || self
+                .commands
+                .iter()
+                .any(|command| command.trim().is_empty())
+        {
+            return Vec::new();
+        }
+        let Some(report) = self.live_report(page) else {
+            return Vec::new();
+        };
+        let mut seen = std::collections::HashSet::new();
+        report
+            .collection
+            .samples
+            .iter()
+            .enumerate()
+            .filter_map(|(index, sample)| {
+                if sample.status != TriageSampleStatus::Missing {
+                    return None;
+                }
+                let original = report.recheck_command(index)?;
+                let option = alternative(&original)?;
+                if self
+                    .commands
+                    .iter()
+                    .any(|cmd| cmd.as_ref() == option.command || cmd.as_ref() == original)
+                    || !seen.insert(option.command)
+                {
+                    return None;
+                }
+                Some((index, option))
+            })
+            .collect()
+    }
+
+    pub(super) fn add_control(
+        &self,
+        page: &PageState,
+        id: TabId,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> View {
+        const CUSTOM: &str = "Custom command";
+        let ticket = self.ticket.clone();
+        let options = self.other_missing(page);
+        if options.is_empty() {
+            return Button::new()
+                .is_enabled(self.commands.iter().all(|s| !s.trim().is_empty()))
+                .on_click(ctx.callback(move |_| event(id, Edit::AddCheck(ticket.clone()))))
+                .content("Add check");
+        }
+        // Keep a stable flyout during redraws. Text edits can change the
+        // available probes without changing the editor ticket.
+        let mut cached = page.scratchpad.alternative_menu.borrow_mut();
+        let report = page.report.clone();
+        let indices = options.iter().map(|(i, _)| *i).collect::<Vec<_>>();
+        if cached.as_ref().is_none_or(|current| {
+            current.id != id
+                || !Arc::ptr_eq(&current.ticket, &ticket)
+                || !current.report.ptr_eq(&report)
+                || current.indices != indices
+        }) {
+            let labels = options
+                .into_iter()
+                .map(|(index, option)| (index, format!("{} · {}", option.check, option.name)))
+                .collect::<Vec<_>>();
+            let mut items = labels
+                .iter()
+                .map(|(index, label)| MenuItem::item(index.to_string(), label))
+                .collect::<Vec<_>>();
+            items.push(MenuItem::separator("custom-section"));
+            items.push(MenuItem::item("custom", CUSTOM));
+            let menu = Menu::new(
+                items,
+                ctx.callback(move |choice: String| {
+                    if choice == CUSTOM {
+                        return event(id, Edit::AddCheck(ticket.clone()));
+                    }
+                    let Some((index, _)) = labels.iter().find(|(_, label)| *label == choice) else {
+                        return Message::ControlIdle;
+                    };
+                    event(
+                        id,
+                        Edit::AddAlternative(ticket.clone(), report.clone(), *index),
+                    )
+                }),
+            );
+            *cached = Some(AddMenu {
+                id,
+                ticket: self.ticket.clone(),
+                report: page.report.clone(),
+                indices,
+                menu,
+            });
+        }
+        Button::new()
+            .automation_name("Add check")
+            .content("Add check ▾")
+            .menu(cached.as_ref().unwrap().menu.clone())
     }
 
     // Only the single canonical check selected in the live report starts
@@ -186,6 +302,36 @@ impl Draft {
 }
 
 impl PageState {
+    pub(super) fn add_alternative(
+        &mut self,
+        ticket: Arc<()>,
+        report: Weak<TriageReport>,
+        index: usize,
+    ) {
+        let Some(draft) = self.scratchpad.draft.as_ref() else {
+            return;
+        };
+        if !Arc::ptr_eq(&draft.ticket, &ticket) || !report.ptr_eq(&self.report) {
+            return;
+        }
+        // Only a live canonical probe can supply the original for Undo.
+        // The callback carries an index, never a shell command.
+        let Some((_, option)) = draft
+            .other_missing(self)
+            .into_iter()
+            .find(|(i, _)| *i == index)
+        else {
+            return;
+        };
+        let Some(original) = report.upgrade().and_then(|r| r.recheck_command(index)) else {
+            return;
+        };
+        let draft = self.scratchpad.draft.as_mut().unwrap();
+        draft.previous[draft.commands.len()] = Some(original.into());
+        draft.commands.push(option.command.into());
+        draft.ticket = Arc::new(());
+    }
+
     pub(super) fn replace_check(&mut self, ticket: Arc<()>, index: usize, current: Arc<str>) {
         let Some(draft) = self.scratchpad.draft.as_ref() else {
             return;
@@ -320,6 +466,84 @@ mod tests {
             sample.status = TriageSampleStatus::Missing;
             assert_eq!(recheck_hint(report, &command).unwrap().0, name);
         }
+    }
+
+    #[test]
+    fn grouped_replacements_require_the_current_report_and_retire_the_old_run() {
+        let mut report = performance::tests::report();
+        let data = Arc::get_mut(&mut report).unwrap();
+        for (index, probe) in [
+            (3, "mpstat -P ALL 1 5"),
+            (4, "pidstat 1 5"),
+            (5, "iostat -xz -y 1 5"),
+            (6, "free -m; ignored"),
+            (7, "sar -n DEV 1 5"),
+            (9, "top -b -n 1 -w 120"),
+        ] {
+            data.target.probes[index].command = probe.into();
+            data.collection.samples[index].status = TriageSampleStatus::Missing;
+        }
+        let mut page = PageState::default();
+        page.task = Some(Task::Triage);
+        page.report = Arc::downgrade(&report);
+        let source = (41, report.target.connection_generation);
+        page.scratchpad.triage = Some(source);
+        let original = Arc::<str>::from(report.recheck_command(3).unwrap());
+        let mut draft = Draft {
+            saved: None,
+            choices: None,
+            ticket: Arc::new(()),
+            commands: vec![original],
+            previous: Default::default(),
+            target: Destination {
+                source,
+                tab: 1,
+                group: 2,
+                label: "fixture".into(),
+                fingerprint: report.target.host_key_fingerprint.clone(),
+            },
+        };
+        draft.prefer_missing_alternative(&page);
+        let available = |draft: &Draft| {
+            draft
+                .other_missing(&page)
+                .into_iter()
+                .map(|(i, _)| i)
+                .collect::<Vec<_>>()
+        };
+        // The two process probes share one ps command. Neither the existing
+        // CPU choice nor an altered probe string should appear.
+        assert_eq!(available(&draft), [4, 5, 7]);
+        draft.target.fingerprint = "different".into();
+        assert!(available(&draft).is_empty());
+        draft.target.fingerprint = report.target.host_key_fingerprint.clone();
+        let ticket = draft.ticket.clone();
+        let original = draft.commands.clone();
+        page.scratchpad.draft = Some(draft);
+        let add =
+            |ticket: &Arc<()>, i| Edit::AddAlternative(ticket.clone(), Arc::downgrade(&report), i);
+        page.edit_check_review(Edit::AddAlternative(ticket.clone(), Weak::new(), 5));
+        page.edit_check_review(add(&ticket, 9));
+        page.edit_check_review(add(&ticket, 6));
+        assert_eq!(page.scratchpad.reviewed(&ticket, &original), Some(source));
+        page.edit_check_review(add(&ticket, 5));
+        page.edit_check_review(add(&ticket, 7));
+        assert!(page.scratchpad.reviewed(&ticket, &original).is_none());
+        let draft = page.scratchpad.draft.as_ref().unwrap();
+        assert_eq!(draft.commands.len(), 2);
+        assert_eq!(&*draft.commands[1], intervals::DISK);
+        let second = draft.ticket.clone();
+        page.edit_check_review(add(&second, 5));
+        page.edit_check_review(add(&second, 7));
+        let draft = page.scratchpad.draft.as_ref().unwrap();
+        assert_eq!(draft.commands.len(), 3);
+        assert!(draft.other_missing(&page).is_empty());
+        let undo = Edit::Alternative(draft.ticket.clone(), 1, draft.commands[1].clone());
+        page.edit_check_review(undo);
+        let draft = page.scratchpad.draft.as_ref().unwrap();
+        assert_eq!(&*draft.commands[1], report.recheck_command(5).unwrap());
+        assert_eq!(&*draft.commands[2], intervals::INTERFACE);
+        assert!(page.pending.is_none() && page.attachment.is_none());
     }
 
     #[test]

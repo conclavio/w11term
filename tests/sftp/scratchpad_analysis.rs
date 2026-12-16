@@ -80,6 +80,13 @@ async fn exercise(scenario: Scenario) {
     } else {
         TRIAGE_RESPONSE.to_owned()
     };
+    let report = if recheck {
+        report
+            .replace("iostat\t1000\t2000\t0\t\t", "iostat\t1000\t2000\t127\t\t")
+            .replace("sar-dev\t1000\t2000\t0\t\t", "sar-dev\t1000\t2000\t127\t\t")
+    } else {
+        report
+    };
     fs::write(peer.join("triage-response"), report).unwrap();
     fs::write(peer.join("keyboard-input.bin"), []).unwrap();
     fs::write(peer.join("scratchpad-exec"), []).unwrap();
