@@ -44,7 +44,7 @@ impl Draft {
 
     pub(super) fn view(&self, id: TabId, ctx: &ViewContext<TerminalApp>, page: &PageState) -> View {
         if let Some(choices) = &self.choices {
-            return self.choices_view(id, ctx, choices, page.scratchpad.capacity());
+            return self.choices_view(id, ctx, choices, &page.scratchpad);
         }
         if let Some(picker) = &self.saved {
             return picker.view(id, self, ctx, page.scratchpad.capacity());

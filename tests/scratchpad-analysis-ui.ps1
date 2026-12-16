@@ -905,6 +905,31 @@ try {
             if (!(Test-RetiredNativeProvider $_)) { throw }
         }
     }
+    # The first suggestion was edited before running. Only the exact second
+    # suggestion should show an earlier result and both can still be chosen.
+    Click 'Choose checks from reply'
+    $loadCheck = 'Choose check 1 ' + [char]0xb7 + ' uptime'
+    $diskCheck = 'Choose check 2 ' + [char]0xb7 + ' df -h'
+    $null = Wait-CheckBox $loadCheck Off
+    $null = Wait-CheckBox $diskCheck Off
+    $null = Wait-Until 'chooser shows the matching result without selecting or running it' {
+        $kind = [System.Windows.Automation.ControlType]::CheckBox
+        $load = Find-Element $loadCheck $kind
+        $disk = Find-Element $diskCheck $kind
+        $review = Find-Element 'Review commands' $button
+        $load -and !$load.Current.HelpText -and $disk -and
+            $disk.Current.HelpText -ceq ('Result 2 ' + [char]0xb7 + ' exit 7') -and
+            $review -and !$review.Current.IsEnabled
+    }
+    (Wait-CheckBox $diskCheck Off).Toggle()
+    $null = Wait-CheckBox $diskCheck On
+    Click 'Cancel'
+    $null = Wait-Until 'cancelling the repeat choice leaves both results in place' {
+        !(Find-Element 'Review commands' $button) -and (Find-Element $include $button)
+    }
+    if (([IO.File]::ReadAllLines($trace) -join ',') -cne 'vmstat 1 5,uptime -p,df -h') {
+        throw 'Browsing prior suggestions launched an SSH command'
+    }
     Start-Sample -Partial
     Click 'Keep partial'
     $null = Wait-Until 'the third result is local and available for review' {

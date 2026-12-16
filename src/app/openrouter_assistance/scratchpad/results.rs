@@ -380,6 +380,23 @@ impl Results {
             .is_some_and(|entry| entry.set_included(included))
     }
 
+    // Report the last attempt, even a stopped or unchecked one. Rebuild from
+    // intact approved headers so edits and cleanup immediately retire matches.
+    pub(super) fn choice_statuses(&self) -> std::collections::HashMap<Arc<str>, String> {
+        let mut statuses = std::collections::HashMap::new();
+        for (index, entry) in self.entries.iter().enumerate() {
+            let Some(CheckKey::Command(command)) = entry.check_key() else {
+                continue;
+            };
+            let mut status = format!("Result {} · {}", index + 1, entry.activity_status());
+            if entry.truncated {
+                status.push_str(" · truncated");
+            }
+            statuses.insert(command, status);
+        }
+        statuses
+    }
+
     // Rank distinct checks by their newest eligible reading, whether or not
     // a second sample is available for comparison.
     fn latest_by_check(&self) -> Vec<(usize, Option<usize>)> {
@@ -730,6 +747,51 @@ mod tests {
         results.rename(&ticket, "Before");
         assert_eq!(results.entries[0].timing, timing);
         assert_eq!(results.entries[0].full_text(), "edited");
+    }
+
+    #[test]
+    fn choices_show_the_latest_exact_attempt_independent_of_selection_and_output() {
+        let mut results = Results::default();
+        results.push("df -h", check("old", "", Some(0))).unwrap();
+        let mut failed = check("Command · uptime", "warning", Some(7));
+        failed.stderr_truncated = true;
+        results.push("df -H", failed).unwrap();
+        let mut stopped = check("partial", "", None);
+        stopped.partial = true;
+        stopped.stdout_truncated = true;
+        results.push("df -h", stopped).unwrap();
+        results.push("uptime -p", check("", "", None)).unwrap();
+        results
+            .entries
+            .push(Entry::health("uptime".into(), String::new()));
+        let ticket = results.entries[1].ticket.clone();
+        results.include(&ticket, false);
+        results.rename(&ticket, "uptime");
+        let edited = results.entries[1].text.replace("exit 7", "exit 0");
+        results.edit(&ticket, edited);
+        let statuses = results.choice_statuses();
+        assert_eq!(statuses.len(), 3);
+        assert!(!statuses.contains_key("uptime"));
+        assert_eq!(statuses["df -H"], "Result 2 · exit 7 · truncated");
+        assert_eq!(statuses["df -h"], "Result 3 · partial · truncated");
+        assert_eq!(statuses["uptime -p"], "Result 4 · exit status unavailable");
+        assert!(!results.entries[1].included && !results.entries[2].included);
+    }
+
+    #[test]
+    fn choice_status_tracks_result_numbers_and_cannot_restore_redacted_commands() {
+        let mut results = Results::default();
+        results.push("df", check("", "", Some(1))).unwrap();
+        results.push("uptime", check("", "", Some(0))).unwrap();
+        let ticket = results.entries[1].ticket.clone();
+        let first = results.entries[0].ticket.clone();
+        assert!(results.remove(&first));
+        assert_eq!(results.choice_statuses()["uptime"], "Result 1 · exit 0");
+        let original = results.entries[0].text.clone();
+        results.edit(&ticket, original.replace("uptime", "uptime -p"));
+        assert!(results.choice_statuses().is_empty());
+        results.edit(&ticket, original);
+        assert!(results.choice_statuses().is_empty());
     }
 
     #[test]

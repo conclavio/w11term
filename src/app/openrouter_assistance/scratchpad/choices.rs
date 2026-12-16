@@ -103,27 +103,41 @@ impl Draft {
         id: TabId,
         ctx: &ViewContext<TerminalApp>,
         options: &[Arc<str>],
-        capacity: usize,
+        pad: &State,
     ) -> View {
         let count = self.commands.len();
-        let capacity = capacity.min(options.len());
+        let capacity = pad.capacity().min(options.len());
+        let statuses = pad.results.choice_statuses();
         let rows = options.iter().enumerate().map(|(index, command)| {
             let ticket = self.ticket.clone();
             let checked = self.commands.contains(command);
             let label = approval_text_preview(command, 160);
+            let status = statuses.get(command).map_or("", String::as_str);
             KeyedView::new(
                 index,
                 CheckBox::new()
                     .is_checked(checked)
                     .is_enabled(checked || count < capacity)
                     .automation_name(format!("Choose check {} · {label}", index + 1))
+                    .automation_help_text(status)
                     .on_is_checked_changed(ctx.callback(move |checked| {
                         event(id, Edit::ToggleChoice(ticket.clone(), index, checked))
                     }))
                     .content(
-                        TextBlock::new()
-                            .text(label)
-                            .text_wrapping(TextWrapping::Wrap),
+                        StackPanel::new().children((
+                            TextBlock::new()
+                                .text(label)
+                                .text_wrapping(TextWrapping::Wrap),
+                            if status.is_empty() {
+                                View::empty()
+                            } else {
+                                TextBlock::new()
+                                    .font_size(12.0)
+                                    .text(status)
+                                    .text_wrapping(TextWrapping::Wrap)
+                                    .into()
+                            },
+                        )),
                     ),
             )
         });
