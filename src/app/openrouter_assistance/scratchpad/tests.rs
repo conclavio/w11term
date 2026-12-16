@@ -1185,6 +1185,89 @@ fn repeat_is_bound_to_the_open_result_revision_and_original_connection() {
 }
 
 #[test]
+fn checks_span_only_current_complete_replies_with_the_most_recent_copy_first() {
+    let formatted = |checks: Vec<Arc<str>>| {
+        let item = turn();
+        item.formatted.get_or_init(|| Formatted {
+            view: View::empty(),
+            snippets: checks.clone(),
+            checks,
+            commands: Vec::new(),
+        });
+        item
+    };
+    let mut page = page();
+    page.scratchpad.triage = Some(SOURCE);
+    let old: Arc<str> = "uptime".into();
+    let fresh: Arc<str> = "uptime".into();
+    let disk: Arc<str> = "df -h".into();
+    let cpu: Arc<str> = "mpstat".into();
+    page.turns[0] = formatted(vec![old.clone()]);
+    let seq = page.sequence;
+    assert!(page.reply_choices(SOURCE, seq, 1, &old).is_none());
+    page.turns.push(formatted(vec![]));
+    let earlier = page.reply_choices(SOURCE, seq, 2, &old).unwrap();
+    assert_eq!(earlier.entries, [(1, old.clone())]);
+    page.turns[0] = formatted(vec![old.clone(), disk.clone()]);
+    page.turns
+        .push(formatted(vec![fresh.clone(), cpu.clone(), "uptime".into()]));
+    let mut truncated = formatted(vec!["never-run".into(), "uptime".into()]);
+    truncated.reply.truncated = true;
+    page.turns.push(truncated);
+    assert!(page.reply_choices(SOURCE, seq, 4, &old).is_none());
+    let offered = page.reply_choices(SOURCE, seq, 4, &fresh).unwrap();
+    assert_eq!(
+        offered.entries,
+        [(3, fresh.clone()), (3, cpu.clone()), (1, disk.clone())]
+    );
+    assert!(Arc::ptr_eq(&offered.entries[0].1, &fresh));
+    let ticket = Arc::new(());
+    page.scratchpad.draft = Some(Draft {
+        target: Destination {
+            source: SOURCE,
+            tab: 1,
+            group: 2,
+            label: "test".into(),
+            fingerprint: "fp".into(),
+        },
+        ticket: ticket.clone(),
+        saved: None,
+        choices: Some(offered),
+        commands: Vec::new(),
+        previous: Default::default(),
+    });
+    for index in [2, 0] {
+        page.edit_check_review(Edit::ToggleChoice(ticket.clone(), index, true));
+    }
+    let chosen = vec![fresh.clone(), disk.clone()];
+    let review = || Edit::ReviewChoices(ticket.clone(), chosen.clone());
+    let draft = page.scratchpad.draft.as_ref().unwrap();
+    assert!(choices::same_commands(&draft.commands, &chosen));
+    assert!(page.scratchpad.reviewed(&ticket, &chosen).is_none());
+    // A new prose-only turn does not change the first snippet pointer.
+    page.turns.push(formatted(Vec::new()));
+    assert!(page.reply_choices(SOURCE, seq, 4, &fresh).is_none());
+    page.edit_check_review(review());
+    page.turns.pop();
+    page.sequence += 1;
+    assert!(page.reply_choices(SOURCE, seq, 4, &fresh).is_none());
+    page.edit_check_review(review());
+    page.sequence = seq;
+    // Even a replaced earlier command with the same text retires the selection.
+    page.turns[0] = formatted(vec!["df -h".into()]);
+    page.edit_check_review(review());
+    assert!(page.scratchpad.draft.as_ref().unwrap().choices.is_some());
+    page.turns[0] = formatted(vec![disk]);
+    page.edit_check_review(review());
+    let draft = page.scratchpad.draft.as_ref().unwrap();
+    assert!(draft.choices.is_none());
+    assert_eq!(
+        page.scratchpad.reviewed(&draft.ticket, &chosen),
+        Some(SOURCE)
+    );
+}
+
+#[test]
 fn reply_choices_require_the_same_commands_and_a_fresh_editable_review() {
     let mut page = page();
     page.scratchpad.triage = Some(SOURCE);
@@ -1204,13 +1287,24 @@ fn reply_choices_require_the_same_commands_and_a_fresh_editable_review() {
         checks,
         commands: Vec::new(),
     });
-    assert!(page.reply_choices(SOURCE, &Arc::from("uptime")).is_none());
-    assert!(page.reply_choices((SOURCE.0, 9), &first).is_none());
+    let sequence = page.sequence;
+    assert!(
+        page.reply_choices(SOURCE, sequence, 1, &Arc::from("uptime"))
+            .is_none()
+    );
+    assert!(
+        page.reply_choices((SOURCE.0, 9), sequence, 1, &first)
+            .is_none()
+    );
     page.turns[0].reply.truncated = true;
-    assert!(page.reply_choices(SOURCE, &first).is_none());
+    assert!(page.reply_choices(SOURCE, sequence, 1, &first).is_none());
     page.turns[0].reply.truncated = false;
-    let offered = page.reply_choices(SOURCE, &first).unwrap();
-    assert!(choices::same_commands(&offered, &choices));
+    let offered = page.reply_choices(SOURCE, sequence, 1, &first).unwrap();
+    assert_eq!(offered.entries.len(), choices.len());
+    for ((reply, command), expected) in offered.entries.iter().zip(&choices) {
+        assert_eq!(*reply, 1);
+        assert!(Arc::ptr_eq(command, expected));
+    }
     let ticket = Arc::new(());
     page.scratchpad.draft = Some(Draft {
         target: Destination {

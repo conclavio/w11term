@@ -977,6 +977,30 @@ try {
     Send-Reviewed 1
     $null = Wait-Until 'combined evidence reached the model' { Find-Element 'Combined results reviewed' }
     Set-Field 'Ask a follow-up' 'Keep this question'
+    # The second reply is prose. Use the original suggestions without
+    # branching or expanding Earlier replies, then cancel before execution.
+    $beforeEarlier = [IO.File]::ReadAllText($trace)
+    Click 'Choose checks from reply'
+    $null = Wait-CheckBox $loadCheck Off
+    $null = Wait-CheckBox $diskCheck Off
+    $null = Wait-Until 'the earlier group retains its exact command result' {
+        $disk = Find-Element $diskCheck ([System.Windows.Automation.ControlType]::CheckBox)
+        $disk -and $disk.Current.HelpText -ceq ('Reply 1 ' + [char]0xb7 + ' Result 2 ' + [char]0xb7 + ' exit 7') -and
+            ((Get-NativeTextLabels) -contains 'Reply 1')
+    }
+    (Wait-CheckBox $diskCheck Off).Toggle()
+    $null = Wait-CheckBox $diskCheck On
+    Click 'Review commands'
+    $null = Wait-Until 'earlier suggestion opens a new editable single-command review' {
+        (Find-Element 'Run on SSH' $button) -and !(Find-Element 'Scratchpad command 2' $edit) -and
+            (Read-AnalysisField 'Scratchpad command') -ceq 'df -h'
+    }
+    Click 'Cancel'
+    $null = Wait-Until 'the current answer and question survive reviewing an earlier check' {
+        !(Find-Element 'Scratchpad command' $edit) -and (Find-Element 'Combined results reviewed') -and
+            (Read-AnalysisField 'Ask a follow-up') -ceq 'Keep this question'
+    }
+    if ([IO.File]::ReadAllText($trace) -cne $beforeEarlier) { throw 'Reviewing an earlier reply ran a check' }
     Click 'New SSH scratchpad check'
     Set-Field 'Scratchpad command' 'never-run'
     Click 'Cancel'

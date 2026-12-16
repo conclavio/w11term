@@ -79,7 +79,7 @@ struct Draft {
     ticket: Arc<()>,
     target: Destination,
     saved: Option<saved::Picker>,
-    choices: Option<Vec<Arc<str>>>,
+    choices: Option<choices::Offers>,
     commands: Vec<Arc<str>>,
     previous: [Option<Arc<str>>; ReviewedCheck::MAX_GROUP],
 }
@@ -105,7 +105,7 @@ pub enum Edit {
     StopHealth(Arc<()>),
     History(history::Action),
     Review(Arc<str>),
-    Choose(Source, Arc<str>),
+    Choose(Source, u64, usize, Arc<str>),
     ToggleChoice(Arc<()>, usize, bool),
     ReviewChoices(Arc<()>, Vec<Arc<str>>),
     RecheckSample(performance::SampleTarget, std::sync::Weak<TriageReport>),
@@ -454,8 +454,10 @@ impl TerminalApp {
                 | Edit::RecheckSample(..)
         ) {
             let mut choices = None;
-            let (source, commands, report) = if let Edit::Choose(source, first) = edit {
-                let Some(options) = page.reply_choices(source, &first) else {
+            let (source, commands, report) = if let Edit::Choose(source, sequence, turns, first) =
+                edit
+            {
+                let Some(options) = page.reply_choices(source, sequence, turns, &first) else {
                     return;
                 };
                 choices = Some(options);
