@@ -40,6 +40,10 @@ For a direct OpenAI connection, type an exact model ID in **Model settings** to 
 
 Choose **Refresh OpenAI models**, then **Lowest input rate** or **Lowest output rate** to compare known standard rates in USD per million tokens. Models outside the local table sort last with **Rate unknown**. Sorting leaves the selected model and request approval alone. Only the official Chat Completions destination uses these local rates. Open WebUI and other compatible endpoints do not inherit them from a model name.
 
+After a direct OpenAI response, choose **Get a second opinion** and sort by **Cost at last usage**. This estimates what each model would charge for the original input and output token counts. It assumes uncached text and uses the higher long-context rate where applicable. The original response must include consistent counts. Unknown prices sort last. Check that the model accepts the request size separately.
+
+Sorting runs locally and leaves your recorded charges alone. Another model may count the same input differently or give a longer reply.
+
 In OpenRouter settings, choose **Refresh model catalog**. Select a model or enter its exact ID. The same details follow that ID into the request review and the second opinion picker. A model outside the current filter can still show its details if its ID is in the loaded catalog.
 
 When the catalog includes context sizes, **Any context** beside model search lets you narrow the list. Select **1M+ tokens** to show models that advertise at least 1,000,000 tokens. The other choices start at 64,000, 128,000, 256,000 and 512,000 tokens. Combine this with a name or ID search. Models with unknown sizes reappear when you return to **Any context**.

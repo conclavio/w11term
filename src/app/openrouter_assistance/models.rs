@@ -77,10 +77,13 @@ fn description(facts: openrouter::ModelFacts) -> Option<String> {
 
 impl PageState {
     fn original_workload(&self) -> Option<Order> {
-        if self.opinion.is_none() || self.web_model.is_some() {
-            return None;
-        }
-        sample::from_reply(self.turns.last()?.reply.usage.as_ref()?)
+        self.opinion.as_ref()?;
+        let direct = match &self.web_model {
+            None => false,
+            Some(active) if active.current && active.server.has_openai_pricing() => true,
+            Some(_) => return None,
+        };
+        sample::from_reply(self.turns.last()?.reply.usage.as_ref()?, direct)
     }
 
     pub(super) fn catalog_description(&self, id: &str) -> Option<String> {
@@ -323,11 +326,21 @@ impl PageState {
                 .columns([GridLength::STAR, GridLength::Auto])
                 .children((list, order)),
         ));
-        if let Order::Sample { input, output } = picker.order {
+        if let Order::Sample {
+            input,
+            output,
+            direct,
+        } = picker.order
+        {
+            let basis = if direct {
+                "Uncached OpenAI text rates with applicable long-context pricing. Check model limits separately."
+            } else {
+                "Base rates plus one request fee."
+            };
             fields.push(line(
                 "cost-sample",
                 format!(
-                    "At the original {} input and {} output tokens · Base rates plus one request fee. Actual token counts, caching and charges can differ.",
+                    "At the original {} input and {} output tokens · {basis} Actual token counts, caching and charges can differ.",
                     order::digits(input.into()), order::digits(output.into())
                 ),
             ));
@@ -418,6 +431,86 @@ mod tests {
             assert!(picker.order == Order::Best);
             assert!(page.catalog_description("gpt-4.1").is_none());
         }
+    }
+
+    #[test]
+    fn direct_second_opinion_ranks_only_the_current_providers_measured_workload() {
+        use openrouter::{Usage, ledger::Provider};
+        let mut page = PageState::default();
+        let server: openrouter::webui::Server = serde_json::from_value(serde_json::json!({
+            "address":"https://api.openai.com/v1/", "name":"account", "revision":1, "is_openai":true
+        }))
+        .unwrap();
+        page.use_server(server.into());
+        page.set_model("gpt-4.1".into());
+        page.evidence = "test evidence".into();
+        let usage = Usage {
+            provider: Some(Provider::OpenAI),
+            prompt_tokens: Some(50_000),
+            completion_tokens: Some(100),
+            ..Default::default()
+        };
+        page.turns.push(Turn {
+            output: None,
+            question: String::new(),
+            attachment: None,
+            reply: Reply {
+                text: "first".into(),
+                model: None,
+                truncated: false,
+                usage: Some(usage.clone()),
+            },
+            formatted: Default::default(),
+        });
+        let catalog = || {
+            ["unknown", "gpt-4.1", "gpt-5.4-mini"]
+                .map(|id| Model {
+                    id: id.into(),
+                    name: String::new(),
+                    facts: Default::default(),
+                })
+                .to_vec()
+        };
+        receive_models(&mut page, catalog());
+        assert!(page.original_workload().is_none());
+        page.opinion_action(opinion::Action::Open(page.sequence, 1));
+        let panel = page.opinion.as_ref().unwrap();
+        let owner = Some(panel.ticket.clone());
+        let rates = panel.picker.as_ref().unwrap().catalog.clone();
+        let order = page.original_workload().unwrap();
+        page.catalog_change(
+            owner.clone(),
+            Change::Order(
+                rates.clone(),
+                Order::Sample {
+                    input: 999,
+                    output: 100,
+                    direct: true,
+                },
+            ),
+        );
+        assert!(
+            page.opinion
+                .as_ref()
+                .unwrap()
+                .picker
+                .as_ref()
+                .unwrap()
+                .order
+                == Order::Best
+        );
+        page.catalog_change(owner, Change::Order(rates, order));
+        receive_models(&mut page, catalog());
+        let picker = page.opinion.as_ref().unwrap().picker.as_ref().unwrap();
+        assert_eq!(&*picker.ids, ["gpt-5.4-mini", "gpt-4.1", "unknown"]);
+        assert!(page.selected_picker().as_ref().unwrap().order == Order::Best);
+        assert_eq!(page.turns[0].reply.usage.as_ref(), Some(&usage));
+        page.web_model.as_mut().unwrap().current = false;
+        assert!(page.original_workload().is_none());
+        let active = page.web_model.as_mut().unwrap();
+        active.current = true;
+        active.server.address = "https://example.org/v1/".into();
+        assert!(page.original_workload().is_none());
     }
 
     #[test]

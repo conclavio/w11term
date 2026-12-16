@@ -33,6 +33,10 @@ impl Target {
             "Enter a valid {} model ID",
             server.provider()
         );
+        Self::resolve(server)
+    }
+
+    pub(in crate::openrouter) fn resolve(server: Server) -> Result<Self> {
         let url = connection::base(&server.address)?.join(Self::endpoint(&server))?;
         Ok(Self { server, url })
     }

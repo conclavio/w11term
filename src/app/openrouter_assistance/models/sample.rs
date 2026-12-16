@@ -3,12 +3,22 @@
 use super::*;
 use openrouter::{ModelFacts, Usage, ledger::Provider};
 
-pub(super) fn from_reply(usage: &Usage) -> Option<Order> {
+pub(super) fn from_reply(usage: &Usage, direct: bool) -> Option<Order> {
     let input = u32::try_from(usage.prompt_tokens?).ok()?;
     let output = u32::try_from(usage.completion_tokens?).ok()?;
     let total = u64::from(input) + u64::from(output);
-    (usage.provider == Some(Provider::OpenRouter) && total > 0 && usage.tokens() == Some(total))
-        .then_some(Order::Sample { input, output })
+    let expected = if direct {
+        Provider::OpenAI
+    } else {
+        Provider::OpenRouter
+    };
+    (usage.provider == Some(expected) && total > 0 && usage.tokens() == Some(total)).then_some(
+        Order::Sample {
+            input,
+            output,
+            direct,
+        },
+    )
 }
 
 pub(super) fn cost(facts: ModelFacts, input: u32, output: u32) -> Option<u64> {
@@ -32,6 +42,14 @@ pub(super) fn cost(facts: ModelFacts, input: u32, output: u32) -> Option<u64> {
 mod tests {
     use super::*;
 
+    fn entry(facts: ModelFacts) -> Model {
+        Model {
+            id: "test/a".into(),
+            name: String::new(),
+            facts,
+        }
+    }
+
     fn rates(input: u64, output: u64, fee: u64) -> ModelFacts {
         ModelFacts {
             input_per_million_nanos: Some(input),
@@ -52,25 +70,26 @@ mod tests {
             ..Default::default()
         };
         assert!(
-            from_reply(&usage)
+            from_reply(&usage, false)
                 == Some(Order::Sample {
                     input: 50_000,
-                    output: 100
+                    output: 100,
+                    direct: false
                 })
         );
         usage.provider = Some(Provider::Compatible);
-        assert!(from_reply(&usage).is_none());
+        assert!(from_reply(&usage, false).is_none());
         usage.provider = Some(Provider::OpenRouter);
         usage.total_tokens = Some(50_101);
-        assert!(from_reply(&usage).is_none());
+        assert!(from_reply(&usage, false).is_none());
         usage.total_tokens = None;
         usage.prompt_tokens = None;
-        assert!(from_reply(&usage).is_none());
+        assert!(from_reply(&usage, false).is_none());
         usage.prompt_tokens = Some(u64::MAX);
-        assert!(from_reply(&usage).is_none());
+        assert!(from_reply(&usage, false).is_none());
         usage.prompt_tokens = Some(0);
         usage.completion_tokens = Some(0);
-        assert!(from_reply(&usage).is_none());
+        assert!(from_reply(&usage, false).is_none());
     }
 
     #[test]
@@ -80,20 +99,17 @@ mod tests {
         let log = Order::Sample {
             input: 50_000,
             output: 100,
+            direct: false,
         };
         let essay = Order::Sample {
             input: 100,
             output: 50_000,
+            direct: false,
         };
-        assert!(log.key(a) < log.key(b));
-        assert!(essay.key(b) < essay.key(a));
-        assert_eq!(log.key(a), (false, 52_000_000));
-        let model = Model {
-            name: String::new(),
-            id: "test/a".into(),
-            facts: a,
-        };
-        assert_eq!(log.row(&model), "$0.052 · test/a");
+        assert!(log.key(&entry(a)) < log.key(&entry(b)));
+        assert!(essay.key(&entry(b)) < essay.key(&entry(a)));
+        assert_eq!(log.key(&entry(a)), (false, 52_000_000));
+        assert_eq!(log.row(&entry(a)), "$0.052 · test/a");
         assert_eq!(cost(rates(300_000, 300_000, 0), 1, 1), Some(1));
         assert_eq!(cost(rates(1, 1, 0), 1, 1), None);
         assert_eq!(
@@ -103,13 +119,42 @@ mod tests {
     }
 
     #[test]
+    fn direct_comparison_uses_the_recorded_prompt_for_the_tier_but_never_assumes_a_cache_hit() {
+        let mut usage = Usage {
+            provider: Some(Provider::OpenAI),
+            prompt_tokens: Some(272_000),
+            cached_tokens: Some(100_000),
+            completion_tokens: Some(100),
+            ..Default::default()
+        };
+        let mut model = entry(rates(0, 0, 0));
+        model.id = "gpt-5.4".into();
+        assert!(from_reply(&usage, false).is_none());
+        assert_eq!(
+            from_reply(&usage, true).unwrap().key(&model),
+            (false, 681_500_000)
+        );
+        usage.prompt_tokens = Some(272_001);
+        let order = from_reply(&usage, true).unwrap();
+        assert_eq!(order.key(&model), (false, 1_362_255_000));
+        model.id = "gpt-5.4-other".into();
+        assert_eq!(order.row(&model), "No estimate · gpt-5.4-other");
+        usage.total_tokens = Some(40);
+        assert!(from_reply(&usage, true).is_none());
+        usage.total_tokens = None;
+        usage.provider = Some(Provider::Compatible);
+        assert!(from_reply(&usage, true).is_none());
+    }
+
+    #[test]
     fn incomplete_conditional_or_undersized_models_rank_after_explicit_zero() {
         let free = rates(0, 0, 0);
         let sample = Order::Sample {
             input: 100,
             output: 50,
+            direct: false,
         };
-        assert_eq!(sample.key(free), (false, 0));
+        assert_eq!(sample.key(&entry(free)), (false, 0));
         for unavailable in [
             ModelFacts {
                 request_nanos: None,
@@ -132,7 +177,7 @@ mod tests {
                 ..free
             },
         ] {
-            assert_eq!(sample.key(unavailable), (true, 0));
+            assert_eq!(sample.key(&entry(unavailable)), (true, 0));
         }
     }
 }

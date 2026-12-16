@@ -287,7 +287,7 @@ impl ModelPicker {
             })
             .collect();
         // Preserve fuzzy ranking and then catalog order within each value.
-        results.sort_by_key(|(rank, model)| (self.order.key(model.facts), *rank));
+        results.sort_by_key(|(rank, model)| (self.order.key(model), *rank));
         let mut labels = Vec::with_capacity(results.len());
         let mut ids = Vec::with_capacity(results.len());
         for (_, model) in results {

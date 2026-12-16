@@ -422,12 +422,16 @@ fn cost(tokens: u64, rate: u64) -> Result<u64, EstimateIssue> {
 }
 
 impl webui::Server {
+    pub fn has_openai_pricing(&self) -> bool {
+        webui::completions::Target::resolve(self.clone())
+            .is_ok_and(|target| provider(Some(&target)) == Provider::OpenAI)
+    }
+
     /// Standard text prices for the exact direct API destination. The account
     /// catalog supplies IDs only, never prices or the identity of a provider.
     pub fn openai_rates(&self, model: &str) -> Option<super::ModelFacts> {
         let rates = text_rates(model).ok()?;
-        let target = webui::completions::Target::new(self.clone(), model).ok()?;
-        if provider(Some(&target)) != Provider::OpenAI {
+        if !self.has_openai_pricing() {
             return None;
         }
         Some(super::ModelFacts {
@@ -436,6 +440,19 @@ impl webui::Server {
             conditional: rates.long_output.is_some(),
             ..Default::default()
         })
+    }
+}
+
+impl super::Model {
+    /// Local projection only. Reuse the same model IDs and long-context
+    /// thresholds as the ledger, with no assumption of a cache hit.
+    pub fn openai_sample_cost(&self, input: u32, output: u32) -> Option<u64> {
+        let usage = Usage {
+            prompt_tokens: Some(input.into()),
+            completion_tokens: Some(output.into()),
+            ..Default::default()
+        };
+        estimate(&self.id, &usage, 0).ok()?.total()
     }
 }
 

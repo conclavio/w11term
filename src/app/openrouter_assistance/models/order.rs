@@ -1,5 +1,6 @@
 //! Local catalog ordering. Rates are published base rates, never usage amounts.
 use super::*;
+#[cfg(test)]
 use openrouter::ModelFacts;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -8,7 +9,11 @@ pub enum Order {
     Input,
     Output,
     Context,
-    Sample { input: u32, output: u32 },
+    Sample {
+        input: u32,
+        output: u32,
+        direct: bool,
+    },
 }
 
 pub(super) fn digits(tokens: u64) -> String {
@@ -30,22 +35,32 @@ impl Order {
         }
     }
 
-    fn value(self, facts: ModelFacts) -> Option<u64> {
+    fn value(self, model: &Model) -> Option<u64> {
+        let facts = model.facts;
         match self {
             Self::Best => Some(0),
             Self::Input => facts.input_per_million_nanos,
             Self::Output => facts.output_per_million_nanos,
             Self::Context => facts.context_tokens,
-            Self::Sample { input, output } => sample::cost(facts, input, output),
+            Self::Sample {
+                input,
+                output,
+                direct: true,
+            } => model.openai_sample_cost(input, output),
+            Self::Sample {
+                input,
+                output,
+                direct: false,
+            } => sample::cost(facts, input, output),
         }
     }
 
     pub(in crate::app::openrouter_assistance) fn available(self, catalog: &[Model]) -> bool {
-        catalog.iter().any(|m| self.value(m.facts).is_some())
+        catalog.iter().any(|m| self.value(m).is_some())
     }
 
-    pub(in crate::app::openrouter_assistance) fn key(self, facts: ModelFacts) -> (bool, u64) {
-        match self.value(facts) {
+    pub(in crate::app::openrouter_assistance) fn key(self, model: &Model) -> (bool, u64) {
+        match self.value(model) {
             None => (true, 0),
             Some(n) if self == Self::Context => (false, u64::MAX - n),
             Some(n) => (false, n),
@@ -58,7 +73,7 @@ impl Order {
         } else {
             format!("{} · {}", model.name, model.id)
         };
-        let value = match (self, self.value(model.facts)) {
+        let value = match (self, self.value(model)) {
             (Self::Best, _) => return label,
             (Self::Context, Some(n)) => format!("{} tokens", digits(n)),
             (Self::Context, None) => "Context unknown".into(),
@@ -102,7 +117,9 @@ impl ModelPicker {
                     message(Action::Catalog(id, owner.clone(), server.clone(), Change::Order(catalog.clone(), order)))
                 })
             }))
-            .tooltip_with(title_tools::below(if direct {
+            .tooltip_with(title_tools::below(if direct && sample.is_some() {
+                "Cost at last usage uses standard uncached OpenAI text rates, including any long-context adjustment. Unknown prices sort last."
+            } else if direct {
                 "Local OpenAI standard text rates in USD per million tokens. Long-context rates can be higher."
             } else if sample.is_some() {
                 "Rates are USD per million tokens. Cost at last usage includes one request fee. Incomplete prices, conditional rates and insufficient context are marked No estimate."
