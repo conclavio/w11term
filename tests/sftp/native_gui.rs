@@ -1532,6 +1532,41 @@ async fn native_ssh_health_snapshot_freezes_the_current_measurements() {
     server.abort();
 }
 
+// A manual refresh and an automatic poll can arrive in either order. After
+// the baseline, advance a second per probe with the same rates. PID 444 is
+// always a newly started process and must not inherit the previous counters.
+pub(super) fn process_browser_sample(step: u64) -> String {
+    let helpers: String = (100..125)
+        .map(|pid| {
+            let (parent, started, name) = if pid == 124 {
+                (222, 15, "Late audit task")
+            } else {
+                (0, 10, "helper")
+            };
+            format!("process-linked\t{pid}\t{parent}\t{started}\t1\t0\t2\t{name}\n")
+        })
+        .collect();
+    let (process, coverage) = if step == 0 {
+        ("40\t10\t0\t1024\told process\t10".to_owned(), "complete")
+    } else {
+        (
+            format!("{}\t950\t0\t1024\treplacement process\t100", 59 + step),
+            "partial",
+        )
+    };
+    let uptime = 100 + step;
+    let user_ticks = 20 + 150 * step;
+    let system_ticks = 10 + 10 * step;
+    let faults = 50 + 4 * step;
+    format!(
+        "process-units\t{uptime}.50\t100\t4096\n\
+         process-linked\t42\t0\t7\t{user_ticks}\t{system_ticks}\t256\tworker alpha\t8\n\
+         process-linked\t222\t42\t12\t25\t5\t128000\tworker beta\t{faults}\n\
+         process-linked\t444\t0\t{process}\n\
+         {helpers}process-end\t{coverage}\n"
+    )
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "browses, refreshes, and reviews a process for CPU profiling from SSH Health"]
 async fn native_ssh_health_processes_filter_rank_and_refresh() {
@@ -1553,32 +1588,11 @@ async fn native_ssh_health_processes_filter_rank_and_refresh() {
     ] {
         fs::write(root.join(name), value).unwrap();
     }
-    let helpers: String = (100..125)
-        .map(|pid| {
-            let (parent, started, name) = if pid == 124 {
-                (222, 15, "Late audit task")
-            } else {
-                (0, 10, "helper")
-            };
-            format!("process-linked\t{pid}\t{parent}\t{started}\t1\t0\t2\t{name}\n")
-        })
-        .collect();
-    let baseline = format!(
-        "process-units\t100.50\t100\t4096\n\
-         process-linked\t42\t0\t7\t20\t10\t256\tworker alpha\t8\n\
-         process-linked\t222\t42\t12\t25\t5\t128000\tworker beta\t50\n\
-         process-linked\t444\t0\t40\t10\t0\t1024\told process\t10\n\
-         {helpers}process-end\tcomplete\n"
-    );
-    let second = format!(
-        "process-units\t101.50\t100\t4096\n\
-         process-linked\t42\t0\t7\t170\t20\t256\tworker alpha\t8\n\
-         process-linked\t222\t42\t12\t25\t5\t128000\tworker beta\t54\n\
-         process-linked\t444\t0\t60\t950\t0\t1024\treplacement process\t100\n\
-         {helpers}process-end\tpartial\n"
-    );
-    fs::write(root.join("health-process-sample"), baseline).unwrap();
-    fs::write(root.join("health-process-sample-second"), second).unwrap();
+    fs::write(
+        root.join("health-process-sample"),
+        process_browser_sample(0),
+    )
+    .unwrap();
     fs::write(root.join("profile-start-ticks"), "7").unwrap();
     fs::write(root.join("process-details-mode"), "same-directory").unwrap();
     fixture_process_handles(root);

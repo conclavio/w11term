@@ -26,6 +26,8 @@ struct Peer {
     #[cfg(feature = "ui-smoke")]
     scratchpad_checks: [Option<ChannelId>; 3],
     #[cfg(feature = "ui-smoke")]
+    process_step: u64,
+    #[cfg(feature = "ui-smoke")]
     withheld_session_open: Option<server::ChannelOpenHandle>,
     root: PathBuf,
     opens: Arc<AtomicUsize>,
@@ -2817,6 +2819,13 @@ impl server::Handler for Peer {
                 "{c}"
             )?;
             s.channel_success(c)?;
+            // Leave exactly one approved count channel idle. The next slot
+            // must recover on the same connection without a user restart.
+            let missed = self.root.join("skip-descriptor-count");
+            if count.trim() == "7" && missed.is_file() {
+                fs::rename(missed, self.root.join("skipped-descriptor-count"))?;
+                return Ok(());
+            }
             s.data(c, format!(
                 "w11term-health-process-handles-v5\x0090a364b8-a5d7-405f-8d04-920a94650d99\x00{}\x00complete\x0064\x00unlimited\x00end\x00limited\x00none\x00\x00end\x00complete\x00",
                 count.trim()
@@ -3353,12 +3362,16 @@ impl server::Handler for Peer {
                 if include_processes {
                     anyhow::ensure!(response.ends_with(b"end\n"));
                     response.truncate(response.len() - b"end\n".len());
-                    let file = if include_storage {
-                        "health-io-sample"
+                    if include_storage {
+                        response.extend(fs::read(self.root.join("health-io-sample"))?);
+                    } else if self.root.join("advance-process-samples").is_file() {
+                        self.process_step += 1;
+                        response.extend(
+                            native_gui::process_browser_sample(self.process_step).as_bytes(),
+                        );
                     } else {
-                        "health-process-sample"
-                    };
-                    response.extend(fs::read(self.root.join(file))?);
+                        response.extend(fs::read(self.root.join("health-process-sample"))?);
+                    }
                     response.extend_from_slice(b"end\n");
                 }
                 response
@@ -5040,6 +5053,8 @@ async fn fixture_with_wire(
                 keep_after_eof: HashSet::new(),
                 #[cfg(feature = "ui-smoke")]
                 scratchpad_checks: [None; 3],
+                #[cfg(feature = "ui-smoke")]
+                process_step: 0,
                 #[cfg(feature = "ui-smoke")]
                 withheld_session_open: None,
                 root: root_path.clone(),

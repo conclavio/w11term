@@ -13,8 +13,6 @@ $appearance | Add-Member -NotePropertyName ssh_health_width -NotePropertyValue 2
 [IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, ($appearance | ConvertTo-Json -Depth 8))
 
 $fixture = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
-$first = Join-Path $fixture 'health-process-sample'
-$second = Join-Path $fixture 'health-process-sample-second'
 $value = [System.Windows.Automation.ValuePattern]::Pattern
 $editType = [System.Windows.Automation.ControlType]::Edit
 $dot = ' ' + [char]0xb7 + ' '
@@ -736,11 +734,10 @@ try {
     $null = Control @('send-text','--pane',"$remote",'--no-paste','--base64',$payload)
     $null = Control @('wait-for-text','--pane',"$remote",'--timeout','3',$marker)
 
-    # Select the rows and sort before publishing the only advancing sample.
-    # A later automatic poll repeats its timestamp, so rates correctly expire.
+    # Advance the fixture clock and counters on both manual and automatic polls.
     Filter-Processes 'worker'
     Select-NativeComboItem 'Process order' 'Major page faults' -Close
-    [IO.File]::Copy($second, $first, $true)
+    [IO.File]::WriteAllText((Join-Path $fixture 'advance-process-samples'), '')
     Click-ProcessView 'Refresh processes'
     $null = Wait-Until 'refresh reports interval CPU and ranks major faults in the filtered sample' {
         $idle = Find-Element "Major page faults for PID 42${dot}0.000 faults/s"
@@ -1048,11 +1045,13 @@ try {
     [IO.File]::WriteAllText($watchFixture, '4')
     Click-ProcessView 'Watch descriptor count'
     $null = Wait-Until 'first count from the watch channel' { Find-Element "Latest watched count${dot}4" }
+    [IO.File]::WriteAllText((Join-Path $fixture 'skip-descriptor-count'), '')
     [IO.File]::WriteAllText($watchFixture, '7')
-    $null = Wait-Until 'descriptor history updated without refreshing the snapshot' {
-        (Find-Element "Latest watched count${dot}7") -and (Find-Element "Descriptor count history${dot}Peak 7") -and
+    $null = Wait-Until 'descriptor history recovers after an idle count channel without refreshing the snapshot' {
+        [IO.File]::Exists((Join-Path $fixture 'skipped-descriptor-count')) -and
+            (Find-Element "Latest watched count${dot}7") -and (Find-Element "Descriptor count history${dot}Peak 7") -and
             (Find-Element "Open descriptors${dot}4")
-    }
+    } 25
     Click-ProcessView 'Pause descriptor history'
     $null = Wait-Until 'paused descriptor history kept its most recent sample' {
         (Find-Element 'Resume descriptor history' $button) -and (Find-Element "Latest watched count${dot}7")
@@ -1065,6 +1064,20 @@ try {
     $snapshot = Save-HandleReport 'snapshot'
     Assert-WindowsSampleTime $snapshot.current.sampled_at
     Assert-DescriptorHistory $snapshot.current.descriptor_history 7
+    $seenFour = $false
+    $gap = $false
+    $recovered = $false
+    foreach ($bucket in $snapshot.current.descriptor_history.buckets) {
+        if ($null -eq $bucket) {
+            if ($seenFour) { $gap = $true }
+        } elseif ($bucket.usage.count -eq 4) {
+            $seenFour = $true
+            $gap = $false
+        } elseif ($bucket.usage.count -eq 7 -and $gap) {
+            $recovered = $true
+        }
+    }
+    if (!$recovered) { throw 'Expected a missing descriptor sample between counts 4 and 7' }
     $check = & $Cli check-ssh-descriptor-history $recordPath (Join-Path $State 'snapshot.json') --max-peak-increase 3 | ConvertFrom-Json
     if ($LASTEXITCODE -ne 0 -or $check.outcome -ne 'passed' -or $check.minimum_observed_peak_increase -ne 3) {
         throw 'The CLI could not compare the background recording to a saved snapshot'
