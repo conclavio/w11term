@@ -3358,6 +3358,9 @@ async fn native_tab_search_reveals_the_selected_header_in_an_overflowing_strip()
     };
     let trace = remote.path().join("keyboard-input.bin");
     fs::write(&trace, []).unwrap();
+    // Keep the resize messages from interleaving with the final typing
+    // check. The test still verifies the UI selection, echo and SSH bytes.
+    fs::write(remote.path().join("quiet-resize"), []).unwrap();
     let state = tempfile::tempdir().unwrap();
     drive_mixed_gui("tab-overflow-ui.ps1", &ssh, state.path());
     assert_eq!(fs::read(trace).unwrap(), b"still-focused");
